@@ -85,7 +85,7 @@ fuzz, documentation, source, dependency and package checks keep their own gates.
 | `lossy-ht-matrix` | Core library, release, exact ignored complete matrix only |
 | `native-parallel` | Test-support with `emuella-j2k-core/parallel`; `native_planes`, `jp2_presentation`, `native_eight_components` |
 | `lossless-parallel-release` | Test-support with `parallel`, release; `lossless_parallel`, `lossless_bypass` |
-| `codestream-parallel` | Codestream with `parallel`; `scalable_lossless::parallel` |
+| `codestream-parallel` | Codestream with `parallel`; `scalable_lossless::parallel`, `parallel_decode_tests::parallel_decode_plan_requires_multiple_workers_for_dispatch`, `forced_full_synthesis_backends_are_exact_reusable_and_memory_bounded` |
 | `codestream-forward53` | Codestream with `parallel`; `scalable_lossless::forward53_tests` |
 | `transform-analysis53` | Transform with `parallel,classic-execution-diagnostics`; `analysis53` |
 | `transform-window-parallel` | Transform with `parallel`; `window::parallel_degenerate_geometry_tests` |
