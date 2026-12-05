@@ -21,7 +21,7 @@ env -u CARGO_TARGET_DIR -u CARGO_BUILD_BUILD_DIR sh scripts/check-c-api.sh
 sh scripts/check-lossy-ht-public-matrix.sh
 python3 scripts/run-nextest.py native-parallel -p emuella-j2k-test-support --features emuella-j2k-core/parallel --test native_planes --test jp2_presentation --test native_eight_components
 python3 scripts/run-nextest.py lossless-parallel-release --release -p emuella-j2k-test-support --features parallel --test lossless_parallel --test lossless_bypass
-python3 scripts/run-nextest.py codestream-parallel -p emuella-j2k-codestream --features parallel scalable_lossless::parallel
+python3 scripts/run-nextest.py codestream-parallel -p emuella-j2k-codestream --features parallel scalable_lossless::parallel parallel_decode_tests::parallel_decode_plan_requires_multiple_workers_for_dispatch forced_full_synthesis_backends_are_exact_reusable_and_memory_bounded
 cargo test -p emuella-j2k-codestream --features parallel --doc scalable_lossless::parallel
 python3 scripts/run-nextest.py codestream-forward53 -p emuella-j2k-codestream --features parallel scalable_lossless::forward53_tests
 cargo test -p emuella-j2k-codestream --features parallel --doc scalable_lossless::forward53_tests
