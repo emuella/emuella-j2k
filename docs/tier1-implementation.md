@@ -34,7 +34,11 @@ Table C.2. Encoder and decoder control flow follows the Annex C register
 procedures, including byte stuffing, carry propagation, ordinary flushing,
 and predictable termination. Output buffering owns an explicit pending byte,
 so termination never depends on inspecting or removing a byte already placed
-in the caller's output vector.
+in the caller's output vector. Past the common most-probable-symbol case, the
+encoder computes the same register and state updates without branches, and it
+renormalises several bits at once, up to the next byte emission. These forms
+are equivalent to the per-bit procedures. The independent reference writer
+and replay tests check them for identical bytes.
 
 Raw selective-bypass coding uses a separate MSB-first bit writer and reader.
 It applies the seven-bit capacity after `0xff` and finishes partial bytes with
@@ -210,8 +214,12 @@ shapes, output prefixes and 1–32 magnitude planes. The module and observation
 accessors are absent from ordinary and `test-fixtures`-only library builds.
 
 Neither of the two decision-local variants met the frozen high-bit-depth
-style-zero development gate. Both production experiments were removed; the
-production MQ implementation remains unchanged. The benchmark-owned
+style-zero development gate. Both production experiments were removed, leaving
+the production MQ implementation unchanged by them. A later contributed encoder
+change, the branch-free decision and multi-bit renormalisation described under
+Implementation shape, was not qualified through these frozen gates. Its
+evidence is byte-identical output and a descriptive single-host timing. The
+benchmark-owned
 [finite entropy result](https://github.com/emuella/emuella-benchmark/blob/main/docs/classic-entropy-hot-loop-results.md)
 records descriptive timings, exact source identities, sampled attribution and
 the conditional confirmation stages that were not started. This retained oracle
