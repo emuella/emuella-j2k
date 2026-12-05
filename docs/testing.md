@@ -85,7 +85,7 @@ fuzz, documentation, source, dependency and package checks keep their own gates.
 | `lossy-ht-matrix` | Core library, release, exact ignored complete matrix only |
 | `native-parallel` | Test-support with `emuella-j2k-core/parallel`; `native_planes`, `jp2_presentation`, `native_eight_components` |
 | `lossless-parallel-release` | Test-support with `parallel`, release; `lossless_parallel`, `lossless_bypass` |
-| `codestream-parallel` | Codestream with `parallel`; `scalable_lossless::parallel` |
+| `codestream-parallel` | Codestream with `parallel`; `scalable_lossless::parallel`, `parallel_decode_tests::parallel_decode_plan_requires_multiple_workers_for_dispatch`, `forced_full_synthesis_backends_are_exact_reusable_and_memory_bounded` |
 | `codestream-forward53` | Codestream with `parallel`; `scalable_lossless::forward53_tests` |
 | `transform-analysis53` | Transform with `parallel,classic-execution-diagnostics`; `analysis53` |
 | `transform-window-parallel` | Transform with `parallel`; `window::parallel_degenerate_geometry_tests` |
@@ -1009,8 +1009,10 @@ protected conformance bytes.
 The public partial API admits one origin-aligned raw Part 1 shape for spatial
 decode across tiles: one unsigned 8-bit unit-sampled component, reversible
 5/3 coding with exactly two decompositions, one LRCP quality layer, default
-precincts and one complete tile part per SIZ tile. Output remains planar at
-full resolution. A non-empty image-relative region may intersect any number of
+precincts and one complete tile part per SIZ tile. A tile part may carry a PLT
+series between its SOT and SOD. The series must span the tile-part payload,
+and the packet walker checks each length against the packet boundary it
+parses. Output remains planar at full resolution. A non-empty image-relative region may intersect any number of
 tiles, while `TileSelection` resolves to exactly one checked SIZ tile rectangle
 clipped to the image. Region and tile selection are mutually exclusive;
 `All` and component zero, full and zero-discard resolution, and unlimited and
@@ -1031,7 +1033,13 @@ The project-authored non-zero-origin fixture encoder writes coherent SIZ
 geometry and derives clipped packet and absolute code-block topology before
 encoding. Its odd 131-by-99 image uses distinct image and tile origins, clipped
 first and final tiles, and exercises the same slice and positioned-source
-routes. Unaligned origins or extents, tile origins beyond the image origin,
+routes. `crates/emuella-j2k-test-support/tests/multitile_plt.rs` encodes the
+zero-origin profile with the project's own multi-tile encoder. It derives each
+tile's packet lengths from the parsed code-block ranges and inserts one PLT
+segment per tile-part. Regions, tile selection, discovery, and slice and
+positioned-source preparation must then give the same samples with and without
+PLT. PLT lengths that stop short of the payload, or that sum to it but split
+packets elsewhere, are refused. Unaligned origins or extents, tile origins beyond the image origin,
 reduction, signed or higher-precision samples, subsampling, MCT, irreversible
 9/7, extra layers, progression changes, coding or quantisation overrides, ROI,
 packet relocation, inline markers, fragmented tile parts and interleaved

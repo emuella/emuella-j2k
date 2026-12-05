@@ -365,10 +365,12 @@ impl<'a> Encoder<'a> {
         self.raw_free = 8;
     }
 
-    /// Code `decision` in context `context_label` (C.2's ENCODE). Past the common case (an
-    /// MPS leaving A at 0x8000 or more), which sub-interval is kept, whether C moves, and the
-    /// context's next state are chosen without branches, since those decisions are as
-    /// unforeseeable to a predictor as to the coder.
+    /// Code `decision` in context `context_label` (ENCODE, ISO/IEC 15444-1:2024 C.2).
+    ///
+    /// Past the common case (an MPS leaving A at 0x8000 or more), the coder chooses
+    /// which sub-interval to keep, whether C moves, and the context's next state
+    /// without branches. A branch predictor can foresee those decisions no better
+    /// than the coder can.
     #[inline(always)]
     pub(super) fn write_bit(&mut self, context_label: u8, decision: u32) {
         let context_index = usize::from(context_label);
@@ -469,8 +471,11 @@ impl<'a> Encoder<'a> {
         }
     }
 
-    /// C.2's RENORME: A and C doubled until A is 0x8000 or more, a byte out each time the
-    /// countdown runs out; as many doublings at once as reach that or the end.
+    /// RENORME (ISO/IEC 15444-1:2024 C.2).
+    ///
+    /// Doubles A and C until A is 0x8000 or more, emitting a byte each time the
+    /// countdown runs out. It applies as many doublings at once as reach that
+    /// point or the next byte emission.
     #[inline(always)]
     fn renormalize(&mut self) {
         let mut shifts = self.interval.leading_zeros().saturating_sub(16);
