@@ -335,9 +335,13 @@ class WorkerTests(unittest.TestCase):
 
                     if "timeout.j2k" in sys.argv[2]:
                         time.sleep(2)
-                    # Report the route by whether every component was decoded.
-                    route = ("general-part1" if "--all-components" in sys.argv
-                             else "profile-scoped")
+                    # Report the route by the comparison flags the runner sent.
+                    if "--all-components" in sys.argv:
+                        route = "general-part1"
+                    elif "--before-component-transform" in sys.argv:
+                        route = "partial-profile-scoped"
+                    else:
+                        route = "profile-scoped"
                     print(f"component=0 route={route} width=2 height=2 samples=4 "
                           "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
                           "mean_squared_error_limit=0 passed=true")
@@ -349,9 +353,12 @@ class WorkerTests(unittest.TestCase):
             case = comparison_case()
             result = runner.run_case(codec, root, case, 0.5)
             self.assertTrue(result.passed)
-            self.assertEqual(result.route, "profile-scoped")
+            # Class 0 compares the codestream component; Class 1 the image's.
+            self.assertEqual(result.route, "partial-profile-scoped")
             class1 = runner.dataclasses.replace(case, compliance_class="1")
             self.assertEqual(runner.run_case(codec, root, class1, 0.5).route, "general-part1")
+            class1hf = runner.dataclasses.replace(case, compliance_class="1HF")
+            self.assertFalse(class1hf.before_component_transform)
             timed = runner.dataclasses.replace(case, input="files/timeout.j2k")
             with self.assertRaisesRegex(runner.RunnerError, "finite timeout"):
                 runner.run_case(codec, root, timed, 0.1)

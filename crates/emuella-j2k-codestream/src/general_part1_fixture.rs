@@ -775,6 +775,115 @@ pub fn encode(spec: &SyntheticSpec, components: &[SyntheticComponent]) -> Vec<u8
 
 /// Level-shifted samples of one tile, through the tile's component transform
 /// and each component's forward wavelet transform.
+/// The image-components a decode of `encode(spec, components)` returns with
+/// `discard_levels` resolution levels discarded, as level-shifted sample
+/// values before clamping, one raster plane per component over its reduced
+/// image-component (B-14).
+///
+/// Each tile-component contributes the LL band left by `discard_levels`
+/// levels of the forward transform (F.4), placed at its reduced bounds. With
+/// `before_component_transform`, a tile's forward component transform is
+/// applied first, so components 0 to 2 are the codestream components the
+/// inverse transform would take as input (G.1); otherwise every component is
+/// transformed on its own. The 5-3 transform is lossless, so a decode of a
+/// 5-3 component must equal its plane exactly when the codestream is not
+/// truncated; a 9-7 plane is unquantised and unrounded.
+pub fn reduced_reference(
+    spec: &SyntheticSpec,
+    components: &[SyntheticComponent],
+    discard_levels: u8,
+    before_component_transform: bool,
+) -> Vec<Vec<f64>> {
+    let image_rects: Vec<Rect> = (0..components.len())
+        .map(|index| spec.component_rect(index))
+        .collect();
+    let shifted: Vec<Vec<i32>> = components
+        .iter()
+        .zip(&image_rects)
+        .map(|(component, rect)| {
+            assert_eq!(component.samples.len() as u64, rect.width() * rect.height());
+            let shift = if component.signed {
+                0
+            } else {
+                1_i64 << (component.bits_per_sample - 1)
+            };
+            component
+                .samples
+                .iter()
+                .map(|value| i32::try_from(value - shift).expect("level-shifted sample fits i32"))
+                .collect()
+        })
+        .collect();
+    let scale = 1_u64 << discard_levels;
+    let reduce = |rect: Rect| Rect {
+        x0: rect.x0.div_ceil(scale),
+        y0: rect.y0.div_ceil(scale),
+        x1: rect.x1.div_ceil(scale),
+        y1: rect.y1.div_ceil(scale),
+    };
+    let mut outputs: Vec<Vec<f64>> = image_rects
+        .iter()
+        .map(|rect| vec![0.0; (reduce(*rect).width() * reduce(*rect).height()) as usize])
+        .collect();
+    for plan in tile_plans(spec, components.len()) {
+        let tile = &plan.spec;
+        let rects: Vec<Rect> = (0..shifted.len())
+            .map(|component| tile.component_rect(component))
+            .collect();
+        let mut planes: Vec<Vec<i32>> = shifted
+            .iter()
+            .zip(&image_rects)
+            .zip(&rects)
+            .map(|((plane, image), rect)| {
+                let stride = image.width() as usize;
+                let mut samples = Vec::new();
+                for y in rect.y0..rect.y1 {
+                    let start = (y - image.y0) as usize * stride + (rect.x0 - image.x0) as usize;
+                    samples.extend_from_slice(&plane[start..start + rect.width() as usize]);
+                }
+                samples
+            })
+            .collect();
+        let mut real: Vec<Vec<f64>> = planes
+            .iter()
+            .map(|plane| plane.iter().map(|value| f64::from(*value)).collect())
+            .collect();
+        if before_component_transform && tile.component_transform {
+            if plan.components[0].irreversible {
+                forward_irreversible_component_transform(&mut real);
+            } else {
+                forward_reversible_component_transform(&mut planes);
+            }
+        }
+        for (component, coding) in plan.components.iter().enumerate() {
+            assert!(discard_levels <= coding.decomposition_levels);
+            let rect = rects[component];
+            let low = if coding.irreversible {
+                forward_dwt(&real[component], rect, discard_levels, analyse_9_7).remove(0)
+            } else {
+                let band =
+                    forward_dwt(&planes[component], rect, discard_levels, analyse_5_3).remove(0);
+                Band {
+                    kind: band.kind,
+                    rect: band.rect,
+                    data: band.data.iter().map(|value| f64::from(*value)).collect(),
+                }
+            };
+            assert_eq!(low.rect, reduce(rect));
+            let plane_rect = reduce(image_rects[component]);
+            let stride = plane_rect.width() as usize;
+            let width = low.rect.width() as usize;
+            for (row, y) in (low.rect.y0..low.rect.y1).enumerate() {
+                let start =
+                    (y - plane_rect.y0) as usize * stride + (low.rect.x0 - plane_rect.x0) as usize;
+                outputs[component][start..start + width]
+                    .copy_from_slice(&low.data[row * width..(row + 1) * width]);
+            }
+        }
+    }
+    outputs
+}
+
 fn tile_bands(
     plan: &TilePlan,
     shifted: &[Vec<i32>],

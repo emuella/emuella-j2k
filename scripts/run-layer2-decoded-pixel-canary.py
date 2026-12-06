@@ -93,6 +93,12 @@ class ComparisonCase:
         """Whether the worker compares a decoded image component (B.2.5)."""
         return self.compliance_class in ALL_COMPONENT_CLASSES
 
+    @property
+    def before_component_transform(self) -> bool:
+        """Whether the worker compares the codestream component before the
+        inverse component transform (Class 0, B.2.3.1.2)."""
+        return self.compliance_class == "0"
+
 
 @dataclasses.dataclass(frozen=True)
 class ComparisonSelection:
@@ -550,6 +556,7 @@ def run_case(
         "--component",
         str(case.component),
         *(["--all-components"] if case.all_components else []),
+        *(["--before-component-transform"] if case.before_component_transform else []),
         "--output-window" if case.output_window else "--full-component",
         "--resolution-reduction",
         str(case.resolution_reduction),
