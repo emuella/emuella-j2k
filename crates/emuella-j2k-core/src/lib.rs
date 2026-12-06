@@ -4975,6 +4975,37 @@ impl SampleFormat {
         byte_order: Some(SampleEndian::Big),
     };
 
+    pub const U32_LE: Self = Self {
+        bits_per_sample: 32,
+        signed: false,
+        byte_order: Some(SampleEndian::Little),
+    };
+
+    pub const U32_BE: Self = Self {
+        bits_per_sample: 32,
+        signed: false,
+        byte_order: Some(SampleEndian::Big),
+    };
+
+    pub const I32_LE: Self = Self {
+        bits_per_sample: 32,
+        signed: true,
+        byte_order: Some(SampleEndian::Little),
+    };
+
+    pub const I32_BE: Self = Self {
+        bits_per_sample: 32,
+        signed: true,
+        byte_order: Some(SampleEndian::Big),
+    };
+
+    /// Storage bytes per sample: the precision rounded up to whole bytes, so
+    /// 17- to 24-bit samples take three bytes and 25- to 32-bit samples four.
+    /// A signed sample is sign-extended to its storage width.
+    pub const fn bytes_per_sample(self) -> usize {
+        (self.bits_per_sample as usize).div_ceil(8)
+    }
+
     /// Construct a one-byte sample descriptor (1–8 bits).
     ///
     /// # Errors
@@ -20298,8 +20329,8 @@ mod ht_lossy_tests;
 mod general_part1_tests {
     use super::*;
     use codestream::general_part1_fixture::{
-        SyntheticPacketHeaders, SyntheticSpec, SyntheticTileOverride, SyntheticTilePartOrder,
-        encode, synthetic_component,
+        SyntheticComponent, SyntheticPacketHeaders, SyntheticSpec, SyntheticTileOverride,
+        SyntheticTilePartOrder, encode, synthetic_component, synthetic_component_around_centre,
     };
 
     fn fixture() -> (Vec<u8>, Vec<Vec<u8>>) {
@@ -20422,7 +20453,7 @@ mod general_part1_tests {
             let peak = plane
                 .iter()
                 .zip(&component.samples)
-                .map(|(decoded, original)| (i32::from(*decoded) - original).abs())
+                .map(|(decoded, original)| (i64::from(*decoded) - original).abs())
                 .max()
                 .unwrap();
             assert!(peak <= 1, "peak error {peak}");
@@ -20440,6 +20471,161 @@ mod general_part1_tests {
             ),
             "{interleaved:?}"
         );
+    }
+
+    /// The expected native plane: `div_ceil(8)` little-endian bytes per
+    /// sample, sign-extended for a signed component.
+    fn wide_plane(component: &SyntheticComponent) -> Vec<u8> {
+        let bytes = usize::from(component.bits_per_sample.div_ceil(8));
+        component
+            .samples
+            .iter()
+            .flat_map(|value| value.to_le_bytes()[..bytes].to_vec())
+            .collect()
+    }
+
+    fn little_endian(bits_per_sample: u8, signed: bool) -> SampleFormat {
+        SampleFormat::with_byte_order(bits_per_sample, signed, Some(SampleEndian::Little)).unwrap()
+    }
+
+    #[test]
+    fn general_part1_decodes_wide_components_through_the_public_api() {
+        let mut spec = SyntheticSpec::new(23, 17);
+        spec.layers = 2;
+        spec.decomposition_levels = 2;
+        spec.component_qcc = true;
+        let components = vec![
+            synthetic_component(24, true, 23, 17, 1),
+            synthetic_component_around_centre(24, true, 20, 23, 17, 2),
+            synthetic_component(24, true, 23, 17, 3),
+        ];
+        let bytes = encode(&spec, &components);
+        let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
+        assert_eq!(metadata.support, SupportStatus::Supported);
+
+        let options = component_options(ComponentLayout::Planar);
+        let shape = decode_shape(&bytes, &options).unwrap();
+        assert_eq!(
+            (shape.width, shape.height, shape.output_components),
+            (23, 17, 3)
+        );
+        let image = decode(&bytes, &options).unwrap();
+        let planes = components.iter().map(wide_plane).collect::<Vec<_>>();
+        assert_eq!(image.data, ImageData::Planes(planes.clone()));
+        let formats = image
+            .component_info
+            .iter()
+            .map(|info| info.sample_format)
+            .collect::<Vec<_>>();
+        assert_eq!(formats, [little_endian(24, true); 3]);
+        assert_eq!(image.info.sample_format.bytes_per_sample(), 3);
+
+        // Caller-owned planes with padded rows.
+        let mut storage = formats
+            .iter()
+            .map(|format| vec![0x5a; (23 * format.bytes_per_sample() + 5) * 17])
+            .collect::<Vec<_>>();
+        let mut targets = storage
+            .iter_mut()
+            .zip(&formats)
+            .map(|(storage, format)| {
+                PlaneMut::new(storage, 23, 17, 23 * format.bytes_per_sample() + 5, *format).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let mut target = ImageViewMut::Planar {
+            info: &image.info,
+            planes: &mut targets,
+        };
+        decode_into(&bytes, &mut target, &options).unwrap();
+        for ((storage, plane), format) in storage.iter().zip(&planes).zip(&formats) {
+            let row = 23 * format.bytes_per_sample();
+            for (actual, expected) in storage.chunks_exact(row + 5).zip(plane.chunks_exact(row)) {
+                assert_eq!(&actual[..row], expected);
+                assert!(actual[row..].iter().all(|byte| *byte == 0x5a));
+            }
+        }
+    }
+
+    #[test]
+    fn sample_format_storage_widths_cover_every_part1_precision() {
+        for (format, bits, signed, order) in [
+            (SampleFormat::U32_LE, 32, false, SampleEndian::Little),
+            (SampleFormat::U32_BE, 32, false, SampleEndian::Big),
+            (SampleFormat::I32_LE, 32, true, SampleEndian::Little),
+            (SampleFormat::I32_BE, 32, true, SampleEndian::Big),
+        ] {
+            assert_eq!(
+                format,
+                SampleFormat::with_byte_order(bits, signed, Some(order)).unwrap()
+            );
+            assert_eq!(format.bytes_per_sample(), 4);
+        }
+        for (bits, bytes) in [
+            (1, 1),
+            (8, 1),
+            (9, 2),
+            (16, 2),
+            (17, 3),
+            (24, 3),
+            (25, 4),
+            (32, 4),
+            (38, 5),
+        ] {
+            let order = (bits > 8).then_some(SampleEndian::Little);
+            let format = SampleFormat::with_byte_order(bits, false, order).unwrap();
+            assert_eq!(format.bytes_per_sample(), bytes, "{bits} bits");
+        }
+    }
+
+    #[test]
+    fn general_part1_interleaves_wide_components_and_refuses_beyond_thirty_two_bits() {
+        let mut spec = SyntheticSpec::new(19, 11);
+        spec.layers = 2;
+        spec.decomposition_levels = 1;
+        spec.component_transform = true;
+        let components = (1..=3)
+            .map(|seed| synthetic_component_around_centre(32, false, 27, 19, 11, seed))
+            .collect::<Vec<_>>();
+        let bytes = encode(&spec, &components);
+        let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
+        assert_eq!(metadata.support, SupportStatus::Supported);
+        let options = component_options(ComponentLayout::Interleaved);
+        let shape = decode_shape(&bytes, &options).unwrap();
+        assert_eq!(shape.sample_format, SampleFormat::U32_LE);
+        let image = decode(&bytes, &options).unwrap();
+        assert_eq!(image.info.sample_format, SampleFormat::U32_LE);
+        let planes = components.iter().map(wide_plane).collect::<Vec<_>>();
+        let expected = (0..19 * 11)
+            .flat_map(|index| {
+                planes
+                    .iter()
+                    .flat_map(move |plane| plane[index * 4..index * 4 + 4].to_vec())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(image.data, ImageData::Interleaved(expected));
+
+        // SIZ precision 33 and 38 stay outside every route.
+        let ssiz = codestream::parse(&bytes)
+            .unwrap()
+            .markers
+            .iter()
+            .find(|segment| segment.marker.code() == 0xff51)
+            .unwrap()
+            .offset
+            + 40;
+        for precision in [33_u8, 38] {
+            let mut wide = bytes.clone();
+            for component in 0..3 {
+                wide[ssiz + 3 * component] = precision - 1;
+            }
+            let metadata = inspect(&wide, &InspectOptions::default()).unwrap();
+            assert_ne!(metadata.support, SupportStatus::Supported);
+            let result = decode(&wide, &component_options(ComponentLayout::Planar));
+            assert!(
+                matches!(result, Err(J2kError::Unsupported { .. })),
+                "{result:?}"
+            );
+        }
     }
 
     #[test]
