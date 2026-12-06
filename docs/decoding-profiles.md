@@ -19,8 +19,11 @@ count, no component transform or the matching RCT or ICT, main- and
 tile-header COD, COC, QCD, QCC and POC (one coding style per tile), packet
 headers inline or in PPM or PPT segments, any progression order, default or
 explicit precincts, any layer count, SOP/EPH and every Part 1 code-block
-style. Subsampled or offset components are returned as
-planar native planes with their own origins and dimensions. Only full-image
+style, including tiles in which a component, or every component, holds no
+samples. Subsampled or offset components are returned as
+planar native planes with their own origins and dimensions. RPCL and PCRL
+progression over a component whose sampling separation is not a power of
+two is not yet decoded. Only full-image
 `DecodeMode::Components` requests are served, for all or selected components;
 rendered output, JP2-wrapped inputs and quality-layer limits beyond the
 existing single-layer rule remain unsupported for these inputs. Partial

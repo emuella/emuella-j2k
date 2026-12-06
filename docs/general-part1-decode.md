@@ -39,7 +39,7 @@ current envelope is:
 |---|---|
 | Codestream | Classic Part 1; Part 2 capabilities and HT refused |
 | Tiling | Any tile grid at any image and tile origin; any number of tile-parts per tile in TPsot order, interleaved between tiles, with TNsot exact or zero (A.4.2, pages 39–40) |
-| Components | Any count, any sampling separation, signed or unsigned, 1 to 16 bits |
+| Components | Any count, any sampling separation, signed or unsigned, 1 to 16 bits; a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
 | Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count |
 | Component transform | None, or the transform that matches the wavelet (RCT with 5-3, ICT with 9-7) on components 0 to 2 |
 | Coding style | Main- and tile-header COD and COC with the A.6 precedence; each tile may differ, but within one tile every component must resolve to the same style |
@@ -53,9 +53,11 @@ current envelope is:
 
 Refusals are typed. Region-of-interest scaling (RGN), coding styles that
 differ between the components of one tile, scalar quantisation with the 5-3
-transform, no quantisation with the 9-7 transform, tile-components that hold
-no samples, tiles with no tile-parts, and precision above 16 bits return
-`Unsupported` naming the construct. Structural violations the standard
+transform, no quantisation with the 9-7 transform, image-components that
+hold no samples, tiles with no tile-parts, and precision above 16 bits return
+`Unsupported` naming the construct. One gap remains in the shared walker:
+RPCL and PCRL progression over a component whose sampling separation is not
+a power of two is refused as invalid input, although the standard permits it. Structural violations the standard
 forbids, such as zero quality layers, a zero sampling separation, a zero
 precinct exponent above resolution zero, a component transform over fewer
 than three components or over components 0 to 2 with unequal precision or
@@ -77,6 +79,12 @@ tile-part (A.7.4 and A.7.5, pages 59–60), and counts SOP sequence numbers per
 tile across its tile-parts (A.8.1, pages 60–61). For the general path the
 walker takes each tile's component styles and quantisation from the resolved
 effective header state.
+A tile-component with no samples, like an empty resolution, has no precincts
+and so no packets (B.6, equation B-16, pages 86–87). A progression volume
+whose packets in a tile all fall in such tile-components or resolutions
+schedules nothing there; the general walker skips it, while the profile
+routes keep refusing it. A tile-part with no packet headers has a zero Nppm
+(A.7.4, pages 59–60), and a PPM segment may end just after that field.
 Profile routes grant the walker narrow precinct-grid permissions; the general
 admission grants a dedicated permission instead, and the walker's precinct
 topology validates every grid it then walks.
@@ -106,7 +114,8 @@ quantisation, progression and component transform. Its tile-components are
 then stitched into image-component planes on each component's grid (B.2 and
 B.3, equations B-12 and B-13, pages 79–82): a tile-component lands at its
 offset from the image-component origin, so tiles fill each plane exactly
-once. Planar output reports per-component origins and dimensions, and
+once. A tile-component with no samples has no place in the plane and
+contributes nothing. Planar output reports per-component origins and dimensions, and
 interleaved output is refused when they differ from the image.
 
 ## Limits
@@ -127,7 +136,8 @@ interleaved output is refused when they differ from the image.
 |---|---|
 | 1 | This document; single-tile 5-3 admission and decode |
 | 2 | Irreversible 9-7 with the irreversible component transform, any origin, subsampling |
-| 3 | Multiple tiles and tile-parts, PPM, PPT and tile-header markers (current envelope, above) |
+| 3 | Multiple tiles and tile-parts, PPM, PPT and tile-header markers |
+| 3b | Tile-components with no samples in any tile grid (current envelope, above) |
 | 4 | RGN max-shift and heterogeneous COC and QCC |
 | 5 | Precision above 16 bits, up to 32-bit samples |
 | 6 | Qualification against the reviewed conformance evidence |
@@ -141,7 +151,8 @@ the `test-fixtures` feature, that writes codestreams with every admitted
 construct: tile grids at any origin, tile-parts in tile-major or interleaved
 order with exact or zero TNsot, packet headers in the bit stream or in PPM or
 PPT segments, tile-header COD, COC, QCD, QCC and POC, each progression
-order, main-header POC volumes, default
+order, main-header POC volumes, tile-components and whole tiles with no
+samples, POC volumes that schedule no packet in some tile, default
 and explicit precincts, code-block contributions split across several quality
 layers, SOP and EPH, each code-block style bit, main-header QCC and COC, odd
 image and tile origins, one-sample rows and columns at odd coordinates,
@@ -149,10 +160,9 @@ subsampled components, the reversible and irreversible transforms with
 derived and expounded quantisation, and both component transforms. The
 encoder applies the informative forward procedures of Annex F, F.4, on
 absolute coordinates. Reversible decodes must equal the encoder's input
-exactly, and irreversible decodes must stay within one sample of it, so no
-external codec is used as an oracle; the one exception is the irreversible
-component transform over small tiles, where the encoder's quantisation leaves
-up to two sample values of error. Refusal tests cover each staged construct,
+exactly, and irreversible decodes, including those through the irreversible
+component transform, must stay within one sample value of it, so no external
+codec is used as an oracle. Refusal tests cover each staged construct,
 and truncation, tile-part order, TNsot and damage tests confirm the path fails
 closed.
 
@@ -160,8 +170,8 @@ closed.
 
 ISO/IEC 15444-1:2024, retrieval revision
 `34e5d1639b9f121807e620c001893ca9d2c8f977`: Annex A, A.4.2, A.6.1–A.6.6,
-A.7.4, A.7.5 and A.8 (PDF pages 39–61); Annex B, B.2, B.3 and B.6–B.12 (pages
-79–100); Annex E, E.1
+A.7.4, A.7.5 and A.8 (PDF pages 39–61); Annex B, B.2, B.3 and B.6–B.12,
+including equations B-12 and B-16 (pages 79–100); Annex E, E.1
 (pages 129–130); Annex F, F.3 (pages 132–143) and the informative F.4 (pages
 143–153) used by the test encoder; Annex G, G.1.2, G.2 and G.3 (pages
 153–155).

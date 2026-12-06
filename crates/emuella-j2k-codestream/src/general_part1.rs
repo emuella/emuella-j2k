@@ -187,15 +187,11 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
         if let Some(state) = &state {
             tile_component_quantization(state, rect.tile_index, &styles)?;
         }
+        // A tile-component may hold no samples (B-12); it then has no
+        // precincts and no packets (B-16, B.6). The topology still validates
+        // its geometry here so that admission and decode agree.
         for index in 0..siz.component_count() {
-            let topology = Part1PrecinctTopology::new(siz, rect, index, coding_style)?;
-            if topology.tile_component.width() == 0 || topology.tile_component.height() == 0 {
-                return Err(general_unsupported(
-                    Some(Marker::Siz),
-                    UnsupportedConstruct::PacketDecode,
-                    "the general Part 1 path does not yet admit tiles in which a component has no samples",
-                ));
-            }
+            Part1PrecinctTopology::new(siz, rect, index, coding_style)?;
         }
         tiles.push(GeneralPart1Tile { rect, coding_style });
     }
@@ -587,12 +583,19 @@ fn decode_admitted(
                 .find(|(decoded, _)| decoded == index)
                 .map(|(_, samples)| samples)
                 .ok_or(CodestreamError::SizeOverflow)?;
+            let Some(placement) = tile_component_placement(codestream, tile.rect, component)?
+            else {
+                if !samples.is_empty() {
+                    return Err(CodestreamError::SizeOverflow);
+                }
+                continue;
+            };
             let (stride, _) = image_component_dimensions(siz, component);
             stitch_tile_sample_plane(
                 plane,
                 usize::try_from(stride).map_err(|_| CodestreamError::SizeOverflow)?,
                 sample_bytes(component),
-                component_tile_rect(codestream, tile.rect, component)?,
+                placement,
                 samples,
             )?;
         }
@@ -628,6 +631,48 @@ fn decode_admitted(
         signed: first.signed,
         components: decoded,
     })
+}
+
+/// Where a tile-component lands in its image-component plane, or `None` when
+/// it holds no samples. Equation B-12 leaves a tile-component of a non-empty
+/// image-component empty when the tile spans no multiple of the component's
+/// separation in some direction; it then has no precincts at any resolution
+/// (B-16), so it has no packets (B.6) and contributes nothing to the plane.
+fn tile_component_placement(
+    codestream: &Codestream,
+    tile: TileRect,
+    component: &ComponentParameters,
+) -> Result<Option<TileRect>> {
+    let siz = &codestream.siz;
+    let spans_samples = |origin: u32, offset: u32, length: u32, separation: u8| {
+        let start = origin
+            .checked_add(offset)
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let end = start
+            .checked_add(length)
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let separation = u32::from(separation);
+        if separation == 0 {
+            return Err(CodestreamError::SizeOverflow);
+        }
+        Ok(end.div_ceil(separation) > start.div_ceil(separation))
+    };
+    let wide = spans_samples(
+        siz.image_origin_x,
+        tile.x,
+        tile.width,
+        component.horizontal_separation,
+    )?;
+    let high = spans_samples(
+        siz.image_origin_y,
+        tile.y,
+        tile.height,
+        component.vertical_separation,
+    )?;
+    if !wide || !high {
+        return Ok(None);
+    }
+    component_tile_rect(codestream, tile, component).map(Some)
 }
 
 /// Packed bytes per sample in the output planes.
@@ -1401,17 +1446,190 @@ mod tests {
         ));
     }
 
+    /// Per tile, how many tile-components hold no samples (B-12).
+    fn empty_tile_components(bytes: &[u8]) -> Vec<usize> {
+        let codestream = parse(bytes).unwrap();
+        tile_rects(&codestream)
+            .unwrap()
+            .into_iter()
+            .map(|rect| {
+                codestream
+                    .siz
+                    .components
+                    .iter()
+                    .filter(|component| {
+                        tile_component_placement(&codestream, rect, component)
+                            .unwrap()
+                            .is_none()
+                    })
+                    .count()
+            })
+            .collect()
+    }
+
     #[test]
-    fn tile_components_without_samples_are_refused() {
+    fn edge_tile_components_without_samples_round_trip() {
         // The last tile row covers one reference-grid row at an odd
         // coordinate, so a component with vertical separation 2 has no
-        // samples there (B-12, B-16).
-        let mut spec = tiled(base(), (9, 13));
-        spec.image_origin = (13, 11);
-        spec.tile_origin = (5, 0);
-        spec.sampling = vec![(1, 1), (1, 2)];
-        let bytes = encode(&spec, &components(&spec, &[(8, false), (8, false)]));
-        assert_refused(&bytes, UnsupportedConstruct::PacketDecode);
+        // samples there, although its image-component has (B-12, B-16).
+        for irreversible in [false, true] {
+            for (index, order) in ORDERS.into_iter().enumerate() {
+                let mut spec = tiled(base(), (9, 13));
+                spec.irreversible = irreversible;
+                spec.image_origin = (13, 11);
+                spec.tile_origin = (5, 0);
+                spec.sampling = vec![(1, 1), (1, 2)];
+                spec.progression = order;
+                spec.sop = index % 2 == 0;
+                spec.eph = index % 3 == 0;
+                if index % 2 == 1 {
+                    explicit_precincts(&mut spec);
+                }
+                let bytes = assert_round_trip(&spec, &[(8, false), (8, false)]);
+                let empty = empty_tile_components(&bytes);
+                assert_eq!(empty.iter().filter(|count| **count == 1).count(), 5);
+                assert!(empty.iter().all(|count| *count <= 1));
+            }
+        }
+    }
+
+    #[test]
+    fn interior_tile_components_without_samples_round_trip() {
+        // One-column tiles leave a component with horizontal separation 2
+        // empty in every tile at an odd x, and one-row tiles leave a
+        // component with vertical separation 4 empty in three rows of
+        // every four, throughout the grid rather than only at its edge.
+        for irreversible in [false, true] {
+            for (tile_size, sampling) in [
+                ((1, 5), vec![(1, 1), (2, 1), (2, 2)]),
+                ((7, 1), vec![(4, 4), (1, 1), (1, 4)]),
+            ] {
+                for (index, order) in ORDERS.into_iter().enumerate() {
+                    let mut spec = tiled(SyntheticSpec::new(11, 9), tile_size);
+                    spec.irreversible = irreversible;
+                    spec.image_origin = (2, 1);
+                    spec.tile_origin = (2, 1);
+                    spec.decomposition_levels = 2;
+                    spec.layers = 2;
+                    spec.sampling = sampling.clone();
+                    spec.progression = order;
+                    if index % 2 == 1 {
+                        spec.precincts = Some(vec![(1, 1), (2, 1), (2, 2)]);
+                    }
+                    let bytes = assert_round_trip(&spec, &[(8, false), (10, true), (7, false)]);
+                    let empty = empty_tile_components(&bytes);
+                    assert!(empty.contains(&2), "{empty:?}");
+                    assert!(empty.contains(&0), "{empty:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn poc_volumes_confined_to_empty_tile_components_round_trip() {
+        // The first volume names only component 1, which has no samples in
+        // the one-column tiles at odd x, so it schedules no packet there
+        // (B.6, B-16); the second volume then schedules the rest.
+        for irreversible in [false, true] {
+            let mut spec = tiled(SyntheticSpec::new(8, 6), (1, 6));
+            spec.irreversible = irreversible;
+            spec.image_origin = (2, 0);
+            spec.tile_origin = (2, 0);
+            spec.decomposition_levels = 2;
+            spec.layers = 2;
+            spec.sampling = vec![(1, 1), (2, 1)];
+            spec.pocs = vec![
+                SyntheticPoc {
+                    resolution_start: 0,
+                    component_start: 1,
+                    layer_end: 2,
+                    resolution_end: 3,
+                    component_end: 2,
+                    progression: ProgressionOrder::Lrcp,
+                },
+                SyntheticPoc {
+                    resolution_start: 0,
+                    component_start: 0,
+                    layer_end: 2,
+                    resolution_end: 3,
+                    component_end: 2,
+                    progression: ProgressionOrder::Rpcl,
+                },
+            ];
+            let bytes = assert_round_trip(&spec, &[(8, false), (8, true)]);
+            let empty = empty_tile_components(&bytes);
+            assert!(empty.contains(&1), "{empty:?}");
+        }
+    }
+
+    #[test]
+    fn tiles_whose_components_all_lack_samples_round_trip() {
+        // Every component has horizontal separation 2, so one-column tiles
+        // at odd x hold no samples in any component and carry no packets at
+        // all, across tile-parts and packed packet headers.
+        for headers in [
+            SyntheticPacketHeaders::InBitStream,
+            SyntheticPacketHeaders::Ppm,
+            SyntheticPacketHeaders::Ppt,
+        ] {
+            for (parts, order, unspecified) in [
+                (1, SyntheticTilePartOrder::TileMajor, false),
+                (2, SyntheticTilePartOrder::Interleaved, true),
+            ] {
+                let mut spec = tiled(SyntheticSpec::new(9, 6), (1, 4));
+                spec.image_origin = (1, 1);
+                spec.tile_origin = (1, 0);
+                spec.decomposition_levels = 1;
+                spec.layers = 2;
+                spec.sampling = vec![(2, 1), (2, 2)];
+                spec.packet_headers = headers;
+                spec.tile_parts = parts;
+                spec.tile_part_order = order;
+                spec.unspecified_tile_part_counts = unspecified;
+                spec.sop = true;
+                spec.eph = true;
+                let bytes = assert_round_trip(&spec, &[(8, false), (9, true)]);
+                let empty = empty_tile_components(&bytes);
+                assert!(empty.contains(&2), "{empty:?}");
+                assert_eq!(
+                    sot_offsets(&bytes).len(),
+                    spec.tile_grid_count() * usize::from(parts)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn component_transform_skips_tiles_where_its_components_lack_samples() {
+        // Components 0 to 2 share separation 2, so they are empty together
+        // in one-column tiles at odd x, where only component 3 has samples
+        // and the component transform has nothing to invert (G.2, G.3).
+        for irreversible in [false, true] {
+            let mut spec = tiled(SyntheticSpec::new(10, 7), (1, 7));
+            spec.irreversible = irreversible;
+            spec.component_transform = true;
+            spec.image_origin = (3, 2);
+            spec.tile_origin = (3, 0);
+            spec.decomposition_levels = 1;
+            spec.sampling = vec![(2, 1), (2, 1), (2, 1), (1, 1)];
+            let formats = [(8, false), (8, false), (8, false), (6, true)];
+            let bytes = assert_round_trip(&spec, &formats);
+            let empty = empty_tile_components(&bytes);
+            assert!(empty.contains(&3), "{empty:?}");
+
+            let originals = components(&spec, &formats);
+            for selection in [&[3_u16, 1][..], &[2], &[3]] {
+                let decoded = decode_general_part1(&bytes, Some(selection), None).unwrap();
+                for (decoded, index) in decoded.components.iter().zip(selection) {
+                    assert_matches(
+                        &spec,
+                        decoded,
+                        &originals[usize::from(*index)],
+                        &alloc::format!("component {index}"),
+                    );
+                }
+            }
+        }
     }
 
     #[test]

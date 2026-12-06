@@ -33984,7 +33984,11 @@ impl PpmHeaderLayout {
                 .is_some_and(|boundary| *boundary <= end)
             {
                 let boundary = raw_segment_ends[segment_cursor];
-                if boundary <= cursor {
+                // A segment may end just after an Nppm of zero: that
+                // tile-part has no packet headers, and Nppm may be zero
+                // (A.7.4). Otherwise it must not end within or just after
+                // an Nppm field.
+                if boundary < cursor || (boundary == cursor && header_len != 0) {
                     return Err(invalid(
                         Some(ppm_segments[segment_cursor].offset),
                         Some(Marker::Ppm),
@@ -35480,7 +35484,7 @@ fn parse_default_precinct_packets_in_scope(
         .tile_part_order_positions(tile_rect.tile_index)
         .len()
         .checked_sub(1);
-    let scheduled_packet_count = visit_progression_volumes(
+    let scheduled_packet_count = visit_progression_volumes_with(
         &codestream.siz,
         tile_rect.tile_index,
         (
@@ -35495,6 +35499,11 @@ fn parse_default_precinct_packets_in_scope(
         &component_styles,
         &component_topologies,
         &progression_volumes,
+        if general_part1 {
+            EmptyVolumeDomain::Skip
+        } else {
+            EmptyVolumeDomain::Refuse
+        },
         |scheduled| {
             let packet_cursor = scheduled.key;
             let packet_start = body_offset;
@@ -36866,11 +36875,42 @@ mod packed_packet_header_tests {
             contributions(&ppm_with_empty_first_tile_part(false)),
             expected
         );
+        // Nppm may be zero (A.7.4), so a series whose last collection is
+        // empty parses. Here the packet headers sit in the collection of the
+        // empty first tile-part, and the walk refuses them.
         let misassigned = ppm_with_empty_first_tile_part(true);
+        parse(&misassigned).unwrap();
         assert!(matches!(
-            parse(&misassigned),
+            slice_contributions_result(&misassigned),
             Err(CodestreamError::InvalidMarker {
                 marker: Some(Marker::Ppm),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn ppm_segments_end_after_an_nppm_only_when_it_is_zero() {
+        // Split the one PPM segment just after its first Nppm: the segment
+        // then ends before the packet headers that Nppm counts begin. EPH
+        // makes the second segment at least as long as an Nppm field.
+        let mut codestream = packed_fixture(PacketHeaderSourceKind::Ppm, false, true);
+        let ppm = find_marker(&codestream, 0, Marker::Ppm).unwrap();
+        let end = ppm + 2 + usize::from(read_u16(&codestream, ppm + 2).unwrap());
+        assert_ne!(read_u32(&codestream, ppm + 5).unwrap(), 0);
+        let mut first = alloc::vec![0_u8];
+        first.extend_from_slice(&codestream[ppm + 5..ppm + 9]);
+        let mut second = alloc::vec![1_u8];
+        second.extend_from_slice(&codestream[ppm + 9..end]);
+        assert!(second.len() > 4);
+        let mut split = marker_segment(Marker::Ppm, &first);
+        split.extend_from_slice(&marker_segment(Marker::Ppm, &second));
+        codestream.splice(ppm..end, split);
+        assert!(matches!(
+            parse(&codestream),
+            Err(CodestreamError::InvalidMarker {
+                marker: Some(Marker::Ppm),
+                message: "PPM marker segment ends inside an Nppm field",
                 ..
             })
         ));
@@ -39636,6 +39676,20 @@ fn progression_spatial_precincts(
     Ok(positions)
 }
 
+/// How a progression volume whose actual domain in the tile holds no packet
+/// is treated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EmptyVolumeDomain {
+    /// Refuse it, as the profile-scoped routes do.
+    Refuse,
+    /// Skip it. A tile-component, or one of its resolutions, can have no
+    /// precincts and so no packets (B.6, B-16), so a volume confined to such
+    /// tile-components or resolutions schedules nothing in that tile. Only the
+    /// general Part 1 path admits such tiles.
+    Skip,
+}
+
+#[cfg(test)]
 fn visit_progression_volumes(
     siz: &SizMarker,
     tile: u16,
@@ -39644,6 +39698,31 @@ fn visit_progression_volumes(
     component_styles: &[CodingStyleMarker],
     topologies: &[Part1PrecinctTopology],
     volumes: &[ProgressionVolume],
+    visitor: impl FnMut(ScheduledPacket) -> Result<()>,
+) -> Result<usize> {
+    visit_progression_volumes_with(
+        siz,
+        tile,
+        tile_reference_origin,
+        layers,
+        component_styles,
+        topologies,
+        volumes,
+        EmptyVolumeDomain::Refuse,
+        visitor,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit_progression_volumes_with(
+    siz: &SizMarker,
+    tile: u16,
+    tile_reference_origin: (u64, u64),
+    layers: u16,
+    component_styles: &[CodingStyleMarker],
+    topologies: &[Part1PrecinctTopology],
+    volumes: &[ProgressionVolume],
+    empty_domain: EmptyVolumeDomain,
     mut visitor: impl FnMut(ScheduledPacket) -> Result<()>,
 ) -> Result<usize> {
     if component_styles.len() != topologies.len()
@@ -39792,7 +39871,19 @@ fn visit_progression_volumes(
                 }
             }
         }
-        if emitted == 0 {
+        let domain_has_packets = || {
+            topologies[usize::from(component_start)..usize::from(component_end)]
+                .iter()
+                .any(|topology| {
+                    topology
+                        .resolutions
+                        .iter()
+                        .skip(usize::from(volume.resolution_start))
+                        .take(usize::from(volume.resolution_end - volume.resolution_start))
+                        .any(|resolution| resolution.precinct_count > 0)
+                })
+        };
+        if emitted == 0 && (empty_domain == EmptyVolumeDomain::Refuse || domain_has_packets()) {
             return Err(invalid(
                 volume.marker_offset,
                 Some(Marker::Poc),
