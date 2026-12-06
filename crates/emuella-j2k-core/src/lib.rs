@@ -7101,7 +7101,7 @@ fn decode_impl(
 
     let metadata = inspect(input, &InspectOptions::default())?;
     validate_max_quality_layer_profile(input, &metadata, options)?;
-    requested_component_indices(&metadata, &options.requested_components)?;
+    requested_codestream_component_indices(input, &metadata, &options.requested_components)?;
     if options.allow_best_effort_backend_decode {
         validate_native_best_effort_decode_request(&metadata)?;
     }
@@ -7157,13 +7157,25 @@ fn decode_general_part1(
     metadata: &Metadata,
     options: &DecodeOptions,
 ) -> Result<Option<Image>> {
-    if !general_part1_component_decode_is_available(input, metadata, options)? {
+    if metadata.format != InputFormat::J2kCodestream || options.mode != DecodeMode::Components {
         return Ok(None);
     }
-    let indices = requested_component_indices(metadata, &options.requested_components)?;
-    let decoded =
-        codestream::decode_general_part1(input, Some(&indices), options.max_quality_layers)
-            .map_err(map_codestream_error)?;
+    // Parse and admit once for this route; the admission plan then drives
+    // the decode. Inspection, which runs first, still admits on its own.
+    let parsed = codestream::parse(input).map_err(map_codestream_error)?;
+    let Ok(admission) = codestream::plan_general_part1_codestream(input, &parsed) else {
+        return Ok(None);
+    };
+    let indices =
+        requested_codestream_component_indices(input, metadata, &options.requested_components)?;
+    let decoded = codestream::decode_general_part1_planned(
+        input,
+        &parsed,
+        &admission,
+        Some(&indices),
+        options.max_quality_layers,
+    )
+    .map_err(map_codestream_error)?;
     let component_info = part1_component_info(input, &options.requested_components, None)?;
     decoded_baseline_to_image_with_component_info_impl(decoded, options, Some(component_info), None)
         .map(Some)
@@ -7288,7 +7300,7 @@ pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape
 
     let metadata = inspect(input, &InspectOptions::default())?;
     validate_max_quality_layer_profile(input, &metadata, options)?;
-    requested_component_indices(&metadata, &options.requested_components)?;
+    requested_codestream_component_indices(input, &metadata, &options.requested_components)?;
     if options.allow_best_effort_backend_decode {
         validate_native_best_effort_decode_request(&metadata)?;
     }
@@ -7337,7 +7349,57 @@ pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape
 
     require_native_full_decode_coverage(input, &metadata, options)?;
 
+    if let Some(shape) = general_part1_mixed_format_decode_shape(input, &metadata, options)? {
+        return Ok(shape);
+    }
     decode_shape_from_metadata(&metadata, options)
+}
+
+/// Shape of a general Part 1 component request whose components differ in
+/// precision or signedness. Inspection leaves `Metadata::image` unset for
+/// such codestreams, since no single sample format describes them; the
+/// decoded image reports its first selected component's format, with each
+/// component's own format in its descriptor, so the shape does the same.
+fn general_part1_mixed_format_decode_shape(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+) -> Result<Option<DecodeShape>> {
+    if metadata.image.is_some()
+        || !general_part1_component_decode_is_available(input, metadata, options)?
+    {
+        return Ok(None);
+    }
+    let parsed = codestream::parse(input).map_err(map_codestream_error)?;
+    let indices =
+        requested_codestream_component_indices(input, metadata, &options.requested_components)?;
+    let info = part1_component_info(input, &ComponentSelection::Indices(indices.clone()), None)?;
+    let sample_format = info.first().ok_or_else(sample_size_overflow)?.sample_format;
+    // Interleaved output needs one sample format, as decode requires.
+    if options.target_layout == ComponentLayout::Interleaved
+        && info
+            .iter()
+            .any(|component| component.sample_format != sample_format)
+    {
+        return Err(unsupported(
+            UnsupportedFeature::ComponentLayout,
+            "interleaved output requires one sample format across the selected components",
+        ));
+    }
+    let output_components = u16::try_from(indices.len()).map_err(|_| sample_size_overflow())?;
+    let codestream_components = parsed.siz.component_count();
+    Ok(Some(DecodeShape {
+        width: parsed.image_width(),
+        height: parsed.image_height(),
+        codestream_components,
+        colour_channels: codestream_components,
+        output_components,
+        sample_format,
+        layout: options.target_layout,
+        byte_order: sample_format.byte_order,
+        color_model: component_decode_color_model(&options.requested_components, output_components),
+        mode: DecodeMode::Components,
+    }))
 }
 
 fn decode_owned_baseline(
@@ -14488,9 +14550,28 @@ fn requested_component_indices(
             "component selection requires image component metadata",
         )
     })?;
+    component_indices_within(image.components, components)
+}
 
+/// As [`requested_component_indices`], counting the components of a raw
+/// Part 1 codestream from SIZ when inspection reports no single image
+/// description because its components differ in precision or signedness.
+fn requested_codestream_component_indices(
+    input: &[u8],
+    metadata: &Metadata,
+    components: &ComponentSelection,
+) -> Result<Vec<u16>> {
+    if metadata.image.is_none() && metadata.format == InputFormat::J2kCodestream {
+        let parsed = codestream::parse(input).map_err(map_codestream_error)?;
+        return component_indices_within(parsed.siz.component_count(), components);
+    }
+    requested_component_indices(metadata, components)
+}
+
+/// Validate a component selection against `count` codestream components.
+fn component_indices_within(count: u16, components: &ComponentSelection) -> Result<Vec<u16>> {
     match components {
-        ComponentSelection::All => Ok((0..image.components).collect()),
+        ComponentSelection::All => Ok((0..count).collect()),
         ComponentSelection::Indices(indices) => {
             if indices.is_empty() {
                 return Err(J2kError::InvalidParameter {
@@ -14500,7 +14581,7 @@ fn requested_component_indices(
             }
             let mut seen = Vec::new();
             for index in indices {
-                if *index >= image.components {
+                if *index >= count {
                     return Err(J2kError::InvalidParameter {
                         parameter: "components",
                         message: "component index is outside the decoded component range",
@@ -20544,6 +20625,124 @@ mod general_part1_tests {
                 assert!(actual[row..].iter().all(|byte| *byte == 0x5a));
             }
         }
+    }
+
+    #[test]
+    fn general_part1_decodes_components_of_mixed_precision() {
+        // SIZ gives each component its own precision and signedness (A.5.1),
+        // so inspection has no single image sample format. Decode, shape and
+        // selection resolve components from SIZ, and each plane keeps its
+        // own format.
+        let mut spec = SyntheticSpec::new(23, 17);
+        spec.layers = 2;
+        spec.decomposition_levels = 2;
+        spec.component_qcc = true;
+        let components = vec![
+            synthetic_component(8, false, 23, 17, 1),
+            synthetic_component(12, true, 23, 17, 2),
+            synthetic_component(20, false, 23, 17, 3),
+        ];
+        let bytes = encode(&spec, &components);
+        let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
+        assert_eq!(metadata.support, SupportStatus::Supported);
+        assert!(metadata.image.is_none());
+
+        let planes = components.iter().map(wide_plane).collect::<Vec<_>>();
+        let precisions = |formats: &[SampleFormat]| {
+            formats
+                .iter()
+                .map(|format| (format.bits_per_sample, format.signed))
+                .collect::<Vec<_>>()
+        };
+        for (selection, order) in [
+            (ComponentSelection::All, vec![0, 1, 2]),
+            (ComponentSelection::Indices(vec![2, 1]), vec![2, 1]),
+            (ComponentSelection::Indices(vec![1]), vec![1]),
+        ] {
+            let options =
+                component_options(ComponentLayout::Planar).with_requested_components(selection);
+            let shape = decode_shape(&bytes, &options).unwrap();
+            let image = decode(&bytes, &options).unwrap();
+            assert_eq!((shape.width, shape.height), (23, 17));
+            assert_eq!(shape.codestream_components, 3);
+            assert_eq!(usize::from(shape.output_components), order.len());
+            assert_eq!(
+                image.data,
+                ImageData::Planes(order.iter().map(|index| planes[*index].clone()).collect())
+            );
+            let formats = image
+                .component_info
+                .iter()
+                .map(|info| info.sample_format)
+                .collect::<Vec<_>>();
+            let expected = order
+                .iter()
+                .map(|index| {
+                    let component = &components[*index];
+                    (component.bits_per_sample, component.signed)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(precisions(&formats), expected);
+            // The image and shape describe the first selected component.
+            assert_eq!(image.info.sample_format, formats[0]);
+            assert_eq!(shape.sample_format, formats[0]);
+        }
+
+        // Caller-owned planes need one shared sample format, so that request
+        // is refused rather than written in a mismatched format.
+        let options = component_options(ComponentLayout::Planar);
+        let image = decode(&bytes, &options).unwrap();
+        let formats = image
+            .component_info
+            .iter()
+            .map(|info| info.sample_format)
+            .collect::<Vec<_>>();
+        let mut storage = formats
+            .iter()
+            .map(|format| vec![0x5a; 23 * format.bytes_per_sample() * 17])
+            .collect::<Vec<_>>();
+        let mut targets = storage
+            .iter_mut()
+            .zip(&formats)
+            .map(|(storage, format)| {
+                PlaneMut::new(storage, 23, 17, 23 * format.bytes_per_sample(), *format).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let mut target = ImageViewMut::Planar {
+            info: &image.info,
+            planes: &mut targets,
+        };
+        let owned = decode_into(&bytes, &mut target, &options);
+        assert!(owned.is_err(), "{owned:?}");
+
+        // Interleaving needs one shared sample format, which the shape
+        // reports as decode does; one selected component interleaves.
+        let interleaved = component_options(ComponentLayout::Interleaved);
+        for refused in [
+            decode(&bytes, &interleaved).map(|_| ()),
+            decode_shape(&bytes, &interleaved).map(|_| ()),
+        ] {
+            assert!(
+                matches!(
+                    refused,
+                    Err(J2kError::Unsupported {
+                        feature: UnsupportedFeature::ComponentLayout,
+                        ..
+                    })
+                ),
+                "{refused:?}"
+            );
+        }
+        let single = interleaved.with_requested_components(ComponentSelection::Indices(vec![1]));
+        let shape = decode_shape(&bytes, &single).unwrap();
+        let image = decode(&bytes, &single).unwrap();
+        assert_eq!(shape.sample_format, image.info.sample_format);
+        assert_eq!(image.data, ImageData::Interleaved(planes[1].clone()));
+        // Components outside SIZ stay invalid requests.
+        let outside = component_options(ComponentLayout::Planar)
+            .with_requested_components(ComponentSelection::Indices(vec![3]));
+        assert!(decode(&bytes, &outside).is_err());
+        assert!(decode_shape(&bytes, &outside).is_err());
     }
 
     #[test]

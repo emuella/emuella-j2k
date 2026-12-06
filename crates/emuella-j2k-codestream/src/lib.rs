@@ -57,9 +57,10 @@ mod ht_roi;
 #[cfg(feature = "std")]
 mod ht_tile_window;
 pub use general_part1::{
-    MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES, admit_general_part1,
-    admit_general_part1_codestream, decode_general_part1, is_general_part1_codestream,
-    is_general_part1_profile,
+    GeneralPart1Admission, MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES,
+    MAX_GENERAL_PART1_TILE_COMPONENTS, admit_general_part1, admit_general_part1_codestream,
+    decode_general_part1, decode_general_part1_planned, is_general_part1_codestream,
+    is_general_part1_profile, plan_general_part1_codestream,
 };
 #[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
 #[doc(hidden)]
@@ -39745,8 +39746,11 @@ enum EmptyVolumeDomain {
     Refuse,
     /// Skip it. A tile-component, or one of its resolutions, can have no
     /// precincts and so no packets (B.6, B-16), so a volume confined to such
-    /// tile-components or resolutions schedules nothing in that tile. Only the
-    /// general Part 1 path admits such tiles.
+    /// tile-components or resolutions schedules nothing in that tile. POC
+    /// segments may also describe more volumes than the codestream holds
+    /// (B.12.3), so a volume whose packets earlier volumes have all scheduled
+    /// is skipped too. The ledger still requires every packet of the tile
+    /// exactly once. Only the general Part 1 path admits such tiles.
     Skip,
 }
 
@@ -39923,19 +39927,7 @@ fn visit_progression_volumes_with(
                 }
             }
         }
-        let domain_has_packets = || {
-            topologies[usize::from(component_start)..usize::from(component_end)]
-                .iter()
-                .any(|topology| {
-                    topology
-                        .resolutions
-                        .iter()
-                        .skip(usize::from(volume.resolution_start))
-                        .take(usize::from(volume.resolution_end - volume.resolution_start))
-                        .any(|resolution| resolution.precinct_count > 0)
-                })
-        };
-        if emitted == 0 && (empty_domain == EmptyVolumeDomain::Refuse || domain_has_packets()) {
+        if emitted == 0 && empty_domain == EmptyVolumeDomain::Refuse {
             return Err(invalid(
                 volume.marker_offset,
                 Some(Marker::Poc),
