@@ -19,8 +19,11 @@ POC, any progression order, default or explicit precincts, any layer count,
 SOP/EPH and every Part 1 code-block style. Only full-image
 `DecodeMode::Components` requests are served, for all or selected components;
 rendered output, JP2-wrapped inputs and quality-layer limits beyond the
-existing single-layer rule remain unsupported for these inputs. Each component
-is bounded to 64 Mi samples and one request to 256 Mi decoded samples.
+existing single-layer rule remain unsupported for these inputs. Partial
+requests, partial work plans and partial target information for them return
+`Unsupported` with `PartialDecodeMode` rather than cropping a full decode.
+Each component is bounded to 64 Mi samples and one request to 256 Mi decoded
+samples.
 Constructs outside that envelope return `Unsupported` naming the construct.
 
 ## Classic Part 1 regional output with reversible MCT

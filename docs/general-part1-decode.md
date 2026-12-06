@@ -15,7 +15,9 @@ existing routes, their admission and their outputs do not change. It is
 reached for raw J2K codestreams in `DecodeMode::Components`; rendered
 projection and JP2-wrapped codestreams of general-only inputs stay
 unsupported until a presentation policy for them is chosen; native component
-samples remain the compatibility anchor. `decode_shape` and
+samples remain the compatibility anchor. Partial decode, its work plans and its
+target information refuse inputs admitted only by this path, so the
+full-decode-then-crop compatibility route is not widened. `decode_shape` and
 inspection support status use the same admission predicate, so a shape or a
 `Supported` status is only reported for a request the path can decode.
 

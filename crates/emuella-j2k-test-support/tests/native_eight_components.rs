@@ -413,9 +413,10 @@ fn malformed_headers_and_late_payload_failures_are_atomic() {
         .data_offset;
     let mut cases = Vec::new();
     // Each mutation stays outside every decode route, including the general
-    // Part 1 path: subsampling, an out-of-range precision and a reserved
-    // component-transform value.
-    for (offset, value) in [(41, 7), (42, 0xff), (43, 0x7f), (cod + 4, 2)] {
+    // Part 1 path. The component-transform byte takes a reserved value, since
+    // the reversible component transform over these equal-precision
+    // components is valid.
+    for (offset, value) in [(41, 7), (42, 0xff), (43, 0), (cod + 4, 2)] {
         let mut b = stream.clone();
         b[offset] = value;
         cases.push(b);

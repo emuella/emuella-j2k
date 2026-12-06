@@ -9187,7 +9187,7 @@ pub fn decode_partial(input: &[u8], options: &PartialDecodeOptions) -> Result<Im
     if selective_component_profile {
         validate_partial_options_without_support(&metadata, options)?;
     } else {
-        validate_partial_options(&metadata, options)?;
+        validate_partial_options(input, &metadata, options)?;
     }
     let region = partial_output_region(&metadata, options)?;
     let component_indices = partial_component_indices(&metadata, &options.components)?;
@@ -10164,7 +10164,7 @@ pub(crate) fn plan_partial_decode_work(
     if selective_part1_region {
         validate_partial_options_without_support(&metadata, options)?;
     } else {
-        validate_partial_options(&metadata, options)?;
+        validate_partial_options(input, &metadata, options)?;
     }
     let region = partial_output_region(&metadata, options)?;
     let requested_components = partial_component_indices(&metadata, &options.components)?;
@@ -14271,9 +14271,41 @@ fn require_supported_metadata(metadata: &Metadata) -> Result<()> {
     }
 }
 
-fn validate_partial_options(metadata: &Metadata, options: &PartialDecodeOptions) -> Result<()> {
+fn validate_partial_options(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &PartialDecodeOptions,
+) -> Result<()> {
     validate_partial_options_without_support(metadata, options)?;
-    require_supported_metadata(metadata)
+    require_supported_metadata(metadata)?;
+    refuse_general_only_partial(input, metadata)
+}
+
+/// Keep the full-decode-then-crop partial route closed to inputs whose support
+/// comes only from the general Part 1 admission.
+///
+/// The general path serves full-image component requests. Partial requests,
+/// work plans and target information for those inputs belong to the partial
+/// decode phase, so they fail with a typed refusal rather than silently
+/// widening through the compatibility crop.
+fn refuse_general_only_partial(input: &[u8], metadata: &Metadata) -> Result<()> {
+    if metadata.format != InputFormat::J2kCodestream
+        || codestream::is_algorithmic_baseline_profile(input)
+    {
+        return Ok(());
+    }
+    let Ok(parsed) = codestream::parse(input) else {
+        return Ok(());
+    };
+    if parsed.kind == codestream::CodestreamKind::J2k
+        && codestream::is_general_part1_profile(&parsed)
+    {
+        return Err(unsupported(
+            UnsupportedFeature::PartialDecodeMode,
+            "general Part 1 inputs admit full-image component decode only",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_partial_options_without_support(
@@ -14788,7 +14820,7 @@ fn partial_decode_target_info(input: &[u8], options: &PartialDecodeOptions) -> R
     if selective_component_profile {
         validate_partial_options_without_support(&metadata, options)?;
     } else {
-        validate_partial_options(&metadata, options)?;
+        validate_partial_options(input, &metadata, options)?;
     }
     let region = partial_output_region(&metadata, options)?;
     let component_indices = partial_component_indices(&metadata, &options.components)?;
@@ -20337,6 +20369,37 @@ mod general_part1_tests {
                 matches!(result, Err(J2kError::Unsupported { .. })),
                 "{result:?}"
             );
+        }
+    }
+
+    #[test]
+    fn general_part1_inputs_refuse_partial_requests() {
+        let (bytes, _) = fixture();
+        let region = PartialDecodeOptions::default().with_region(Some(Region {
+            x: 2,
+            y: 3,
+            width: 9,
+            height: 7,
+        }));
+        let reduced = PartialDecodeOptions::default()
+            .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 });
+        for options in [PartialDecodeOptions::default(), region, reduced] {
+            for result in [
+                decode_partial(&bytes, &options).map(|_| ()),
+                decode_partial_info(&bytes, &options).map(|_| ()),
+                plan_partial_decode_work(&bytes, &options).map(|_| ()),
+            ] {
+                assert!(
+                    matches!(
+                        result,
+                        Err(J2kError::Unsupported {
+                            feature: UnsupportedFeature::PartialDecodeMode,
+                            ..
+                        })
+                    ),
+                    "{result:?}"
+                );
+            }
         }
     }
 }
