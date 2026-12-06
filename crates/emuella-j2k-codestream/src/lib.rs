@@ -35167,11 +35167,16 @@ fn parse_default_precinct_packets_in_scope(
     let coding_style = *component_styles
         .first()
         .ok_or(CodestreamError::SizeOverflow)?;
-    validate_tile_reversible_topology_zero_origin_synthesis_phase(
-        &codestream.siz,
-        tile_rect,
-        &component_styles,
-    )?;
+    // The general Part 1 path synthesises at any tile-component origin, so
+    // only the profile-scoped reconstructors need the even-origin phase.
+    if packet_organisation.explicit_precinct_permission != ExplicitPrecinctPermission::GeneralPart1
+    {
+        validate_tile_reversible_topology_zero_origin_synthesis_phase(
+            &codestream.siz,
+            tile_rect,
+            &component_styles,
+        )?;
+    }
     let supported_precinct_grid = packet_precinct_grid_supported(
         codestream,
         tile_rect,

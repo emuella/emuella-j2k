@@ -20306,7 +20306,7 @@ mod general_part1_tests {
         spec.eph = true;
         spec.progression = codestream::ProgressionOrder::Pcrl;
         spec.precincts = Some(vec![(3, 3), (3, 3), (4, 4)]);
-        spec.reversible_component_transform = true;
+        spec.component_transform = true;
         let components = (1..=3)
             .map(|seed| synthetic_component(8, false, 23, 17, seed))
             .collect::<Vec<_>>();
@@ -20351,6 +20351,63 @@ mod general_part1_tests {
             .flat_map(|index| planes.iter().map(move |plane| plane[index]))
             .collect::<Vec<_>>();
         assert_eq!(interleaved.data, ImageData::Interleaved(expected));
+    }
+
+    #[test]
+    fn general_part1_decodes_subsampled_irreversible_components_at_odd_origins() {
+        // Image origin (3, 5), tile origin (1, 2), irreversible 9-7 with the
+        // irreversible component transform over components 0 to 2 sampled
+        // (2, 1), and a fourth component sampled (1, 3) (B.2, B-12).
+        let mut spec = SyntheticSpec::new(23, 17);
+        spec.image_origin = (3, 5);
+        spec.tile_origin = (1, 2);
+        spec.irreversible = true;
+        spec.component_transform = true;
+        spec.layers = 2;
+        spec.progression = codestream::ProgressionOrder::Cprl;
+        spec.sampling = vec![(2, 1), (2, 1), (2, 1), (1, 3)];
+        let components = (0..4)
+            .map(|index| {
+                let (width, height) = spec.component_dimensions(index);
+                synthetic_component(8, false, width, height, index as u32 + 1)
+            })
+            .collect::<Vec<_>>();
+        let bytes = encode(&spec, &components);
+        assert!(!codestream::is_algorithmic_baseline_profile(&bytes));
+        let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
+        assert_eq!(metadata.support, SupportStatus::Supported);
+
+        let image = decode(&bytes, &component_options(ComponentLayout::Planar)).unwrap();
+        let expected = [
+            (2, 5, 11, 17),
+            (2, 5, 11, 17),
+            (2, 5, 11, 17),
+            (3, 2, 23, 6),
+        ];
+        assert_eq!(image.component_info.len(), 4);
+        for (info, (x_origin, y_origin, width, height)) in image.component_info.iter().zip(expected)
+        {
+            assert_eq!(
+                (info.x_origin, info.y_origin, info.width, info.height),
+                (x_origin, y_origin, width, height)
+            );
+        }
+        let ImageData::Planes(planes) = &image.data else {
+            panic!("planar output expected");
+        };
+        for (plane, component) in planes.iter().zip(&components) {
+            assert_eq!(plane.len(), component.samples.len());
+            let peak = plane
+                .iter()
+                .zip(&component.samples)
+                .map(|(decoded, original)| (i32::from(*decoded) - original).abs())
+                .max()
+                .unwrap();
+            assert!(peak <= 1, "peak error {peak}");
+        }
+
+        let interleaved = decode(&bytes, &component_options(ComponentLayout::Interleaved));
+        assert!(interleaved.is_err(), "{interleaved:?}");
     }
 
     #[test]
