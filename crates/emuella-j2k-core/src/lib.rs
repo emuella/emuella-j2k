@@ -7160,7 +7160,8 @@ fn decode_general_part1(
     if metadata.format != InputFormat::J2kCodestream || options.mode != DecodeMode::Components {
         return Ok(None);
     }
-    // Parse and admit once; the admission plan then drives the decode.
+    // Parse and admit once for this route; the admission plan then drives
+    // the decode. Inspection, which runs first, still admits on its own.
     let parsed = codestream::parse(input).map_err(map_codestream_error)?;
     let Ok(admission) = codestream::plan_general_part1_codestream(input, &parsed) else {
         return Ok(None);
@@ -7372,12 +7373,19 @@ fn general_part1_mixed_format_decode_shape(
     let parsed = codestream::parse(input).map_err(map_codestream_error)?;
     let indices =
         requested_codestream_component_indices(input, metadata, &options.requested_components)?;
-    let first = *indices.first().ok_or_else(sample_size_overflow)?;
-    let sample_format =
-        part1_component_info(input, &ComponentSelection::Indices(alloc::vec![first]), None)?
-            .first()
-            .ok_or_else(sample_size_overflow)?
-            .sample_format;
+    let info = part1_component_info(input, &ComponentSelection::Indices(indices.clone()), None)?;
+    let sample_format = info.first().ok_or_else(sample_size_overflow)?.sample_format;
+    // Interleaved output needs one sample format, as decode requires.
+    if options.target_layout == ComponentLayout::Interleaved
+        && info
+            .iter()
+            .any(|component| component.sample_format != sample_format)
+    {
+        return Err(unsupported(
+            UnsupportedFeature::ComponentLayout,
+            "interleaved output requires one sample format across the selected components",
+        ));
+    }
     let output_components = u16::try_from(indices.len()).map_err(|_| sample_size_overflow())?;
     let codestream_components = parsed.siz.component_count();
     Ok(Some(DecodeShape {
@@ -20707,12 +20715,29 @@ mod general_part1_tests {
         let owned = decode_into(&bytes, &mut target, &options);
         assert!(owned.is_err(), "{owned:?}");
 
-        // Interleaving needs one shared sample format.
-        let interleaved = decode(&bytes, &component_options(ComponentLayout::Interleaved));
-        assert!(
-            matches!(interleaved, Err(J2kError::Unsupported { .. })),
-            "{interleaved:?}"
-        );
+        // Interleaving needs one shared sample format, which the shape
+        // reports as decode does; one selected component interleaves.
+        let interleaved = component_options(ComponentLayout::Interleaved);
+        for refused in [
+            decode(&bytes, &interleaved).map(|_| ()),
+            decode_shape(&bytes, &interleaved).map(|_| ()),
+        ] {
+            assert!(
+                matches!(
+                    refused,
+                    Err(J2kError::Unsupported {
+                        feature: UnsupportedFeature::ComponentLayout,
+                        ..
+                    })
+                ),
+                "{refused:?}"
+            );
+        }
+        let single = interleaved.with_requested_components(ComponentSelection::Indices(vec![1]));
+        let shape = decode_shape(&bytes, &single).unwrap();
+        let image = decode(&bytes, &single).unwrap();
+        assert_eq!(shape.sample_format, image.info.sample_format);
+        assert_eq!(image.data, ImageData::Interleaved(planes[1].clone()));
         // Components outside SIZ stay invalid requests.
         let outside = component_options(ComponentLayout::Planar)
             .with_requested_components(ComponentSelection::Indices(vec![3]));

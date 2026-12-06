@@ -30,8 +30,9 @@ with a typed error. `admit_general_part1_codestream` and
 markers, resolve the effective COD, COC, QCD, QCC, RGN and POC of every tile
 (A.6, PDF pages 43–56), and check each tile's coding styles, quantisation,
 Maxshift values and progression volumes. Decode, `decode_shape` and
-inspection use them; decode parses and admits once and decodes from that
-admission. Admission resolves each tile's coding styles and quantisation in
+inspection use them; the decode route parses and admits once and decodes
+from that admission, although inspection, which every decode runs first,
+still admits separately. Admission resolves each tile's coding styles and quantisation in
 one pass over its marker lists, so its work is linear in tiles times
 components, and it refuses more than 4 Mi tile-components before resolving
 any tile. The older header-only `admit_general_part1` and
@@ -174,8 +175,9 @@ Inspection then reports no single image sample format, but decode and
 `decode_shape` resolve the component selection from SIZ. Each plane and its
 component information carry that component's own format, while the image
 and the shape describe the first selected component. Interleaved output and
-caller-owned `decode_into` targets need one shared format, so they are
-refused for such a request.
+caller-owned `decode_into` targets need one shared format, so decode and
+`decode_shape` refuse interleaving such a selection, and `decode_into`
+refuses it.
 
 ## Limits
 

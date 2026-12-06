@@ -3863,8 +3863,8 @@ mod tests {
                 // A signalled length one greater than its packet is refused.
                 let marker = if plt { Marker::Plt } else { Marker::Plm };
                 let offset = first_marker(&bytes, marker.code());
-                // Lplt, Zplt then Iplt; Lplm, Zplm, Nplm then Iplm.
-                let first = offset + if plt { 5 } else { 9 };
+                // Lplt and Zplt, then Iplt; Lplm, Zplm and Nplm, then Iplm.
+                let first = offset + if plt { 5 } else { 6 };
                 assert!(bytes[first] < 0x7f);
                 let mut damaged = bytes.clone();
                 damaged[first] += 1;
