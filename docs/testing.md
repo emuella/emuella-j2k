@@ -714,7 +714,7 @@ transcription was retrieval revision
 P3 increment 6 ran every Part 1 J2K record of suite revision 23 through the
 public decoder. The per-record identities, routes, aggregates and verdicts,
 with the exact codec and catalogue revisions, are in emuella-j2k pull
-request 189. In summary:
+request 173. In summary:
 
 | Class and profile | Records passing | Claim |
 |---|---|---|
