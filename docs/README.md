@@ -18,6 +18,8 @@ requests remain bounded while the project prepares its first release.
   encoding to containers, component formats, output modes and important limits.
 - [Decoder profile contracts](decoding-profiles.md) gives exact admission and
   request boundaries for selected Part 1 and HTJ2K routes.
+- [General Part 1 decode](general-part1-decode.md) records the design, limits
+  and staging of the construct-based decode path that follows the profile routes.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.

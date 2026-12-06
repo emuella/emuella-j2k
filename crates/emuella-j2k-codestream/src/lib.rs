@@ -23,6 +23,9 @@ pub use emuella_j2k_ht as ht;
 pub use emuella_j2k_tier1 as tier1;
 pub use emuella_j2k_transform as transform;
 
+mod general_part1;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod general_part1_fixture;
 #[doc(hidden)]
 pub mod geometry;
 mod ht_high_component;
@@ -53,6 +56,10 @@ pub use ht_high_component::prepare_htj2k_high_component_decode;
 mod ht_roi;
 #[cfg(feature = "std")]
 mod ht_tile_window;
+pub use general_part1::{
+    MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES, admit_general_part1, decode_general_part1,
+    is_general_part1_profile,
+};
 #[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
 #[doc(hidden)]
 pub use ht_reduced_roi::encode_htj2k_reduced_roi_multiple_set_test_fixture;
@@ -31704,6 +31711,9 @@ enum ExplicitPrecinctPermission {
     HtHighComponent,
     #[cfg_attr(not(feature = "std"), allow(dead_code))]
     HtTileWindow,
+    /// The general Part 1 admission has accepted the codestream; the shared
+    /// precinct topology validates every explicit grid it then walks.
+    GeneralPart1,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31739,6 +31749,10 @@ struct PacketOrganisationConfig {
 #[cfg_attr(not(feature = "std"), allow(dead_code))]
 impl PacketOrganisationConfig {
     const DEFAULT: Self = Self::for_component_profile(ComponentPacketProfile::Default);
+    const GENERAL_PART1: Self = Self {
+        explicit_precinct_permission: ExplicitPrecinctPermission::GeneralPart1,
+        ..Self::DEFAULT
+    };
     const HT_TILE_WINDOW: Self = Self {
         explicit_precinct_permission: ExplicitPrecinctPermission::HtTileWindow,
         ..Self::DEFAULT
@@ -34983,6 +34997,10 @@ fn packet_precinct_grid_supported(
     coding_style: CodingStyleMarker,
     packet_organisation: PacketOrganisationConfig,
 ) -> bool {
+    if packet_organisation.explicit_precinct_permission == ExplicitPrecinctPermission::GeneralPart1
+    {
+        return true;
+    }
     if packet_organisation.explicit_precinct_permission
         == ExplicitPrecinctPermission::HtHighComponent
     {

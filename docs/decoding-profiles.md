@@ -8,6 +8,21 @@ are separate claims. These bounds describe implemented routes, not general
 JPEG 2000 or Part 15 conformance. Unless a section says otherwise, nearby
 formats, requests and output modes do not inherit its support.
 
+## General Part 1 component decode
+
+Raw J2K codestreams that every profile-scoped route declines may still decode
+through the [general Part 1 path](general-part1-decode.md). It currently admits
+one tile in one tile-part at zero origins, unit-sampled 1–16-bit signed or
+unsigned components, reversible 5/3 at any decomposition count, no component
+transform or reversible MCT, one effective coding style, main-header QCC and
+POC, any progression order, default or explicit precincts, any layer count,
+SOP/EPH and every Part 1 code-block style. Only full-image
+`DecodeMode::Components` requests are served, for all or selected components;
+rendered output, JP2-wrapped inputs and quality-layer limits beyond the
+existing single-layer rule remain unsupported for these inputs. Each component
+is bounded to 64 Mi samples and one request to 256 Mi decoded samples.
+Constructs outside that envelope return `Unsupported` naming the construct.
+
 ## Classic Part 1 regional output with reversible MCT
 
 The positioned-source regional route also admits reversible MCT within the

@@ -7107,9 +7107,47 @@ fn decode_impl(
     if let Some(image) = decode_owned_baseline(input, &metadata, options, timings)? {
         return Ok(image);
     }
+    if let Some(image) = decode_general_part1(input, &metadata, options)? {
+        return Ok(image);
+    }
 
     require_supported_metadata(&metadata)?;
     Err(native_decode_unsupported(&metadata, options))
+}
+
+/// Decode a raw Part 1 codestream that every profile-scoped route refused but
+/// the general Part 1 admission accepts.
+///
+/// The general path produces native component samples only. Rendered
+/// projection of these inputs stays unsupported until a presentation policy
+/// for them is chosen under decision 0001.
+fn decode_general_part1(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+) -> Result<Option<Image>> {
+    if !general_part1_component_decode_is_available(input, metadata, options)? {
+        return Ok(None);
+    }
+    let indices = requested_component_indices(metadata, &options.requested_components)?;
+    let decoded =
+        codestream::decode_general_part1(input, Some(&indices), options.max_quality_layers)
+            .map_err(map_codestream_error)?;
+    let component_info = part1_component_info(input, &options.requested_components, None)?;
+    decoded_baseline_to_image_with_component_info_impl(decoded, options, Some(component_info), None)
+        .map(Some)
+}
+
+fn general_part1_component_decode_is_available(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+) -> Result<bool> {
+    if metadata.format != InputFormat::J2kCodestream || options.mode != DecodeMode::Components {
+        return Ok(false);
+    }
+    let parsed = codestream::parse(input).map_err(map_codestream_error)?;
+    Ok(codestream::is_general_part1_profile(&parsed))
 }
 
 /// Decode the supported algorithmic HTJ2K profile with caller-retained block
@@ -8284,7 +8322,9 @@ fn require_native_full_decode_coverage(
     metadata: &Metadata,
     options: &DecodeOptions,
 ) -> Result<()> {
-    if native_full_decode_is_available(input, metadata)? {
+    if native_full_decode_is_available(input, metadata)?
+        || general_part1_component_decode_is_available(input, metadata, options)?
+    {
         return Ok(());
     }
 
@@ -13863,14 +13903,14 @@ fn codestream_info_from_codestream(codestream: &codestream::Codestream) -> Codes
 fn support_from_codestream(
     codestream: &codestream::Codestream,
     bytes: Option<&[u8]>,
-    _raw_codestream: bool,
+    raw_codestream: bool,
 ) -> SupportStatus {
     #[cfg(feature = "std")]
     if codestream.kind == codestream::CodestreamKind::Htj2k
         && let Some(bytes) = bytes
     {
         if codestream::is_htj2k_native_component_grid_profile(bytes, codestream) {
-            return if _raw_codestream {
+            return if raw_codestream {
                 SupportStatus::Supported
             } else {
                 SupportStatus::Unsupported {
@@ -13894,6 +13934,13 @@ fn support_from_codestream(
 
     if codestream.kind == codestream::CodestreamKind::J2k
         && bytes.is_some_and(codestream::is_algorithmic_baseline_profile)
+    {
+        return SupportStatus::Supported;
+    }
+    // The general Part 1 path decodes raw codestreams in component mode.
+    if codestream.kind == codestream::CodestreamKind::J2k
+        && raw_codestream
+        && codestream::is_general_part1_profile(codestream)
     {
         return SupportStatus::Supported;
     }
@@ -19482,20 +19529,18 @@ mod effective_coding_style_tests {
             codestream::encode_planar_u8_no_decomp_test_fixture(4, 4, &[&samples]).unwrap();
         let codestream = insert_main_coc_with_scoc(codestream, 1, &[0, 2, 2, 0, 1, 0x11]);
 
+        // Profile routes refuse the explicit COC precinct table. The general
+        // Part 1 path admits it structurally, so inspection reports a raw
+        // component decode as supported. The packets were written for one
+        // default precinct, so packet decoding must still fail closed.
+        assert!(!codestream::is_algorithmic_baseline_profile(&codestream));
         let metadata = inspect(&codestream, &InspectOptions::default()).unwrap();
-        assert!(matches!(
-            metadata.support,
-            SupportStatus::Unsupported {
-                feature: UnsupportedFeature::MarkerSegment,
-                ref detail,
-            } if detail.contains("explicit precinct tables")
-        ));
+        assert_eq!(metadata.support, SupportStatus::Supported);
+        let components = DecodeOptions::default().with_mode(DecodeMode::Components);
+        assert!(decode(&codestream, &components).is_err());
         assert!(matches!(
             decode(&codestream, &DecodeOptions::default()),
-            Err(J2kError::Unsupported {
-                feature: UnsupportedFeature::MarkerSegment,
-                ..
-            })
+            Err(J2kError::Unsupported { .. })
         ));
     }
 
@@ -20216,3 +20261,82 @@ mod decode_limit_tests;
 mod ht_lossy_public_tests;
 #[cfg(all(test, feature = "std"))]
 mod ht_lossy_tests;
+
+#[cfg(test)]
+mod general_part1_tests {
+    use super::*;
+    use codestream::general_part1_fixture::{SyntheticSpec, encode, synthetic_component};
+
+    fn fixture() -> (Vec<u8>, Vec<Vec<u8>>) {
+        let mut spec = SyntheticSpec::new(23, 17);
+        spec.layers = 2;
+        spec.sop = true;
+        spec.eph = true;
+        spec.progression = codestream::ProgressionOrder::Pcrl;
+        spec.precincts = Some(vec![(3, 3), (3, 3), (4, 4)]);
+        spec.reversible_component_transform = true;
+        let components = (1..=3)
+            .map(|seed| synthetic_component(8, false, 23, 17, seed))
+            .collect::<Vec<_>>();
+        let planes = components
+            .iter()
+            .map(|component| component.samples.iter().map(|value| *value as u8).collect())
+            .collect();
+        (encode(&spec, &components), planes)
+    }
+
+    fn component_options(layout: ComponentLayout) -> DecodeOptions {
+        DecodeOptions::default()
+            .with_mode(DecodeMode::Components)
+            .with_target_layout(layout)
+    }
+
+    #[test]
+    fn general_part1_component_decode_follows_every_profile_route() {
+        let (bytes, planes) = fixture();
+        assert!(!codestream::is_algorithmic_baseline_profile(&bytes));
+        let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
+        assert_eq!(metadata.support, SupportStatus::Supported);
+
+        let options = component_options(ComponentLayout::Planar);
+        let shape = decode_shape(&bytes, &options).unwrap();
+        assert_eq!(
+            (shape.width, shape.height, shape.output_components),
+            (23, 17, 3)
+        );
+        let image = decode(&bytes, &options).unwrap();
+        assert_eq!(image.data, ImageData::Planes(planes.clone()));
+
+        let selected = options.with_requested_components(ComponentSelection::Indices(vec![2, 0]));
+        let image = decode(&bytes, &selected).unwrap();
+        assert_eq!(
+            image.data,
+            ImageData::Planes(vec![planes[2].clone(), planes[0].clone()])
+        );
+
+        let interleaved = decode(&bytes, &component_options(ComponentLayout::Interleaved)).unwrap();
+        let expected = (0..planes[0].len())
+            .flat_map(|index| planes.iter().map(move |plane| plane[index]))
+            .collect::<Vec<_>>();
+        assert_eq!(interleaved.data, ImageData::Interleaved(expected));
+    }
+
+    #[test]
+    fn general_part1_inputs_stay_unsupported_outside_raw_component_requests() {
+        let (bytes, _) = fixture();
+        for result in [
+            decode(&bytes, &DecodeOptions::default()).map(|_| ()),
+            decode_shape(&bytes, &DecodeOptions::default()).map(|_| ()),
+            decode(
+                &bytes,
+                &component_options(ComponentLayout::Planar).with_max_quality_layers(Some(1)),
+            )
+            .map(|_| ()),
+        ] {
+            assert!(
+                matches!(result, Err(J2kError::Unsupported { .. })),
+                "{result:?}"
+            );
+        }
+    }
+}
