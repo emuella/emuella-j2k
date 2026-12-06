@@ -20546,6 +20546,38 @@ mod general_part1_tests {
     }
 
     #[test]
+    fn general_part1_decodes_tile_components_without_samples() {
+        // One-column tiles at odd x leave component 1 (separation 2) with
+        // no samples in every other tile, and the whole tile with none when
+        // component 0 shares that separation (B-12, B-16), with PPM.
+        for sampling in [vec![(1, 1), (2, 1)], vec![(2, 1), (2, 2)]] {
+            let mut spec = SyntheticSpec::new(13, 11);
+            spec.image_origin = (1, 1);
+            spec.tile_origin = (1, 0);
+            spec.tile_size = Some((1, 4));
+            spec.decomposition_levels = 1;
+            spec.layers = 2;
+            spec.packet_headers = SyntheticPacketHeaders::Ppm;
+            spec.sampling = sampling;
+            let components = spec_components(&spec, 2);
+            let bytes = encode(&spec, &components);
+            let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
+            assert_eq!(metadata.support, SupportStatus::Supported);
+
+            let options = component_options(ComponentLayout::Planar);
+            let shape = decode_shape(&bytes, &options).unwrap();
+            assert_eq!((shape.width, shape.height), (13, 11));
+            let image = decode(&bytes, &options).unwrap();
+            let planes = components
+                .iter()
+                .map(|component| component.samples.iter().map(|value| *value as u8).collect())
+                .collect::<Vec<Vec<u8>>>();
+            assert_eq!(image.data, ImageData::Planes(planes));
+            refuse_partial_requests(&bytes);
+        }
+    }
+
+    #[test]
     fn irreversible_transform_without_quantisation_is_not_reported_supported() {
         // A 5-3 codestream whose COD is patched to 9-7 keeps its
         // no-quantisation QCD, which the 9-7 path cannot dequantise.
