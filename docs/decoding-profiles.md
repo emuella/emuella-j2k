@@ -13,9 +13,9 @@ formats, requests and output modes do not inherit its support.
 Raw J2K codestreams that every profile-scoped route declines may still decode
 through the [general Part 1 path](general-part1-decode.md). It currently admits
 any tile grid at any image and tile origin, any number of tile-parts per tile,
-interleaved between tiles, 1–32-bit signed or unsigned components at any
-sampling separation, reversible 5/3 or irreversible 9/7 at any decomposition
-count, no component transform or the matching RCT or ICT, main- and
+interleaved between tiles, 1–32-bit signed or unsigned components, which may
+differ in precision and signedness, at any sampling separation, reversible
+5/3 or irreversible 9/7 at any decomposition count, no component transform or the matching RCT or ICT, main- and
 tile-header COD, COC, QCD, QCC and POC, with coding styles and quantisation
 that may differ between the components of a tile, Maxshift region-of-interest
 scaling from main- and tile-header RGN, packet headers inline or in PPM or

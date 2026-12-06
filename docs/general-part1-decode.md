@@ -30,7 +30,11 @@ with a typed error. `admit_general_part1_codestream` and
 markers, resolve the effective COD, COC, QCD, QCC, RGN and POC of every tile
 (A.6, PDF pages 43–56), and check each tile's coding styles, quantisation,
 Maxshift values and progression volumes. Decode, `decode_shape` and
-inspection use them. The older header-only `admit_general_part1` and
+inspection use them; decode parses and admits once and decodes from that
+admission. Admission resolves each tile's coding styles and quantisation in
+one pass over its marker lists, so its work is linear in tiles times
+components, and it refuses more than 4 Mi tile-components before resolving
+any tile. The older header-only `admit_general_part1` and
 `is_general_part1_profile` cannot read marker bodies after the main-header
 coding styles, so they still refuse tile-header coding, quantisation and
 progression markers and any RGN, refuse POC when a component's sampling
@@ -41,7 +45,7 @@ transform. The current envelope is:
 |---|---|
 | Codestream | Classic Part 1; Part 2 capabilities and HT refused |
 | Tiling | Any tile grid at any image and tile origin; any number of tile-parts per tile in TPsot order, interleaved between tiles, with TNsot exact or zero (A.4.2, pages 39–40) |
-| Components | Any count, any sampling separation, signed or unsigned, 1 to 32 bits (SIZ allows up to 38, A.5.1, page 47); a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
+| Components | Any count, any sampling separation, signed or unsigned, 1 to 32 bits (SIZ allows up to 38, A.5.1, page 47), with precision and signedness that may differ between components; a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
 | Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count |
 | Component transform | None, or the transform that matches the wavelet (RCT with 5-3, ICT with 9-7) on components 0 to 2, which must then share one wavelet |
 | Coding style | Main- and tile-header COD and COC with the A.6 precedence; tiles and the components of one tile may differ in decomposition levels, code-block size and style, wavelet transform and precincts |
@@ -57,8 +61,9 @@ transform. The current envelope is:
 Refusals are typed. RGN styles other than Maxshift, a sub-band whose
 magnitude bit-planes (equation E-2, page 130), with any Maxshift value added,
 exceed the classic Tier-1 store of 30, scalar quantisation with the 5-3 transform, no quantisation with the 9-7
-transform, image-components that hold no samples, tiles with no tile-parts,
-and precision above 32 bits return `Unsupported` naming the construct.
+transform, image-components that hold no samples, more than 4 Mi
+tile-components, and precision above 32 bits return `Unsupported` naming the
+construct.
 Structural violations the standard forbids return `InvalidInput`: zero
 quality layers, a zero sampling separation, a zero precinct exponent above
 resolution zero, a component transform over fewer than three components or
@@ -66,7 +71,8 @@ over components 0 to 2 with unequal precision, sampling or wavelet transform
 (G.2 and G.3, pages 154–155), an RGN for a component outside SIZ, repeated
 for one component in one header or placed after the first tile-part of its
 tile, an RPCL or PCRL volume over a component whose sampling separation is
-not a power of two, a tile index outside the grid, tile-parts out of TPsot
+not a power of two, a tile index outside the grid, a tile with no tile-parts
+(B.11, page 95), tile-parts out of TPsot
 order, a TNsot that is neither zero nor the count of the tile's tile-parts,
 or fewer quantisation values than the tile-component's sub-bands.
 Admission checks progression volumes against the same separation rule as
@@ -81,8 +87,9 @@ tile-header POC (ISO/IEC 15444-1:2024 B.12, PDF pages 96–100), derives the
 absolute precinct and code-block partitions (B.6 and B.7, pages 86–88), and
 decodes packet headers with tag trees, Lblock state and SOP/EPH framing
 (B.10, pages 88–96). It concatenates each tile's tile-part bodies, reads
-packet headers inline or from the PPM or PPT collection that belongs to the
-tile-part (A.7.4 and A.7.5, pages 59–60), and counts SOP sequence numbers per
+packet headers inline, from the PPM collection of the tile-part, or from the
+PPT collection of the tile, which may sit in an earlier tile-part than the
+packets it describes (A.7.4 and A.7.5, pages 59–60), and counts SOP sequence numbers per
 tile across its tile-parts (A.8.1, pages 60–61). For the general path the
 walker takes each tile's component styles, quantisation and Maxshift values
 from the resolved effective header state. Each component contributes packets
@@ -95,7 +102,10 @@ A tile-component with no samples, like an empty resolution, has no precincts
 and so no packets (B.6, equation B-16, pages 86–87). A progression volume
 whose packets in a tile all fall in such tile-components or resolutions
 schedules nothing there; the general walker skips it, while the profile
-routes keep refusing it. A tile-part with no packet headers has a zero Nppm
+routes keep refusing it. A POC segment may also describe more volumes than
+the codestream holds (B.12.3, page 99): the general walker skips a volume
+whose packets earlier volumes have all scheduled, and its ledger still
+requires every packet of the tile exactly once. A tile-part with no packet headers has a zero Nppm
 (A.7.4, pages 59–60), and a PPM segment may end just after that field.
 Profile routes grant the walker narrow precinct-grid permissions; the general
 admission grants a dedicated permission instead, and the walker's precinct
@@ -159,6 +169,14 @@ once. A tile-component with no samples has no place in the plane and
 contributes nothing. Planar output reports per-component origins and dimensions, and
 interleaved output is refused when they differ from the image.
 
+Components may also differ in precision and signedness (A.5.1, page 47).
+Inspection then reports no single image sample format, but decode and
+`decode_shape` resolve the component selection from SIZ. Each plane and its
+component information carry that component's own format, while the image
+and the shape describe the first selected component. Interleaved output and
+caller-owned `decode_into` targets need one shared format, so they are
+refused for such a request.
+
 ## Limits
 
 - Each component plane is bounded to 64 Mi samples, as for profile routes.
@@ -167,6 +185,8 @@ interleaved output is refused when they differ from the image.
   When any of those components is above 16 bits, every one counts twice,
   since a tile with a wide 9-7 component reconstructs all of its 9-7
   components in `f64`.
+- Admission is bounded to 4 Mi tile-components, counting those with no
+  samples, which the sample bounds do not reach.
 - Code-block magnitude bit-planes are bounded by the classic Tier-1 store;
   codestreams that need more are refused rather than truncated.
 - All arithmetic on header-derived geometry is checked. Allocation follows
@@ -184,6 +204,7 @@ interleaved output is refused when they differ from the image.
 | 3b | Tile-components with no samples in any tile grid |
 | 4 | RGN Maxshift, heterogeneous COC and QCC, and admission-time checks of RPCL and PCRL separations |
 | 5 | Precision above 16 bits, up to 32-bit samples, with admission-time bit-plane checks (current envelope, above) |
+| 5b | Components of mixed precision, redundant POC volumes, one bounded admission per decode, and robustness tests |
 | 6 | Qualification against the reviewed conformance evidence |
 
 Partial decode, HTJ2K and JP2 presentation are outside this path.
@@ -212,14 +233,31 @@ encoder applies the informative forward procedures of Annex F, F.4, on
 absolute coordinates, and the Maxshift encoder of H.2 (pages 156–157) to a
 fixed, position-derived set of coefficients. Reversible decodes must equal the encoder's input
 exactly, and irreversible decodes, including those through the irreversible
-component transform, must stay within one sample value of it up to 25 bits,
-so no external codec is used as an oracle. At 32 bits the coarsest
-expressible steps (2 to 8) bound the 9-7 test to 16 sample values. Refusal tests cover each staged construct, precision of 33 and 38 bits,
+component transform, must stay within one sample value of it up to 28 bits,
+so no external codec is used as an oracle. From 29 bits the finest
+expressible HH step reaches one sample value, and the 9-7 bound is twice
+that step, up to 16 sample values at 32 bits, where the steps run from 2
+to 8; the ICT is tested to 28 bits. Refusal tests cover each staged construct, precision of 33 and 38 bits,
 a sub-band one bit-plane past the store,
 malformed RGN placement and values, a component transform over mixed
 wavelets, and RPCL and PCRL over separations that are not powers of two
 next to CPRL over the same components; and truncation, tile-part order, TNsot and damage tests confirm the path fails
 closed.
+
+Further tests cover components of mixed precision and signedness through the
+public decode API, POC volumes that earlier volumes have fully scheduled, PPT
+segments in a tile's first tile-part ahead of the packets they describe, PLM,
+PLT and TLM over interleaved tile-parts of a tile grid with a damaged length
+refused, a PPM segment that ends after a zero Nppm in a middle tile-part,
+tile-components with no samples at separation 3 through LRCP, RLCP and CPRL,
+and decodes of each prefix of the quality layers for 9-7, the ICT and
+Maxshift regions, whose samples stay in range and whose error falls as layers
+are added. A tile-part shortened together with its Psot is refused, every
+byte of three small codestreams is damaged in turn without a panic, and a
+decode that then succeeds keeps the codestream's geometry. A test checks the
+one-pass per-tile resolution against the per-component A.6 search, and the
+`general_part1_decode` fuzz target drives admission and decode with
+arbitrary input.
 
 ## References
 

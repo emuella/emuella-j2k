@@ -86,6 +86,21 @@ pub enum SyntheticPacketHeaders {
     Ppt,
 }
 
+/// Packet length marker segments (A.7.2 and A.7.3). Each length covers the
+/// packet's SOP marker segment, and its header and EPH marker when they are
+/// in the bit stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntheticPacketLengths {
+    /// No packet lengths.
+    None,
+    /// One main-header PLM segment for every tile-part.
+    Plm,
+    /// One PLT segment in each tile-part header.
+    Plt,
+    /// Both, declaring the same lengths.
+    Both,
+}
+
 /// Order of tile-parts in the codestream (A.4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyntheticTilePartOrder {
@@ -206,6 +221,16 @@ pub struct SyntheticSpec {
     /// Most Ippm or Ippt bytes in one PPM or PPT segment. Segments end at
     /// packet-header boundaries.
     pub packed_segment_limit: usize,
+    /// Carry every PPT packet header of a tile in its first tile-part
+    /// header, ahead of the tile-parts that hold the packet bodies (A.7.5).
+    pub ppt_in_first_tile_part: bool,
+    /// End a PPM segment after the Nppm of each tile-part that has no
+    /// packets, so the next segment starts with the following Nppm (A.7.4).
+    pub split_ppm_after_empty_tile_parts: bool,
+    /// Emit a main-header TLM segment with 16-bit tile indices and 32-bit
+    /// tile-part lengths (A.7.1).
+    pub tlm: bool,
+    pub packet_lengths: SyntheticPacketLengths,
 }
 
 impl SyntheticSpec {
@@ -240,6 +265,10 @@ impl SyntheticSpec {
             unspecified_tile_part_counts: false,
             packet_headers: SyntheticPacketHeaders::InBitStream,
             packed_segment_limit: 65_532,
+            ppt_in_first_tile_part: false,
+            split_ppm_after_empty_tile_parts: false,
+            tlm: false,
+            packet_lengths: SyntheticPacketLengths::None,
         }
     }
 
@@ -2002,10 +2031,12 @@ fn push_poc(out: &mut Vec<u8>, volumes: &[SyntheticPoc], component_count: usize)
 /// Split packed packet headers into marker segments of at most `limit` bytes
 /// after the index byte, each ending at a packet-header boundary. `atoms` are
 /// the indivisible runs: a packet header, with any Nppm that precedes it.
-fn push_packed_segments(out: &mut Vec<u8>, marker: u16, atoms: &[Vec<u8>], limit: usize) {
+/// Write `atoms` as packed packet-header segments of at most `limit` bytes
+/// after Zppm or Zppt. An atom whose flag is set ends its segment.
+fn push_packed_segments(out: &mut Vec<u8>, marker: u16, atoms: &[(Vec<u8>, bool)], limit: usize) {
     let mut segments: Vec<Vec<u8>> = Vec::new();
     let mut current = Vec::new();
-    for atom in atoms {
+    for (atom, split) in atoms {
         assert!(
             atom.len() <= limit,
             "packed packet header exceeds the segment limit"
@@ -2014,6 +2045,9 @@ fn push_packed_segments(out: &mut Vec<u8>, marker: u16, atoms: &[Vec<u8>], limit
             segments.push(core::mem::take(&mut current));
         }
         current.extend_from_slice(atom);
+        if *split {
+            segments.push(core::mem::take(&mut current));
+        }
     }
     if !current.is_empty() {
         segments.push(current);
@@ -2162,14 +2196,18 @@ fn assemble(
                 .collect();
             let total: usize = headers.iter().map(Vec::len).sum();
             let mut first = (total as u32).to_be_bytes().to_vec();
+            let split = headers.is_empty() && spec.split_ppm_after_empty_tile_parts;
             let mut headers = headers.into_iter();
             first.extend(headers.next().unwrap_or_default());
-            atoms.push(first);
-            atoms.extend(headers);
+            atoms.push((first, split));
+            atoms.extend(headers.map(|header| (header, false)));
         }
         push_packed_segments(&mut out, 0xff60, &atoms, spec.packed_segment_limit);
     }
 
+    let mut tile_part_bytes = Vec::new();
+    let mut tlm = Vec::new();
+    let mut plm = Vec::new();
     for part in &parts {
         let plan = &plans[part.plan];
         let tile = &plan.spec;
@@ -2215,13 +2253,47 @@ fn assemble(
             push_poc(&mut header, volumes, component_count);
         }
         if spec.packet_headers == SyntheticPacketHeaders::Ppt {
-            let atoms: Vec<Vec<u8>> = part
-                .packets
+            let carried: Vec<&TilePart> = if !spec.ppt_in_first_tile_part {
+                vec![part]
+            } else if part.index == 0 {
+                parts
+                    .iter()
+                    .filter(|other| other.plan == part.plan)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let atoms: Vec<(Vec<u8>, bool)> = carried
                 .iter()
-                .map(|(_, packet)| packed_header(plan, packet))
+                .flat_map(|carried| &carried.packets)
+                .map(|(_, packet)| (packed_header(plan, packet), false))
                 .collect();
             push_packed_segments(&mut header, 0xff61, &atoms, spec.packed_segment_limit);
         }
+        let lengths: Vec<u8> = part
+            .packets
+            .iter()
+            .flat_map(|(_, packet)| {
+                let mut length = packet.body.len();
+                if tile.sop {
+                    length += 6;
+                }
+                if spec.packet_headers == SyntheticPacketHeaders::InBitStream {
+                    length += packed_header(plan, packet).len();
+                }
+                packet_length_bytes(length)
+            })
+            .collect();
+        if matches!(
+            spec.packet_lengths,
+            SyntheticPacketLengths::Plt | SyntheticPacketLengths::Both
+        ) {
+            let mut plt = vec![0];
+            plt.extend_from_slice(&lengths);
+            push_segment(&mut header, 0xff58, &plt);
+        }
+        plm.push(u8::try_from(lengths.len()).expect("at most 255 Iplm bytes per tile-part"));
+        plm.extend_from_slice(&lengths);
         let mut data = Vec::new();
         for (sequence, packet) in &part.packets {
             if tile.sop {
@@ -2243,11 +2315,43 @@ fn assemble(
             part.count
         };
         sot.extend_from_slice(&[part.index, count]);
-        push_segment(&mut out, 0xff90, &sot);
-        out.extend_from_slice(&header);
-        out.extend_from_slice(&[0xff, 0x93]);
-        out.extend_from_slice(&data);
+        tlm.extend_from_slice(&plan.index.to_be_bytes());
+        tlm.extend_from_slice(&tile_part_length.to_be_bytes());
+        let mut bytes = Vec::new();
+        push_segment(&mut bytes, 0xff90, &sot);
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(&[0xff, 0x93]);
+        bytes.extend_from_slice(&data);
+        tile_part_bytes.push(bytes);
     }
+    if spec.tlm {
+        // Ztlm 0; Stlm with ST = 2 (16-bit Ttlm) and SP = 1 (32-bit Ptlm).
+        let mut payload = vec![0, 0x60];
+        payload.extend_from_slice(&tlm);
+        push_segment(&mut out, 0xff55, &payload);
+    }
+    if matches!(
+        spec.packet_lengths,
+        SyntheticPacketLengths::Plm | SyntheticPacketLengths::Both
+    ) {
+        let mut payload = vec![0];
+        payload.extend_from_slice(&plm);
+        push_segment(&mut out, 0xff57, &payload);
+    }
+    out.extend(tile_part_bytes.into_iter().flatten());
     out.extend_from_slice(&[0xff, 0xd9]);
     out
+}
+
+/// One Iplm or Iplt value: seven bits per byte, most significant first, with
+/// the top bit set on every byte but the last (A.7.2, Table A.36).
+fn packet_length_bytes(mut length: usize) -> Vec<u8> {
+    let mut groups = vec![(length & 0x7f) as u8];
+    length >>= 7;
+    while length > 0 {
+        groups.push(0x80 | (length & 0x7f) as u8);
+        length >>= 7;
+    }
+    groups.reverse();
+    groups
 }
