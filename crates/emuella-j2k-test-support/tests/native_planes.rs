@@ -310,6 +310,14 @@ fn malformed_headers_and_unsupported_registration_preserve_callers() {
             for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
                 let options = options(layout);
                 let result = decode(input, &options);
+                if unsupported && *input == candidate {
+                    // CRG has no codestream-decoding effect. The general
+                    // Part 1 path admits the raw codestream that the
+                    // native-plane profile refuses; JP2 stays refused.
+                    let expected = decode(&raw, &options).unwrap();
+                    assert_eq!(result.unwrap().data, expected.data);
+                    continue;
+                }
                 if unsupported {
                     assert!(matches!(result, Err(J2kError::Unsupported { .. })));
                 } else {
