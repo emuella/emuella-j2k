@@ -6,26 +6,27 @@
 //!
 //! Behaviour follows ISO/IEC 15444-1:2024 (retrieval revision
 //! `34e5d1639b9f121807e620c001893ca9d2c8f977`): Annex A, A.4.2 and A.6.1–A.6.6
-//! (PDF pages 39–56) for the admitted marker segments; Annex B, B.6–B.12
-//! (pages 86–100) for precincts, code-blocks, packet headers and progression,
-//! including main-header POC volumes; Annex F, F.3 (pages 132–143) for the
-//! reversible inverse wavelet transform; and Annex G, G.1.2 and G.2 (pages
-//! 153–154) for the inverse DC level shift and inverse reversible component
-//! transform.
+//! (PDF pages 39–56) for the admitted marker segments; Annex B, B.2–B.12
+//! (pages 79–100) for the reference grid, tile-components, precincts,
+//! code-blocks, packet headers and progression, including main-header POC
+//! volumes; Annex E, E.1 (pages 129–130) for scalar dequantisation; Annex F,
+//! F.3 (pages 132–143) for the inverse wavelet transforms at any
+//! tile-component origin; and Annex G (pages 153–155) for the inverse DC level
+//! shift and the inverse reversible and irreversible component transforms.
 //!
-//! The current admission envelope is one tile in one tile-part with zero image
-//! and tile origins, unit component sampling, classic Tier-1 coding, the
-//! reversible 5-3 transform, one effective coding style across components,
-//! no multiple component transform or the reversible component transform,
-//! and 1- to 16-bit signed or unsigned components.
+//! The current admission envelope is one tile in one tile-part at any image
+//! and tile origin, any component sampling, classic Tier-1 coding, the
+//! reversible 5-3 or irreversible 9-7 transform, one effective coding style
+//! across components, no multiple component transform or the transform that
+//! matches the wavelet, and 1- to 16-bit signed or unsigned components.
 
 use super::*;
 
 /// Upper bound on the decoded samples retained across all selected components.
 ///
-/// Each component plane is separately bounded by
-/// [`MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES`]. This aggregate bound keeps
-/// the 32-bit reconstruction working set at or below 1 GiB.
+/// Each component plane is separately bounded by the native Part 1 limit of
+/// 64 Mi samples. This aggregate bound keeps the 32-bit reconstruction
+/// working set at or below 1 GiB.
 pub const MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES: u64 =
     4 * MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES;
 
@@ -57,7 +58,10 @@ pub fn admit_general_part1(codestream: &Codestream) -> Result<()> {
 /// `components` selects component indices in output order; `None` selects
 /// every component. `max_layers` bounds the quality layers consumed. Samples
 /// use the same packing as the profile-scoped routes: one byte for up to
-/// 8 bits and two little-endian bytes for 9 to 16 bits per component.
+/// 8 bits and two little-endian bytes for 9 to 16 bits per component. Each
+/// component plane holds that component's tile-component samples in raster
+/// order, so a subsampled component is smaller than the image, whose
+/// reference-grid width and height the result reports.
 pub fn decode_general_part1(
     input: &[u8],
     components: Option<&[u16]>,
@@ -84,23 +88,12 @@ fn admit(codestream: &Codestream) -> Result<GeneralPart1Plan> {
             "Part 2 capabilities are outside the general Part 1 path",
         ));
     }
-    if siz.image_origin_x != 0
-        || siz.image_origin_y != 0
-        || siz.tile_origin_x != 0
-        || siz.tile_origin_y != 0
-    {
-        return Err(general_unsupported(
-            Some(Marker::Siz),
-            UnsupportedConstruct::MarkerSegment,
-            "non-zero image or tile origins are not yet admitted by the general Part 1 path",
-        ));
-    }
     for component in &siz.components {
-        if component.horizontal_separation != 1 || component.vertical_separation != 1 {
-            return Err(general_unsupported(
+        if component.horizontal_separation == 0 || component.vertical_separation == 0 {
+            return Err(invalid(
+                None,
                 Some(Marker::Siz),
-                UnsupportedConstruct::ComponentSampling,
-                "component subsampling is not yet admitted by the general Part 1 path",
+                "SIZ component separations must be non-zero",
             ));
         }
         if component.bits_per_sample == 0 || component.bits_per_sample > MAX_GENERAL_PART1_PRECISION
@@ -161,13 +154,6 @@ fn admit(codestream: &Codestream) -> Result<GeneralPart1Plan> {
             "the code-block style sets bits outside Part 1",
         ));
     }
-    if coding_style.transform != WaveletTransform::Reversible53 {
-        return Err(general_unsupported(
-            Some(Marker::Cod),
-            UnsupportedConstruct::WaveletTransform,
-            "the irreversible 9-7 transform is not yet admitted by the general Part 1 path",
-        ));
-    }
     if coding_style.layers == 0 {
         return Err(invalid(
             None,
@@ -200,7 +186,7 @@ fn admit(codestream: &Codestream) -> Result<GeneralPart1Plan> {
             return Err(invalid(
                 None,
                 Some(Marker::Cod),
-                "the reversible component transform requires at least three components",
+                "the multiple component transform requires at least three components",
             ));
         };
         if first.bits_per_sample != second.bits_per_sample
@@ -209,25 +195,52 @@ fn admit(codestream: &Codestream) -> Result<GeneralPart1Plan> {
             return Err(invalid(
                 None,
                 Some(Marker::Cod),
-                "the reversible component transform requires equal precision in components 0 to 2",
+                "the multiple component transform requires equal precision in components 0 to 2",
+            ));
+        }
+        let sampling = |component: &ComponentParameters| {
+            (
+                component.horizontal_separation,
+                component.vertical_separation,
+            )
+        };
+        if sampling(first) != sampling(second) || sampling(first) != sampling(third) {
+            return Err(invalid(
+                None,
+                Some(Marker::Cod),
+                "the multiple component transform requires equal sampling in components 0 to 2",
             ));
         }
     }
 
-    let plane_samples = u64::from(tile_rect.width)
-        .checked_mul(u64::from(tile_rect.height))
-        .ok_or(CodestreamError::SizeOverflow)?;
-    if plane_samples == 0 || plane_samples > MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES {
-        return Err(general_unsupported(
-            Some(Marker::Siz),
-            UnsupportedConstruct::PacketDecode,
-            "the general Part 1 path is bounded to 64 Mi samples per component",
-        ));
+    for index in 0..siz.component_count() {
+        let plane_samples = tile_component_samples(siz, tile_rect, index, coding_style)?;
+        if plane_samples == 0 || plane_samples > MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES {
+            return Err(general_unsupported(
+                Some(Marker::Siz),
+                UnsupportedConstruct::PacketDecode,
+                "the general Part 1 path decodes 1 to 64 Mi samples per component",
+            ));
+        }
     }
     Ok(GeneralPart1Plan {
         coding_style,
         tile_rect,
     })
+}
+
+fn tile_component_samples(
+    siz: &SizMarker,
+    tile_rect: TileRect,
+    index: u16,
+    coding_style: CodingStyleMarker,
+) -> Result<u64> {
+    let topology = Part1PrecinctTopology::new(siz, tile_rect, index, coding_style)?;
+    topology
+        .tile_component
+        .width()
+        .checked_mul(topology.tile_component.height())
+        .ok_or(CodestreamError::SizeOverflow)
 }
 
 /// Admit marker segments by where they occur. Tile-header coding, quantisation
@@ -298,7 +311,8 @@ fn decode_admitted(
     components: Option<&[u16]>,
     max_layers: Option<u16>,
 ) -> Result<DecodedImage> {
-    let component_count = codestream.siz.component_count();
+    let siz = &codestream.siz;
+    let component_count = siz.component_count();
     let selected: Vec<u16> = match components {
         Some(indices) => indices.to_vec(),
         None => (0..component_count).collect(),
@@ -318,21 +332,30 @@ fn decode_admitted(
         ));
     }
 
-    let rct = plan.coding_style.multiple_component_transform;
+    let coding_style = plan.coding_style;
+    let component_transform = coding_style.multiple_component_transform;
     let mut decode_set = selected.clone();
-    if rct && selected.iter().any(|index| *index < 3) {
+    if component_transform && selected.iter().any(|index| *index < 3) {
         decode_set.extend_from_slice(&[0, 1, 2]);
     }
     decode_set.sort_unstable();
     decode_set.dedup();
 
-    let plane_samples = u64::from(plan.tile_rect.width)
-        .checked_mul(u64::from(plan.tile_rect.height))
-        .ok_or(CodestreamError::SizeOverflow)?;
-    let aggregate = u64::try_from(decode_set.len())
-        .ok()
-        .and_then(|count| count.checked_mul(plane_samples))
-        .ok_or(CodestreamError::SizeOverflow)?;
+    let mut topologies = Vec::new();
+    topologies
+        .try_reserve_exact(decode_set.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    let mut aggregate = 0_u64;
+    for index in &decode_set {
+        let topology = Part1PrecinctTopology::new(siz, plan.tile_rect, *index, coding_style)?;
+        aggregate = topology
+            .tile_component
+            .width()
+            .checked_mul(topology.tile_component.height())
+            .and_then(|samples| aggregate.checked_add(samples))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        topologies.push(topology);
+    }
     if aggregate > MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES {
         return Err(general_unsupported(
             Some(Marker::Siz),
@@ -342,29 +365,31 @@ fn decode_admitted(
     }
 
     let scope = CodestreamPacketScope::new(input, codestream, None);
-    let mut workspace = Part1ComponentDecodeWorkspace::new();
-    let planes = decode_multitile_tile_component_planes_selected(
+    let payload = scope.tile_payload_spans(plan.tile_rect)?;
+    let parsed = parse_default_precinct_packets_in_scope(
         &scope,
-        plan.coding_style,
         plan.tile_rect,
-        &decode_set,
-        &mut None,
-        &mut workspace,
+        &payload,
         max_layers,
-        0,
+        Some(coding_style.decomposition_levels),
+        Some(&decode_set),
         PacketOrganisationConfig::GENERAL_PART1,
+        HtCodingSetRetention::Complete,
     )?;
-    if planes.len() != decode_set.len() {
-        return Err(CodestreamError::SizeOverflow);
-    }
-    let mut planes: Vec<Option<Vec<i32>>> = planes.into_iter().map(Some).collect();
-
-    if rct && decode_set.starts_with(&[0, 1, 2]) {
-        let (y_plane, rest) = planes.split_at_mut(1);
-        let (db_plane, dr_plane) = rest.split_at_mut(1);
-        match (&mut y_plane[0], &mut db_plane[0], &mut dr_plane[0]) {
-            (Some(y), Some(db), Some(dr)) => {
-                transform::inverse_reversible_color_transform_bounded(y, db, dr).map_err(|_| {
+    let geometry = ComponentGeometry {
+        decode_set: &decode_set,
+        topologies: &topologies,
+    };
+    let transformed = component_transform && decode_set.starts_with(&[0, 1, 2]);
+    let mut samples = match coding_style.transform {
+        WaveletTransform::Reversible53 => {
+            let mut planes =
+                reconstruct_reversible(&payload, coding_style, geometry, &parsed.contributions)?;
+            if transformed {
+                let [y, db, dr, ..] = planes.as_mut_slice() else {
+                    return Err(CodestreamError::SizeOverflow);
+                };
+                transform::inverse_reversible_color_transform(y, db, dr).map_err(|_| {
                     invalid(
                         None,
                         Some(Marker::Cod),
@@ -372,9 +397,35 @@ fn decode_admitted(
                     )
                 })?;
             }
-            _ => return Err(CodestreamError::SizeOverflow),
+            output_samples(siz, &decode_set, &selected, planes, |component, plane| {
+                component_samples_to_bytes(component.bits_per_sample, component.signed, plane)
+            })?
         }
-    }
+        WaveletTransform::Irreversible97 => {
+            let mut planes = reconstruct_irreversible(
+                &payload,
+                siz,
+                coding_style,
+                geometry,
+                &parsed.contributions,
+            )?;
+            if transformed {
+                let [y, cb, cr, ..] = planes.as_mut_slice() else {
+                    return Err(CodestreamError::SizeOverflow);
+                };
+                transform::inverse_irreversible_color_transform(y, cb, cr).map_err(|_| {
+                    invalid(
+                        None,
+                        Some(Marker::Cod),
+                        "inverse irreversible component transform produced a non-finite sample",
+                    )
+                })?;
+            }
+            output_samples(siz, &decode_set, &selected, planes, |component, plane| {
+                irreversible_component_samples_to_bytes(component, &plane)
+            })?
+        }
+    };
 
     let mut decoded = Vec::new();
     decoded
@@ -386,27 +437,15 @@ fn decode_admitted(
             .map_err(|_| CodestreamError::SizeOverflow)?;
         let repeated = selected[position + 1..].contains(index);
         let plane = if repeated {
-            planes[slot].clone()
+            samples[slot].clone()
         } else {
-            planes[slot].take()
+            samples[slot].take()
         }
         .ok_or(CodestreamError::SizeOverflow)?;
-        let component = codestream
-            .siz
-            .components
-            .get(usize::from(*index))
-            .ok_or(CodestreamError::SizeOverflow)?;
-        decoded.push(DecodedComponent {
-            samples: component_samples_to_bytes(
-                component.bits_per_sample,
-                component.signed,
-                plane,
-            )?,
-        });
+        decoded.push(DecodedComponent { samples: plane });
     }
 
-    let first = codestream
-        .siz
+    let first = siz
         .components
         .get(usize::from(selected[0]))
         .ok_or(CodestreamError::SizeOverflow)?;
@@ -417,6 +456,303 @@ fn decode_admitted(
         signed: first.signed,
         components: decoded,
     })
+}
+
+/// Tile-component geometry for the sorted decode set.
+#[derive(Clone, Copy)]
+struct ComponentGeometry<'a> {
+    decode_set: &'a [u16],
+    topologies: &'a [Part1PrecinctTopology],
+}
+
+impl ComponentGeometry<'_> {
+    fn allocate<T: Copy>(&self, zero: T) -> Result<Vec<Vec<T>>> {
+        self.topologies
+            .iter()
+            .map(|topology| {
+                let len = usize::try_from(
+                    topology
+                        .tile_component
+                        .width()
+                        .checked_mul(topology.tile_component.height())
+                        .ok_or(CodestreamError::SizeOverflow)?,
+                )
+                .map_err(|_| CodestreamError::SizeOverflow)?;
+                let mut plane = Vec::new();
+                plane
+                    .try_reserve_exact(len)
+                    .map_err(|_| CodestreamError::SizeOverflow)?;
+                plane.resize(len, zero);
+                Ok(plane)
+            })
+            .collect()
+    }
+
+    fn slot(&self, contribution: &PacketCodeBlockContribution) -> Option<(usize, usize)> {
+        let slot = self
+            .decode_set
+            .binary_search(&contribution.component_index)
+            .ok()?;
+        Some((slot, self.slot_stride(slot)?))
+    }
+
+    fn slot_stride(&self, slot: usize) -> Option<usize> {
+        usize::try_from(self.topologies.get(slot)?.tile_component.width()).ok()
+    }
+
+    /// Each decomposed resolution as (width, height, odd x0, odd y0), lowest
+    /// first, in tile-component coordinates.
+    fn levels(&self, slot: usize) -> Result<Vec<(usize, usize, bool, bool)>> {
+        let topology = self
+            .topologies
+            .get(slot)
+            .ok_or(CodestreamError::SizeOverflow)?;
+        topology
+            .resolutions
+            .iter()
+            .skip(1)
+            .map(|resolution| {
+                let bounds = resolution.bounds;
+                Ok((
+                    usize::try_from(bounds.width()).map_err(|_| CodestreamError::SizeOverflow)?,
+                    usize::try_from(bounds.height()).map_err(|_| CodestreamError::SizeOverflow)?,
+                    bounds.x0 % 2 == 1,
+                    bounds.y0 % 2 == 1,
+                ))
+            })
+            .collect()
+    }
+}
+
+/// Decode one classic code-block into `coefficients`, which is resized to
+/// the code-block area.
+fn decode_code_block(
+    payload: &dyn PacketByteSource,
+    coding_style: CodingStyleMarker,
+    contribution: &PacketCodeBlockContribution,
+    irreversible: bool,
+    workspace: &mut Part1ComponentDecodeWorkspace,
+) -> Result<()> {
+    let segment =
+        code_block_segment_from_source(payload, contribution, &mut workspace.segment_scratch)?;
+    let decode_spec = code_block_decode_spec(coding_style, contribution)?;
+    let implicit_coding_segment = [tier1::CodeBlockSegment {
+        byte_len: segment.len(),
+        coding_passes: contribution.coding_passes,
+    }];
+    let coding_segments = if contribution.coding_segments.is_empty() {
+        implicit_coding_segment.as_slice()
+    } else {
+        contribution.coding_segments.as_slice()
+    };
+    let coefficients = &mut workspace.coefficient_scratch;
+    coefficients.clear();
+    coefficients.resize(decode_spec.dimensions.coefficient_count(), 0);
+    if irreversible {
+        tier1::decode_irreversible_code_block_segments_with_adaptive_scratch_outcome(
+            segment,
+            coding_segments,
+            decode_spec,
+            coefficients,
+            &mut workspace.tier1_scratch,
+        )
+    } else {
+        decode_tier1_code_block_fast(
+            segment,
+            coding_segments,
+            decode_spec,
+            coefficients,
+            &mut workspace.tier1_scratch,
+        )
+    }
+    .map_err(map_tier1_error)?;
+    Ok(())
+}
+
+fn reconstruct_reversible(
+    payload: &dyn PacketByteSource,
+    coding_style: CodingStyleMarker,
+    geometry: ComponentGeometry<'_>,
+    contributions: &[PacketCodeBlockContribution],
+) -> Result<Vec<Vec<i32>>> {
+    let mut planes = geometry.allocate(0_i32)?;
+    let mut workspace = Part1ComponentDecodeWorkspace::new();
+    for contribution in contributions {
+        let Some((slot, stride)) = geometry.slot(contribution) else {
+            continue;
+        };
+        decode_code_block(payload, coding_style, contribution, false, &mut workspace)?;
+        place_code_block_coefficients(
+            &mut planes[slot],
+            stride,
+            contribution,
+            &workspace.coefficient_scratch,
+        )?;
+    }
+
+    let mut scratch = Vec::new();
+    for (slot, plane) in planes.iter_mut().enumerate() {
+        let stride = geometry
+            .slot_stride(slot)
+            .ok_or(CodestreamError::SizeOverflow)?;
+        for (width, height, odd_x, odd_y) in geometry.levels(slot)? {
+            if width == 0 || height == 0 {
+                continue;
+            }
+            // F.3.6: a length-one signal at an odd coordinate is a lone
+            // high-pass sample, reconstructed as half its coefficient. The
+            // horizontal pass runs first, so its halving precedes the call.
+            if width == 1 && odd_x {
+                for row in 0..height {
+                    plane[row * stride] >>= 1;
+                }
+            }
+            let config = transform::Reversible53Config {
+                width,
+                height,
+                stride,
+                edges: transform::Reversible53Edges::from_tile_origin(
+                    usize::from(odd_x),
+                    usize::from(odd_y),
+                    width,
+                    height,
+                ),
+                sample_range: transform::ComponentSampleRange::signed(32),
+            };
+            scratch.clear();
+            scratch.resize(config.scratch_len(), 0);
+            transform::inverse_reversible_5_3(plane, config, &mut scratch).map_err(|_| {
+                invalid(
+                    None,
+                    Some(Marker::Cod),
+                    "inverse reversible 5-3 synthesis overflowed",
+                )
+            })?;
+            if height == 1 && odd_y {
+                for sample in &mut plane[..width] {
+                    *sample >>= 1;
+                }
+            }
+        }
+    }
+    Ok(planes)
+}
+
+fn reconstruct_irreversible(
+    payload: &dyn PacketByteSource,
+    siz: &SizMarker,
+    coding_style: CodingStyleMarker,
+    geometry: ComponentGeometry<'_>,
+    contributions: &[PacketCodeBlockContribution],
+) -> Result<Vec<Vec<f32>>> {
+    let mut planes = geometry.allocate(0.0_f32)?;
+    let mut workspace = Part1ComponentDecodeWorkspace::new();
+    for contribution in contributions {
+        let Some((slot, stride)) = geometry.slot(contribution) else {
+            continue;
+        };
+        let component = siz
+            .components
+            .get(usize::from(contribution.component_index))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let step = contribution.irreversible_quantization_step.ok_or_else(|| {
+            invalid(
+                None,
+                Some(Marker::Qcd),
+                "the irreversible transform requires a scalar quantisation step for every sub-band",
+            )
+        })?;
+        let gain = match contribution.subband {
+            PacketSubbandKind::LowLow => 0,
+            PacketSubbandKind::HighLow | PacketSubbandKind::LowHigh => 1,
+            PacketSubbandKind::HighHigh => 2,
+        };
+        let delta = step
+            .delta(component.bits_per_sample, gain)
+            .map_err(|_| invalid(None, Some(Marker::Qcd), "quantisation step is out of range"))?;
+        decode_code_block(payload, coding_style, contribution, true, &mut workspace)?;
+        // The irreversible Tier-1 decoder returns coefficients in half-step
+        // units with the E.1.1.2 reconstruction offset r = 1/2 applied.
+        place_irreversible_code_block_coefficients(
+            &mut planes[slot],
+            stride,
+            contribution,
+            &workspace.coefficient_scratch,
+            0.5 * delta,
+        )?;
+    }
+
+    let mut scratch = Vec::new();
+    for (slot, plane) in planes.iter_mut().enumerate() {
+        let stride = geometry
+            .slot_stride(slot)
+            .ok_or(CodestreamError::SizeOverflow)?;
+        for (width, height, odd_x, odd_y) in geometry.levels(slot)? {
+            if width == 0 || height == 0 {
+                continue;
+            }
+            // F.3.6, as for the reversible transform.
+            if width == 1 && odd_x {
+                for row in 0..height {
+                    plane[row * stride] *= 0.5;
+                }
+            }
+            let config = transform::Irreversible97Config {
+                width,
+                height,
+                stride,
+                edges: transform::Irreversible97Edges::from_tile_origin(
+                    usize::from(odd_x),
+                    usize::from(odd_y),
+                    width,
+                    height,
+                ),
+            };
+            scratch.clear();
+            scratch.resize(config.scratch_len(), 0.0);
+            transform::inverse_irreversible_9_7(plane, config, &mut scratch).map_err(|_| {
+                invalid(
+                    None,
+                    Some(Marker::Cod),
+                    "inverse irreversible 9-7 synthesis produced a non-finite sample",
+                )
+            })?;
+            if height == 1 && odd_y {
+                for sample in &mut plane[..width] {
+                    *sample *= 0.5;
+                }
+            }
+        }
+    }
+    Ok(planes)
+}
+
+/// Convert the selected decode-set planes to packed samples. Planes decoded
+/// only as component-transform inputs stay `None`.
+fn output_samples<T>(
+    siz: &SizMarker,
+    decode_set: &[u16],
+    selected: &[u16],
+    planes: Vec<Vec<T>>,
+    convert: impl Fn(&ComponentParameters, Vec<T>) -> Result<Vec<u8>>,
+) -> Result<Vec<Option<Vec<u8>>>> {
+    if planes.len() != decode_set.len() {
+        return Err(CodestreamError::SizeOverflow);
+    }
+    decode_set
+        .iter()
+        .zip(planes)
+        .map(|(index, plane)| {
+            if !selected.contains(index) {
+                return Ok(None);
+            }
+            let component = siz
+                .components
+                .get(usize::from(*index))
+                .ok_or(CodestreamError::SizeOverflow)?;
+            convert(component, plane).map(Some)
+        })
+        .collect()
 }
 
 fn general_unsupported(
@@ -431,7 +767,8 @@ fn general_unsupported(
 mod tests {
     use super::*;
     use crate::general_part1_fixture::{
-        SyntheticComponent, SyntheticPoc, SyntheticSpec, encode, synthetic_component,
+        SyntheticComponent, SyntheticPoc, SyntheticQuantisation, SyntheticSpec, encode,
+        synthetic_component,
     };
 
     const BYPASS: u8 = 0x01;
@@ -458,9 +795,62 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, (bits, signed))| {
-                synthetic_component(*bits, *signed, spec.width, spec.height, index as u32 + 1)
+                let (width, height) = spec.component_dimensions(index);
+                synthetic_component(*bits, *signed, width, height, index as u32 + 1)
             })
             .collect()
+    }
+
+    fn unpacked(bits: u8, signed: bool, bytes: &[u8]) -> Vec<i32> {
+        if bits <= 8 {
+            bytes
+                .iter()
+                .map(|byte| {
+                    if signed {
+                        i32::from(*byte as i8)
+                    } else {
+                        i32::from(*byte)
+                    }
+                })
+                .collect()
+        } else {
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| {
+                    let value = u16::from_le_bytes(*pair);
+                    if signed {
+                        i32::from(value as i16)
+                    } else {
+                        i32::from(value)
+                    }
+                })
+                .collect()
+        }
+    }
+
+    /// Compare one decoded plane with its original: exactly for the lossless
+    /// 5-3 path, and within one for the finely quantised 9-7 path.
+    fn assert_matches(
+        spec: &SyntheticSpec,
+        decoded: &DecodedComponent,
+        original: &SyntheticComponent,
+        context: &str,
+    ) {
+        if !spec.irreversible {
+            assert!(decoded.samples == packed(original), "{context}: {spec:?}");
+            return;
+        }
+        let values = unpacked(original.bits_per_sample, original.signed, &decoded.samples);
+        assert_eq!(values.len(), original.samples.len(), "{context}: {spec:?}");
+        let worst = values
+            .iter()
+            .zip(&original.samples)
+            .map(|(value, expected)| (value - expected).abs())
+            .max()
+            .unwrap_or(0);
+        assert!(worst <= 1, "{context}: peak error {worst} for {spec:?}");
     }
 
     fn assert_round_trip(spec: &SyntheticSpec, formats: &[(u8, bool)]) -> Vec<u8> {
@@ -471,9 +861,11 @@ mod tests {
         assert_eq!((decoded.width, decoded.height), (spec.width, spec.height));
         assert_eq!(decoded.components.len(), originals.len());
         for (index, (decoded, original)) in decoded.components.iter().zip(&originals).enumerate() {
-            assert!(
-                decoded.samples == packed(original),
-                "component {index} differs for {spec:?}"
+            assert_matches(
+                spec,
+                decoded,
+                original,
+                &alloc::format!("component {index}"),
             );
         }
         bytes
@@ -596,7 +988,7 @@ mod tests {
         let mut spec = base();
         assert_round_trip(&spec, &[(8, false)]);
         assert_round_trip(&spec, &[(8, false); 5]);
-        spec.reversible_component_transform = true;
+        spec.component_transform = true;
         assert_round_trip(&spec, &[(8, false); 3]);
         assert_round_trip(&spec, &[(12, false), (12, false), (12, false), (5, true)]);
         assert_round_trip(&spec, &[(9, true), (9, true), (9, true)]);
@@ -629,7 +1021,7 @@ mod tests {
     #[test]
     fn component_selection_follows_requested_order_through_rct() {
         let mut spec = base();
-        spec.reversible_component_transform = true;
+        spec.component_transform = true;
         let originals = components(&spec, &[(8, false), (8, false), (8, false), (8, false)]);
         let bytes = encode(&spec, &originals);
         let decoded = decode_general_part1(&bytes, Some(&[3, 2, 0]), None).unwrap();
@@ -706,14 +1098,6 @@ mod tests {
             UnsupportedConstruct::MarkerSegment,
         );
 
-        let siz = first_marker(&bytes, 0xff51);
-        let mut origin = bytes.clone();
-        // Move the image origin and widen the reference grid to match.
-        origin[siz + 14..siz + 18].copy_from_slice(&1_u32.to_be_bytes());
-        origin[siz + 6..siz + 10].copy_from_slice(&38_u32.to_be_bytes());
-        origin[siz + 22..siz + 26].copy_from_slice(&38_u32.to_be_bytes());
-        assert_refused(&origin, UnsupportedConstruct::MarkerSegment);
-
         let samples = vec![17_u8; 64 * 48];
         let tiled = encode_grayscale_u8_two_decomp_multitile(
             GrayscaleU8Encode {
@@ -730,11 +1114,17 @@ mod tests {
         .unwrap();
         assert_refused(&tiled, UnsupportedConstruct::MultipleTiles);
 
-        let mut irreversible = bytes.clone();
-        let cod_offset = first_marker(&bytes, 0xff52);
-        irreversible[cod_offset + 13] = 0;
-        assert!(decode_general_part1(&irreversible, None, None).is_err());
-        assert!(!parse(&irreversible).is_ok_and(|parsed| is_general_part1_profile(&parsed)));
+        // Scalar quantisation with the reversible transform is refused by
+        // the packet walker with a typed error.
+        let mut lossy = base();
+        lossy.irreversible = true;
+        let mut reversible = encode(&lossy, &components(&lossy, &[(8, false)]));
+        let cod = first_marker(&reversible, 0xff52);
+        reversible[cod + 13] = 1;
+        assert!(matches!(
+            decode_general_part1(&reversible, None, None),
+            Err(CodestreamError::Unsupported { .. })
+        ));
     }
 
     #[test]
@@ -753,5 +1143,184 @@ mod tests {
         damaged[sod] ^= 0xff;
         damaged[sod + 1] ^= 0xff;
         assert!(decode_general_part1(&damaged, None, None).is_err());
+    }
+
+    fn lossy(mut spec: SyntheticSpec) -> SyntheticSpec {
+        spec.irreversible = true;
+        spec
+    }
+
+    #[test]
+    fn odd_image_and_tile_origins_round_trip_for_both_transforms() {
+        let origins = [
+            ((1, 1), (0, 0)),
+            ((3, 5), (2, 4)),
+            ((7, 2), (7, 2)),
+            ((13, 11), (5, 0)),
+        ];
+        for irreversible in [false, true] {
+            for (image_origin, tile_origin) in origins {
+                for (index, progression) in ORDERS.into_iter().enumerate() {
+                    let mut spec = base();
+                    spec.irreversible = irreversible;
+                    spec.image_origin = image_origin;
+                    spec.tile_origin = tile_origin;
+                    spec.progression = progression;
+                    if index % 2 == 0 {
+                        explicit_precincts(&mut spec);
+                    }
+                    assert_round_trip(&spec, &[(8, false), (10, true)]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn length_one_signals_at_odd_coordinates_round_trip() {
+        // Each case reaches a one-sample row or column at an odd coordinate
+        // at one or more decomposition levels.
+        let cases = [
+            ((1, 1), (1, 1), 2),
+            ((3, 1), (2, 9), 3),
+            ((5, 3), (9, 1), 3),
+            ((1, 0), (1, 7), 2),
+            ((0, 1), (6, 1), 3),
+            ((7, 5), (3, 2), 4),
+            ((9, 9), (23, 17), 5),
+        ];
+        for irreversible in [false, true] {
+            for (image_origin, (width, height), levels) in cases {
+                let mut spec = SyntheticSpec::new(width, height);
+                spec.irreversible = irreversible;
+                spec.image_origin = image_origin;
+                spec.decomposition_levels = levels;
+                spec.layers = 2;
+                assert_round_trip(&spec, &[(8, false)]);
+                spec.progression = ProgressionOrder::Rpcl;
+                assert_round_trip(&spec, &[(12, true)]);
+            }
+        }
+    }
+
+    #[test]
+    fn subsampled_components_round_trip_in_every_progression_order() {
+        for irreversible in [false, true] {
+            for progression in ORDERS {
+                let mut spec = base();
+                spec.irreversible = irreversible;
+                spec.image_origin = (5, 3);
+                spec.tile_origin = (1, 2);
+                spec.progression = progression;
+                explicit_precincts(&mut spec);
+                // RPCL and PCRL require power-of-two separations (B.12.1.3
+                // and B.12.1.4); the other orders take any separation.
+                spec.sampling = match progression {
+                    ProgressionOrder::Rpcl | ProgressionOrder::Pcrl => {
+                        vec![(1, 1), (2, 2), (4, 1), (1, 2)]
+                    }
+                    _ => vec![(1, 1), (2, 3), (3, 1), (5, 7)],
+                };
+                assert_round_trip(&spec, &[(8, false), (8, false), (9, true), (12, false)]);
+            }
+        }
+    }
+
+    #[test]
+    fn irreversible_quantisation_styles_and_component_transform_round_trip() {
+        for quantisation in [
+            SyntheticQuantisation::Derived,
+            SyntheticQuantisation::Expounded,
+        ] {
+            let mut spec = lossy(base());
+            spec.quantisation = quantisation;
+            assert_round_trip(&spec, &[(8, false)]);
+            assert_round_trip(&spec, &[(16, true)]);
+            spec.component_transform = true;
+            assert_round_trip(&spec, &[(8, false); 3]);
+            assert_round_trip(&spec, &[(12, false), (12, false), (12, false), (5, true)]);
+            spec.component_qcc = true;
+            spec.redundant_coc = true;
+            assert_round_trip(&spec, &[(10, true), (10, true), (10, true), (1, false)]);
+            spec.image_origin = (3, 1);
+            spec.sampling = vec![(2, 1), (2, 1), (2, 1), (1, 3)];
+            spec.layers = 5;
+            spec.code_block_style = BYPASS | TERMALL;
+            assert_round_trip(&spec, &[(16, false), (16, false), (16, false), (7, false)]);
+        }
+    }
+
+    #[test]
+    fn reversible_component_transform_round_trips_with_subsampling_and_origin() {
+        let mut spec = base();
+        spec.component_transform = true;
+        spec.image_origin = (1, 3);
+        spec.tile_origin = (0, 3);
+        spec.sampling = vec![(2, 2), (2, 2), (2, 2), (3, 1)];
+        spec.progression = ProgressionOrder::Cprl;
+        explicit_precincts(&mut spec);
+        assert_round_trip(&spec, &[(8, false), (8, false), (8, false), (11, true)]);
+    }
+
+    #[test]
+    fn component_selection_follows_requested_order_through_ict_with_subsampling() {
+        let mut spec = lossy(base());
+        spec.component_transform = true;
+        spec.image_origin = (2, 7);
+        spec.sampling = vec![(1, 2), (1, 2), (1, 2), (2, 1)];
+        let originals = components(&spec, &[(8, false), (8, false), (8, false), (9, false)]);
+        let bytes = encode(&spec, &originals);
+        let decoded = decode_general_part1(&bytes, Some(&[3, 1, 3]), None).unwrap();
+        for (decoded, index) in decoded.components.iter().zip([3, 1, 3]) {
+            assert_matches(&spec, decoded, &originals[index], "selected component");
+        }
+        let alone = decode_general_part1(&bytes, Some(&[2]), None).unwrap();
+        assert_matches(&spec, &alone.components[0], &originals[2], "component 2");
+        let untransformed = decode_general_part1(&bytes, Some(&[3]), None).unwrap();
+        assert_matches(
+            &spec,
+            &untransformed.components[0],
+            &originals[3],
+            "component 3",
+        );
+    }
+
+    #[test]
+    fn component_transform_requires_matching_components_zero_to_two() {
+        let mut spec = base();
+        spec.sampling = vec![(1, 1), (1, 1), (2, 1)];
+        let bytes = encode(&spec, &components(&spec, &[(8, false); 3]));
+        let cod = first_marker(&bytes, 0xff52);
+        let mut transformed = bytes.clone();
+        transformed[cod + 8] = 1;
+        let codestream = parse(&transformed).unwrap();
+        assert!(!is_general_part1_profile(&codestream));
+        assert!(matches!(
+            decode_general_part1(&transformed, None, None),
+            Err(CodestreamError::InvalidMarker { .. })
+        ));
+
+        let spec = base();
+        let bytes = encode(
+            &spec,
+            &components(&spec, &[(8, false), (8, false), (9, false)]),
+        );
+        let mut transformed = bytes.clone();
+        transformed[first_marker(&bytes, 0xff52) + 8] = 1;
+        assert!(matches!(
+            decode_general_part1(&transformed, None, None),
+            Err(CodestreamError::InvalidMarker { .. })
+        ));
+    }
+
+    #[test]
+    fn components_without_samples_are_refused() {
+        // A one-column image at x = 1 leaves no samples in a component with
+        // horizontal separation 3 (B-12).
+        let mut spec = SyntheticSpec::new(1, 4);
+        spec.image_origin = (1, 0);
+        spec.sampling = vec![(1, 1), (3, 1)];
+        spec.decomposition_levels = 1;
+        let bytes = encode(&spec, &components(&spec, &[(8, false), (8, false)]));
+        assert_refused(&bytes, UnsupportedConstruct::PacketDecode);
     }
 }
