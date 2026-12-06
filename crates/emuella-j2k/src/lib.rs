@@ -93,11 +93,11 @@ pub use emuella_j2k_core::{
 
 // Full, caller-output and partial decode.
 pub use emuella_j2k_core::{
-    ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions, DecodeShape, Image, ImageData,
-    PartialDecodeOptions, Region, ResolutionLevel, TileSelection, decode, decode_into,
-    decode_partial, decode_partial_component_info, decode_partial_info, decode_partial_into,
-    decode_rendered_partial, decode_rendered_partial_info, decode_rendered_partial_into,
-    decode_shape,
+    ComponentDomain, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions, DecodeShape,
+    Image, ImageData, PartialDecodeOptions, Region, ResolutionLevel, TileSelection, decode,
+    decode_into, decode_partial, decode_partial_component_info, decode_partial_info,
+    decode_partial_into, decode_rendered_partial, decode_rendered_partial_info,
+    decode_rendered_partial_into, decode_shape,
 };
 
 // Part 1 and HTJ2K encode.

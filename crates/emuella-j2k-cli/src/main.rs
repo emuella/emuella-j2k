@@ -1,7 +1,8 @@
 use emuella_j2k_core::{
-    ColorModel, ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions, ImageData,
-    InputFormat, InspectOptions, PartialDecodeOptions, Region, ResolutionLevel, SampleEndian,
-    SampleFormat, decode, decode_partial, decode_with_route, inspect,
+    ColorModel, ComponentDomain, ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions,
+    DecodeRoute, ImageData, InputFormat, InspectOptions, PartialDecodeOptions, Region,
+    ResolutionLevel, SampleEndian, SampleFormat, decode, decode_partial_with_route,
+    decode_with_route, inspect,
 };
 use std::env;
 use std::ffi::OsString;
@@ -16,7 +17,7 @@ const MAX_TIFF_TRAILING_ZERO_PADDING: usize = 4;
 const RENDERED_LIMIT_EXCEEDED: &str = "rendered samples exceed the comparison limit";
 
 fn usage() -> &'static str {
-    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N"
+    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N"
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +59,13 @@ struct ComparisonContract {
     /// Decode every component and compare the one at `component`, rather
     /// than requesting that component alone.
     all_components: bool,
+    /// Compare the codestream component before the inverse multiple
+    /// component transformation (ISO/IEC 15444-4 B.2.3.1.2, Class 0) rather
+    /// than the reconstructed image component. It selects
+    /// [`ComponentDomain::Codestream`] for partial requests: an output window
+    /// or a resolution reduction. A full-resolution whole-component
+    /// comparison keeps the full decode, whose output is the image domain.
+    before_component_transform: bool,
     output_window: bool,
     resolution_reduction: u8,
     output_origin_x: u32,
@@ -129,6 +137,7 @@ fn parse_comparison_arguments(
         .collect::<Result<Vec<_>, _>>()?;
     let mut component = None;
     let mut all_components = false;
+    let mut before_component_transform = false;
     let mut output_window = None;
     let mut resolution_reduction = None;
     let mut output_origin_x = None;
@@ -147,6 +156,9 @@ fn parse_comparison_arguments(
                 component = Some(parse_number(&value, "component")?);
             }
             "--all-components" if !all_components => all_components = true,
+            "--before-component-transform" if !before_component_transform => {
+                before_component_transform = true;
+            }
             "--full-component" if output_window.is_none() => output_window = Some(false),
             "--output-window" if output_window.is_none() => output_window = Some(true),
             "--resolution-reduction" if resolution_reduction.is_none() => {
@@ -190,6 +202,7 @@ fn parse_comparison_arguments(
     let contract = ComparisonContract {
         component: component.ok_or_else(|| usage().to_owned())?,
         all_components,
+        before_component_transform,
         output_window: output_window.ok_or_else(|| usage().to_owned())?,
         resolution_reduction: resolution_reduction.ok_or_else(|| usage().to_owned())?,
         output_origin_x: output_origin_x.ok_or_else(|| usage().to_owned())?,
@@ -287,6 +300,9 @@ fn validate_contract(contract: ComparisonContract) -> Result<(), String> {
     }
     if contract.resolution_reduction > 5 {
         return Err("comparison resolution reduction must be between zero and five".to_owned());
+    }
+    if contract.before_component_transform && contract.all_components {
+        return Err("a codestream-domain comparison requests its component alone".to_owned());
     }
     if !contract.output_window && (contract.output_origin_x != 0 || contract.output_origin_y != 0) {
         return Err("full-component comparison cannot select an output origin".to_owned());
@@ -1319,9 +1335,16 @@ fn compare_samples(decoded: &[i64], reference: &[i64]) -> Result<ErrorAggregates
 }
 
 /// Decode route that served a comparison: a full-decode route named by the
-/// decoder, or the partial-decode routes, which never include the general
-/// Part 1 path.
+/// decoder, the general Part 1 path, or this name for every other
+/// partial-decode route.
 const PARTIAL_DECODE_ROUTE: &str = "partial-profile-scoped";
+
+fn partial_route_name(route: DecodeRoute) -> &'static str {
+    match route {
+        DecodeRoute::GeneralPart1 => route.name(),
+        _ => PARTIAL_DECODE_ROUTE,
+    }
+}
 
 fn compare_j2k_to_pgx(
     codestream: &[u8],
@@ -1358,8 +1381,16 @@ fn compare_j2k_to_pgx(
                 }
             })
             .with_components(components)
-            .with_target_layout(ComponentLayout::Planar);
-        (decode_partial(codestream, &options), PARTIAL_DECODE_ROUTE)
+            .with_target_layout(ComponentLayout::Planar)
+            .with_component_domain(if contract.before_component_transform {
+                ComponentDomain::Codestream
+            } else {
+                ComponentDomain::Image
+            });
+        match decode_partial_with_route(codestream, &options) {
+            Ok((image, route)) => (Ok(image), partial_route_name(route)),
+            Err(error) => (Err(error), ""),
+        }
     } else {
         let options = DecodeOptions::default()
             .with_mode(DecodeMode::Components)
@@ -2004,6 +2035,7 @@ mod tests {
         ComparisonContract {
             component: 0,
             all_components: false,
+            before_component_transform: false,
             output_window: false,
             resolution_reduction: 0,
             output_origin_x: 0,
@@ -2526,6 +2558,26 @@ mod tests {
             parse_comparison_arguments(arguments(&["--all-components", "--all-components"]))
                 .is_err()
         );
+        assert!(!parsed.before_component_transform);
+        let (_, _, parsed) =
+            parse_comparison_arguments(arguments(&["--before-component-transform"]))
+                .expect("flag parses");
+        assert!(parsed.before_component_transform);
+        assert!(
+            parse_comparison_arguments(arguments(&[
+                "--before-component-transform",
+                "--before-component-transform"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_comparison_arguments(arguments(&[
+                "--all-components",
+                "--before-component-transform"
+            ]))
+            .is_err(),
+            "a codestream-domain comparison requests its component alone"
+        );
     }
 
     #[test]
@@ -2550,6 +2602,21 @@ mod tests {
         assert_eq!(route, PARTIAL_DECODE_ROUTE);
         assert_eq!(aggregates.peak_error, 0);
         assert_eq!(aggregates.mean_squared_error, 0.0);
+        // One component and no component transform: the two domains agree.
+        assert_eq!(
+            compare_j2k_to_pgx(
+                &codestream,
+                &pgx(2, 2, &expected),
+                ComparisonContract {
+                    before_component_transform: true,
+                    output_window: true,
+                    output_origin_x: 1,
+                    output_origin_y: 1,
+                    ..contract(2, 2)
+                },
+            ),
+            Ok((aggregates, route))
+        );
     }
 
     #[test]

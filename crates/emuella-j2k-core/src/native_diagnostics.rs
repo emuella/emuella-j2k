@@ -59,6 +59,22 @@ pub fn decode_with_route(input: &[u8], options: &DecodeOptions) -> Result<(Image
     decode_impl_routed(input, options, None)
 }
 
+/// [`decode_partial`] that also reports which route produced the image:
+/// [`DecodeRoute::GeneralPart1`] when the general Part 1 path served the
+/// request and [`DecodeRoute::ProfileScoped`] for every other partial route.
+///
+/// The request is admitted and decoded exactly as [`decode_partial`] would,
+/// and the image is the same.
+///
+/// # Errors
+/// Returns the error [`decode_partial`] returns for the same input and options.
+pub fn decode_partial_with_route(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+) -> Result<(Image, DecodeRoute)> {
+    decode_partial_routed(input, options)
+}
+
 /// One-worker full-core stage observation. Detailed checked Tier-1 operations
 /// are unavailable here; the codestream's separate checked profiler retains them.
 #[derive(Debug, Default)]

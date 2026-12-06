@@ -238,13 +238,135 @@ pub fn decode_general_part1_planned(
     components: Option<&[u16]>,
     max_layers: Option<u16>,
 ) -> Result<DecodedImage> {
+    decode_general_part1_request(
+        input,
+        codestream,
+        admission,
+        GeneralPart1Request {
+            components,
+            max_layers,
+            ..GeneralPart1Request::default()
+        },
+    )
+}
+
+/// A request to decode a codestream admitted by
+/// [`plan_general_part1_codestream`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GeneralPart1Request<'a> {
+    /// Component indices in output order; `None` selects every component.
+    pub components: Option<&'a [u16]>,
+    /// Quality layers consumed; `None` consumes every layer.
+    pub max_layers: Option<u16>,
+    /// Resolution levels discarded (ISO/IEC 15444-1:2024 B.5, equation
+    /// B-14). Zero decodes full resolution. Every tile-component the request
+    /// reconstructs must have at least this many decomposition levels, which
+    /// [`general_part1_decomposition_levels`] reports.
+    pub discard_levels: u8,
+    /// Return each selected component as its codestream component, before
+    /// any inverse component transform (G.1). Components 1 and 2 of a tile
+    /// with a component transform are then refused; component 0 is returned
+    /// in its own declared sample format, with the DC level shift applied.
+    pub before_component_transform: bool,
+}
+
+impl GeneralPart1Admission {
+    /// True when some tile's COD selects a multiple component transform.
+    pub fn component_transform(&self) -> bool {
+        self.tiles.iter().any(|tile| tile.component_transform)
+    }
+}
+
+/// Decode a codestream admitted by [`plan_general_part1_codestream`] from the
+/// same `input` and `codestream`, as `request` asks.
+///
+/// A reduced request returns each image-component at resolution
+/// `N_L - discard_levels` of its tile-components: tile-component bounds and
+/// image-component bounds are both divided by `2^discard_levels` with
+/// ceiling (B-14), so the reduced tile-components still partition the
+/// reduced image-component, and only the retained resolutions are entropy
+/// decoded and synthesised. The reported width and height are those of the
+/// image area reduced the same way. Packet headers of every resolution are
+/// still parsed, so damaged packet data fails closed.
+pub fn decode_general_part1_request(
+    input: &[u8],
+    codestream: &Codestream,
+    admission: &GeneralPart1Admission,
+    request: GeneralPart1Request<'_>,
+) -> Result<DecodedImage> {
+    check_admission_owner(input, codestream, admission)?;
+    decode_admitted(input, codestream, &admission.tiles, request)
+}
+
+/// The fewest decomposition levels among the tile-components `request`
+/// reconstructs in any tile: the largest `discard_levels` it may ask for.
+/// The request's own `discard_levels` is ignored.
+pub fn general_part1_decomposition_levels(
+    input: &[u8],
+    codestream: &Codestream,
+    admission: &GeneralPart1Admission,
+    request: GeneralPart1Request<'_>,
+) -> Result<u8> {
+    check_admission_owner(input, codestream, admission)?;
+    let selected = selected_components(&codestream.siz, request.components)?;
+    let scope = CodestreamPacketScope::new(input, codestream, None);
+    let headers = scope.effective_headers()?;
+    let mut fewest = u8::MAX;
+    for tile in &admission.tiles {
+        let styles = tile_component_styles(
+            &headers.state,
+            codestream.siz.component_count(),
+            tile.rect.tile_index,
+        )?;
+        for index in decode_set(
+            &selected,
+            tile.component_transform && !request.before_component_transform,
+        ) {
+            let style = styles
+                .get(usize::from(index))
+                .ok_or(CodestreamError::SizeOverflow)?;
+            fewest = fewest.min(style.decomposition_levels);
+        }
+    }
+    Ok(fewest)
+}
+
+/// True when the effective COD of any tile of `codestream`, parsed from
+/// `input`, selects a multiple component transform (A.6.1, G.1). Tile-header
+/// COD segments override the main header's for their tile (A.6).
+pub fn signals_component_transform(input: &[u8], codestream: &Codestream) -> Result<bool> {
+    let siz = &codestream.siz;
+    let tiles = siz
+        .tile_count_x()?
+        .checked_mul(siz.tile_count_y()?)
+        .ok_or(CodestreamError::SizeOverflow)?;
+    let scope = CodestreamPacketScope::new(input, codestream, None);
+    let headers = scope.effective_headers()?;
+    for tile_index in 0..tiles {
+        let tile_index = u16::try_from(tile_index).map_err(|_| CodestreamError::SizeOverflow)?;
+        let styles = tile_component_styles(&headers.state, siz.component_count(), tile_index)?;
+        if styles
+            .first()
+            .is_some_and(|style| style.multiple_component_transform)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn check_admission_owner(
+    input: &[u8],
+    codestream: &Codestream,
+    admission: &GeneralPart1Admission,
+) -> Result<()> {
     if admission.siz != codestream.siz
         || admission.input_len != input.len()
         || admission.marker_segments != codestream.markers.len()
     {
         return Err(foreign_admission());
     }
-    decode_admitted(input, codestream, &admission.tiles, components, max_layers)
+    Ok(())
 }
 
 fn foreign_admission() -> CodestreamError {
@@ -271,7 +393,16 @@ pub fn decode_general_part1(
 ) -> Result<DecodedImage> {
     let codestream = parse(input)?;
     let tiles = admit(Some(input), &codestream)?;
-    decode_admitted(input, &codestream, &tiles, components, max_layers)
+    decode_admitted(
+        input,
+        &codestream,
+        &tiles,
+        GeneralPart1Request {
+            components,
+            max_layers,
+            ..GeneralPart1Request::default()
+        },
+    )
 }
 
 /// Admit a codestream tile by tile. With `input`, tile-header markers are
@@ -902,14 +1033,9 @@ fn weighted_decode_samples(siz: &SizMarker, decode_set: &[u16]) -> Result<u64> {
         .ok_or(CodestreamError::SizeOverflow)
 }
 
-fn decode_admitted(
-    input: &[u8],
-    codestream: &Codestream,
-    tiles: &[GeneralPart1Tile],
-    components: Option<&[u16]>,
-    max_layers: Option<u16>,
-) -> Result<DecodedImage> {
-    let siz = &codestream.siz;
+/// The component indices a request selects, in output order, checked
+/// against the SIZ component count.
+fn selected_components(siz: &SizMarker, components: Option<&[u16]>) -> Result<Vec<u16>> {
     let component_count = siz.component_count();
     let selected: Vec<u16> = match components {
         Some(indices) => indices.to_vec(),
@@ -929,8 +1055,34 @@ fn decode_admitted(
             "component selection exceeds the SIZ component count",
         ));
     }
+    Ok(selected)
+}
 
-    let any_component_transform = tiles.iter().any(|tile| tile.component_transform);
+fn decode_admitted(
+    input: &[u8],
+    codestream: &Codestream,
+    tiles: &[GeneralPart1Tile],
+    request: GeneralPart1Request<'_>,
+) -> Result<DecodedImage> {
+    let siz = &codestream.siz;
+    let selected = selected_components(siz, request.components)?;
+    let discard_levels = request.discard_levels;
+    if discard_levels > MAX_DECOMPOSITION_LEVELS {
+        return Err(reduction_beyond_decomposition_levels());
+    }
+    if request.before_component_transform
+        && tiles.iter().any(|tile| tile.component_transform)
+        && selected.iter().any(|index| matches!(index, 1 | 2))
+    {
+        return Err(general_unsupported(
+            Some(Marker::Cod),
+            UnsupportedConstruct::Transform,
+            "components 1 and 2 of a tile with a component transform are not returned before the inverse transform",
+        ));
+    }
+
+    let any_component_transform =
+        !request.before_component_transform && tiles.iter().any(|tile| tile.component_transform);
     let aggregate = weighted_decode_samples(siz, &decode_set(&selected, any_component_transform))?;
     if aggregate > MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES {
         return Err(general_unsupported(
@@ -940,10 +1092,15 @@ fn decode_admitted(
         ));
     }
 
-    // One packed image-component plane per distinct selected component.
+    // One packed image-component plane per distinct selected component, at
+    // the requested resolution.
     let outputs = decode_set(&selected, false);
     let mut planes = Vec::new();
     planes
+        .try_reserve_exact(outputs.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    let mut strides = Vec::new();
+    strides
         .try_reserve_exact(outputs.len())
         .map_err(|_| CodestreamError::SizeOverflow)?;
     for index in &outputs {
@@ -951,22 +1108,28 @@ fn decode_admitted(
             .components
             .get(usize::from(*index))
             .ok_or(CodestreamError::SizeOverflow)?;
-        let len = usize::try_from(image_component_samples(siz, component))
-            .ok()
-            .and_then(|samples| samples.checked_mul(sample_bytes(component)))
-            .ok_or(CodestreamError::SizeOverflow)?;
+        let (width, height) = reduced_component_dimensions(siz, component, discard_levels)?;
+        let len = usize::try_from(
+            width
+                .checked_mul(height)
+                .ok_or(CodestreamError::SizeOverflow)?,
+        )
+        .ok()
+        .and_then(|samples| samples.checked_mul(sample_bytes(component)))
+        .ok_or(CodestreamError::SizeOverflow)?;
         let mut plane = Vec::new();
         plane
             .try_reserve_exact(len)
             .map_err(|_| CodestreamError::SizeOverflow)?;
         plane.resize(len, 0_u8);
         planes.push(plane);
+        strides.push(usize::try_from(width).map_err(|_| CodestreamError::SizeOverflow)?);
     }
 
     let scope = CodestreamPacketScope::new(input, codestream, None);
     for tile in tiles {
-        let tile_samples = decode_tile(&scope, *tile, &selected, max_layers)?;
-        for (index, plane) in outputs.iter().zip(&mut planes) {
+        let tile_samples = decode_tile(&scope, *tile, &selected, request)?;
+        for ((index, plane), stride) in outputs.iter().zip(&mut planes).zip(&strides) {
             let component = siz
                 .components
                 .get(usize::from(*index))
@@ -976,21 +1139,15 @@ fn decode_admitted(
                 .find(|(decoded, _)| decoded == index)
                 .map(|(_, samples)| samples)
                 .ok_or(CodestreamError::SizeOverflow)?;
-            let Some(placement) = tile_component_placement(codestream, tile.rect, component)?
+            let Some(placement) =
+                tile_component_placement(codestream, tile.rect, component, discard_levels)?
             else {
                 if !samples.is_empty() {
                     return Err(CodestreamError::SizeOverflow);
                 }
                 continue;
             };
-            let (stride, _) = image_component_dimensions(siz, component);
-            stitch_tile_sample_plane(
-                plane,
-                usize::try_from(stride).map_err(|_| CodestreamError::SizeOverflow)?,
-                sample_bytes(component),
-                placement,
-                samples,
-            )?;
+            stitch_tile_sample_plane(plane, *stride, sample_bytes(component), placement, samples)?;
         }
     }
 
@@ -1017,55 +1174,131 @@ fn decode_admitted(
         .components
         .get(usize::from(selected[0]))
         .ok_or(CodestreamError::SizeOverflow)?;
+    let (width, height) = reduced_dimensions(siz, 1, 1, discard_levels)?;
     Ok(DecodedImage {
-        width: codestream.image_width(),
-        height: codestream.image_height(),
+        width: u32::try_from(width).map_err(|_| CodestreamError::SizeOverflow)?,
+        height: u32::try_from(height).map_err(|_| CodestreamError::SizeOverflow)?,
         bits_per_sample: first.bits_per_sample,
         signed: first.signed,
         components: decoded,
     })
 }
 
-/// Where a tile-component lands in its image-component plane, or `None` when
-/// it holds no samples. Equation B-12 leaves a tile-component of a non-empty
-/// image-component empty when the tile spans no multiple of the component's
-/// separation in some direction; it then has no precincts at any resolution
-/// (B-16), so it has no packets (B.6) and contributes nothing to the plane.
+/// Decomposition levels Part 1 allows in COD and COC (A.6.1, Table A.15).
+const MAX_DECOMPOSITION_LEVELS: u8 = 32;
+
+fn reduction_beyond_decomposition_levels() -> CodestreamError {
+    general_unsupported(
+        Some(Marker::Cod),
+        UnsupportedConstruct::Transform,
+        "a reduction beyond a tile-component's decomposition levels is not defined",
+    )
+}
+
+/// One reference-grid span `[origin, end)` divided by `separation` and then
+/// by `2^discard_levels`, each with ceiling (B-2, B-14). Successive ceiling
+/// divisions by positive integers equal one ceiling division by their
+/// product, so the span is divided once.
+fn reduced_span(origin: u64, end: u64, separation: u8, discard_levels: u8) -> Result<(u64, u64)> {
+    if separation == 0 || discard_levels > MAX_DECOMPOSITION_LEVELS {
+        return Err(CodestreamError::SizeOverflow);
+    }
+    let divisor = u64::from(separation) << discard_levels;
+    Ok((origin.div_ceil(divisor), end.div_ceil(divisor)))
+}
+
+/// Width and height of the image area on a grid of the given separations,
+/// reduced by `discard_levels`.
+fn reduced_dimensions(
+    siz: &SizMarker,
+    horizontal_separation: u8,
+    vertical_separation: u8,
+    discard_levels: u8,
+) -> Result<(u64, u64)> {
+    let (x0, x1) = reduced_span(
+        u64::from(siz.image_origin_x),
+        u64::from(siz.reference_grid_width),
+        horizontal_separation,
+        discard_levels,
+    )?;
+    let (y0, y1) = reduced_span(
+        u64::from(siz.image_origin_y),
+        u64::from(siz.reference_grid_height),
+        vertical_separation,
+        discard_levels,
+    )?;
+    Ok((x1.saturating_sub(x0), y1.saturating_sub(y0)))
+}
+
+/// Width and height of one image-component reduced by `discard_levels`.
+fn reduced_component_dimensions(
+    siz: &SizMarker,
+    component: &ComponentParameters,
+    discard_levels: u8,
+) -> Result<(u64, u64)> {
+    reduced_dimensions(
+        siz,
+        component.horizontal_separation,
+        component.vertical_separation,
+        discard_levels,
+    )
+}
+
+/// Where a tile-component lands in its image-component plane reduced by
+/// `discard_levels`, or `None` when it holds no samples there. Equation B-12
+/// leaves a tile-component of a non-empty image-component empty when the
+/// tile spans no multiple of the component's separation in some direction;
+/// it then has no precincts at any resolution (B-16), so it has no packets
+/// (B.6) and contributes nothing to the plane. A reduction can likewise leave
+/// a non-empty tile-component with no samples at the retained resolution
+/// (B-14).
 fn tile_component_placement(
     codestream: &Codestream,
     tile: TileRect,
     component: &ComponentParameters,
+    discard_levels: u8,
 ) -> Result<Option<TileRect>> {
     let siz = &codestream.siz;
-    let spans_samples = |origin: u32, offset: u32, length: u32, separation: u8| {
-        let start = origin
-            .checked_add(offset)
+    let axis = |image_origin: u32, offset: u32, length: u32, separation: u8| {
+        let start = u64::from(image_origin) + u64::from(offset);
+        let (plane_origin, _) = reduced_span(
+            u64::from(image_origin),
+            u64::from(image_origin),
+            separation,
+            discard_levels,
+        )?;
+        let (start, end) =
+            reduced_span(start, start + u64::from(length), separation, discard_levels)?;
+        let offset = start
+            .checked_sub(plane_origin)
             .ok_or(CodestreamError::SizeOverflow)?;
-        let end = start
-            .checked_add(length)
-            .ok_or(CodestreamError::SizeOverflow)?;
-        let separation = u32::from(separation);
-        if separation == 0 {
-            return Err(CodestreamError::SizeOverflow);
-        }
-        Ok(end.div_ceil(separation) > start.div_ceil(separation))
+        Ok::<_, CodestreamError>((
+            u32::try_from(offset).map_err(|_| CodestreamError::SizeOverflow)?,
+            u32::try_from(end.saturating_sub(start)).map_err(|_| CodestreamError::SizeOverflow)?,
+        ))
     };
-    let wide = spans_samples(
+    let (x, width) = axis(
         siz.image_origin_x,
         tile.x,
         tile.width,
         component.horizontal_separation,
     )?;
-    let high = spans_samples(
+    let (y, height) = axis(
         siz.image_origin_y,
         tile.y,
         tile.height,
         component.vertical_separation,
     )?;
-    if !wide || !high {
+    if width == 0 || height == 0 {
         return Ok(None);
     }
-    component_tile_rect(codestream, tile, component).map(Some)
+    Ok(Some(TileRect {
+        x,
+        y,
+        width,
+        height,
+        ..tile
+    }))
 }
 
 /// Packed bytes per sample in the output planes.
@@ -1074,13 +1307,13 @@ fn sample_bytes(component: &ComponentParameters) -> usize {
 }
 
 /// Decode one tile and return the packed tile-component samples of each
-/// distinct selected component. Each component keeps its own effective
-/// coding style, quantisation and Maxshift value.
+/// distinct selected component at the requested resolution. Each component
+/// keeps its own effective coding style, quantisation and Maxshift value.
 fn decode_tile(
     scope: &CodestreamPacketScope<'_>,
     tile: GeneralPart1Tile,
     selected: &[u16],
-    max_layers: Option<u16>,
+    request: GeneralPart1Request<'_>,
 ) -> Result<Vec<(u16, Vec<u8>)>> {
     let siz = &scope.codestream.siz;
     let component_styles = tile_component_styles(
@@ -1098,7 +1331,8 @@ fn decode_tile(
         return Err(foreign_admission());
     }
     let maxshifts = scope.general_part1_maxshifts()?;
-    let decode_set = decode_set(selected, tile.component_transform);
+    let component_transform = tile.component_transform && !request.before_component_transform;
+    let decode_set = decode_set(selected, component_transform);
     let mut topologies = Vec::new();
     let mut styles = Vec::new();
     let mut shifts = Vec::new();
@@ -1115,6 +1349,9 @@ fn decode_tile(
         let style = *component_styles
             .get(usize::from(*index))
             .ok_or(CodestreamError::SizeOverflow)?;
+        if style.decomposition_levels < request.discard_levels {
+            return Err(reduction_beyond_decomposition_levels());
+        }
         topologies.push(Part1PrecinctTopology::new(siz, tile.rect, *index, style)?);
         styles.push(style);
         shifts.push(maxshifts.shift(tile.rect.tile_index, *index));
@@ -1127,7 +1364,7 @@ fn decode_tile(
         scope,
         tile.rect,
         &payload,
-        max_layers,
+        request.max_layers,
         None,
         Some(&decode_set),
         PacketOrganisationConfig::GENERAL_PART1,
@@ -1138,6 +1375,7 @@ fn decode_tile(
         topologies: &topologies,
         styles: &styles,
         shifts: &shifts,
+        discard_levels: request.discard_levels,
     };
     let mut reversible = reconstruct_reversible(&payload, siz, geometry, &parsed.contributions)?;
     // A tile whose irreversible components include one above 16 bits
@@ -1169,7 +1407,7 @@ fn decode_tile(
     };
     // Admission holds components 0 to 2 to one wavelet transform under a
     // component transform (G.2, G.3).
-    if tile.component_transform && decode_set.starts_with(&[0, 1, 2]) {
+    if component_transform && decode_set.starts_with(&[0, 1, 2]) {
         match styles.first().map(|style| style.transform) {
             Some(WaveletTransform::Reversible53) => {
                 let [y, db, dr, ..] = reversible.as_mut_slice() else {
@@ -1268,6 +1506,9 @@ struct ComponentGeometry<'a> {
     topologies: &'a [Part1PrecinctTopology],
     styles: &'a [CodingStyleMarker],
     shifts: &'a [Option<u8>],
+    /// Resolution levels discarded; every slot has at least this many
+    /// decomposition levels.
+    discard_levels: u8,
 }
 
 impl ComponentGeometry<'_> {
@@ -1330,6 +1571,64 @@ impl ComponentGeometry<'_> {
             .ok_or(CodestreamError::SizeOverflow)
     }
 
+    /// The highest resolution the request keeps in `slot`: `N_L` less the
+    /// discarded levels.
+    fn retained_resolution(&self, slot: usize) -> Result<u8> {
+        let topology = self
+            .topologies
+            .get(slot)
+            .ok_or(CodestreamError::SizeOverflow)?;
+        u8::try_from(topology.resolutions.len())
+            .ok()
+            .and_then(|resolutions| resolutions.checked_sub(1))
+            .and_then(|levels| levels.checked_sub(self.discard_levels))
+            .ok_or_else(reduction_beyond_decomposition_levels)
+    }
+
+    /// Whether a code-block contributes to a retained resolution; those of
+    /// discarded resolutions are neither entropy decoded nor synthesised.
+    fn retains(&self, slot: usize, contribution: &PacketCodeBlockContribution) -> Result<bool> {
+        Ok(contribution.resolution <= self.retained_resolution(slot)?)
+    }
+
+    /// Keep the retained resolution of a synthesised plane: its top-left
+    /// region in the plane's stride, as the synthesis of the retained levels
+    /// leaves it, packed to its own width.
+    fn retain_reduced<T: Copy>(&self, slot: usize, plane: &mut Vec<T>) -> Result<()> {
+        if self.discard_levels == 0 || plane.is_empty() {
+            return Ok(());
+        }
+        let topology = self
+            .topologies
+            .get(slot)
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let bounds = topology
+            .resolutions
+            .get(usize::from(self.retained_resolution(slot)?))
+            .ok_or(CodestreamError::SizeOverflow)?
+            .bounds;
+        let width = usize::try_from(bounds.width()).map_err(|_| CodestreamError::SizeOverflow)?;
+        let height = usize::try_from(bounds.height()).map_err(|_| CodestreamError::SizeOverflow)?;
+        let stride = self
+            .slot_stride(slot)
+            .ok_or(CodestreamError::SizeOverflow)?;
+        if width > stride
+            || height
+                .checked_mul(stride)
+                .is_none_or(|samples| samples > plane.len())
+        {
+            return Err(CodestreamError::SizeOverflow);
+        }
+        // Row `row` moves from `row * stride` to `row * width`, never later
+        // than where it starts, so moving rows in order overwrites only rows
+        // already moved.
+        for row in 1..height {
+            plane.copy_within(row * stride..row * stride + width, row * width);
+        }
+        plane.truncate(width * height);
+        Ok(())
+    }
+
     fn slot_stride(&self, slot: usize) -> Option<usize> {
         usize::try_from(self.topologies.get(slot)?.tile_component.width()).ok()
     }
@@ -1341,10 +1640,12 @@ impl ComponentGeometry<'_> {
             .topologies
             .get(slot)
             .ok_or(CodestreamError::SizeOverflow)?;
+        let retained = usize::from(self.retained_resolution(slot)?);
         topology
             .resolutions
             .iter()
             .skip(1)
+            .take(retained)
             .map(|resolution| {
                 let bounds = resolution.bounds;
                 Ok((
@@ -1417,6 +1718,9 @@ fn reconstruct_reversible(
         let Some((slot, stride)) = geometry.slot(contribution, transform) else {
             continue;
         };
+        if !geometry.retains(slot, contribution)? {
+            continue;
+        }
         decode_code_block(
             payload,
             geometry.style(slot)?,
@@ -1493,6 +1797,7 @@ fn reconstruct_reversible(
                 }
             }
         }
+        geometry.retain_reduced(slot, plane)?;
     }
     Ok(planes)
 }
@@ -1512,6 +1817,9 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
         let Some((slot, stride)) = geometry.slot(contribution, transform) else {
             continue;
         };
+        if !geometry.retains(slot, contribution)? {
+            continue;
+        }
         let component = siz
             .components
             .get(usize::from(contribution.component_index))
@@ -1595,6 +1903,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                 }
             }
         }
+        geometry.retain_reduced(slot, plane)?;
     }
     Ok(planes)
 }
@@ -1907,7 +2216,8 @@ mod tests {
     use crate::general_part1_fixture::{
         SyntheticComponent, SyntheticPacketHeaders, SyntheticPacketLengths, SyntheticPoc,
         SyntheticQuantisation, SyntheticRoi, SyntheticSpec, SyntheticTileOverride,
-        SyntheticTilePartOrder, encode, synthetic_component, synthetic_component_around_centre,
+        SyntheticTilePartOrder, encode, reduced_reference, synthetic_component,
+        synthetic_component_around_centre,
     };
 
     const BYPASS: u8 = 0x01;
@@ -2980,7 +3290,7 @@ mod tests {
                     .components
                     .iter()
                     .filter(|component| {
-                        tile_component_placement(&codestream, rect, component)
+                        tile_component_placement(&codestream, rect, component, 0)
                             .unwrap()
                             .is_none()
                     })
@@ -4353,5 +4663,241 @@ mod tests {
         // The admission of the switched codestream decodes it.
         let parsed = parse(&no_transform).unwrap();
         assert!(plan_general_part1_codestream(&no_transform, &parsed).is_ok());
+    }
+
+    /// Decode `bytes` as `request` asks, through one admission.
+    fn decode_request(bytes: &[u8], request: GeneralPart1Request<'_>) -> Result<DecodedImage> {
+        let parsed = parse(bytes).unwrap();
+        let admission = plan_general_part1_codestream(bytes, &parsed).unwrap();
+        decode_general_part1_request(bytes, &parsed, &admission, request)
+    }
+
+    fn reduced_request(discard_levels: u8) -> GeneralPart1Request<'static> {
+        GeneralPart1Request {
+            discard_levels,
+            ..GeneralPart1Request::default()
+        }
+    }
+
+    /// Check a reduced decode of `selection` (every component when `None`)
+    /// against the forward low band of each tile-component: exactly when
+    /// `tolerance` is zero, as for the lossless 5-3 path, and otherwise
+    /// within `tolerance` of the unquantised 9-7 band.
+    fn assert_reduced(
+        spec: &SyntheticSpec,
+        originals: &[SyntheticComponent],
+        request: GeneralPart1Request<'_>,
+        tolerance: f64,
+    ) {
+        let bytes = encode(spec, originals);
+        let discard_levels = request.discard_levels;
+        let context = alloc::format!("{request:?} of {spec:?}");
+        let decoded =
+            decode_request(&bytes, request).unwrap_or_else(|error| panic!("{context}: {error}"));
+        let reference = reduced_reference(
+            spec,
+            originals,
+            discard_levels,
+            request.before_component_transform,
+        );
+        let scale = 1_u32 << discard_levels;
+        let reduced =
+            |origin: u32, length: u32| (origin + length).div_ceil(scale) - origin.div_ceil(scale);
+        assert_eq!(
+            (decoded.width, decoded.height),
+            (
+                reduced(spec.image_origin.0, spec.width),
+                reduced(spec.image_origin.1, spec.height)
+            ),
+            "{context}"
+        );
+        let selection: Vec<u16> = match request.components {
+            Some(indices) => indices.to_vec(),
+            None => (0..originals.len() as u16).collect(),
+        };
+        assert_eq!(decoded.components.len(), selection.len(), "{context}");
+        for (decoded, index) in decoded.components.iter().zip(&selection) {
+            let original = &originals[usize::from(*index)];
+            let half = 1_i64 << (original.bits_per_sample - 1);
+            let (minimum, maximum, shift) = if original.signed {
+                (-half, half - 1, 0)
+            } else {
+                (0, 2 * half - 1, half)
+            };
+            let values = unpacked(original.bits_per_sample, original.signed, &decoded.samples);
+            let expected = &reference[usize::from(*index)];
+            assert_eq!(values.len(), expected.len(), "component {index}: {context}");
+            for (position, (value, expected)) in values.iter().zip(expected).enumerate() {
+                let expected = (expected + shift as f64).clamp(minimum as f64, maximum as f64);
+                let error = (*value as f64 - expected).abs();
+                assert!(
+                    error <= tolerance,
+                    "component {index} sample {position}: {value} against {expected}: {context}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reduced_decode_returns_the_forward_low_band_of_every_tile_component() {
+        // Odd image and tile origins with subsampled components (B-2, B-12).
+        let mut subsampled = base();
+        subsampled.image_origin = (3, 5);
+        subsampled.tile_origin = (1, 2);
+        subsampled.sampling = vec![(2, 1), (1, 3), (1, 1)];
+        subsampled.progression = ProgressionOrder::Cprl;
+        let formats = [(8, false), (12, true), (5, false)];
+        // A tile grid whose tiles start at odd reference-grid positions.
+        let mut tiled = base();
+        tiled.image_origin = (3, 1);
+        tiled.tile_size = Some((10, 7));
+        tiled.decomposition_levels = 2;
+        tiled.progression = ProgressionOrder::Rpcl;
+        // One-column tiles at odd x leave tile-components with no samples
+        // at full resolution and, more often, at each reduction (B-12, B-14).
+        let mut columns = SyntheticSpec::new(13, 11);
+        columns.image_origin = (1, 1);
+        columns.tile_origin = (1, 0);
+        columns.tile_size = Some((3, 4));
+        columns.decomposition_levels = 2;
+        columns.sampling = vec![(1, 1), (2, 1)];
+        for (spec, formats) in [
+            (&subsampled, &formats[..]),
+            (&tiled, &formats[..1]),
+            (&columns, &formats[..2]),
+        ] {
+            let originals = components(spec, formats);
+            for discard_levels in 0..=spec.decomposition_levels {
+                assert_reduced(spec, &originals, reduced_request(discard_levels), 0.0);
+            }
+            let reversed: Vec<u16> = (0..formats.len() as u16).rev().collect();
+            let request = GeneralPart1Request {
+                components: Some(&reversed),
+                ..reduced_request(1)
+            };
+            assert_reduced(spec, &originals, request, 0.0);
+        }
+
+        let mut irreversible = subsampled.clone();
+        irreversible.irreversible = true;
+        let originals = components(&irreversible, &formats);
+        for discard_levels in 0..=irreversible.decomposition_levels {
+            assert_reduced(
+                &irreversible,
+                &originals,
+                reduced_request(discard_levels),
+                2.0,
+            );
+        }
+    }
+
+    #[test]
+    fn reduction_is_bounded_by_the_fewest_decomposition_levels() {
+        let mut spec = base();
+        spec.tile_size = Some((16, 16));
+        let mut coding = base();
+        coding.tile_size = Some((16, 16));
+        coding.decomposition_levels = 1;
+        let mut entry = SyntheticTileOverride::new(2, coding);
+        entry.cod = true;
+        spec.tile_overrides = vec![entry];
+        let originals = components(&spec, &[(8, false)]);
+        let bytes = encode(&spec, &originals);
+        let parsed = parse(&bytes).unwrap();
+        let admission = plan_general_part1_codestream(&bytes, &parsed).unwrap();
+        assert_eq!(
+            general_part1_decomposition_levels(
+                &bytes,
+                &parsed,
+                &admission,
+                GeneralPart1Request::default()
+            )
+            .unwrap(),
+            1
+        );
+        assert_reduced(&spec, &originals, reduced_request(1), 0.0);
+        for discard_levels in [2, 33] {
+            match decode_request(&bytes, reduced_request(discard_levels)) {
+                Err(CodestreamError::Unsupported {
+                    construct: UnsupportedConstruct::Transform,
+                    ..
+                }) => {}
+                other => panic!("reduction {discard_levels}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn codestream_components_precede_the_inverse_component_transform() {
+        let formats = [(8, false), (8, false), (8, false), (10, true)];
+        for irreversible in [false, true] {
+            let mut spec = base();
+            spec.image_origin = (2, 1);
+            spec.tile_size = Some((20, 13));
+            spec.component_transform = true;
+            spec.irreversible = irreversible;
+            let originals = components(&spec, &formats);
+            let tolerance = if irreversible { 2.0 } else { 0.0 };
+            let selections: [&[u16]; 3] = [&[0], &[3, 0], &[3]];
+            for selection in selections {
+                for discard_levels in 0..=spec.decomposition_levels {
+                    let request = GeneralPart1Request {
+                        components: Some(selection),
+                        discard_levels,
+                        before_component_transform: true,
+                        ..GeneralPart1Request::default()
+                    };
+                    assert_reduced(&spec, &originals, request, tolerance);
+                }
+            }
+            // After the inverse transform, a reduced component is the low
+            // band of the original component; 9-7 is linear, so only
+            // quantisation and rounding separate them.
+            if irreversible {
+                for discard_levels in 1..=spec.decomposition_levels {
+                    assert_reduced(&spec, &originals, reduced_request(discard_levels), 3.0);
+                }
+            }
+            let bytes = encode(&spec, &originals);
+            let chroma: [Option<&[u16]>; 3] = [None, Some(&[1]), Some(&[0, 2])];
+            for components in chroma {
+                let request = GeneralPart1Request {
+                    components,
+                    before_component_transform: true,
+                    ..GeneralPart1Request::default()
+                };
+                match decode_request(&bytes, request) {
+                    Err(CodestreamError::Unsupported {
+                        construct: UnsupportedConstruct::Transform,
+                        ..
+                    }) => {}
+                    other => panic!("{components:?}: {other:?}"),
+                }
+            }
+            let parsed = parse(&bytes).unwrap();
+            assert!(signals_component_transform(&bytes, &parsed).unwrap());
+            assert!(
+                plan_general_part1_codestream(&bytes, &parsed)
+                    .unwrap()
+                    .component_transform()
+            );
+        }
+
+        // Without a component transform both domains are the same.
+        let spec = base();
+        let originals = components(&spec, &formats[..3]);
+        let bytes = encode(&spec, &originals);
+        let parsed = parse(&bytes).unwrap();
+        assert!(!signals_component_transform(&bytes, &parsed).unwrap());
+        let image = decode_request(&bytes, reduced_request(1)).unwrap();
+        let codestream = decode_request(
+            &bytes,
+            GeneralPart1Request {
+                before_component_transform: true,
+                ..reduced_request(1)
+            },
+        )
+        .unwrap();
+        assert_eq!(image, codestream);
     }
 }

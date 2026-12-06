@@ -15,9 +15,13 @@ existing routes, their admission and their outputs do not change. It is
 reached for raw J2K codestreams in `DecodeMode::Components`; rendered
 projection and JP2-wrapped codestreams of general-only inputs stay
 unsupported until a presentation policy for them is chosen; native component
-samples remain the compatibility anchor. Partial decode, its work plans and its
-target information refuse inputs admitted only by this path, so the
-full-decode-then-crop compatibility route is not widened. `decode_shape` and
+samples remain the compatibility anchor. `decode_partial`, its target
+information and its component information serve inputs admitted only by this
+path for whole-image requests at full or reduced resolution, after every
+profile-scoped partial route has declined; a reduction synthesises only the
+retained levels rather than cropping or resampling a full decode. Smaller
+regions, tiles, quality-layer limits and partial work plans for these inputs
+are refused, so the full-decode-then-crop compatibility route is not widened. `decode_shape` and
 inspection support status use the same admission predicate, so a shape or a
 `Supported` status is only reported for a request the path can decode.
 
@@ -211,8 +215,10 @@ refuses it.
 | 5b | Components of mixed precision, redundant POC volumes, one bounded admission per decode, and robustness tests |
 | 6 | Qualification against the reviewed conformance evidence |
 | 7 | Hardening after qualification: one admission per request, admission ownership, predictable termination of a complete final segment, and caller-owned output of mixed formats |
+| P4.1 | Whole-image reduced-resolution partial decode (ISO/IEC 15444-1:2024 B.5, equation B-14, pages 85–86) and the codestream component domain before the inverse component transformation (ISO/IEC 15444-4:2024 B.2.3.1.2, page 25) |
 
-Partial decode, HTJ2K and JP2 presentation are outside this path.
+Partial regions, tiles, quality-layer limits, partial work plans, HTJ2K and JP2
+presentation are outside this path.
 
 ## Testing
 

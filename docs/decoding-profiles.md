@@ -27,12 +27,30 @@ origins and dimensions. RPCL and PCRL progression is admitted only over
 components whose sampling separations are powers of two, as ISO/IEC
 15444-1:2024 B.12.1.3 and B.12.1.4 require; other separations are refused as
 invalid input and decode through CPRL or the layer- and resolution-major
-orders. Only full-image
+orders. Full-image
 `DecodeMode::Components` requests are served, for all or selected components;
 rendered output, JP2-wrapped inputs and quality-layer limits beyond the
-existing single-layer rule remain unsupported for these inputs. Partial
-requests, partial work plans and partial target information for them return
+existing single-layer rule remain unsupported for these inputs.
+
+`decode_partial` serves whole-image component requests for these inputs at
+full resolution or at `ResolutionLevel::Reduced { discard_levels }`, but only
+after every profile-scoped partial route has declined the request, so a
+request those routes serve keeps its route and output. A reduction by d
+levels returns each selected component on its own grid with the reduced
+tile-component bounds ⌈tc / 2^d⌉ of ISO/IEC 15444-1:2024 B.5, equation B-14
+(pages 85–86), and `ImageInfo` reports the reduced image area; tiles and
+tile-components that hold no samples at that resolution contribute none.
+d may not exceed the fewest decomposition levels among the selected
+tile-components of any tile; a larger d returns `Unsupported` with
+`PartialDecodeMode`. A region equal to the whole image is the whole-image
+request. `decode_partial_info` and `decode_partial_component_info` describe
+exactly the image the decode returns. Interleaved output needs every selected
+component to share one grid and sample format and otherwise returns
+`Unsupported` with `ComponentLayout`. A smaller region, a tile selection, a
+quality-layer limit and partial work plans for these inputs still return
 `Unsupported` with `PartialDecodeMode` rather than cropping a full decode.
+The decoded-sample bound counts the selected components at full resolution,
+so a reduction does not admit a larger codestream.
 Components above 16 bits are returned as three- or four-byte little-endian
 samples, as `SampleFormat::bytes_per_sample` reports, and every sub-band must
 fit the classic Tier-1 store of 30 magnitude bit-planes.
@@ -48,8 +66,24 @@ component zero; those outputs are unchanged. Caller-owned output needs one
 sample format across the selected components, so `decode_into` returns
 `Unsupported` with `ComponentLayout`, before writing any sample, when the
 selected components differ in precision or signedness.
-For the Part 4 conformance points this path serves, and those that still need
-a reduced or windowed general decode, see the
+
+`PartialDecodeOptions::component_domain` set to `ComponentDomain::Codestream`
+asks for codestream components before the inverse component transformation,
+which Part 4 Class 0 compares (ISO/IEC 15444-4:2024 B.2.3.1.2, page 25). The
+default, `ComponentDomain::Image`, is the reconstructed image component. The
+transformation couples components zero to two only, so the domains coincide
+for other components and wherever no tile signals the transformation. Where
+a tile does, a codestream-domain request for component zero is served by one
+of the named routes below that reconstruct component zero alone or return it
+before the inverse transform, or else by the general path at full or reduced
+resolution, which then skips the inverse RCT or ICT for every tile.
+Codestream-domain requests for all components or for component one or two of
+such an input return `Unsupported` with `PartialDecodeMode`, because their
+transformed values can need one more bit than their signalled precision; so do
+the prepared Part 1 route and rendered partial output, which have no
+codestream-domain form.
+For the Part 4 conformance points this path serves, and the windowed
+alternative it does not, see the
 [Part 1 J2K class results](testing.md#part-1-j2k-class-results).
 
 ## Classic Part 1 regional output with reversible MCT
