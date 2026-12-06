@@ -27,13 +27,15 @@ Admission is a function of the main and tile-part headers. It does not
 read packet data; damaged or truncated packet data still fails during decode
 with a typed error. `admit_general_part1_codestream` and
 `is_general_part1_codestream` take the codestream bytes as well as the parsed
-markers, resolve the effective COD, COC, QCD, QCC and POC of every tile
-(A.6, PDF pages 43–56), and check each tile's coding style and quantisation.
-Decode, `decode_shape` and inspection use them. The older header-only
-`admit_general_part1` and `is_general_part1_profile` cannot read tile-header
-marker bodies, so they still refuse tile-header coding, quantisation and
-progression markers and do not check quantisation against the transform. The
-current envelope is:
+markers, resolve the effective COD, COC, QCD, QCC, RGN and POC of every tile
+(A.6, PDF pages 43–56), and check each tile's coding styles, quantisation,
+Maxshift values and progression volumes. Decode, `decode_shape` and
+inspection use them. The older header-only `admit_general_part1` and
+`is_general_part1_profile` cannot read marker bodies after the main-header
+coding styles, so they still refuse tile-header coding, quantisation and
+progression markers and any RGN, refuse POC when a component's sampling
+separation is not a power of two, and do not check quantisation against the
+transform. The current envelope is:
 
 | Construct | Admitted now |
 |---|---|
@@ -41,30 +43,34 @@ current envelope is:
 | Tiling | Any tile grid at any image and tile origin; any number of tile-parts per tile in TPsot order, interleaved between tiles, with TNsot exact or zero (A.4.2, pages 39–40) |
 | Components | Any count, any sampling separation, signed or unsigned, 1 to 16 bits; a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
 | Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count |
-| Component transform | None, or the transform that matches the wavelet (RCT with 5-3, ICT with 9-7) on components 0 to 2 |
-| Coding style | Main- and tile-header COD and COC with the A.6 precedence; each tile may differ, but within one tile every component must resolve to the same style |
+| Component transform | None, or the transform that matches the wavelet (RCT with 5-3, ICT with 9-7) on components 0 to 2, which must then share one wavelet |
+| Coding style | Main- and tile-header COD and COC with the A.6 precedence; tiles and the components of one tile may differ in decomposition levels, code-block size and style, wavelet transform and precincts |
 | Quantisation | Main- and tile-header QCD and QCC with the A.6 precedence; none with 5-3, scalar derived or expounded with 9-7, checked per tile-component |
-| Progression | Any order per tile, with main-header POC and tile-header POC segments spread over tile-parts |
+| Region of interest | Maxshift RGN (Srgn 0) in the main header and the first tile-part header of a tile, at most one per component in each header; a tile RGN overrides the main one for its component (A.6.3, pages 51–52) |
+| Progression | Any order per tile, with main-header POC and tile-header POC segments spread over tile-parts; RPCL and PCRL only over components whose sampling separations are powers of two (B.12.1.3 and B.12.1.4, page 97) |
 | Packet headers | In the bit stream, or packed in PPM or PPT segments (A.7.4 and A.7.5, pages 59–60) |
 | Precincts | Default or explicit |
 | Layers | Any count of at least one |
 | Packet markers | SOP and EPH; PLM and PLT lengths; TLM |
 | Code-block style | Every Part 1 style bit |
 
-Refusals are typed. Region-of-interest scaling (RGN), coding styles that
-differ between the components of one tile, scalar quantisation with the 5-3
-transform, no quantisation with the 9-7 transform, image-components that
-hold no samples, tiles with no tile-parts, and precision above 16 bits return
-`Unsupported` naming the construct. One gap remains in the shared walker:
-RPCL and PCRL progression over a component whose sampling separation is not
-a power of two is refused as invalid input, although the standard permits it. Structural violations the standard
-forbids, such as zero quality layers, a zero sampling separation, a zero
-precinct exponent above resolution zero, a component transform over fewer
-than three components or over components 0 to 2 with unequal precision or
-sampling (G.2 and G.3, pages 154–155), a tile index outside the grid,
-tile-parts out of TPsot order, a TNsot that is neither zero nor the count of
-the tile's tile-parts, or fewer quantisation values than the tile-component's
-sub-bands, return `InvalidInput`.
+Refusals are typed. RGN styles other than Maxshift, a Maxshift value that
+takes a sub-band past the classic Tier-1 store of 30 magnitude bit-planes,
+scalar quantisation with the 5-3 transform, no quantisation with the 9-7
+transform, image-components that hold no samples, tiles with no tile-parts,
+and precision above 16 bits return `Unsupported` naming the construct.
+Structural violations the standard forbids return `InvalidInput`: zero
+quality layers, a zero sampling separation, a zero precinct exponent above
+resolution zero, a component transform over fewer than three components or
+over components 0 to 2 with unequal precision, sampling or wavelet transform
+(G.2 and G.3, pages 154–155), an RGN for a component outside SIZ, repeated
+for one component in one header or placed after the first tile-part of its
+tile, an RPCL or PCRL volume over a component whose sampling separation is
+not a power of two, a tile index outside the grid, tile-parts out of TPsot
+order, a TNsot that is neither zero nor the count of the tile's tile-parts,
+or fewer quantisation values than the tile-component's sub-bands.
+Admission checks progression volumes against the same separation rule as
+the walker, so inspection never reports such a codestream as supported.
 
 ## Tier-2 walk
 
@@ -77,8 +83,13 @@ decodes packet headers with tag trees, Lblock state and SOP/EPH framing
 packet headers inline or from the PPM or PPT collection that belongs to the
 tile-part (A.7.4 and A.7.5, pages 59–60), and counts SOP sequence numbers per
 tile across its tile-parts (A.8.1, pages 60–61). For the general path the
-walker takes each tile's component styles and quantisation from the resolved
-effective header state.
+walker takes each tile's component styles, quantisation and Maxshift values
+from the resolved effective header state. Each component contributes packets
+only at the resolutions its own decomposition levels define, and the
+position-driven orders test precinct positions with each component's own
+levels (B.12.1, pages 96–98). A Maxshift value adds its shift to the
+magnitude bit-planes of every sub-band of its tile-component (H.1, page 156,
+with equation E-2).
 A tile-component with no samples, like an empty resolution, has no precincts
 and so no packets (B.6, equation B-16, pages 86–87). A progression volume
 whose packets in a tile all fall in such tile-components or resolutions
@@ -100,10 +111,22 @@ reconstructor for both transforms (F.3, pages 132–143): every level runs the
 inverse 5-3 or 9-7 at the parity of its absolute resolution origin, and a
 one-sample row or column at an odd coordinate is halved as the 1D_SR
 procedure requires (F.3.6, page 140). Reversible synthesis is checked
-integer arithmetic; irreversible synthesis must stay finite.
+integer arithmetic; irreversible synthesis must stay finite. Each
+tile-component uses its own effective coding style, so the components of one
+tile may use different transforms and decomposition levels.
 
-When COD selects a component transform, the inverse RCT or ICT is applied to
-components 0 to 2 after synthesis (G.2 and G.3, pages 154–155). The inverse
+A tile-component with a Maxshift value s is realigned after Tier-1 decoding
+and before dequantisation (H.1, page 156). A coefficient whose decoded
+magnitude reaches 2^s belongs to the region of interest and is divided by
+2^s; every other coefficient is background and keeps its value. For 9-7 the
+reconstruction offset of equation E-6 follows the lowest decoded bit-plane
+through the division; when every bit-plane of the realigned magnitude was
+decoded, the offset is one half at plane 0. For 5-3 the reversible
+reconstruction of equation E-8 is realigned the same way.
+
+When COD selects a component transform, the inverse RCT or ICT, chosen by
+the wavelet transform that components 0 to 2 share, is applied to them after
+synthesis (G.2 and G.3, pages 154–155). The inverse
 DC level shift then applies to unsigned components only (G.1.2, pages
 153–154). Irreversible samples are rounded to the nearest integer, and every
 sample is clamped to its component's declared range before packing; clamping
@@ -137,8 +160,8 @@ interleaved output is refused when they differ from the image.
 | 1 | This document; single-tile 5-3 admission and decode |
 | 2 | Irreversible 9-7 with the irreversible component transform, any origin, subsampling |
 | 3 | Multiple tiles and tile-parts, PPM, PPT and tile-header markers |
-| 3b | Tile-components with no samples in any tile grid (current envelope, above) |
-| 4 | RGN max-shift and heterogeneous COC and QCC |
+| 3b | Tile-components with no samples in any tile grid |
+| 4 | RGN Maxshift, heterogeneous COC and QCC, and admission-time checks of RPCL and PCRL separations (current envelope, above) |
 | 5 | Precision above 16 bits, up to 32-bit samples |
 | 6 | Qualification against the reviewed conformance evidence |
 
@@ -150,7 +173,10 @@ Tests use a project-authored synthetic encoder, compiled only for tests and
 the `test-fixtures` feature, that writes codestreams with every admitted
 construct: tile grids at any origin, tile-parts in tile-major or interleaved
 order with exact or zero TNsot, packet headers in the bit stream or in PPM or
-PPT segments, tile-header COD, COC, QCD, QCC and POC, each progression
+PPT segments, tile-header COD, COC, QCD, QCC and POC, main- and tile-header
+COC and QCC that give each component of a tile its own decomposition levels,
+code-block size and style, precincts, wavelet transform and quantisation,
+Maxshift RGN in the main header and in tile headers, each progression
 order, main-header POC volumes, tile-components and whole tiles with no
 samples, POC volumes that schedule no packet in some tile, default
 and explicit precincts, code-block contributions split across several quality
@@ -159,19 +185,23 @@ image and tile origins, one-sample rows and columns at odd coordinates,
 subsampled components, the reversible and irreversible transforms with
 derived and expounded quantisation, and both component transforms. The
 encoder applies the informative forward procedures of Annex F, F.4, on
-absolute coordinates. Reversible decodes must equal the encoder's input
+absolute coordinates, and the Maxshift encoder of H.2 (pages 156–157) to a
+fixed, position-derived set of coefficients. Reversible decodes must equal the encoder's input
 exactly, and irreversible decodes, including those through the irreversible
 component transform, must stay within one sample value of it, so no external
 codec is used as an oracle. Refusal tests cover each staged construct,
-and truncation, tile-part order, TNsot and damage tests confirm the path fails
+malformed RGN placement and values, a component transform over mixed
+wavelets, and RPCL and PCRL over separations that are not powers of two
+next to CPRL over the same components; and truncation, tile-part order, TNsot and damage tests confirm the path fails
 closed.
 
 ## References
 
 ISO/IEC 15444-1:2024, retrieval revision
 `34e5d1639b9f121807e620c001893ca9d2c8f977`: Annex A, A.4.2, A.6.1–A.6.6,
-A.7.4, A.7.5 and A.8 (PDF pages 39–61); Annex B, B.2, B.3 and B.6–B.12,
-including equations B-12 and B-16 (pages 79–100); Annex E, E.1
-(pages 129–130); Annex F, F.3 (pages 132–143) and the informative F.4 (pages
-143–153) used by the test encoder; Annex G, G.1.2, G.2 and G.3 (pages
-153–155).
+including A.6.3 (pages 51–52), A.7.4, A.7.5 and A.8 (PDF pages 39–61);
+Annex B, B.2, B.3 and B.6–B.12, including equations B-12 and B-16 and
+B.12.1.3–B.12.1.5 (pages 79–100); Annex E, E.1 (pages 129–130); Annex F, F.3
+(pages 132–143) and the informative F.4 (pages 143–153) used by the test
+encoder; Annex G, G.1.2, G.2 and G.3 (pages 153–155); Annex H, H.1 and the
+informative H.2 (pages 156–157).

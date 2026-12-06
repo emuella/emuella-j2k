@@ -16,14 +16,18 @@ any tile grid at any image and tile origin, any number of tile-parts per tile,
 interleaved between tiles, 1–16-bit signed or unsigned components at any
 sampling separation, reversible 5/3 or irreversible 9/7 at any decomposition
 count, no component transform or the matching RCT or ICT, main- and
-tile-header COD, COC, QCD, QCC and POC (one coding style per tile), packet
-headers inline or in PPM or PPT segments, any progression order, default or
-explicit precincts, any layer count, SOP/EPH and every Part 1 code-block
-style, including tiles in which a component, or every component, holds no
-samples. Subsampled or offset components are returned as
-planar native planes with their own origins and dimensions. RPCL and PCRL
-progression over a component whose sampling separation is not a power of
-two is not yet decoded. Only full-image
+tile-header COD, COC, QCD, QCC and POC, with coding styles and quantisation
+that may differ between the components of a tile, Maxshift region-of-interest
+scaling from main- and tile-header RGN, packet headers inline or in PPM or
+PPT segments, any progression order, default or explicit precincts, any
+layer count, SOP/EPH and every Part 1 code-block style, including tiles in
+which a component, or every component, holds no samples. Subsampled or
+offset components are returned as planar native planes with their own
+origins and dimensions. RPCL and PCRL progression is admitted only over
+components whose sampling separations are powers of two, as ISO/IEC
+15444-1:2024 B.12.1.3 and B.12.1.4 require; other separations are refused as
+invalid input and decode through CPRL or the layer- and resolution-major
+orders. Only full-image
 `DecodeMode::Components` requests are served, for all or selected components;
 rendered output, JP2-wrapped inputs and quality-layer limits beyond the
 existing single-layer rule remain unsupported for these inputs. Partial
