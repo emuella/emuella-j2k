@@ -37,7 +37,7 @@ Components above 16 bits are returned as three- or four-byte little-endian
 samples, as `SampleFormat::bytes_per_sample` reports, and every sub-band must
 fit the classic Tier-1 store of 30 magnitude bit-planes.
 Each component is bounded to 64 Mi samples and one request to 256 Mi decoded
-samples, with components above 16 bits counted twice.
+samples, with every component counted twice when any is above 16 bits.
 Constructs outside that envelope return `Unsupported` naming the construct.
 
 ## Classic Part 1 regional output with reversible MCT

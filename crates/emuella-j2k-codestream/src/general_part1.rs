@@ -39,9 +39,10 @@ use super::*;
 ///
 /// Each image-component plane is separately bounded by the native Part 1
 /// limit of 64 Mi samples. This aggregate bound keeps the 32-bit
-/// reconstruction working set at or below 1 GiB. A component above 16 bits
-/// counts twice, for its 64-bit irreversible working set and its wider
-/// output samples.
+/// reconstruction working set at or below 1 GiB. When any component the
+/// request reconstructs is above 16 bits, every one of them counts twice:
+/// a tile with a wide irreversible component reconstructs all of its
+/// irreversible components in 64-bit samples.
 pub const MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES: u64 =
     4 * MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES;
 
@@ -758,6 +759,27 @@ fn decode_set(selected: &[u16], component_transform: bool) -> Vec<u16> {
     decode_set
 }
 
+/// The samples a request reconstructs, as bounded by
+/// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]: each component of the
+/// decode set counts twice when any of them is above 16 bits.
+fn weighted_decode_samples(siz: &SizMarker, decode_set: &[u16]) -> Result<u64> {
+    let mut samples = 0_u64;
+    let mut wide = false;
+    for index in decode_set {
+        let component = siz
+            .components
+            .get(usize::from(*index))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        wide |= component.bits_per_sample > MAX_NARROW_PRECISION;
+        samples = samples
+            .checked_add(image_component_samples(siz, component))
+            .ok_or(CodestreamError::SizeOverflow)?;
+    }
+    samples
+        .checked_mul(if wide { 2 } else { 1 })
+        .ok_or(CodestreamError::SizeOverflow)
+}
+
 fn decode_admitted(
     input: &[u8],
     codestream: &Codestream,
@@ -787,22 +809,7 @@ fn decode_admitted(
     }
 
     let any_component_transform = tiles.iter().any(|tile| tile.component_transform);
-    let mut aggregate = 0_u64;
-    for index in decode_set(&selected, any_component_transform) {
-        let component = siz
-            .components
-            .get(usize::from(index))
-            .ok_or(CodestreamError::SizeOverflow)?;
-        let weight = if component.bits_per_sample > MAX_NARROW_PRECISION {
-            2
-        } else {
-            1
-        };
-        aggregate = image_component_samples(siz, component)
-            .checked_mul(weight)
-            .and_then(|samples| aggregate.checked_add(samples))
-            .ok_or(CodestreamError::SizeOverflow)?;
-    }
+    let aggregate = weighted_decode_samples(siz, &decode_set(&selected, any_component_transform))?;
     if aggregate > MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES {
         return Err(general_unsupported(
             Some(Marker::Siz),
@@ -1001,7 +1008,7 @@ fn decode_tile(
         styles: &styles,
         shifts: &shifts,
     };
-    let mut reversible = reconstruct_reversible(&payload, geometry, &parsed.contributions)?;
+    let mut reversible = reconstruct_reversible(&payload, siz, geometry, &parsed.contributions)?;
     // A tile whose irreversible components include one above 16 bits
     // reconstructs all of them in `f64`, so that a component transform
     // combines one sample type; `f32` cannot hold their magnitudes exactly.
@@ -1037,13 +1044,22 @@ fn decode_tile(
                 let [y, db, dr, ..] = reversible.as_mut_slice() else {
                     return Err(CodestreamError::SizeOverflow);
                 };
-                transform::inverse_reversible_color_transform(y, db, dr).map_err(|_| {
-                    invalid(
-                        None,
-                        Some(Marker::Cod),
-                        "inverse reversible component transform overflowed",
-                    )
-                })?;
+                // Admission holds components 0 to 2 to one precision (G.2).
+                let wide = siz
+                    .components
+                    .first()
+                    .is_some_and(|component| component.bits_per_sample > MAX_NARROW_PRECISION);
+                if wide {
+                    inverse_wide_reversible_component_transform(y, db, dr)?;
+                } else {
+                    transform::inverse_reversible_color_transform(y, db, dr).map_err(|_| {
+                        invalid(
+                            None,
+                            Some(Marker::Cod),
+                            "inverse reversible component transform overflowed",
+                        )
+                    })?;
+                }
             }
             Some(WaveletTransform::Irreversible97) => {
                 let result = if wide_irreversible {
@@ -1259,6 +1275,7 @@ fn decode_code_block(
 /// Decode and synthesise the slots coded with the reversible 5-3 transform.
 fn reconstruct_reversible(
     payload: &dyn PacketByteSource,
+    siz: &SizMarker,
     geometry: ComponentGeometry<'_>,
     contributions: &[PacketCodeBlockContribution],
 ) -> Result<Vec<Vec<i32>>> {
@@ -1295,6 +1312,13 @@ fn reconstruct_reversible(
         let stride = geometry
             .slot_stride(slot)
             .ok_or(CodestreamError::SizeOverflow)?;
+        let wide = geometry
+            .decode_set
+            .get(slot)
+            .and_then(|index| siz.components.get(usize::from(*index)))
+            .ok_or(CodestreamError::SizeOverflow)?
+            .bits_per_sample
+            > MAX_NARROW_PRECISION;
         for (width, height, odd_x, odd_y) in geometry.levels(slot)? {
             if width == 0 || height == 0 {
                 continue;
@@ -1322,11 +1346,15 @@ fn reconstruct_reversible(
             scratch.clear();
             scratch.resize(config.scratch_len(), 0);
             transform::inverse_reversible_5_3(plane, config, &mut scratch).map_err(|_| {
-                invalid(
-                    None,
-                    Some(Marker::Cod),
-                    "inverse reversible 5-3 synthesis overflowed",
-                )
+                if wide {
+                    wide_reconstruction_unsupported()
+                } else {
+                    invalid(
+                        None,
+                        Some(Marker::Cod),
+                        "inverse reversible 5-3 synthesis overflowed",
+                    )
+                }
             })?;
             if height == 1 && odd_y {
                 for sample in &mut plane[..width] {
@@ -1660,6 +1688,43 @@ fn wide_component_samples_to_bytes(
         output.extend_from_slice(&value.to_le_bytes()[..bytes_per_sample]);
     }
     Ok(output)
+}
+
+/// A reconstruction of a component above 16 bits that leaves the 32-bit
+/// working range. Every sub-band fits the 30-plane store, yet the
+/// reconstructed values of a transform level can still exceed it, so this is
+/// a limit of the path rather than proof of damage.
+fn wide_reconstruction_unsupported() -> CodestreamError {
+    general_unsupported(
+        Some(Marker::Cod),
+        UnsupportedConstruct::SamplePrecision,
+        "wide component reconstruction exceeds the 32-bit working range",
+    )
+}
+
+/// The inverse reversible component transform (G.2, equations G-5 to G-7,
+/// page 154) for components above 16 bits. Their chroma differences may
+/// each fit 32 bits while their sum does not, so the transform is evaluated
+/// in 64-bit arithmetic; every result must fit the 32-bit working range.
+fn inverse_wide_reversible_component_transform(
+    y: &mut [i32],
+    db: &mut [i32],
+    dr: &mut [i32],
+) -> Result<()> {
+    if y.len() != db.len() || y.len() != dr.len() {
+        return Err(CodestreamError::SizeOverflow);
+    }
+    for ((y, db), dr) in y.iter_mut().zip(db.iter_mut()).zip(dr.iter_mut()) {
+        let (luma, blue_difference, red_difference) =
+            (i64::from(*y), i64::from(*db), i64::from(*dr));
+        let green = luma - (blue_difference + red_difference).div_euclid(4);
+        let narrow =
+            |value: i64| i32::try_from(value).map_err(|_| wide_reconstruction_unsupported());
+        *y = narrow(red_difference + green)?;
+        *db = narrow(green)?;
+        *dr = narrow(blue_difference + green)?;
+    }
+    Ok(())
 }
 
 /// Undo Maxshift scaling (H.1, PDF page 156) on irreversible Tier-1 output.
@@ -2049,6 +2114,69 @@ mod tests {
         spec.component_transform = true;
         let rct = [(20, false, 20), (20, false, 20), (20, false, 20)];
         assert_wide_round_trip(&spec, &wide_components(&spec, &rct), 0);
+    }
+
+    #[test]
+    fn wide_reversible_component_transform_keeps_chroma_sums_beyond_i32() {
+        // Level-shifted R and B of 0.6 * 2^30 over G of -0.6 * 2^30 in even
+        // columns, and 0.3 * 2^30 over 0 in odd ones: each chroma difference
+        // and every sub-band fits, but Db + Dr reaches 2.4 * 2^30.
+        let mut spec = SyntheticSpec::new(16, 6);
+        spec.decomposition_levels = 1;
+        spec.layers = 2;
+        spec.component_transform = true;
+        let unit = 1_i64 << 30;
+        for (bits, signed) in [(32, false), (32, true), (31, false)] {
+            let centre = if signed { 0 } else { 1_i64 << (bits - 1) };
+            let plane = |even: i64, odd: i64| SyntheticComponent {
+                bits_per_sample: bits,
+                signed,
+                samples: (0..16 * 6)
+                    .map(|index| centre + if index % 2 == 0 { even } else { odd })
+                    .collect(),
+            };
+            let red = plane(unit * 6 / 10, unit * 3 / 10);
+            let green = plane(-unit * 6 / 10, 0);
+            let originals = [red.clone(), green, red];
+            assert_wide_round_trip(&spec, &originals, 0);
+        }
+        // A chroma sum whose reconstruction leaves the 32-bit range is a
+        // limit of the path, refused with a typed error.
+        let (mut y, mut db, mut dr) = (vec![i32::MAX], vec![i32::MAX], vec![0]);
+        assert!(matches!(
+            inverse_wide_reversible_component_transform(&mut y, &mut db, &mut dr),
+            Err(CodestreamError::Unsupported {
+                construct: UnsupportedConstruct::SamplePrecision,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn wide_components_count_twice_towards_the_request_bound() {
+        let spec = base();
+        let bytes = encode(
+            &spec,
+            &components(&spec, &[(8, false), (8, false), (8, false)]),
+        );
+        let mut siz = parse(&bytes).unwrap().siz;
+        (siz.reference_grid_width, siz.reference_grid_height) = (8192, 8192);
+        (siz.image_origin_x, siz.image_origin_y) = (0, 0);
+        let plane = MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES;
+        assert_eq!(image_component_samples(&siz, &siz.components[0]), plane);
+        assert_eq!(
+            weighted_decode_samples(&siz, &[0, 1, 2]).unwrap(),
+            3 * plane
+        );
+        siz.components[2].bits_per_sample = 17;
+        // One wide component doubles every component of the request,
+        // because its tile may reconstruct them all in `f64`.
+        assert_eq!(weighted_decode_samples(&siz, &[0, 1]).unwrap(), 2 * plane);
+        assert_eq!(weighted_decode_samples(&siz, &[0, 2]).unwrap(), 4 * plane);
+        assert!(
+            weighted_decode_samples(&siz, &[0, 1, 2]).unwrap()
+                > MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES
+        );
     }
 
     #[test]

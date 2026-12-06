@@ -135,7 +135,10 @@ only affects non-conforming or lossy reconstructions.
 
 Precision above 16 bits changes only the sample types. Reversible samples
 stay in the checked 32-bit lifting arithmetic, which the 30-plane store
-bounds, and the inverse DC level shift is applied in 64-bit arithmetic. A
+bounds; the inverse RCT, whose chroma sum can exceed 32 bits when each
+difference fits, and the inverse DC level shift are evaluated in 64-bit
+arithmetic. A wide reconstruction that still leaves the 32-bit working range
+is refused as `Unsupported` rather than reported as damage. A
 tile whose irreversible components include one above 16 bits reconstructs
 all of them, and the ICT, in `f64`, since `f32` cannot hold their magnitudes
 exactly; rounding is still to the nearest integer, ties to even. Output
@@ -160,9 +163,10 @@ interleaved output is refused when they differ from the image.
 
 - Each component plane is bounded to 64 Mi samples, as for profile routes.
 - One request is bounded to 256 Mi decoded samples across the components it
-  must reconstruct, which keeps the 32-bit working set at or below 1 GiB. A
-  component above 16 bits counts twice, for its `f64` working set and wider
-  output samples.
+  must reconstruct, which keeps the 32-bit working set at or below 1 GiB.
+  When any of those components is above 16 bits, every one counts twice,
+  since a tile with a wide 9-7 component reconstructs all of its 9-7
+  components in `f64`.
 - Code-block magnitude bit-planes are bounded by the classic Tier-1 store;
   codestreams that need more are refused rather than truncated.
 - All arithmetic on header-derived geometry is checked. Allocation follows
@@ -202,8 +206,8 @@ image and tile origins, one-sample rows and columns at odd coordinates,
 subsampled components, the reversible and irreversible transforms with
 derived and expounded quantisation, both component transforms, and
 precision from 1 to 32 bits, with wide samples either full-range or centred
-in their range so that a 32-bit component exactly fills the 30-plane store.
-The
+in their range so that a 32-bit component exactly fills the 30-plane store,
+and a wide RCT whose chroma sum exceeds 32 bits. The
 encoder applies the informative forward procedures of Annex F, F.4, on
 absolute coordinates, and the Maxshift encoder of H.2 (pages 156–157) to a
 fixed, position-derived set of coefficients. Reversible decodes must equal the encoder's input
