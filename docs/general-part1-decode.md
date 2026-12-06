@@ -5,7 +5,7 @@ shape. The general Part 1 path decodes any classic Part 1 codestream inside a
 construct-based admission envelope, deriving each behaviour from the
 standard rather than from a profile. This document is its design record. The
 public contract for each admitted request lives in the
-[decoder profile contracts](decoding-profiles.md#general-part1-component-decode).
+[decoder profile contracts](decoding-profiles.md#general-part-1-component-decode).
 
 ## Place in the decode route
 
