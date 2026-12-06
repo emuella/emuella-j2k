@@ -41,7 +41,7 @@ transform. The current envelope is:
 |---|---|
 | Codestream | Classic Part 1; Part 2 capabilities and HT refused |
 | Tiling | Any tile grid at any image and tile origin; any number of tile-parts per tile in TPsot order, interleaved between tiles, with TNsot exact or zero (A.4.2, pages 39–40) |
-| Components | Any count, any sampling separation, signed or unsigned, 1 to 16 bits; a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
+| Components | Any count, any sampling separation, signed or unsigned, 1 to 32 bits (SIZ allows up to 38, A.5.1, page 47); a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
 | Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count |
 | Component transform | None, or the transform that matches the wavelet (RCT with 5-3, ICT with 9-7) on components 0 to 2, which must then share one wavelet |
 | Coding style | Main- and tile-header COD and COC with the A.6 precedence; tiles and the components of one tile may differ in decomposition levels, code-block size and style, wavelet transform and precincts |
@@ -54,11 +54,11 @@ transform. The current envelope is:
 | Packet markers | SOP and EPH; PLM and PLT lengths; TLM |
 | Code-block style | Every Part 1 style bit |
 
-Refusals are typed. RGN styles other than Maxshift, a Maxshift value that
-takes a sub-band past the classic Tier-1 store of 30 magnitude bit-planes,
-scalar quantisation with the 5-3 transform, no quantisation with the 9-7
+Refusals are typed. RGN styles other than Maxshift, a sub-band whose
+magnitude bit-planes (equation E-2, page 130), with any Maxshift value added,
+exceed the classic Tier-1 store of 30, scalar quantisation with the 5-3 transform, no quantisation with the 9-7
 transform, image-components that hold no samples, tiles with no tile-parts,
-and precision above 16 bits return `Unsupported` naming the construct.
+and precision above 32 bits return `Unsupported` naming the construct.
 Structural violations the standard forbids return `InvalidInput`: zero
 quality layers, a zero sampling separation, a zero precinct exponent above
 resolution zero, a component transform over fewer than three components or
@@ -70,7 +70,8 @@ not a power of two, a tile index outside the grid, tile-parts out of TPsot
 order, a TNsot that is neither zero nor the count of the tile's tile-parts,
 or fewer quantisation values than the tile-component's sub-bands.
 Admission checks progression volumes against the same separation rule as
-the walker, so inspection never reports such a codestream as supported.
+the walker, and every sub-band against the same bit-plane bound, so
+inspection never reports such a codestream as supported.
 
 ## Tier-2 walk
 
@@ -132,6 +133,20 @@ DC level shift then applies to unsigned components only (G.1.2, pages
 sample is clamped to its component's declared range before packing; clamping
 only affects non-conforming or lossy reconstructions.
 
+Precision above 16 bits changes only the sample types. Reversible samples
+stay in the checked 32-bit lifting arithmetic, which the 30-plane store
+bounds, and the inverse DC level shift is applied in 64-bit arithmetic. A
+tile whose irreversible components include one above 16 bits reconstructs
+all of them, and the ICT, in `f64`, since `f32` cannot hold their magnitudes
+exactly; rounding is still to the nearest integer, ties to even. Output
+samples take `div_ceil(8)` little-endian bytes, so 17 to 24 bits take three
+and 25 to 32 bits four, and signed samples are sign-extended to that width.
+The 30-plane store, not the sample width, is the practical bound on lossless
+dynamic range: full-range reversible samples fit it up to about 28 bits,
+depending on the decomposition, and wider components fit when their
+transformed magnitudes do. With an irreversible component above 25 bits the
+five-bit exponent of equation E-3 limits how fine its step can be.
+
 Each tile is decoded on its own, with its own effective coding style,
 quantisation, progression and component transform. Its tile-components are
 then stitched into image-component planes on each component's grid (B.2 and
@@ -145,7 +160,9 @@ interleaved output is refused when they differ from the image.
 
 - Each component plane is bounded to 64 Mi samples, as for profile routes.
 - One request is bounded to 256 Mi decoded samples across the components it
-  must reconstruct, which keeps the 32-bit working set at or below 1 GiB.
+  must reconstruct, which keeps the 32-bit working set at or below 1 GiB. A
+  component above 16 bits counts twice, for its `f64` working set and wider
+  output samples.
 - Code-block magnitude bit-planes are bounded by the classic Tier-1 store;
   codestreams that need more are refused rather than truncated.
 - All arithmetic on header-derived geometry is checked. Allocation follows
@@ -161,8 +178,8 @@ interleaved output is refused when they differ from the image.
 | 2 | Irreversible 9-7 with the irreversible component transform, any origin, subsampling |
 | 3 | Multiple tiles and tile-parts, PPM, PPT and tile-header markers |
 | 3b | Tile-components with no samples in any tile grid |
-| 4 | RGN Maxshift, heterogeneous COC and QCC, and admission-time checks of RPCL and PCRL separations (current envelope, above) |
-| 5 | Precision above 16 bits, up to 32-bit samples |
+| 4 | RGN Maxshift, heterogeneous COC and QCC, and admission-time checks of RPCL and PCRL separations |
+| 5 | Precision above 16 bits, up to 32-bit samples, with admission-time bit-plane checks (current envelope, above) |
 | 6 | Qualification against the reviewed conformance evidence |
 
 Partial decode, HTJ2K and JP2 presentation are outside this path.
@@ -183,13 +200,18 @@ and explicit precincts, code-block contributions split across several quality
 layers, SOP and EPH, each code-block style bit, main-header QCC and COC, odd
 image and tile origins, one-sample rows and columns at odd coordinates,
 subsampled components, the reversible and irreversible transforms with
-derived and expounded quantisation, and both component transforms. The
+derived and expounded quantisation, both component transforms, and
+precision from 1 to 32 bits, with wide samples either full-range or centred
+in their range so that a 32-bit component exactly fills the 30-plane store.
+The
 encoder applies the informative forward procedures of Annex F, F.4, on
 absolute coordinates, and the Maxshift encoder of H.2 (pages 156–157) to a
 fixed, position-derived set of coefficients. Reversible decodes must equal the encoder's input
 exactly, and irreversible decodes, including those through the irreversible
-component transform, must stay within one sample value of it, so no external
-codec is used as an oracle. Refusal tests cover each staged construct,
+component transform, must stay within one sample value of it up to 25 bits,
+so no external codec is used as an oracle. At 32 bits the coarsest
+expressible steps (2 to 8) bound the 9-7 test to 16 sample values. Refusal tests cover each staged construct, precision of 33 and 38 bits,
+a sub-band one bit-plane past the store,
 malformed RGN placement and values, a component transform over mixed
 wavelets, and RPCL and PCRL over separations that are not powers of two
 next to CPRL over the same components; and truncation, tile-part order, TNsot and damage tests confirm the path fails

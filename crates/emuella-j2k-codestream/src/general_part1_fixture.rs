@@ -46,12 +46,13 @@ use crate::ProgressionOrder;
 use crate::tier1;
 
 /// One component's original samples, in raster order over its
-/// image-component.
+/// image-component. Samples are `i64` so that unsigned 32-bit components
+/// fit; their level-shifted values must fit `i32`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntheticComponent {
     pub bits_per_sample: u8,
     pub signed: bool,
-    pub samples: Vec<i32>,
+    pub samples: Vec<i64>,
 }
 
 /// One POC progression volume.
@@ -411,13 +412,39 @@ pub fn synthetic_component(
         let ramp = (x * 7 + y * 3) * range / (i64::from(width) * 7 + i64::from(height) * 3 + 1);
         let noise = i64::from(state % 64) * range / 256;
         let value = (ramp + noise).rem_euclid(range) + low;
-        samples.push(value as i32);
+        samples.push(value);
     }
     SyntheticComponent {
         bits_per_sample,
         signed,
         samples,
     }
+}
+
+/// Deterministic samples of a `bits_per_sample` component that span only
+/// `span_bits` bits centred on the DC level-shift point, so that wide
+/// components can be coded within the classic 30 magnitude bit-planes.
+pub fn synthetic_component_around_centre(
+    bits_per_sample: u8,
+    signed: bool,
+    span_bits: u8,
+    width: u32,
+    height: u32,
+    seed: u32,
+) -> SyntheticComponent {
+    assert!(span_bits <= bits_per_sample);
+    let centre = if signed {
+        0
+    } else {
+        1_i64 << (bits_per_sample - 1)
+    };
+    let mut component = synthetic_component(span_bits, true, width, height, seed);
+    for sample in &mut component.samples {
+        *sample += centre;
+    }
+    component.bits_per_sample = bits_per_sample;
+    component.signed = signed;
+    component
 }
 
 /// One tile's geometry and effective coding.
@@ -593,12 +620,12 @@ pub fn encode(spec: &SyntheticSpec, components: &[SyntheticComponent]) -> Vec<u8
             let shift = if component.signed {
                 0
             } else {
-                1_i32 << (component.bits_per_sample - 1)
+                1_i64 << (component.bits_per_sample - 1)
             };
             component
                 .samples
                 .iter()
-                .map(|value| value - shift)
+                .map(|value| i32::try_from(value - shift).expect("level-shifted sample fits i32"))
                 .collect()
         })
         .collect();
@@ -787,10 +814,11 @@ fn forward_reversible_component_transform(planes: &mut [Vec<i32>]) {
         .zip(second.iter_mut())
         .zip(third.iter_mut())
     {
-        let (r, g, b) = (*red, *green, *blue);
-        *red = (r + 2 * g + b) >> 2;
-        *green = b - g;
-        *blue = r - g;
+        let (r, g, b) = (i64::from(*red), i64::from(*green), i64::from(*blue));
+        let narrow = |value: i64| i32::try_from(value).expect("RCT output fits i32");
+        *red = narrow((r + 2 * g + b) >> 2);
+        *green = narrow(b - g);
+        *blue = narrow(r - g);
     }
 }
 
@@ -909,14 +937,17 @@ fn irreversible_steps(spec: &SyntheticSpec, count: usize, precision: u8) -> Vec<
     match spec.quantisation {
         SyntheticQuantisation::Expounded => (0..count)
             .map(|index| {
-                let exponent = precision + subband_gain(subband_kind(index)) + FINE_STEP_BITS;
+                // The five-bit exponent caps how fine a wide component's
+                // steps can be.
+                let exponent =
+                    (precision + subband_gain(subband_kind(index)) + FINE_STEP_BITS).min(31);
                 (exponent, ((index * 397 + 211) % 2048) as u16)
             })
             .collect(),
         SyntheticQuantisation::Derived => {
             // E-5: exponent_b = exponent_0 - NL + n_b. The finest level has
             // n_b = 1 and the largest gain, two.
-            let base = precision + levels + 1 + FINE_STEP_BITS;
+            let base = (precision + levels + 1 + FINE_STEP_BITS).min(31);
             Quantisation {
                 guard_bits: 0,
                 style: 1,
@@ -1181,7 +1212,10 @@ fn analyse_5_3(signal: &[i32], i0: i64) -> (Vec<i32>, Vec<i32>) {
             y[at] = x(i) + (y[at - 1] + y[at + 1] + 2).div_euclid(4);
         }
     }
-    let y: Vec<i32> = y.into_iter().map(|value| value as i32).collect();
+    let y: Vec<i32> = y
+        .into_iter()
+        .map(|value| i32::try_from(value).expect("5-3 coefficient fits i32"))
+        .collect();
     deinterleave(&y, first, i0, length)
 }
 

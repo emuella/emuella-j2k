@@ -760,9 +760,14 @@ impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::SampleFormat
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::SampleFormat
 pub const emuella_j2k::SampleFormat::I16_BE: Self = _
 pub const emuella_j2k::SampleFormat::I16_LE: Self = _
+pub const emuella_j2k::SampleFormat::I32_BE: Self = _
+pub const emuella_j2k::SampleFormat::I32_LE: Self = _
 pub const emuella_j2k::SampleFormat::U16_BE: Self = _
 pub const emuella_j2k::SampleFormat::U16_LE: Self = _
+pub const emuella_j2k::SampleFormat::U32_BE: Self = _
+pub const emuella_j2k::SampleFormat::U32_LE: Self = _
 pub const emuella_j2k::SampleFormat::U8: Self = _
+pub const fn emuella_j2k::SampleFormat::bytes_per_sample(self) -> usize
 pub fn emuella_j2k::SampleFormat::new(bits_per_sample: u8, signed: bool) -> emuella_j2k::Result<Self>
 pub fn emuella_j2k::SampleFormat::with_byte_order(bits_per_sample: u8, signed: bool, byte_order: core::option::Option<emuella_j2k::SampleEndian>) -> emuella_j2k::Result<Self>
 pub struct emuella_j2k::SliceSource<'a>

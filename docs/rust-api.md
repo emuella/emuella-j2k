@@ -212,3 +212,11 @@ Types expected to grow are `#[non_exhaustive]`:
 `ImageInfo`, `SampleFormat`, `Region`, `TileSize`, `TileSelection`, `TileGrid`,
 `Part1ComponentDecodeRequest`, `TileRegionRequest` and the remaining enums are
 fixed value types.
+
+`SampleFormat` stores each sample in `bytes_per_sample()` bytes, the
+precision rounded up to whole bytes, in its declared byte order; signed
+samples are sign-extended to that width. Named constants cover 8, 16 and 32
+bits (`U8`, `U16_LE`, `I16_BE`, `U32_LE`, `I32_BE` and so on); other
+precisions come from `SampleFormat::with_byte_order`. Native component decode
+returns up to 32-bit samples through the
+[general Part 1 path](decoding-profiles.md#general-part1-component-decode).
