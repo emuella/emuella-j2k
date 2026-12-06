@@ -75,6 +75,7 @@ output; rendered partial output uses its explicitly named functions above.
 | `components` | `ComponentSelection::All` or explicit source indices; profile-specific selections remain enforced. |
 | `max_quality_layers` | `None` or a positive leading-layer limit in admitted profiles. Region/reduction requests do not inherit the genuine two-layer truncation profile. |
 | `target_layout` | `Planar` by default; interleaved admission depends on the profile. |
+| `component_domain` | `ComponentDomain::Image` by default: reconstructed image components after any inverse RCT or ICT. `ComponentDomain::Codestream` returns codestream components before that transformation, as Part 4 Class 0 compares; it is refused where a selected transformed component could need more than its signalled precision. |
 | `limits` | `DecodeLimits` budgets for the requested window, applied by every partial, rendered-partial, discovery and prepared entry point. |
 
 Use [decoder profiles](decoding-profiles.md#native-reduced-and-regional-requests)

@@ -53,6 +53,20 @@ impl core::marker::Sync for emuella_j2k::ColorModel
 impl core::marker::Unpin for emuella_j2k::ColorModel
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::ColorModel
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ColorModel
+#[non_exhaustive] pub enum emuella_j2k::ComponentDomain
+emuella_j2k::ComponentDomain::Image
+emuella_j2k::ComponentDomain::Codestream
+impl core::clone::Clone for emuella_j2k::ComponentDomain
+impl core::cmp::Eq for emuella_j2k::ComponentDomain
+impl core::cmp::PartialEq for emuella_j2k::ComponentDomain
+impl core::default::Default for emuella_j2k::ComponentDomain
+impl core::fmt::Debug for emuella_j2k::ComponentDomain
+impl core::marker::Copy for emuella_j2k::ComponentDomain
+impl core::marker::Send for emuella_j2k::ComponentDomain
+impl core::marker::Sync for emuella_j2k::ComponentDomain
+impl core::marker::Unpin for emuella_j2k::ComponentDomain
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::ComponentDomain
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ComponentDomain
 #[non_exhaustive] pub struct emuella_j2k::ComponentInfo
 pub emuella_j2k::ComponentInfo::source_component: core::option::Option<u16>
 pub emuella_j2k::ComponentInfo::width: u32
@@ -627,6 +641,7 @@ pub emuella_j2k::PartialDecodeOptions::components: emuella_j2k::ComponentSelecti
 pub emuella_j2k::PartialDecodeOptions::max_quality_layers: core::option::Option<u16>
 pub emuella_j2k::PartialDecodeOptions::target_layout: emuella_j2k::ComponentLayout
 pub emuella_j2k::PartialDecodeOptions::limits: emuella_j2k::DecodeLimits
+pub emuella_j2k::PartialDecodeOptions::component_domain: emuella_j2k::ComponentDomain
 impl core::clone::Clone for emuella_j2k::PartialDecodeOptions
 impl core::cmp::Eq for emuella_j2k::PartialDecodeOptions
 impl core::cmp::PartialEq for emuella_j2k::PartialDecodeOptions
@@ -637,6 +652,7 @@ impl core::marker::Sync for emuella_j2k::PartialDecodeOptions
 impl core::marker::Unpin for emuella_j2k::PartialDecodeOptions
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::PartialDecodeOptions
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::PartialDecodeOptions
+pub fn emuella_j2k::PartialDecodeOptions::with_component_domain(self, component_domain: emuella_j2k::ComponentDomain) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_components(self, components: emuella_j2k::ComponentSelection) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_limits(self, limits: emuella_j2k::DecodeLimits) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_max_quality_layers(self, max_quality_layers: core::option::Option<u16>) -> Self

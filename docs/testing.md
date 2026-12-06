@@ -599,7 +599,10 @@ Class 0 records compare the first codestream component (ISO/IEC 15444-4:2024,
 B.2.3.1.2 and B.2.5), so the worker requests component 0 alone. Class 1 and
 Class 1HF records compare the decoded image component after any inverse ICT or
 RCT the codestream signals (B.2.5), so the worker decodes every component with
-`--all-components` and compares the listed one. The runner refuses a Class 0
+`--all-components` and compares the listed one. A Class 0 comparison that
+needs a reduced or windowed decode also passes `--before-component-transform`,
+so the worker requests `ComponentDomain::Codestream`; a full-resolution
+whole-component Class 0 comparison keeps the full decode. The runner refuses a Class 0
 record for another component, a windowed Class 1 or Class 1HF record, a choice
 group outside Class 0 and Class 1HF outside Profile 1. Each attempted
 comparison prints its record, input and reference identities, the decode route
@@ -723,6 +726,22 @@ request 173. In summary:
 | Class 1, Profile 0 | 32 of 35 | Not claimed: the three P0.08 components need a one-level reduction of a general-path input |
 | Class 1, Profile 1 | All 17 | Not claimed until Class 1 Profile 0 passes |
 | Class 1HF, Profile 1, J2K | All 3 | Not claimed until Class 1 passes |
+
+P4 increment 1 added whole-image reduced-resolution partial decode and the
+codestream component domain to the general path. On the same suite revision,
+with the exact codec and catalogue revisions in that increment's pull request:
+
+| Class and profile | Records passing | Claim |
+|---|---|---|
+| Class 0, Profile 0 | All 16 | Claimed; routes and outputs unchanged |
+| Class 0, Profile 1 | All 7 | Claimed. P1.02, P1.03, P1.05 and P1.06 are served reduced, and the P1.04 choice group by its three-level reduced alternative, on the general path in the codestream domain; P1.01 and P1.07 are unchanged |
+| Class 1, Profile 0 | All 35 | Claimed. The three P0.08 components are served at a one-level reduction on the general path; the other 32 records keep their routes and outputs |
+| Class 1, Profile 1 | All 17 | Claimed; routes and outputs unchanged |
+| Class 1HF, Profile 1, J2K | All 3 | Claimed for the three J2K records; routes and outputs unchanged |
+
+The P1.04 full-resolution windowed alternative remains unsupported, because
+general-path partial regions are not served; the choice group passes through
+its other alternative. Bounded DS0 is unchanged.
 
 The general path served every passing Class 1 Profile 1 record and the
 passing Class 0 Profile 1 records. The existing profile-scoped and named
@@ -999,6 +1018,10 @@ geometry and error limits; its consulted transcription was retrieval revision
 `725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7`. Project-owned regressions cover
 the packet-order boundaries, exact quantisation payloads and the narrow public
 request shape without embedding protected conformance bytes.
+
+Other whole-image reductions of P0.08, and its other components, are served by
+the general path after the named route declines; the Class 1 comparison of its
+three components at a one-level reduction uses that path.
 
 ### Profile-0 P0.10 subsampled reversible MCT component
 
