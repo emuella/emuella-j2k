@@ -16,14 +16,20 @@
 //! Annex G (pages 153–155) for the inverse DC level shift and the inverse
 //! reversible and irreversible component transforms.
 //!
+//! Region-of-interest scaling follows A.6.3 (pages 51–52) and Annex H, H.1
+//! (page 156).
+//!
 //! The current admission envelope is any tile grid at any image and tile
 //! origin, tile-parts in any interleaving, packet headers in the bit stream or
 //! packed in PPM or PPT, any component sampling, classic Tier-1 coding, the
-//! reversible 5-3 or irreversible 9-7 transform, one effective coding style
-//! across the components of each tile, no multiple component transform or the
-//! transform that matches the wavelet, and 1- to 16-bit signed or unsigned
-//! components. Tile-header COD, COC, QCD, QCC and POC are resolved by their
-//! A.6 precedence, so coding styles may differ between tiles.
+//! reversible 5-3 or irreversible 9-7 transform chosen per tile-component, no
+//! multiple component transform or the transform that matches the wavelet of
+//! components 0 to 2, Maxshift RGN, and 1- to 16-bit signed or unsigned
+//! components. Main- and tile-header COD, COC, QCD, QCC, RGN and POC are
+//! resolved by their A.6 precedence, so coding styles may differ between
+//! tiles and between the components of one tile. RPCL and PCRL volumes need
+//! power-of-two separations in the components they cover (B.12.1.3 and
+//! B.12.1.4, page 97).
 
 use super::*;
 
@@ -38,11 +44,97 @@ pub const MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES: u64 =
 const PART2_CAPABILITIES_BIT: u16 = 0x8000;
 const MAX_GENERAL_PART1_PRECISION: u8 = 16;
 
-/// One admitted tile and the coding style shared by its components.
+/// One admitted tile. Its per-component coding styles and Maxshift values
+/// are resolved again when it is decoded, so admission keeps no per-component
+/// state for every tile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GeneralPart1Tile {
     rect: TileRect,
-    coding_style: CodingStyleMarker,
+    /// COD selects a multiple component transform for the tile.
+    component_transform: bool,
+}
+
+/// Effective Maxshift region-of-interest scaling values (A.6.3, PDF pages
+/// 51–52): a main-header RGN applies to its component in every tile, and a
+/// tile-header RGN overrides it for its component in that tile.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Maxshifts {
+    main: BTreeMap<u16, u8>,
+    tiles: BTreeMap<(u16, u16), u8>,
+}
+
+impl Maxshifts {
+    /// Resolve every RGN segment. Each header may declare at most one RGN per
+    /// component, a tile-header RGN belongs in the first tile-part header of
+    /// its tile, and Part 1 defines only the implicit Maxshift style.
+    pub(crate) fn resolve(input: &[u8], codestream: &Codestream) -> Result<Self> {
+        let mut shifts = Self::default();
+        let mut main_header = true;
+        let mut tile_part: Option<TilePartState> = None;
+        for segment in &codestream.markers {
+            match segment.marker {
+                Marker::Sot => {
+                    main_header = false;
+                    tile_part = Some(parse_sot(
+                        checked_slice(input, segment.data_offset, segment.data_len)?,
+                        segment.offset,
+                    )?);
+                }
+                Marker::Sod | Marker::Eoc => tile_part = None,
+                Marker::Rgn => {
+                    let declaration = parse_rgn_declaration(input, segment, &codestream.siz)?;
+                    if declaration.style != 0 {
+                        return Err(unsupported(
+                            Some(segment.offset),
+                            Some(Marker::Rgn),
+                            UnsupportedConstruct::MarkerSegment,
+                            "Part 1 defines only the implicit Maxshift ROI style Srgn=0",
+                        ));
+                    }
+                    let component = declaration.component_index;
+                    let repeated = if main_header {
+                        shifts.main.insert(component, declaration.shift).is_some()
+                    } else {
+                        let Some(tile_part) = tile_part.as_ref() else {
+                            return Err(invalid(
+                                Some(segment.offset),
+                                Some(Marker::Rgn),
+                                "RGN must occur in the main header or a tile-part header",
+                            ));
+                        };
+                        if tile_part.tile_part_index != 0 {
+                            return Err(invalid(
+                                Some(segment.offset),
+                                Some(Marker::Rgn),
+                                "a tile-header RGN belongs in the first tile-part header of its tile",
+                            ));
+                        }
+                        shifts
+                            .tiles
+                            .insert((tile_part.tile_index, component), declaration.shift)
+                            .is_some()
+                    };
+                    if repeated {
+                        return Err(invalid(
+                            Some(segment.offset),
+                            Some(Marker::Rgn),
+                            "a header repeats an RGN declaration for one component",
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(shifts)
+    }
+
+    /// The Maxshift scaling value of one tile-component, if any.
+    pub(crate) fn shift(&self, tile: u16, component: u16) -> Option<u8> {
+        self.tiles
+            .get(&(tile, component))
+            .or_else(|| self.main.get(&component))
+            .copied()
+    }
 }
 
 /// True when the marker summary lies inside the general Part 1 admission
@@ -152,14 +244,33 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
 
     let rects = tile_rects(codestream)?;
     validate_tile_parts(codestream, &rects)?;
-    let state = input
+    let resolved = input
         .map(|input| {
-            resolve_effective_header_state(input, siz, codestream.kind, &codestream.markers)
+            Ok::<_, CodestreamError>((
+                resolve_effective_header_state(input, siz, codestream.kind, &codestream.markers)?,
+                Maxshifts::resolve(input, codestream)?,
+            ))
         })
         .transpose()?;
-    let main_style = match state {
-        Some(_) => None,
-        None => Some(uniform_effective_coding_style(codestream)?),
+    // Without the codestream bytes only the main-header styles are known.
+    let main_styles = match resolved {
+        Some(_) => Vec::new(),
+        None => {
+            let styles = (0..siz.component_count())
+                .map(|component| {
+                    codestream.effective_coding_style(component).ok_or_else(|| {
+                        invalid(
+                            None,
+                            Some(Marker::Cod),
+                            "COD is required in the main header",
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            validate_tile_component_styles(siz, &styles)?;
+            validate_header_only_progression(codestream, &styles)?;
+            styles
+        }
     };
 
     let mut tiles = Vec::new();
@@ -167,35 +278,167 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
         .try_reserve_exact(rects.len())
         .map_err(|_| CodestreamError::SizeOverflow)?;
     for rect in rects {
-        let (coding_style, styles) = match (&state, main_style) {
-            (Some(state), _) => {
-                let styles = tile_component_styles(state, siz.component_count(), rect.tile_index)?;
-                let first = *styles.first().ok_or(CodestreamError::SizeOverflow)?;
-                if styles.iter().any(|style| *style != first) {
-                    return Err(general_unsupported(
-                        Some(Marker::Coc),
-                        UnsupportedConstruct::PacketDecode,
-                        "the general Part 1 path does not yet admit coding styles that differ between the components of a tile",
-                    ));
-                }
-                (first, styles)
+        let tile_styles;
+        let styles = match &resolved {
+            Some((state, maxshifts)) => {
+                tile_styles = tile_component_styles(state, siz.component_count(), rect.tile_index)?;
+                validate_tile_component_styles(siz, &tile_styles)?;
+                let quantization =
+                    tile_component_quantization(state, rect.tile_index, &tile_styles)?;
+                validate_tile_maxshifts(maxshifts, rect.tile_index, &tile_styles, &quantization)?;
+                validate_tile_progression(state, codestream, rect.tile_index, &tile_styles)?;
+                tile_styles.as_slice()
             }
-            (None, Some(style)) => (style, Vec::new()),
-            (None, None) => return Err(CodestreamError::SizeOverflow),
+            None => main_styles.as_slice(),
         };
-        validate_tile_coding_style(siz, coding_style)?;
-        if let Some(state) = &state {
-            tile_component_quantization(state, rect.tile_index, &styles)?;
-        }
         // A tile-component may hold no samples (B-12); it then has no
         // precincts and no packets (B-16, B.6). The topology still validates
         // its geometry here so that admission and decode agree.
-        for index in 0..siz.component_count() {
-            Part1PrecinctTopology::new(siz, rect, index, coding_style)?;
+        for (index, style) in (0..siz.component_count()).zip(styles) {
+            Part1PrecinctTopology::new(siz, rect, index, *style)?;
         }
-        tiles.push(GeneralPart1Tile { rect, coding_style });
+        let first = styles.first().ok_or(CodestreamError::SizeOverflow)?;
+        tiles.push(GeneralPart1Tile {
+            rect,
+            component_transform: first.multiple_component_transform,
+        });
     }
     Ok(tiles)
+}
+
+/// Check the effective coding style of every component of one tile. COC may
+/// give each component its own decomposition levels, code-block size and
+/// style, wavelet transform and precincts (A.6.2); progression, layers,
+/// packet markers and the component transform come from COD. The RCT is
+/// used only with the 5-3 transform and the ICT only with the 9-7 transform
+/// (G.2 and G.3, PDF pages 154–155), so components 0 to 2 must share one
+/// wavelet transform when COD selects a component transform.
+fn validate_tile_component_styles(siz: &SizMarker, styles: &[CodingStyleMarker]) -> Result<()> {
+    let first = *styles.first().ok_or(CodestreamError::SizeOverflow)?;
+    let mut previous = None;
+    for style in styles {
+        if previous != Some(*style) {
+            validate_tile_coding_style(siz, *style)?;
+            previous = Some(*style);
+        }
+    }
+    if first.multiple_component_transform
+        && let Some([y, u, v]) = styles
+            .get(..3)
+            .and_then(|styles| <&[_; 3]>::try_from(styles).ok())
+        && (y.transform != u.transform || y.transform != v.transform)
+    {
+        return Err(invalid(
+            None,
+            Some(Marker::Coc),
+            "the multiple component transform requires one wavelet transform on components 0 to 2",
+        ));
+    }
+    Ok(())
+}
+
+/// Check that every Maxshift of one tile fits the classic Tier-1 coefficient
+/// store once added to its sub-bands' magnitude bit-planes (H.1, PDF page
+/// 156, with equations E-2 and H-3), as packet decoding will require.
+fn validate_tile_maxshifts(
+    maxshifts: &Maxshifts,
+    tile_index: u16,
+    styles: &[CodingStyleMarker],
+    quantization: &[ComponentQuantization],
+) -> Result<()> {
+    for ((component, style), quantization) in (0_u16..).zip(styles).zip(quantization) {
+        let Some(shift) = maxshifts.shift(tile_index, component) else {
+            continue;
+        };
+        for subband in 0..quantization.steps.len() {
+            bounded_maxshift_available_bitplanes(
+                quantization.available_bitplanes(subband, style.entropy_coder)?,
+                Some(shift),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Check one tile's progression volumes against B.12.1.3 and B.12.1.4 (PDF
+/// page 97): RPCL and PCRL need power-of-two sampling separations in every
+/// component they cover. The packet walker applies the same rule.
+fn validate_tile_progression(
+    state: &EffectiveHeaderState,
+    codestream: &Codestream,
+    tile_index: u16,
+    styles: &[CodingStyleMarker],
+) -> Result<()> {
+    let first = styles.first().ok_or(CodestreamError::SizeOverflow)?;
+    let max_resolution_end = styles
+        .iter()
+        .map(|style| style.decomposition_levels)
+        .max()
+        .ok_or(CodestreamError::SizeOverflow)?
+        .checked_add(1)
+        .ok_or(CodestreamError::SizeOverflow)?;
+    let mut tile_parts = state
+        .tile_parts
+        .iter()
+        .copied()
+        .filter(|part| part.tile_index == tile_index)
+        .collect::<Vec<_>>();
+    tile_parts.sort_by_key(|part| part.tile_part_index);
+    let volumes = effective_progression_volumes_for_tile(
+        state,
+        &tile_parts,
+        codestream,
+        tile_index,
+        first.layers,
+        max_resolution_end,
+    )?;
+    let component_count = codestream.siz.component_count();
+    for volume in volumes {
+        validate_spatial_progression_separations(
+            &codestream.siz,
+            volume.progression_order,
+            volume.component_start.min(component_count),
+            volume.component_end.min(component_count),
+            volume.marker_offset,
+        )?;
+    }
+    Ok(())
+}
+
+/// The header-only form of [`validate_tile_progression`]. It can read the
+/// COD progression order but not POC volumes, so a main-header POC over a
+/// component with a separation that is not a power of two is refused as
+/// needing the codestream bytes.
+fn validate_header_only_progression(
+    codestream: &Codestream,
+    styles: &[CodingStyleMarker],
+) -> Result<()> {
+    let siz = &codestream.siz;
+    if siz.components.iter().all(|component| {
+        component.horizontal_separation.is_power_of_two()
+            && component.vertical_separation.is_power_of_two()
+    }) {
+        return Ok(());
+    }
+    if codestream
+        .markers
+        .iter()
+        .any(|segment| segment.marker == Marker::Poc)
+    {
+        return Err(general_unsupported(
+            Some(Marker::Poc),
+            UnsupportedConstruct::MarkerSegment,
+            "POC volumes over separations that are not powers of two need the codestream bytes for general Part 1 admission",
+        ));
+    }
+    let first = styles.first().ok_or(CodestreamError::SizeOverflow)?;
+    validate_spatial_progression_separations(
+        siz,
+        first.progression_order,
+        0,
+        siz.component_count(),
+        None,
+    )
 }
 
 /// Width and height of one image-component (B-12 over the whole image area).
@@ -424,9 +667,8 @@ pub(crate) fn tile_component_quantization(
 }
 
 /// Admit marker segments by where they occur. Tile-header coding,
-/// quantisation and progression overrides are admitted only when their
-/// contents can be read; region-of-interest scaling is staged for a later
-/// increment and is refused here.
+/// quantisation and progression overrides, and region-of-interest scaling
+/// anywhere, are admitted only when their contents can be read.
 fn reject_unadmitted_markers(codestream: &Codestream, tile_headers_readable: bool) -> Result<()> {
     let first_tile_offset = codestream
         .markers
@@ -459,9 +701,10 @@ fn reject_unadmitted_markers(codestream: &Codestream, tile_headers_readable: boo
                 UnsupportedConstruct::MarkerSegment,
                 "tile-header coding, quantisation and progression markers need the codestream bytes for general Part 1 admission",
             )),
+            Marker::Rgn if tile_headers_readable => None,
             Marker::Rgn => Some((
                 UnsupportedConstruct::MarkerSegment,
-                "region-of-interest scaling is not yet admitted by the general Part 1 path",
+                "region-of-interest scaling needs the codestream bytes for general Part 1 admission",
             )),
             Marker::Cap | Marker::Prf | Marker::Cpf => Some((
                 UnsupportedConstruct::MarkerSegment,
@@ -526,9 +769,7 @@ fn decode_admitted(
         ));
     }
 
-    let any_component_transform = tiles
-        .iter()
-        .any(|tile| tile.coding_style.multiple_component_transform);
+    let any_component_transform = tiles.iter().any(|tile| tile.component_transform);
     let mut aggregate = 0_u64;
     for index in decode_set(&selected, any_component_transform) {
         let component = siz
@@ -681,7 +922,8 @@ fn sample_bytes(component: &ComponentParameters) -> usize {
 }
 
 /// Decode one tile and return the packed tile-component samples of each
-/// distinct selected component.
+/// distinct selected component. Each component keeps its own effective
+/// coding style, quantisation and Maxshift value.
 fn decode_tile(
     scope: &CodestreamPacketScope<'_>,
     tile: GeneralPart1Tile,
@@ -689,29 +931,43 @@ fn decode_tile(
     max_layers: Option<u16>,
 ) -> Result<Vec<(u16, Vec<u8>)>> {
     let siz = &scope.codestream.siz;
-    let coding_style = tile.coding_style;
-    let component_transform = coding_style.multiple_component_transform;
-    let decode_set = decode_set(selected, component_transform);
+    let component_styles = tile_component_styles(
+        &scope.effective_headers()?.state,
+        siz.component_count(),
+        tile.rect.tile_index,
+    )?;
+    let maxshifts = scope.general_part1_maxshifts()?;
+    let decode_set = decode_set(selected, tile.component_transform);
     let mut topologies = Vec::new();
+    let mut styles = Vec::new();
+    let mut shifts = Vec::new();
     topologies
         .try_reserve_exact(decode_set.len())
         .map_err(|_| CodestreamError::SizeOverflow)?;
+    styles
+        .try_reserve_exact(decode_set.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    shifts
+        .try_reserve_exact(decode_set.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
     for index in &decode_set {
-        topologies.push(Part1PrecinctTopology::new(
-            siz,
-            tile.rect,
-            *index,
-            coding_style,
-        )?);
+        let style = *component_styles
+            .get(usize::from(*index))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        topologies.push(Part1PrecinctTopology::new(siz, tile.rect, *index, style)?);
+        styles.push(style);
+        shifts.push(maxshifts.shift(tile.rect.tile_index, *index));
     }
 
     let payload = scope.tile_payload_spans(tile.rect)?;
+    // Components may have different decomposition levels, so no resolution
+    // bound applies across the tile.
     let parsed = parse_default_precinct_packets_in_scope(
         scope,
         tile.rect,
         &payload,
         max_layers,
-        Some(coding_style.decomposition_levels),
+        None,
         Some(&decode_set),
         PacketOrganisationConfig::GENERAL_PART1,
         HtCodingSetRetention::Complete,
@@ -719,14 +975,18 @@ fn decode_tile(
     let geometry = ComponentGeometry {
         decode_set: &decode_set,
         topologies: &topologies,
+        styles: &styles,
+        shifts: &shifts,
     };
-    let transformed = component_transform && decode_set.starts_with(&[0, 1, 2]);
-    let samples = match coding_style.transform {
-        WaveletTransform::Reversible53 => {
-            let mut planes =
-                reconstruct_reversible(&payload, coding_style, geometry, &parsed.contributions)?;
-            if transformed {
-                let [y, db, dr, ..] = planes.as_mut_slice() else {
+    let mut reversible = reconstruct_reversible(&payload, geometry, &parsed.contributions)?;
+    let mut irreversible =
+        reconstruct_irreversible(&payload, siz, geometry, &parsed.contributions)?;
+    // Admission holds components 0 to 2 to one wavelet transform under a
+    // component transform (G.2, G.3).
+    if tile.component_transform && decode_set.starts_with(&[0, 1, 2]) {
+        match styles.first().map(|style| style.transform) {
+            Some(WaveletTransform::Reversible53) => {
+                let [y, db, dr, ..] = reversible.as_mut_slice() else {
                     return Err(CodestreamError::SizeOverflow);
                 };
                 transform::inverse_reversible_color_transform(y, db, dr).map_err(|_| {
@@ -737,20 +997,8 @@ fn decode_tile(
                     )
                 })?;
             }
-            output_samples(siz, &decode_set, selected, planes, |component, plane| {
-                component_samples_to_bytes(component.bits_per_sample, component.signed, plane)
-            })?
-        }
-        WaveletTransform::Irreversible97 => {
-            let mut planes = reconstruct_irreversible(
-                &payload,
-                siz,
-                coding_style,
-                geometry,
-                &parsed.contributions,
-            )?;
-            if transformed {
-                let [y, cb, cr, ..] = planes.as_mut_slice() else {
+            Some(WaveletTransform::Irreversible97) => {
+                let [y, cb, cr, ..] = irreversible.as_mut_slice() else {
                     return Err(CodestreamError::SizeOverflow);
                 };
                 transform::inverse_irreversible_color_transform(y, cb, cr).map_err(|_| {
@@ -761,30 +1009,61 @@ fn decode_tile(
                     )
                 })?;
             }
-            output_samples(siz, &decode_set, selected, planes, |component, plane| {
-                irreversible_component_samples_to_bytes(component, &plane)
-            })?
+            None => return Err(CodestreamError::SizeOverflow),
         }
-    };
-    Ok(decode_set
-        .into_iter()
-        .zip(samples)
-        .filter_map(|(index, samples)| samples.map(|samples| (index, samples)))
-        .collect())
+    }
+
+    let mut samples = Vec::new();
+    samples
+        .try_reserve_exact(decode_set.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    for (((index, style), reversible), irreversible) in decode_set
+        .iter()
+        .zip(&styles)
+        .zip(reversible)
+        .zip(irreversible)
+    {
+        if !selected.contains(index) {
+            continue;
+        }
+        let component = siz
+            .components
+            .get(usize::from(*index))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let packed = match style.transform {
+            WaveletTransform::Reversible53 => {
+                component_samples_to_bytes(component.bits_per_sample, component.signed, reversible)?
+            }
+            WaveletTransform::Irreversible97 => {
+                irreversible_component_samples_to_bytes(component, &irreversible)?
+            }
+        };
+        samples.push((*index, packed));
+    }
+    Ok(samples)
 }
 
-/// Tile-component geometry for the sorted decode set.
+/// Tile-component geometry, effective coding style and Maxshift value for
+/// each slot of the sorted decode set.
 #[derive(Clone, Copy)]
 struct ComponentGeometry<'a> {
     decode_set: &'a [u16],
     topologies: &'a [Part1PrecinctTopology],
+    styles: &'a [CodingStyleMarker],
+    shifts: &'a [Option<u8>],
 }
 
 impl ComponentGeometry<'_> {
-    fn allocate<T: Copy>(&self, zero: T) -> Result<Vec<Vec<T>>> {
+    /// One plane per slot whose wavelet transform is `transform`; the other
+    /// slots get an empty plane.
+    fn allocate<T: Copy>(&self, zero: T, transform: WaveletTransform) -> Result<Vec<Vec<T>>> {
         self.topologies
             .iter()
-            .map(|topology| {
+            .zip(self.styles)
+            .map(|(topology, style)| {
+                if style.transform != transform {
+                    return Ok(Vec::new());
+                }
                 let len = usize::try_from(
                     topology
                         .tile_component
@@ -803,12 +1082,35 @@ impl ComponentGeometry<'_> {
             .collect()
     }
 
-    fn slot(&self, contribution: &PacketCodeBlockContribution) -> Option<(usize, usize)> {
+    /// The slot and plane stride of a contribution to a component whose
+    /// wavelet transform is `transform`.
+    fn slot(
+        &self,
+        contribution: &PacketCodeBlockContribution,
+        transform: WaveletTransform,
+    ) -> Option<(usize, usize)> {
         let slot = self
             .decode_set
             .binary_search(&contribution.component_index)
             .ok()?;
+        if self.styles.get(slot)?.transform != transform {
+            return None;
+        }
         Some((slot, self.slot_stride(slot)?))
+    }
+
+    fn style(&self, slot: usize) -> Result<CodingStyleMarker> {
+        self.styles
+            .get(slot)
+            .copied()
+            .ok_or(CodestreamError::SizeOverflow)
+    }
+
+    fn shift(&self, slot: usize) -> Result<Option<u8>> {
+        self.shifts
+            .get(slot)
+            .copied()
+            .ok_or(CodestreamError::SizeOverflow)
     }
 
     fn slot_stride(&self, slot: usize) -> Option<usize> {
@@ -884,19 +1186,29 @@ fn decode_code_block(
     Ok(())
 }
 
+/// Decode and synthesise the slots coded with the reversible 5-3 transform.
 fn reconstruct_reversible(
     payload: &dyn PacketByteSource,
-    coding_style: CodingStyleMarker,
     geometry: ComponentGeometry<'_>,
     contributions: &[PacketCodeBlockContribution],
 ) -> Result<Vec<Vec<i32>>> {
-    let mut planes = geometry.allocate(0_i32)?;
+    let transform = WaveletTransform::Reversible53;
+    let mut planes = geometry.allocate(0_i32, transform)?;
     let mut workspace = Part1ComponentDecodeWorkspace::new();
     for contribution in contributions {
-        let Some((slot, stride)) = geometry.slot(contribution) else {
+        let Some((slot, stride)) = geometry.slot(contribution, transform) else {
             continue;
         };
-        decode_code_block(payload, coding_style, contribution, false, &mut workspace)?;
+        decode_code_block(
+            payload,
+            geometry.style(slot)?,
+            contribution,
+            false,
+            &mut workspace,
+        )?;
+        if let Some(shift) = geometry.shift(slot)? {
+            realign_bounded_maxshift_coefficients(&mut workspace.coefficient_scratch, shift)?;
+        }
         place_code_block_coefficients(
             &mut planes[slot],
             stride,
@@ -907,6 +1219,9 @@ fn reconstruct_reversible(
 
     let mut scratch = Vec::new();
     for (slot, plane) in planes.iter_mut().enumerate() {
+        if geometry.style(slot)?.transform != transform {
+            continue;
+        }
         let stride = geometry
             .slot_stride(slot)
             .ok_or(CodestreamError::SizeOverflow)?;
@@ -953,17 +1268,19 @@ fn reconstruct_reversible(
     Ok(planes)
 }
 
+/// Decode, dequantise and synthesise the slots coded with the irreversible
+/// 9-7 transform.
 fn reconstruct_irreversible(
     payload: &dyn PacketByteSource,
     siz: &SizMarker,
-    coding_style: CodingStyleMarker,
     geometry: ComponentGeometry<'_>,
     contributions: &[PacketCodeBlockContribution],
 ) -> Result<Vec<Vec<f32>>> {
-    let mut planes = geometry.allocate(0.0_f32)?;
+    let transform = WaveletTransform::Irreversible97;
+    let mut planes = geometry.allocate(0.0_f32, transform)?;
     let mut workspace = Part1ComponentDecodeWorkspace::new();
     for contribution in contributions {
-        let Some((slot, stride)) = geometry.slot(contribution) else {
+        let Some((slot, stride)) = geometry.slot(contribution, transform) else {
             continue;
         };
         let component = siz
@@ -985,7 +1302,16 @@ fn reconstruct_irreversible(
         let delta = step
             .delta(component.bits_per_sample, gain)
             .map_err(|_| invalid(None, Some(Marker::Qcd), "quantisation step is out of range"))?;
-        decode_code_block(payload, coding_style, contribution, true, &mut workspace)?;
+        decode_code_block(
+            payload,
+            geometry.style(slot)?,
+            contribution,
+            true,
+            &mut workspace,
+        )?;
+        if let Some(shift) = geometry.shift(slot)? {
+            realign_irreversible_maxshift_coefficients(&mut workspace.coefficient_scratch, shift)?;
+        }
         // The irreversible Tier-1 decoder returns coefficients in half-step
         // units with the E.1.1.2 reconstruction offset r = 1/2 applied.
         place_irreversible_code_block_coefficients(
@@ -999,6 +1325,9 @@ fn reconstruct_irreversible(
 
     let mut scratch = Vec::new();
     for (slot, plane) in planes.iter_mut().enumerate() {
+        if geometry.style(slot)?.transform != transform {
+            continue;
+        }
         let stride = geometry
             .slot_stride(slot)
             .ok_or(CodestreamError::SizeOverflow)?;
@@ -1042,32 +1371,39 @@ fn reconstruct_irreversible(
     Ok(planes)
 }
 
-/// Convert the selected decode-set planes to packed samples. Planes decoded
-/// only as component-transform inputs stay `None`.
-fn output_samples<T>(
-    siz: &SizMarker,
-    decode_set: &[u16],
-    selected: &[u16],
-    planes: Vec<Vec<T>>,
-    convert: impl Fn(&ComponentParameters, Vec<T>) -> Result<Vec<u8>>,
-) -> Result<Vec<Option<Vec<u8>>>> {
-    if planes.len() != decode_set.len() {
-        return Err(CodestreamError::SizeOverflow);
+/// Undo Maxshift scaling (H.1, PDF page 156) on irreversible Tier-1 output.
+///
+/// Each value is a doubled half-step magnitude `2|q| + 2^p`, where `p` is the
+/// lowest decoded bit-plane and `2^p` is the E.1.1.2 reconstruction offset
+/// r = 1/2 at that plane. A coefficient belongs to the region of interest
+/// exactly when `|q| >= 2^s`, which is when the doubled value reaches
+/// `2^(s + 1)`. Its magnitude is divided by `2^s`. When `p >= s` the offset
+/// scales with it; otherwise every plane of the realigned magnitude was
+/// decoded and the offset is r = 1/2 at plane 0 (equation E-6). Background
+/// coefficients and every sign are unchanged.
+fn realign_irreversible_maxshift_coefficients(coefficients: &mut [i32], shift: u8) -> Result<()> {
+    let shift = u32::from(shift);
+    let threshold = 1_u32
+        .checked_shl(shift + 1)
+        .ok_or(CodestreamError::SizeOverflow)?;
+    for coefficient in coefficients {
+        let doubled = coefficient.unsigned_abs();
+        if doubled < threshold {
+            continue;
+        }
+        let realigned = if doubled.trailing_zeros() >= shift {
+            doubled >> shift
+        } else {
+            ((doubled >> (shift + 1)) << 1) | 1
+        };
+        let realigned = i32::try_from(realigned).map_err(|_| CodestreamError::SizeOverflow)?;
+        *coefficient = if coefficient.is_negative() {
+            -realigned
+        } else {
+            realigned
+        };
     }
-    decode_set
-        .iter()
-        .zip(planes)
-        .map(|(index, plane)| {
-            if !selected.contains(index) {
-                return Ok(None);
-            }
-            let component = siz
-                .components
-                .get(usize::from(*index))
-                .ok_or(CodestreamError::SizeOverflow)?;
-            convert(component, plane).map(Some)
-        })
-        .collect()
+    Ok(())
 }
 
 fn general_unsupported(
@@ -1083,7 +1419,8 @@ mod tests {
     use super::*;
     use crate::general_part1_fixture::{
         SyntheticComponent, SyntheticPacketHeaders, SyntheticPoc, SyntheticQuantisation,
-        SyntheticSpec, SyntheticTileOverride, SyntheticTilePartOrder, encode, synthetic_component,
+        SyntheticRoi, SyntheticSpec, SyntheticTileOverride, SyntheticTilePartOrder, encode,
+        synthetic_component,
     };
 
     const BYPASS: u8 = 0x01;
@@ -1155,9 +1492,16 @@ mod tests {
     ) {
         let lossy = spec.irreversible
             || spec
-                .tile_overrides
+                .component_coding
                 .iter()
-                .any(|entry| (entry.cod || entry.coc) && entry.coding.irreversible);
+                .any(|(_, coding)| coding.irreversible)
+            || spec.tile_overrides.iter().any(|entry| {
+                ((entry.cod || entry.coc) && entry.coding.irreversible)
+                    || entry
+                        .component_coding
+                        .iter()
+                        .any(|(_, coding)| coding.irreversible)
+            });
         if !lossy {
             assert!(decoded.samples == packed(original), "{context}: {spec:?}");
             return;
@@ -1397,29 +1741,29 @@ mod tests {
         let bytes = encode(&spec, &components(&spec, &[(8, false), (8, false)]));
         assert!(is_general_part1_profile(&parse(&bytes).unwrap()));
 
-        let rgn = [0xff, 0x5e, 0x00, 0x05, 0x00, 0x00, 0x02];
-        assert_refused(
-            &insert_main_header(&bytes, &rgn),
-            UnsupportedConstruct::MarkerSegment,
-        );
+        // An RGN can be admitted only when its contents can be read.
+        let rgn = insert_main_header(&bytes, &[0xff, 0x5e, 0x00, 0x05, 0x00, 0x00, 0x02]);
+        let codestream = parse(&rgn).unwrap();
+        assert!(!is_general_part1_profile(&codestream));
+        assert!(matches!(
+            admit_general_part1(&codestream),
+            Err(CodestreamError::Unsupported {
+                construct: UnsupportedConstruct::MarkerSegment,
+                marker: Some(Marker::Rgn),
+                ..
+            })
+        ));
+        assert!(is_general_part1_codestream(&rgn, &codestream));
 
         // A tile COC for component 0 alone gives the tile's components
-        // different code-block styles (A.6.2); heterogeneous styles are a
-        // later increment.
+        // different code-block styles (A.6.2), which the complete admission
+        // accepts.
         let coc = [
             0xff, 0x53, 0x00, 0x09, 0x00, 0x00, 0x03, 0x01, 0x00, VCAUSAL, 0x01,
         ];
         let heterogeneous = insert_tile_header(&bytes, &coc);
         let codestream = parse(&heterogeneous).unwrap();
-        assert!(!is_general_part1_codestream(&heterogeneous, &codestream));
-        match decode_general_part1(&heterogeneous, None, None) {
-            Err(CodestreamError::Unsupported {
-                construct: UnsupportedConstruct::PacketDecode,
-                marker: Some(Marker::Coc),
-                ..
-            }) => {}
-            other => panic!("expected a heterogeneous-style refusal, got {other:?}"),
-        }
+        assert!(is_general_part1_codestream(&heterogeneous, &codestream));
 
         // Scalar quantisation with the reversible transform is refused by
         // the complete admission and by decode with a typed error.
@@ -1443,6 +1787,365 @@ mod tests {
                 construct: UnsupportedConstruct::PacketDecode,
                 ..
             })
+        ));
+    }
+
+    /// Decode `spec` and require every 5-3 component in `exact` to match its
+    /// input exactly, with the others within the lossy bound.
+    fn assert_mixed_round_trip(spec: &SyntheticSpec, formats: &[(u8, bool)], exact: &[usize]) {
+        let originals = components(spec, formats);
+        let bytes = encode(spec, &originals);
+        let decoded = decode_general_part1(&bytes, None, None)
+            .unwrap_or_else(|error| panic!("{spec:?}: {error}"));
+        for (index, (decoded, original)) in decoded.components.iter().zip(&originals).enumerate() {
+            if exact.contains(&index) {
+                assert!(
+                    decoded.samples == packed(original),
+                    "component {index}: {spec:?}"
+                );
+            } else {
+                assert_matches(
+                    spec,
+                    decoded,
+                    original,
+                    &alloc::format!("component {index}"),
+                );
+            }
+        }
+    }
+
+    /// A POC volume from (resolution, component) starts to (layer,
+    /// resolution, component) ends.
+    fn poc_volume(
+        (resolution_start, component_start): (u8, u16),
+        (layer_end, resolution_end, component_end): (u16, u8, u16),
+        progression: ProgressionOrder,
+    ) -> SyntheticPoc {
+        SyntheticPoc {
+            resolution_start,
+            component_start,
+            layer_end,
+            resolution_end,
+            component_end,
+            progression,
+        }
+    }
+
+    /// Per-component coding with its own decomposition levels and transform.
+    fn component_coding(levels: u8, irreversible: bool) -> SyntheticSpec {
+        let mut coding = base();
+        coding.decomposition_levels = levels;
+        coding.irreversible = irreversible;
+        coding
+    }
+
+    #[test]
+    fn heterogeneous_component_coding_round_trips_in_every_progression_order() {
+        let mut shallow = component_coding(1, false);
+        shallow.code_block_exponents = (2, 4);
+        shallow.code_block_style = BYPASS | TERMALL;
+        shallow.precincts = Some(vec![(2, 2), (3, 3)]);
+        let mut deep = component_coding(5, true);
+        deep.code_block_exponents = (4, 3);
+        deep.quantisation = SyntheticQuantisation::Derived;
+        let mut flat = component_coding(0, false);
+        flat.code_block_style = SEGSYM | VCAUSAL;
+        for progression in ORDERS {
+            for precincts in [false, true] {
+                let mut spec = base();
+                spec.progression = progression;
+                if precincts {
+                    explicit_precincts(&mut spec);
+                }
+                spec.component_coding =
+                    vec![(1, shallow.clone()), (2, deep.clone()), (3, flat.clone())];
+                assert_mixed_round_trip(
+                    &spec,
+                    &[(8, false), (10, true), (8, false), (6, false)],
+                    &[0, 1, 3],
+                );
+            }
+        }
+
+        // Subsampled components at an odd origin, with POC volumes whose
+        // resolution ranges reach past some components' levels (B.12).
+        let mut spec = base();
+        spec.image_origin = (3, 1);
+        spec.tile_origin = (1, 0);
+        spec.sampling = vec![(1, 1), (2, 1), (1, 2), (2, 2)];
+        spec.component_coding = vec![(1, shallow.clone()), (2, deep.clone()), (3, flat)];
+        spec.pocs = vec![
+            poc_volume((0, 0), (2, 2, 4), ProgressionOrder::Rpcl),
+            poc_volume((1, 0), (3, 6, 2), ProgressionOrder::Pcrl),
+            poc_volume((0, 1), (3, 6, 4), ProgressionOrder::Cprl),
+            poc_volume((0, 0), (3, 6, 4), ProgressionOrder::Lrcp),
+        ];
+        assert_mixed_round_trip(
+            &spec,
+            &[(8, false), (10, true), (12, false), (6, false)],
+            &[0, 1, 3],
+        );
+    }
+
+    #[test]
+    fn heterogeneous_component_coding_with_component_transforms_round_trips() {
+        // Components 0 to 2 share the 5-3 transform under the RCT; the
+        // others may use any transform and their own decomposition levels.
+        let mut spec = base();
+        spec.component_transform = true;
+        let mut quantised = component_coding(2, true);
+        quantised.quantisation = SyntheticQuantisation::Expounded;
+        spec.component_coding = vec![(1, component_coding(4, false)), (3, quantised)];
+        assert_mixed_round_trip(&spec, &[(8, false); 4], &[0, 1, 2]);
+
+        // The ICT with 9-7 components whose levels and code-blocks differ.
+        let mut spec = lossy(base());
+        spec.component_transform = true;
+        let mut coding = component_coding(1, true);
+        coding.code_block_exponents = (2, 2);
+        spec.component_coding = vec![(2, coding), (3, component_coding(2, false))];
+        assert_mixed_round_trip(&spec, &[(8, false); 4], &[3]);
+    }
+
+    #[test]
+    fn tile_component_coding_follows_header_precedence() {
+        let mut spec = tiled(base(), (20, 16));
+        spec.image_origin = (1, 2);
+        spec.component_coding = vec![(1, component_coding(2, false))];
+
+        // Tile 0: a tile COC and QCC for component 1 override its main COC
+        // and QCC (A.6.2, A.6.5).
+        let mut lossy_tile = component_coding(2, true);
+        lossy_tile.quantisation = SyntheticQuantisation::Derived;
+        let mut tile_coc = SyntheticTileOverride::new(0, base());
+        tile_coc.component_coding = vec![(1, lossy_tile)];
+
+        // Tile 1: a tile COD overrides the main COC of component 1, while
+        // its main QCC still applies, truncated to the tile's fewer levels.
+        let mut tile_cod = SyntheticTileOverride::new(1, override_coding(1));
+        tile_cod.cod = true;
+
+        // Tile 2: a tile COC for component 0 alone.
+        let mut single = SyntheticTileOverride::new(2, base());
+        single.component_coding = vec![(0, component_coding(4, false))];
+
+        spec.tile_overrides = vec![tile_coc, tile_cod, single];
+        assert_mixed_round_trip(&spec, &[(8, false), (9, true), (7, false)], &[0, 2]);
+    }
+
+    #[test]
+    fn component_transform_requires_one_wavelet_on_components_zero_to_two() {
+        let mut spec = base();
+        spec.component_transform = true;
+        let bytes = encode(&spec, &components(&spec, &[(8, false); 3]));
+        // A main COC moves component 1 to the 9-7 transform under the RCT
+        // (G.2, G.3).
+        let coc = [
+            0xff, 0x53, 0x00, 0x09, 0x01, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00,
+        ];
+        let mixed = insert_main_header(&bytes, &coc);
+        let codestream = parse(&mixed).unwrap();
+        for result in [
+            admit_general_part1(&codestream),
+            admit_general_part1_codestream(&mixed, &codestream),
+        ] {
+            assert!(matches!(
+                result,
+                Err(CodestreamError::InvalidMarker {
+                    marker: Some(Marker::Coc),
+                    ..
+                })
+            ));
+        }
+        assert!(decode_general_part1(&mixed, None, None).is_err());
+    }
+
+    fn roi(tile: Option<u16>, component: usize, shift: u8) -> SyntheticRoi {
+        SyntheticRoi {
+            tile,
+            component,
+            shift,
+        }
+    }
+
+    #[test]
+    fn maxshift_regions_round_trip_for_both_transforms() {
+        for progression in [ProgressionOrder::Lrcp, ProgressionOrder::Rpcl] {
+            let mut spec = base();
+            spec.progression = progression;
+            spec.rois = vec![roi(None, 0, 12), roi(None, 2, 13)];
+            assert_round_trip(&spec, &[(8, false), (8, false), (8, true)]);
+        }
+
+        let mut spec = lossy(base());
+        spec.rois = vec![roi(None, 1, 15)];
+        assert_round_trip(&spec, &[(8, false), (8, false)]);
+
+        // Under a component transform, with per-component coding and code-block
+        // styles that terminate passes.
+        let mut spec = base();
+        spec.component_transform = true;
+        spec.code_block_style = BYPASS | TERMALL | RESET;
+        spec.component_coding = vec![(3, component_coding(1, false))];
+        spec.rois = vec![roi(None, 1, 13), roi(None, 3, 10)];
+        assert_round_trip(&spec, &[(8, false); 4]);
+
+        let mut spec = lossy(base());
+        spec.component_transform = true;
+        spec.rois = vec![roi(None, 0, 15)];
+        assert_round_trip(&spec, &[(8, false); 3]);
+    }
+
+    #[test]
+    fn tile_maxshift_overrides_the_main_header_per_component() {
+        let mut spec = tiled(base(), (20, 16));
+        spec.image_origin = (3, 1);
+        spec.tile_parts = 2;
+        spec.tile_part_order = SyntheticTilePartOrder::Interleaved;
+        spec.rois = vec![
+            roi(None, 0, 12),
+            roi(Some(1), 0, 14),
+            roi(Some(2), 1, 11),
+            roi(Some(3), 0, 13),
+            roi(Some(3), 1, 12),
+        ];
+        assert_round_trip(&spec, &[(8, false), (9, true)]);
+
+        // Truncating layers keeps realignment well defined.
+        let originals = components(&spec, &[(8, false), (9, true)]);
+        let bytes = encode(&spec, &originals);
+        let decoded = decode_general_part1(&bytes, None, Some(1)).unwrap();
+        assert_eq!(decoded.components.len(), 2);
+    }
+
+    #[test]
+    fn irreversible_maxshift_realignment_rescales_the_reconstruction_offset() {
+        // Doubled half-step values 2|q| + 2^p with s = 2: background 3 fully
+        // decoded; region magnitudes 12 fully decoded, 8 decoded to plane 3
+        // and 12 decoded to plane 2; and a negative region value.
+        let mut values = [7, 25, 24, 28, -25, 0];
+        realign_irreversible_maxshift_coefficients(&mut values, 2).unwrap();
+        assert_eq!(values, [7, 7, 6, 7, -7, 0]);
+        let mut unchanged = [7, 25, -3];
+        realign_irreversible_maxshift_coefficients(&mut unchanged, 0).unwrap();
+        assert_eq!(unchanged, [7, 25, -3]);
+    }
+
+    fn insert_tile_part_header(bytes: &[u8], ordinal: usize, segment: &[u8]) -> Vec<u8> {
+        let sot = sot_offsets(bytes)[ordinal];
+        let mut out = [&bytes[..sot + 12], segment, &bytes[sot + 12..]].concat();
+        let length = u32::from_be_bytes(out[sot + 6..sot + 10].try_into().unwrap());
+        out[sot + 6..sot + 10].copy_from_slice(&(length + segment.len() as u32).to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn malformed_and_unsupported_rgn_segments_are_refused() {
+        let mut spec = base();
+        spec.tile_parts = 2;
+        let bytes = encode(&spec, &components(&spec, &[(8, false), (8, false)]));
+        let rgn =
+            |component: u8, style: u8, shift: u8| [0xff, 0x5e, 0x00, 0x05, component, style, shift];
+        let invalid_rgn = |bytes: &[u8]| {
+            let codestream = parse(bytes).unwrap();
+            assert!(!is_general_part1_codestream(bytes, &codestream));
+            assert!(matches!(
+                decode_general_part1(bytes, None, None),
+                Err(CodestreamError::InvalidMarker {
+                    marker: Some(Marker::Rgn),
+                    ..
+                })
+            ));
+        };
+
+        // Part 1 defines only Srgn = 0.
+        let styled = insert_main_header(&bytes, &rgn(0, 1, 4));
+        assert!(matches!(
+            decode_general_part1(&styled, None, None),
+            Err(CodestreamError::Unsupported {
+                construct: UnsupportedConstruct::MarkerSegment,
+                marker: Some(Marker::Rgn),
+                ..
+            })
+        ));
+        // A shift that takes a sub-band past the classic coefficient store.
+        let deep = insert_main_header(&bytes, &rgn(1, 0, 40));
+        assert!(matches!(
+            decode_general_part1(&deep, None, None),
+            Err(CodestreamError::Unsupported {
+                construct: UnsupportedConstruct::Tier1Decode,
+                marker: Some(Marker::Rgn),
+                ..
+            })
+        ));
+        // A component outside SIZ, a repeated component in one header and
+        // an RGN after the first tile-part of its tile (A.6.3).
+        invalid_rgn(&insert_main_header(&bytes, &rgn(2, 0, 4)));
+        invalid_rgn(&insert_main_header(
+            &bytes,
+            &[rgn(0, 0, 4), rgn(0, 0, 5)].concat(),
+        ));
+        invalid_rgn(&insert_tile_part_header(
+            &bytes,
+            0,
+            &[rgn(1, 0, 4), rgn(1, 0, 4)].concat(),
+        ));
+        invalid_rgn(&insert_tile_part_header(&bytes, 1, &rgn(0, 0, 4)));
+
+        // One main and one tile RGN for the same component are a valid
+        // override.
+        let both =
+            insert_tile_part_header(&insert_main_header(&bytes, &rgn(0, 0, 4)), 0, &rgn(0, 0, 6));
+        assert!(is_general_part1_codestream(&both, &parse(&both).unwrap()));
+    }
+
+    #[test]
+    fn spatial_progressions_need_power_of_two_separations() {
+        // B.12.1.3 and B.12.1.4 hold RPCL and PCRL to power-of-two
+        // separations; CPRL (B.12.1.5) has no such restriction.
+        let mut spec = base();
+        spec.sampling = vec![(1, 1), (3, 1), (1, 5)];
+        for progression in [ProgressionOrder::Rpcl, ProgressionOrder::Pcrl] {
+            spec.progression = progression;
+            let bytes = encode(&spec, &components(&spec, &[(8, false); 3]));
+            let codestream = parse(&bytes).unwrap();
+            assert!(!is_general_part1_profile(&codestream));
+            assert!(!is_general_part1_codestream(&bytes, &codestream));
+            assert!(matches!(
+                decode_general_part1(&bytes, None, None),
+                Err(CodestreamError::InvalidMarker {
+                    marker: Some(Marker::Poc),
+                    ..
+                })
+            ));
+        }
+        spec.progression = ProgressionOrder::Cprl;
+        assert_round_trip(&spec, &[(8, false); 3]);
+        spec.component_coding = vec![(1, component_coding(1, false))];
+        assert_round_trip(&spec, &[(8, false); 3]);
+
+        // A POC volume restricts the rule to the components it covers.
+        spec.pocs = vec![
+            poc_volume((0, 0), (3, 4, 1), ProgressionOrder::Rpcl),
+            poc_volume((0, 1), (3, 4, 3), ProgressionOrder::Cprl),
+        ];
+        assert_round_trip(&spec, &[(8, false); 3]);
+        let codestream_bytes = encode(&spec, &components(&spec, &[(8, false); 3]));
+        let codestream = parse(&codestream_bytes).unwrap();
+        // Header-only admission cannot read POC volumes over these
+        // separations.
+        assert!(matches!(
+            admit_general_part1(&codestream),
+            Err(CodestreamError::Unsupported {
+                marker: Some(Marker::Poc),
+                ..
+            })
+        ));
+        spec.pocs[1].progression = ProgressionOrder::Pcrl;
+        let bytes = encode(&spec, &components(&spec, &[(8, false); 3]));
+        assert!(!is_general_part1_codestream(
+            &bytes,
+            &parse(&bytes).unwrap()
         ));
     }
 

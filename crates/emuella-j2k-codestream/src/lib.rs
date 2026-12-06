@@ -33472,6 +33472,7 @@ struct CodestreamPacketScope<'a> {
     plm: PacketScopeCell<Result<Option<Vec<(Vec<usize>, usize)>>>>,
     packet_header_layout: PacketScopeCell<Result<PacketHeaderLayout>>,
     bounded_tile_maxshift: PacketScopeCell<Result<Option<BoundedTileMaxshift>>>,
+    general_part1_maxshifts: PacketScopeCell<Result<general_part1::Maxshifts>>,
 }
 
 impl<'a> CodestreamPacketScope<'a> {
@@ -33495,6 +33496,7 @@ impl<'a> CodestreamPacketScope<'a> {
             plm: PacketScopeCell::new(),
             packet_header_layout: PacketScopeCell::new(),
             bounded_tile_maxshift: PacketScopeCell::new(),
+            general_part1_maxshifts: PacketScopeCell::new(),
         }
     }
 
@@ -33626,6 +33628,14 @@ impl<'a> CodestreamPacketScope<'a> {
         self.bounded_tile_maxshift
             .get_or_init(|| parse_bounded_tile_maxshift(self.input, self.codestream))
             .clone()
+    }
+
+    /// Every effective Maxshift of the general Part 1 path, resolved once.
+    fn general_part1_maxshifts(&self) -> Result<&general_part1::Maxshifts> {
+        self.general_part1_maxshifts
+            .get_or_init(|| general_part1::Maxshifts::resolve(self.input, self.codestream))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     /// [`tile_payload_for_rect`] without filtering every retained tile part.
@@ -35400,10 +35410,19 @@ fn parse_default_precinct_packets_in_scope(
             tile_rect.tile_index,
             packet_organisation.p0_13_main_maxshift_grant(),
         )?
+    } else if general_part1 {
+        None
     } else {
         scope
             .bounded_tile_maxshift()?
             .filter(|maxshift| maxshift.tile_index == tile_rect.tile_index)
+    };
+    // The general Part 1 path resolves a Maxshift per component of the tile
+    // (A.6.3); the profile routes carry at most one bounded assignment.
+    let general_maxshifts = if general_part1 {
+        Some(scope.general_part1_maxshifts()?)
+    } else {
+        None
     };
     let mut component_states = component_quantization
         .iter()
@@ -35417,9 +35436,16 @@ fn parse_default_precinct_packets_in_scope(
                 topology,
                 component_style,
                 quantization,
-                tile_maxshift
-                    .filter(|maxshift| usize::from(maxshift.component_index) == component_index)
-                    .map(|maxshift| maxshift.shift),
+                match general_maxshifts {
+                    Some(maxshifts) => maxshifts.shift(
+                        tile_rect.tile_index,
+                        u16::try_from(component_index)
+                            .map_err(|_| CodestreamError::SizeOverflow)?,
+                    ),
+                    None => tile_maxshift
+                        .filter(|maxshift| usize::from(maxshift.component_index) == component_index)
+                        .map(|maxshift| maxshift.shift),
+                },
                 if matches!(
                     packet_organisation.explicit_precinct_permission,
                     ExplicitPrecinctPermission::HtHighComponent
@@ -39610,6 +39636,41 @@ fn effective_progression_volumes_for_tile(
     Ok(volumes)
 }
 
+/// Refuse an RPCL or PCRL volume over a component whose sampling separation
+/// is not a power of two. ISO/IEC 15444-1:2024, B.12.1.3 and B.12.1.4 (PDF
+/// page 97), restricts both progressions to power-of-two XRsiz and YRsiz for
+/// every component; CPRL carries no such restriction. The component range is
+/// the volume's, already clipped to the SIZ component count.
+fn validate_spatial_progression_separations(
+    siz: &SizMarker,
+    progression_order: ProgressionOrder,
+    component_start: u16,
+    component_end: u16,
+    marker_offset: Option<usize>,
+) -> Result<()> {
+    if !matches!(
+        progression_order,
+        ProgressionOrder::Rpcl | ProgressionOrder::Pcrl
+    ) {
+        return Ok(());
+    }
+    let components = siz
+        .components
+        .get(usize::from(component_start)..usize::from(component_end))
+        .unwrap_or_default();
+    if components.iter().any(|component| {
+        !component.horizontal_separation.is_power_of_two()
+            || !component.vertical_separation.is_power_of_two()
+    }) {
+        return Err(invalid(
+            marker_offset,
+            Some(Marker::Poc),
+            "spatial progression requires power-of-two component separations",
+        ));
+    }
+    Ok(())
+}
+
 fn progression_spatial_precincts(
     siz: &SizMarker,
     tile_reference_origin: (u64, u64),
@@ -39806,22 +39867,13 @@ fn visit_progression_volumes_with(
                 }
             }
             ProgressionOrder::Rpcl | ProgressionOrder::Pcrl | ProgressionOrder::Cprl => {
-                if matches!(
+                validate_spatial_progression_separations(
+                    siz,
                     volume.progression_order,
-                    ProgressionOrder::Rpcl | ProgressionOrder::Pcrl
-                ) && siz.components[usize::from(component_start)..usize::from(component_end)]
-                    .iter()
-                    .any(|component| {
-                        !component.horizontal_separation.is_power_of_two()
-                            || !component.vertical_separation.is_power_of_two()
-                    })
-                {
-                    return Err(invalid(
-                        volume.marker_offset,
-                        Some(Marker::Poc),
-                        "spatial progression requires power-of-two component separations",
-                    ));
-                }
+                    component_start,
+                    component_end,
+                    volume.marker_offset,
+                )?;
                 let mut positions = progression_spatial_precincts(
                     siz,
                     tile_reference_origin,
