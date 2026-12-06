@@ -9601,8 +9601,9 @@ impl GeneralPart1Partial {
 
 /// Plan a partial request for a raw codestream that the general Part 1
 /// admission accepts, or `None` when the request is outside the general
-/// partial service: a spatial selection, a quality-layer limit, or an input
-/// the admission refuses.
+/// partial service: a tile or a region smaller than the image, a quality-layer
+/// limit, or an input the admission refuses. A region that covers the whole
+/// image is the whole-image request.
 ///
 /// A reduction may discard at most the fewest decomposition levels among the
 /// selected tile-components (ISO/IEC 15444-1 B.5). Output geometry follows the
@@ -9614,7 +9615,6 @@ fn plan_general_part1_partial(
     general: GeneralPart1Inspection,
 ) -> Result<Option<GeneralPart1Partial>> {
     if metadata.format != InputFormat::J2kCodestream
-        || options.region.is_some()
         || options.tile.is_some()
         || options.max_quality_layers.is_some()
     {
@@ -9623,6 +9623,15 @@ fn plan_general_part1_partial(
     let Some((parsed, admission)) = general.into_admitted(input)? else {
         return Ok(None);
     };
+    let image = Region {
+        x: 0,
+        y: 0,
+        width: parsed.image_width(),
+        height: parsed.image_height(),
+    };
+    if options.region.is_some_and(|region| region != image) {
+        return Ok(None);
+    }
     let indices = requested_codestream_component_indices(input, metadata, &options.components)?;
     let discard_levels = match options.resolution {
         ResolutionLevel::Full => 0,
@@ -9672,16 +9681,7 @@ fn plan_general_part1_partial(
             "interleaved output requires every selected component to share one grid and sample format",
         ));
     }
-    let region = reduced_part1_region(
-        &parsed.siz,
-        Region {
-            x: 0,
-            y: 0,
-            width: parsed.image_width(),
-            height: parsed.image_height(),
-        },
-        discard_levels,
-    )?;
+    let region = reduced_part1_region(&parsed.siz, image, discard_levels)?;
     let count = u16::try_from(indices.len()).map_err(|_| sample_size_overflow())?;
     let info = ImageInfo::new(
         region.width,
@@ -15374,10 +15374,13 @@ fn partial_decode_target_info(input: &[u8], options: &PartialDecodeOptions) -> R
         }
         if has_multiple_part1_tiles(&parsed) && (options.region.is_some() || options.tile.is_some())
         {
-            return Err(unsupported(
+            let refusal = unsupported(
                 UnsupportedFeature::PartialDecodeMode,
                 "spatial multi-tile decode requires the bounded native two-decomposition grayscale profile",
-            ));
+            );
+            return plan_general_part1_partial(input, &metadata, options, general)?
+                .map(|plan| plan.info)
+                .ok_or(refusal);
         }
         if codestream::is_supported_part1_native_subsampled_component_profile(&parsed) {
             if options.target_layout != ComponentLayout::Planar {
@@ -21610,6 +21613,25 @@ mod general_part1_tests {
         assert_eq!(
             decode_partial(bytes, &PartialDecodeOptions::default()).unwrap(),
             full
+        );
+        // A region that covers the whole image is the whole-image request.
+        let whole = reduced.clone().with_region(Some(Region {
+            x: 0,
+            y: 0,
+            width: full.info.width,
+            height: full.info.height,
+        }));
+        assert_eq!(
+            decode_partial_with_route(bytes, &whole).unwrap(),
+            decode_partial_with_route(bytes, &reduced).unwrap()
+        );
+        assert_eq!(
+            decode_partial_info(bytes, &whole).unwrap(),
+            decode_partial_info(bytes, &reduced).unwrap()
+        );
+        assert_eq!(
+            decode_partial_component_info(bytes, &whole).unwrap(),
+            decode_partial_component_info(bytes, &reduced).unwrap()
         );
         let region = PartialDecodeOptions::default().with_region(Some(Region {
             x: 2,
