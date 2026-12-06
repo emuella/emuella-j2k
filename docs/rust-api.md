@@ -39,7 +39,7 @@ tables below has a chainable `with_<field>` setter on its options type; see
 | Field | Meaning and combinations |
 |---|---|
 | `mode` | `Rendered` requests presentation; `Components` requests native samples. Supported profiles differ. |
-| `requested_components` | `All`, or `Indices(Vec<u16>)` of source component indices. Explicit selection requires component mode; indices must be non-empty, unique and in range. Output follows the requested order. |
+| `requested_components` | `All`, or `Indices(Vec<u16>)` of source component indices. Explicit selection requires component mode; indices must be non-empty, unique and in range. Output follows the requested order. A selected component is the reconstructed image component after any inverse component transform; some named profile routes instead return the transformed codestream component zero for an explicit selection of component zero, as the [decoder profile contracts](decoding-profiles.md#general-part-1-component-decode) list. |
 | `max_quality_layers` | `None` reconstructs all layers. `Some(0)` is invalid. Positive limits require component mode and the admitted profile; genuine truncation is bounded to the raw full-image planar single-component two-layer LRCP route. |
 | `target_layout` | `Planar` returns one byte vector per component; `Interleaved` returns one pixel-interleaved byte vector. Native grids that differ cannot be assumed interleavable. Caller-output execution derives this choice from its target variant. |
 | `allow_best_effort_backend_decode` | Default `false`. Legacy compatibility attempt for selected native Part 1 inputs classified unsupported; it may still fail. It enables no external codec and does not admit JPH, raw HTJ2K or unknown formats. |

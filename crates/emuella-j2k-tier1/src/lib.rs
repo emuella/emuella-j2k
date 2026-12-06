@@ -2118,24 +2118,29 @@ fn is_raw_coding_pass(style: CodeBlockStyle, coding_pass: u16) -> bool {
 
 /// Whether an arithmetic-coded segment that ends before pass index
 /// `next_coding_pass` ends at an encoder termination, so that the predictable
-/// termination check applies to it.
+/// termination check applies to it. `maximum_coding_passes` is the pass count
+/// of a code-block coded down to its least significant bit-plane.
 ///
 /// Part 1 D.4.2 defines the predictable procedure as a termination procedure,
 /// and D.4.3 lets an encoder include an unterminated pass with any length
 /// sufficient for decoding. Every segment boundary is a termination required by
 /// the code-block style, so every segment but the last ends at one. The last
-/// segment ends at one only when the style terminates its final pass: every
-/// pass under termination on each coding pass, and every cleanup pass from the
+/// segment ends at one when the style terminates its final pass: every pass
+/// under termination on each coding pass, and every cleanup pass from the
 /// fourth bit-plane under selective arithmetic coding bypass (D.6, Table D.9).
-/// Otherwise its final pass may be a truncation point that the encoder chose
-/// for a layer, which carries no termination to validate.
+/// It also ends at one when it completes the code-block, since every style
+/// terminates the code-block's final cleanup pass (Table D.8). Otherwise its
+/// final pass may be a truncation point that the encoder chose for a layer,
+/// which carries no termination to validate.
 fn mq_segment_requires_predictable_termination(
     style: CodeBlockStyle,
     next_coding_pass: u16,
     final_segment: bool,
+    maximum_coding_passes: u16,
 ) -> bool {
     style.has_predictable_termination()
         && (!final_segment
+            || next_coding_pass == maximum_coding_passes
             || style.terminates_each_pass()
             || (style.uses_selective_arithmetic_bypass() && next_coding_pass >= 10))
 }
@@ -2336,6 +2341,7 @@ fn decode_normal_bitplanes_with_scratch_policy<
                 spec.style,
                 coding_pass,
                 segment_index == final_segment_index,
+                maximum_coding_passes(bitplanes),
             ) {
                 decoder.validate_predictable_termination()?;
             }
@@ -2577,6 +2583,7 @@ fn decode_normal_bitplanes_with_scratch_profiled_policy<
                 spec.style,
                 coding_pass,
                 segment_index == final_segment_index,
+                maximum_coding_passes(bitplanes),
             ) {
                 decoder.validate_predictable_termination()?;
             }
@@ -4468,39 +4475,32 @@ mod tests {
         let bypass = CodeBlockStyle::SELECTIVE_ARITHMETIC_BYPASS;
         let each_pass = CodeBlockStyle::TERMINATE_EACH_PASS;
         let style = CodeBlockStyle::from_bits;
-        // Without the flag nothing is checked.
-        assert!(!mq_segment_requires_predictable_termination(
-            style(each_pass),
-            1,
-            true
-        ));
+        // Nine bit-planes give 25 passes to the least significant cleanup pass.
+        let maximum = maximum_coding_passes(9);
+        assert_eq!(maximum, 25);
+        let requires = |bits, next_coding_pass, final_segment| {
+            mq_segment_requires_predictable_termination(
+                style(bits),
+                next_coding_pass,
+                final_segment,
+                maximum,
+            )
+        };
+        // Without the flag nothing is checked, even a complete code-block.
+        assert!(!requires(each_pass, 1, true));
+        assert!(!requires(0, maximum, true));
         // A segment followed by another always ends at a style termination.
-        assert!(mq_segment_requires_predictable_termination(
-            style(predictable),
-            2,
-            false
-        ));
-        // A final segment is checked only where the style terminates its last pass.
-        assert!(!mq_segment_requires_predictable_termination(
-            style(predictable),
-            2,
-            true
-        ));
-        assert!(mq_segment_requires_predictable_termination(
-            style(predictable | each_pass),
-            2,
-            true
-        ));
-        assert!(!mq_segment_requires_predictable_termination(
-            style(predictable | bypass),
-            9,
-            true
-        ));
-        assert!(mq_segment_requires_predictable_termination(
-            style(predictable | bypass),
-            10,
-            true
-        ));
+        assert!(requires(predictable, 2, false));
+        // A final segment is checked where the style terminates its last pass.
+        assert!(!requires(predictable, 2, true));
+        assert!(requires(predictable | each_pass, 2, true));
+        assert!(!requires(predictable | bypass, 9, true));
+        assert!(requires(predictable | bypass, 10, true));
+        // Every style terminates the code-block's final cleanup pass (Table
+        // D.8), so a final segment that completes the code-block is checked
+        // under predictable termination alone, but one pass short is not.
+        assert!(requires(predictable, maximum, true));
+        assert!(!requires(predictable, maximum - 1, true));
     }
 
     #[test]
@@ -4574,14 +4574,23 @@ mod tests {
         let (width, height) = (32, 32);
         let dimensions = CodeBlockDimensions::new(width, height).unwrap();
         let source = qualification_coefficients(width as usize, height as usize);
-        // (style, index of the segment that receives trailing bytes); the
-        // last two cases are final segments whose last pass the style
-        // terminates.
+        // (style, whether the first segment rather than the last receives
+        // trailing bytes); every final segment here ends at a termination,
+        // because its style terminates its last pass or it completes the
+        // code-block.
         let bypass =
             CodeBlockStyle::SELECTIVE_ARITHMETIC_BYPASS | CodeBlockStyle::PREDICTABLE_TERMINATION;
         let each_pass =
             CodeBlockStyle::TERMINATE_EACH_PASS | CodeBlockStyle::PREDICTABLE_TERMINATION;
-        for (style_bits, damaged_first) in [(bypass, true), (bypass, false), (each_pass, false)] {
+        // Predictable termination alone has one segment, which a complete
+        // encode ends at the code-block's final cleanup pass (Table D.8).
+        let complete = CodeBlockStyle::PREDICTABLE_TERMINATION;
+        for (style_bits, damaged_first) in [
+            (bypass, true),
+            (bypass, false),
+            (each_pass, false),
+            (complete, false),
+        ] {
             let style = CodeBlockStyle::from_bits(style_bits);
             let mut bytes = Vec::new();
             let mut lengths = Vec::new();
@@ -4608,7 +4617,11 @@ mod tests {
             };
             let segments = segment_descriptors(style, &lengths, encoded.pass_count);
             let damaged_index = if damaged_first { 0 } else { segments.len() - 1 };
-            assert!(segments.len() > 1);
+            assert_eq!(segments.len() > 1, style_bits != complete);
+            assert_eq!(
+                encoded.pass_count,
+                maximum_coding_passes(9 - encoded.missing_bitplanes)
+            );
             // Every full encode ends with a cleanup pass, so the final
             // segment is arithmetic-coded in each case.
             assert!((encoded.pass_count - 1).is_multiple_of(3));

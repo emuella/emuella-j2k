@@ -202,6 +202,11 @@ pub fn admit_general_part1_codestream(input: &[u8], codestream: &Codestream) -> 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneralPart1Admission {
     tiles: Vec<GeneralPart1Tile>,
+    /// What the admission was resolved from, so that a decode can refuse an
+    /// admission of another codestream.
+    siz: SizMarker,
+    input_len: usize,
+    marker_segments: usize,
 }
 
 /// Admit `codestream`, parsed from `input`, as [`admit_general_part1_codestream`]
@@ -210,12 +215,22 @@ pub fn plan_general_part1_codestream(
     input: &[u8],
     codestream: &Codestream,
 ) -> Result<GeneralPart1Admission> {
-    admit(Some(input), codestream).map(|tiles| GeneralPart1Admission { tiles })
+    admit(Some(input), codestream).map(|tiles| GeneralPart1Admission {
+        tiles,
+        siz: codestream.siz.clone(),
+        input_len: input.len(),
+        marker_segments: codestream.markers.len(),
+    })
 }
 
 /// Decode a codestream admitted by [`plan_general_part1_codestream`] from
 /// the same `input` and `codestream`. Selection and layers follow
 /// [`decode_general_part1`].
+///
+/// An admission whose SIZ, input length or marker-segment count differs
+/// from `input` and `codestream` belongs to another codestream and is
+/// refused as invalid input, as is one whose tile disagrees with its
+/// effective COD about the component transform.
 pub fn decode_general_part1_planned(
     input: &[u8],
     codestream: &Codestream,
@@ -223,7 +238,21 @@ pub fn decode_general_part1_planned(
     components: Option<&[u16]>,
     max_layers: Option<u16>,
 ) -> Result<DecodedImage> {
+    if admission.siz != codestream.siz
+        || admission.input_len != input.len()
+        || admission.marker_segments != codestream.markers.len()
+    {
+        return Err(foreign_admission());
+    }
     decode_admitted(input, codestream, &admission.tiles, components, max_layers)
+}
+
+fn foreign_admission() -> CodestreamError {
+    invalid(
+        None,
+        None,
+        "the general Part 1 admission was resolved from another codestream",
+    )
 }
 
 /// Decode an admitted codestream to native component samples.
@@ -1059,6 +1088,15 @@ fn decode_tile(
         siz.component_count(),
         tile.rect.tile_index,
     )?;
+    // A planned decode may be handed another codestream's admission; the
+    // component transform it recorded must still be this tile's.
+    if component_styles
+        .first()
+        .map(|style| style.multiple_component_transform)
+        != Some(tile.component_transform)
+    {
+        return Err(foreign_admission());
+    }
     let maxshifts = scope.general_part1_maxshifts()?;
     let decode_set = decode_set(selected, tile.component_transform);
     let mut topologies = Vec::new();
@@ -4162,20 +4200,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tile_component_admission_is_bounded() {
-        // 255 x 257 one-sample tiles, each with an empty tile-part, and 65
-        // components exceed 4 Mi tile-components although each component
-        // holds only 65,535 samples: admission refuses before resolving any
-        // tile.
-        let spec = SyntheticSpec::new(4, 4);
-        let bytes = encode(&spec, &components(&spec, &[(8, false)]));
-        let siz = first_marker(&bytes, 0xff51);
-        let length = usize::from(u16::from_be_bytes([bytes[siz + 2], bytes[siz + 3]]));
-        let main_end = sot_offsets(&bytes)[0];
-        let count = 65_u16;
-        let mut stream = bytes[..siz].to_vec();
-        stream.extend_from_slice(&[0xff, 0x51]);
+    /// A project-authored codestream of `count` unsigned 8-bit components on
+    /// 255 x 257 one-sample tiles, 65,535 tiles in all: 5-3 with no
+    /// decomposition levels, one LRCP layer and no quantisation. With
+    /// `packets`, each tile-part carries one empty packet per component, so
+    /// every sample decodes to the level-shifted zero, 128; without them each
+    /// tile-part is empty, which admission refuses only after resolving it.
+    fn one_sample_tile_codestream(count: u16, packets: bool) -> Vec<u8> {
+        let mut stream = vec![0xff, 0x4f, 0xff, 0x51];
         stream.extend_from_slice(&(38 + 3 * count).to_be_bytes());
         stream.extend_from_slice(&0_u16.to_be_bytes());
         for value in [255_u32, 257, 0, 0, 1, 1, 0, 0] {
@@ -4185,14 +4217,30 @@ mod tests {
         for _ in 0..count {
             stream.extend_from_slice(&[7, 1, 1]);
         }
-        stream.extend_from_slice(&bytes[siz + 2 + length..main_end]);
+        // COD: LRCP, one layer, no component transform, no decomposition
+        // levels, 64 x 64 code-blocks, style 0, 5-3. QCD: no quantisation,
+        // two guard bits and exponent 9.
+        stream.extend_from_slice(&[0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1]);
+        stream.extend_from_slice(&[0xff, 0x5c, 0, 4, 0x40, 9 << 3]);
+        let body = if packets { usize::from(count) } else { 0 };
         for tile in 0..255_u16 * 257 {
             stream.extend_from_slice(&[0xff, 0x90, 0, 10]);
             stream.extend_from_slice(&tile.to_be_bytes());
-            stream.extend_from_slice(&14_u32.to_be_bytes());
+            stream.extend_from_slice(&(14 + body as u32).to_be_bytes());
             stream.extend_from_slice(&[0, 1, 0xff, 0x93]);
+            stream.resize(stream.len() + body, 0);
         }
         stream.extend_from_slice(&[0xff, 0xd9]);
+        stream
+    }
+
+    #[test]
+    fn tile_component_admission_is_bounded() {
+        // 255 x 257 one-sample tiles and 65 components exceed 4 Mi
+        // tile-components although each component holds only 65,535
+        // samples: admission refuses before resolving any tile.
+        let count = 65_u16;
+        let stream = one_sample_tile_codestream(count, false);
         let codestream = parse(&stream).unwrap();
         let tiles = tile_rects(&codestream).unwrap().len() as u64;
         assert!(tiles * u64::from(count) > MAX_GENERAL_PART1_TILE_COMPONENTS);
@@ -4208,5 +4256,102 @@ mod tests {
                 other => panic!("expected the tile-component bound, got {other:?}"),
             }
         }
+    }
+
+    /// The tile-component bound measurement that `docs/general-part1-decode.md`
+    /// reports: 64 components of 65,535 one-sample tiles, just inside the
+    /// bound, decode, and 65 are refused. Run it in a release build:
+    /// `cargo test --release -p emuella-j2k-codestream --lib
+    /// tile_component_bound_measurement -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "tile-component bound measurement; run explicitly in release mode"]
+    fn tile_component_bound_measurement() {
+        let inside = one_sample_tile_codestream(64, true);
+        let started = std::time::Instant::now();
+        let decoded = decode_general_part1(&inside, None, None).unwrap();
+        let decode_time = started.elapsed();
+        assert_eq!((decoded.width, decoded.height), (255, 257));
+        assert_eq!(decoded.components.len(), 64);
+        assert!(decoded.components.iter().all(|component| {
+            component.samples.len() == 255 * 257
+                && component.samples.iter().all(|sample| *sample == 128)
+        }));
+
+        let outside = one_sample_tile_codestream(65, true);
+        let started = std::time::Instant::now();
+        let refused = decode_general_part1(&outside, None, None);
+        let refusal_time = started.elapsed();
+        assert!(
+            matches!(refused, Err(CodestreamError::Unsupported { .. })),
+            "{refused:?}"
+        );
+
+        // The peak resident set of this process, where Linux reports it.
+        let peak = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("VmHWM:"))
+                    .map(|value| value.trim().to_owned())
+            })
+            .unwrap_or_else(|| "unavailable".to_owned());
+        println!(
+            "tile-components={} decode={decode_time:.2?} refusal={refusal_time:.2?} \
+             peak_resident_set={peak}",
+            64 * 255 * 257
+        );
+    }
+
+    #[test]
+    fn planned_decode_refuses_an_admission_of_another_codestream() {
+        let mut spec = SyntheticSpec::new(13, 9);
+        spec.component_transform = true;
+        let originals = components(&spec, &[(8, false); 3]);
+        let bytes = encode(&spec, &originals);
+        let codestream = parse(&bytes).unwrap();
+        let admission = plan_general_part1_codestream(&bytes, &codestream).unwrap();
+        let decoded =
+            decode_general_part1_planned(&bytes, &codestream, &admission, None, None).unwrap();
+        for (decoded, original) in decoded.components.iter().zip(&originals) {
+            assert_matches(&spec, decoded, original, "own admission");
+        }
+
+        // Another SIZ, and so another tile grid.
+        let other_spec = SyntheticSpec::new(14, 9);
+        let other = encode(&other_spec, &components(&other_spec, &[(8, false); 3]));
+        // The same layout with the component transform switched off in COD,
+        // so only the tile's effective coding style tells them apart.
+        let cod = codestream
+            .markers
+            .iter()
+            .find(|segment| segment.marker == Marker::Cod)
+            .unwrap();
+        let mut no_transform = bytes.clone();
+        no_transform[cod.data_offset + 4] = 0;
+        // The same SIZ and markers with one more byte of input.
+        let mut longer = bytes.clone();
+        longer.push(0);
+        for (input, context) in [
+            (&other, "another SIZ"),
+            (&no_transform, "another component transform"),
+            (&longer, "another input length"),
+        ] {
+            let parsed = parse(input).ok();
+            let parsed = parsed.as_ref().unwrap_or(&codestream);
+            let result = decode_general_part1_planned(input, parsed, &admission, None, None);
+            match result {
+                Err(CodestreamError::InvalidMarker { message, .. }) => {
+                    assert!(
+                        message.contains("another codestream"),
+                        "{context}: {message}"
+                    );
+                }
+                other => panic!("{context}: expected a foreign admission, got {other:?}"),
+            }
+        }
+        // The admission of the switched codestream decodes it.
+        let parsed = parse(&no_transform).unwrap();
+        assert!(plan_general_part1_codestream(&no_transform, &parsed).is_ok());
     }
 }

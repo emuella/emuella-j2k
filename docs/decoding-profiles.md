@@ -39,6 +39,15 @@ fit the classic Tier-1 store of 30 magnitude bit-planes.
 Each component is bounded to 64 Mi samples and one request to 256 Mi decoded
 samples, with every component counted twice when any is above 16 bits.
 Constructs outside that envelope return `Unsupported` naming the construct.
+A selected component is the reconstructed image component after any inverse
+RCT or ICT (ISO/IEC 15444-1:2024 G.2 and G.3, pages 154–155), so selecting a
+transformed component alone returns the plane that decoding every component
+returns. Several named routes below instead return the transformed codestream
+component zero, before the inverse transform, for an explicit selection of
+component zero; those outputs are unchanged. Caller-owned output needs one
+sample format across the selected components, so `decode_into` returns
+`Unsupported` with `ComponentLayout`, before writing any sample, when the
+selected components differ in precision or signedness.
 For the Part 4 conformance points this path serves, and those that still need
 a reduced or windowed general decode, see the
 [Part 1 J2K class results](testing.md#part-1-j2k-class-results).

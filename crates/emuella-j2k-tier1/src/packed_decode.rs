@@ -2,8 +2,8 @@ use super::{
     ArithmeticDecoder, ArithmeticDecoderContext, CONTEXT_COUNT, CodeBlockDecodeSpec,
     CodeBlockSegment, CodingPass, CoefficientReconstruction, Neighborhood, RawDecoder, Result,
     Tier1Error, coding_pass_for_index, decode_segmentation_symbol, is_raw_coding_pass,
-    mq_segment_requires_predictable_termination, reset_arithmetic_contexts, sign_context,
-    sign_contribution, validate_bitplane_pass_count, zero_coding_context,
+    maximum_coding_passes, mq_segment_requires_predictable_termination, reset_arithmetic_contexts,
+    sign_context, sign_contribution, validate_bitplane_pass_count, zero_coding_context,
 };
 use alloc::vec::Vec;
 use core::mem::size_of;
@@ -387,6 +387,7 @@ fn decode_with_policy<
                 spec.style,
                 coding_pass,
                 segment_index == final_segment_index,
+                maximum_coding_passes(bitplanes),
             ) {
                 decoder.validate_predictable_termination()?;
             }
