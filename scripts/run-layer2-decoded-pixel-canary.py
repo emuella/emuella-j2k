@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
-"""Run one pinned decoded-pixel conformance comparison."""
+"""Run pinned decoded-pixel conformance comparisons.
+
+Select one case or choice group by ID, or every record of one Part 4 compliance
+class, Part 1 profile and decoder family. Class 0 compares the first codestream
+component (ISO/IEC 15444-4:2024 B.2.3.1.2); Class 1 and Class 1HF compare the
+decoded image component after any inverse ICT or RCT (B.2.5), so their worker
+decodes every component and compares the listed one.
+"""
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
 import importlib.util
+import json
 import math
 import os
 from pathlib import Path, PurePosixPath
@@ -24,8 +32,27 @@ sys.modules[COMMON_SPEC.name] = common
 COMMON_SPEC.loader.exec_module(common)
 
 DEFAULT_CASE = "annex-c/class0-profile0/p0-01"
+COMPLIANCE_CLASSES = ("0", "1", "1HF")
+DECODER_FAMILIES = ("J2K", "HTJ2K")
+ALL_COMPONENT_CLASSES = frozenset({"1", "1HF"})
+MAXIMUM_RESOLUTION_REDUCTION = 5
+# The codec worker names the decoder route that served each comparison.
+DECODE_ROUTES = frozenset(
+    {
+        "jp2-presentation",
+        "jp2-high-precision-greyscale",
+        "jp2-sycc-420",
+        "algorithmic-htj2k",
+        "part1-p0-13-high-component-progression",
+        "part1-p0-10-subsampled-reversible-mct",
+        "profile-scoped",
+        "general-part1",
+        "partial-profile-scoped",
+    }
+)
 EXPECTED_RESULT_KEYS = {
     "component",
+    "route",
     "width",
     "height",
     "samples",
@@ -57,6 +84,14 @@ class ComparisonCase:
     signed: bool
     peak_error_limit: int
     mean_squared_error_limit: float
+    compliance_class: str = "0"
+    profile: int = 0
+    decoder: str = "J2K"
+
+    @property
+    def all_components(self) -> bool:
+        """Whether the worker compares a decoded image component (B.2.5)."""
+        return self.compliance_class in ALL_COMPONENT_CLASSES
 
 
 @dataclasses.dataclass(frozen=True)
@@ -78,6 +113,28 @@ class ComparisonResult:
     peak_error_limit: int
     mean_squared_error_limit: float
     passed: bool
+    route: str
+
+
+@dataclasses.dataclass(frozen=True)
+class SelectionOutcome:
+    selection: ComparisonSelection
+    attempted: tuple[tuple[ComparisonCase, ComparisonResult], ...]
+    failures: tuple[tuple[ComparisonCase, str], ...]
+
+    @property
+    def passing(self) -> int:
+        return sum(result.passed for _, result in self.attempted)
+
+    @property
+    def passed(self) -> bool:
+        return self.passing >= self.selection.minimum_passing
+
+    @property
+    def verdict(self) -> str:
+        if self.passed:
+            return "pass"
+        return "fail" if self.attempted else "error"
 
 
 def parse_args() -> argparse.Namespace:
@@ -102,7 +159,22 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="allow an arbitrary executable as diagnostic, non-qualification evidence",
     )
-    parser.add_argument("--case", default=DEFAULT_CASE)
+    parser.add_argument(
+        "--case", help=f"one case or choice group ID (default {DEFAULT_CASE})"
+    )
+    parser.add_argument(
+        "--compliance-class",
+        choices=COMPLIANCE_CLASSES,
+        help="select every record of this Part 4 compliance class",
+    )
+    parser.add_argument(
+        "--profile", type=int, choices=(0, 1), help="select every record of this profile"
+    )
+    parser.add_argument(
+        "--decoder",
+        choices=DECODER_FAMILIES,
+        help="select every record qualifying this decoder family",
+    )
     parser.add_argument(
         "--lock", type=Path, default=ROOT / "testdata.lock.toml", help=argparse.SUPPRESS
     )
@@ -112,6 +184,14 @@ def parse_args() -> argparse.Namespace:
     arguments = parser.parse_args()
     if arguments.testdata is None:
         parser.error("--testdata or EMUELLA_TESTDATA_ROOT is required")
+    selectors = (arguments.compliance_class, arguments.profile, arguments.decoder)
+    if any(selector is not None for selector in selectors):
+        if any(selector is None for selector in selectors):
+            parser.error("--compliance-class, --profile and --decoder select together")
+        if arguments.case is not None:
+            parser.error("--case cannot be combined with record selection")
+    elif arguments.case is None:
+        arguments.case = DEFAULT_CASE
     return arguments
 
 
@@ -169,12 +249,9 @@ def load_comparison_case(
     return selection.alternatives[0]
 
 
-def load_comparison_selection(
-    suite: dict[str, Any],
-    inventory: dict[str, Any],
-    lock: common.Lock,
-    selection_id: str,
-) -> ComparisonSelection:
+def decoded_pixel_records(
+    suite: dict[str, Any], lock: common.Lock
+) -> tuple[list[Any], list[Any]]:
     plan = suite.get("decoded_pixel_comparison")
     if not isinstance(plan, dict) or plan.get("pack_id") != lock.pack_id:
         raise RunnerError("suite lacks a decoded-pixel plan for the locked pack")
@@ -198,6 +275,16 @@ def load_comparison_selection(
     groups = plan.get("choice_groups", [])
     if not isinstance(cases, list) or not isinstance(groups, list) or not (cases or groups):
         raise RunnerError("decoded-pixel plan has no cases or choice groups")
+    return cases, groups
+
+
+def load_comparison_selection(
+    suite: dict[str, Any],
+    inventory: dict[str, Any],
+    lock: common.Lock,
+    selection_id: str,
+) -> ComparisonSelection:
+    cases, groups = decoded_pixel_records(suite, lock)
     case_matches = [
         case for case in cases if isinstance(case, dict) and case.get("id") == selection_id
     ]
@@ -211,14 +298,83 @@ def load_comparison_selection(
         )
     paths = inventory_paths(inventory)
     if case_matches:
-        record = case_matches[0]
-        input_path = common.safe_relative_path(record.get("input"), "comparison input")
-        comparison = comparison_from_record(
-            selection_id, input_path, record, paths, scalar=True
-        )
-        return ComparisonSelection(selection_id, 1, (comparison,), False)
+        return scalar_selection(case_matches[0], paths)
+    return choice_group_selection(group_matches[0], paths)
 
-    group = group_matches[0]
+
+def load_matching_selections(
+    suite: dict[str, Any],
+    inventory: dict[str, Any],
+    lock: common.Lock,
+    compliance_class: str,
+    profile: int,
+    decoder: str,
+) -> list[ComparisonSelection]:
+    """Parse every record, then keep those of one class, profile and decoder."""
+    cases, groups = decoded_pixel_records(suite, lock)
+    paths = inventory_paths(inventory)
+    selections: list[ComparisonSelection] = []
+    for record in cases:
+        if not isinstance(record, dict):
+            raise RunnerError("decoded-pixel plan contains a non-table case")
+        selections.append(scalar_selection(record, paths))
+    for group in groups:
+        if not isinstance(group, dict):
+            raise RunnerError("decoded-pixel plan contains a non-table choice group")
+        selections.append(choice_group_selection(group, paths))
+    identities = [selection.id for selection in selections]
+    if len(identities) != len(set(identities)):
+        raise RunnerError("decoded-pixel plan repeats a case or choice-group ID")
+    matching = [
+        selection
+        for selection in selections
+        if (
+            selection.alternatives[0].compliance_class,
+            selection.alternatives[0].profile,
+            selection.alternatives[0].decoder,
+        )
+        == (compliance_class, profile, decoder)
+    ]
+    if not matching:
+        raise RunnerError(
+            f"decoded-pixel plan has no Class {compliance_class} Profile {profile} "
+            f"{decoder} records"
+        )
+    return matching
+
+
+def record_scope(record: dict[str, Any], label: str) -> tuple[str, int, str]:
+    compliance_class = record.get("compliance_class")
+    if not isinstance(compliance_class, str) or compliance_class not in COMPLIANCE_CLASSES:
+        raise RunnerError(f"{label} has an unknown compliance class")
+    profile = non_negative_int(record.get("profile"), f"{label} profile", 1)
+    if compliance_class == "1HF" and profile != 1:
+        raise RunnerError(f"{label} places Class 1HF outside Profile 1")
+    decoder = record.get("decoder")
+    if not isinstance(decoder, str) or decoder not in DECODER_FAMILIES:
+        raise RunnerError(f"{label} has an unknown decoder family")
+    return compliance_class, profile, decoder
+
+
+def scalar_selection(record: dict[str, Any], paths: set[str]) -> ComparisonSelection:
+    selection_id = record.get("id")
+    if not isinstance(selection_id, str) or not selection_id:
+        raise RunnerError("decoded-pixel case lacks an ID")
+    scope = record_scope(record, "decoded-pixel case")
+    input_path = common.safe_relative_path(record.get("input"), "comparison input")
+    comparison = comparison_from_record(
+        selection_id, input_path, record, paths, scope, scalar=True
+    )
+    return ComparisonSelection(selection_id, 1, (comparison,), False)
+
+
+def choice_group_selection(group: dict[str, Any], paths: set[str]) -> ComparisonSelection:
+    selection_id = group.get("id")
+    if not isinstance(selection_id, str) or not selection_id:
+        raise RunnerError("decoded-pixel choice group lacks an ID")
+    scope = record_scope(group, "decoded-pixel choice group")
+    if scope[0] != "0":
+        raise RunnerError("decoded-pixel choice groups belong only to Class 0")
     input_path = common.safe_relative_path(group.get("input"), "comparison input")
     if PurePosixPath(input_path).suffix != ".j2k" or input_path not in paths:
         raise RunnerError("choice-group input is not an inventory-backed .j2k path")
@@ -243,7 +399,7 @@ def load_comparison_selection(
             raise RunnerError("decoded-pixel choice group repeats an alternative ID")
         alternative_ids.add(alternative_id)
         comparison = comparison_from_record(
-            alternative_id, input_path, record, paths, scalar=False
+            alternative_id, input_path, record, paths, scope, scalar=False
         )
         if comparison.reference in reference_paths:
             raise RunnerError("decoded-pixel choice group repeats a reference")
@@ -257,6 +413,7 @@ def comparison_from_record(
     input_path: str,
     record: dict[str, Any],
     paths: set[str],
+    scope: tuple[str, int, str],
     *,
     scalar: bool,
 ) -> ComparisonCase:
@@ -274,7 +431,7 @@ def comparison_from_record(
     reduction = non_negative_int(
         record.get("resolution_reduction"),
         "resolution reduction",
-        5 if scalar else 1,
+        MAXIMUM_RESOLUTION_REDUCTION,
     )
     output_window = record.get("output_window", not scalar)
     if not isinstance(output_window, bool):
@@ -290,11 +447,17 @@ def comparison_from_record(
     signed = record.get("signed")
     if not isinstance(signed, bool):
         raise RunnerError("comparison signedness is not Boolean")
+    compliance_class, profile, decoder = scope
+    component = non_negative_int(record.get("component"), "component", 65_535)
+    if compliance_class == "0" and component != 0:
+        raise RunnerError("a Class 0 comparison compares only the first codestream component")
+    if compliance_class in ALL_COMPONENT_CLASSES and output_window:
+        raise RunnerError(f"a Class {compliance_class} comparison covers whole components")
     comparison = ComparisonCase(
         id=comparison_id,
         input=input_path,
         reference=reference_path,
-        component=non_negative_int(record.get("component"), "component", 65_535),
+        component=component,
         output_window=output_window,
         resolution_reduction=reduction,
         output_origin_x=output_origin_x,
@@ -309,6 +472,9 @@ def comparison_from_record(
         mean_squared_error_limit=non_negative_finite(
             record.get("mean_squared_error_limit"), "mean-squared-error limit"
         ),
+        compliance_class=compliance_class,
+        profile=profile,
+        decoder=decoder,
     )
     scale = 1 << comparison.resolution_reduction
     for value, label in (
@@ -342,9 +508,12 @@ def parse_worker_output(output: str, case: ComparisonCase) -> ComparisonResult:
             peak_error_limit=int(fields["peak_error_limit"]),
             mean_squared_error_limit=float(fields["mean_squared_error_limit"]),
             passed={"true": True, "false": False}[fields["passed"]],
+            route=fields["route"],
         )
     except (ValueError, KeyError) as error:
         raise RunnerError("codec worker returned invalid aggregate values") from error
+    if result.route not in DECODE_ROUTES:
+        raise RunnerError("codec worker named an unknown decode route")
     expected_samples = case.width * case.height
     if (
         result.component != case.component
@@ -380,6 +549,7 @@ def run_case(
         str(pack_root / case.reference),
         "--component",
         str(case.component),
+        *(["--all-components"] if case.all_components else []),
         "--output-window" if case.output_window else "--full-component",
         "--resolution-reduction",
         str(case.resolution_reduction),
@@ -428,12 +598,77 @@ def run_case(
     raise RunnerError("codec worker exit state disagrees with its aggregate record")
 
 
+def run_selection(
+    codec: Path,
+    pack_root: Path,
+    selection: ComparisonSelection,
+    timeout_seconds: float,
+) -> SelectionOutcome:
+    """Run alternatives in catalogue order until the selection's minimum pass."""
+    attempted: list[tuple[ComparisonCase, ComparisonResult]] = []
+    failures: list[tuple[ComparisonCase, str]] = []
+    passing = 0
+    for case in selection.alternatives:
+        try:
+            result = run_case(codec, pack_root, case, timeout_seconds)
+        except RunnerError as error:
+            failures.append((case, str(error)))
+            continue
+        attempted.append((case, result))
+        passing += result.passed
+        if passing >= selection.minimum_passing:
+            break
+    return SelectionOutcome(selection, tuple(attempted), tuple(failures))
+
+
+def print_outcome(outcome: SelectionOutcome) -> None:
+    selection = outcome.selection
+    first = selection.alternatives[0]
+    scope = (
+        f"class={first.compliance_class} profile={first.profile} decoder={first.decoder}"
+    )
+    for case, result in outcome.attempted:
+        alternative = f" alternative={case.id}" if selection.is_choice_group else ""
+        print(
+            f"case={selection.id}{alternative} {scope} input={case.input} "
+            f"reference={case.reference} component={result.component} "
+            f"route={result.route} "
+            f"width={result.width} height={result.height} samples={result.samples} "
+            f"peak_error={result.peak_error} "
+            f"mean_squared_error={result.mean_squared_error:.17g} "
+            f"peak_error_limit={result.peak_error_limit} "
+            f"mean_squared_error_limit={result.mean_squared_error_limit:.17g} "
+            f"passed={str(result.passed).lower()}"
+        )
+    for case, diagnostic in outcome.failures:
+        alternative = f" alternative={case.id}" if selection.is_choice_group else ""
+        print(
+            f"case={selection.id}{alternative} {scope} input={case.input} "
+            f"reference={case.reference} component={case.component} "
+            f"outcome=error diagnostic={json.dumps(diagnostic, ensure_ascii=True)}"
+        )
+    print(
+        f"verdict case={selection.id} {scope} verdict={outcome.verdict} "
+        f"passing={outcome.passing} minimum_passing={selection.minimum_passing}"
+    )
+
+
 def execute(arguments: argparse.Namespace) -> int:
     lock = common.load_lock(arguments.lock.resolve())
     testdata_root = arguments.testdata.resolve()
     common.verify_catalogue_checkout(testdata_root, lock)
     suite, pack, inventory, _, default_root = common.validate_contract(testdata_root, lock)
-    selection = load_comparison_selection(suite, inventory, lock, arguments.case)
+    if arguments.case is not None:
+        selections = [load_comparison_selection(suite, inventory, lock, arguments.case)]
+    else:
+        selections = load_matching_selections(
+            suite,
+            inventory,
+            lock,
+            arguments.compliance_class,
+            arguments.profile,
+            arguments.decoder,
+        )
     pack_root = (arguments.pack_root or default_root).resolve()
     asset_count, byte_count = common.verify_materialisation(pack_root, pack, inventory, lock)
     codec_identity = common.inspect_codec_identity(arguments.codec, arguments.unbound_codec)
@@ -447,44 +682,35 @@ def execute(arguments: argparse.Namespace) -> int:
     )
     with common.snapshot_codec(codec_identity) as codec_snapshot:
         common.print_codec_identity(codec_identity, codec_snapshot)
-        attempted: list[tuple[ComparisonCase, ComparisonResult]] = []
-        failures: list[str] = []
-        passing = 0
-        for case in selection.alternatives:
-            try:
-                result = run_case(
-                    codec_snapshot.path, pack_root, case, arguments.timeout_seconds
-                )
-            except RunnerError as error:
-                if not selection.is_choice_group:
-                    raise
-                failures.append(f"{case.id}: {error}")
-                continue
-            attempted.append((case, result))
-            if result.passed:
-                passing += 1
-            if passing >= selection.minimum_passing:
-                break
+        outcomes = [
+            run_selection(
+                codec_snapshot.path, pack_root, selection, arguments.timeout_seconds
+            )
+            for selection in selections
+        ]
     common.verify_codec_identity_unchanged(codec_identity)
-    for case, result in attempted:
-        alternative = f" alternative={case.id}" if selection.is_choice_group else ""
+    if arguments.case is not None:
+        outcome = outcomes[0]
+        if not outcome.attempted:
+            # A single requested comparison that cannot execute is a runner error.
+            raise RunnerError(
+                "no decoded-pixel comparison could be executed: "
+                + "; ".join(f"{case.id}: {error}" for case, error in outcome.failures)
+            )
+    for outcome in outcomes:
+        print_outcome(outcome)
+    if arguments.case is None:
+        counts = {
+            verdict: sum(outcome.verdict == verdict for outcome in outcomes)
+            for verdict in ("pass", "fail", "error")
+        }
         print(
-            f"case={selection.id}{alternative} component={result.component} "
-            f"width={result.width} height={result.height} samples={result.samples} "
-            f"peak_error={result.peak_error} "
-            f"mean_squared_error={result.mean_squared_error:.17g} "
-            f"peak_error_limit={result.peak_error_limit} "
-            f"mean_squared_error_limit={result.mean_squared_error_limit:.17g} "
-            f"passed={str(result.passed).lower()}"
+            f"selection class={arguments.compliance_class} profile={arguments.profile} "
+            f"decoder={arguments.decoder} records={len(outcomes)} "
+            f"passed={counts['pass']} failed={counts['fail']} errors={counts['error']} "
+            f"all_passed={str(counts['pass'] == len(outcomes)).lower()}"
         )
-    if passing >= selection.minimum_passing:
-        return 0
-    if not attempted and failures:
-        raise RunnerError(
-            "no decoded-pixel choice alternative could be executed: "
-            + "; ".join(failures)
-        )
-    return 1
+    return 0 if all(outcome.passed for outcome in outcomes) else 1
 
 
 def main() -> int:

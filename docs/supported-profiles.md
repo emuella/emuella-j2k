@@ -64,4 +64,8 @@ rate and output-capacity restrictions belong to the linked contracts.
 qualification, selected HTONLY points and the conformance-worker procedure.
 Focused contracts retain their own resource bounds and qualification links.
 Those observations are scoped to their named revisions and inputs; they do
-not widen the supported operation table above.
+not widen the supported operation table above. Decoded-pixel conformance
+is claimed for the Part 4 Class 0 Profile 0 J2K records only; the
+[Part 1 J2K class results](testing.md#part-1-j2k-class-results) list which
+Class 0 Profile 1, Class 1 and Class 1HF records pass and what each remaining
+claim still needs.

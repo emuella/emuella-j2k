@@ -261,6 +261,18 @@ one-pass per-tile resolution against the per-component A.6 search, and the
 `general_part1_decode` fuzz target drives admission and decode with
 arbitrary input.
 
+Corpus evidence for the envelope comes from the Part 1 J2K records of the
+ISO/IEC 15444-4:2024 conformance suite (see
+[testing](testing.md#part-1-j2k-class-results)). Those codestreams carry at
+most 12-bit components, so the 17- to 32-bit range rests on the
+project-authored tests above, and none uses RPCL or PCRL over a sampling
+separation that is not a power of two. A project-authored codestream of 64
+components in 65,535 one-sample tiles, 4,194,240 tile-components and just
+inside the admission bound, decodes through the general path in about 2.4 s
+with a peak resident set of about 51 MiB in a release build; with 65
+components the same layout is refused in about 0.1 s, before any tile is
+resolved.
+
 ## References
 
 ISO/IEC 15444-1:2024, retrieval revision

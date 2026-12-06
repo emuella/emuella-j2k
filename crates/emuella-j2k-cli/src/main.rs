@@ -1,7 +1,7 @@
 use emuella_j2k_core::{
     ColorModel, ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions, ImageData,
     InputFormat, InspectOptions, PartialDecodeOptions, Region, ResolutionLevel, SampleEndian,
-    SampleFormat, decode, decode_partial, inspect,
+    SampleFormat, decode, decode_partial, decode_with_route, inspect,
 };
 use std::env;
 use std::ffi::OsString;
@@ -16,7 +16,7 @@ const MAX_TIFF_TRAILING_ZERO_PADDING: usize = 4;
 const RENDERED_LIMIT_EXCEEDED: &str = "rendered samples exceed the comparison limit";
 
 fn usage() -> &'static str {
-    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N"
+    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N"
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +55,9 @@ struct TiffRgbImage {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ComparisonContract {
     component: u16,
+    /// Decode every component and compare the one at `component`, rather
+    /// than requesting that component alone.
+    all_components: bool,
     output_window: bool,
     resolution_reduction: u8,
     output_origin_x: u32,
@@ -125,6 +128,7 @@ fn parse_comparison_arguments(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut component = None;
+    let mut all_components = false;
     let mut output_window = None;
     let mut resolution_reduction = None;
     let mut output_origin_x = None;
@@ -142,6 +146,7 @@ fn parse_comparison_arguments(
                 let value = take_flag_value(&arguments, &mut index, "--component")?;
                 component = Some(parse_number(&value, "component")?);
             }
+            "--all-components" if !all_components => all_components = true,
             "--full-component" if output_window.is_none() => output_window = Some(false),
             "--output-window" if output_window.is_none() => output_window = Some(true),
             "--resolution-reduction" if resolution_reduction.is_none() => {
@@ -184,6 +189,7 @@ fn parse_comparison_arguments(
     }
     let contract = ComparisonContract {
         component: component.ok_or_else(|| usage().to_owned())?,
+        all_components,
         output_window: output_window.ok_or_else(|| usage().to_owned())?,
         resolution_reduction: resolution_reduction.ok_or_else(|| usage().to_owned())?,
         output_origin_x: output_origin_x.ok_or_else(|| usage().to_owned())?,
@@ -279,14 +285,8 @@ fn validate_contract(contract: ComparisonContract) -> Result<(), String> {
     if samples == 0 || samples > MAX_COMPARISON_SAMPLES {
         return Err("comparison sample count is zero or exceeds the runner bound".to_owned());
     }
-    let maximum_reduction = if contract.output_window { 1 } else { 5 };
-    if contract.resolution_reduction > maximum_reduction {
-        return Err(if contract.output_window {
-            "output-window comparison resolution reduction must be zero or one".to_owned()
-        } else {
-            "full-component comparison resolution reduction must be between zero and five"
-                .to_owned()
-        });
+    if contract.resolution_reduction > 5 {
+        return Err("comparison resolution reduction must be between zero and five".to_owned());
     }
     if !contract.output_window && (contract.output_origin_x != 0 || contract.output_origin_y != 0) {
         return Err("full-component comparison cannot select an output origin".to_owned());
@@ -1318,11 +1318,16 @@ fn compare_samples(decoded: &[i64], reference: &[i64]) -> Result<ErrorAggregates
     })
 }
 
+/// Decode route that served a comparison: a full-decode route named by the
+/// decoder, or the partial-decode routes, which never include the general
+/// Part 1 path.
+const PARTIAL_DECODE_ROUTE: &str = "partial-profile-scoped";
+
 fn compare_j2k_to_pgx(
     codestream: &[u8],
     pgx_bytes: &[u8],
     contract: ComparisonContract,
-) -> Result<ErrorAggregates, String> {
+) -> Result<(ErrorAggregates, &'static str), String> {
     validate_contract(contract)?;
     let reference = parse_pgx(pgx_bytes)?;
     if reference.width != contract.width
@@ -1332,7 +1337,12 @@ fn compare_j2k_to_pgx(
     {
         return Err("PGX metadata disagrees with the comparison contract".to_owned());
     }
-    let decoded = if contract.output_window || contract.resolution_reduction != 0 {
+    let components = if contract.all_components {
+        ComponentSelection::All
+    } else {
+        ComponentSelection::Indices(vec![contract.component])
+    };
+    let (decoded, route) = if contract.output_window || contract.resolution_reduction != 0 {
         let options = PartialDecodeOptions::default()
             .with_region(
                 contract
@@ -1347,38 +1357,52 @@ fn compare_j2k_to_pgx(
                     discard_levels: contract.resolution_reduction,
                 }
             })
-            .with_components(ComponentSelection::Indices(vec![contract.component]))
+            .with_components(components)
             .with_target_layout(ComponentLayout::Planar);
-        decode_partial(codestream, &options)
+        (decode_partial(codestream, &options), PARTIAL_DECODE_ROUTE)
     } else {
         let options = DecodeOptions::default()
             .with_mode(DecodeMode::Components)
-            .with_requested_components(ComponentSelection::Indices(vec![contract.component]))
+            .with_requested_components(components)
             .with_target_layout(ComponentLayout::Planar);
-        decode(codestream, &options)
+        match decode_with_route(codestream, &options) {
+            Ok((image, route)) => (Ok(image), route.name()),
+            Err(error) => (Err(error), ""),
+        }
     };
     let decoded = decoded.map_err(|error| format!("decode failed: {error}"))?;
-    if decoded.component_info.len() != 1
-        || decoded.component_info[0].source_component != Some(contract.component)
-        || decoded.component_info[0].width != contract.width
-        || decoded.component_info[0].height != contract.height
-        || decoded.component_info[0].sample_format.bits_per_sample < contract.bits_per_sample
-        || decoded.component_info[0].sample_format.signed != contract.signed
+    let selected = decoded
+        .component_info
+        .iter()
+        .position(|info| info.source_component == Some(contract.component));
+    let Some(selected) =
+        selected.filter(|_| contract.all_components || decoded.component_info.len() == 1)
+    else {
+        return Err("decoded component metadata disagrees with the comparison contract".to_owned());
+    };
+    let info = &decoded.component_info[selected];
+    if info.width != contract.width
+        || info.height != contract.height
+        || info.sample_format.bits_per_sample < contract.bits_per_sample
+        || info.sample_format.signed != contract.signed
     {
         return Err("decoded component metadata disagrees with the comparison contract".to_owned());
     }
-    let planes = match decoded.data {
-        ImageData::Planes(planes) if planes.len() == 1 => planes,
-        _ => return Err("component decode did not produce exactly one planar buffer".to_owned()),
-    };
-    let decoded_format = decoded.component_info[0].sample_format;
-    let samples = decoded_logical_samples(&planes[0], decoded_format)?;
+    let decoded_format = info.sample_format;
+    let plane = match decoded.data {
+        ImageData::Planes(planes) if planes.len() == decoded.component_info.len() => {
+            planes.into_iter().nth(selected)
+        }
+        _ => None,
+    }
+    .ok_or_else(|| "component decode did not produce one planar buffer per component".to_owned())?;
+    let samples = decoded_logical_samples(&plane, decoded_format)?;
     let samples = scale_decoded_samples_to_reference_precision(
         samples,
         decoded_format.bits_per_sample,
         contract.bits_per_sample,
     )?;
-    compare_samples(&samples, &reference.samples)
+    Ok((compare_samples(&samples, &reference.samples)?, route))
 }
 
 fn compare_rendered_jp2_to_tiff(
@@ -1455,11 +1479,12 @@ fn run_compare(arguments: Vec<OsString>) -> Result<(), String> {
     let (input, reference, contract) = parse_comparison_arguments(arguments)?;
     let codestream = read_bounded(&input, MAX_INPUT_BYTES, "input")?;
     let pgx = read_bounded(&reference, MAX_REFERENCE_BYTES, "reference")?;
-    let aggregates = compare_j2k_to_pgx(&codestream, &pgx, contract)?;
+    let (aggregates, route) = compare_j2k_to_pgx(&codestream, &pgx, contract)?;
     let passed = aggregates.passes(contract);
     println!(
-        "component={} width={} height={} samples={} peak_error={} mean_squared_error={:.17} peak_error_limit={} mean_squared_error_limit={:.17} passed={}",
+        "component={} route={} width={} height={} samples={} peak_error={} mean_squared_error={:.17} peak_error_limit={} mean_squared_error_limit={:.17} passed={}",
         contract.component,
+        route,
         contract.width,
         contract.height,
         aggregates.samples,
@@ -1978,6 +2003,7 @@ mod tests {
     fn contract(width: u32, height: u32) -> ComparisonContract {
         ComparisonContract {
             component: 0,
+            all_components: false,
             output_window: false,
             resolution_reduction: 0,
             output_origin_x: 0,
@@ -2037,18 +2063,19 @@ mod tests {
         let height = 3;
         let samples = grayscale_gradient(width, height);
         let codestream = generate_grayscale_j2k(width, height).expect("synthetic J2K encodes");
-        let exact = compare_j2k_to_pgx(
+        let (exact, route) = compare_j2k_to_pgx(
             &codestream,
             &pgx(width, height, &samples),
             contract(width, height),
         )
         .expect("synthetic comparison succeeds");
+        assert_eq!(route, "profile-scoped");
         assert_eq!(exact.peak_error, 0);
         assert_eq!(exact.mean_squared_error, 0.0);
 
         let mut changed = samples;
         changed[0] = changed[0].saturating_add(1);
-        let mismatch = compare_j2k_to_pgx(
+        let (mismatch, _) = compare_j2k_to_pgx(
             &codestream,
             &pgx(width, height, &changed),
             contract(width, height),
@@ -2423,6 +2450,85 @@ mod tests {
     }
 
     #[test]
+    fn compares_one_image_component_of_an_all_component_decode() {
+        let width = 5;
+        let height = 4;
+        let samples = rgb_gradient(width, height);
+        let codestream = generate_rgb(width, height, OutputFormat::J2kCodestream)
+            .expect("synthetic RGB encodes");
+        let green = samples
+            .iter()
+            .skip(1)
+            .step_by(3)
+            .copied()
+            .collect::<Vec<_>>();
+        let (aggregates, route) = compare_j2k_to_pgx(
+            &codestream,
+            &pgx(width, height, &green),
+            ComparisonContract {
+                component: 1,
+                all_components: true,
+                ..contract(width, height)
+            },
+        )
+        .expect("all-component comparison succeeds");
+        assert_eq!(aggregates.peak_error, 0);
+        assert_eq!(aggregates.samples, u64::from(width * height));
+        assert_eq!(route, "profile-scoped");
+        assert!(
+            compare_j2k_to_pgx(
+                &codestream,
+                &pgx(width, height, &green),
+                ComparisonContract {
+                    component: 3,
+                    all_components: true,
+                    ..contract(width, height)
+                },
+            )
+            .is_err(),
+            "a component the image does not have is refused"
+        );
+
+        let arguments = |extra: &[&str]| {
+            let mut arguments = vec!["in.j2k", "ref.pgx", "--component", "1"];
+            arguments.extend_from_slice(extra);
+            arguments.extend_from_slice(&[
+                "--full-component",
+                "--resolution-reduction",
+                "0",
+                "--output-origin-x",
+                "0",
+                "--output-origin-y",
+                "0",
+                "--width",
+                "5",
+                "--height",
+                "4",
+                "--bits-per-sample",
+                "8",
+                "--unsigned",
+                "--peak-error-limit",
+                "0",
+                "--mean-squared-error-limit",
+                "0.0",
+            ]);
+            arguments
+                .into_iter()
+                .map(OsString::from)
+                .collect::<Vec<_>>()
+        };
+        let (_, _, parsed) =
+            parse_comparison_arguments(arguments(&["--all-components"])).expect("flag parses");
+        assert!(parsed.all_components);
+        let (_, _, parsed) = parse_comparison_arguments(arguments(&[])).expect("default parses");
+        assert!(!parsed.all_components);
+        assert!(
+            parse_comparison_arguments(arguments(&["--all-components", "--all-components"]))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn compares_an_explicit_project_authored_output_window() {
         let source_width = 4;
         let source_height = 3;
@@ -2430,7 +2536,7 @@ mod tests {
         let codestream =
             generate_grayscale_j2k(source_width, source_height).expect("synthetic J2K encodes");
         let expected = vec![samples[5], samples[6], samples[9], samples[10]];
-        let aggregates = compare_j2k_to_pgx(
+        let (aggregates, route) = compare_j2k_to_pgx(
             &codestream,
             &pgx(2, 2, &expected),
             ComparisonContract {
@@ -2441,6 +2547,7 @@ mod tests {
             },
         )
         .expect("synthetic output-window comparison succeeds");
+        assert_eq!(route, PARTIAL_DECODE_ROUTE);
         assert_eq!(aggregates.peak_error, 0);
         assert_eq!(aggregates.mean_squared_error, 0.0);
     }
@@ -2467,9 +2574,15 @@ mod tests {
             })
             .is_err()
         );
+        validate_contract(ComparisonContract {
+            resolution_reduction: 5,
+            output_window: true,
+            ..contract(1, 1)
+        })
+        .expect("output-window comparison admits five reduced levels");
         assert!(
             validate_contract(ComparisonContract {
-                resolution_reduction: 2,
+                resolution_reduction: 6,
                 output_window: true,
                 ..contract(1, 1)
             })

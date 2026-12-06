@@ -7052,7 +7052,9 @@ fn requested_output_samples(
 mod native_diagnostics;
 #[cfg(feature = "std")]
 pub use native_diagnostics::decode_native_d2_profiled;
-pub use native_diagnostics::{NativeDecodeTimings, NativePackingRoute};
+pub use native_diagnostics::{
+    DecodeRoute, NativeDecodeTimings, NativePackingRoute, decode_with_route,
+};
 
 /// Convenience full decode that owns the returned image buffers.
 ///
@@ -7074,12 +7076,23 @@ pub fn decode(input: &[u8], options: &DecodeOptions) -> Result<Image> {
     decode_impl(input, options, None)
 }
 
-#[cfg_attr(not(feature = "std"), allow(unused_mut))]
 fn decode_impl(
     input: &[u8],
     options: &DecodeOptions,
-    mut timings: Option<&mut NativeDecodeTimings>,
+    timings: Option<&mut NativeDecodeTimings>,
 ) -> Result<Image> {
+    decode_impl_routed(input, options, timings).map(|(image, _)| image)
+}
+
+/// Full decode that also names the route in the established order that
+/// produced the image. The order and every route's admission are those of
+/// [`decode`]; the name is only reported.
+#[cfg_attr(not(feature = "std"), allow(unused_mut))]
+fn decode_impl_routed(
+    input: &[u8],
+    options: &DecodeOptions,
+    mut timings: Option<&mut NativeDecodeTimings>,
+) -> Result<(Image, DecodeRoute)> {
     #[cfg(feature = "std")]
     let start = timings.as_ref().map(|_| std::time::Instant::now());
     if input.is_empty() {
@@ -7107,39 +7120,41 @@ fn decode_impl(
     }
     enforce_decode_limits(input, options)?;
     if let Some(plan) = jp2_presentation::for_request(input, &metadata, options)? {
-        return plan.decode(options);
+        return plan
+            .decode(options)
+            .map(|image| (image, DecodeRoute::Jp2Presentation));
     }
     reject_unsupported_rendered_projection(input, &metadata, options)?;
     reject_unsupported_part1_rendered_sampling(input, &metadata, options)?;
     if let Some(image) = decode_bounded_jp2_high_precision_greyscale(input, &metadata, options)? {
-        return Ok(image);
+        return Ok((image, DecodeRoute::Jp2HighPrecisionGreyscale));
     }
     if let Some(image) = decode_bounded_jp2_sycc_420(input, &metadata, options)? {
-        return Ok(image);
+        return Ok((image, DecodeRoute::Jp2Sycc420));
     }
     #[cfg(feature = "std")]
     if let Some(image) = decode_algorithmic_htj2k(input, &metadata, options)? {
-        return Ok(image);
+        return Ok((image, DecodeRoute::AlgorithmicHtj2k));
     }
     if let Some(image) =
         decode_owned_part1_p0_13_high_component_progression(input, &metadata, options)?
     {
-        return Ok(image);
+        return Ok((image, DecodeRoute::Part1P0_13HighComponentProgression));
     }
     if let Some(image) =
         decode_owned_part1_p0_10_subsampled_reversible_mct(input, &metadata, options)?
     {
-        return Ok(image);
+        return Ok((image, DecodeRoute::Part1P0_10SubsampledReversibleMct));
     }
     #[cfg(feature = "std")]
     if let (Some(timings), Some(start)) = (timings.as_deref_mut(), start) {
         timings.core_preparation_ns = start.elapsed().as_nanos();
     }
     if let Some(image) = decode_owned_baseline(input, &metadata, options, timings)? {
-        return Ok(image);
+        return Ok((image, DecodeRoute::ProfileScoped));
     }
     if let Some(image) = decode_general_part1(input, &metadata, options)? {
-        return Ok(image);
+        return Ok((image, DecodeRoute::GeneralPart1));
     }
 
     require_supported_metadata(&metadata)?;

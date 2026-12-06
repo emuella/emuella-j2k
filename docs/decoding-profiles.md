@@ -39,6 +39,9 @@ fit the classic Tier-1 store of 30 magnitude bit-planes.
 Each component is bounded to 64 Mi samples and one request to 256 Mi decoded
 samples, with every component counted twice when any is above 16 bits.
 Constructs outside that envelope return `Unsupported` naming the construct.
+For the Part 4 conformance points this path serves, and those that still need
+a reduced or windowed general decode, see the
+[Part 1 J2K class results](testing.md#part-1-j2k-class-results).
 
 ## Classic Part 1 regional output with reversible MCT
 
