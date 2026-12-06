@@ -247,7 +247,7 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
     let resolved = input
         .map(|input| {
             Ok::<_, CodestreamError>((
-                resolve_effective_header_state(input, siz, codestream.kind, &codestream.markers)?,
+                EffectiveProgressionHeaders::new(input, codestream)?,
                 Maxshifts::resolve(input, codestream)?,
             ))
         })
@@ -280,13 +280,14 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
     for rect in rects {
         let tile_styles;
         let styles = match &resolved {
-            Some((state, maxshifts)) => {
+            Some((headers, maxshifts)) => {
+                let state = &headers.state;
                 tile_styles = tile_component_styles(state, siz.component_count(), rect.tile_index)?;
                 validate_tile_component_styles(siz, &tile_styles)?;
                 let quantization =
                     tile_component_quantization(state, rect.tile_index, &tile_styles)?;
                 validate_tile_maxshifts(maxshifts, rect.tile_index, &tile_styles, &quantization)?;
-                validate_tile_progression(state, codestream, rect.tile_index, &tile_styles)?;
+                validate_tile_progression(headers, codestream, rect.tile_index, &tile_styles)?;
                 tile_styles.as_slice()
             }
             None => main_styles.as_slice(),
@@ -362,13 +363,19 @@ fn validate_tile_maxshifts(
 
 /// Check one tile's progression volumes against B.12.1.3 and B.12.1.4 (PDF
 /// page 97): RPCL and PCRL need power-of-two sampling separations in every
-/// component they cover. The packet walker applies the same rule.
+/// component they cover. The packet walker applies the same rule. When every
+/// separation is a power of two there is nothing to check, and the tile's
+/// volumes are not resolved; otherwise the tile-parts are taken from the
+/// headers' per-tile grouping, so admission stays linear in the tile-parts.
 fn validate_tile_progression(
-    state: &EffectiveHeaderState,
+    headers: &EffectiveProgressionHeaders,
     codestream: &Codestream,
     tile_index: u16,
     styles: &[CodingStyleMarker],
 ) -> Result<()> {
+    if all_separations_are_powers_of_two(&codestream.siz) {
+        return Ok(());
+    }
     let first = styles.first().ok_or(CodestreamError::SizeOverflow)?;
     let max_resolution_end = styles
         .iter()
@@ -377,16 +384,9 @@ fn validate_tile_progression(
         .ok_or(CodestreamError::SizeOverflow)?
         .checked_add(1)
         .ok_or(CodestreamError::SizeOverflow)?;
-    let mut tile_parts = state
-        .tile_parts
-        .iter()
-        .copied()
-        .filter(|part| part.tile_index == tile_index)
-        .collect::<Vec<_>>();
-    tile_parts.sort_by_key(|part| part.tile_part_index);
     let volumes = effective_progression_volumes_for_tile(
-        state,
-        &tile_parts,
+        &headers.state,
+        headers.tile_parts(tile_index),
         codestream,
         tile_index,
         first.layers,
@@ -405,6 +405,13 @@ fn validate_tile_progression(
     Ok(())
 }
 
+fn all_separations_are_powers_of_two(siz: &SizMarker) -> bool {
+    siz.components.iter().all(|component| {
+        component.horizontal_separation.is_power_of_two()
+            && component.vertical_separation.is_power_of_two()
+    })
+}
+
 /// The header-only form of [`validate_tile_progression`]. It can read the
 /// COD progression order but not POC volumes, so a main-header POC over a
 /// component with a separation that is not a power of two is refused as
@@ -414,10 +421,7 @@ fn validate_header_only_progression(
     styles: &[CodingStyleMarker],
 ) -> Result<()> {
     let siz = &codestream.siz;
-    if siz.components.iter().all(|component| {
-        component.horizontal_separation.is_power_of_two()
-            && component.vertical_separation.is_power_of_two()
-    }) {
+    if all_separations_are_powers_of_two(siz) {
         return Ok(());
     }
     if codestream
@@ -2070,6 +2074,7 @@ mod tests {
         ));
         // A shift that takes a sub-band past the classic coefficient store.
         let deep = insert_main_header(&bytes, &rgn(1, 0, 40));
+        assert!(!is_general_part1_codestream(&deep, &parse(&deep).unwrap()));
         assert!(matches!(
             decode_general_part1(&deep, None, None),
             Err(CodestreamError::Unsupported {
