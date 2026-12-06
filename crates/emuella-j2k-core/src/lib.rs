@@ -7147,7 +7147,7 @@ fn general_part1_component_decode_is_available(
         return Ok(false);
     }
     let parsed = codestream::parse(input).map_err(map_codestream_error)?;
-    Ok(codestream::is_general_part1_profile(&parsed))
+    Ok(codestream::is_general_part1_codestream(input, &parsed))
 }
 
 /// Decode the supported algorithmic HTJ2K profile with caller-retained block
@@ -13940,7 +13940,7 @@ fn support_from_codestream(
     // The general Part 1 path decodes raw codestreams in component mode.
     if codestream.kind == codestream::CodestreamKind::J2k
         && raw_codestream
-        && codestream::is_general_part1_profile(codestream)
+        && bytes.is_some_and(|bytes| codestream::is_general_part1_codestream(bytes, codestream))
     {
         return SupportStatus::Supported;
     }
@@ -14298,7 +14298,7 @@ fn refuse_general_only_partial(input: &[u8], metadata: &Metadata) -> Result<()> 
         return Ok(());
     };
     if parsed.kind == codestream::CodestreamKind::J2k
-        && codestream::is_general_part1_profile(&parsed)
+        && codestream::is_general_part1_codestream(input, &parsed)
     {
         return Err(unsupported(
             UnsupportedFeature::PartialDecodeMode,
@@ -20297,7 +20297,10 @@ mod ht_lossy_tests;
 #[cfg(test)]
 mod general_part1_tests {
     use super::*;
-    use codestream::general_part1_fixture::{SyntheticSpec, encode, synthetic_component};
+    use codestream::general_part1_fixture::{
+        SyntheticPacketHeaders, SyntheticSpec, SyntheticTileOverride, SyntheticTilePartOrder,
+        encode, synthetic_component,
+    };
 
     fn fixture() -> (Vec<u8>, Vec<Vec<u8>>) {
         let mut spec = SyntheticSpec::new(23, 17);
@@ -20315,6 +20318,40 @@ mod general_part1_tests {
             .map(|component| component.samples.iter().map(|value| *value as u8).collect())
             .collect();
         (encode(&spec, &components), planes)
+    }
+
+    /// 9-7 with the irreversible component transform over components 0 to
+    /// 2 sampled (2, 1) and a fourth component sampled (1, 3), at image
+    /// origin (3, 5) and tile origin (1, 2) (B.2, B-12).
+    fn subsampled_irreversible_spec() -> SyntheticSpec {
+        let mut spec = SyntheticSpec::new(23, 17);
+        spec.image_origin = (3, 5);
+        spec.tile_origin = (1, 2);
+        spec.irreversible = true;
+        spec.component_transform = true;
+        spec.layers = 2;
+        spec.progression = codestream::ProgressionOrder::Cprl;
+        spec.sampling = vec![(2, 1), (2, 1), (2, 1), (1, 3)];
+        spec
+    }
+
+    fn spec_components(
+        spec: &SyntheticSpec,
+        count: usize,
+    ) -> Vec<codestream::general_part1_fixture::SyntheticComponent> {
+        (0..count)
+            .map(|index| {
+                let (width, height) = spec.component_dimensions(index);
+                synthetic_component(8, false, width, height, index as u32 + 1)
+            })
+            .collect()
+    }
+
+    /// Both general-only fixtures: the 5-3 RCT fixture and the subsampled
+    /// 9-7 ICT fixture.
+    fn general_only_inputs() -> [Vec<u8>; 2] {
+        let spec = subsampled_irreversible_spec();
+        [fixture().0, encode(&spec, &spec_components(&spec, 4))]
     }
 
     fn component_options(layout: ComponentLayout) -> DecodeOptions {
@@ -20355,23 +20392,8 @@ mod general_part1_tests {
 
     #[test]
     fn general_part1_decodes_subsampled_irreversible_components_at_odd_origins() {
-        // Image origin (3, 5), tile origin (1, 2), irreversible 9-7 with the
-        // irreversible component transform over components 0 to 2 sampled
-        // (2, 1), and a fourth component sampled (1, 3) (B.2, B-12).
-        let mut spec = SyntheticSpec::new(23, 17);
-        spec.image_origin = (3, 5);
-        spec.tile_origin = (1, 2);
-        spec.irreversible = true;
-        spec.component_transform = true;
-        spec.layers = 2;
-        spec.progression = codestream::ProgressionOrder::Cprl;
-        spec.sampling = vec![(2, 1), (2, 1), (2, 1), (1, 3)];
-        let components = (0..4)
-            .map(|index| {
-                let (width, height) = spec.component_dimensions(index);
-                synthetic_component(8, false, width, height, index as u32 + 1)
-            })
-            .collect::<Vec<_>>();
+        let spec = subsampled_irreversible_spec();
+        let components = spec_components(&spec, 4);
         let bytes = encode(&spec, &components);
         assert!(!codestream::is_algorithmic_baseline_profile(&bytes));
         let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
@@ -20406,32 +20428,48 @@ mod general_part1_tests {
             assert!(peak <= 1, "peak error {peak}");
         }
 
+        // Interleaving needs one shared component grid.
         let interleaved = decode(&bytes, &component_options(ComponentLayout::Interleaved));
-        assert!(interleaved.is_err(), "{interleaved:?}");
+        assert!(
+            matches!(
+                interleaved,
+                Err(J2kError::Unsupported {
+                    feature: UnsupportedFeature::ComponentLayout,
+                    ..
+                })
+            ),
+            "{interleaved:?}"
+        );
     }
 
     #[test]
     fn general_part1_inputs_stay_unsupported_outside_raw_component_requests() {
-        let (bytes, _) = fixture();
-        for result in [
-            decode(&bytes, &DecodeOptions::default()).map(|_| ()),
-            decode_shape(&bytes, &DecodeOptions::default()).map(|_| ()),
-            decode(
-                &bytes,
-                &component_options(ComponentLayout::Planar).with_max_quality_layers(Some(1)),
-            )
-            .map(|_| ()),
-        ] {
-            assert!(
-                matches!(result, Err(J2kError::Unsupported { .. })),
-                "{result:?}"
-            );
+        for bytes in general_only_inputs() {
+            for result in [
+                decode(&bytes, &DecodeOptions::default()).map(|_| ()),
+                decode_shape(&bytes, &DecodeOptions::default()).map(|_| ()),
+                decode(
+                    &bytes,
+                    &component_options(ComponentLayout::Planar).with_max_quality_layers(Some(1)),
+                )
+                .map(|_| ()),
+            ] {
+                assert!(
+                    matches!(result, Err(J2kError::Unsupported { .. })),
+                    "{result:?}"
+                );
+            }
         }
     }
 
     #[test]
     fn general_part1_inputs_refuse_partial_requests() {
-        let (bytes, _) = fixture();
+        for bytes in general_only_inputs() {
+            refuse_partial_requests(&bytes);
+        }
+    }
+
+    fn refuse_partial_requests(bytes: &[u8]) {
         let region = PartialDecodeOptions::default().with_region(Some(Region {
             x: 2,
             y: 3,
@@ -20442,9 +20480,9 @@ mod general_part1_tests {
             .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 });
         for options in [PartialDecodeOptions::default(), region, reduced] {
             for result in [
-                decode_partial(&bytes, &options).map(|_| ()),
-                decode_partial_info(&bytes, &options).map(|_| ()),
-                plan_partial_decode_work(&bytes, &options).map(|_| ()),
+                decode_partial(bytes, &options).map(|_| ()),
+                decode_partial_info(bytes, &options).map(|_| ()),
+                plan_partial_decode_work(bytes, &options).map(|_| ()),
             ] {
                 assert!(
                     matches!(
@@ -20458,5 +20496,73 @@ mod general_part1_tests {
                 );
             }
         }
+    }
+
+    /// A tile grid with tile-header COD, interleaved tile-parts and PPT.
+    fn tiled_spec() -> SyntheticSpec {
+        let mut spec = SyntheticSpec::new(29, 23);
+        spec.image_origin = (3, 1);
+        spec.tile_size = Some((12, 10));
+        spec.tile_parts = 2;
+        spec.tile_part_order = SyntheticTilePartOrder::Interleaved;
+        spec.packet_headers = SyntheticPacketHeaders::Ppt;
+        spec.component_transform = true;
+        spec.layers = 2;
+        spec.sop = true;
+        let mut coding = SyntheticSpec::new(29, 23);
+        coding.decomposition_levels = 1;
+        coding.progression = codestream::ProgressionOrder::Rpcl;
+        coding.component_transform = true;
+        let mut entry = SyntheticTileOverride::new(4, coding);
+        entry.cod = true;
+        entry.qcd = true;
+        spec.tile_overrides = vec![entry];
+        spec
+    }
+
+    #[test]
+    fn general_part1_decodes_tile_grids_with_tile_header_markers() {
+        let spec = tiled_spec();
+        let components = spec_components(&spec, 3);
+        let bytes = encode(&spec, &components);
+        assert!(!codestream::is_algorithmic_baseline_profile(&bytes));
+        let parsed = codestream::parse(&bytes).unwrap();
+        assert!(!codestream::is_general_part1_profile(&parsed));
+        assert!(codestream::is_general_part1_codestream(&bytes, &parsed));
+        let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
+        assert_eq!(metadata.support, SupportStatus::Supported);
+
+        let planes = components
+            .iter()
+            .map(|component| component.samples.iter().map(|value| *value as u8).collect())
+            .collect::<Vec<Vec<u8>>>();
+        let image = decode(&bytes, &component_options(ComponentLayout::Planar)).unwrap();
+        assert_eq!(image.data, ImageData::Planes(planes.clone()));
+        let selected = component_options(ComponentLayout::Planar)
+            .with_requested_components(ComponentSelection::Indices(vec![1]));
+        let image = decode(&bytes, &selected).unwrap();
+        assert_eq!(image.data, ImageData::Planes(vec![planes[1].clone()]));
+        refuse_partial_requests(&bytes);
+    }
+
+    #[test]
+    fn irreversible_transform_without_quantisation_is_not_reported_supported() {
+        // A 5-3 codestream whose COD is patched to 9-7 keeps its
+        // no-quantisation QCD, which the 9-7 path cannot dequantise.
+        let (mut bytes, _) = fixture();
+        let parsed = codestream::parse(&bytes).unwrap();
+        let cod = parsed
+            .markers
+            .iter()
+            .find(|segment| segment.marker == codestream::Marker::Cod)
+            .unwrap()
+            .offset;
+        bytes[cod + 13] = 0;
+        let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
+        assert_ne!(metadata.support, SupportStatus::Supported);
+        assert!(matches!(
+            decode(&bytes, &component_options(ComponentLayout::Planar)),
+            Err(J2kError::Unsupported { .. })
+        ));
     }
 }

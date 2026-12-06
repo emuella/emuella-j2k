@@ -12,12 +12,14 @@ formats, requests and output modes do not inherit its support.
 
 Raw J2K codestreams that every profile-scoped route declines may still decode
 through the [general Part 1 path](general-part1-decode.md). It currently admits
-one tile in one tile-part at any image and tile origin, 1–16-bit signed or
-unsigned components at any sampling separation, reversible 5/3 or irreversible
-9/7 at any decomposition count, no component transform or the matching RCT or
-ICT, one effective coding style, main-header QCC and POC, any progression
-order, default or explicit precincts, any layer count, SOP/EPH and every
-Part 1 code-block style. Subsampled or offset components are returned as
+any tile grid at any image and tile origin, any number of tile-parts per tile,
+interleaved between tiles, 1–16-bit signed or unsigned components at any
+sampling separation, reversible 5/3 or irreversible 9/7 at any decomposition
+count, no component transform or the matching RCT or ICT, main- and
+tile-header COD, COC, QCD, QCC and POC (one coding style per tile), packet
+headers inline or in PPM or PPT segments, any progression order, default or
+explicit precincts, any layer count, SOP/EPH and every Part 1 code-block
+style. Subsampled or offset components are returned as
 planar native planes with their own origins and dimensions. Only full-image
 `DecodeMode::Components` requests are served, for all or selected components;
 rendered output, JP2-wrapped inputs and quality-layer limits beyond the
