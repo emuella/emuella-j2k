@@ -7374,7 +7374,7 @@ fn general_part1_mixed_format_decode_shape(
         requested_codestream_component_indices(input, metadata, &options.requested_components)?;
     let first = *indices.first().ok_or_else(sample_size_overflow)?;
     let sample_format =
-        part1_component_info(input, &ComponentSelection::Indices(vec![first]), None)?
+        part1_component_info(input, &ComponentSelection::Indices(alloc::vec![first]), None)?
             .first()
             .ok_or_else(sample_size_overflow)?
             .sample_format;
