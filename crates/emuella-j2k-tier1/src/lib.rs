@@ -2116,6 +2116,30 @@ fn is_raw_coding_pass(style: CodeBlockStyle, coding_pass: u16) -> bool {
     style.uses_selective_arithmetic_bypass() && coding_pass >= 10 && !coding_pass.is_multiple_of(3)
 }
 
+/// Whether an arithmetic-coded segment that ends before pass index
+/// `next_coding_pass` ends at an encoder termination, so that the predictable
+/// termination check applies to it.
+///
+/// Part 1 D.4.2 defines the predictable procedure as a termination procedure,
+/// and D.4.3 lets an encoder include an unterminated pass with any length
+/// sufficient for decoding. Every segment boundary is a termination required by
+/// the code-block style, so every segment but the last ends at one. The last
+/// segment ends at one only when the style terminates its final pass: every
+/// pass under termination on each coding pass, and every cleanup pass from the
+/// fourth bit-plane under selective arithmetic coding bypass (D.6, Table D.9).
+/// Otherwise its final pass may be a truncation point that the encoder chose
+/// for a layer, which carries no termination to validate.
+fn mq_segment_requires_predictable_termination(
+    style: CodeBlockStyle,
+    next_coding_pass: u16,
+    final_segment: bool,
+) -> bool {
+    style.has_predictable_termination()
+        && (!final_segment
+            || style.terminates_each_pass()
+            || (style.uses_selective_arithmetic_bypass() && next_coding_pass >= 10))
+}
+
 /// Attribute validated terminated-segment bytes to MQ or raw BYPASS coding.
 #[doc(hidden)]
 pub fn code_block_segment_byte_classes(
@@ -2253,7 +2277,8 @@ fn decode_normal_bitplanes_with_scratch_policy<
     );
     let mut byte_offset = 0usize;
     let mut coding_pass = 0u16;
-    for coding_segment in coding_segments {
+    let final_segment_index = coding_segments.len().saturating_sub(1);
+    for (segment_index, coding_segment) in coding_segments.iter().enumerate() {
         let segment_end = byte_offset + coding_segment.byte_len;
         if is_raw_coding_pass(spec.style, coding_pass) {
             let mut decoder = RawDecoder::new(&segment[byte_offset..segment_end]);
@@ -2307,7 +2332,11 @@ fn decode_normal_bitplanes_with_scratch_policy<
                 }
                 coding_pass += 1;
             }
-            if spec.style.has_predictable_termination() {
+            if mq_segment_requires_predictable_termination(
+                spec.style,
+                coding_pass,
+                segment_index == final_segment_index,
+            ) {
                 decoder.validate_predictable_termination()?;
             }
         }
@@ -2424,7 +2453,8 @@ fn decode_normal_bitplanes_with_scratch_profiled_policy<
 
     let mut byte_offset = 0usize;
     let mut coding_pass = 0u16;
-    for coding_segment in coding_segments {
+    let final_segment_index = coding_segments.len().saturating_sub(1);
+    for (segment_index, coding_segment) in coding_segments.iter().enumerate() {
         let segment_end = byte_offset + coding_segment.byte_len;
         if is_raw_coding_pass(spec.style, coding_pass) {
             let mut decoder = RawDecoder::new(&segment[byte_offset..segment_end]);
@@ -2543,7 +2573,11 @@ fn decode_normal_bitplanes_with_scratch_profiled_policy<
                 }
                 coding_pass += 1;
             }
-            if spec.style.has_predictable_termination() {
+            if mq_segment_requires_predictable_termination(
+                spec.style,
+                coding_pass,
+                segment_index == final_segment_index,
+            ) {
                 decoder.validate_predictable_termination()?;
             }
         }
@@ -4379,6 +4413,221 @@ mod tests {
                     let ceiling = *retained.get_or_insert(capacity);
                     assert!(capacity > 0 && capacity <= ceiling);
                 }
+            }
+        }
+    }
+
+    fn decode_with_backend(
+        backend: usize,
+        input: &[u8],
+        segments: &[CodeBlockSegment],
+        spec: CodeBlockDecodeSpec,
+    ) -> Result<Vec<i32>> {
+        let mut output = vec![0; spec.dimensions.coefficient_count()];
+        let mut scratch = CodeBlockDecodeScratch::new();
+        match backend {
+            0 => decode_baseline_code_block_segments_with_scratch(
+                input,
+                segments,
+                spec,
+                &mut output,
+                &mut scratch,
+            )
+            .map(|_| ()),
+            1 => decode_baseline_code_block_segments_with_packed_scratch(
+                input,
+                segments,
+                spec,
+                &mut output,
+                &mut scratch,
+            )
+            .map(|_| ()),
+            2 => decode_baseline_code_block_segments_with_sparse_scratch_outcome(
+                input,
+                segments,
+                spec,
+                &mut output,
+                &mut scratch,
+            )
+            .map(|_| ()),
+            _ => decode_baseline_code_block_segments_with_adaptive_scratch_outcome(
+                input,
+                segments,
+                spec,
+                &mut output,
+                &mut scratch,
+            )
+            .map(|_| ()),
+        }
+        .map(|()| output)
+    }
+
+    #[test]
+    fn predictable_termination_scope_follows_style_terminations() {
+        let predictable = CodeBlockStyle::PREDICTABLE_TERMINATION;
+        let bypass = CodeBlockStyle::SELECTIVE_ARITHMETIC_BYPASS;
+        let each_pass = CodeBlockStyle::TERMINATE_EACH_PASS;
+        let style = CodeBlockStyle::from_bits;
+        // Without the flag nothing is checked.
+        assert!(!mq_segment_requires_predictable_termination(
+            style(each_pass),
+            1,
+            true
+        ));
+        // A segment followed by another always ends at a style termination.
+        assert!(mq_segment_requires_predictable_termination(
+            style(predictable),
+            2,
+            false
+        ));
+        // A final segment is checked only where the style terminates its last pass.
+        assert!(!mq_segment_requires_predictable_termination(
+            style(predictable),
+            2,
+            true
+        ));
+        assert!(mq_segment_requires_predictable_termination(
+            style(predictable | each_pass),
+            2,
+            true
+        ));
+        assert!(!mq_segment_requires_predictable_termination(
+            style(predictable | bypass),
+            9,
+            true
+        ));
+        assert!(mq_segment_requires_predictable_termination(
+            style(predictable | bypass),
+            10,
+            true
+        ));
+    }
+
+    #[test]
+    fn predictable_termination_admits_an_unterminated_final_pass() {
+        // Part 1 D.4.3: an encoder may include passes up to an unterminated
+        // truncation point with any sufficient length, so the final pass of
+        // a layer-truncated code-block carries no termination to validate.
+        let (width, height) = (32, 32);
+        let dimensions = CodeBlockDimensions::new(width, height).unwrap();
+        let source = qualification_coefficients(width as usize, height as usize);
+        for base in [0, CodeBlockStyle::SELECTIVE_ARITHMETIC_BYPASS] {
+            let style = CodeBlockStyle::from_bits(base | CodeBlockStyle::PREDICTABLE_TERMINATION);
+            let mut bytes = Vec::new();
+            let mut lengths = Vec::new();
+            let encoded = encode_baseline_code_block_segments_with_scratch(
+                &source,
+                CodeBlockEncodeSpec {
+                    dimensions,
+                    subband: Subband::HighHigh,
+                    available_bitplanes: 9,
+                    code_block_style: style.bits(),
+                },
+                &mut bytes,
+                &mut lengths,
+                &mut CodeBlockEncodeScratch::new(),
+            )
+            .unwrap();
+            // The first segment's bytes run to the encoder's first termination
+            // (pass index 9 with bypass, the last pass without), far beyond the
+            // two passes declared below.
+            assert!(encoded.pass_count > 10 && lengths[0] > 64);
+            for passes in [1_u16, 2, 4] {
+                let truncated = [CodeBlockSegment {
+                    byte_len: lengths[0],
+                    coding_passes: passes,
+                }];
+                let spec = CodeBlockDecodeSpec {
+                    dimensions,
+                    available_bitplanes: 9,
+                    missing_most_significant_bitplanes: encoded.missing_bitplanes,
+                    coding_passes: passes,
+                    style,
+                    subband: Subband::HighHigh,
+                };
+                let unchecked = CodeBlockDecodeSpec {
+                    style: CodeBlockStyle::from_bits(base),
+                    ..spec
+                };
+                for backend in 0..4 {
+                    let expected =
+                        decode_with_backend(backend, &bytes[..lengths[0]], &truncated, unchecked)
+                            .unwrap();
+                    let decoded =
+                        decode_with_backend(backend, &bytes[..lengths[0]], &truncated, spec)
+                            .unwrap_or_else(|error| {
+                                panic!(
+                                    "backend {backend}, style {style:?}, passes {passes}: {error:?}"
+                                )
+                            });
+                    assert_eq!(decoded, expected, "backend {backend}, style {style:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn predictable_termination_refuses_trailing_bytes_at_style_terminations() {
+        const UNREAD: Tier1Error = Tier1Error::MalformedBitstream {
+            reason: "predictable MQ termination left more than two unread code-block bytes",
+        };
+        let (width, height) = (32, 32);
+        let dimensions = CodeBlockDimensions::new(width, height).unwrap();
+        let source = qualification_coefficients(width as usize, height as usize);
+        // (style, index of the segment that receives trailing bytes); the
+        // last two cases are final segments whose last pass the style
+        // terminates.
+        let bypass =
+            CodeBlockStyle::SELECTIVE_ARITHMETIC_BYPASS | CodeBlockStyle::PREDICTABLE_TERMINATION;
+        let each_pass =
+            CodeBlockStyle::TERMINATE_EACH_PASS | CodeBlockStyle::PREDICTABLE_TERMINATION;
+        for (style_bits, damaged_first) in [(bypass, true), (bypass, false), (each_pass, false)] {
+            let style = CodeBlockStyle::from_bits(style_bits);
+            let mut bytes = Vec::new();
+            let mut lengths = Vec::new();
+            let encoded = encode_baseline_code_block_segments_with_scratch(
+                &source,
+                CodeBlockEncodeSpec {
+                    dimensions,
+                    subband: Subband::HighHigh,
+                    available_bitplanes: 9,
+                    code_block_style: style.bits(),
+                },
+                &mut bytes,
+                &mut lengths,
+                &mut CodeBlockEncodeScratch::new(),
+            )
+            .unwrap();
+            let spec = CodeBlockDecodeSpec {
+                dimensions,
+                available_bitplanes: 9,
+                missing_most_significant_bitplanes: encoded.missing_bitplanes,
+                coding_passes: encoded.pass_count,
+                style,
+                subband: Subband::HighHigh,
+            };
+            let segments = segment_descriptors(style, &lengths, encoded.pass_count);
+            let damaged_index = if damaged_first { 0 } else { segments.len() - 1 };
+            assert!(segments.len() > 1);
+            // Every full encode ends with a cleanup pass, so the final
+            // segment is arithmetic-coded in each case.
+            assert!((encoded.pass_count - 1).is_multiple_of(3));
+            let insert_at = lengths[..=damaged_index].iter().sum::<usize>();
+            let mut damaged = bytes.clone();
+            damaged.splice(insert_at..insert_at, [0x5a; 8]);
+            let mut damaged_segments = segments.clone();
+            damaged_segments[damaged_index].byte_len += 8;
+            for backend in 0..4 {
+                assert_eq!(
+                    decode_with_backend(backend, &bytes, &segments, spec).unwrap(),
+                    source,
+                    "backend {backend}, style {style:?}"
+                );
+                assert_eq!(
+                    decode_with_backend(backend, &damaged, &damaged_segments, spec),
+                    Err(UNREAD),
+                    "backend {backend}, style {style:?}, segment {damaged_index}"
+                );
             }
         }
     }

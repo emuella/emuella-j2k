@@ -32,7 +32,15 @@ The MQ coder keeps the probability-state index and most-probable symbol as
 separate fields. The 47 probability estimates are the normative values from
 Table C.2. Encoder and decoder control flow follows the Annex C register
 procedures, including byte stuffing, carry propagation, ordinary flushing,
-and predictable termination. Output buffering owns an explicit pending byte,
+and predictable termination. The decoder checks predictable termination only
+where the code-block style makes the encoder terminate: at the end of every
+arithmetic-coded segment that another segment follows, and at the end of the
+last one only when the style terminates its final pass (termination on each
+coding pass, or a cleanup pass from the fourth bit-plane under selective
+arithmetic coding bypass). ISO/IEC 15444-1:2024 D.4.3 lets an encoder include
+an unterminated pass with any length sufficient for decoding, so a code-block
+that a quality layer truncates there carries no termination to check. Output
+buffering owns an explicit pending byte,
 so termination never depends on inspecting or removing a byte already placed
 in the caller's output vector. Past the common most-probable-symbol case, the
 encoder computes the same register and state updates without branches, and it

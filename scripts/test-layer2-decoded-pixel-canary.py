@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 from pathlib import Path
 import sys
@@ -49,6 +50,7 @@ class ContractTests(unittest.TestCase):
                 {"path": "files/input.j2k"},
                 {"path": "files/reference.pgx"},
                 {"path": "files/reduced-reference.pgx"},
+                {"path": "files/component-2.pgx"},
             ]
         }
         self.suite = {
@@ -60,6 +62,9 @@ class ContractTests(unittest.TestCase):
                 "cases": [
                     {
                         "id": runner.DEFAULT_CASE,
+                        "compliance_class": "0",
+                        "profile": 0,
+                        "decoder": "J2K",
                         "input": "files/input.j2k",
                         "reference": "files/reference.pgx",
                         "component": 0,
@@ -70,11 +75,30 @@ class ContractTests(unittest.TestCase):
                         "signed": False,
                         "peak_error_limit": 0,
                         "mean_squared_error_limit": 0.0,
-                    }
+                    },
+                    {
+                        "id": "project-authored/class1/component-2",
+                        "compliance_class": "1",
+                        "profile": 0,
+                        "decoder": "J2K",
+                        "input": "files/input.j2k",
+                        "reference": "files/component-2.pgx",
+                        "component": 2,
+                        "resolution_reduction": 0,
+                        "width": 2,
+                        "height": 2,
+                        "bits_per_sample": 8,
+                        "signed": False,
+                        "peak_error_limit": 1,
+                        "mean_squared_error_limit": 0.5,
+                    },
                 ],
                 "choice_groups": [
                     {
                         "id": "project-authored/choice",
+                        "compliance_class": "0",
+                        "profile": 0,
+                        "decoder": "J2K",
                         "input": "files/input.j2k",
                         "minimum_passing_alternatives": 1,
                         "alternatives": [
@@ -217,28 +241,85 @@ class ContractTests(unittest.TestCase):
                 self.suite, self.inventory, self.lock, "project-authored/choice"
             )
         group["minimum_passing_alternatives"] = 1
-        group["alternatives"][0]["resolution_reduction"] = 2
+        group["alternatives"][0]["resolution_reduction"] = 5
+        selection = runner.load_comparison_selection(
+            self.suite, self.inventory, self.lock, "project-authored/choice"
+        )
+        self.assertEqual(selection.alternatives[0].resolution_reduction, 5)
+        group["alternatives"][0]["resolution_reduction"] = 6
         with self.assertRaisesRegex(runner.RunnerError, "supported integer range"):
             runner.load_comparison_selection(
                 self.suite, self.inventory, self.lock, "project-authored/choice"
             )
 
 
+    def test_selects_records_by_class_profile_and_decoder(self) -> None:
+        class0 = runner.load_matching_selections(
+            self.suite, self.inventory, self.lock, "0", 0, "J2K"
+        )
+        self.assertEqual(
+            [selection.id for selection in class0],
+            [runner.DEFAULT_CASE, "project-authored/choice"],
+        )
+        self.assertFalse(any(case.all_components for case in class0[0].alternatives))
+        class1 = runner.load_matching_selections(
+            self.suite, self.inventory, self.lock, "1", 0, "J2K"
+        )
+        self.assertEqual(
+            [selection.id for selection in class1], ["project-authored/class1/component-2"]
+        )
+        self.assertTrue(class1[0].alternatives[0].all_components)
+        self.assertEqual(class1[0].alternatives[0].component, 2)
+        for scope in (("1", 1, "J2K"), ("1", 0, "HTJ2K"), ("1HF", 1, "J2K")):
+            with self.assertRaisesRegex(runner.RunnerError, "has no Class"):
+                runner.load_matching_selections(
+                    self.suite, self.inventory, self.lock, *scope
+                )
+
+    def test_rejects_records_outside_their_class_semantics(self) -> None:
+        plan = self.suite["decoded_pixel_comparison"]
+        mutations = (
+            (lambda: plan["cases"][0].__setitem__("component", 1), "first codestream component"),
+            (lambda: plan["cases"][1].__setitem__("output_window", True), "whole components"),
+            (lambda: plan["choice_groups"][0].__setitem__("compliance_class", "1"), "only to Class 0"),
+            (lambda: plan["cases"][1].__setitem__("compliance_class", "1HF"), "outside Profile 1"),
+            (lambda: plan["cases"][1].__setitem__("compliance_class", 1), "unknown compliance class"),
+            (lambda: plan["cases"][1].__setitem__("profile", True), "supported integer range"),
+            (lambda: plan["cases"][1].__setitem__("profile", 2), "supported integer range"),
+            (lambda: plan["cases"][1].__setitem__("decoder", "JPH"), "unknown decoder family"),
+            (lambda: plan["cases"][1].pop("decoder"), "unknown decoder family"),
+            (lambda: plan["cases"][1].__setitem__("id", runner.DEFAULT_CASE), "repeats a case"),
+        )
+        pristine = copy.deepcopy(self.suite)
+        for mutate, expected in mutations:
+            with self.subTest(expected=expected):
+                self.suite = copy.deepcopy(pristine)
+                plan = self.suite["decoded_pixel_comparison"]
+                mutate()
+                with self.assertRaisesRegex(runner.RunnerError, expected):
+                    runner.load_matching_selections(
+                        self.suite, self.inventory, self.lock, "0", 0, "J2K"
+                    )
+
 class WorkerTests(unittest.TestCase):
     def test_accepts_only_factual_aggregate_record(self) -> None:
-        result = runner.parse_worker_output(
-            "component=0 width=2 height=2 samples=4 peak_error=0 "
-            "mean_squared_error=0 peak_error_limit=0 "
-            "mean_squared_error_limit=0 passed=true",
-            comparison_case(),
+        record = (
+            "component=0 route=general-part1 width=2 height=2 samples=4 "
+            "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
+            "mean_squared_error_limit=0 passed=true"
         )
+        result = runner.parse_worker_output(record, comparison_case())
         self.assertTrue(result.passed)
+        self.assertEqual(result.route, "general-part1")
+        with self.assertRaisesRegex(runner.RunnerError, "unexpected aggregate"):
+            runner.parse_worker_output(record + " payload=forbidden", comparison_case())
         with self.assertRaisesRegex(runner.RunnerError, "unexpected aggregate"):
             runner.parse_worker_output(
-                "component=0 width=2 height=2 samples=4 peak_error=0 "
-                "mean_squared_error=0 peak_error_limit=0 "
-                "mean_squared_error_limit=0 passed=true payload=forbidden",
-                comparison_case(),
+                record.replace("route=general-part1 ", ""), comparison_case()
+            )
+        with self.assertRaisesRegex(runner.RunnerError, "unknown decode route"):
+            runner.parse_worker_output(
+                record.replace("general-part1", "oracle"), comparison_case()
             )
 
     def test_worker_isolated_with_finite_timeout(self) -> None:
@@ -254,8 +335,11 @@ class WorkerTests(unittest.TestCase):
 
                     if "timeout.j2k" in sys.argv[2]:
                         time.sleep(2)
-                    print("component=0 width=2 height=2 samples=4 peak_error=0 "
-                          "mean_squared_error=0 peak_error_limit=0 "
+                    # Report the route by whether every component was decoded.
+                    route = ("general-part1" if "--all-components" in sys.argv
+                             else "profile-scoped")
+                    print(f"component=0 route={route} width=2 height=2 samples=4 "
+                          "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
                           "mean_squared_error_limit=0 passed=true")
                     """
                 ),
@@ -265,9 +349,63 @@ class WorkerTests(unittest.TestCase):
             case = comparison_case()
             result = runner.run_case(codec, root, case, 0.5)
             self.assertTrue(result.passed)
+            self.assertEqual(result.route, "profile-scoped")
+            class1 = runner.dataclasses.replace(case, compliance_class="1")
+            self.assertEqual(runner.run_case(codec, root, class1, 0.5).route, "general-part1")
             timed = runner.dataclasses.replace(case, input="files/timeout.j2k")
             with self.assertRaisesRegex(runner.RunnerError, "finite timeout"):
                 runner.run_case(codec, root, timed, 0.1)
+
+
+class SelectionTests(unittest.TestCase):
+    def test_verdicts_distinguish_pass_fail_and_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            codec = root / "fake-codec"
+            codec.write_text(
+                textwrap.dedent(
+                    """\
+                    #!/usr/bin/env python3
+                    import sys
+
+                    name = sys.argv[2]
+                    if "error" in name:
+                        print("emuella-j2k: decode failed: fixture", file=sys.stderr)
+                        raise SystemExit(2)
+                    peak = 3 if "fail" in name else 0
+                    passed = peak == 0
+                    print(f"component=0 route=general-part1 width=2 height=2 "
+                          f"samples=4 peak_error={peak} mean_squared_error=0 "
+                          "peak_error_limit=0 mean_squared_error_limit=0 "
+                          f"passed={str(passed).lower()}")
+                    raise SystemExit(0 if passed else 2)
+                    """
+                ),
+                encoding="utf-8",
+            )
+            codec.chmod(0o755)
+            case = comparison_case()
+
+            def outcome(*inputs: str, minimum: int = 1) -> runner.SelectionOutcome:
+                alternatives = tuple(
+                    runner.dataclasses.replace(case, id=name, input=f"files/{name}.j2k")
+                    for name in inputs
+                )
+                selection = runner.ComparisonSelection(
+                    "fixture", minimum, alternatives, len(alternatives) > 1
+                )
+                return runner.run_selection(codec, root, selection, 5.0)
+
+            self.assertEqual(outcome("pass").verdict, "pass")
+            self.assertEqual(outcome("fail").verdict, "fail")
+            self.assertEqual(outcome("error").verdict, "error")
+            group = outcome("error", "fail", "pass", "unreached")
+            self.assertEqual(group.verdict, "pass")
+            self.assertEqual(
+                [attempted.id for attempted, _ in group.attempted], ["fail", "pass"]
+            )
+            self.assertEqual([failed.id for failed, _ in group.failures], ["error"])
+            self.assertEqual(outcome("pass", "fail", minimum=2).verdict, "fail")
 
 
 if __name__ == "__main__":

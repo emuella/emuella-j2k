@@ -280,7 +280,8 @@ the repository.
 
 #### Bounded DS0 result
 
-The locked `layer2/conformance-jpeg-2000` suite revision 20 and
+The locked `layer2/conformance-jpeg-2000` suite revision 23 (first qualified
+at revision 20) and
 `jpeg-2000/conformance@15444-4-2024-ed4` pack qualify all sixteen selected
 Profile-0/Class-0 `M_MAGB=18` HTONLY points. The report-all aggregate is
 16 qualified, 0 rejected and 2 HTMIX not applicable. This is the selected
@@ -576,16 +577,39 @@ project-authored fixtures and do not open the protected pack.
 
 ### Decoded-pixel canary
 
-The original Part 1 decoded-pixel Layer 2 journey consumes a catalogue-owned
-`decoded_pixel_comparison` scalar case or choice group. Scalar cases bind one
+The Part 1 decoded-pixel Layer 2 journey consumes catalogue-owned
+`decoded_pixel_comparison` scalar cases and choice groups. Scalar cases bind one
 codestream to one PGX component reference. A choice group binds one codestream
 to alternative output contracts and declares how many alternatives must pass.
+The runner selects either one record by ID (`--case`, by default the P0.01
+canary) or every record of one Part 4 compliance class, Part 1 profile and
+decoder family, read from the records' `compliance_class`, `profile` and
+`decoder` fields rather than from ID text:
 
 ```sh
 cargo build -p emuella-j2k-cli
 python3 scripts/run-layer2-decoded-pixel-canary.py \
   --testdata /path/to/emuella-testdata
+python3 scripts/run-layer2-decoded-pixel-canary.py \
+  --testdata /path/to/emuella-testdata \
+  --compliance-class 1 --profile 0 --decoder J2K
 ```
+
+Class 0 records compare the first codestream component (ISO/IEC 15444-4:2024,
+B.2.3.1.2 and B.2.5), so the worker requests component 0 alone. Class 1 and
+Class 1HF records compare the decoded image component after any inverse ICT or
+RCT the codestream signals (B.2.5), so the worker decodes every component with
+`--all-components` and compares the listed one. The runner refuses a Class 0
+record for another component, a windowed Class 1 or Class 1HF record, a choice
+group outside Class 0 and Class 1HF outside Profile 1. Each attempted
+comparison prints its record, input and reference identities, the decode route
+that served it, its aggregates and pass state; a comparison the codec cannot
+execute prints a typed diagnostic, and each record ends with a
+`pass`, `fail` or `error` verdict. A selection exits zero only when every
+selected record passes. A Profile-1 claim at Class 0 or Class 1 also needs every
+Profile-0 record of that class (C.2.2.1 and C.2.4.1), and Class 1HF is Class 1
+with a higher bit-plane guarantee (A.2), so a class claim combines the runs it
+depends on.
 
 The outer runner applies the same pinned checkout, inventory, complete-tree,
 and executable-snapshot checks as the inspection runner. It invokes one Rust
@@ -594,10 +618,12 @@ worker decodes the selected component and output window at the declared
 resolution reduction, parses the PGX reference with
 project-authored code, and compares logical samples in memory. Output-window
 origins are expressed in the selected output resolution and converted through
-checked arithmetic at the worker boundary. Its output is restricted to case
-and alternative identities, dimensions, sample count, peak absolute error,
-mean squared error, limits, and pass/fail state; input, reference, and decoded
-pixel payloads are neither persisted nor printed.
+checked arithmetic at the worker boundary. Its output is restricted to the
+compared component, the decode route, dimensions, sample count, peak absolute
+error, mean squared error, limits, and pass/fail state; input, reference, and
+decoded pixel payloads are neither persisted nor printed. The route is
+`partial-profile-scoped` for a reduced or windowed request, and otherwise the
+full-image route that `emuella_j2k_core::decode_with_route` reports.
 
 ISO/IEC 15444-4:2024, published conformance-testing authority, Annex B, B.2,
 PDF pages 23–28, defines the logical-output preparation and the inclusive peak
@@ -620,8 +646,8 @@ native ROI windows, as documented in the HTJ2K DS0 section above. Neither
 result transfers admission to the other coding mode or promises both choice
 alternatives, general full-image decode or rendered output.
 
-Scalar cases admit zero through three discarded resolution levels; choice-group
-alternatives remain bounded to zero or one. P0.14 exercises the two-level
+Scalar cases and choice-group alternatives admit zero through five discarded
+resolution levels. P0.14 exercises the two-level
 boundary: the single-tile unsigned 8-bit codestream signals a reversible MCT
 and five reversible 5/3 decomposition levels, while the component-mode oracle
 selects transformed component 0 before inverse RCT. The decoder reconstructs
@@ -682,6 +708,27 @@ B.2.6–B.2.6.1, PDF pages 26–27. P0.16's component-0 reference and exact limi
 are defined by Annex C, C.2.1 and Table C.1, PDF page 31. The reviewed
 transcription was retrieval revision
 `725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7`.
+
+#### Part 1 J2K class results
+
+P3 increment 6 ran every Part 1 J2K record of suite revision 23 through the
+public decoder. The per-record identities, routes, aggregates and verdicts,
+with the exact codec and catalogue revisions, are in emuella-j2k pull
+request 173. In summary:
+
+| Class and profile | Records passing | Claim |
+|---|---|---|
+| Class 0, Profile 0 | All 16 | Claimed; routes and outputs unchanged |
+| Class 0, Profile 1 | P1.01 and P1.07 of 7 | Not claimed: P1.02, P1.03, P1.05 and P1.06 need reduced, and P1.04 reduced or windowed, decode of inputs that only the general path admits |
+| Class 1, Profile 0 | 32 of 35 | Not claimed: the three P0.08 components need a one-level reduction of a general-path input |
+| Class 1, Profile 1 | All 17 | Not claimed until Class 1 Profile 0 passes |
+| Class 1HF, Profile 1, J2K | All 3 | Not claimed until Class 1 passes |
+
+The general path served every passing Class 1 Profile 1 record and the
+passing Class 0 Profile 1 records. The existing profile-scoped and named
+routes still serve the Class 0 Profile 0 records, and serve the Class 1HF
+records and nine of the Class 1 Profile 0 records with every component
+decoded. The two HTJ2K Class 1HF records belong to HTJ2K qualification.
 
 ### Mapped JP2 presentation
 

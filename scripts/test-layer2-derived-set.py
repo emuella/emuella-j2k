@@ -57,6 +57,9 @@ def fixture_contract() -> tuple[runner.common.Lock, dict, dict]:
         "cases": [
             {
                 "id": "reference/scalar",
+                "compliance_class": "0",
+                "profile": 0,
+                "decoder": "J2K",
                 "input": "files/reference-input.j2k",
                 "reference": "files/reference.pgx",
                 "component": 0,
@@ -72,6 +75,9 @@ def fixture_contract() -> tuple[runner.common.Lock, dict, dict]:
         "choice_groups": [
             {
                 "id": "reference/choice",
+                "compliance_class": "0",
+                "profile": 0,
+                "decoder": "J2K",
                 "input": "files/reference-input.j2k",
                 "minimum_passing_alternatives": 1,
                 "alternatives": [
@@ -334,7 +340,7 @@ class WorkerAndAggregationTests(unittest.TestCase):
                     raise SystemExit(2)
                 peak = 3 if input_name == "reject.j2k" else 0
                 passed = peak == 0
-                print(f"component=0 width=2 height=2 samples=4 peak_error={peak} "
+                print(f"component=0 route=profile-scoped width=2 height=2 samples=4 peak_error={peak} "
                       "mean_squared_error=0 peak_error_limit=0 "
                       f"mean_squared_error_limit=0 passed={str(passed).lower()}")
                 raise SystemExit(0 if passed else 2)
@@ -370,7 +376,7 @@ class WorkerAndAggregationTests(unittest.TestCase):
 
     def test_output_has_deterministic_identity_diagnostic_and_aggregates(self) -> None:
         case = self.derived_case("pass.j2k")
-        result = runner.canary.ComparisonResult(0, 2, 2, 4, 0, 0.0, 0, 0.0, True)
+        result = runner.canary.ComparisonResult(0, 2, 2, 4, 0, 0.0, 0, 0.0, True, "profile-scoped")
         outcome = runner.CaseOutcome(case, "qualified", "in limit", (("scalar", result),))
         output = io.StringIO()
         with mock.patch("sys.stdout", output):

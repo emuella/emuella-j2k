@@ -13,6 +13,52 @@ pub enum NativePackingRoute {
     GenericInterleaved,
 }
 
+/// Route of the established full-decode order that produced an image.
+///
+/// [`decode`] tries the bounded JP2 and HTJ2K routes, then the named Part 1
+/// component routes, then the profile-scoped cascade, and only then the
+/// general Part 1 path. This names which of them returned the image, for
+/// qualification records; it does not change admission or output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeRoute {
+    Jp2Presentation,
+    Jp2HighPrecisionGreyscale,
+    Jp2Sycc420,
+    AlgorithmicHtj2k,
+    Part1P0_13HighComponentProgression,
+    Part1P0_10SubsampledReversibleMct,
+    ProfileScoped,
+    GeneralPart1,
+}
+
+impl DecodeRoute {
+    /// Stable lowercase name for records and logs.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Jp2Presentation => "jp2-presentation",
+            Self::Jp2HighPrecisionGreyscale => "jp2-high-precision-greyscale",
+            Self::Jp2Sycc420 => "jp2-sycc-420",
+            Self::AlgorithmicHtj2k => "algorithmic-htj2k",
+            Self::Part1P0_13HighComponentProgression => "part1-p0-13-high-component-progression",
+            Self::Part1P0_10SubsampledReversibleMct => "part1-p0-10-subsampled-reversible-mct",
+            Self::ProfileScoped => "profile-scoped",
+            Self::GeneralPart1 => "general-part1",
+        }
+    }
+}
+
+/// [`decode`] that also reports which route produced the image.
+///
+/// The request is admitted and decoded exactly as [`decode`] would, and the
+/// image is the same.
+///
+/// # Errors
+/// Returns the error [`decode`] returns for the same input and options.
+pub fn decode_with_route(input: &[u8], options: &DecodeOptions) -> Result<(Image, DecodeRoute)> {
+    decode_impl_routed(input, options, None)
+}
+
 /// One-worker full-core stage observation. Detailed checked Tier-1 operations
 /// are unavailable here; the codestream's separate checked profiler retains them.
 #[derive(Debug, Default)]

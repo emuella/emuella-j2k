@@ -2,8 +2,8 @@ use super::{
     ArithmeticDecoder, ArithmeticDecoderContext, CONTEXT_COUNT, CodeBlockDecodeSpec,
     CodeBlockSegment, CodingPass, CoefficientReconstruction, Neighborhood, RawDecoder, Result,
     Tier1Error, coding_pass_for_index, decode_segmentation_symbol, is_raw_coding_pass,
-    reset_arithmetic_contexts, sign_context, sign_contribution, validate_bitplane_pass_count,
-    zero_coding_context,
+    mq_segment_requires_predictable_termination, reset_arithmetic_contexts, sign_context,
+    sign_contribution, validate_bitplane_pass_count, zero_coding_context,
 };
 use alloc::vec::Vec;
 use core::mem::size_of;
@@ -322,7 +322,8 @@ fn decode_with_policy<
     let mut context = scratch.prepare::<SPARSE, VERTICAL_CAUSAL>(spec);
     let mut byte_offset = 0usize;
     let mut coding_pass = 0u16;
-    for coding_segment in coding_segments {
+    let final_segment_index = coding_segments.len().saturating_sub(1);
+    for (segment_index, coding_segment) in coding_segments.iter().enumerate() {
         let segment_end = byte_offset + coding_segment.byte_len;
         if is_raw_coding_pass(spec.style, coding_pass) {
             let mut decoder = RawDecoder::new(&segment[byte_offset..segment_end]);
@@ -382,7 +383,11 @@ fn decode_with_policy<
                 }
                 coding_pass += 1;
             }
-            if spec.style.has_predictable_termination() {
+            if mq_segment_requires_predictable_termination(
+                spec.style,
+                coding_pass,
+                segment_index == final_segment_index,
+            ) {
                 decoder.validate_predictable_termination()?;
             }
         }
