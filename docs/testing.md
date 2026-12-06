@@ -728,7 +728,7 @@ The general path served every passing Class 1 Profile 1 record and the
 passing Class 0 Profile 1 records. The existing profile-scoped and named
 routes still serve the Class 0 Profile 0 records, and serve the Class 1HF
 records and nine of the Class 1 Profile 0 records with every component
-decoded. The two HTJ2K Class 1HF records belong to HTJ2K qualification.
+decoded. The three HTJ2K Class 1HF records belong to HTJ2K qualification.
 
 ### Mapped JP2 presentation
 

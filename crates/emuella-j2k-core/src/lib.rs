@@ -17,6 +17,7 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
@@ -6849,6 +6850,15 @@ impl IncrementalDecoder {
 ///     Err(J2kError::TruncatedInput { needed: 1, remaining: 0 })));
 /// ```
 pub fn inspect(input: &[u8], options: &InspectOptions) -> Result<Metadata> {
+    inspect_with_general_part1(input, options).map(|(metadata, _)| metadata)
+}
+
+/// [`inspect`], also returning what support classification learned about the
+/// general Part 1 admission, so that a decode admits a codestream once.
+fn inspect_with_general_part1(
+    input: &[u8],
+    options: &InspectOptions,
+) -> Result<(Metadata, GeneralPart1Inspection)> {
     if input.is_empty() {
         return Err(J2kError::TruncatedInput {
             needed: 1,
@@ -6856,7 +6866,7 @@ pub fn inspect(input: &[u8], options: &InspectOptions) -> Result<Metadata> {
         });
     }
     let maximum = options.limits.lowered_max_output_samples()?;
-    let metadata = inspect_metadata(input, options)?;
+    let (metadata, general) = inspect_metadata(input, options)?;
     if let Some(maximum) = maximum {
         // The smallest full decode: every component at full resolution on its
         // own sampled grid. Rendered output can need more; decode checks that.
@@ -6870,10 +6880,13 @@ pub fn inspect(input: &[u8], options: &InspectOptions) -> Result<Metadata> {
         )?;
         check_output_sample_limit(requested, maximum)?;
     }
-    Ok(metadata)
+    Ok((metadata, general))
 }
 
-fn inspect_metadata(input: &[u8], options: &InspectOptions) -> Result<Metadata> {
+fn inspect_metadata(
+    input: &[u8],
+    options: &InspectOptions,
+) -> Result<(Metadata, GeneralPart1Inspection)> {
     if input.starts_with(&[0xff, 0x4f]) {
         let codestream = codestream::parse(input).map_err(map_codestream_error)?;
         #[cfg(feature = "std")]
@@ -6884,6 +6897,71 @@ fn inspect_metadata(input: &[u8], options: &InspectOptions) -> Result<Metadata> 
 
     let container = container::parse(input).map_err(map_container_error)?;
     metadata_from_container(input, container, options)
+        .map(|metadata| (metadata, GeneralPart1Inspection::NotAttempted))
+}
+
+/// What support classification learned about the general Part 1 admission
+/// of a raw codestream.
+enum GeneralPart1Inspection {
+    /// Classification ended before the general admission, or the input is
+    /// not a raw codestream.
+    NotAttempted,
+    /// The general admission refused the codestream.
+    Refused,
+    /// The general admission accepted the codestream; its parse and
+    /// admission are kept for the decode.
+    Admitted(Box<(codestream::Codestream, codestream::GeneralPart1Admission)>),
+}
+
+impl GeneralPart1Inspection {
+    /// The admitted codestream and its admission, admitting it here only
+    /// when inspection did not.
+    fn into_admitted(
+        self,
+        input: &[u8],
+    ) -> Result<Option<(codestream::Codestream, codestream::GeneralPart1Admission)>> {
+        match self {
+            Self::Admitted(admitted) => Ok(Some(*admitted)),
+            Self::Refused => Ok(None),
+            Self::NotAttempted => {
+                let parsed = codestream::parse(input).map_err(map_codestream_error)?;
+                Ok(admit_general_part1_codestream(input, &parsed)
+                    .map(|admission| (parsed, admission)))
+            }
+        }
+    }
+
+    /// Whether the general admission accepts the codestream, admitting it
+    /// here only when inspection did not.
+    fn admits(&self, input: &[u8]) -> Result<bool> {
+        match self {
+            Self::Admitted(_) => Ok(true),
+            Self::Refused => Ok(false),
+            Self::NotAttempted => {
+                let parsed = codestream::parse(input).map_err(map_codestream_error)?;
+                Ok(admit_general_part1_codestream(input, &parsed).is_some())
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// General Part 1 admissions resolved on this thread, so that tests can
+    /// check that one request admits a codestream at most once.
+    static GENERAL_PART1_ADMISSIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// The complete general Part 1 admission of `parsed`, or `None` when the
+/// general path refuses it. Every admission the core resolves goes through
+/// here.
+fn admit_general_part1_codestream(
+    input: &[u8],
+    parsed: &codestream::Codestream,
+) -> Option<codestream::GeneralPart1Admission> {
+    #[cfg(all(test, feature = "std"))]
+    GENERAL_PART1_ADMISSIONS.with(|count| count.set(count.get() + 1));
+    codestream::plan_general_part1_codestream(input, parsed).ok()
 }
 
 /// How a request's output samples are counted against [`DecodeLimits`].
@@ -6900,20 +6978,20 @@ enum OutputSampleMeasure<'a> {
 ///
 /// This reads headers only. It runs before any route prepares packet state or
 /// allocates output, and is a no-op for the default (built-in) budget.
-fn enforce_decode_limits(input: &[u8], options: &DecodeOptions) -> Result<()> {
+/// `metadata` is the default inspection of `input`.
+fn enforce_decode_limits(input: &[u8], metadata: &Metadata, options: &DecodeOptions) -> Result<()> {
     let Some(maximum) = options.limits.lowered_max_output_samples()? else {
         return Ok(());
     };
-    let metadata = inspect(input, &InspectOptions::default())?;
     let measure = match options.mode {
         DecodeMode::Components => OutputSampleMeasure::Native(&options.requested_components),
         DecodeMode::Rendered => OutputSampleMeasure::Rendered {
-            channels: jp2_presentation::for_request(input, &metadata, options)?.map_or(0, |plan| {
+            channels: jp2_presentation::for_request(input, metadata, options)?.map_or(0, |plan| {
                 plan.shape(options.target_layout).output_components
             }),
         },
     };
-    let requested = requested_output_samples(input, &metadata, measure, None, None, 0)?;
+    let requested = requested_output_samples(input, metadata, measure, None, None, 0)?;
     check_output_sample_limit(requested, maximum)
 }
 
@@ -7112,13 +7190,13 @@ fn decode_impl_routed(
     }
     validate_max_quality_layers(options.mode, options.max_quality_layers)?;
 
-    let metadata = inspect(input, &InspectOptions::default())?;
+    let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     validate_max_quality_layer_profile(input, &metadata, options)?;
     requested_codestream_component_indices(input, &metadata, &options.requested_components)?;
     if options.allow_best_effort_backend_decode {
         validate_native_best_effort_decode_request(&metadata)?;
     }
-    enforce_decode_limits(input, options)?;
+    enforce_decode_limits(input, &metadata, options)?;
     if let Some(plan) = jp2_presentation::for_request(input, &metadata, options)? {
         return plan
             .decode(options)
@@ -7153,7 +7231,7 @@ fn decode_impl_routed(
     if let Some(image) = decode_owned_baseline(input, &metadata, options, timings)? {
         return Ok((image, DecodeRoute::ProfileScoped));
     }
-    if let Some(image) = decode_general_part1(input, &metadata, options)? {
+    if let Some(image) = decode_general_part1(input, &metadata, options, general)? {
         return Ok((image, DecodeRoute::GeneralPart1));
     }
 
@@ -7171,14 +7249,14 @@ fn decode_general_part1(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
+    general: GeneralPart1Inspection,
 ) -> Result<Option<Image>> {
     if metadata.format != InputFormat::J2kCodestream || options.mode != DecodeMode::Components {
         return Ok(None);
     }
-    // Parse and admit once for this route; the admission plan then drives
-    // the decode. Inspection, which runs first, still admits on its own.
-    let parsed = codestream::parse(input).map_err(map_codestream_error)?;
-    let Ok(admission) = codestream::plan_general_part1_codestream(input, &parsed) else {
+    // Inspection, which every decode runs first, usually resolved the
+    // admission already; the decode then reuses its parse and admission.
+    let Some((parsed, admission)) = general.into_admitted(input)? else {
         return Ok(None);
     };
     let indices =
@@ -7200,12 +7278,12 @@ fn general_part1_component_decode_is_available(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
+    general: &GeneralPart1Inspection,
 ) -> Result<bool> {
     if metadata.format != InputFormat::J2kCodestream || options.mode != DecodeMode::Components {
         return Ok(false);
     }
-    let parsed = codestream::parse(input).map_err(map_codestream_error)?;
-    Ok(codestream::is_general_part1_codestream(input, &parsed))
+    general.admits(input)
 }
 
 /// Decode the supported algorithmic HTJ2K profile with caller-retained block
@@ -7227,7 +7305,7 @@ pub fn decode_htj2k_with_workspace(
         });
     }
     let metadata = inspect(input, &InspectOptions::default())?;
-    enforce_decode_limits(input, options)?;
+    enforce_decode_limits(input, &metadata, options)?;
     let native_component_grid =
         validate_htj2k_native_component_grid_request(input, &metadata, options)?;
     if let Some(image) = ht_high_component::decode(input, options, workspace)? {
@@ -7280,7 +7358,7 @@ pub fn decode_htj2k_cleanup_vlc_output_probe_with_workspace(
     if options.allow_best_effort_backend_decode {
         validate_native_best_effort_decode_request(&metadata)?;
     }
-    enforce_decode_limits(input, options)?;
+    enforce_decode_limits(input, &metadata, options)?;
     reject_unsupported_rendered_projection(input, &metadata, options)?;
     decode_htj2k_cleanup_vlc_output_probe_from_metadata(input, &metadata, workspace)
 }
@@ -7313,13 +7391,13 @@ pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape
     }
     validate_max_quality_layers(options.mode, options.max_quality_layers)?;
 
-    let metadata = inspect(input, &InspectOptions::default())?;
+    let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     validate_max_quality_layer_profile(input, &metadata, options)?;
     requested_codestream_component_indices(input, &metadata, &options.requested_components)?;
     if options.allow_best_effort_backend_decode {
         validate_native_best_effort_decode_request(&metadata)?;
     }
-    enforce_decode_limits(input, options)?;
+    enforce_decode_limits(input, &metadata, options)?;
     if let Some(plan) = jp2_presentation::for_request(input, &metadata, options)? {
         return Ok(plan.shape(options.target_layout));
     }
@@ -7362,9 +7440,11 @@ pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape
     let _native_component_grid =
         validate_htj2k_native_component_grid_request(input, &metadata, options)?;
 
-    require_native_full_decode_coverage(input, &metadata, options)?;
+    require_native_full_decode_coverage(input, &metadata, options, &general)?;
 
-    if let Some(shape) = general_part1_mixed_format_decode_shape(input, &metadata, options)? {
+    if let Some(shape) =
+        general_part1_mixed_format_decode_shape(input, &metadata, options, &general)?
+    {
         return Ok(shape);
     }
     decode_shape_from_metadata(&metadata, options)
@@ -7379,9 +7459,10 @@ fn general_part1_mixed_format_decode_shape(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
+    general: &GeneralPart1Inspection,
 ) -> Result<Option<DecodeShape>> {
     if metadata.image.is_some()
-        || !general_part1_component_decode_is_available(input, metadata, options)?
+        || !general_part1_component_decode_is_available(input, metadata, options, general)?
     {
         return Ok(None);
     }
@@ -8429,9 +8510,10 @@ fn require_native_full_decode_coverage(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
+    general: &GeneralPart1Inspection,
 ) -> Result<()> {
     if native_full_decode_is_available(input, metadata)?
-        || general_part1_component_decode_is_available(input, metadata, options)?
+        || general_part1_component_decode_is_available(input, metadata, options, general)?
     {
         return Ok(());
     }
@@ -9116,6 +9198,7 @@ pub fn decode_into_with_workspace(
     let expected_shape = decode_shape(input, &owned_options)?;
     let expected_info = expected_shape.image_info()?;
     let metadata = inspect(input, &InspectOptions::default())?;
+    refuse_mixed_format_caller_output(input, &metadata, &owned_options)?;
     let native_component_info =
         validate_htj2k_native_component_grid_request(input, &metadata, &owned_options)?;
     if let Some(component_info) = &native_component_info {
@@ -9131,6 +9214,36 @@ pub fn decode_into_with_workspace(
         return copy_native_component_image_into_target(&decoded, target);
     }
     copy_image_into_target(&decoded, target)
+}
+
+/// Caller-owned targets take one sample format, so a raw codestream component
+/// request whose selected components differ in precision or signedness is
+/// refused before any decode. Inspection leaves `Metadata::image` unset only
+/// when the codestream's components differ.
+fn refuse_mixed_format_caller_output(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+) -> Result<()> {
+    if metadata.image.is_some()
+        || metadata.format != InputFormat::J2kCodestream
+        || options.mode != DecodeMode::Components
+    {
+        return Ok(());
+    }
+    let indices =
+        requested_codestream_component_indices(input, metadata, &options.requested_components)?;
+    let info = part1_component_info(input, &ComponentSelection::Indices(indices), None)?;
+    if info
+        .windows(2)
+        .any(|pair| pair[0].sample_format != pair[1].sample_format)
+    {
+        return Err(unsupported(
+            UnsupportedFeature::ComponentLayout,
+            "caller-owned output requires one sample format across the selected components",
+        ));
+    }
+    Ok(())
 }
 
 fn decode_part1_components_into_direct(
@@ -13963,28 +14076,37 @@ fn metadata_from_codestream(
     input: &[u8],
     codestream: codestream::Codestream,
     options: &InspectOptions,
-) -> Metadata {
+) -> (Metadata, GeneralPart1Inspection) {
     let format = match codestream.kind {
         codestream::CodestreamKind::J2k => InputFormat::J2kCodestream,
         codestream::CodestreamKind::Htj2k => InputFormat::Htj2kCodestream,
     };
     let image = image_info_from_codestream(&codestream);
+    let mut general = None;
     let support = if options.classify_support {
-        support_from_codestream(&codestream, Some(input), true)
+        support_from_codestream_with_general(&codestream, Some(input), true, &mut general)
     } else {
         SupportStatus::Unknown {
             detail: "support classification was not requested".into(),
         }
     };
 
-    Metadata {
+    let metadata = Metadata {
         format,
         image,
         codestream: Some(codestream_info_from_codestream(&codestream)),
         container: None,
         support,
         records: Vec::new(),
-    }
+    };
+    let general = match general {
+        None => GeneralPart1Inspection::NotAttempted,
+        Some(None) => GeneralPart1Inspection::Refused,
+        Some(Some(admission)) => {
+            GeneralPart1Inspection::Admitted(Box::new((codestream, admission)))
+        }
+    };
+    (metadata, general)
 }
 
 fn codestream_info_from_codestream(codestream: &codestream::Codestream) -> CodestreamInfo {
@@ -14012,6 +14134,17 @@ fn support_from_codestream(
     codestream: &codestream::Codestream,
     bytes: Option<&[u8]>,
     raw_codestream: bool,
+) -> SupportStatus {
+    support_from_codestream_with_general(codestream, bytes, raw_codestream, &mut None)
+}
+
+/// [`support_from_codestream`], setting `general` to the general Part 1
+/// admission's outcome when classification reaches it.
+fn support_from_codestream_with_general(
+    codestream: &codestream::Codestream,
+    bytes: Option<&[u8]>,
+    raw_codestream: bool,
+    general: &mut Option<Option<codestream::GeneralPart1Admission>>,
 ) -> SupportStatus {
     #[cfg(feature = "std")]
     if codestream.kind == codestream::CodestreamKind::Htj2k
@@ -14048,9 +14181,14 @@ fn support_from_codestream(
     // The general Part 1 path decodes raw codestreams in component mode.
     if codestream.kind == codestream::CodestreamKind::J2k
         && raw_codestream
-        && bytes.is_some_and(|bytes| codestream::is_general_part1_codestream(bytes, codestream))
+        && let Some(bytes) = bytes
     {
-        return SupportStatus::Supported;
+        let admission = admit_general_part1_codestream(bytes, codestream);
+        let admitted = admission.is_some();
+        *general = Some(admission);
+        if admitted {
+            return SupportStatus::Supported;
+        }
     }
 
     match codestream::unsupported_construct(codestream) {
@@ -20642,12 +20780,9 @@ mod general_part1_tests {
         }
     }
 
-    #[test]
-    fn general_part1_decodes_components_of_mixed_precision() {
-        // SIZ gives each component its own precision and signedness (A.5.1),
-        // so inspection has no single image sample format. Decode, shape and
-        // selection resolve components from SIZ, and each plane keeps its
-        // own format.
+    /// Three 23 x 17 components of 8 bits unsigned, 12 bits signed and 20
+    /// bits unsigned, so that no single sample format describes the image.
+    fn mixed_precision_fixture() -> (Vec<u8>, Vec<SyntheticComponent>) {
         let mut spec = SyntheticSpec::new(23, 17);
         spec.layers = 2;
         spec.decomposition_levels = 2;
@@ -20657,7 +20792,16 @@ mod general_part1_tests {
             synthetic_component(12, true, 23, 17, 2),
             synthetic_component(20, false, 23, 17, 3),
         ];
-        let bytes = encode(&spec, &components);
+        (encode(&spec, &components), components)
+    }
+
+    #[test]
+    fn general_part1_decodes_components_of_mixed_precision() {
+        // SIZ gives each component its own precision and signedness (A.5.1),
+        // so inspection has no single image sample format. Decode, shape and
+        // selection resolve components from SIZ, and each plane keeps its
+        // own format.
+        let (bytes, components) = mixed_precision_fixture();
         let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
         assert_eq!(metadata.support, SupportStatus::Supported);
         assert!(metadata.image.is_none());
@@ -20704,7 +20848,9 @@ mod general_part1_tests {
         }
 
         // Caller-owned planes need one shared sample format, so that request
-        // is refused rather than written in a mismatched format.
+        // is refused before any sample is written, whether each target
+        // plane takes its own component's format or every plane takes the
+        // format the image reports.
         let options = component_options(ComponentLayout::Planar);
         let image = decode(&bytes, &options).unwrap();
         let formats = image
@@ -20712,23 +20858,56 @@ mod general_part1_tests {
             .iter()
             .map(|info| info.sample_format)
             .collect::<Vec<_>>();
-        let mut storage = formats
-            .iter()
-            .map(|format| vec![0x5a; 23 * format.bytes_per_sample() * 17])
-            .collect::<Vec<_>>();
-        let mut targets = storage
-            .iter_mut()
-            .zip(&formats)
-            .map(|(storage, format)| {
-                PlaneMut::new(storage, 23, 17, 23 * format.bytes_per_sample(), *format).unwrap()
-            })
-            .collect::<Vec<_>>();
+        for target_formats in [formats.clone(), vec![image.info.sample_format; 3]] {
+            let mut storage = target_formats
+                .iter()
+                .map(|format| vec![0x5a; 23 * format.bytes_per_sample() * 17])
+                .collect::<Vec<_>>();
+            let mut targets = storage
+                .iter_mut()
+                .zip(&target_formats)
+                .map(|(storage, format)| {
+                    PlaneMut::new(storage, 23, 17, 23 * format.bytes_per_sample(), *format).unwrap()
+                })
+                .collect::<Vec<_>>();
+            let mut target = ImageViewMut::Planar {
+                info: &image.info,
+                planes: &mut targets,
+            };
+            let owned = decode_into(&bytes, &mut target, &options);
+            assert!(
+                matches!(
+                    owned,
+                    Err(J2kError::Unsupported {
+                        feature: UnsupportedFeature::ComponentLayout,
+                        ..
+                    })
+                ),
+                "{target_formats:?}: {owned:?}"
+            );
+            assert!(
+                storage
+                    .iter()
+                    .all(|plane| plane.iter().all(|byte| *byte == 0x5a)),
+                "{target_formats:?}"
+            );
+        }
+        // A selection of one format decodes into caller-owned planes.
+        let single = options
+            .clone()
+            .with_requested_components(ComponentSelection::Indices(vec![1]));
+        let image = decode(&bytes, &single).unwrap();
+        let format = image.info.sample_format;
+        let mut storage = vec![0x5a; 23 * format.bytes_per_sample() * 17];
+        let mut targets = vec![
+            PlaneMut::new(&mut storage, 23, 17, 23 * format.bytes_per_sample(), format).unwrap(),
+        ];
         let mut target = ImageViewMut::Planar {
             info: &image.info,
             planes: &mut targets,
         };
-        let owned = decode_into(&bytes, &mut target, &options);
-        assert!(owned.is_err(), "{owned:?}");
+        decode_into(&bytes, &mut target, &single).unwrap();
+        assert_eq!(storage, planes[1]);
 
         // Interleaving needs one shared sample format, which the shape
         // reports as decode does; one selected component interleaves.
@@ -20753,11 +20932,174 @@ mod general_part1_tests {
         let image = decode(&bytes, &single).unwrap();
         assert_eq!(shape.sample_format, image.info.sample_format);
         assert_eq!(image.data, ImageData::Interleaved(planes[1].clone()));
-        // Components outside SIZ stay invalid requests.
-        let outside = component_options(ComponentLayout::Planar)
-            .with_requested_components(ComponentSelection::Indices(vec![3]));
-        assert!(decode(&bytes, &outside).is_err());
-        assert!(decode_shape(&bytes, &outside).is_err());
+        // Components outside SIZ stay invalid requests, alone or after a
+        // valid one, and in either layout.
+        for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
+            for indices in [vec![3], vec![0, 3], vec![u16::MAX]] {
+                let outside = component_options(layout)
+                    .with_requested_components(ComponentSelection::Indices(indices.clone()));
+                for result in [
+                    decode(&bytes, &outside).map(|_| ()),
+                    decode_shape(&bytes, &outside).map(|_| ()),
+                ] {
+                    assert!(
+                        matches!(
+                            result,
+                            Err(J2kError::InvalidParameter {
+                                parameter: "components",
+                                ..
+                            })
+                        ),
+                        "{layout:?} {indices:?}: {result:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn general_part1_mixed_precision_stays_unsupported_for_rendered_requests() {
+        // Rendered output of general-only inputs has no presentation policy
+        // yet, and components that differ in format change nothing there.
+        let (bytes, _) = mixed_precision_fixture();
+        for options in [
+            DecodeOptions::default(),
+            DecodeOptions::default().with_target_layout(ComponentLayout::Interleaved),
+        ] {
+            for result in [
+                decode(&bytes, &options).map(|_| ()),
+                decode_shape(&bytes, &options).map(|_| ()),
+            ] {
+                assert!(
+                    matches!(result, Err(J2kError::Unsupported { .. })),
+                    "{result:?}"
+                );
+            }
+        }
+        // A rendered request cannot select components.
+        let selected = DecodeOptions::default()
+            .with_requested_components(ComponentSelection::Indices(vec![1]));
+        assert!(matches!(
+            decode(&bytes, &selected),
+            Err(J2kError::Unsupported {
+                feature: UnsupportedFeature::ComponentLayout,
+                ..
+            })
+        ));
+        // Nor is a rendered caller-owned target written.
+        let info = ImageInfo {
+            width: 23,
+            height: 17,
+            components: 3,
+            sample_format: SampleFormat::U8,
+            color_model: ColorModel::Rgb,
+            layout: ComponentLayout::Interleaved,
+        };
+        let mut storage = vec![0x5a; 23 * 3 * 17];
+        let mut target = ImageViewMut::Interleaved {
+            info: &info,
+            samples: &mut storage,
+            stride_bytes: 23 * 3,
+        };
+        let result = decode_into(&bytes, &mut target, &DecodeOptions::default());
+        assert!(
+            matches!(result, Err(J2kError::Unsupported { .. })),
+            "{result:?}"
+        );
+        assert!(storage.iter().all(|byte| *byte == 0x5a));
+    }
+
+    #[test]
+    fn general_part1_component_selection_follows_the_inverse_component_transform() {
+        // Part 1 reconstructs image components after the inverse RCT or ICT
+        // (G.2, G.3, and the placement of G.1.2), so a selected component is
+        // that reconstructed component: selecting a transformed component
+        // alone returns the plane that decoding every component returns.
+        let rct = fixture().0;
+        let ict_spec = subsampled_irreversible_spec();
+        let ict_sources = spec_components(&ict_spec, 4);
+        let ict = encode(&ict_spec, &ict_sources);
+        let rct_sources = (1..=3)
+            .map(|seed| synthetic_component(8, false, 23, 17, seed))
+            .collect::<Vec<_>>();
+        for (bytes, sources, lossless) in [(rct, rct_sources, true), (ict, ict_sources, false)] {
+            let options = component_options(ComponentLayout::Planar);
+            let ImageData::Planes(all) = decode(&bytes, &options).unwrap().data else {
+                panic!("planar output expected");
+            };
+            for index in 0..3_u16 {
+                let selected = options
+                    .clone()
+                    .with_requested_components(ComponentSelection::Indices(vec![index]));
+                let ImageData::Planes(planes) = decode(&bytes, &selected).unwrap().data else {
+                    panic!("planar output expected");
+                };
+                let plane = &planes[0];
+                assert_eq!(plane, &all[usize::from(index)], "component {index}");
+                let source = &sources[usize::from(index)].samples;
+                assert_eq!(plane.len(), source.len());
+                let peak = plane
+                    .iter()
+                    .zip(source)
+                    .map(|(decoded, source)| (i64::from(*decoded) - source).abs())
+                    .max()
+                    .unwrap();
+                assert!(
+                    peak <= if lossless { 0 } else { 1 },
+                    "component {index}: peak error {peak}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn general_part1_requests_admit_a_codestream_once() {
+        // Inspection, which every decode runs first, resolves the general
+        // admission; decode and decode_shape reuse it, including under a
+        // lowered output budget and for a codestream the admission refuses.
+        fn admissions(request: impl FnOnce()) -> usize {
+            let before = GENERAL_PART1_ADMISSIONS.with(core::cell::Cell::get);
+            request();
+            GENERAL_PART1_ADMISSIONS.with(core::cell::Cell::get) - before
+        }
+        let planar = component_options(ComponentLayout::Planar);
+        let limited = planar
+            .clone()
+            .with_limits(DecodeLimits::default().with_max_output_samples(1 << 20));
+        for bytes in general_only_inputs() {
+            for options in [&planar, &limited] {
+                assert_eq!(admissions(|| drop(decode(&bytes, options).unwrap())), 1);
+                assert_eq!(
+                    admissions(|| {
+                        decode_shape(&bytes, options).unwrap();
+                    }),
+                    1
+                );
+            }
+        }
+        // Precision 33 is outside the general envelope: inspection's refusal
+        // stands for the decode.
+        let mut refused = fixture().0;
+        let ssiz = codestream::parse(&refused)
+            .unwrap()
+            .markers
+            .iter()
+            .find(|segment| segment.marker.code() == 0xff51)
+            .unwrap()
+            .offset
+            + 40;
+        for component in 0..3 {
+            refused[ssiz + 3 * component] = 32;
+        }
+        assert_eq!(
+            admissions(|| assert!(decode(&refused, &planar).is_err())),
+            1
+        );
+        assert_eq!(
+            admissions(|| assert!(decode_shape(&refused, &planar).is_err())),
+            1
+        );
     }
 
     #[test]

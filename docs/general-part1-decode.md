@@ -30,9 +30,11 @@ with a typed error. `admit_general_part1_codestream` and
 markers, resolve the effective COD, COC, QCD, QCC, RGN and POC of every tile
 (A.6, PDF pages 43–56), and check each tile's coding styles, quantisation,
 Maxshift values and progression volumes. Decode, `decode_shape` and
-inspection use them; the decode route parses and admits once and decodes
-from that admission, although inspection, which every decode runs first,
-still admits separately. Admission resolves each tile's coding styles and quantisation in
+inspection use them. Inspection, which every decode and `decode_shape` runs
+first, parses and admits once, and the request decodes or reports its shape
+from that admission. An admission records the SIZ, length and marker count
+of the codestream it was resolved from, and the planned decode refuses one
+resolved from another codestream as invalid input. Admission resolves each tile's coding styles and quantisation in
 one pass over its marker lists, so its work is linear in tiles times
 components, and it refuses more than 4 Mi tile-components before resolving
 any tile. The older header-only `admit_general_part1` and
@@ -208,6 +210,7 @@ refuses it.
 | 5 | Precision above 16 bits, up to 32-bit samples, with admission-time bit-plane checks (current envelope, above) |
 | 5b | Components of mixed precision, redundant POC volumes, one bounded admission per decode, and robustness tests |
 | 6 | Qualification against the reviewed conformance evidence |
+| 7 | Hardening after qualification: one admission per request, admission ownership, predictable termination of a complete final segment, and caller-owned output of mixed formats |
 
 Partial decode, HTJ2K and JP2 presentation are outside this path.
 
@@ -259,7 +262,11 @@ byte of three small codestreams is damaged in turn without a panic, and a
 decode that then succeeds keeps the codestream's geometry. A test checks the
 one-pass per-tile resolution against the per-component A.6 search, and the
 `general_part1_decode` fuzz target drives admission and decode with
-arbitrary input.
+arbitrary input. Core tests count admissions to confirm that decode and
+`decode_shape` admit a codestream once, check that a selected transformed
+component equals the same component of a full decode, and confirm that
+caller-owned output of components of mixed format is refused without
+writing a sample.
 
 Corpus evidence for the envelope comes from the Part 1 J2K records of the
 ISO/IEC 15444-4:2024 conformance suite (see
@@ -268,10 +275,12 @@ most 12-bit components, so the 17- to 32-bit range rests on the
 project-authored tests above, and none uses RPCL or PCRL over a sampling
 separation that is not a power of two. A project-authored codestream of 64
 components in 65,535 one-sample tiles, 4,194,240 tile-components and just
-inside the admission bound, decodes through the general path in about 2.4 s
-with a peak resident set of about 51 MiB in a release build; with 65
+inside the admission bound, decodes through the general path in about 3.3 s
+with a peak resident set of about 54 MiB in a release build; with 65
 components the same layout is refused in about 0.1 s, before any tile is
-resolved.
+resolved. The ignored `tile_component_bound_measurement` test reproduces
+that measurement:
+`cargo test --release -p emuella-j2k-codestream --features test-fixtures --lib tile_component_bound_measurement -- --ignored --nocapture`.
 
 ## References
 
