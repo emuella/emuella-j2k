@@ -57,7 +57,8 @@ mod ht_roi;
 #[cfg(feature = "std")]
 mod ht_tile_window;
 pub use general_part1::{
-    MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES, admit_general_part1, decode_general_part1,
+    MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES, admit_general_part1,
+    admit_general_part1_codestream, decode_general_part1, is_general_part1_codestream,
     is_general_part1_profile,
 };
 #[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
@@ -35150,7 +35151,19 @@ fn parse_default_precinct_packets_in_scope(
     let packet_profile = packet_organisation.component_profile;
     let heterogeneous_single_precinct_permission =
         packet_organisation.heterogeneous_single_precinct_permission;
-    let component_styles = packet_component_styles(codestream, packet_organisation)?;
+    // The general Part 1 path resolves tile-header overrides; the
+    // profile-scoped routes keep their main-header resolution.
+    let general_part1 = packet_organisation.explicit_precinct_permission
+        == ExplicitPrecinctPermission::GeneralPart1;
+    let component_styles = if general_part1 {
+        general_part1::tile_component_styles(
+            &scope.effective_headers()?.state,
+            codestream.siz.component_count(),
+            tile_rect.tile_index,
+        )?
+    } else {
+        packet_component_styles(codestream, packet_organisation)?
+    };
     // A mixed tile-component needs per-block grammar discovery before either
     // length reader can run. Bit 6 alone is not an HT dispatch decision.
     if component_styles
@@ -35169,8 +35182,7 @@ fn parse_default_precinct_packets_in_scope(
         .ok_or(CodestreamError::SizeOverflow)?;
     // The general Part 1 path synthesises at any tile-component origin, so
     // only the profile-scoped reconstructors need the even-origin phase.
-    if packet_organisation.explicit_precinct_permission != ExplicitPrecinctPermission::GeneralPart1
-    {
+    if !general_part1 {
         validate_tile_reversible_topology_zero_origin_synthesis_phase(
             &codestream.siz,
             tile_rect,
@@ -35320,32 +35332,40 @@ fn parse_default_precinct_packets_in_scope(
                 .ok_or(CodestreamError::SizeOverflow)
         })
         .collect::<Result<Vec<_>>>()?;
-    let component_quantization = parse_component_quantization_for_styles_with_markers(
-        input,
-        codestream,
-        scope.main_quantization_markers(),
-        &component_styles,
-        &subband_counts,
-        1usize
-            + usize::from(
-                if matches!(
-                    packet_organisation.explicit_precinct_permission,
-                    ExplicitPrecinctPermission::HtHeterogeneousReversibleReduced
-                        | ExplicitPrecinctPermission::HtScalarDerivedReduced
-                        | ExplicitPrecinctPermission::HtReducedRoi
-                ) {
-                    // With every component overridden, the unused QCD still
-                    // describes the COD default, not selected component zero.
-                    codestream
-                        .coding_style
-                        .ok_or(CodestreamError::SizeOverflow)?
-                        .decomposition_levels
-                } else {
-                    coding_style.decomposition_levels
-                },
-            ) * 3,
-        selected_components,
-    )?;
+    let component_quantization = if general_part1 {
+        general_part1::tile_component_quantization(
+            &scope.effective_headers()?.state,
+            tile_rect.tile_index,
+            &component_styles,
+        )?
+    } else {
+        parse_component_quantization_for_styles_with_markers(
+            input,
+            codestream,
+            scope.main_quantization_markers(),
+            &component_styles,
+            &subband_counts,
+            1usize
+                + usize::from(
+                    if matches!(
+                        packet_organisation.explicit_precinct_permission,
+                        ExplicitPrecinctPermission::HtHeterogeneousReversibleReduced
+                            | ExplicitPrecinctPermission::HtScalarDerivedReduced
+                            | ExplicitPrecinctPermission::HtReducedRoi
+                    ) {
+                        // With every component overridden, the unused QCD still
+                        // describes the COD default, not selected component zero.
+                        codestream
+                            .coding_style
+                            .ok_or(CodestreamError::SizeOverflow)?
+                            .decomposition_levels
+                    } else {
+                        coding_style.decomposition_levels
+                    },
+                ) * 3,
+            selected_components,
+        )?
+    };
     let tile_maxshift = if packet_organisation.explicit_precinct_permission
         == ExplicitPrecinctPermission::HtHighComponent
     {
@@ -35577,6 +35597,8 @@ fn parse_default_precinct_packets_in_scope(
                 packet_style.sop_markers,
                 expected_sop_sequence,
                 declared_packet_end,
+                // Profile-scoped routes keep their established refusal.
+                packet_header_source.kind() == PacketHeaderSourceKind::Inline || !general_part1,
             )?;
             expected_sop_sequence = next_sop_sequence(expected_sop_sequence);
             if packet_header_source.kind() == PacketHeaderSourceKind::Inline {
@@ -36176,12 +36198,19 @@ fn validate_scheduled_packet_start(
 /// per packet when COD signals it. `Nsop` still counts every packet in the
 /// coded tile, including packets without the marker. The reviewed retrieval
 /// revision is `34e5d1639b9f121807e620c001893ca9d2c8f977`.
+///
+/// With inline headers a packet header follows SOP, so a second SOP there is
+/// a duplicate and `reject_adjacent_sop` is set. With packed headers (A.7.4,
+/// A.7.5 and A.8.1, PDF pages 59–61) the packet body follows SOP directly, and
+/// an empty body leaves the next packet's SOP adjacent; the general Part 1
+/// path clears the flag, and that packet then checks its own sequence.
 fn consume_packet_sop(
     payload: &dyn PacketByteSource,
     offset: usize,
     sop_allowed: bool,
     expected_sequence: u16,
     declared_packet_end: Option<usize>,
+    reject_adjacent_sop: bool,
 ) -> Result<usize> {
     let prefix_end = offset.checked_add(2).ok_or(CodestreamError::SizeOverflow)?;
     if declared_packet_end.is_some_and(|end| prefix_end > end) {
@@ -36228,7 +36257,8 @@ fn consume_packet_sop(
         ));
     }
     let duplicate_prefix_end = next.checked_add(2).ok_or(CodestreamError::SizeOverflow)?;
-    if declared_packet_end.is_none_or(|end| duplicate_prefix_end <= end)
+    if reject_adjacent_sop
+        && declared_packet_end.is_none_or(|end| duplicate_prefix_end <= end)
         && packet_source_u16(payload, next) == Some(Marker::Sop.code())
     {
         return Err(invalid(
@@ -38459,18 +38489,36 @@ mod inline_packet_marker_tests {
     #[test]
     fn permits_omitted_sop_and_validates_sequence_progression_and_wrap() {
         let no_marker = source(&[0x80]);
-        assert_eq!(consume_packet_sop(&no_marker, 0, true, 7, None).unwrap(), 0);
+        assert_eq!(
+            consume_packet_sop(&no_marker, 0, true, 7, None, true).unwrap(),
+            0
+        );
 
         let sequence_one = source(&[0xff, 0x91, 0, 4, 0, 1]);
         assert_eq!(
-            consume_packet_sop(&sequence_one, 0, true, 1, None).unwrap(),
+            consume_packet_sop(&sequence_one, 0, true, 1, None, true).unwrap(),
             6
         );
         assert_eq!(next_sop_sequence(u16::MAX), 0);
         let wrapped = source(&[0xff, 0x91, 0, 4, 0, 0]);
-        assert_eq!(consume_packet_sop(&wrapped, 0, true, 0, None).unwrap(), 6);
+        assert_eq!(
+            consume_packet_sop(&wrapped, 0, true, 0, None, true).unwrap(),
+            6
+        );
+        // Adjacent SOP segments are a duplicate before an inline header but
+        // an empty body before the next packet when headers are packed.
+        let adjacent = source(&[0xff, 0x91, 0, 4, 0, 1, 0xff, 0x91, 0, 4, 0, 2]);
+        assert!(consume_packet_sop(&adjacent, 0, true, 1, None, true).is_err());
+        assert_eq!(
+            consume_packet_sop(&adjacent, 0, true, 1, None, false).unwrap(),
+            6
+        );
+        assert_eq!(
+            consume_packet_sop(&adjacent, 6, true, 2, None, false).unwrap(),
+            12
+        );
         assert!(matches!(
-            consume_packet_sop(&sequence_one, 0, true, 2, None),
+            consume_packet_sop(&sequence_one, 0, true, 2, None, true),
             Err(CodestreamError::InvalidMarker {
                 marker: Some(Marker::Sop),
                 ..
@@ -38482,7 +38530,7 @@ mod inline_packet_marker_tests {
     fn rejects_malformed_or_unsignalled_sop() {
         let unsignalled = source(&[0xff, 0x91, 0, 4, 0, 0]);
         assert!(matches!(
-            consume_packet_sop(&unsignalled, 0, false, 0, None),
+            consume_packet_sop(&unsignalled, 0, false, 0, None, true),
             Err(CodestreamError::InvalidMarker {
                 marker: Some(Marker::Sop),
                 ..
@@ -38490,7 +38538,7 @@ mod inline_packet_marker_tests {
         ));
         let wrong_length = source(&[0xff, 0x91, 0, 3, 0, 0]);
         assert!(matches!(
-            consume_packet_sop(&wrong_length, 0, true, 0, None),
+            consume_packet_sop(&wrong_length, 0, true, 0, None, true),
             Err(CodestreamError::InvalidMarker {
                 marker: Some(Marker::Sop),
                 ..
@@ -38498,7 +38546,7 @@ mod inline_packet_marker_tests {
         ));
         let truncated = source(&[0xff, 0x91, 0, 4, 0]);
         assert!(matches!(
-            consume_packet_sop(&truncated, 0, true, 0, None),
+            consume_packet_sop(&truncated, 0, true, 0, None, true),
             Err(CodestreamError::TruncatedInput { .. })
         ));
     }
@@ -38532,7 +38580,7 @@ mod inline_packet_marker_tests {
         ));
         let crosses_declared_end = source(&[0xff, 0x91, 0, 4, 0, 0]);
         assert!(matches!(
-            consume_packet_sop(&crosses_declared_end, 0, true, 0, Some(4)),
+            consume_packet_sop(&crosses_declared_end, 0, true, 0, Some(4), true),
             Err(CodestreamError::InvalidMarker {
                 marker: Some(Marker::Sop),
                 ..
