@@ -1,8 +1,8 @@
 use emuella_j2k_core::{
     ColorModel, ComponentDomain, ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions,
     DecodeRoute, ImageData, InputFormat, InspectOptions, PartialDecodeOptions, Region,
-    ResolutionLevel, SampleEndian, SampleFormat, decode, decode_partial_with_route,
-    decode_with_route, inspect,
+    ResolutionLevel, SampleEndian, SampleFormat, component_domains_differ, decode,
+    decode_partial_with_route, decode_with_route, inspect,
 };
 use std::env;
 use std::ffi::OsString;
@@ -1365,12 +1365,17 @@ fn compare_j2k_to_pgx(
     } else {
         ComponentSelection::Indices(vec![contract.component])
     };
-    // A codestream-domain comparison goes through the partial decoder, which
-    // returns components before any inverse component transform or refuses
-    // the request; the full decoder would return image components.
+    // A codestream-domain comparison whose component the multiple component
+    // transformation reaches goes through the partial decoder, which returns
+    // components before the inverse transformation or refuses the request;
+    // the full decoder would return image components. Elsewhere the two
+    // domains coincide.
+    let codestream_domain_differs = contract.before_component_transform
+        && component_domains_differ(codestream, &components)
+            .map_err(|error| format!("decode failed: {error}"))?;
     let (decoded, route) = if contract.output_window
         || contract.resolution_reduction != 0
-        || contract.before_component_transform
+        || codestream_domain_differs
     {
         let options = PartialDecodeOptions::default()
             .with_region(
@@ -2529,6 +2534,29 @@ mod tests {
         .expect("codestream-domain comparison succeeds");
         assert_eq!(route, "general-part1");
         assert_eq!(codestream_domain.peak_error, 0);
+    }
+
+    #[test]
+    fn codestream_domain_comparisons_without_a_component_transform_use_the_full_decoder() {
+        let width = 6;
+        let height = 5;
+        let codestream = generate_grayscale_j2k(width, height).expect("synthetic grey encodes");
+        let reference = pgx(width, height, &grayscale_gradient(width, height));
+        let (image, image_route) =
+            compare_j2k_to_pgx(&codestream, &reference, contract(width, height))
+                .expect("image-domain comparison succeeds");
+        let (codestream_domain, route) = compare_j2k_to_pgx(
+            &codestream,
+            &reference,
+            ComparisonContract {
+                before_component_transform: true,
+                ..contract(width, height)
+            },
+        )
+        .expect("codestream-domain comparison succeeds");
+        assert_ne!(route, PARTIAL_DECODE_ROUTE);
+        assert_eq!(route, image_route);
+        assert_eq!((image.peak_error, codestream_domain.peak_error), (0, 0));
     }
 
     #[test]
