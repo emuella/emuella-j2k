@@ -130,7 +130,9 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            // The general Part 1 path serves some component-mode neighbours.
+            // The general Part 1 path serves some component-mode neighbours,
+            // including a whole-image quality-layer limit, which the native
+            // route refuses.
             if crate::general_part1_serves_decode(&bytes, &other) {
                 served.push(index);
                 continue;
@@ -138,7 +140,7 @@ mod tests {
             assert!(decode_shape(&bytes, &other).is_err());
             assert!(super::super::decode(&bytes, &other).is_err());
         }
-        assert_eq!(served, [1, 3]);
+        assert_eq!(served, [1, 2, 3]);
         let wrap = |codestream: &[u8]| {
             let mut jph = Vec::new();
             write_jph_encode_output(metadata.image.as_ref().unwrap(), codestream, &mut jph)

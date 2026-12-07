@@ -113,7 +113,10 @@ RCT or ICT (ISO/IEC 15444-1:2024 G.2 and G.3, pages 154–155), so selecting a
 transformed component alone returns the plane that decoding every component
 returns. Several named routes below instead return the transformed codestream
 component zero, before the inverse transform, for an explicit selection of
-component zero; those outputs are unchanged. Caller-owned planar output for
+component zero; those outputs are unchanged. Those routes refuse a
+quality-layer limit, so the general path serves the same selection with a
+limit and returns the reconstructed image component zero, which can differ
+from the unlimited request's output. Caller-owned planar output for
 a request that the general path serves follows each component's own
 descriptor: `decode_component_info` resolves the full-image descriptors and
 `decode_partial_component_info` the partial ones, so the selected components

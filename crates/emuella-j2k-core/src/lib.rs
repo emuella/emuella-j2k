@@ -1002,7 +1002,7 @@ mod htj2k_native_component_grid_tests {
                     ..options.clone()
                 },
             ],
-            &[0, 1],
+            &[0, 1, 4],
             &[],
         ) {
             assert!(
@@ -1012,6 +1012,33 @@ mod htj2k_native_component_grid_tests {
             );
             assert!(decode(&bytes, &rejected).is_err());
         }
+        // A quality-layer limit, which the native route refuses, takes the
+        // explicit component-zero selection to the general path. That path
+        // returns the reconstructed image component zero, as every request
+        // it serves does, not the native route's transformed component zero.
+        let limited = decode_with_route(
+            &bytes,
+            &DecodeOptions {
+                max_quality_layers: Some(1),
+                ..options.clone()
+            },
+        )
+        .unwrap();
+        let all = decode(
+            &bytes,
+            &DecodeOptions {
+                requested_components: ComponentSelection::All,
+                ..options.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(limited.1, DecodeRoute::GeneralPart1);
+        let (ImageData::Planes(limited), ImageData::Planes(all)) = (limited.0.data, all.data)
+        else {
+            panic!("planar");
+        };
+        assert_eq!(limited[0], all[0]);
+        assert_ne!(limited[0], expected);
         // The general Part 1 path serves the whole-image partial request that
         // the native routes decline.
         assert!(general_part1_serves_partial(
@@ -1218,7 +1245,9 @@ mod htj2k_native_component_grid_tests {
                     ..options.clone()
                 },
             ],
-            &[],
+            // The general Part 1 path serves the whole-image quality-layer
+            // limit that the native route refuses.
+            &[3],
             &[],
         ) {
             assert!(
@@ -19982,11 +20011,33 @@ mod effective_coding_style_tests {
                 max_quality_layers: Some(1),
                 ..PartialDecodeOptions::default()
             };
-            assert!(decode(candidate, &limited).is_err());
-            assert!(decode_shape(candidate, &limited).is_err());
             // The profile routes refuse these; the general Part 1 path
-            // serves those that it admits, consistently across routes.
-            super::general_part1_tests::refused_or_served_by_general_part1(candidate, &partial);
+            // serves those that it admits, consistently across routes, and
+            // a whole-image decode with the limit gives the samples of the
+            // whole-image partial decode.
+            let partial_served =
+                super::general_part1_tests::refused_or_served_by_general_part1(candidate, &partial);
+            if super::general_part1_serves_decode(candidate, &limited) {
+                assert!(partial_served);
+                assert_eq!(
+                    decode(candidate, &limited).unwrap().data,
+                    decode_partial(candidate, &partial).unwrap().data
+                );
+            } else if decode_shape(candidate, &limited).is_ok() {
+                // Headers the general path admits, with data it finds
+                // damaged, fail closed in both decodes.
+                let refusal = decode(candidate, &limited).unwrap_err();
+                assert!(
+                    matches!(
+                        refusal,
+                        J2kError::InvalidInput { .. } | J2kError::TruncatedInput { .. }
+                    ),
+                    "{refusal:?}"
+                );
+                assert!(decode_partial(candidate, &partial).is_err());
+            } else {
+                assert!(decode(candidate, &limited).is_err());
+            }
             assert!(prepare_part1_decode(candidate, &partial).is_err());
             assert!(
                 prepare_part1_decode_from_source(
@@ -20038,6 +20089,9 @@ mod effective_coding_style_tests {
         );
         let container = wrap_grayscale_jp2(&fixture.two_layer_codestream, 32, 32);
         assert_rejected_across_routes(&container, 32, 32);
+        // A JP2 file keeps its refusal of a whole-image layer limit.
+        assert!(decode(&container, &limited).is_err());
+        assert!(decode_shape(&container, &limited).is_err());
 
         let partial_exclusions = [
             PartialDecodeOptions {
