@@ -15,13 +15,17 @@ existing routes, their admission and their outputs do not change. It is
 reached for raw J2K codestreams in `DecodeMode::Components`; rendered
 projection and JP2-wrapped codestreams of general-only inputs stay
 unsupported until a presentation policy for them is chosen; native component
-samples remain the compatibility anchor. `decode_partial`, its target
-information and its component information serve inputs admitted only by this
-path for whole-image requests at full or reduced resolution, after every
-profile-scoped partial route has declined; a reduction synthesises only the
-retained levels rather than cropping or resampling a full decode. Smaller
-regions, tiles, quality-layer limits and partial work plans for these inputs
-are refused, so the full-decode-then-crop compatibility route is not widened. `decode_shape` and
+samples remain the compatibility anchor. `decode_partial`, its target and
+component information, `decode_partial_into` and partial work plans serve a
+raw codestream this path admits for any request that every profile-scoped
+partial route declines as unsupported, after those routes: the whole image,
+a region or a tile, at full or reduced resolution, for all or selected
+components, with or without a quality-layer limit. A reduction synthesises
+only the retained levels rather than cropping or resampling a full decode. A
+region or tile reads the packets of only the tiles it intersects and decodes,
+in them, only the code-blocks whose coefficients reach it through the
+synthesis filters (ISO/IEC 15444-1:2024 Annex F), so the
+full-decode-then-crop compatibility route is not widened. `decode_shape` and
 inspection support status use the same admission predicate, so a shape or a
 `Supported` status is only reported for a request the path can decode.
 
@@ -201,6 +205,16 @@ refuses it.
   validated geometry only.
 - Component selection reconstructs the selected components, plus components 0
   to 2 when a selected component depends on the component transform.
+- A region or tile decode synthesises each tile-component it needs whole and
+  then crops it, so its working set is that of its tiles. It leaves the
+  coefficients of skipped code-blocks zero, except in reversible components
+  above 16 bits, whose checked synthesis decodes every code-block so that a
+  skipped one cannot cause an overflow refusal of a valid request.
+- A quality-layer limit that leaves a code-block with included coding passes
+  but no codeword bytes is refused as unsupported (`Tier1Decode`), because the
+  shared Tier-1 decoder treats such a contribution as malformed.
+- Partial work plans name the resolution, components and intersecting tiles,
+  but no packet or code-block work units.
 
 ## Staging
 
@@ -216,9 +230,9 @@ refuses it.
 | 6 | Qualification against the reviewed conformance evidence |
 | 7 | Hardening after qualification: one admission per request, admission ownership, predictable termination of a complete final segment, and caller-owned output of mixed formats |
 | P4.1 | Whole-image reduced-resolution partial decode (ISO/IEC 15444-1:2024 B.5, equation B-14, pages 85–86) and the codestream component domain before the inverse component transformation (ISO/IEC 15444-4:2024 B.2.3.1.2, page 25) |
+| P4.2 | Region and tile partial decode at any reduction, with component selection, quality-layer limits, caller-owned targets and work plans, decoding only the tiles and code-blocks a region needs |
 
-Partial regions, tiles, quality-layer limits, partial work plans, HTJ2K and JP2
-presentation are outside this path.
+HTJ2K and JP2 presentation are outside this path.
 
 ## Testing
 
@@ -273,6 +287,22 @@ arbitrary input. Core tests count admissions to confirm that decode and
 component equals the same component of a full decode, and confirm that
 caller-owned output of components of mixed format is refused without
 writing a sample.
+
+Region tests decode, at every reduction, the corners, single rows and
+columns, the whole image and a deterministic spread of regions across tile
+grids at odd image and tile origins, one-column tiles with tile-components
+that hold no samples, subsampled components at separations up to 3 with
+explicit precincts, both wavelets, both component transforms, quality-layer
+limits, reordered and repeated component selections, the codestream domain
+and reversible components above 16 bits. Each region must equal the matching
+crop of the image-area decode of the same request, and a region whose
+projection holds no sample of a selected component must be refused. Test-only
+counters confirm that a region inside one tile reads one tile and fewer than
+an eighth of the code-blocks. Core tests check that region, tile,
+layer-limited and reduced requests agree across `decode_partial`, its target
+and component information, `decode_partial_into` and the work plan, that a
+tile equals the region of its part of the image, and that requests the
+profile-scoped routes serve keep their routes.
 
 Corpus evidence for the envelope comes from the Part 1 J2K records of the
 ISO/IEC 15444-4:2024 conformance suite (see

@@ -61,7 +61,7 @@ pub use general_part1::{
     MAX_GENERAL_PART1_TILE_COMPONENTS, admit_general_part1, admit_general_part1_codestream,
     decode_general_part1, decode_general_part1_planned, decode_general_part1_request,
     general_part1_decomposition_levels, is_general_part1_codestream, is_general_part1_profile,
-    plan_general_part1_codestream, signals_component_transform,
+    plan_general_part1_codestream, signals_component_transform, tile_regions,
 };
 #[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
 #[doc(hidden)]

@@ -599,10 +599,16 @@ Class 0 records compare the first codestream component (ISO/IEC 15444-4:2024,
 B.2.3.1.2 and B.2.5), so the worker requests component 0 alone. Class 1 and
 Class 1HF records compare the decoded image component after any inverse ICT or
 RCT the codestream signals (B.2.5), so the worker decodes every component with
-`--all-components` and compares the listed one. A Class 0 comparison that
-needs a reduced or windowed decode also passes `--before-component-transform`,
-so the worker requests `ComponentDomain::Codestream`; a full-resolution
-whole-component Class 0 comparison keeps the full decode. The runner refuses a Class 0
+`--all-components` and compares the listed one. The runner passes
+`--before-component-transform` for every Class 0 record. Where some tile
+signals a multiple component transformation that reaches the compared
+component, as `emuella_j2k_core::component_domains_differ` reports, the worker
+decodes through the partial decoder with `ComponentDomain::Codestream`, which
+returns the codestream component before the inverse transformation or refuses
+the request; it never compares an image component in its place. Elsewhere the
+two domains coincide (ISO/IEC 15444-1:2024 Annex G), so a reduced or windowed
+comparison uses the partial decoder and a full-resolution whole-component
+comparison keeps the full decode. The runner refuses a Class 0
 record for another component, a windowed Class 1 or Class 1HF record, a choice
 group outside Class 0 and Class 1HF outside Profile 1. Each attempted
 comparison prints its record, input and reference identities, the decode route
@@ -624,9 +630,10 @@ origins are expressed in the selected output resolution and converted through
 checked arithmetic at the worker boundary. Its output is restricted to the
 compared component, the decode route, dimensions, sample count, peak absolute
 error, mean squared error, limits, and pass/fail state; input, reference, and
-decoded pixel payloads are neither persisted nor printed. The route is
-`partial-profile-scoped` for a reduced or windowed request, and otherwise the
-full-image route that `emuella_j2k_core::decode_with_route` reports.
+decoded pixel payloads are neither persisted nor printed. For a request the
+partial decoder serves, the route is `general-part1` when the general Part 1
+path served it and `partial-profile-scoped` otherwise; for a full decode it is
+the full-image route that `emuella_j2k_core::decode_with_route` reports.
 
 ISO/IEC 15444-4:2024, published conformance-testing authority, Annex B, B.2,
 PDF pages 23–28, defines the logical-output preparation and the inclusive peak
@@ -643,7 +650,11 @@ uses a 128 × 128 output after one resolution reduction. Both are signed 4-bit
 comparisons with inclusive limits 0/0, and each group requires at least one
 alternative to pass. Alternative outputs are choices rather than cumulative
 requirements. The original Part 1 P0.03 and P0.15 canaries qualify through
-their one-level-reduced alternatives. This is separate from their derived
+their full-resolution windows on the general Part 1 path, at peak/MSE 0/0
+over 16,384 samples each; the runner stops once a group has its minimum number
+of passing alternatives, so their one-level-reduced alternatives, which
+qualified them before P4 increment 2, are no longer attempted. This is
+separate from their derived
 HTONLY DS0 counterparts: both HTONLY points qualify through full-resolution
 native ROI windows, as documented in the HTJ2K DS0 section above. Neither
 result transfers admission to the other coding mode or promises both choice
@@ -739,15 +750,29 @@ with the exact codec and catalogue revisions in that increment's pull request:
 | Class 1, Profile 1 | All 17 | Claimed; routes and outputs unchanged |
 | Class 1HF, Profile 1, J2K | All 3 | Claimed for the three J2K records; routes and outputs unchanged |
 
-The P1.04 full-resolution windowed alternative remains unsupported, because
-general-path partial regions are not served; the choice group passes through
-its other alternative. Bounded DS0 is unchanged.
+At that revision the P1.04 full-resolution windowed alternative was
+unsupported, because general-path partial regions were not served, and the
+choice group passed through its other alternative. Bounded DS0 was unchanged.
 
-The general path served every passing Class 1 Profile 1 record and the
-passing Class 0 Profile 1 records. The existing profile-scoped and named
-routes still serve the Class 0 Profile 0 records, and serve the Class 1HF
-records and nine of the Class 1 Profile 0 records with every component
-decoded. The three HTJ2K Class 1HF records belong to HTJ2K qualification.
+P4 increment 2 added region, tile and quality-layer-limited partial decode to
+the general path. On the same suite revision, with the exact codec and
+catalogue revisions in that increment's pull request (emuella-j2k pull request
+176), every record above still passes: Class 0 Profile 0 16 of 16, Class 0
+Profile 1 7 of 7, Class 1 Profile 0 35 of 35, Class 1 Profile 1 17 of 17 and
+the three Class 1HF J2K records. The P0.03, P0.15 and P1.04 choice groups now
+pass through their full-resolution 128 × 128 windows on the general path:
+P0.03 and P0.15 at peak/MSE 0/0, and P1.04 at peak error 1 and MSE 1/8192,
+within its limits. Bounded DS0 still qualifies all 16 HTONLY points, with 2
+HTMIX points not applicable.
+
+On that revision the general path serves every Class 0 Profile 1 and Class 1
+Profile 1 record, 26 Class 1 Profile 0 records, and the P0.03, P0.10, P0.13
+and P0.15 Class 0 Profile 0 records; P0.10 and P0.13 signal the reversible
+component transformation, so their codestream-domain comparisons go through
+the partial decoder. The other Class 0 Profile 0 records keep their partial
+or full-image routes, and the Class 1HF records and nine Class 1 Profile 0
+records keep the profile-scoped full decode with every component decoded. The
+three HTJ2K Class 1HF records belong to HTJ2K qualification.
 
 ### Mapped JP2 presentation
 

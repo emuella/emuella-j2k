@@ -75,6 +75,39 @@ pub fn decode_partial_with_route(
     decode_partial_routed(input, options)
 }
 
+/// Whether the codestream and image domains differ for `components` of
+/// `input`: whether the selection includes one of the first three components
+/// of a codestream with at least three components in which some tile signals
+/// the multiple component transformation (ISO/IEC 15444-1:2024 Annex G,
+/// pages 153–155). Where they do not differ, the image components that
+/// [`decode`] returns are the codestream components.
+///
+/// # Errors
+/// Returns `Unsupported` with `InputFormat` for an input without a JPEG 2000
+/// or HTJ2K codestream, and the codestream error for a malformed one.
+#[cfg(feature = "std")]
+pub fn component_domains_differ(input: &[u8], components: &ComponentSelection) -> Result<bool> {
+    let metadata = inspect(input, &InspectOptions::default())?;
+    let codestream_bytes = match primary_part1_codestream_bytes(input, &metadata)? {
+        Some(bytes) => bytes,
+        None => primary_htj2k_codestream_bytes(input, &metadata)?.ok_or_else(|| {
+            unsupported(
+                UnsupportedFeature::InputFormat,
+                "component domains are defined only for a JPEG 2000 or HTJ2K codestream",
+            )
+        })?,
+    };
+    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
+    let coupled = match components {
+        ComponentSelection::All => true,
+        ComponentSelection::Indices(indices) => indices.iter().any(|index| *index < 3),
+    };
+    if !coupled || parsed.siz.component_count() < 3 {
+        return Ok(false);
+    }
+    codestream::signals_component_transform(codestream_bytes, &parsed).map_err(map_codestream_error)
+}
+
 /// One-worker full-core stage observation. Detailed checked Tier-1 operations
 /// are unavailable here; the codestream's separate checked profiler retains them.
 #[derive(Debug, Default)]
