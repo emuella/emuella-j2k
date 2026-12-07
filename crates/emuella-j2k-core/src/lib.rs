@@ -9928,19 +9928,7 @@ fn decode_partial_routed(
     enforce_partial_decode_limits(input, options, DecodeMode::Components)?;
 
     #[cfg(feature = "std")]
-    if let Some(image) = ht_roi::decode(input, options)? {
-        return Ok((image, DecodeRoute::ProfileScoped));
-    }
-    #[cfg(feature = "std")]
-    if let Some(image) = decode_owned_lossy_ht_spatial_region(input, options)? {
-        return Ok((image, DecodeRoute::ProfileScoped));
-    }
-    #[cfg(feature = "std")]
-    if let Some(image) = decode_owned_htj2k_reduced_component(input, options)? {
-        return Ok((image, DecodeRoute::ProfileScoped));
-    }
-    #[cfg(feature = "std")]
-    if let Some(image) = decode_owned_htj2k_codestream_component_zero(input, options)? {
+    if let Some(image) = decode_partial_ht_routes(input, options)? {
         return Ok((image, DecodeRoute::ProfileScoped));
     }
     #[cfg(feature = "std")]
@@ -9962,6 +9950,21 @@ fn decode_partial_routed(
         }
         result => result,
     }
+}
+
+/// The HTJ2K partial routes that [`decode_partial`] tries first, in order.
+#[cfg(feature = "std")]
+fn decode_partial_ht_routes(input: &[u8], options: &PartialDecodeOptions) -> Result<Option<Image>> {
+    if let Some(image) = ht_roi::decode(input, options)? {
+        return Ok(Some(image));
+    }
+    if let Some(image) = decode_owned_lossy_ht_spatial_region(input, options)? {
+        return Ok(Some(image));
+    }
+    if let Some(image) = decode_owned_htj2k_reduced_component(input, options)? {
+        return Ok(Some(image));
+    }
+    decode_owned_htj2k_codestream_component_zero(input, options)
 }
 
 /// The Part 1 profile-scoped partial routes, in order, ending with the
@@ -10747,7 +10750,7 @@ pub fn decode_partial_component_info(
         // serves the request.
         Err(refusal) if general_part1_partial_fallback(&refusal) => {
             match partial_decode_target(input, options) {
-                Ok(PartialTarget::General(plan)) => Ok(plan.component_info),
+                Ok(PartialTarget::General(general)) => Ok(general.plan.component_info),
                 Ok(PartialTarget::Profile(_)) => Err(refusal),
                 Err(error) => Err(error),
             }
@@ -11407,7 +11410,8 @@ pub(crate) fn plan_partial_decode_work(
     // serves the requests that the profile-scoped decode routes refuse, even
     // where the profile-scoped planner describes a full-decode-backed adapter.
     match partial_decode_target(input, options) {
-        Ok(PartialTarget::General(plan)) => {
+        Ok(PartialTarget::General(general)) => {
+            let plan = general.plan;
             let region = general_part1_request_region(&plan.codestream, options)
                 .ok_or_else(sample_size_overflow)?;
             Ok(PartialDecodeWorkPlan {
@@ -12452,9 +12456,8 @@ pub fn decode_partial_into_with_workspace(
         ImageViewMut::Interleaved { .. } => ComponentLayout::Interleaved,
     };
     let (expected_info, general) = resolved_partial_decode_target(input, &owned_options)?;
-    // The general Part 1 plan, with its one admission, serves the decode.
-    if let Some(plan) = general {
-        return decode_general_part1_partial_into(input, *plan, target, &owned_options);
+    if let Some(general) = general {
+        return decode_general_part1_partial_into(input, *general, target, &owned_options);
     }
     #[cfg(feature = "std")]
     let htj2k_codestream_component_zero = matches!(target, ImageViewMut::Planar { .. })
@@ -12498,28 +12501,57 @@ pub fn decode_partial_into_with_workspace(
     copy_image_into_target(&decoded, target)
 }
 
-/// Serve a caller-owned partial request that the general Part 1 path serves,
-/// from its plan. A planar target's planes follow the plan's component
-/// descriptors, which may differ in grid and sample format; an interleaved
-/// target, which the plan admits only for one shared grid and format, follows
-/// the image description.
+/// Serve a caller-owned partial request whose target description comes from
+/// a general Part 1 plan. A planar target's planes follow the plan's
+/// component descriptors, which may differ in grid and sample format; an
+/// interleaved target, which the plan admits only for one shared grid and
+/// format, follows the image description.
+///
+/// The description can come from the plan for a request that a
+/// profile-scoped decode route still serves, such as a multi-tile spatial
+/// window. Such a request keeps the route and output of [`decode_partial`],
+/// copied as before; only a request that every profile-scoped route refuses
+/// decodes from the plan.
 fn decode_general_part1_partial_into(
     input: &[u8],
-    plan: GeneralPart1Partial,
+    general: GeneralPartialTarget,
     target: &mut ImageViewMut<'_>,
     options: &PartialDecodeOptions,
 ) -> Result<()> {
+    let GeneralPartialTarget { plan, metadata } = general;
     let planar = matches!(target, ImageViewMut::Planar { .. });
     if planar {
         validate_decode_target_components(&plan.info, &plan.component_info, target)?;
     } else {
         validate_decode_target(&plan.info, target)?;
     }
+    if let Some(image) = decode_partial_established_route(input, &metadata, options)? {
+        return copy_image_into_target(&image, target);
+    }
     let decoded = decode_general_part1_plan(input, plan, options)?;
     if planar {
         copy_native_component_image_into_target(&decoded, target)
     } else {
         copy_image_into_target(&decoded, target)
+    }
+}
+
+/// The image of [`decode_partial`] when a route other than the general Part 1
+/// path serves `options`, or `None` when every such route refuses it as the
+/// general path's to serve.
+fn decode_partial_established_route(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &PartialDecodeOptions,
+) -> Result<Option<Image>> {
+    #[cfg(feature = "std")]
+    if let Some(image) = decode_partial_ht_routes(input, options)? {
+        return Ok(Some(image));
+    }
+    match decode_partial_profile_scoped(input, metadata, options) {
+        Ok((image, _)) => Ok(Some(image)),
+        Err(refusal) if general_part1_partial_fallback(&refusal) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -16212,12 +16244,12 @@ fn partial_decode_target_info(input: &[u8], options: &PartialDecodeOptions) -> R
     resolved_partial_decode_target(input, options).map(|(info, _)| info)
 }
 
-/// The output description of [`decode_partial`] for `options`, and whether
-/// the general Part 1 path serves it.
+/// The output description of [`decode_partial`] for `options`, and the
+/// general Part 1 plan where the target description comes from it.
 fn resolved_partial_decode_target(
     input: &[u8],
     options: &PartialDecodeOptions,
-) -> Result<(ImageInfo, Option<Box<GeneralPart1Partial>>)> {
+) -> Result<(ImageInfo, Option<Box<GeneralPartialTarget>>)> {
     if input.is_empty() {
         return Err(J2kError::TruncatedInput {
             needed: 1,
@@ -16250,7 +16282,7 @@ fn resolved_partial_decode_target(
     }
     match partial_decode_target(input, options)? {
         PartialTarget::Profile(info) => Ok((info, None)),
-        PartialTarget::General(plan) => Ok((plan.info.clone(), Some(plan))),
+        PartialTarget::General(general) => Ok((general.plan.info.clone(), Some(general))),
     }
 }
 
@@ -16261,7 +16293,14 @@ enum PartialTarget {
     Profile(ImageInfo),
     /// The general Part 1 path, after every profile-scoped route refused the
     /// request as unsupported.
-    General(Box<GeneralPart1Partial>),
+    General(Box<GeneralPartialTarget>),
+}
+
+/// A general Part 1 partial plan with the metadata its classification read,
+/// so that a later decode need not inspect, and admit, again.
+struct GeneralPartialTarget {
+    plan: GeneralPart1Partial,
+    metadata: Metadata,
 }
 
 /// Mirror the route choice of [`decode_partial_routed`] after its HT routes.
@@ -16271,7 +16310,9 @@ fn partial_decode_target(input: &[u8], options: &PartialDecodeOptions) -> Result
         Ok(info) => Ok(PartialTarget::Profile(info)),
         Err(refusal) if general_part1_partial_fallback(&refusal) => {
             plan_general_part1_partial(input, &metadata, options, general)?
-                .map(|plan| PartialTarget::General(Box::new(plan)))
+                .map(|plan| {
+                    PartialTarget::General(Box::new(GeneralPartialTarget { plan, metadata }))
+                })
                 .ok_or(refusal)
         }
         Err(error) => Err(error),
@@ -22777,6 +22818,240 @@ mod general_part1_tests {
         .unwrap();
         assert!(codestream::is_owned_baseline_profile(&bytes));
         bytes
+    }
+
+    /// `decode_partial_into` into planes sized from `image`, as bytes per
+    /// plane, or the error it returns.
+    fn try_decode_partial_into_data(
+        input: &[u8],
+        options: &PartialDecodeOptions,
+        image: &Image,
+    ) -> Result<Vec<Vec<u8>>> {
+        let ImageData::Planes(planes) = &image.data else {
+            panic!("planar output expected");
+        };
+        let mut buffers = planes
+            .iter()
+            .map(|plane| vec![0x5a; plane.len()])
+            .collect::<Vec<_>>();
+        {
+            let mut views = buffers
+                .iter_mut()
+                .zip(&image.component_info)
+                .map(|(samples, component)| {
+                    PlaneMut::new(
+                        samples,
+                        component.width,
+                        component.height,
+                        usize::try_from(component.width).unwrap()
+                            * component.sample_format.bytes_per_sample(),
+                        component.sample_format,
+                    )
+                    .unwrap()
+                })
+                .collect::<Vec<_>>();
+            let mut target = ImageViewMut::Planar {
+                info: &image.info,
+                planes: &mut views,
+            };
+            decode_partial_into(input, &mut target, options)?;
+        }
+        Ok(buffers)
+    }
+
+    /// Where the target description comes from the general plan but a
+    /// profile-scoped route serves `decode_partial` (the info and decode
+    /// routes differ for multi-tile spatial windows), caller-owned output
+    /// keeps that route: it equals `decode_partial` byte for byte.
+    #[test]
+    fn general_part1_caller_owned_windows_keep_the_decode_partial_route() {
+        let mut diverging = 0;
+        let mut general = 0;
+        for irreversible in [false, true] {
+            for transform in [false, true] {
+                for tile in [16_u32, 24, 32] {
+                    for components in [1_usize, 3] {
+                        if transform && components == 1 {
+                            continue;
+                        }
+                        let mut spec = SyntheticSpec::new(64, 64);
+                        spec.tile_size = Some((tile, tile));
+                        spec.irreversible = irreversible;
+                        spec.component_transform = transform;
+                        let input = encode(&spec, &spec_components(&spec, components));
+                        for region in [
+                            None,
+                            Some(Region {
+                                x: 0,
+                                y: 0,
+                                width: 32,
+                                height: 32,
+                            }),
+                            Some(Region {
+                                x: 8,
+                                y: 4,
+                                width: 40,
+                                height: 44,
+                            }),
+                        ] {
+                            for discard_levels in [0_u8, 1, 2] {
+                                for selection in [
+                                    ComponentSelection::All,
+                                    ComponentSelection::Indices(vec![0]),
+                                ] {
+                                    let options = PartialDecodeOptions {
+                                        region,
+                                        resolution: ResolutionLevel::Reduced { discard_levels },
+                                        components: selection,
+                                        ..PartialDecodeOptions::default()
+                                    };
+                                    let label = format!(
+                                        "9-7 {irreversible}, transform {transform}, tile {tile}, \
+                                         {components} components, {options:?}"
+                                    );
+                                    let planned_general = matches!(
+                                        partial_decode_target(&input, &options),
+                                        Ok(PartialTarget::General(_))
+                                    );
+                                    let Ok((image, route)) =
+                                        decode_partial_routed(&input, &options)
+                                    else {
+                                        continue;
+                                    };
+                                    if planned_general && route == DecodeRoute::ProfileScoped {
+                                        diverging += 1;
+                                    }
+                                    if route == DecodeRoute::GeneralPart1 {
+                                        general += 1;
+                                    }
+                                    let ImageData::Planes(planes) = &image.data else {
+                                        panic!("planar output expected");
+                                    };
+                                    assert_eq!(
+                                        &try_decode_partial_into_data(&input, &options, &image)
+                                            .unwrap_or_else(|error| panic!("{label}: {error:?}")),
+                                        planes,
+                                        "{label}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Both kinds of request occur: windows that the info and decode
+        // routes split, and requests that only the general path serves.
+        assert!(diverging > 0);
+        assert!(general > 0);
+    }
+
+    /// A synthetic codestream with the structure of the Profile-0 P0.07
+    /// route: 2048 by 2048 signed 12-bit three-component 5-3 on 128 by 128
+    /// tiles, SOP and EPH, RLCP over eight layers, PLT in every tile-part,
+    /// and tile zero split by tile POCs into resolutions 0 to 2 and 3, its
+    /// second tile-part after every other tile. Only its structure follows
+    /// the route; the samples are synthetic.
+    fn p0_07_shaped_fixture() -> Vec<u8> {
+        let mut spec = SyntheticSpec::new(2048, 2048);
+        spec.tile_size = Some((128, 128));
+        spec.sop = true;
+        spec.eph = true;
+        spec.progression = codestream::ProgressionOrder::Rlcp;
+        spec.layers = 8;
+        spec.decomposition_levels = 3;
+        spec.code_block_exponents = (6, 6);
+        spec.guard_bits = 1;
+        spec.packet_lengths = codestream::general_part1_fixture::SyntheticPacketLengths::Plt;
+        spec.tile_part_order = SyntheticTilePartOrder::Interleaved;
+        let volume =
+            |resolution_start, resolution_end| codestream::general_part1_fixture::SyntheticPoc {
+                resolution_start,
+                component_start: 0,
+                layer_end: 9,
+                resolution_end,
+                component_end: 3,
+                progression: codestream::ProgressionOrder::Lrcp,
+            };
+        let mut tile_zero = SyntheticTileOverride::new(0, spec.clone());
+        // The second volume restarts at resolution zero; only resolution 3
+        // remains to be sent, so it alone forms the second tile-part.
+        tile_zero.poc_segments = vec![vec![volume(0, 3)], vec![volume(0, 8)]];
+        spec.tile_overrides = vec![tile_zero];
+        let components = (0..3)
+            .map(|component| SyntheticComponent {
+                bits_per_sample: 12,
+                signed: true,
+                samples: (0..2048_i64 * 2048)
+                    .map(|sample| ((sample % 2048 + sample / 2048 + component) % 64) - 32)
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        let mut bytes = encode(&spec, &components);
+        // Rsiz names Profile 0, tile zero's first tile-part leaves its
+        // tile-part count unspecified, and the reversible exponents take the
+        // route's values; the coded data stays decodable.
+        let parsed = codestream::parse(&bytes).unwrap();
+        let first_sot = parsed
+            .markers
+            .iter()
+            .find(|segment| segment.marker == codestream::Marker::Sot)
+            .unwrap();
+        bytes[first_sot.data_offset + 7] = 0;
+        let siz = parsed
+            .markers
+            .iter()
+            .find(|segment| segment.marker == codestream::Marker::Siz)
+            .unwrap();
+        bytes[siz.data_offset..siz.data_offset + 2].copy_from_slice(&1_u16.to_be_bytes());
+        let qcd = parsed
+            .markers
+            .iter()
+            .find(|segment| segment.marker == codestream::Marker::Qcd)
+            .unwrap();
+        assert_eq!(qcd.data_len, 11);
+        bytes[qcd.data_offset] = 1 << 5;
+        for (offset, exponent) in [14_u8, 15, 15, 16, 15, 15, 16, 15, 15, 16]
+            .iter()
+            .enumerate()
+        {
+            bytes[qcd.data_offset + 1 + offset] = exponent << 3;
+        }
+        bytes
+    }
+
+    #[test]
+    fn p0_07_shaped_caller_owned_window_keeps_its_route() {
+        let input = p0_07_shaped_fixture();
+        let parsed = codestream::parse(&input).unwrap();
+        assert!(
+            codestream::is_supported_part1_p0_07_progression_change_component_profile(
+                &input, &parsed
+            )
+        );
+        let options = PartialDecodeOptions {
+            region: Some(Region {
+                x: 0,
+                y: 0,
+                width: 128,
+                height: 128,
+            }),
+            components: ComponentSelection::Indices(vec![0]),
+            ..PartialDecodeOptions::default()
+        };
+        assert!(matches!(
+            partial_decode_target(&input, &options),
+            Ok(PartialTarget::General(_))
+        ));
+        let (image, route) = decode_partial_routed(&input, &options).unwrap();
+        assert_eq!(route, DecodeRoute::ProfileScoped);
+        let ImageData::Planes(planes) = &image.data else {
+            panic!("planar output expected");
+        };
+        assert_eq!(
+            &try_decode_partial_into_data(&input, &options, &image).unwrap(),
+            planes
+        );
     }
 
     #[test]
