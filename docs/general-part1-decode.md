@@ -217,10 +217,19 @@ refuses it.
 - Admission is bounded to 4 Mi tile-components, counting those with no
   samples, which the sample bounds do not reach.
 - Code-block magnitude bit-planes are bounded by the classic Tier-1 store and
-  the HT block store, both 30 planes; codestreams that need more are refused
-  rather than truncated. The HTJ2K decoded-pixel claim declares `M_MAGB` 27,
-  the largest MAGB parameter Ccap^15 can signal (ISO/IEC 15444-15 Table A.2,
-  PDF page 35) that the store holds; admission still checks every sub-band.
+  the HT block store, both 30 planes; admission refuses a sub-band that needs
+  more (its Part 1 bit-plane count plus any Maxshift, ISO/IEC 15444-1 E.1,
+  PDF pages 129–131) rather than truncating it.
+- The HTJ2K decoded-pixel claim declares `M_MAGB` 27, the largest MAGB
+  parameter Ccap^15 can signal (ISO/IEC 15444-15 A.3.7 and Table A.2, PDF
+  pages 35–37) whose bound fits the 30-plane store. By ISO/IEC 15444-15
+  8.7.3 (PDF page 32) that bound covers sub-bands of reversible transforms at
+  any depth. An irreversible sub-band at decomposition level `n_b` is bounded
+  only by `B + ceil(n_b) - 1` planes, so for HT code-blocks in an
+  irreversible tile-component with `D` decomposition levels the guarantee is
+  `B_MAGB <= 31 - D`: 27 for at most four levels, one less for each deeper
+  level. ISO/IEC 15444-4 6.4 (PDF page 16) permits such separate HTIRV and
+  HTREV limits. Beyond them the general path refuses rather than truncates.
 - All arithmetic on header-derived geometry is checked. Allocation follows
   validated geometry only.
 - Component selection reconstructs the selected components, plus components 0
@@ -295,8 +304,11 @@ In HT mode the same encoder writes an HTJ2K codestream: Rsiz and a CAP
 marker declare Part 15 with the HTONLY set and the region-of-interest,
 heterogeneous and irreversible capabilities its constructs use (A.2 and A.3,
 PDF pages 35–37), the coding styles select HT code-blocks, and each
-code-block is coded as one cleanup pass by the project's HT block encoder,
-which has no third-party provenance. Each HT codestream must decode to exactly
+code-block is coded as one cleanup pass by the crate's existing cleanup
+encoder (`emuella_j2k_ht::encode_ht_cleanup_block`), which is derived in part
+from OpenJPH, is listed in `THIRD_PARTY.md`, and serves here only to build
+test fixtures. The SigProp and MagRef test encoder in the HT crate's
+`code_block.rs` is project-authored. Each HT codestream must decode to exactly
 what the classic encoding of the same coefficients decodes to, across every
 progression order, both transforms and component transforms, explicit
 precincts, Maxshift regions, subsampled components at odd origins, tile grids

@@ -547,7 +547,9 @@ python3 scripts/run-layer2-derived-set.py \
 ```
 
 The claim is Profile 0, Class 0, `M_MAGB=27`, with `HTONLY` as the only
-supported coding mode. `HTMIX` is deliberately unsupported. For every DS0 case
+supported coding mode. For irreversible HT tile-components the limit holds up
+to four decomposition levels and falls by one for each deeper level
+(ISO/IEC 15444-15 8.7.3; see the limits in `general-part1-decode.md`). `HTMIX` is deliberately unsupported. For every DS0 case
 in a claimed mode, the runner selects the variant with the greatest `B_MAGB`
 not exceeding `M_MAGB`; a case with no such variant is not applicable. It
 resolves the selected point to exactly one scalar or choice reference contract
