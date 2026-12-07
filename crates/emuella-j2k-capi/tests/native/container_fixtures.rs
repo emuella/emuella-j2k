@@ -1,8 +1,9 @@
 // Project-authored JP2 and JPH inputs and requests, shared through `include!`
-// by the native fixture generator and the C ABI unit tests. The native tests in
-// `container.h` mirror `CONTAINER_FIXTURES` and `CONTAINER_CASES` in the same
-// order. Codestreams come from the project's synthetic general-path encoder;
-// the boxes follow ISO/IEC 15444-1 Annex I and ISO/IEC 15444-15 Annex D.
+// by the native fixture generator, the C ABI unit tests and the Python binding
+// fixture generator. The native tests in `container.h` mirror
+// `CONTAINER_FIXTURES` and `CONTAINER_CASES` in the same order. Codestreams come
+// from the project's synthetic general-path encoder; the boxes follow ISO/IEC
+// 15444-1 Annex I and ISO/IEC 15444-15 Annex D.
 
 /// A synthetic JP2 or JPH file and the rendered colour model its whole-image
 /// rendered request has, or `None` when the facade refuses rendering.
@@ -70,7 +71,7 @@ pub const CONTAINER_CASES: [ContainerCase; 7] = [
 ];
 
 impl ContainerCase {
-    fn partial_options(&self) -> emuella_j2k::PartialDecodeOptions {
+    pub fn partial_options(&self) -> emuella_j2k::PartialDecodeOptions {
         let mut limits = emuella_j2k::DecodeLimits::default();
         if self.max_threads != 0 {
             limits = limits.with_max_threads(self.max_threads as usize);
@@ -102,7 +103,7 @@ impl ContainerCase {
             .with_limits(limits)
     }
 
-    fn selection(&self) -> emuella_j2k::ComponentSelection {
+    pub fn selection(&self) -> emuella_j2k::ComponentSelection {
         if self.components.is_empty() {
             emuella_j2k::ComponentSelection::All
         } else {

@@ -99,7 +99,8 @@ and testing. In particular, see [native components](https://github.com/emuella/e
 [JP2 presentation](https://github.com/emuella/emuella-j2k/blob/main/docs/jp2-presentation.md),
 [lossless encoding](https://github.com/emuella/emuella-j2k/blob/main/docs/scalable-lossless.md),
 [lossy HTJ2K](https://github.com/emuella/emuella-j2k/blob/main/docs/ht-lossy-public-api.md)
-and the [experimental C ABI](https://github.com/emuella/emuella-j2k/blob/main/docs/c-abi-safety-contract.md).
+the [experimental C ABI](https://github.com/emuella/emuella-j2k/blob/main/docs/c-abi-safety-contract.md)
+and the [experimental Python binding](https://github.com/emuella/emuella-j2k/blob/main/docs/python-binding.md).
 Use [GitHub issues](https://github.com/emuella/emuella-j2k/issues) for a
 reproducible problem or support question, with the input profile and requested
 output mode where possible.

@@ -365,6 +365,7 @@ class CommittedTreeTests(unittest.TestCase):
             self.assertIn(command, text)
             self.assertIn("sh scripts/check-lossy-ht-public-matrix.sh", text)
             self.assertIn("sh scripts/check-c-api.sh", text)
+            self.assertIn("sh scripts/check-python-binding.sh", text)
             self.assertIn("python3 scripts/test-check-committed-tree.py", text)
 
     def test_reports_survive_local_export_cleanup(self) -> None:
@@ -420,6 +421,7 @@ class CommittedTreeTests(unittest.TestCase):
             )
         shutil.copytree(ROOT / "scripts/documentation-route", self.repo / "scripts/documentation-route")
         (self.repo / "scripts/check-c-api.sh").write_text("#!/bin/sh\nexit 0\n")
+        (self.repo / "scripts/check-python-binding.sh").write_text("#!/bin/sh\nexit 0\n")
         self.commit()
         env = runner.environment()
         env.update(
@@ -459,6 +461,7 @@ class CommittedTreeTests(unittest.TestCase):
             (ROOT / "scripts/check-lossy-ht-public-matrix.sh").read_bytes()
         )
         (nested / "scripts/check-c-api.sh").write_text("#!/bin/sh\nexit 0\n")
+        (nested / "scripts/check-python-binding.sh").write_text("#!/bin/sh\nexit 0\n")
         for name in ("check-source.sh", "check-full-runtime.sh"):
             (nested / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
         result = subprocess.run(

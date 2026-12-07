@@ -1,6 +1,7 @@
 // Project-authored general-path inputs and requests, shared through `include!`
-// by the native fixture generator and the C ABI unit tests. The native tests in
-// `general.h` mirror `GENERAL_CASES` in the same order.
+// by the native fixture generator, the C ABI unit tests and the Python binding
+// fixture generator. The native tests in `general.h` mirror `GENERAL_CASES` in
+// the same order.
 
 /// A synthetic raw codestream that only the general Part 1 path admits.
 pub struct GeneralFixture {

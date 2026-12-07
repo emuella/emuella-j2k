@@ -66,6 +66,13 @@ caller-buffer and mapped-presentation paths. The focused command supplements,
 rather than replaces, those existing gates. It can also run while editing,
 without producing an exact-committed-tree verification claim.
 
+The gate also runs `sh scripts/check-python-binding.sh`, which builds the
+Python extension and checks its inspection, descriptions, refusals and arrays
+against the facade's answers for the project-authored general-path and
+container fixtures. Its array comparisons need numpy and are skipped, with a
+printed notice, when the interpreter lacks it. See the
+[Python binding](python-binding.md#tests) for the test design.
+
 ## Nextest configurations and reports
 
 Ordinary Rust tests use `cargo-nextest` 0.9.146 or later, with 0.9.146 pinned in
