@@ -4334,6 +4334,122 @@ mod tests {
         }
     }
 
+    /// Checked decode of segments that each hold a lone 0xFF byte, which is
+    /// followed by the end of the data as an empty segment's end is.
+    fn decode_lone_ff_segments(
+        empty: &[CodeBlockSegment],
+        spec: CodeBlockDecodeSpec,
+        irreversible: bool,
+    ) -> Result<Vec<i32>> {
+        let lone = empty
+            .iter()
+            .map(|segment| CodeBlockSegment {
+                byte_len: 1,
+                ..*segment
+            })
+            .collect::<Vec<_>>();
+        let data = vec![0xff; lone.len()];
+        let mut scratch = CodeBlockDecodeScratch::new();
+        let mut oracle = vec![0_i32; spec.dimensions.coefficient_count()];
+        if irreversible {
+            decode_irreversible_code_block_segments_with_scratch(
+                &data,
+                &lone,
+                spec,
+                &mut oracle,
+                &mut scratch,
+            )
+        } else {
+            decode_baseline_code_block_segments_with_scratch(
+                &data,
+                &lone,
+                spec,
+                &mut oracle,
+                &mut scratch,
+            )
+        }
+        .map(|_| oracle)
+    }
+
+    /// Empty segments beyond the cleanup-only cases: raw bypass passes
+    /// (ISO/IEC 15444-1:2024 D.6, Table D.9), whose raw segments read
+    /// 1-bits past the end of their data, and predictable termination
+    /// (D.4.2), decode through the end-of-data fill exactly as segments of
+    /// one 0xFF byte decode. Under segmentation symbols (D.5), a cleanup
+    /// pass decoded from 1-bits reads a symbol other than 0xA, so a byteless
+    /// cleanup pass is refused as damage, as that byte's decode is.
+    #[test]
+    fn empty_bypass_termination_and_segmentation_segments_follow_the_fill() {
+        const BYPASS: u8 = CodeBlockStyle::SELECTIVE_ARITHMETIC_BYPASS;
+        const TERMINATE: u8 = CodeBlockStyle::TERMINATE_EACH_PASS;
+        const PREDICTABLE: u8 = CodeBlockStyle::PREDICTABLE_TERMINATION;
+        const SEGMENTATION: u8 = CodeBlockStyle::SEGMENTATION_SYMBOLS;
+        let dimensions = CodeBlockDimensions::new(16, 8).unwrap();
+        // Style, coding passes, segments, and whether the decode succeeds.
+        // Bypass holds the first ten passes in one arithmetic segment, then
+        // alternates raw segments of two passes with arithmetic cleanup
+        // segments of one pass.
+        for (style_bits, passes, segments, decodes) in [
+            (BYPASS, 11_u16, 2_usize, true),
+            (BYPASS, 13, 3, true),
+            (BYPASS | TERMINATE, 13, 13, true),
+            (PREDICTABLE, 3, 1, true),
+            (PREDICTABLE | TERMINATE, 3, 3, true),
+            (PREDICTABLE | BYPASS, 13, 3, true),
+            (SEGMENTATION, 1, 1, false),
+            (SEGMENTATION, 4, 1, false),
+            (SEGMENTATION | TERMINATE, 4, 4, false),
+        ] {
+            let style = CodeBlockStyle::from_bits(style_bits);
+            let empty = segment_descriptors(style, &vec![0; segments], passes);
+            assert_eq!(
+                empty
+                    .iter()
+                    .map(|segment| segment.coding_passes)
+                    .sum::<u16>(),
+                passes
+            );
+            for irreversible in [false, true] {
+                let context = alloc::format!("{style_bits:#x} {passes} {irreversible}");
+                let spec = CodeBlockDecodeSpec {
+                    dimensions,
+                    available_bitplanes: 9,
+                    missing_most_significant_bitplanes: 2,
+                    coding_passes: passes,
+                    style,
+                    subband: Subband::HighLow,
+                };
+                let mut scratch = CodeBlockDecodeScratch::new();
+                let mut filled = vec![7_i32; dimensions.coefficient_count()];
+                let outcome = decode_code_block_segments_with_end_of_data_fill_outcome(
+                    &[],
+                    &empty,
+                    spec,
+                    &mut filled,
+                    &mut scratch,
+                    irreversible,
+                );
+                let oracle = decode_lone_ff_segments(&empty, spec, irreversible);
+                if decodes {
+                    let outcome = outcome.unwrap();
+                    assert_eq!(outcome.decoded.bytes_consumed, 0, "{context}");
+                    assert_eq!(outcome.decoded.passes_decoded, passes, "{context}");
+                    assert_eq!(outcome.mq_bytes + outcome.raw_bypass_bytes, 0, "{context}");
+                    assert_eq!(filled, oracle.unwrap(), "{context}");
+                } else {
+                    assert!(
+                        matches!(outcome, Err(Tier1Error::MalformedBitstream { .. })),
+                        "{context}: {outcome:?}"
+                    );
+                    assert!(
+                        matches!(oracle, Err(Tier1Error::MalformedBitstream { .. })),
+                        "{context}: {oracle:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn annex_d_zero_coding_context_boundaries() {
         let none = Neighborhood::default();

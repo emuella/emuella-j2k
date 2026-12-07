@@ -110,8 +110,10 @@ above is deliberately scoped to this example.
 When the selected components differ in precision, signedness or sampling,
 size a planar target from per-component descriptors instead of the shape.
 `decode_component_info` returns the full-image descriptors for a planar
-`DecodeMode::Components` request that the general Part 1 path or a native
-HTJ2K component grid serves, and `decode_partial_component_info` returns
+`DecodeMode::Components` request that the general Part 1 path, a native
+HTJ2K component grid or the
+[subsampled native-grid route](decoding-profiles.md#subsampled-full-native-grids)
+serves, and `decode_partial_component_info` returns
 those of a partial request. Each descriptor gives that plane's width, height
 and sample format; build each `PlaneMut` from its own descriptor and keep
 `ImageViewMut::Planar::info` equal to the shape's reference description.

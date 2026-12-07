@@ -116,7 +116,11 @@ component zero, before the inverse transform, for an explicit selection of
 component zero; those outputs are unchanged. Those routes refuse a
 quality-layer limit, so the general path serves the same selection with a
 limit and returns the reconstructed image component zero, which can differ
-from the unlimited request's output. Caller-owned planar output for
+from the unlimited request's output. A limit at or above the codestream's
+layer count, which selects every layer, is no exception: whether a limit is
+given, not how it compares with the layer count, decides which component
+zero is returned, so the meaning never depends on a count the caller may not
+know. Caller-owned planar output for
 a request that the general path serves follows each component's own
 descriptor: `decode_component_info` resolves the full-image descriptors and
 `decode_partial_component_info` the partial ones, so the selected components
@@ -228,7 +232,10 @@ overrides resolve before reconstruction; component origins must be aligned to
 eight native samples. Use component mode, planar output and all components or
 component zero. `ImageInfo` and `decode_shape` retain reference-image dimensions;
 `Image::component_info` describes the actual native plane and its origin and
-sampling. No resampling is performed. JPH, rendered/interleaved output, MCT,
+sampling, and `decode_component_info` returns the same descriptors without
+decoding. A planar `decode_into` target takes one plane per descriptor; a
+plane sized to the reference image is refused before any sample is written.
+No resampling is performed. JPH, rendered/interleaved output, MCT,
 other transform phases, regions, reductions and layer limits are outside this
 route.
 

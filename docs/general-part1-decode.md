@@ -340,6 +340,7 @@ naming `plane.sample_format` when a selected component differs.
 | P5.2 | HT code-blocks in HTONLY HTJ2K codestreams, with every construct above, whole and partial |
 | P5.3 | HTDECLARED and MIXED populations and mixed code-blocks (HTMIX), each code-block's method discovered from its packet contributions (ISO/IEC 15444-15 A.4, PDF page 38); HT sets below the least significant bit-plane fall back to an earlier set |
 | P4.4b | Included coding passes without bytes decoded through the end-of-data fill (ISO/IEC 15444-1:2024 B.10.7, page 93; C.3.4, page 117); undecided mixed code-blocks refused at decode time; full-image layer limits on raw codestreams; threads that count the calling thread and survive a refused worker |
+| P4.4c | Empty raw bypass and predictable-termination segments decoded through the fill, and byteless segmentation-symbol cleanup passes refused as damage; undecided mixed code-blocks refused end to end only where a request needs them; layer-limited full decodes record their preparation time; a limit at or above the layer count still takes this path |
 
 JP2 and JPH presentation of HTJ2K codestreams is outside this path.
 
