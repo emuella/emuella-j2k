@@ -599,10 +599,11 @@ Class 0 records compare the first codestream component (ISO/IEC 15444-4:2024,
 B.2.3.1.2 and B.2.5), so the worker requests component 0 alone. Class 1 and
 Class 1HF records compare the decoded image component after any inverse ICT or
 RCT the codestream signals (B.2.5), so the worker decodes every component with
-`--all-components` and compares the listed one. A Class 0 comparison that
-needs a reduced or windowed decode also passes `--before-component-transform`,
-so the worker requests `ComponentDomain::Codestream`; a full-resolution
-whole-component Class 0 comparison keeps the full decode. The runner refuses a Class 0
+`--all-components` and compares the listed one. The runner passes
+`--before-component-transform` for every Class 0 record, so the worker decodes
+through the partial decoder with `ComponentDomain::Codestream`, which returns
+the codestream component before any inverse component transform or refuses
+the request; it never compares an image component in its place. The runner refuses a Class 0
 record for another component, a windowed Class 1 or Class 1HF record, a choice
 group outside Class 0 and Class 1HF outside Profile 1. Each attempted
 comparison prints its record, input and reference identities, the decode route

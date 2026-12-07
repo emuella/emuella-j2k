@@ -1365,7 +1365,13 @@ fn compare_j2k_to_pgx(
     } else {
         ComponentSelection::Indices(vec![contract.component])
     };
-    let (decoded, route) = if contract.output_window || contract.resolution_reduction != 0 {
+    // A codestream-domain comparison goes through the partial decoder, which
+    // returns components before any inverse component transform or refuses
+    // the request; the full decoder would return image components.
+    let (decoded, route) = if contract.output_window
+        || contract.resolution_reduction != 0
+        || contract.before_component_transform
+    {
         let options = PartialDecodeOptions::default()
             .with_region(
                 contract
@@ -2479,6 +2485,41 @@ mod tests {
         let diagnostic = read_bounded_scrubbed(absent, MAX_INPUT_BYTES, "input").unwrap_err();
         assert_eq!(diagnostic, "cannot open input");
         assert!(!diagnostic.contains("secret"));
+    }
+
+    #[test]
+    fn codestream_domain_comparisons_never_use_the_image_domain_full_decode() {
+        let width = 5;
+        let height = 4;
+        let samples = rgb_gradient(width, height);
+        let codestream = generate_rgb(width, height, OutputFormat::J2kCodestream)
+            .expect("synthetic RGB encodes");
+        let red = samples.iter().step_by(3).copied().collect::<Vec<_>>();
+        // Image component zero is the red plane, from the full decode.
+        let (image, route) = compare_j2k_to_pgx(
+            &codestream,
+            &pgx(width, height, &red),
+            ComparisonContract {
+                all_components: true,
+                ..contract(width, height)
+            },
+        )
+        .expect("image-domain comparison succeeds");
+        assert_eq!((image.peak_error, route), (0, "profile-scoped"));
+        // A full-resolution codestream-domain comparison goes through the
+        // partial decoder, whose component zero precedes the inverse RCT, so
+        // it does not match the red plane.
+        let (codestream_domain, route) = compare_j2k_to_pgx(
+            &codestream,
+            &pgx(width, height, &red),
+            ComparisonContract {
+                before_component_transform: true,
+                ..contract(width, height)
+            },
+        )
+        .expect("codestream-domain comparison succeeds");
+        assert_eq!(route, "general-part1");
+        assert_ne!(codestream_domain.peak_error, 0);
     }
 
     #[test]

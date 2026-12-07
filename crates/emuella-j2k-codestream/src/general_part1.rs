@@ -35,6 +35,14 @@
 
 use super::*;
 
+#[cfg(test)]
+std::thread_local! {
+    /// Tiles and code-blocks decoded on this thread, so tests can check
+    /// what a region request reads.
+    static DECODED_TILES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    static DECODED_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// Largest tile count times component count the general Part 1 path admits.
 /// Admission resolves each tile-component's coding style and precinct
 /// topology, including tile-components that hold no samples, so this bounds
@@ -268,6 +276,14 @@ pub struct GeneralPart1Request<'a> {
     /// with a component transform are then refused; component 0 is returned
     /// in its own declared sample format, with the DC level shift applied.
     pub before_component_transform: bool,
+    /// The reference-grid area to decode, absolute and inside the image
+    /// area; `None` decodes the whole image area. Each image-component
+    /// returns the samples of its grid at the requested resolution whose
+    /// coordinates fall in the area's projection (B-2, B-14): each edge
+    /// divided by the component's separation times `2^discard_levels`, with
+    /// ceiling. The projection must hold at least one sample of every
+    /// selected component and of the unit grid that sets the reported size.
+    pub region: Option<ReferenceGridRect>,
 }
 
 impl GeneralPart1Admission {
@@ -275,6 +291,12 @@ impl GeneralPart1Admission {
     pub fn component_transform(&self) -> bool {
         self.tiles.iter().any(|tile| tile.component_transform)
     }
+}
+
+/// The tiles of the SIZ tile grid that meet the image area, each as its
+/// image-relative intersection with the image area (B.3, B-7 to B-10).
+pub fn tile_regions(codestream: &Codestream) -> Result<Vec<TileRect>> {
+    tile_rects(codestream)
 }
 
 /// Decode a codestream admitted by [`plan_general_part1_codestream`] from the
@@ -288,6 +310,13 @@ impl GeneralPart1Admission {
 /// decoded and synthesised. The reported width and height are those of the
 /// image area reduced the same way. Packet headers of every resolution are
 /// still parsed, so damaged packet data fails closed.
+///
+/// A request with a region decodes only the tiles whose retained
+/// tile-components meet the region's projection on some selected component,
+/// and in them only the code-blocks whose coefficients reach that projection
+/// through wavelet synthesis (F.3). Every returned sample equals the same
+/// sample of the whole-image decode at that resolution. Packets of tiles
+/// outside the region are not read, so damage there is not detected.
 pub fn decode_general_part1_request(
     input: &[u8],
     codestream: &Codestream,
@@ -1013,9 +1042,15 @@ fn decode_set(selected: &[u16], component_transform: bool) -> Vec<u16> {
 }
 
 /// The samples a request reconstructs, as bounded by
-/// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]: each component of the
-/// decode set counts twice when any of them is above 16 bits.
-fn weighted_decode_samples(siz: &SizMarker, decode_set: &[u16]) -> Result<u64> {
+/// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]: `reconstructed` gives
+/// the full-resolution samples reconstructed of one component, and each
+/// component of the decode set counts twice when any of them is above 16
+/// bits.
+fn weighted_decode_samples(
+    siz: &SizMarker,
+    decode_set: &[u16],
+    mut reconstructed: impl FnMut(&ComponentParameters) -> Result<u64>,
+) -> Result<u64> {
     let mut samples = 0_u64;
     let mut wide = false;
     for index in decode_set {
@@ -1025,7 +1060,7 @@ fn weighted_decode_samples(siz: &SizMarker, decode_set: &[u16]) -> Result<u64> {
             .ok_or(CodestreamError::SizeOverflow)?;
         wide |= component.bits_per_sample > MAX_NARROW_PRECISION;
         samples = samples
-            .checked_add(image_component_samples(siz, component))
+            .checked_add(reconstructed(component)?)
             .ok_or(CodestreamError::SizeOverflow)?;
     }
     samples
@@ -1081,9 +1116,74 @@ fn decode_admitted(
         ));
     }
 
+    let region = request_region(siz, request.region)?;
+    let (width, height) = ReducedWindow::new(region, 1, 1, discard_levels)?.dimensions()?;
+    // One packed image-component plane per distinct selected component, at
+    // the requested resolution, covering the region's projection.
+    let outputs = decode_set(&selected, false);
+    let mut windows = Vec::new();
+    windows
+        .try_reserve_exact(outputs.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    for index in &outputs {
+        let component = siz
+            .components
+            .get(usize::from(*index))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        windows.push(ReducedWindow::new(
+            region,
+            component.horizontal_separation,
+            component.vertical_separation,
+            discard_levels,
+        )?);
+    }
+    if width == 0 || height == 0 || windows.iter().any(|window| window.is_empty()) {
+        return Err(invalid(
+            None,
+            None,
+            "the region holds no sample of a selected component at the requested resolution",
+        ));
+    }
+    // The tiles whose retained tile-components meet the region's projection
+    // on some selected component; no other tile is read.
+    let mut needed = Vec::new();
+    for tile in tiles {
+        let mut meets = false;
+        for (index, window) in outputs.iter().zip(&windows) {
+            let component = siz
+                .components
+                .get(usize::from(*index))
+                .ok_or(CodestreamError::SizeOverflow)?;
+            meets |= window
+                .placement(siz, tile.rect, component, discard_levels)?
+                .is_some();
+        }
+        if meets {
+            needed
+                .try_reserve(1)
+                .map_err(|_| CodestreamError::SizeOverflow)?;
+            needed.push(*tile);
+        }
+    }
+
     let any_component_transform =
-        !request.before_component_transform && tiles.iter().any(|tile| tile.component_transform);
-    let aggregate = weighted_decode_samples(siz, &decode_set(&selected, any_component_transform))?;
+        !request.before_component_transform && needed.iter().any(|tile| tile.component_transform);
+    let aggregate = weighted_decode_samples(
+        siz,
+        &decode_set(&selected, any_component_transform),
+        |component| {
+            needed.iter().try_fold(0_u64, |samples, tile| {
+                let Some(placement) =
+                    tile_component_placement(codestream, tile.rect, component, 0)?
+                else {
+                    return Ok(samples);
+                };
+                samples
+                    .checked_add(u64::from(placement.width) * u64::from(placement.height))
+                    .ok_or(CodestreamError::SizeOverflow)
+            })
+        },
+    )?;
     if aggregate > MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES {
         return Err(general_unsupported(
             Some(Marker::Siz),
@@ -1092,9 +1192,6 @@ fn decode_admitted(
         ));
     }
 
-    // One packed image-component plane per distinct selected component, at
-    // the requested resolution.
-    let outputs = decode_set(&selected, false);
     let mut planes = Vec::new();
     planes
         .try_reserve_exact(outputs.len())
@@ -1103,12 +1200,12 @@ fn decode_admitted(
     strides
         .try_reserve_exact(outputs.len())
         .map_err(|_| CodestreamError::SizeOverflow)?;
-    for index in &outputs {
+    for (index, window) in outputs.iter().zip(&windows) {
         let component = siz
             .components
             .get(usize::from(*index))
             .ok_or(CodestreamError::SizeOverflow)?;
-        let (width, height) = reduced_component_dimensions(siz, component, discard_levels)?;
+        let (width, height) = window.dimensions()?;
         let len = usize::try_from(
             width
                 .checked_mul(height)
@@ -1127,9 +1224,11 @@ fn decode_admitted(
     }
 
     let scope = CodestreamPacketScope::new(input, codestream, None);
-    for tile in tiles {
-        let tile_samples = decode_tile(&scope, *tile, &selected, request)?;
-        for ((index, plane), stride) in outputs.iter().zip(&mut planes).zip(&strides) {
+    for tile in &needed {
+        let tile_samples = decode_tile(&scope, *tile, &selected, request, region)?;
+        for (((index, plane), stride), window) in
+            outputs.iter().zip(&mut planes).zip(&strides).zip(&windows)
+        {
             let component = siz
                 .components
                 .get(usize::from(*index))
@@ -1139,8 +1238,7 @@ fn decode_admitted(
                 .find(|(decoded, _)| decoded == index)
                 .map(|(_, samples)| samples)
                 .ok_or(CodestreamError::SizeOverflow)?;
-            let Some(placement) =
-                tile_component_placement(codestream, tile.rect, component, discard_levels)?
+            let Some(placement) = window.placement(siz, tile.rect, component, discard_levels)?
             else {
                 if !samples.is_empty() {
                     return Err(CodestreamError::SizeOverflow);
@@ -1174,7 +1272,6 @@ fn decode_admitted(
         .components
         .get(usize::from(selected[0]))
         .ok_or(CodestreamError::SizeOverflow)?;
-    let (width, height) = reduced_dimensions(siz, 1, 1, discard_levels)?;
     Ok(DecodedImage {
         width: u32::try_from(width).map_err(|_| CodestreamError::SizeOverflow)?,
         height: u32::try_from(height).map_err(|_| CodestreamError::SizeOverflow)?,
@@ -1207,41 +1304,114 @@ fn reduced_span(origin: u64, end: u64, separation: u8, discard_levels: u8) -> Re
     Ok((origin.div_ceil(divisor), end.div_ceil(divisor)))
 }
 
-/// Width and height of the image area on a grid of the given separations,
-/// reduced by `discard_levels`.
-fn reduced_dimensions(
-    siz: &SizMarker,
-    horizontal_separation: u8,
-    vertical_separation: u8,
-    discard_levels: u8,
-) -> Result<(u64, u64)> {
-    let (x0, x1) = reduced_span(
-        u64::from(siz.image_origin_x),
-        u64::from(siz.reference_grid_width),
-        horizontal_separation,
-        discard_levels,
-    )?;
-    let (y0, y1) = reduced_span(
-        u64::from(siz.image_origin_y),
-        u64::from(siz.reference_grid_height),
-        vertical_separation,
-        discard_levels,
-    )?;
-    Ok((x1.saturating_sub(x0), y1.saturating_sub(y0)))
+/// The region a request decodes: the image area when it names none.
+fn request_region(siz: &SizMarker, region: Option<ReferenceGridRect>) -> Result<ReferenceGridRect> {
+    let image = siz.image_reference_rect()?;
+    match region {
+        None => Ok(image),
+        Some(region) if image.intersection(region) == Some(region) => Ok(region),
+        Some(_) => Err(invalid(
+            None,
+            None,
+            "the decode region must lie inside the image area",
+        )),
+    }
 }
 
-/// Width and height of one image-component reduced by `discard_levels`.
-fn reduced_component_dimensions(
-    siz: &SizMarker,
-    component: &ComponentParameters,
-    discard_levels: u8,
-) -> Result<(u64, u64)> {
-    reduced_dimensions(
-        siz,
-        component.horizontal_separation,
-        component.vertical_separation,
-        discard_levels,
-    )
+/// A region projected onto one component grid at the requested resolution:
+/// absolute half-open spans, each edge divided by the separation times
+/// `2^discard_levels` with ceiling (B-2, B-14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReducedWindow {
+    x0: u64,
+    x1: u64,
+    y0: u64,
+    y1: u64,
+}
+
+impl ReducedWindow {
+    fn new(
+        region: ReferenceGridRect,
+        horizontal_separation: u8,
+        vertical_separation: u8,
+        discard_levels: u8,
+    ) -> Result<Self> {
+        let (x0, x1) = reduced_span(
+            u64::from(region.x0()),
+            u64::from(region.x1()),
+            horizontal_separation,
+            discard_levels,
+        )?;
+        let (y0, y1) = reduced_span(
+            u64::from(region.y0()),
+            u64::from(region.y1()),
+            vertical_separation,
+            discard_levels,
+        )?;
+        Ok(Self { x0, x1, y0, y1 })
+    }
+
+    fn is_empty(self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+
+    fn dimensions(self) -> Result<(u64, u64)> {
+        Ok((
+            self.x1.saturating_sub(self.x0),
+            self.y1.saturating_sub(self.y0),
+        ))
+    }
+
+    /// The part of `bounds` inside the window, or `None` when they do not
+    /// meet.
+    fn clip(self, bounds: Part1GridRect) -> Option<Part1GridRect> {
+        let clipped = Part1GridRect {
+            x0: self.x0.max(bounds.x0),
+            y0: self.y0.max(bounds.y0),
+            x1: self.x1.min(bounds.x1),
+            y1: self.y1.min(bounds.y1),
+        };
+        (!clipped.is_empty()).then_some(clipped)
+    }
+
+    /// Where the part of a tile-component inside the window lands in the
+    /// window's plane, or `None` when the tile-component has no sample in
+    /// the window at the requested resolution. The tile-component's
+    /// retained bounds are its reference-grid bounds divided as the window's
+    /// are (B-12, B-14).
+    fn placement(
+        self,
+        siz: &SizMarker,
+        tile: TileRect,
+        component: &ComponentParameters,
+        discard_levels: u8,
+    ) -> Result<Option<TileRect>> {
+        let x = u64::from(siz.image_origin_x) + u64::from(tile.x);
+        let y = u64::from(siz.image_origin_y) + u64::from(tile.y);
+        let (x0, x1) = reduced_span(
+            x,
+            x + u64::from(tile.width),
+            component.horizontal_separation,
+            discard_levels,
+        )?;
+        let (y0, y1) = reduced_span(
+            y,
+            y + u64::from(tile.height),
+            component.vertical_separation,
+            discard_levels,
+        )?;
+        let Some(clipped) = self.clip(Part1GridRect { x0, y0, x1, y1 }) else {
+            return Ok(None);
+        };
+        let narrow = |value: u64| u32::try_from(value).map_err(|_| CodestreamError::SizeOverflow);
+        Ok(Some(TileRect {
+            x: narrow(clipped.x0 - self.x0)?,
+            y: narrow(clipped.y0 - self.y0)?,
+            width: narrow(clipped.width())?,
+            height: narrow(clipped.height())?,
+            ..tile
+        }))
+    }
 }
 
 /// Where a tile-component lands in its image-component plane reduced by
@@ -1306,14 +1476,16 @@ fn sample_bytes(component: &ComponentParameters) -> usize {
     usize::from(component.bits_per_sample.div_ceil(8))
 }
 
-/// Decode one tile and return the packed tile-component samples of each
-/// distinct selected component at the requested resolution. Each component
-/// keeps its own effective coding style, quantisation and Maxshift value.
+/// Decode one tile and return the packed samples of each distinct selected
+/// component at the requested resolution inside `region`'s projection, in
+/// the order [`ReducedWindow::placement`] places them. Each component keeps
+/// its own effective coding style, quantisation and Maxshift value.
 fn decode_tile(
     scope: &CodestreamPacketScope<'_>,
     tile: GeneralPart1Tile,
     selected: &[u16],
     request: GeneralPart1Request<'_>,
+    region: ReferenceGridRect,
 ) -> Result<Vec<(u16, Vec<u8>)>> {
     let siz = &scope.codestream.siz;
     let component_styles = tile_component_styles(
@@ -1331,12 +1503,18 @@ fn decode_tile(
         return Err(foreign_admission());
     }
     let maxshifts = scope.general_part1_maxshifts()?;
+    #[cfg(test)]
+    DECODED_TILES.with(|tiles| tiles.set(tiles.get() + 1));
     let component_transform = tile.component_transform && !request.before_component_transform;
     let decode_set = decode_set(selected, component_transform);
     let mut topologies = Vec::new();
     let mut styles = Vec::new();
     let mut shifts = Vec::new();
+    let mut windows = Vec::new();
     topologies
+        .try_reserve_exact(decode_set.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    windows
         .try_reserve_exact(decode_set.len())
         .map_err(|_| CodestreamError::SizeOverflow)?;
     styles
@@ -1352,7 +1530,29 @@ fn decode_tile(
         if style.decomposition_levels < request.discard_levels {
             return Err(reduction_beyond_decomposition_levels());
         }
-        topologies.push(Part1PrecinctTopology::new(siz, tile.rect, *index, style)?);
+        let component = siz
+            .components
+            .get(usize::from(*index))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let topology = Part1PrecinctTopology::new(siz, tile.rect, *index, style)?;
+        windows.push(SlotWindow::new(
+            &topology,
+            style.transform,
+            ReducedWindow::new(
+                region,
+                component.horizontal_separation,
+                component.vertical_separation,
+                request.discard_levels,
+            )?,
+            request.discard_levels,
+            // Reversible components above 16 bits keep every code-block:
+            // their synthesis is checked against `i32`, and coefficients
+            // left at zero must not raise an overflow a complete decode
+            // would not.
+            !(style.transform == WaveletTransform::Reversible53
+                && component.bits_per_sample > MAX_NARROW_PRECISION),
+        )?);
+        topologies.push(topology);
         styles.push(style);
         shifts.push(maxshifts.shift(tile.rect.tile_index, *index));
     }
@@ -1375,6 +1575,7 @@ fn decode_tile(
         topologies: &topologies,
         styles: &styles,
         shifts: &shifts,
+        windows: &windows,
         discard_levels: request.discard_levels,
     };
     let mut reversible = reconstruct_reversible(&payload, siz, geometry, &parsed.contributions)?;
@@ -1506,9 +1707,167 @@ struct ComponentGeometry<'a> {
     topologies: &'a [Part1PrecinctTopology],
     styles: &'a [CodingStyleMarker],
     shifts: &'a [Option<u8>],
+    windows: &'a [SlotWindow],
     /// Resolution levels discarded; every slot has at least this many
     /// decomposition levels.
     discard_levels: u8,
+}
+
+/// The samples one slot returns and the code-blocks they need.
+struct SlotWindow {
+    /// The returned samples at the retained resolution, relative to the
+    /// tile-component's bounds there; `None` when the slot returns none.
+    output: Option<Part1GridRect>,
+    /// Per resolution from 0 to the retained one, the Mallat-plane columns
+    /// and rows of each band orientation the output needs; `None` keeps
+    /// every code-block of the retained resolutions.
+    bands: Option<Vec<BandWindow>>,
+}
+
+/// Half-open plane intervals of the low-pass and high-pass halves of one
+/// decomposed resolution in each direction. Resolution 0 has only the
+/// low-pass halves, which hold its LL band.
+#[derive(Debug, Clone, Copy, Default)]
+struct BandWindow {
+    low_x: (u64, u64),
+    high_x: (u64, u64),
+    low_y: (u64, u64),
+    high_y: (u64, u64),
+}
+
+impl SlotWindow {
+    /// The output of one slot whose retained resolution is that of
+    /// `discard_levels`, and, when `cull` is true, the band intervals that
+    /// reach it. One level of synthesis (F.3.2) derives an interleaved
+    /// sample from interleaved samples at most two places away for the 5-3
+    /// filter and four for the 9-7 filter (F.3.8, its four lifting steps
+    /// each reaching one place further), and symmetric extension (F.3.7)
+    /// only reflects positions back within that distance. The needed
+    /// interleaved span widened by that margin and clipped to the
+    /// resolution splits into its even (low-pass) and odd (high-pass)
+    /// positions (F.3.3), and the low-pass part is the next lower
+    /// resolution's needed span.
+    fn new(
+        topology: &Part1PrecinctTopology,
+        transform: WaveletTransform,
+        window: ReducedWindow,
+        discard_levels: u8,
+        cull: bool,
+    ) -> Result<Self> {
+        let retained = topology
+            .resolutions
+            .len()
+            .checked_sub(1)
+            .and_then(|levels| levels.checked_sub(usize::from(discard_levels)))
+            .ok_or_else(reduction_beyond_decomposition_levels)?;
+        let resolution = |level: usize| {
+            topology
+                .resolutions
+                .get(level)
+                .map(|resolution| resolution.bounds)
+                .ok_or(CodestreamError::SizeOverflow)
+        };
+        let top = resolution(retained)?;
+        let Some(needed) = window.clip(top) else {
+            return Ok(Self {
+                output: None,
+                bands: None,
+            });
+        };
+        let output = Part1GridRect {
+            x0: needed.x0 - top.x0,
+            y0: needed.y0 - top.y0,
+            x1: needed.x1 - top.x0,
+            y1: needed.y1 - top.y0,
+        };
+        if !cull {
+            return Ok(Self {
+                output: Some(output),
+                bands: None,
+            });
+        }
+        let margin = match transform {
+            WaveletTransform::Reversible53 => 2,
+            WaveletTransform::Irreversible97 => 4,
+        };
+        let mut bands = Vec::new();
+        bands
+            .try_reserve_exact(retained + 1)
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        bands.resize(retained + 1, BandWindow::default());
+        // `needed` is the absolute span needed at `level`, inside its bounds.
+        let mut needed = needed;
+        for level in (1..=retained).rev() {
+            let current = resolution(level)?;
+            let low = resolution(level - 1)?;
+            let widened = Part1GridRect {
+                x0: needed.x0.saturating_sub(margin).max(current.x0),
+                y0: needed.y0.saturating_sub(margin).max(current.y0),
+                x1: needed.x1.saturating_add(margin).min(current.x1),
+                y1: needed.y1.saturating_add(margin).min(current.y1),
+            };
+            // Even positions of [a, b) are the low-pass indices
+            // [ceil(a/2), ceil(b/2)), odd ones the high-pass indices
+            // [floor(a/2), floor(b/2)); the low-pass half has the next
+            // lower resolution's bounds, the high-pass half starts at
+            // floor(x0/2) and follows the low-pass half in the plane.
+            let split = |a: u64, b: u64, start: u64, low_start: u64, low_len: u64| {
+                (
+                    (a.div_ceil(2) - low_start, b.div_ceil(2) - low_start),
+                    (low_len + (a / 2 - start / 2), low_len + (b / 2 - start / 2)),
+                )
+            };
+            let (low_x, high_x) = split(widened.x0, widened.x1, current.x0, low.x0, low.width());
+            let (low_y, high_y) = split(widened.y0, widened.y1, current.y0, low.y0, low.height());
+            bands[level] = BandWindow {
+                low_x,
+                high_x,
+                low_y,
+                high_y,
+            };
+            needed = Part1GridRect {
+                x0: widened.x0.div_ceil(2),
+                y0: widened.y0.div_ceil(2),
+                x1: widened.x1.div_ceil(2),
+                y1: widened.y1.div_ceil(2),
+            };
+        }
+        let lowest = resolution(0)?;
+        bands[0] = BandWindow {
+            low_x: (needed.x0 - lowest.x0, needed.x1 - lowest.x0),
+            low_y: (needed.y0 - lowest.y0, needed.y1 - lowest.y0),
+            ..BandWindow::default()
+        };
+        Ok(Self {
+            output: Some(output),
+            bands: Some(bands),
+        })
+    }
+
+    /// Whether a code-block of a retained resolution reaches the output.
+    fn needs(&self, contribution: &PacketCodeBlockContribution) -> bool {
+        if self.output.is_none() {
+            return false;
+        }
+        let Some(bands) = &self.bands else {
+            return true;
+        };
+        let Some(band) = bands.get(usize::from(contribution.resolution)) else {
+            return false;
+        };
+        let (columns, rows) = match contribution.subband {
+            PacketSubbandKind::LowLow => (band.low_x, band.low_y),
+            PacketSubbandKind::HighLow => (band.high_x, band.low_y),
+            PacketSubbandKind::LowHigh => (band.low_x, band.high_y),
+            PacketSubbandKind::HighHigh => (band.high_x, band.high_y),
+        };
+        let meets = |(start, end): (u64, u64), origin: u32, length: u16| {
+            let origin = u64::from(origin);
+            origin < end && start < origin + u64::from(length)
+        };
+        meets(columns, contribution.x, contribution.width)
+            && meets(rows, contribution.y, contribution.height)
+    }
 }
 
 impl ComponentGeometry<'_> {
@@ -1585,45 +1944,63 @@ impl ComponentGeometry<'_> {
             .ok_or_else(reduction_beyond_decomposition_levels)
     }
 
-    /// Whether a code-block contributes to a retained resolution; those of
-    /// discarded resolutions are neither entropy decoded nor synthesised.
+    /// Whether a code-block is entropy decoded and synthesised: it belongs
+    /// to a retained resolution and reaches the slot's output.
     fn retains(&self, slot: usize, contribution: &PacketCodeBlockContribution) -> Result<bool> {
-        Ok(contribution.resolution <= self.retained_resolution(slot)?)
+        Ok(contribution.resolution <= self.retained_resolution(slot)?
+            && self
+                .windows
+                .get(slot)
+                .ok_or(CodestreamError::SizeOverflow)?
+                .needs(contribution))
     }
 
-    /// Keep the retained resolution of a synthesised plane: its top-left
-    /// region in the plane's stride, as the synthesis of the retained levels
-    /// leaves it, packed to its own width.
-    fn retain_reduced<T: Copy>(&self, slot: usize, plane: &mut Vec<T>) -> Result<()> {
-        if self.discard_levels == 0 || plane.is_empty() {
+    /// Whether the slot returns any sample, and so is synthesised at all.
+    fn returns_samples(&self, slot: usize) -> Result<bool> {
+        Ok(self
+            .windows
+            .get(slot)
+            .ok_or(CodestreamError::SizeOverflow)?
+            .output
+            .is_some())
+    }
+
+    /// Keep the slot's output of a synthesised plane, packed to its own
+    /// width. The retained resolution is the top-left region of the plane's
+    /// stride, as the synthesis of the retained levels leaves it.
+    fn crop_output<T: Copy>(&self, slot: usize, plane: &mut Vec<T>) -> Result<()> {
+        if plane.is_empty() {
             return Ok(());
         }
-        let topology = self
-            .topologies
+        let Some(output) = self
+            .windows
             .get(slot)
-            .ok_or(CodestreamError::SizeOverflow)?;
-        let bounds = topology
-            .resolutions
-            .get(usize::from(self.retained_resolution(slot)?))
             .ok_or(CodestreamError::SizeOverflow)?
-            .bounds;
-        let width = usize::try_from(bounds.width()).map_err(|_| CodestreamError::SizeOverflow)?;
-        let height = usize::try_from(bounds.height()).map_err(|_| CodestreamError::SizeOverflow)?;
+            .output
+        else {
+            plane.clear();
+            return Ok(());
+        };
+        let narrow = |value: u64| usize::try_from(value).map_err(|_| CodestreamError::SizeOverflow);
+        let (x0, y0) = (narrow(output.x0)?, narrow(output.y0)?);
+        let (width, height) = (narrow(output.width())?, narrow(output.height())?);
         let stride = self
             .slot_stride(slot)
             .ok_or(CodestreamError::SizeOverflow)?;
-        if width > stride
-            || height
-                .checked_mul(stride)
+        if x0.checked_add(width).is_none_or(|end| end > stride)
+            || y0
+                .checked_add(height)
+                .and_then(|rows| rows.checked_mul(stride))
                 .is_none_or(|samples| samples > plane.len())
         {
             return Err(CodestreamError::SizeOverflow);
         }
-        // Row `row` moves from `row * stride` to `row * width`, never later
-        // than where it starts, so moving rows in order overwrites only rows
-        // already moved.
-        for row in 1..height {
-            plane.copy_within(row * stride..row * stride + width, row * width);
+        // Row `row` moves from `(y0 + row) * stride + x0` to `row * width`,
+        // never later than where it starts, so moving rows in order
+        // overwrites only rows already moved.
+        for row in 0..height {
+            let start = (y0 + row) * stride + x0;
+            plane.copy_within(start..start + width, row * width);
         }
         plane.truncate(width * height);
         Ok(())
@@ -1668,6 +2045,20 @@ fn decode_code_block(
     irreversible: bool,
     workspace: &mut Part1ComponentDecodeWorkspace,
 ) -> Result<()> {
+    #[cfg(test)]
+    DECODED_CODE_BLOCKS.with(|blocks| blocks.set(blocks.get() + 1));
+    // A packet may include coding passes whose bytes all arrive in later
+    // layers (B.10.7.1), so a layer limit can leave passes without bytes.
+    // Decoding them needs the arithmetic decoder's end-of-data fill (C.3.4),
+    // which this path does not provide, so they are refused rather than
+    // reported as damage.
+    if contribution.coding_passes != 0 && contribution.codeword_len == 0 {
+        return Err(general_unsupported(
+            None,
+            UnsupportedConstruct::Tier1Decode,
+            "a code-block whose included coding passes carry no bytes is not decoded",
+        ));
+    }
     let segment =
         code_block_segment_from_source(payload, contribution, &mut workspace.segment_scratch)?;
     let decode_spec = code_block_decode_spec(coding_style, contribution)?;
@@ -1744,6 +2135,10 @@ fn reconstruct_reversible(
         if geometry.style(slot)?.transform != transform {
             continue;
         }
+        if !geometry.returns_samples(slot)? {
+            plane.clear();
+            continue;
+        }
         let stride = geometry
             .slot_stride(slot)
             .ok_or(CodestreamError::SizeOverflow)?;
@@ -1797,7 +2192,7 @@ fn reconstruct_reversible(
                 }
             }
         }
-        geometry.retain_reduced(slot, plane)?;
+        geometry.crop_output(slot, plane)?;
     }
     Ok(planes)
 }
@@ -1864,6 +2259,10 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
         if geometry.style(slot)?.transform != transform {
             continue;
         }
+        if !geometry.returns_samples(slot)? {
+            plane.clear();
+            continue;
+        }
         let stride = geometry
             .slot_stride(slot)
             .ok_or(CodestreamError::SizeOverflow)?;
@@ -1903,7 +2302,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                 }
             }
         }
-        geometry.retain_reduced(slot, plane)?;
+        geometry.crop_output(slot, plane)?;
     }
     Ok(planes)
 }
@@ -2606,16 +3005,34 @@ mod tests {
         let plane = MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES;
         assert_eq!(image_component_samples(&siz, &siz.components[0]), plane);
         assert_eq!(
-            weighted_decode_samples(&siz, &[0, 1, 2]).unwrap(),
+            weighted_decode_samples(&siz, &[0, 1, 2], |component| Ok(image_component_samples(
+                &siz, component
+            )))
+            .unwrap(),
             3 * plane
         );
         siz.components[2].bits_per_sample = 17;
         // One wide component doubles every component of the request,
         // because its tile may reconstruct them all in `f64`.
-        assert_eq!(weighted_decode_samples(&siz, &[0, 1]).unwrap(), 2 * plane);
-        assert_eq!(weighted_decode_samples(&siz, &[0, 2]).unwrap(), 4 * plane);
+        assert_eq!(
+            weighted_decode_samples(&siz, &[0, 1], |component| Ok(image_component_samples(
+                &siz, component
+            )))
+            .unwrap(),
+            2 * plane
+        );
+        assert_eq!(
+            weighted_decode_samples(&siz, &[0, 2], |component| Ok(image_component_samples(
+                &siz, component
+            )))
+            .unwrap(),
+            4 * plane
+        );
         assert!(
-            weighted_decode_samples(&siz, &[0, 1, 2]).unwrap()
+            weighted_decode_samples(&siz, &[0, 1, 2], |component| Ok(image_component_samples(
+                &siz, component
+            )))
+            .unwrap()
                 > MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES
         );
     }
@@ -4899,5 +5316,331 @@ mod tests {
         )
         .unwrap();
         assert_eq!(image, codestream);
+    }
+
+    /// The part of `whole`, a decode of the image area, that a decode of
+    /// `region` with the same request returns.
+    fn crop(
+        siz: &SizMarker,
+        whole: &DecodedImage,
+        selection: &[u16],
+        region: ReferenceGridRect,
+        discard_levels: u8,
+    ) -> DecodedImage {
+        let image = siz.image_reference_rect().unwrap();
+        let unit = ReducedWindow::new(region, 1, 1, discard_levels).unwrap();
+        let (width, height) = unit.dimensions().unwrap();
+        let components = selection
+            .iter()
+            .zip(&whole.components)
+            .map(|(index, plane)| {
+                let component = &siz.components[usize::from(*index)];
+                let (horizontal, vertical) = (
+                    component.horizontal_separation,
+                    component.vertical_separation,
+                );
+                let bytes = sample_bytes(component);
+                let full = ReducedWindow::new(image, horizontal, vertical, discard_levels).unwrap();
+                let part =
+                    ReducedWindow::new(region, horizontal, vertical, discard_levels).unwrap();
+                let stride = (full.x1 - full.x0) as usize * bytes;
+                let mut samples = Vec::new();
+                for row in part.y0..part.y1 {
+                    let start =
+                        (row - full.y0) as usize * stride + (part.x0 - full.x0) as usize * bytes;
+                    samples.extend_from_slice(
+                        &plane.samples[start..start + (part.x1 - part.x0) as usize * bytes],
+                    );
+                }
+                DecodedComponent { samples }
+            })
+            .collect();
+        DecodedImage {
+            width: width as u32,
+            height: height as u32,
+            components,
+            ..whole.clone()
+        }
+    }
+
+    /// Regions of the image area of `siz`: every corner sample, a single
+    /// row and column, the whole area and a deterministic spread of others,
+    /// many crossing tile boundaries.
+    fn regions(siz: &SizMarker) -> Vec<ReferenceGridRect> {
+        let image = siz.image_reference_rect().unwrap();
+        let (x0, y0, x1, y1) = (image.x0(), image.y0(), image.x1(), image.y1());
+        let mut regions = vec![
+            image,
+            ReferenceGridRect::new(x0, y0, x0 + 1, y0 + 1).unwrap(),
+            ReferenceGridRect::new(x1 - 1, y1 - 1, x1, y1).unwrap(),
+            ReferenceGridRect::new(x0, y1 - 1, x0 + 1, y1).unwrap(),
+            ReferenceGridRect::new(x1 - 1, y0, x1, y0 + 1).unwrap(),
+            ReferenceGridRect::new(x0, (y0 + y1) / 2, x1, (y0 + y1) / 2 + 1).unwrap(),
+            ReferenceGridRect::new((x0 + x1) / 2, y0, (x0 + x1) / 2 + 1, y1).unwrap(),
+        ];
+        let mut state = 0x2545_f491_u32;
+        let mut next = |bound: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % bound
+        };
+        for _ in 0..24 {
+            let (left, top) = (x0 + next(x1 - x0), y0 + next(y1 - y0));
+            let right = left + 1 + next(x1 - left);
+            let bottom = top + 1 + next(y1 - top);
+            regions.push(ReferenceGridRect::new(left, top, right, bottom).unwrap());
+        }
+        regions
+    }
+
+    /// Check that every region of `spec` decodes, at every reduction, as the
+    /// matching crop of the image-area decode of the same `request`, or is
+    /// refused when its projection holds no sample of a selected component.
+    fn assert_regions_match_crops(
+        spec: &SyntheticSpec,
+        originals: &[SyntheticComponent],
+        request: GeneralPart1Request<'_>,
+    ) {
+        let bytes = encode(spec, originals);
+        let siz = parse(&bytes).unwrap().siz;
+        let selection: Vec<u16> = match request.components {
+            Some(indices) => indices.to_vec(),
+            None => (0..siz.component_count()).collect(),
+        };
+        for discard_levels in 0..=spec.decomposition_levels {
+            let request = GeneralPart1Request {
+                discard_levels,
+                ..request
+            };
+            let whole = decode_request(&bytes, request).unwrap();
+            for region in regions(&siz) {
+                let context = alloc::format!("{region:?} of {request:?} of {spec:?}");
+                let part = decode_request(
+                    &bytes,
+                    GeneralPart1Request {
+                        region: Some(region),
+                        ..request
+                    },
+                );
+                let empty = core::iter::once((1, 1))
+                    .chain(selection.iter().map(|index| {
+                        let component = &siz.components[usize::from(*index)];
+                        (
+                            component.horizontal_separation,
+                            component.vertical_separation,
+                        )
+                    }))
+                    .any(|(horizontal, vertical)| {
+                        ReducedWindow::new(region, horizontal, vertical, discard_levels)
+                            .unwrap()
+                            .is_empty()
+                    });
+                if empty {
+                    assert!(
+                        matches!(part, Err(CodestreamError::InvalidMarker { .. })),
+                        "{context}: {part:?}"
+                    );
+                    continue;
+                }
+                let part = part.unwrap_or_else(|error| panic!("{context}: {error}"));
+                assert_eq!(
+                    part,
+                    crop(&siz, &whole, &selection, region, discard_levels),
+                    "{context}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn regions_equal_crops_of_the_whole_decode_across_tile_grids_and_origins() {
+        let formats = [(8, false), (12, true), (5, false)];
+        for irreversible in [false, true] {
+            // A tile grid at odd image and tile origins, with small
+            // code-blocks so that regions select some of them.
+            let mut tiled = base();
+            tiled.image_origin = (3, 5);
+            tiled.tile_origin = (1, 2);
+            tiled.tile_size = Some((14, 11));
+            tiled.code_block_exponents = (2, 2);
+            tiled.progression = ProgressionOrder::Rpcl;
+            tiled.irreversible = irreversible;
+            let originals = components(&tiled, &formats);
+            assert_regions_match_crops(&tiled, &originals, GeneralPart1Request::default());
+
+            // Subsampled components, including separation three, in one
+            // tile with explicit precincts.
+            let mut subsampled = base();
+            subsampled.image_origin = (5, 2);
+            subsampled.sampling = vec![(2, 1), (1, 3), (3, 2)];
+            subsampled.code_block_exponents = (2, 3);
+            subsampled.progression = ProgressionOrder::Cprl;
+            subsampled.irreversible = irreversible;
+            explicit_precincts(&mut subsampled);
+            let originals = components(&subsampled, &formats);
+            let reversed = [2, 0, 1, 0];
+            assert_regions_match_crops(
+                &subsampled,
+                &originals,
+                GeneralPart1Request {
+                    components: Some(&reversed),
+                    ..GeneralPart1Request::default()
+                },
+            );
+
+            // One-column tiles at odd positions leave tile-components with
+            // no samples, and subsampling empties more of them.
+            let mut columns = SyntheticSpec::new(13, 11);
+            columns.image_origin = (1, 1);
+            columns.tile_origin = (1, 0);
+            columns.tile_size = Some((3, 4));
+            columns.decomposition_levels = 2;
+            columns.code_block_exponents = (2, 2);
+            columns.sampling = vec![(1, 1), (2, 1)];
+            columns.irreversible = irreversible;
+            let originals = components(&columns, &formats[..2]);
+            assert_regions_match_crops(&columns, &originals, GeneralPart1Request::default());
+        }
+    }
+
+    #[test]
+    fn regions_equal_crops_with_component_transforms_layers_and_domains() {
+        let formats = [(8, false), (8, false), (8, false), (10, true)];
+        for irreversible in [false, true] {
+            let mut spec = base();
+            spec.image_origin = (2, 1);
+            spec.tile_size = Some((20, 13));
+            spec.component_transform = true;
+            spec.irreversible = irreversible;
+            let originals = components(&spec, &formats);
+            let chroma = [2, 3];
+            let luma = [3, 0];
+            for request in [
+                GeneralPart1Request::default(),
+                GeneralPart1Request {
+                    components: Some(&chroma),
+                    max_layers: Some(2),
+                    ..GeneralPart1Request::default()
+                },
+                GeneralPart1Request {
+                    components: Some(&luma),
+                    before_component_transform: true,
+                    max_layers: Some(1),
+                    ..GeneralPart1Request::default()
+                },
+            ] {
+                assert_regions_match_crops(&spec, &originals, request);
+            }
+        }
+        // Reversible components above 16 bits keep every code-block.
+        let mut wide = base();
+        wide.tile_size = Some((16, 16));
+        wide.code_block_exponents = (2, 2);
+        let originals = components(&wide, &[(24, true), (20, false)]);
+        assert_regions_match_crops(&wide, &originals, GeneralPart1Request::default());
+    }
+
+    #[test]
+    fn a_region_reads_only_the_tiles_and_code_blocks_it_needs() {
+        let mut spec = base();
+        spec.width = 64;
+        spec.height = 64;
+        spec.tile_size = Some((32, 32));
+        spec.code_block_exponents = (2, 2);
+        for irreversible in [false, true] {
+            spec.irreversible = irreversible;
+            let originals = components(&spec, &[(8, false)]);
+            let bytes = encode(&spec, &originals);
+            let counts = |region: Option<ReferenceGridRect>| {
+                DECODED_TILES.with(|tiles| tiles.set(0));
+                DECODED_CODE_BLOCKS.with(|blocks| blocks.set(0));
+                decode_request(
+                    &bytes,
+                    GeneralPart1Request {
+                        region,
+                        ..GeneralPart1Request::default()
+                    },
+                )
+                .unwrap();
+                (
+                    DECODED_TILES.with(core::cell::Cell::get),
+                    DECODED_CODE_BLOCKS.with(core::cell::Cell::get),
+                )
+            };
+            let (tiles, blocks) = counts(None);
+            assert_eq!(tiles, 4);
+            // A 4 by 4 region inside one tile.
+            let (region_tiles, region_blocks) =
+                counts(Some(ReferenceGridRect::new(40, 8, 44, 12).unwrap()));
+            assert_eq!(region_tiles, 1);
+            assert!(
+                region_blocks * 8 < blocks,
+                "{region_blocks} of {blocks} code-blocks"
+            );
+            // A region across the four tiles' common corner reads all four.
+            let (corner_tiles, _) = counts(Some(ReferenceGridRect::new(31, 31, 33, 33).unwrap()));
+            assert_eq!(corner_tiles, 4);
+        }
+    }
+
+    #[test]
+    fn regions_outside_the_image_or_without_samples_are_refused() {
+        let mut spec = base();
+        spec.image_origin = (4, 4);
+        spec.sampling = vec![(2, 2)];
+        let originals = components(&spec, &[(8, false)]);
+        let bytes = encode(&spec, &originals);
+        for (region, discard_levels) in [
+            (ReferenceGridRect::new(0, 0, 8, 8).unwrap(), 0),
+            (ReferenceGridRect::new(30, 20, 42, 34).unwrap(), 0),
+            // Odd columns of a component with separation two hold no
+            // sample of it.
+            (ReferenceGridRect::new(7, 7, 8, 8).unwrap(), 0),
+            (ReferenceGridRect::new(9, 9, 12, 12).unwrap(), 2),
+        ] {
+            match decode_request(
+                &bytes,
+                GeneralPart1Request {
+                    region: Some(region),
+                    discard_levels,
+                    ..GeneralPart1Request::default()
+                },
+            ) {
+                Err(CodestreamError::InvalidMarker { .. }) => {}
+                other => panic!("{region:?} at {discard_levels}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn included_coding_passes_without_bytes_are_refused_as_unsupported() {
+        // The synthetic encoder can place the first coding passes of a small
+        // code-block in a layer before any of their bytes, so a layer limit
+        // leaves passes without bytes (B.10.7.1).
+        let mut spec = base();
+        spec.image_origin = (2, 1);
+        spec.tile_size = Some((20, 13));
+        spec.code_block_exponents = (2, 2);
+        spec.component_transform = true;
+        let originals = components(&spec, &[(8, false), (8, false), (8, false), (10, true)]);
+        let bytes = encode(&spec, &originals);
+        let mut refused = 0;
+        for layers in 1..=spec.layers {
+            match decode_request(
+                &bytes,
+                GeneralPart1Request {
+                    max_layers: Some(layers),
+                    ..GeneralPart1Request::default()
+                },
+            ) {
+                Ok(_) => {}
+                Err(CodestreamError::Unsupported {
+                    construct: UnsupportedConstruct::Tier1Decode,
+                    ..
+                }) => refused += 1,
+                other => panic!("{layers} layers: {other:?}"),
+            }
+        }
+        assert!(refused > 0);
+        assert!(decode_request(&bytes, GeneralPart1Request::default()).is_ok());
     }
 }

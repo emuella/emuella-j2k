@@ -32,23 +32,34 @@ orders. Full-image
 rendered output, JP2-wrapped inputs and quality-layer limits beyond the
 existing single-layer rule remain unsupported for these inputs.
 
-`decode_partial` serves whole-image component requests for these inputs at
-full resolution or at `ResolutionLevel::Reduced { discard_levels }`, but only
-after every profile-scoped partial route has declined the request, so a
-request those routes serve keeps its route and output. A reduction by d
+`decode_partial` serves component requests for these inputs, for the whole
+image, a `Region` or a `TileSelection`, at full resolution or at
+`ResolutionLevel::Reduced { discard_levels }`, with or without
+`max_quality_layers`, but only after every profile-scoped partial route has
+declined the request as unsupported, so a request those routes serve keeps
+its route and output. A reduction by d
 levels returns each selected component on its own grid with the reduced
 tile-component bounds ⌈tc / 2^d⌉ of ISO/IEC 15444-1:2024 B.5, equation B-14
 (pages 85–86), and `ImageInfo` reports the reduced image area; tiles and
 tile-components that hold no samples at that resolution contribute none.
 d may not exceed the fewest decomposition levels among the selected
 tile-components of any tile; a larger d returns `Unsupported` with
-`PartialDecodeMode`. A region equal to the whole image is the whole-image
-request. `decode_partial_info` and `decode_partial_component_info` describe
-exactly the image the decode returns. Interleaved output needs every selected
+`PartialDecodeMode`. A region is image-relative at full resolution; each
+selected component returns the samples of its grid inside the region's
+projection at the requested resolution, columns ⌈(XOsiz + x) / (XRsiz ·
+2^d)⌉ up to but excluding ⌈(XOsiz + x + width) / (XRsiz · 2^d)⌉, and rows
+likewise (ISO/IEC 15444-1:2024 B.2 and B.5), and `ImageInfo` reports the
+region's reduced extent on the reference grid. A region whose projection holds
+no sample of a selected component, or of the reference grid, returns
+`InvalidParameter`. A tile selection is the region of that tile's part of the
+image area. A region equal to the whole image is the whole-image request.
+`decode_partial_info` and `decode_partial_component_info` describe exactly
+the image the decode returns. Interleaved output needs every selected
 component to share one grid and sample format and otherwise returns
-`Unsupported` with `ComponentLayout`. A smaller region, a tile selection, a
-quality-layer limit and partial work plans for these inputs still return
-`Unsupported` with `PartialDecodeMode` rather than cropping a full decode.
+`Unsupported` with `ComponentLayout`. A region decode reads only the tiles it
+intersects and equals the matching crop of the whole-image decode; it never
+crops a full decode. A quality-layer limit that leaves a code-block with
+coding passes but no codeword bytes returns `Unsupported`.
 The decoded-sample bound counts the selected components at full resolution,
 so a reduction does not admit a larger codestream.
 Components above 16 bits are returned as three- or four-byte little-endian
