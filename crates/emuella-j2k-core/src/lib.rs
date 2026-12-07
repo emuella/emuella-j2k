@@ -275,6 +275,7 @@ mod htj2k_encode_tests {
                 brand: Some("jph ".into()),
                 compatible_brands: vec!["jph ".into()],
                 codestream_count: 1,
+                resolution: None,
             })
         );
 
@@ -6416,6 +6417,50 @@ pub struct ContainerInfo {
     pub brand: Option<String>,
     pub compatible_brands: Vec<String>,
     pub codestream_count: u32,
+    /// The Resolution box (`res `) in the JP2 Header box, when present.
+    /// Rendering does not depend on it.
+    pub resolution: Option<ResolutionInfo>,
+}
+
+/// The capture and default display grid resolutions of a JP2 or JPH file's
+/// Resolution box (ISO/IEC 15444-1 I.5.3.7). Either may be absent, but a
+/// Resolution box carries at least one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ResolutionInfo {
+    /// The grid resolution at which the image was captured (`resc`).
+    pub capture: Option<GridResolution>,
+    /// The grid resolution at which the image should be displayed by
+    /// default (`resd`).
+    pub default_display: Option<GridResolution>,
+}
+
+/// A grid resolution as stored, in reference grid points per metre:
+/// vertically `vertical_numerator / vertical_denominator *
+/// 10^vertical_exponent`, and horizontally likewise (ISO/IEC 15444-1
+/// Equations I-4 to I-7). Numerators and denominators are nonzero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GridResolution {
+    pub vertical_numerator: u16,
+    pub vertical_denominator: u16,
+    pub horizontal_numerator: u16,
+    pub horizontal_denominator: u16,
+    pub vertical_exponent: i8,
+    pub horizontal_exponent: i8,
+}
+
+impl GridResolution {
+    fn from_container(grid: container::GridResolution) -> Self {
+        Self {
+            vertical_numerator: grid.vertical_numerator,
+            vertical_denominator: grid.vertical_denominator,
+            horizontal_numerator: grid.horizontal_numerator,
+            horizontal_denominator: grid.horizontal_denominator,
+            vertical_exponent: grid.vertical_exponent,
+            horizontal_exponent: grid.horizontal_exponent,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8210,6 +8255,11 @@ fn general_part1_serves_full_decode(
     {
         return Ok(false);
     }
+    // The native HTJ2K routes decline a wrapped codestream that
+    // classification handed to the general path.
+    if general_part1_classified_wrapped_htj2k(metadata, general) {
+        return Ok(true);
+    }
     Ok(!native_full_decode_is_available(input, metadata)?
         || owned_baseline_refuses_component_request(input, metadata, options)?)
 }
@@ -8251,8 +8301,10 @@ fn owned_baseline_refuses_component_request(
 
 /// The codestream that the general Part 1 component path decodes for
 /// `metadata`'s input: the input itself when [`general_part1_serves_format`]
-/// holds, or the primary Part 1 codestream of a JP2 file. Partial requests
-/// for JP2 files stay on their established routes.
+/// holds, the primary Part 1 codestream of a JP2 file, or the primary HTJ2K
+/// codestream of a JP2 or JPH file that support classification handed to the
+/// general path. Partial requests for JP2 files stay on their established
+/// routes.
 fn general_part1_codestream<'a>(
     input: &'a [u8],
     metadata: &Metadata,
@@ -8268,6 +8320,9 @@ fn general_part1_codestream<'a>(
             .is_some_and(|codestream| codestream.kind == CodestreamKind::J2k)
     {
         return primary_part1_codestream_bytes(input, metadata);
+    }
+    if general_part1_classified_wrapped_htj2k(metadata, general) {
+        return primary_codestream_bytes(input, metadata);
     }
     Ok(None)
 }
@@ -8297,6 +8352,25 @@ fn general_part1_serves_format(metadata: &Metadata, general: &GeneralPart1Inspec
 fn general_part1_admitted_htj2k(metadata: &Metadata, general: &GeneralPart1Inspection) -> bool {
     metadata.format == InputFormat::Htj2kCodestream
         && matches!(general, GeneralPart1Inspection::Admitted(_))
+}
+
+/// Whether support classification handed the HTJ2K codestream of a JP2 or
+/// JPH file to the general Part 1 path, because the general presentation
+/// renders the file or only component requests decode it. The native HTJ2K
+/// routes then decline the file, as they did while it was unsupported.
+fn general_part1_classified_wrapped_htj2k(
+    metadata: &Metadata,
+    general: &GeneralPart1Inspection,
+) -> bool {
+    matches!(metadata.format, InputFormat::Jp2 | InputFormat::Jph)
+        && metadata
+            .codestream
+            .as_ref()
+            .is_some_and(|codestream| codestream.kind == CodestreamKind::Htj2k)
+        && matches!(
+            general,
+            GeneralPart1Inspection::Admitted(_) | GeneralPart1Inspection::Unpresentable(_)
+        )
 }
 
 /// Whether support classification kept a raw HTJ2K codestream on the native
@@ -16487,6 +16561,15 @@ fn metadata_from_container(
             support = SupportStatus::Supported;
         }
     }
+    let resolution = container
+        .resolution(input)
+        .map_err(map_container_error)?
+        .map(|resolution| ResolutionInfo {
+            capture: resolution.capture.map(GridResolution::from_container),
+            default_display: resolution
+                .default_display
+                .map(GridResolution::from_container),
+        });
     let records = if options.preserve_raw_metadata {
         container
             .metadata
@@ -16521,6 +16604,7 @@ fn metadata_from_container(
                     .map(|brand| brand.as_ascii_lossy())
                     .collect(),
                 codestream_count: container.codestreams.len() as u32,
+                resolution,
             }),
             support,
             records,
@@ -16602,6 +16686,17 @@ fn unsupported_container_presentation(
             "multiple-codestream JPH composition is not implemented".into(),
         )));
     }
+    // Only a JPH file may omit the colour specification (ISO/IEC
+    // 15444-15:2019 D.2); its channels then have no rendered colour
+    // interpretation, whatever other boxes describe them.
+    if container.color_specification.is_none() {
+        return Ok(Some((
+            UnsupportedFeature::ColorModel,
+            alloc::format!(
+                "{name} colourspace is unspecified; rendered colour interpretation is not implemented"
+            ),
+        )));
+    }
     let Some(header) = container
         .boxes
         .iter()
@@ -16631,14 +16726,6 @@ fn unsupported_container_presentation(
             alloc::format!(
                 "{name} `{}` presentation is not implemented; palette, component mapping, and channel definition remain fail-closed",
                 record.box_type
-            ),
-        )));
-    }
-    if container.color_specification.is_none() {
-        return Ok(Some((
-            UnsupportedFeature::ColorModel,
-            alloc::format!(
-                "{name} colourspace is unspecified; rendered colour interpretation is not implemented"
             ),
         )));
     }
@@ -17177,6 +17264,7 @@ fn decode_algorithmic_htj2k_with_workspace(
     }
     if !matches!(metadata.support, SupportStatus::Supported)
         || general_part1_admitted_htj2k(metadata, general)
+        || general_part1_classified_wrapped_htj2k(metadata, general)
     {
         return Ok(None);
     }

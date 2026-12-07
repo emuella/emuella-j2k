@@ -82,6 +82,71 @@ impl Container {
         let sample_format = ComponentSampleFormat::from_bpc_byte(image_header.bits_per_component);
         Some(alloc::vec![sample_format; usize::from(image_header.components)])
     }
+
+    /// Return the capture and default display grid resolutions of the
+    /// Resolution box (`res `) in the JP2 Header box, when present
+    /// (ISO/IEC 15444-1 I.5.3.7). [`parse`] has validated its structure.
+    pub fn resolution(&self, input: &[u8]) -> Result<Option<ResolutionBox>> {
+        let Some(header) = self
+            .boxes
+            .iter()
+            .find(|record| record.box_type == boxes::JP2_HEADER)
+        else {
+            return Ok(None);
+        };
+        let header_end = header.end_offset()?;
+        let Some(record) = self.boxes.iter().find(|record| {
+            record.box_type == boxes::RESOLUTION
+                && record.header_offset >= header.data_offset
+                && record.header_offset < header_end
+        }) else {
+            return Ok(None);
+        };
+        let mut resolution = ResolutionBox {
+            capture: None,
+            default_display: None,
+        };
+        for child in parse_box_range(input, record.data_offset, record.end_offset()?)? {
+            let fields = checked_slice(input, child.data_offset, 10)?;
+            let value = |offset: usize| u16::from_be_bytes([fields[offset], fields[offset + 1]]);
+            let grid = GridResolution {
+                vertical_numerator: value(0),
+                vertical_denominator: value(2),
+                horizontal_numerator: value(4),
+                horizontal_denominator: value(6),
+                vertical_exponent: fields[8] as i8,
+                horizontal_exponent: fields[9] as i8,
+            };
+            match child.box_type {
+                boxes::CAPTURE_RESOLUTION => resolution.capture = Some(grid),
+                boxes::DEFAULT_DISPLAY_RESOLUTION => resolution.default_display = Some(grid),
+                _ => {}
+            }
+        }
+        Ok(Some(resolution))
+    }
+}
+
+/// Resolution box (`res `) contents (ISO/IEC 15444-1 I.5.3.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolutionBox {
+    /// The Capture Resolution box (`resc`), when present.
+    pub capture: Option<GridResolution>,
+    /// The Default Display Resolution box (`resd`), when present.
+    pub default_display: Option<GridResolution>,
+}
+
+/// The fields of a Capture or Default Display Resolution box, in reference
+/// grid points per metre: vertical `numerator / denominator * 10^exponent`,
+/// and likewise horizontal (ISO/IEC 15444-1 I.5.3.7.1 and I.5.3.7.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridResolution {
+    pub vertical_numerator: u16,
+    pub vertical_denominator: u16,
+    pub horizontal_numerator: u16,
+    pub horizontal_denominator: u16,
+    pub vertical_exponent: i8,
+    pub horizontal_exponent: i8,
 }
 
 /// File Type box (`ftyp`) contents.

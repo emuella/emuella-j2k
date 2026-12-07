@@ -950,17 +950,35 @@ python3 scripts/run-layer2-rendered-pixel.py \
 ```
 
 `--case ID` runs one Annex G plan case and refuses an ID the plan lacks;
-without it the runner runs every Annex G case, including ones the codec does
-not yet render. It accepts the plan's `jph_cases` contracts, added in suite
-revision 24, but does not execute them. JP2 and JPH presentation
-qualification owns both.
+without it the runner runs every JP2 `cases` and JPH `jph_cases` contract.
+Each JPH case selects the variant with the greatest `B_MAGB` that does not
+exceed the declared `M_MAGB`, and is reported `status=not-applicable` when no
+variant qualifies. `--m-magb N` declares a lower `M_MAGB` than the default,
+the smaller of the lock's `m_magb` and `htirv_m_magb` claims, so that a run
+confirms the lower variants; a declaration above that default is refused.
+Running at the default and at 15, 12 and 11 exercises every variant of suite
+revision 25. Full-image JPH cases reuse the JP2 TIFF references; a JPH case
+with a `component` compares that reconstructed image component with an 8-bit
+PGM reference through the `compare-component-pgm` worker.
 
-For an already authorised local JP2/TIFF pair, the underlying worker may be
-invoked directly from the codec checkout. This command does not acquire inputs:
+The lock's `[rendered_pixel_qualification]` table lists in
+`restricted_icc_cases` the cases whose rendering needs ICC.1, which the codec
+does not implement. Each must name a plan case and must be refused by the
+worker with exactly `refused=unsupported feature=ColorModel` and exit status
+2; the report shows it as `status=blocked reason=restricted-icc`, not as a
+failure. A blocked case that renders, or a refusal of any other case, is a
+runner error. [JP2 presentation](jp2-presentation.md#annex-g-qualification)
+states the qualification claims.
+
+For an already authorised local JP2 or JPH file and its reference, the
+underlying workers may be invoked directly from the codec checkout. These
+commands do not acquire inputs:
 
 ```sh
 cargo run --release -p emuella-j2k-cli -- compare-rendered-tiff-rgb image.jp2 reference.tif \
   --width 480 --height 640 --components 3 --peak-error-limit 4
+cargo run --release -p emuella-j2k-cli -- compare-component-pgm image.jph reference.pgm \
+  --component 0 --width 256 --height 256 --peak-error-limit 0
 ```
 
 The runner applies the same exact catalogue lock, clean tracked checkout,
@@ -972,10 +990,22 @@ does not accept an arbitrary executable. Missing data follows the locked
 suite's failure policy; neither runner nor worker acquires, copies or falls
 back to other inputs or decoders.
 
-The worker reads bounded JP2 and TIFF files into process memory and calls only
-the ordinary full-frame rendered decode API with best-effort fallback disabled.
-It requires the decoded result to be exactly three interleaved unsigned 8-bit
-sRGB channels at the declared positive dimensions. The reference parser is a
+The rendered worker reads bounded JP2 or JPH and TIFF files into process
+memory and calls only the ordinary full-frame rendered decode API with
+best-effort fallback disabled. It requires the decoded result to be
+interleaved unsigned greyscale or RGB at the declared positive dimensions, of
+1 to 32 bits. Eight-bit RGB is compared as decoded; other precisions are
+projected to 8 bits as `round(255 x / (2^B - 1))` with halves upwards, and
+greyscale is repeated into R, G and B, because every Annex G reference is
+8-bit RGB whatever the file's depth or component count. An
+`Unsupported` decode is reported as `refused=unsupported feature=NAME` with
+exit status 2 instead of an aggregate record.
+
+The component worker decodes the JP2 or JPH file in component mode, planar,
+selects the named reconstructed component, which must be unsigned 8-bit at
+the declared dimensions, and compares it with a binary `P5` PGM whose maximum
+value is 255 and whose sample bytes exactly fill the declared raster. Its
+output replaces `components` with `component`. The reference parser is a
 narrow classic-TIFF reader: `II` and `MM` byte orders are admitted; there is
 exactly one IFD; and RGB, chunky, three-sample, 8/8/8 data is stored in one or
 more whole-row strips whose logical order may differ from physical file order.
@@ -1000,15 +1030,17 @@ counts, invalid LZW codes or expansion, overlapping ranges and trailing sample
 bytes fail closed. At most four zero bytes of terminal file padding are inert;
 non-zero or longer unreferenced trailing data fails closed.
 
-Every logical RGB byte is compared in memory and the inclusive peak-error
-limit decides the result. Worker output is exactly
+Every logical RGB or component byte is compared in memory and the inclusive
+peak-error limit decides the result. Worker output is exactly
 `components,width,height,samples,peak,limit,passed`; the outer report adds only
-the locked pack and case identities and final pass/fail counts. Paths, input or
+the locked pack and case identities, the selected JPH `b_magb`, and the
+declared `m_magb` with final passed, failed, blocked and not-applicable
+counts. Paths, input or
 reference hashes, pixel values and derived images are never reported or
 persisted. Case IDs must also match the catalogue's report-safe lowercase ASCII
 path-token grammar before they can be printed. Ordinary Rust and Python tests
-use only project-authored synthetic JP2/TIFF bytes and do not open a
-materialised corpus.
+use only project-authored synthetic JP2, JPH, TIFF and PGM bytes and do not
+open a materialised corpus.
 
 ### Component coding-style overrides
 

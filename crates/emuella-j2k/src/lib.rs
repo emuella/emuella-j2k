@@ -86,9 +86,9 @@ pub use emuella_j2k_core::{
 
 // Inspection.
 pub use emuella_j2k_core::{
-    CodestreamInfo, CodestreamKind, ContainerInfo, EntropyCoder, InputFormat, InspectOptions,
-    Metadata, MetadataKind, MetadataRecord, ProgressionOrder, SupportStatus, TileGrid,
-    WaveletTransform, inspect,
+    CodestreamInfo, CodestreamKind, ContainerInfo, EntropyCoder, GridResolution, InputFormat,
+    InspectOptions, Metadata, MetadataKind, MetadataRecord, ProgressionOrder, ResolutionInfo,
+    SupportStatus, TileGrid, WaveletTransform, inspect,
 };
 
 // Full, caller-output and partial decode.

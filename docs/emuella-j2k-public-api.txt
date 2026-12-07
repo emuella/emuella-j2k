@@ -116,6 +116,7 @@ impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ComponentSelection
 pub emuella_j2k::ContainerInfo::brand: core::option::Option<alloc::string::String>
 pub emuella_j2k::ContainerInfo::compatible_brands: alloc::vec::Vec<alloc::string::String>
 pub emuella_j2k::ContainerInfo::codestream_count: u32
+pub emuella_j2k::ContainerInfo::resolution: core::option::Option<emuella_j2k::ResolutionInfo>
 impl core::clone::Clone for emuella_j2k::ContainerInfo
 impl core::cmp::Eq for emuella_j2k::ContainerInfo
 impl core::cmp::PartialEq for emuella_j2k::ContainerInfo
@@ -249,6 +250,23 @@ impl core::marker::Sync for emuella_j2k::EntropyCoder
 impl core::marker::Unpin for emuella_j2k::EntropyCoder
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::EntropyCoder
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::EntropyCoder
+#[non_exhaustive] pub struct emuella_j2k::GridResolution
+pub emuella_j2k::GridResolution::vertical_numerator: u16
+pub emuella_j2k::GridResolution::vertical_denominator: u16
+pub emuella_j2k::GridResolution::horizontal_numerator: u16
+pub emuella_j2k::GridResolution::horizontal_denominator: u16
+pub emuella_j2k::GridResolution::vertical_exponent: i8
+pub emuella_j2k::GridResolution::horizontal_exponent: i8
+impl core::clone::Clone for emuella_j2k::GridResolution
+impl core::cmp::Eq for emuella_j2k::GridResolution
+impl core::cmp::PartialEq for emuella_j2k::GridResolution
+impl core::fmt::Debug for emuella_j2k::GridResolution
+impl core::marker::Copy for emuella_j2k::GridResolution
+impl core::marker::Send for emuella_j2k::GridResolution
+impl core::marker::Sync for emuella_j2k::GridResolution
+impl core::marker::Unpin for emuella_j2k::GridResolution
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GridResolution
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GridResolution
 pub struct emuella_j2k::Htj2kDecodeWorkspace
 emuella_j2k::Htj2kDecodeWorkspace: private fields
 impl core::default::Default for emuella_j2k::Htj2kDecodeWorkspace
@@ -737,6 +755,19 @@ impl core::marker::Sync for emuella_j2k::Region
 impl core::marker::Unpin for emuella_j2k::Region
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Region
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Region
+#[non_exhaustive] pub struct emuella_j2k::ResolutionInfo
+pub emuella_j2k::ResolutionInfo::capture: core::option::Option<emuella_j2k::GridResolution>
+pub emuella_j2k::ResolutionInfo::default_display: core::option::Option<emuella_j2k::GridResolution>
+impl core::clone::Clone for emuella_j2k::ResolutionInfo
+impl core::cmp::Eq for emuella_j2k::ResolutionInfo
+impl core::cmp::PartialEq for emuella_j2k::ResolutionInfo
+impl core::fmt::Debug for emuella_j2k::ResolutionInfo
+impl core::marker::Copy for emuella_j2k::ResolutionInfo
+impl core::marker::Send for emuella_j2k::ResolutionInfo
+impl core::marker::Sync for emuella_j2k::ResolutionInfo
+impl core::marker::Unpin for emuella_j2k::ResolutionInfo
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::ResolutionInfo
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ResolutionInfo
 pub enum emuella_j2k::ResolutionLevel
 emuella_j2k::ResolutionLevel::Full
 emuella_j2k::ResolutionLevel::Reduced
