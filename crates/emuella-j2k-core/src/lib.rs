@@ -11092,11 +11092,14 @@ fn decode_part1_components_into_direct(
 ///
 /// Admitted direct Part 1 profiles execute their selected packet/code-block and
 /// synthesis work into the requested output geometry. Other supported inputs
-/// retain the compatibility full-decode-and-crop route. Raw Part 1 codestreams
-/// accepted by the general Part 1 admission serve, through the general path,
-/// any component request that every profile-scoped route refuses as
-/// unsupported: the whole image, a region or a tile, at full or reduced
-/// resolution, with or without a quality-layer limit.
+/// retain the compatibility full-decode-and-crop route. A raw J2K or HTJ2K
+/// codestream, or a JP2 or JPH file, whose codestream the general Part 1
+/// admission accepts is served, through the general path, for any component
+/// request that every profile-scoped route refuses as unsupported: the whole
+/// image, a region or a tile, at full or reduced resolution, with or without a
+/// quality-layer limit. A JP2 or JPH file decodes there as its codestream
+/// does, without its presentation boxes; rendered partial output uses
+/// [`decode_rendered_partial`].
 pub fn decode_partial(input: &[u8], options: &PartialDecodeOptions) -> Result<Image> {
     decode_partial_routed(input, options).map(|(image, _)| image)
 }
@@ -18157,7 +18160,7 @@ fn validate_requested_components(
 }
 
 /// As [`requested_component_indices`], counting the components of a raw
-/// Part 1 or HTJ2K codestream, or of a JP2 file's primary codestream, from
+/// Part 1 or HTJ2K codestream, or of a JP2 or JPH file's primary codestream, from
 /// SIZ when inspection reports no single image description because its
 /// components differ in precision or signedness.
 fn requested_codestream_component_indices(

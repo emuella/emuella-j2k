@@ -230,7 +230,15 @@ than a refusal of other header boxes. Component-mode partial requests for a
 wrapped HTJ2K codestream that only the general path admits decode there, as
 [component mode](#component-mode) describes; rendered partial requests stay
 `Unsupported`, and `decode_rendered_partial` and
-`decode_rendered_partial_info` report the same feature.
+`decode_rendered_partial_info` report the same feature. A JPH file whose
+components differ in precision or signedness, for which inspection reports no
+single image description, has its component selection validated against the
+codestream's SIZ, as a JP2 file's is. Such a file was refused before with
+`Unsupported` (`ComponentLayout`); its component requests now decode as
+[component mode](#component-mode) describes, and a selection outside the SIZ
+component count is `InvalidParameter`. Rendered requests for it stay
+`Unsupported`, though the reported feature may now be that of a later
+refusal rather than `ComponentLayout`.
 
 ### Resolution
 
