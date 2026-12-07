@@ -403,9 +403,16 @@ mod tests {
         }
         let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
         // The general Part 1 path decodes the whole codestream in component
-        // mode, so support classification reports it as supported.
+        // mode, so support classification reports it as supported. The
+        // general presentation does not apply its nonzero registration.
         assert!(matches!(metadata.support, SupportStatus::Supported));
-        assert!(super::super::decode(&bytes, &DecodeOptions::default()).is_err());
+        assert!(matches!(
+            super::super::decode(&bytes, &DecodeOptions::default()),
+            Err(J2kError::Unsupported {
+                feature: UnsupportedFeature::ComponentLayout,
+                ..
+            })
+        ));
         let mut rejects = Vec::new();
         let mut jph = Vec::new();
         write_jph_encode_output(metadata.image.as_ref().unwrap(), &bytes, &mut jph).unwrap();

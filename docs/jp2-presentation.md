@@ -1,4 +1,9 @@
-# Bounded JP2 mapped presentation
+# JP2 mapped presentation
+
+This page describes two rendered presentations of JP2 palette, component
+mapping and channel definition metadata: the bounded unsigned 8-bit route
+below, and the [general presentation](#general-presentation) that serves
+codestreams only the general Part 1 path decodes.
 
 Full `decode`, `decode_shape`, `decode_into` and `decode_into_with_workspace`
 accept a bounded unsigned 8-bit JP2 presentation in `DecodeMode::Rendered`.
@@ -78,7 +83,8 @@ valid unsupported mechanisms return `Unsupported`.
 This resulting-channel validation deliberately applies at the optional
 presentation boundary. It does not tighten the pre-existing direct/native
 container-admission contract: direct signed JP2 without optional presentation
-remains inspectable with its previous rendered rejection. Signed native palette
+remains inspectable, and renders through the general presentation below when
+the general Part 1 path admits its codestream. Signed native palette
 indices can still describe unsigned resulting channels, but lie outside this
 package's native profile. Native component decode never applies mapping,
 channel ordering, palette expansion or alpha; existing native support outside
@@ -98,8 +104,67 @@ Additional colour descriptions are conservatively unsupported; the first
 columns also remain subject to the U8 table restriction. Existing direct
 high-precision greyscale, direct sYCC, JPH/HT and native-grid routes retain their
 separate boundaries. This is not general JP2 conformance or encoder expansion.
+The general presentation below serves some of these inputs once every
+established route has declined them.
+
+## General presentation
+
+A rendered request that every established route declines as unsupported is
+served by the crate-private `general_presentation` module when the input is a
+JP2 file or a raw J2K or HTJ2K codestream whose codestream the
+[general Part 1 path](general-part1-decode.md) admits. `decode_with_route`
+reports `DecodeRoute::GeneralPart1`. The established routes, their admission
+and their outputs are unchanged, and the bounded route above keeps every input
+it admits. `decode`, `decode_shape`, `decode_into` and
+`decode_into_with_workspace` share one resolution, and inspection reports
+`Supported` for a JP2 file that only this presentation renders.
+
+| Aspect | General presentation |
+|---|---|
+| Raw codestream | One component renders as greyscale and three as RGB; other counts are `Unsupported` (`ColorModel`) |
+| Colour | The first `colr` governs (I.5.3.3); enumerated greyscale or sRGB, otherwise `Unsupported` (`ColorModel`) |
+| Components | Any count, precision and sign the general path admits, including JP2 files whose components differ (`ihdr` with `bpcc`) |
+| Palette | Any table the container admits; columns of 1–32 bits render, wider columns are `Unsupported` |
+| Channels | Mapping and definitions select colour order; auxiliary channels (`Typ` 65535) are left out |
+| Opacity | One channel for the whole image, or one shared identically by every colour: `Rgba`, or `RgbaPremultiplied` for `Typ` 2 |
+| Samples | Each channel in its own format: one byte up to 8 bits, otherwise little-endian whole bytes, sign-extended; values as stored |
+| Grid | Unit-sampled channels with zero or absent component registration (A.9.1) |
+| Layout | Planar for any formats; interleaved and caller-owned output need one format across the channels |
+| Limits | The caller's `max_output_samples` bounds width × height × rendered channels before reconstruction |
+
+Values are returned as decoded or as the palette stores them: no level shift,
+colour conversion, premultiplication or unpremultiplication is applied, and
+premultiplied opacity is labelled rather than resolved. `decode_shape`
+describes the first channel's format; `Image::component_info` gives each
+channel's. With formats that differ, interleaved output and caller-owned
+targets return `Unsupported` (`ComponentLayout`) before any caller byte is
+written.
+
+The container's resulting-channel validation above still applies, so signed
+colour and opacity channels in mapped or channel-defined greyscale and sRGB
+files remain `InvalidInput`; signed palette indices and signed auxiliary
+channels are admitted. Opacity with no colour association, colour-specific
+opacity that differs between colours and out-of-table palette indices return
+`Unsupported` (`ContainerBox`). Subsampled channels and nonzero component
+registration return `Unsupported` (`ComponentLayout`); no resampling is
+performed. Multiple codestreams, JPH, sYCC and ICC presentation, and rendered
+partial or reduced output remain unsupported. Component mode for a JP2 file
+whose components differ remains unsupported, as before.
 
 ## Independent acceptance evidence
+
+`crates/emuella-j2k-test-support/tests/general_presentation.rs` builds
+codestreams with the project's lossless synthetic Part 1 encoder, classic and
+HT, and states every expected sample from the encoder input and the authored
+palette. It covers palette columns of every width class from 1 to 32 bits,
+columns above 32 bits, mixed direct and palette mappings reordered by channel
+definitions, straight, premultiplied, shared and differing opacity, grey with
+opacity, auxiliary channels, raw greyscale and RGB at 16, 17 and 32 bits, other
+raw component counts, subsampling, output limits, out-of-table indices and
+truncated input, with shape, both layouts and caller-owned output for each
+rendered case. The bounded route's vectors in
+`crates/emuella-j2k-test-support/tests/jp2_presentation.rs` also check its
+neighbours that the general presentation now renders.
 
 `crates/emuella-j2k-test-support/tests/jp2_presentation.rs` supplies independently
 stated native planes and display vectors. Its varied packets use the authored
@@ -123,8 +188,8 @@ cover the neighbouring reconstruction contracts.
 Run both scalar and parallel configurations:
 
 ```sh
-cargo test -p emuella-j2k-test-support --test jp2_presentation
-cargo test -p emuella-j2k-test-support --features emuella-j2k-core/parallel --test jp2_presentation
+cargo test -p emuella-j2k-test-support --test jp2_presentation --test general_presentation
+cargo test -p emuella-j2k-test-support --features emuella-j2k-core/parallel --test jp2_presentation --test general_presentation
 ```
 
 The [canonical local gate](testing.md#canonical-local-gate) and hosted CI include
@@ -140,6 +205,7 @@ Locked external qualification remains a separate source-bound regression
 journey; public fixtures contain no protected data or external codec output.
 
 Authority: published normative-core ISO/IEC 15444-1:2024 / ITU-T T.800 (V4),
+A.9.1 (physical PDF page 62),
 I.5.3.3 and Tables I.9–I.11 (physical PDF pages 172–173), I.5.3.4–I.5.3.5 and
 Tables I.12–I.15 (pages 174–175), I.5.3.6 and Tables I.16–I.19 (pages 176–178),
 reviewed retrieval `34e5d1639b9f121807e620c001893ca9d2c8f977`.

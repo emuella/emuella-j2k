@@ -23,8 +23,9 @@ when deciding whether a particular input and output request is covered.
 - Inspect raw J2K and HTJ2K codestreams or JP2 and JPH containers, including
   metadata and a decode-support classification.
 - Decode selected classic Part 1 and HTONLY profiles as rendered pixels or
-  native components, according to the input and request. Selected JP2 palettes,
-  channel mappings and straight alpha produce rendered U8 output.
+  native components, according to the input and request. JP2 palettes,
+  channel mappings and straight or premultiplied alpha produce rendered
+  output at the precision of each channel.
 - Encode selected lossless and target-rate Part 1 or HTJ2K profiles. Available
   raw codestream and JP2/JPH outputs depend on the encoder profile.
 - Request component, reduced-resolution or regional output for selected

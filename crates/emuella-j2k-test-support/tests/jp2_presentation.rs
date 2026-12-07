@@ -206,6 +206,44 @@ fn check(input: &[u8], native: &[Vec<u8>], displayed: &[Vec<u8>], model: ColorMo
         }
     }
 }
+/// A neighbour of the bounded route that the general presentation renders:
+/// both layouts return the displayed planes through the general Part 1
+/// route, the shape agrees, and caller-owned output is written.
+#[track_caller]
+fn general(input: &[u8], displayed: &[Vec<u8>], model: ColorModel) {
+    assert_eq!(
+        inspect(input, &InspectOptions::default()).unwrap().support,
+        SupportStatus::Supported
+    );
+    for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
+        let options = DecodeOptions::default().with_target_layout(layout);
+        let expected = oracle(displayed, model, layout);
+        let (image, route) = decode_with_route(input, &options).unwrap();
+        assert_eq!(route, DecodeRoute::GeneralPart1);
+        assert_eq!((&image.info, &image.data), (&expected.info, &expected.data));
+        let shape = decode_shape(input, &options).unwrap();
+        assert_eq!(
+            (
+                shape.width,
+                shape.height,
+                shape.output_components,
+                shape.sample_format,
+                shape.color_model,
+                shape.layout
+            ),
+            (
+                image.info.width,
+                image.info.height,
+                image.info.components,
+                image.info.sample_format,
+                image.info.color_model,
+                image.info.layout
+            )
+        );
+        caller(input, &options, &expected, false);
+    }
+}
+#[track_caller]
 fn rejected(input: &[u8], malformed: bool, planes: &[Vec<u8>], model: ColorModel) {
     for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
         let options = DecodeOptions::default().with_target_layout(layout);
@@ -624,35 +662,75 @@ fn malformed_mapping_palette_and_roles_are_distinct_from_unsupported_features() 
             ColorModel::Rgba,
         );
     }
-    for defs in [
-        vec![(0, 0, 1), (1, 0, 2), (2, 0, 3), (3, 2, 0)],
-        vec![
-            (0, 0, 1),
-            (1, 0, 2),
-            (2, 0, 3),
-            (3, 1, 1),
-            (3, 1, 2),
-            (3, 1, 3),
-        ],
-        vec![(0, 0, 1), (1, 0, 2), (2, 0, 3), (3, u16::MAX, u16::MAX)],
-        vec![(0, 0, 1), (1, 0, 2), (2, 0, 3), (3, 1, u16::MAX)],
+    // The general presentation renders the valid descriptions the bounded
+    // route leaves: premultiplied opacity as stored, one opacity channel
+    // that every colour shares as whole-image opacity, and an auxiliary
+    // channel left out (ISO/IEC 15444-1 I.5.3.6).
+    for (defs, displayed, model) in [
+        (
+            vec![(0, 0, 1), (1, 0, 2), (2, 0, 3), (3, 2, 0)],
+            &four[..],
+            ColorModel::RgbaPremultiplied,
+        ),
+        (
+            vec![
+                (0, 0, 1),
+                (1, 0, 2),
+                (2, 0, 3),
+                (3, 1, 1),
+                (3, 1, 2),
+                (3, 1, 3),
+            ],
+            &four[..],
+            ColorModel::Rgba,
+        ),
+        (
+            vec![(0, 0, 1), (1, 0, 2), (2, 0, 3), (3, u16::MAX, u16::MAX)],
+            &four[..3],
+            ColorModel::Rgb,
+        ),
     ] {
-        let input = make(&four, 16, &definitions(&defs));
-        rejected(&input, false, &four, ColorModel::Rgba);
-        assert!(
-            decode(
-                &input,
-                &DecodeOptions::default().with_mode(DecodeMode::Components)
-            )
-            .is_ok()
-        );
+        general(&make(&four, 16, &definitions(&defs)), displayed, model);
     }
+    // Opacity associated with no colour has no rendered meaning.
+    let unassociated = make(
+        &four,
+        16,
+        &definitions(&[(0, 0, 1), (1, 0, 2), (2, 0, 3), (3, 1, u16::MAX)]),
+    );
+    rejected(&unassociated, false, &four, ColorModel::Rgba);
+    assert!(
+        decode(
+            &unassociated,
+            &DecodeOptions::default().with_mode(DecodeMode::Components)
+        )
+        .is_ok()
+    );
+    // A 9-bit palette column renders at its own precision, little-endian in
+    // two bytes per sample.
     let high = make(
         &native,
         17,
         &[palette(&[8], &[0, 19, 0, 31, 0, 92]), mapping(&[(0, 1, 0)])].concat(),
     );
-    rejected(&high, false, &[vec![0; 15]], ColorModel::Grayscale);
+    let (image, route) = decode_with_route(&high, &DecodeOptions::default()).unwrap();
+    assert_eq!(route, DecodeRoute::GeneralPart1);
+    assert_eq!(
+        image.info,
+        ImageInfo::new(
+            5,
+            3,
+            1,
+            SampleFormat::with_byte_order(9, false, Some(SampleEndian::Little)).unwrap(),
+            ColorModel::Grayscale,
+            ComponentLayout::Planar,
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        image.data,
+        ImageData::Planes(vec![[19, 0, 31, 0, 92, 0].repeat(5)])
+    );
 }
 
 #[test]
@@ -669,22 +747,43 @@ fn coding_neighbours_and_expanded_output_limits_fail_before_allocation() {
     let sot = raw.windows(2).position(|v| v == [255, 144]).unwrap();
     let mut registration = raw.clone();
     registration.splice(sot..sot, [255, 99, 0, 6, 0, 0, 0, 0]);
+    // The general presentation renders the coding neighbours of the bounded
+    // route: every index is zero, so each channel takes the first entry.
     for bytes in [rlcp, registration] {
-        rejected(
+        general(
             &jp2(&bytes, 5, 3, 1, 16, &extra),
-            false,
-            &vec![vec![0; 15]; 3],
+            &[vec![19; 15], vec![31; 15], vec![92; 15]],
             ColorModel::Rgb,
         );
     }
-    // Native allocation remains below its bound, while RGB expansion exceeds it.
+    // Native allocation remains below the bounded route's expanded-output
+    // bound, while RGB expansion exceeds it. The general presentation
+    // describes it under the caller's limits, and refuses it before
+    // allocation when they are below the expanded output.
     let large = jp2(&empty_codestream(4096, 2048, 1), 4096, 2048, 1, 16, &extra);
-    assert!(
-        matches!(decode_shape(&large,&DecodeOptions::default()),Err(J2kError::Unsupported{detail,..}) if detail.contains("expanded output"))
+    let shape = decode_shape(&large, &DecodeOptions::default()).unwrap();
+    assert_eq!(
+        (shape.output_components, shape.color_model),
+        (3, ColorModel::Rgb)
     );
-    assert!(
-        matches!(decode(&large,&DecodeOptions::default()),Err(J2kError::Unsupported{detail,..}) if detail.contains("expanded output"))
-    );
+    let limited = DecodeOptions::default()
+        .with_limits(DecodeLimits::default().with_max_output_samples(4096 * 2048 * 2));
+    let expanded = 4096 * 2048 * 3;
+    for result in [
+        decode_shape(&large, &limited).map(|_| ()),
+        decode(&large, &limited).map(|_| ()),
+    ] {
+        assert!(
+            matches!(
+                result,
+                Err(J2kError::LimitExceeded {
+                    requested,
+                    ..
+                }) if requested == expanded
+            ),
+            "{result:?}"
+        );
+    }
     let mut buffer = vec![0x6d; 15];
     let info = ImageInfo::new(
         5,
@@ -703,7 +802,7 @@ fn coding_neighbours_and_expanded_output_limits_fail_before_allocation() {
                 samples: &mut buffer,
                 stride_bytes: 5
             },
-            &DecodeOptions::default()
+            &limited
         )
         .is_err()
     );
@@ -719,10 +818,13 @@ fn first_colour_controls_and_rendered_request_neighbours_remain_closed() {
     alternate.extend(17_u32.to_be_bytes());
     let second = jp2_box(*b"colr", &alternate);
     // colr boxes must be consecutive: insert the second before optional metadata.
-    for first in [17, 99] {
-        let input = make(&native, first, &[second.clone(), extra.clone()].concat());
-        rejected(&input, false, &[vec![0; 15]], ColorModel::Grayscale);
-    }
+    // A second colour specification is ignored (I.5.3.3): the general
+    // presentation renders under a supported first one, and an unsupported
+    // first one is not replaced.
+    let input = make(&native, 17, &[second.clone(), extra.clone()].concat());
+    general(&input, &[repeat(&[19, 31, 92])], ColorModel::Grayscale);
+    let input = make(&native, 99, &[second.clone(), extra.clone()].concat());
+    rejected(&input, false, &[vec![0; 15]], ColorModel::Grayscale);
     for options in [
         DecodeOptions::default().with_requested_components(ComponentSelection::Indices(vec![0])),
         DecodeOptions::default().with_max_quality_layers(Some(1)),
@@ -770,12 +872,17 @@ fn signed_result_validity_does_not_change_direct_native_admission() {
         input
     }
     let plain = signed(1, 17, &[]);
-    // Existing direct/native metadata admission remains unchanged.
+    // Existing direct/native metadata admission remains unchanged. The
+    // general presentation returns the signed samples as stored; empty
+    // packets reconstruct zero.
     inspect(&plain, &InspectOptions::default()).unwrap();
-    assert!(matches!(
-        decode(&plain, &DecodeOptions::default()),
-        Err(J2kError::Unsupported { .. })
-    ));
+    let (image, route) = decode_with_route(&plain, &DecodeOptions::default()).unwrap();
+    assert_eq!(route, DecodeRoute::GeneralPart1);
+    assert_eq!(
+        (image.info.sample_format, image.info.color_model),
+        (SampleFormat::new(8, true).unwrap(), ColorModel::Grayscale)
+    );
+    assert_eq!(image.data, ImageData::Planes(vec![vec![0; 15]]));
     let direct = signed(
         1,
         17,
@@ -789,9 +896,10 @@ fn signed_result_validity_does_not_change_direct_native_admission() {
         17,
         &[palette(&[7], &[81; 129]), mapping(&[(0, 1, 0)])].concat(),
     );
-    // Signed native indices do not make their unsigned palette results malformed.
+    // Signed native indices do not make their unsigned palette results
+    // malformed; the general presentation looks up index zero.
     inspect(&index, &InspectOptions::default()).unwrap();
-    rejected(&index, false, &[vec![0; 15]], ColorModel::Grayscale);
+    general(&index, &[vec![81; 15]], ColorModel::Grayscale);
     let native = vec![repeat(&[0, 1, 2])];
     let signed_alpha = [
         palette(&[7, 0x87], &[19, 0, 31, 0, 92, 0]),
@@ -836,7 +944,9 @@ fn opacity_conflicts_extra_channels_and_reserved_definitions_are_not_rendered() 
         ]),
     ]
     .concat();
-    rejected(&make(&native, 16, &five), false, &native, ColorModel::Rgba);
+    // Direct mapped channels need no palette column; the auxiliary fifth
+    // channel is left out.
+    general(&make(&native, 16, &five), &native, ColorModel::Rgba);
     let reserved = definitions(&[(0, 0, 1), (1, 0, 2), (2, 0, 3), (3, 3, 0)]);
     rejected(
         &make(&native, 16, &reserved),
@@ -996,21 +1106,29 @@ fn unspecified_descriptions_do_not_justify_default_colour_definitions() {
     }
     // An actual extra channel or a reordered colour channel still needs cdef.
     // Its unspecified description remains structurally valid but unrendered.
-    for (native, colour, entries) in [
+    // The general presentation renders the colours the definitions name and
+    // leaves out the unspecified descriptions.
+    for (native, colour, entries, displayed, model) in [
         (
             vec![vec![128; 15]; 2],
             17,
             vec![(0, 0, 1), (1, u16::MAX, u16::MAX)],
+            vec![vec![128; 15]],
+            ColorModel::Grayscale,
         ),
         (
             vec![vec![128; 15]; 3],
             16,
             vec![(0, 0, 2), (1, 0, 1), (2, 0, 3), (0, u16::MAX, u16::MAX)],
+            vec![vec![128; 15]; 3],
+            ColorModel::Rgb,
         ),
         (
             vec![vec![128; 15]; 2],
             16,
             vec![(0, 0, 1), (0, 0, 2), (0, 0, 3), (1, u16::MAX, u16::MAX)],
+            vec![vec![128; 15]; 3],
+            ColorModel::Rgb,
         ),
     ] {
         for reversed in [false, true] {
@@ -1020,7 +1138,7 @@ fn unspecified_descriptions_do_not_justify_default_colour_definitions() {
             }
             let input = make(&native, colour, &definitions(&entries));
             container::parse(&input).unwrap();
-            rejected(&input, false, &vec![vec![0; 15]; 3], ColorModel::Rgb);
+            general(&input, &displayed, model);
         }
     }
 }

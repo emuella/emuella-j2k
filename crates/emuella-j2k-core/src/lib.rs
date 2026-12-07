@@ -24,6 +24,7 @@ use core::fmt;
 
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_container as container;
+mod general_presentation;
 #[cfg(feature = "std")]
 mod ht_high_component;
 #[cfg(feature = "std")]
@@ -1329,10 +1330,11 @@ mod htj2k_reduced_component_tests {
             );
         }
         let metadata = inspect(&input, &InspectOptions::default()).unwrap();
-        // The general Part 1 path decodes the whole codestream in component
-        // mode, so support classification reports it as supported.
+        // The general Part 1 path decodes the whole codestream, so support
+        // classification reports it as supported, and the general
+        // presentation renders it.
         assert!(matches!(metadata.support, SupportStatus::Supported));
-        assert!(decode(&input, &DecodeOptions::default()).is_err());
+        assert_general_presentation_renders(&input);
         let parsed = codestream::parse(&input).unwrap();
         let offset = |kind| {
             parsed
@@ -1496,10 +1498,11 @@ mod htj2k_reduced_component_tests {
             panic!("expected planar output");
         };
         let metadata = inspect(&input, &InspectOptions::default()).unwrap();
-        // The general Part 1 path decodes the whole codestream in component
-        // mode, so support classification reports it as supported.
+        // The general Part 1 path decodes the whole codestream, so support
+        // classification reports it as supported, and the general
+        // presentation renders it.
         assert!(matches!(metadata.support, SupportStatus::Supported));
-        assert!(decode(&input, &DecodeOptions::default()).is_err());
+        assert_general_presentation_renders(&input);
         let mut caller = vec![0xa6; 23 * 18];
         {
             let mut planes = [PlaneMut::new(&mut caller, 19, 18, 23, SampleFormat::U8).unwrap()];
@@ -3537,35 +3540,46 @@ mod jp2_header_validation_tests {
         }
 
         for (input, expected_feature) in inputs {
-            for result in [
-                decode(&input, &DecodeOptions::default()).map(|_| ()),
-                decode_shape(&input, &DecodeOptions::default()).map(|_| ()),
-            ] {
-                assert!(matches!(
-                    result,
-                    Err(J2kError::Unsupported { feature, .. }) if feature == expected_feature
-                ));
-            }
+            // The general presentation describes the palette inputs from
+            // their headers; decoding finds indices outside the table.
+            assert_eq!(
+                decode_shape(&input, &DecodeOptions::default()).is_ok(),
+                expected_feature == UnsupportedFeature::ContainerBox
+            );
+            let result = decode(&input, &DecodeOptions::default());
+            assert!(matches!(
+                result,
+                Err(J2kError::Unsupported { feature, .. }) if feature == expected_feature
+            ));
 
-            let info = ImageInfo::new(
-                5,
-                3,
-                1,
-                SampleFormat::U8,
-                ColorModel::Grayscale,
-                ComponentLayout::Planar,
-            )
-            .unwrap();
-            let mut samples = vec![0x6d; 15];
+            // A target that matches the described shape, so that the
+            // refusal, not a target mismatch, leaves it unwritten.
+            let interleaved =
+                DecodeOptions::default().with_target_layout(ComponentLayout::Interleaved);
+            let info = decode_shape(&input, &interleaved).map_or_else(
+                |_| {
+                    ImageInfo::new(
+                        5,
+                        3,
+                        1,
+                        SampleFormat::U8,
+                        ColorModel::Grayscale,
+                        ComponentLayout::Interleaved,
+                    )
+                    .unwrap()
+                },
+                |shape| shape.image_info().unwrap(),
+            );
+            let channels = usize::from(info.components);
+            let mut samples = vec![0x6d; 15 * channels];
             {
-                let plane = PlaneMut::new(&mut samples, 5, 3, 5, SampleFormat::U8).unwrap();
-                let mut planes = [plane];
-                let mut target = ImageViewMut::Planar {
+                let mut target = ImageViewMut::Interleaved {
                     info: &info,
-                    planes: &mut planes,
+                    samples: &mut samples,
+                    stride_bytes: 5 * channels,
                 };
                 assert!(matches!(
-                    decode_into(&input, &mut target, &DecodeOptions::default()),
+                    decode_into(&input, &mut target, &interleaved),
                     Err(J2kError::Unsupported { feature, .. }) if feature == expected_feature
                 ));
             }
@@ -3703,10 +3717,9 @@ mod jp2_header_validation_tests {
                 ),
                 interleaved_bytes
             );
-            assert!(matches!(
-                decode(&raw, &DecodeOptions::default()),
-                Err(J2kError::Unsupported { .. })
-            ));
+            // The raw codestream carries no colour specification; the
+            // general presentation renders its one component as greyscale.
+            assert_general_presentation_renders(&raw);
         }
     }
 
@@ -3788,7 +3801,8 @@ mod jp2_header_validation_tests {
         mixed_raw[mixed_siz + 43] = 11;
         let mixed_precision = wrap_jp2(&mixed_raw, 7, 3, 3, 255, Some(&[15, 11, 15]));
 
-        let mut indirect_inputs = Vec::new();
+        // The general presentation describes the one-entry palettes from
+        // their headers, then finds the 12-bit indices outside the table.
         for box_type in [
             container::boxes::PALETTE,
             container::boxes::COMPONENT_MAPPING,
@@ -3796,8 +3810,17 @@ mod jp2_header_validation_tests {
         ] {
             let mut input = wrap_jp2(&raw, 7, 3, 1, 11, None);
             append_valid_optional_presentation(&mut input, box_type);
-            indirect_inputs.push(input);
+            assert!(decode_shape(&input, &DecodeOptions::default()).is_ok());
+            assert!(matches!(
+                decode(&input, &DecodeOptions::default()),
+                Err(J2kError::Unsupported {
+                    feature: UnsupportedFeature::ContainerBox,
+                    ..
+                })
+            ));
+            assert_rendered_rejects_atomically(&input, 12);
         }
+        let mut indirect_inputs = Vec::new();
         for (method, enumerated) in [(2, None), (4, None), (1, Some(16)), (1, Some(99))] {
             let mut input = wrap_jp2(&raw, 7, 3, 1, 11, None);
             set_first_colour(&mut input, method, enumerated);
@@ -3808,7 +3831,6 @@ mod jp2_header_validation_tests {
             &mut extra_colour,
             colour_box(container::ColorSpecificationMethod::Enumerated, Some(17)),
         );
-        indirect_inputs.push(extra_colour);
 
         let mut multiple_codestreams = wrap_jp2(&raw, 7, 3, 1, 11, None);
         container::write_contiguous_codestream_box(&mut multiple_codestreams, &raw).unwrap();
@@ -3823,22 +3845,31 @@ mod jp2_header_validation_tests {
             sign_mismatch,
             missing_bpcc,
             contradictory_bpcc,
-            signed,
-            precision_17,
             non_unit,
             registered,
-            zero_registered,
             mct,
-            nonzero_origin,
             multiple_tiles,
-            one_decomposition,
             wrong_channels,
             mixed_precision,
             multiple_codestreams,
-            raw.clone(),
             jph,
         ];
         rejected.extend(indirect_inputs);
+        // Neighbours whose codestream the general Part 1 path admits render
+        // their one component as greyscale through the general presentation,
+        // at its own precision and signedness, under the first colour
+        // specification.
+        for input in [
+            signed,
+            precision_17,
+            zero_registered,
+            nonzero_origin,
+            one_decomposition,
+            raw.clone(),
+            extra_colour,
+        ] {
+            assert_general_presentation_renders(&input);
+        }
         for input in rejected {
             assert!(decode_shape(&input, &DecodeOptions::default()).is_err());
             assert!(decode(&input, &DecodeOptions::default()).is_err());
@@ -5238,8 +5269,12 @@ pub enum ColorModel {
     Grayscale,
     /// Red, green and blue channels.
     Rgb,
-    /// Red, green, blue and straight (unassociated) alpha for bounded JP2 output.
+    /// Red, green, blue and straight (unassociated) alpha for JP2 output.
     Rgba,
+    /// Red, green, blue and premultiplied alpha for JP2 output: each colour
+    /// sample is stored already multiplied by alpha over its maximum
+    /// (ISO/IEC 15444-1 I.5.3.6). Samples are returned as stored.
+    RgbaPremultiplied,
     /// Luma and chroma interpretation; rendered projection is profile-bounded.
     YCbCr,
     /// No inferred colour interpretation. For native eight-component lossless
@@ -5261,8 +5296,9 @@ pub enum ComponentLayout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeMode {
     /// Decode pixels as rendered/display channels for the declared image colour
-    /// model. Bounded mapped JP2 output is greyscale, RGB or straight RGBA;
-    /// greyscale with alpha repeats grey into RGB and preserves alpha unchanged.
+    /// model. Mapped JP2 output is greyscale, RGB, or RGBA with straight or
+    /// premultiplied alpha; greyscale with alpha repeats grey into RGB and
+    /// preserves alpha unchanged. Each channel keeps its native precision.
     Rendered,
     /// Decode raw codestream component planes without applying display-only
     /// projection such as palette expansion, alpha handling, or color-managed
@@ -7108,14 +7144,14 @@ fn inspect_metadata(
 
     let container = container::parse(input).map_err(map_container_error)?;
     metadata_from_container(input, container, options)
-        .map(|metadata| (metadata, GeneralPart1Inspection::NotAttempted))
 }
 
 /// What support classification learned about the general Part 1 admission
-/// of a raw codestream.
+/// of a raw codestream, or of a JP2 file's codestream that only the general
+/// presentation renders.
 enum GeneralPart1Inspection {
-    /// Classification ended before the general admission, or the input is
-    /// not a raw codestream.
+    /// Classification ended before the general admission, or did not need
+    /// it.
     NotAttempted,
     /// The general admission refused the codestream.
     Refused,
@@ -7196,10 +7232,17 @@ fn enforce_decode_limits(input: &[u8], metadata: &Metadata, options: &DecodeOpti
     };
     let measure = match options.mode {
         DecodeMode::Components => OutputSampleMeasure::Native(&options.requested_components),
-        DecodeMode::Rendered => OutputSampleMeasure::Rendered {
-            channels: jp2_presentation::for_request(input, metadata, options)?.map_or(0, |plan| {
-                plan.shape(options.target_layout).output_components
-            }),
+        DecodeMode::Rendered => match jp2_presentation::for_request(input, metadata, options) {
+            Ok(plan) => OutputSampleMeasure::Rendered {
+                channels: plan.map_or(0, |plan| {
+                    plan.shape(options.target_layout).output_components
+                }),
+            },
+            // The established routes refuse such a request again, and the
+            // general presentation, when it serves it, checks its own
+            // output against the limit.
+            Err(J2kError::Unsupported { .. }) => return Ok(()),
+            Err(error) => return Err(error),
         },
     };
     let requested = requested_output_samples(input, metadata, measure, None, None, 0)?;
@@ -7377,11 +7420,30 @@ fn decode_impl(
 /// Full decode that also names the route in the established order that
 /// produced the image. The order and every route's admission are those of
 /// [`decode`]; the name is only reported.
-#[cfg_attr(not(feature = "std"), allow(unused_mut))]
 fn decode_impl_routed(
     input: &[u8],
     options: &DecodeOptions,
-    mut timings: Option<&mut NativeDecodeTimings>,
+    timings: Option<&mut NativeDecodeTimings>,
+) -> Result<(Image, DecodeRoute)> {
+    decode_impl_routed_with(input, options, timings, GeneralPresentation::Fallback)
+}
+
+/// Whether a rendered request that every established route refuses falls
+/// back to the general presentation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GeneralPresentation {
+    Fallback,
+    /// Only the established routes serve the request. The partial
+    /// compatibility route, which crops a whole-image decode, uses this so
+    /// that the general Part 1 partial path keeps the requests it served.
+    Excluded,
+}
+
+fn decode_impl_routed_with(
+    input: &[u8],
+    options: &DecodeOptions,
+    timings: Option<&mut NativeDecodeTimings>,
+    presentation: GeneralPresentation,
 ) -> Result<(Image, DecodeRoute)> {
     #[cfg(feature = "std")]
     let start = timings.as_ref().map(|_| std::time::Instant::now());
@@ -7402,37 +7464,81 @@ fn decode_impl_routed(
     }
     validate_max_quality_layers(options.mode, options.max_quality_layers)?;
 
-    let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
+    let (metadata, mut general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     validate_max_quality_layer_profile(input, &metadata, options)?;
-    requested_codestream_component_indices(input, &metadata, &options.requested_components)?;
+    validate_requested_components(input, &metadata, options)?;
     if options.allow_best_effort_backend_decode {
         validate_native_best_effort_decode_request(&metadata)?;
     }
     enforce_decode_limits(input, &metadata, options)?;
-    if let Some(plan) = jp2_presentation::for_request(input, &metadata, options)? {
+    // Only rendered requests that every established route refuses as
+    // unsupported reach the general presentation, so a request served
+    // before keeps its route and output.
+    #[cfg(not(feature = "std"))]
+    let start = ();
+    match decode_established_routes(input, &metadata, options, &mut general, timings, start) {
+        Err(refusal)
+            if presentation == GeneralPresentation::Fallback
+                && general_presentation_fallback(&refusal, options) =>
+        {
+            match general_presentation::for_request(input, &metadata, options, general)? {
+                Some(plan) => plan
+                    .decode(options)
+                    .map(|image| (image, DecodeRoute::GeneralPart1)),
+                None => Err(refusal),
+            }
+        }
+        result => result,
+    }
+}
+
+/// Whether a refusal of the established routes leaves a rendered request to
+/// the general presentation.
+fn general_presentation_fallback(refusal: &J2kError, options: &DecodeOptions) -> bool {
+    options.mode == DecodeMode::Rendered && matches!(refusal, J2kError::Unsupported { .. })
+}
+
+/// When a timed decode started, for its preparation timing.
+#[cfg(feature = "std")]
+type DecodeStart = Option<std::time::Instant>;
+#[cfg(not(feature = "std"))]
+type DecodeStart = ();
+
+/// The established full-decode routes, in order, ending with the general
+/// Part 1 component path.
+#[cfg_attr(not(feature = "std"), allow(unused_mut, unused_variables))]
+fn decode_established_routes(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: &mut GeneralPart1Inspection,
+    mut timings: Option<&mut NativeDecodeTimings>,
+    start: DecodeStart,
+) -> Result<(Image, DecodeRoute)> {
+    if let Some(plan) = jp2_presentation::for_request(input, metadata, options)? {
         return plan
             .decode(options)
             .map(|image| (image, DecodeRoute::Jp2Presentation));
     }
-    reject_unsupported_rendered_projection(input, &metadata, options)?;
-    reject_unsupported_part1_rendered_sampling(input, &metadata, options)?;
-    if let Some(image) = decode_bounded_jp2_high_precision_greyscale(input, &metadata, options)? {
+    reject_unsupported_rendered_projection(input, metadata, options)?;
+    reject_unsupported_part1_rendered_sampling(input, metadata, options)?;
+    if let Some(image) = decode_bounded_jp2_high_precision_greyscale(input, metadata, options)? {
         return Ok((image, DecodeRoute::Jp2HighPrecisionGreyscale));
     }
-    if let Some(image) = decode_bounded_jp2_sycc_420(input, &metadata, options)? {
+    if let Some(image) = decode_bounded_jp2_sycc_420(input, metadata, options)? {
         return Ok((image, DecodeRoute::Jp2Sycc420));
     }
     #[cfg(feature = "std")]
-    if let Some(image) = decode_algorithmic_htj2k(input, &metadata, options, &general)? {
+    if let Some(image) = decode_algorithmic_htj2k(input, metadata, options, general)? {
         return Ok((image, DecodeRoute::AlgorithmicHtj2k));
     }
     if let Some(image) =
-        decode_owned_part1_p0_13_high_component_progression(input, &metadata, options)?
+        decode_owned_part1_p0_13_high_component_progression(input, metadata, options)?
     {
         return Ok((image, DecodeRoute::Part1P0_13HighComponentProgression));
     }
     if let Some(image) =
-        decode_owned_part1_p0_10_subsampled_reversible_mct(input, &metadata, options)?
+        decode_owned_part1_p0_10_subsampled_reversible_mct(input, metadata, options)?
     {
         return Ok((image, DecodeRoute::Part1P0_10SubsampledReversibleMct));
     }
@@ -7440,34 +7546,35 @@ fn decode_impl_routed(
     if let (Some(timings), Some(start)) = (timings.as_deref_mut(), start) {
         timings.core_preparation_ns = start.elapsed().as_nanos();
     }
-    if let Some(image) = decode_owned_baseline(input, &metadata, options, timings)? {
+    if let Some(image) = decode_owned_baseline(input, metadata, options, timings)? {
         return Ok((image, DecodeRoute::ProfileScoped));
     }
-    if let Some(image) = decode_general_part1(input, &metadata, options, general)? {
+    if let Some(image) = decode_general_part1(input, metadata, options, general)? {
         return Ok((image, DecodeRoute::GeneralPart1));
     }
 
-    require_supported_metadata(&metadata)?;
-    Err(native_decode_unsupported(&metadata, options))
+    require_supported_metadata(metadata)?;
+    Err(native_decode_unsupported(metadata, options))
 }
 
 /// Decode a raw Part 1 codestream that every profile-scoped route refused but
 /// the general Part 1 admission accepts.
 ///
-/// The general path produces native component samples only. Rendered
-/// projection of these inputs stays unsupported until a presentation policy
-/// for them is chosen under decision 0001.
+/// The general path produces native component samples here; rendered
+/// requests that every established route refuses reach
+/// [`general_presentation`] instead.
 fn decode_general_part1(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
-    general: GeneralPart1Inspection,
+    general: &mut GeneralPart1Inspection,
 ) -> Result<Option<Image>> {
-    if !general_part1_serves_format(metadata, &general) || options.mode != DecodeMode::Components {
+    if !general_part1_serves_format(metadata, general) || options.mode != DecodeMode::Components {
         return Ok(None);
     }
     // Inspection, which every decode runs first, usually resolved the
     // admission already; the decode then reuses its parse and admission.
+    let general = core::mem::replace(general, GeneralPart1Inspection::NotAttempted);
     let Some((parsed, admission)) = general.into_admitted(input)? else {
         return Ok(None);
     };
@@ -7600,6 +7707,12 @@ pub fn decode_htj2k_cleanup_vlc_output_probe_with_workspace(
 /// Invalid/truncated structure, invalid options and unsupported request profiles
 /// return [`J2kError`]. Discovery success is not a pixel-reconstruction pass.
 pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape> {
+    decode_shape_routed(input, options).map(|(shape, _)| shape)
+}
+
+/// [`decode_shape`], also reporting whether the general presentation serves
+/// the request with output channels that differ in sample format.
+fn decode_shape_routed(input: &[u8], options: &DecodeOptions) -> Result<(DecodeShape, bool)> {
     if input.is_empty() {
         return Err(J2kError::TruncatedInput {
             needed: 1,
@@ -7619,11 +7732,31 @@ pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape
 
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     validate_max_quality_layer_profile(input, &metadata, options)?;
-    requested_codestream_component_indices(input, &metadata, &options.requested_components)?;
+    validate_requested_components(input, &metadata, options)?;
     if options.allow_best_effort_backend_decode {
         validate_native_best_effort_decode_request(&metadata)?;
     }
     enforce_decode_limits(input, &metadata, options)?;
+    // The same fallback as the full decode.
+    match established_decode_shape(input, &metadata, options, &general) {
+        Err(refusal) if general_presentation_fallback(&refusal, options) => {
+            match general_presentation::for_request(input, &metadata, options, general)? {
+                Some(plan) => Ok((plan.shape(options.target_layout), plan.has_mixed_formats())),
+                None => Err(refusal),
+            }
+        }
+        result => result.map(|shape| (shape, false)),
+    }
+}
+
+/// The shape on the established full-decode routes, in decode order.
+fn established_decode_shape(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: &GeneralPart1Inspection,
+) -> Result<DecodeShape> {
+    let metadata = metadata.clone();
     if let Some(plan) = jp2_presentation::for_request(input, &metadata, options)? {
         return Ok(plan.shape(options.target_layout));
     }
@@ -7666,10 +7799,10 @@ pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape
     let _native_component_grid =
         validate_htj2k_native_component_grid_request(input, &metadata, options)?;
 
-    require_native_full_decode_coverage(input, &metadata, options, &general)?;
+    require_native_full_decode_coverage(input, &metadata, options, general)?;
 
     if let Some(shape) =
-        general_part1_mixed_format_decode_shape(input, &metadata, options, &general)?
+        general_part1_mixed_format_decode_shape(input, &metadata, options, general)?
     {
         return Ok(shape);
     }
@@ -8860,7 +8993,7 @@ fn colour_channel_count(color_model: ColorModel, components: u16) -> Result<u16>
     match color_model {
         ColorModel::Grayscale => Ok(1),
         ColorModel::Rgb | ColorModel::YCbCr => Ok(3),
-        ColorModel::Rgba => Ok(4),
+        ColorModel::Rgba | ColorModel::RgbaPremultiplied => Ok(4),
         ColorModel::Unknown if (1..=4).contains(&components) => Ok(components),
         ColorModel::Unknown => Err(unsupported(
             UnsupportedFeature::ColorModel,
@@ -9435,7 +9568,13 @@ pub fn decode_into_with_workspace(
         ImageViewMut::Planar { .. } => ComponentLayout::Planar,
         ImageViewMut::Interleaved { .. } => ComponentLayout::Interleaved,
     };
-    let expected_shape = decode_shape(input, &owned_options)?;
+    let (expected_shape, mixed_presentation) = decode_shape_routed(input, &owned_options)?;
+    if mixed_presentation {
+        return Err(unsupported(
+            UnsupportedFeature::ComponentLayout,
+            "caller-owned output requires one sample format across the rendered channels",
+        ));
+    }
     let expected_info = expected_shape.image_info()?;
     let metadata = inspect(input, &InspectOptions::default())?;
     refuse_mixed_format_caller_output(input, &metadata, &owned_options)?;
@@ -9593,6 +9732,41 @@ fn general_part1_serves_decode(input: &[u8], options: &DecodeOptions) -> bool {
     let shape = decode_shape(input, options).unwrap();
     assert_eq!(shape.image_info().unwrap(), image.info);
     true
+}
+
+/// Assert that the general presentation renders an input that the
+/// profile-scoped rendered routes refuse, a raw codestream or a JP2 file
+/// without palette, mapping or channel definitions: the image is the
+/// component-mode image of the codestream, labelled greyscale or RGB, and
+/// its shape agrees.
+#[cfg(test)]
+fn assert_general_presentation_renders(input: &[u8]) {
+    let rendered = DecodeOptions::default();
+    assert!(general_part1_serves_decode(input, &rendered));
+    let image = decode(input, &rendered).unwrap();
+    let codestream = if input.starts_with(&[0xff, 0x4f]) {
+        input
+    } else {
+        container::parse(input)
+            .unwrap()
+            .primary_codestream(input)
+            .unwrap()
+            .unwrap()
+    };
+    let components = decode(
+        codestream,
+        &rendered.clone().with_mode(DecodeMode::Components),
+    )
+    .unwrap();
+    assert_eq!(image.data, components.data);
+    assert_eq!(image.info.sample_format, components.info.sample_format);
+    assert_eq!(
+        image.info.color_model,
+        match image.info.components {
+            1 => ColorModel::Grayscale,
+            _ => ColorModel::Rgb,
+        }
+    );
 }
 
 /// Whether the general Part 1 path admits a partial request from its headers
@@ -9758,7 +9932,8 @@ fn decode_partial_profile_scoped(
         ..DecodeOptions::default()
     };
     decode_options.requested_components = ComponentSelection::All;
-    let decoded = decode(input, &decode_options)?;
+    let (decoded, _) =
+        decode_impl_routed_with(input, &decode_options, None, GeneralPresentation::Excluded)?;
     apply_partial_selection(
         decoded,
         region,
@@ -14320,7 +14495,7 @@ fn metadata_from_container(
     input: &[u8],
     container: container::Container,
     options: &InspectOptions,
-) -> Result<Metadata> {
+) -> Result<(Metadata, GeneralPart1Inspection)> {
     let format = match container.kind {
         container::ContainerKind::Jp2 => InputFormat::Jp2,
         container::ContainerKind::Jph => InputFormat::Jph,
@@ -14350,7 +14525,7 @@ fn metadata_from_container(
         &container,
         primary_codestream.zip(parsed_codestream.as_ref()),
     )?;
-    let support = if !options.classify_support {
+    let mut support = if !options.classify_support {
         SupportStatus::Unknown {
             detail: "support classification was not requested".into(),
         }
@@ -14381,6 +14556,17 @@ fn metadata_from_container(
             },
         }
     };
+    // A JP2 file that every established route refuses may still render
+    // through the general Part 1 path; the admission is kept for the decode.
+    let mut general = GeneralPart1Inspection::NotAttempted;
+    if let (SupportStatus::Unsupported { .. }, Some(bytes), Some(codestream)) =
+        (&support, primary_codestream, &parsed_codestream)
+    {
+        general = general_presentation::classify_jp2(input, &container, bytes, codestream);
+        if matches!(general, GeneralPart1Inspection::Admitted(_)) {
+            support = SupportStatus::Supported;
+        }
+    }
     let records = if options.preserve_raw_metadata {
         container
             .metadata
@@ -14399,25 +14585,28 @@ fn metadata_from_container(
         Vec::new()
     };
 
-    Ok(Metadata {
-        format,
-        image,
-        codestream: parsed_codestream
-            .as_ref()
-            .map(codestream_info_from_codestream),
-        container: Some(ContainerInfo {
-            brand: Some(container.file_type.brand.as_ascii_lossy()),
-            compatible_brands: container
-                .file_type
-                .compatible_brands
-                .iter()
-                .map(|brand| brand.as_ascii_lossy())
-                .collect(),
-            codestream_count: container.codestreams.len() as u32,
-        }),
-        support,
-        records,
-    })
+    Ok((
+        Metadata {
+            format,
+            image,
+            codestream: parsed_codestream
+                .as_ref()
+                .map(codestream_info_from_codestream),
+            container: Some(ContainerInfo {
+                brand: Some(container.file_type.brand.as_ascii_lossy()),
+                compatible_brands: container
+                    .file_type
+                    .compatible_brands
+                    .iter()
+                    .map(|brand| brand.as_ascii_lossy())
+                    .collect(),
+                codestream_count: container.codestreams.len() as u32,
+            }),
+            support,
+            records,
+        },
+        general,
+    ))
 }
 
 fn validate_jph_codestreams(
@@ -15543,6 +15732,26 @@ fn requested_component_indices(
         )
     })?;
     component_indices_within(image.components, components)
+}
+
+/// Validate a request's component selection before any route runs. A
+/// whole-image rendered request for a JP2 file whose components differ in
+/// precision or signedness, which inspection describes with no single image
+/// description, selects nothing to validate; the general presentation
+/// resolves its channels from the file's boxes.
+fn validate_requested_components(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+) -> Result<()> {
+    if options.mode == DecodeMode::Rendered
+        && metadata.format == InputFormat::Jp2
+        && metadata.image.is_none()
+        && options.requested_components == ComponentSelection::All
+    {
+        return Ok(());
+    }
+    requested_codestream_component_indices(input, metadata, &options.requested_components).map(drop)
 }
 
 /// As [`requested_component_indices`], counting the components of a raw
@@ -20809,10 +21018,8 @@ mod effective_coding_style_tests {
         assert_eq!(metadata.support, SupportStatus::Supported);
         let components = DecodeOptions::default().with_mode(DecodeMode::Components);
         assert!(decode(&codestream, &components).is_err());
-        assert!(matches!(
-            decode(&codestream, &DecodeOptions::default()),
-            Err(J2kError::Unsupported { .. })
-        ));
+        // The general presentation admits it too, and fails closed alike.
+        assert!(decode(&codestream, &DecodeOptions::default()).is_err());
     }
 
     #[test]
@@ -21013,13 +21220,11 @@ mod effective_coding_style_tests {
                 info: &info,
                 planes: &mut planes,
             };
-            // The general Part 1 path serves component mode only.
+            // The general presentation admits the rendered request from its
+            // headers and refuses the data before writing the target.
             assert!(matches!(
                 decode_into(&actual_multiple_sets, &mut target, &decode_options),
-                Err(J2kError::Unsupported {
-                    feature: UnsupportedFeature::InputFormat,
-                    ..
-                })
+                Err(J2kError::InvalidInput { .. })
             ));
         }
         assert!(multiple_set_samples.iter().all(|sample| *sample == 0x7b));
@@ -21039,7 +21244,8 @@ mod effective_coding_style_tests {
         empty_second_multiht[cap + 8..cap + 10].copy_from_slice(&0x2000_u16.to_be_bytes());
         // Every native route refuses multiple HT sets. The general Part 1
         // path decodes the last set with a non-empty cleanup segment, here
-        // the first (ISO/IEC 15444-15 B.3), in component mode only.
+        // the first (ISO/IEC 15444-15 B.3), and the general presentation
+        // renders that component as greyscale.
         assert!(matches!(
             inspect(&empty_second_multiht, &InspectOptions::default())
                 .unwrap()
@@ -21056,13 +21262,7 @@ mod effective_coding_style_tests {
         .unwrap();
         // The fixture codes the ramp 0 to 63 over 8 by 8 samples.
         assert_eq!(general.data, ImageData::Planes(vec![(0_u8..64).collect()]));
-        assert!(matches!(
-            decode(&empty_second_multiht, &decode_options),
-            Err(J2kError::Unsupported {
-                feature: UnsupportedFeature::InputFormat,
-                ..
-            })
-        ));
+        assert_general_presentation_renders(&empty_second_multiht);
         let mut empty_second_samples =
             vec![0x4e; usize::try_from(info.width * info.height).unwrap()];
         {
@@ -21079,15 +21279,9 @@ mod effective_coding_style_tests {
                 info: &info,
                 planes: &mut planes,
             };
-            assert!(matches!(
-                decode_into(&empty_second_multiht, &mut target, &decode_options),
-                Err(J2kError::Unsupported {
-                    feature: UnsupportedFeature::InputFormat,
-                    ..
-                })
-            ));
+            decode_into(&empty_second_multiht, &mut target, &decode_options).unwrap();
         }
-        assert!(empty_second_samples.iter().all(|sample| *sample == 0x4e));
+        assert_eq!(empty_second_samples, (0_u8..64).collect::<Vec<_>>());
 
         for split_across_tile_parts in [false, true] {
             let mut contradictory_sets =
@@ -21995,23 +22189,46 @@ mod general_part1_tests {
     }
 
     #[test]
-    fn general_part1_mixed_precision_stays_unsupported_for_rendered_requests() {
-        // Rendered output of general-only inputs has no presentation policy
-        // yet, and components that differ in format change nothing there.
-        let (bytes, _) = mixed_precision_fixture();
-        for options in [
-            DecodeOptions::default(),
-            DecodeOptions::default().with_target_layout(ComponentLayout::Interleaved),
+    fn general_part1_mixed_precision_renders_planar_rgb_at_native_formats() {
+        // The general presentation renders three components as RGB at their
+        // own precision and signedness. Each channel keeps its format in its
+        // descriptor, so only planar owned output can describe them.
+        let (bytes, components) = mixed_precision_fixture();
+        let options = DecodeOptions::default();
+        assert!(general_part1_serves_decode(&bytes, &options));
+        let image = decode(&bytes, &options).unwrap();
+        assert_eq!(image.info.color_model, ColorModel::Rgb);
+        assert_eq!(
+            image.data,
+            ImageData::Planes(components.iter().map(wide_plane).collect())
+        );
+        assert_eq!(
+            image
+                .component_info
+                .iter()
+                .map(|component| component.sample_format)
+                .collect::<Vec<_>>(),
+            [
+                SampleFormat::U8,
+                little_endian(12, true),
+                little_endian(20, false)
+            ]
+        );
+        let interleaved = DecodeOptions::default().with_target_layout(ComponentLayout::Interleaved);
+        for result in [
+            decode(&bytes, &interleaved).map(|_| ()),
+            decode_shape(&bytes, &interleaved).map(|_| ()),
         ] {
-            for result in [
-                decode(&bytes, &options).map(|_| ()),
-                decode_shape(&bytes, &options).map(|_| ()),
-            ] {
-                assert!(
-                    matches!(result, Err(J2kError::Unsupported { .. })),
-                    "{result:?}"
-                );
-            }
+            assert!(
+                matches!(
+                    result,
+                    Err(J2kError::Unsupported {
+                        feature: UnsupportedFeature::ComponentLayout,
+                        ..
+                    })
+                ),
+                "{result:?}"
+            );
         }
         // A rendered request cannot select components.
         let selected = DecodeOptions::default()
@@ -22041,6 +22258,32 @@ mod general_part1_tests {
         let result = decode_into(&bytes, &mut target, &DecodeOptions::default());
         assert!(
             matches!(result, Err(J2kError::Unsupported { .. })),
+            "{result:?}"
+        );
+        assert!(storage.iter().all(|byte| *byte == 0x5a));
+        // A planar caller-owned target takes one sample format too.
+        let info = ImageInfo {
+            layout: ComponentLayout::Planar,
+            ..info
+        };
+        let mut storage = vec![0x5a; 23 * 3 * 17];
+        let (red, rest) = storage.split_at_mut(23 * 17);
+        let (green, blue) = rest.split_at_mut(23 * 17);
+        let mut planes = [red, green, blue]
+            .map(|plane| PlaneMut::new(plane, 23, 17, 23, SampleFormat::U8).unwrap());
+        let mut target = ImageViewMut::Planar {
+            info: &info,
+            planes: &mut planes,
+        };
+        let result = decode_into(&bytes, &mut target, &DecodeOptions::default());
+        assert!(
+            matches!(
+                result,
+                Err(J2kError::Unsupported {
+                    feature: UnsupportedFeature::ComponentLayout,
+                    ..
+                })
+            ),
             "{result:?}"
         );
         assert!(storage.iter().all(|byte| *byte == 0x5a));
@@ -22234,22 +22477,37 @@ mod general_part1_tests {
     }
 
     #[test]
-    fn general_part1_inputs_stay_unsupported_outside_raw_component_requests() {
+    fn general_part1_inputs_render_only_as_greyscale_or_rgb() {
+        let [rgb, four_subsampled] = general_only_inputs();
+        // Three components render as RGB through the general presentation.
+        assert_general_presentation_renders(&rgb);
+        // Four components have no rendered colour model without channel
+        // metadata.
+        for result in [
+            decode(&four_subsampled, &DecodeOptions::default()).map(|_| ()),
+            decode_shape(&four_subsampled, &DecodeOptions::default()).map(|_| ()),
+        ] {
+            assert!(
+                matches!(
+                    result,
+                    Err(J2kError::Unsupported {
+                        feature: UnsupportedFeature::ColorModel,
+                        ..
+                    })
+                ),
+                "{result:?}"
+            );
+        }
+        // A whole-image quality-layer limit stays outside every route.
         for bytes in general_only_inputs() {
-            for result in [
-                decode(&bytes, &DecodeOptions::default()).map(|_| ()),
-                decode_shape(&bytes, &DecodeOptions::default()).map(|_| ()),
-                decode(
-                    &bytes,
-                    &component_options(ComponentLayout::Planar).with_max_quality_layers(Some(1)),
-                )
-                .map(|_| ()),
-            ] {
-                assert!(
-                    matches!(result, Err(J2kError::Unsupported { .. })),
-                    "{result:?}"
-                );
-            }
+            let result = decode(
+                &bytes,
+                &component_options(ComponentLayout::Planar).with_max_quality_layers(Some(1)),
+            );
+            assert!(
+                matches!(result, Err(J2kError::Unsupported { .. })),
+                "{result:?}"
+            );
         }
     }
 

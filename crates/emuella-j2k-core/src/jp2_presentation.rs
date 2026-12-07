@@ -36,7 +36,7 @@ fn invalid(detail: &'static str) -> J2kError {
     }
 }
 
-fn payload<'a>(input: &'a [u8], record: &container::BoxRecord) -> Result<&'a [u8]> {
+pub(crate) fn payload<'a>(input: &'a [u8], record: &container::BoxRecord) -> Result<&'a [u8]> {
     input
         .get(
             record.data_offset

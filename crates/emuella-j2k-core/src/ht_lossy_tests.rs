@@ -632,8 +632,14 @@ fn lossy_ht_all_native_formats_rates_raw_jph_owned_shape_and_padded_caller() {
                         }
                         assert_caller(input, &image, false);
                     }
-                    assert!(decode(input, &DecodeOptions::default()).is_err());
-                    assert!(decode_shape(input, &DecodeOptions::default()).is_err());
+                    // The general presentation renders the raw codestream;
+                    // JPH presentation stays closed.
+                    if input.starts_with(&[0xff, 0x4f]) {
+                        crate::assert_general_presentation_renders(input);
+                    } else {
+                        assert!(decode(input, &DecodeOptions::default()).is_err());
+                        assert!(decode_shape(input, &DecodeOptions::default()).is_err());
+                    }
                     let subset = DecodeOptions {
                         requested_components: ComponentSelection::Indices(vec![0]),
                         ..options(ComponentLayout::Planar)
@@ -1626,7 +1632,7 @@ fn lossy_ht_u16_greyscale_reduced_rejects_neighbours_atomically() {
     // The general Part 1 path serves the signed neighbour.
     assert!(crate::general_part1_serves_partial(&signed, &admitted));
     let parsed = codestream::parse(&raw).unwrap();
-    assert!(decode(&raw, &DecodeOptions::default()).is_err());
+    crate::assert_general_presentation_renders(&raw);
     let cod = parsed
         .markers
         .iter()
