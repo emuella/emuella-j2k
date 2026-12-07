@@ -37,15 +37,14 @@ components whose sampling separations are powers of two, as ISO/IEC
 invalid input and decode through CPRL or the layer- and resolution-major
 orders. Full-image
 `DecodeMode::Components` requests are served, for all or selected components;
-for a raw J2K or HTJ2K codestream this path admits, they are served with a
-quality-layer limit as well, which the established routes refuse or do not
-apply.
+for a raw J2K or HTJ2K codestream, or a JP2 or JPH file, whose codestream
+this path admits, they are served with a quality-layer limit as well, which
+the established routes refuse or do not apply, and so are component-mode
+partial requests that every profile-scoped partial route declines.
 Full-image rendered requests for these raw codestreams and for JP2 files that
 wrap them are served by the
-[general presentation](jp2-presentation.md#general-presentation); component
-mode for JP2-wrapped inputs remains unsupported for these inputs, and so do
-quality-layer limits for JP2 and JPH files beyond the existing single-layer
-rule.
+[general presentation](jp2-presentation.md#general-presentation); rendered
+requests keep the existing single-layer rule for quality-layer limits.
 
 Raw HTJ2K reaches the general path at two points. At codestream admission it
 serves every request for a codestream that no native HT route admits. At

@@ -1147,26 +1147,88 @@ fn decodes_components(input: &[u8], components: &[&SyntheticComponent]) {
         assert_eq!(buffer, &plane.bytes);
     }
 
-    // Partial requests for the file stay on their established routes, which
-    // refuse them; the general partial service serves raw codestreams. Their
-    // descriptions refuse them with the same error.
-    for partial in [
-        PartialDecodeOptions::default().with_region(Some(Region {
-            x: 2,
-            y: 1,
-            width: 5,
-            height: 3,
-        })),
-        PartialDecodeOptions::default()
-            .with_components(ComponentSelection::Indices(vec![count - 1, 0])),
+    // Component partial requests decode on the general Part 1 path as the
+    // file's codestream does, ignoring its presentation boxes: a region is
+    // the window of each component and a subset the selected components,
+    // with agreeing descriptions, incremental decode and caller planes.
+    // Rendered partial requests stay refused.
+    let region = Region {
+        x: 2,
+        y: 1,
+        width: 5,
+        height: 3,
+    };
+    let window = |plane: &Plane| -> Vec<u8> {
+        let bytes = plane.format.bytes_per_sample();
+        let stride = W as usize * bytes;
+        (region.y..region.y + region.height)
+            .flat_map(|row| {
+                let start = row as usize * stride + region.x as usize * bytes;
+                plane.bytes[start..start + region.width as usize * bytes].to_vec()
+            })
+            .collect()
+    };
+    let mut incremental = IncrementalDecoder::new();
+    incremental.feed(input);
+    for (partial, planes) in [
+        (
+            PartialDecodeOptions::default().with_region(Some(region)),
+            expected.iter().map(window).collect::<Vec<_>>(),
+        ),
+        (
+            PartialDecodeOptions::default()
+                .with_components(ComponentSelection::Indices(vec![count - 1, 0])),
+            vec![
+                expected[usize::from(count) - 1].bytes.clone(),
+                expected[0].bytes.clone(),
+            ],
+        ),
     ] {
-        let refusal = decode_partial(input, &partial).unwrap_err();
-        assert!(matches!(refusal, J2kError::Unsupported { .. }));
-        assert_eq!(decode_partial_info(input, &partial).unwrap_err(), refusal);
+        let image = decode_partial(input, &partial).unwrap();
+        assert_eq!(image.data, ImageData::Planes(planes));
+        assert_eq!(decode_partial_info(input, &partial).unwrap(), image.info);
         assert_eq!(
-            decode_partial_component_info(input, &partial).unwrap_err(),
-            refusal
+            decode_partial_component_info(input, &partial).unwrap(),
+            image.component_info
         );
+        assert_eq!(incremental.decode_partial(&partial).unwrap(), image);
+        let mut buffers = image
+            .component_info
+            .iter()
+            .map(|info| {
+                vec![
+                    0x6d;
+                    info.width as usize
+                        * info.sample_format.bytes_per_sample()
+                        * info.height as usize
+                ]
+            })
+            .collect::<Vec<_>>();
+        {
+            let mut views = buffers
+                .iter_mut()
+                .zip(&image.component_info)
+                .map(|(buffer, info)| {
+                    let stride = info.width as usize * info.sample_format.bytes_per_sample();
+                    PlaneMut::new(buffer, info.width, info.height, stride, info.sample_format)
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            decode_partial_into(
+                input,
+                &mut ImageViewMut::Planar {
+                    info: &image.info,
+                    planes: &mut views,
+                },
+                &partial,
+            )
+            .unwrap();
+        }
+        assert_eq!(ImageData::Planes(buffers), image.data);
+        assert!(matches!(
+            decode_rendered_partial(input, &partial),
+            Err(J2kError::Unsupported { .. })
+        ));
     }
 
     let interleaved = options.with_target_layout(ComponentLayout::Interleaved);

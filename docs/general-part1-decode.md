@@ -19,14 +19,15 @@ reached for raw J2K and HTJ2K codestreams and for
 and in `DecodeMode::Rendered` for raw codestreams and JP2 files through the
 [general presentation](jp2-presentation.md#general-presentation). One
 request skips the existing routes: a full-image `DecodeMode::Components`
-request with a quality-layer limit, for a raw J2K or HTJ2K codestream this
-path admits, goes straight to it, because the existing routes refuse such a
-limit or would not apply it. JP2 and JPH files and rendered requests keep
-their existing layer-limit handling. Native component samples remain the
-compatibility anchor. `decode_partial`, its target and
-component information, `decode_partial_into` and partial work plans serve a
-raw codestream this path admits for any request that every profile-scoped
-partial route declines as unsupported, after those routes: the whole image,
+request with a quality-layer limit, for a raw J2K or HTJ2K codestream, or a
+JP2 or JPH file, whose codestream this path admits, goes straight to it,
+because the existing routes refuse such a limit or would not apply it.
+Rendered requests keep their existing layer-limit handling. Native component
+samples remain the compatibility anchor. `decode_partial`, its target and
+component information, `decode_partial_into`, `IncrementalDecoder` and partial
+work plans serve a raw codestream, or a JP2 or JPH file, whose codestream this
+path admits for any request that every profile-scoped partial route declines
+as unsupported, after those routes: the whole image,
 a region or a tile, at full or reduced resolution, for all or selected
 components, with or without a quality-layer limit. A reduction synthesises
 only the retained levels rather than cropping or resampling a full decode. A
@@ -340,9 +341,11 @@ naming `plane.sample_format` when a selected component differs.
 | P5.2 | HT code-blocks in HTONLY HTJ2K codestreams, with every construct above, whole and partial |
 | P5.3 | HTDECLARED and MIXED populations and mixed code-blocks (HTMIX), each code-block's method discovered from its packet contributions (ISO/IEC 15444-15 A.4, PDF page 38); HT sets below the least significant bit-plane fall back to an earlier set |
 | P4.4b | Included coding passes without bytes decoded through the end-of-data fill (ISO/IEC 15444-1:2024 B.10.7, page 93; C.3.4, page 117); undecided mixed code-blocks refused at decode time; full-image layer limits on raw codestreams; threads that count the calling thread and survive a refused worker |
-| P4.4c | Empty raw bypass and predictable-termination segments decoded through the fill, and byteless segmentation-symbol cleanup passes refused as damage; undecided mixed code-blocks refused end to end only where a request needs them; layer-limited full decodes record their preparation time; a limit at or above the layer count still takes this path |
+| P4.4c | Empty raw bypass and predictable-termination segments decoded through the fill, and byteless segmentation-symbol cleanup passes refused as damage where the fill does not decode the 0xA symbol; undecided mixed code-blocks refused end to end only where a request needs them; layer-limited full decodes record their preparation time; a limit at or above the layer count still takes this path |
+| P4.5 | Component-mode partial requests and full-image layer limits for JP2 and JPH files whose codestream this path admits, decoded as the codestream is and ignoring presentation boxes; an empty predictable-termination segment is a legitimate pass (ISO/IEC 15444-1:2024 D.4.2, pages 124–125; C.2.8, page 110), not damage |
 
-JP2 and JPH presentation of HTJ2K codestreams is outside this path.
+Rendered JP2 and JPH presentation of HTJ2K codestreams, and rendered partial
+requests, are outside this path.
 
 ## Testing
 
