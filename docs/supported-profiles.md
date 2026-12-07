@@ -13,9 +13,9 @@ JPEG 2000, HTJ2K or JP2 conformance.
 parser bounds. It returns metadata and a support classification without
 allocating image samples. A structurally accepted input may still be outside
 the implemented decode route. In particular, JPH colour interpretation and
-mixed classic/HT packet semantics have narrower bounds than structural
+mixed classic/HT code-blocks have narrower bounds than structural
 inspection; see [JPH inspection](decoding-profiles.md#jph-inspection) and the
-[HTMIX disposition](htmix-disposition.md).
+[HTMIX decoding decision](htmix-decoding.md).
 
 ## I want to decode pixels
 

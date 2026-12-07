@@ -13,10 +13,10 @@ formats, requests and output modes do not inherit its support.
 Raw J2K codestreams that every profile-scoped route declines may still decode
 through the [general Part 1 path](general-part1-decode.md), and so may raw
 HTJ2K codestreams that every native HT route declines when their CAP marker
-declares only Part 15 with the HTONLY code-block set and their coding styles
-select HT code-blocks (ISO/IEC 15444-15 A.3.2 and A.4, PDF pages 36–37).
-HTJ2K codestreams declaring the HTDECLARED or MIXED set, or a style that lets
-a code-block be classic or HT, remain unsupported. It currently admits
+declares only Part 15. That includes the HTDECLARED and MIXED code-block
+populations and styles that let a code-block be classic or HT (HTMIX), whose
+code-blocks it discovers one by one (ISO/IEC 15444-15 A.3.2 and A.4, PDF pages
+36–38; [HTMIX decoding](htmix-decoding.md)). It currently admits
 any tile grid at any image and tile origin, any number of tile-parts per tile,
 interleaved between tiles, 1–32-bit signed or unsigned components, which may
 differ in precision and signedness, at any sampling separation, reversible
@@ -153,11 +153,11 @@ projection of the new irreversible profile. Supported full inputs continue
 through the existing HT packet, entropy, reconstruction and public image path;
 this is not general Part 15 or JPEG 2000 conformance.
 
-[HTMIX is deliberately unsupported](htmix-disposition.md), independently
-of MULTIHT permission and the HTONLY envelopes below. Legal mixed signalling
-remains inspectable; packet-dependent mixed classic/HT block interpretation
-does not fall back to either homogeneous decoder. Locked HTMIX points are not
-applicable to the HTONLY qualification claim, not decoded-pixel passes.
+The native HTJ2K routes keep HTMIX unsupported, independently of MULTIHT
+permission and the HTONLY envelopes below; raw HTMIX codestreams decode only
+through the general Part 1 path ([HTMIX decoding](htmix-decoding.md)). Locked
+HTMIX points stay not applicable to the HTONLY qualification claim until they
+are qualified; they are not decoded-pixel passes.
 
 The [bounded DS0 qualification summary](testing.md#bounded-ds0-result)
 records all sixteen selected HTONLY points and their distinct output routes.

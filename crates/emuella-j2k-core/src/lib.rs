@@ -832,6 +832,54 @@ mod htj2k_codestream_component_zero_tests {
     }
 
     #[test]
+    fn native_mct_grid_refuses_other_codestream_domain_shapes() {
+        // The native MCT grid fixture is HTJ2K with a component transform, so
+        // every codestream-domain shape other than component zero at full
+        // quality needs a route that stops before the inverse transform. No
+        // route offers one: the request, its descriptions and caller-owned
+        // output all refuse it with the same typed error.
+        let bytes = codestream::encode_htj2k_native_mct_grid_test_fixture((31, 23), (0, 0), (4, 3))
+            .unwrap();
+        let options = codestream_component_zero();
+        fn refused<T>(result: Result<T>) {
+            assert!(matches!(
+                result,
+                Err(J2kError::Unsupported {
+                    feature: UnsupportedFeature::PartialDecodeMode,
+                    detail,
+                }) if detail.contains("before the inverse transform")
+            ));
+        }
+        let (expected, _) = decode_partial_with_route(&bytes, &options).unwrap();
+        for other in [
+            options.clone().with_components(ComponentSelection::All),
+            options.clone().with_max_quality_layers(Some(1)),
+        ] {
+            refused(decode_partial(&bytes, &other));
+            refused(decode_partial_info(&bytes, &other));
+            refused(decode_partial_component_info(&bytes, &other));
+            let component = &expected.component_info[0];
+            let row = component.width as usize
+                * usize::from(component.sample_format.bits_per_sample.div_ceil(8));
+            let mut caller = vec![0x3c; row * component.height as usize];
+            let mut planes = [PlaneMut::new(
+                &mut caller,
+                component.width,
+                component.height,
+                row,
+                component.sample_format,
+            )
+            .unwrap()];
+            let mut target = ImageViewMut::Planar {
+                info: &expected.info,
+                planes: &mut planes,
+            };
+            refused(decode_partial_into(&bytes, &mut target, &other));
+            assert!(caller.iter().all(|byte| *byte == 0x3c));
+        }
+    }
+
+    #[test]
     fn high_component_route_serves_codestream_component_zero() {
         let bytes = codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap();
         assert_eq!(assert_served_as_full_component_zero(&bytes), [false, true]);
@@ -4716,7 +4764,7 @@ mod jp2_header_validation_tests {
     }
 
     #[test]
-    fn htmix_disposition_is_fail_closed_across_public_routes() {
+    fn htmix_reaches_only_the_general_path() {
         fn unsupported<T>(result: Result<T>) {
             assert!(matches!(result, Err(J2kError::Unsupported { .. })));
         }
@@ -4734,24 +4782,65 @@ mod jp2_header_validation_tests {
         };
         let info = decode_shape(&base, &options).unwrap().image_info().unwrap();
         let mut workspace = Htj2kDecodeWorkspace::new();
-        // Include declaration-only neighbours: neither broader population
-        // permission nor the mixed style may acquire a classic/HT fallback.
-        for (capability, style) in [
-            (0x8000_u16, 0x00),
-            (0x8000, 0x40),
-            (0xc000, 0x00),
-            (0xc000, 0x40),
-            (0xc000, 0xc0),
-            (0xe000, 0xfa),
-            (0x0000, 0xc0),
+        // Each declaration is served by the general Part 1 path alone, and only
+        // for a raw codestream: the native HTJ2K routes stay HTONLY, and JP2
+        // and JPH presentation of HTJ2K codestreams belongs to a later phase.
+        // The HTONLY encoder's code-blocks are HT, so a declaration that reads
+        // them as classic decodes other samples or fails as damaged data, and
+        // a mixed declaration reads them as classic because their first
+        // length field is too short to signal HT (Part 15 A.4).
+        for (capability, style, raw_outcome) in [
+            (0x8000_u16, 0x00, Some(false)),
+            (0x8000, 0x40, Some(true)),
+            (0xc000, 0x00, Some(false)),
+            (0xc000, 0x40, Some(true)),
+            (0xc000, 0xc0, Some(false)),
+            (0xe000, 0xfa, None),
+            (0x0000, 0xc0, Some(true)),
         ] {
             let mut raw = base.clone();
             let cap = marker_offset(&raw, [0xff, 0x50]);
             raw[cap + 8..cap + 10].copy_from_slice(&capability.to_be_bytes());
             let cod = marker_offset(&raw, [0xff, 0x52]);
             raw[cod + 12] = style;
+            assert_eq!(
+                inspect(&raw, &InspectOptions::default()).unwrap().support,
+                SupportStatus::Supported
+            );
+            for mode in [DecodeMode::Components, DecodeMode::Rendered] {
+                let request = DecodeOptions {
+                    mode,
+                    ..options.clone()
+                };
+                match raw_outcome {
+                    Some(exact) => {
+                        assert!(general_part1_serves_decode(&raw, &request));
+                        let image = decode(&raw, &request).unwrap();
+                        assert_eq!(planar_bytes(&image)[0] == samples, exact);
+                    }
+                    None => assert!(general_part1_refuses_decode_data(&raw, &request)),
+                }
+            }
+            let partial = PartialDecodeOptions::default();
+            match raw_outcome {
+                Some(_) => assert!(general_part1_serves_partial(&raw, &partial)),
+                None => assert!(general_part1_refuses_partial_data(&raw, &partial)),
+            }
+            assert!(
+                decode_htj2k_with_workspace(&raw, &options, &mut workspace)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                decode_htj2k_cleanup_vlc_output_probe_with_workspace(
+                    &raw,
+                    &options,
+                    &mut workspace
+                )
+                .unwrap()
+                .is_none()
+            );
             for input in [
-                raw.clone(),
                 wrap_jph(&raw, 8, 8, 1, 7, None),
                 wrap_jp2(&raw, 8, 8, 1, 7, None),
             ] {
@@ -21407,51 +21496,28 @@ mod effective_coding_style_tests {
             .position(|bytes| bytes == [0xff, 0x50])
             .unwrap();
         actual_multiple_sets[cap + 8..cap + 10].copy_from_slice(&0x2000_u16.to_be_bytes());
-        // Every native route refuses multiple effective HT sets. The general
-        // Part 1 path admits the codestream from its headers, then refuses
-        // its data: the repeated set places its cleanup pass one bit-plane
-        // below the sub-band's least significant bit-plane (ISO/IEC 15444-15
-        // B.3; ISO/IEC 15444-1 E.1).
+        // Every native route refuses multiple effective HT sets. The repeated
+        // set places its cleanup pass one bit-plane below the sub-band's least
+        // significant bit-plane (ISO/IEC 15444-15 B.3; ISO/IEC 15444-1 E.1),
+        // so the general Part 1 path decodes the last set above it, here the
+        // first, and the general presentation renders that component.
         assert!(matches!(
             inspect(&actual_multiple_sets, &InspectOptions::default())
                 .unwrap()
                 .support,
             SupportStatus::Supported
         ));
-        assert!(matches!(
-            decode(
-                &actual_multiple_sets,
-                &DecodeOptions {
-                    mode: DecodeMode::Components,
-                    ..DecodeOptions::default()
-                },
-            ),
-            Err(J2kError::InvalidInput { .. })
-        ));
-        let mut multiple_set_samples =
-            vec![0x7b; usize::try_from(info.width * info.height).unwrap()];
-        {
-            let plane = PlaneMut::new(
-                &mut multiple_set_samples,
-                info.width,
-                info.height,
-                usize::try_from(info.width).unwrap(),
-                info.sample_format,
-            )
-            .unwrap();
-            let mut planes = [plane];
-            let mut target = ImageViewMut::Planar {
-                info: &info,
-                planes: &mut planes,
-            };
-            // The general presentation admits the rendered request from its
-            // headers and refuses the data before writing the target.
-            assert!(matches!(
-                decode_into(&actual_multiple_sets, &mut target, &decode_options),
-                Err(J2kError::InvalidInput { .. })
-            ));
-        }
-        assert!(multiple_set_samples.iter().all(|sample| *sample == 0x7b));
+        let general = decode(
+            &actual_multiple_sets,
+            &DecodeOptions {
+                mode: DecodeMode::Components,
+                ..DecodeOptions::default()
+            },
+        )
+        .unwrap();
+        // The fixture codes the ramp 0 to 63 over 8 by 8 samples.
+        assert_eq!(general.data, ImageData::Planes(vec![(0_u8..64).collect()]));
+        assert_general_presentation_renders(&actual_multiple_sets);
 
         let empty_second_singleht =
             codestream::encode_htj2k_two_layer_empty_second_set_test_fixture().unwrap();

@@ -526,10 +526,15 @@ fn decode_cleanup(
             "HT cleanup suffix length Scup is outside its bounds",
         ));
     }
-    let cleanup = Cleanup {
-        bytes,
-        prefix_len: len - suffix_len,
-    };
+    let prefix_len = len - suffix_len;
+    // Clause 7.1.1 (PDF page 12): a non-empty MagSgn prefix does not end in
+    // 0xFF, since its byte stream would otherwise continue into the suffix.
+    if prefix_len > 0 && bytes[prefix_len - 1] == 0xff {
+        return Err(HtSetDecodeError::invalid(
+            "HT cleanup MagSgn prefix ends in 0xFF",
+        ));
+    }
+    let cleanup = Cleanup { bytes, prefix_len };
     let mut magsgn = MagSgnReader {
         position: 0,
         bits: 0,
@@ -1314,6 +1319,16 @@ mod tests {
             refusal(&request(&bad_suffix, &[])).kind,
             HtSetDecodeErrorKind::Invalid
         );
+        // Clause 7.1.1: the byte before the MEL/VLC suffix is never 0xFF.
+        let len = cleanup.len();
+        let prefix_len =
+            len - (16 * usize::from(cleanup[len - 1]) + usize::from(cleanup[len - 2] & 0x0f));
+        assert!(prefix_len > 0 && cleanup[prefix_len - 1] != 0xff);
+        let mut stuffed_prefix = cleanup.to_vec();
+        stuffed_prefix[prefix_len - 1] = 0xff;
+        let stuffed = refusal(&request(&stuffed_prefix, &[]));
+        assert_eq!(stuffed.kind, HtSetDecodeErrorKind::Invalid);
+        assert_eq!(stuffed.message, "HT cleanup MagSgn prefix ends in 0xFF");
         let truncated = &cleanup[cleanup.len() - 2..];
         assert_eq!(
             refusal(&request(truncated, &[])).kind,
