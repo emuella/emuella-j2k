@@ -282,11 +282,14 @@ the repository.
 
 The locked `layer2/conformance-jpeg-2000` suite revision 25 (first qualified
 at revision 20) and `jpeg-2000/conformance@15444-4-2024-ed4` pack qualify all
-sixteen selected Profile-0/Class-0 HTONLY points. The declared `M_MAGB=27`
-and HTIRV `M_MAGB=26` select the same `B_MAGB` variants as the earlier
-`M_MAGB=18` claim. The report-all aggregate is 16 qualified, 0 rejected and 2
-HTMIX not applicable. This is the selected derived-set claim, not general
-Part 15 or JPEG 2000 conformance.
+sixteen selected Profile-0/Class-0 HTONLY points and, since P5 increment 4b,
+its two HTMIX points, so the default run qualifies 18 of 18. The declared
+`M_MAGB=27` and HTIRV `M_MAGB=26` select the same `B_MAGB` variants as the
+earlier `M_MAGB=18` claim: no revision-25 derived-set variant has a `B_MAGB`
+above 18 (the only catalogue variant above it is the JPH rendered
+`file7_b19`), so decoding of larger values rests on project-authored tests.
+This is the selected derived-set claim, not general Part 15 or JPEG 2000
+conformance.
 
 | Selected HTONLY point | Qualified native output |
 |---|---|
@@ -317,36 +320,44 @@ Structural regression evidence is separate: 40 derived-profile HTJ2K, 20 JPH,
 HT class1hf-profile1 point. Inspection proves neither pixels nor complete
 mixed-packet validity. In particular, the existing bounded packet validator
 skips CAP Mixed declarations even when effective COD/COC is homogeneous HT.
-The two selected HTMIX points stay outside the claim, so the claimed run
-executes no HTMIX comparison and neither point is a pixel pass there; the
-unclaimed results below record how they decode.
+The two HTMIX points decode on the general Part 1 path, as the results below
+record.
 
-#### Unclaimed revision-25 derived sets
+#### Revision-25 derived-set results
 
 Suite revision 25 also contracts the Class 1 derived points of DS0, DS1 at
-Profile 1 for Classes 0 and 1, and the Class 1HF `hifi_ht1_02` records. A
-diagnostic lock that claims every set and both coding modes, with the same
-`M_MAGB` claims, gives these per-point outcomes at the codec revision that
-first carried this section (catalogue
-`58011c9c258b9d5adae08c2202908b1b64fd728d`):
+Profile 1 for Classes 0 and 1, and the Class 1HF `hifi_ht1_02` records. Since
+P5 increment 4b the lock claims all four sets in both coding modes, with the
+same `M_MAGB` claims (catalogue `58011c9c258b9d5adae08c2202908b1b64fd728d`;
+the exact codec revision is in that increment's pull request):
 
-| Set | Points | Qualified | Refused |
-|---|---|---|---|
-| DS0 Class 0 | 16 HTONLY, 2 HTMIX | 17 | P0.06 HTMIX |
-| DS0 Class 1 | 35 HTONLY, 5 HTMIX | 37 | P0.10 components 0–2 |
-| DS1 Class 0 | 7 HTONLY | 5 | P1.02, P1.03 |
-| DS1 Class 1 | 17 HTONLY | 17 | none |
+| Set | Points | Qualified |
+|---|---|---|
+| DS0 Class 0 | 16 HTONLY, 2 HTMIX | 18 |
+| DS0 Class 1 | 35 HTONLY, 5 HTMIX | 40 |
+| DS1 Class 0 | 7 HTONLY | 7 |
+| DS1 Class 1 | 17 HTONLY | 17 |
 
-Every refusal is a native HTJ2K route refusing a request it does not admit,
-not a pixel comparison out of its limits: reduction three of P0.06, P1.02 and
-P1.03 reaches the bounded six-level reduced route, and the all-component
-request of P0.10 the component-grid route, and neither falls through to the
-general Part 1 path. P0.15 and every Class 1 HTMIX point, including the
-whole-image P0.06 components, qualify on the general Part 1 path. The three
-Class 1HF `hifi_ht1_02` HTJ2K records (`B_MAGB` 14, HTIRV, minimum `M_MAGB`
-20) pass within their limits. Until those routes defer the refused requests,
-the lock claims only DS0 Class 0 with `HTONLY`; the other sets and `HTMIX` are
-not claimed.
+At P5 increment 4a six of these points were refused, not compared out of
+their limits: a native HTJ2K route admitted the codestream and refused the
+request, the bounded six-level reduced route reduction three of P0.06 HTMIX,
+P1.02 and P1.03, and the component-grid route the all-component request of
+P0.10 at Class 1, and neither handed it to the general Part 1 path. The
+request-level fallback now serves them there:
+
+| Point | Peak error (limit) | MSE (limit) |
+|---|---|---|
+| P0.06 HTMIX, Class 0 | 28 (109) | 46.65 (743) |
+| P0.10 Class 1, components 0–2 | 0 (0) each | 0 (0) each |
+| P1.02 | 28 (35) | 40.61 (74) |
+| P1.03 | 27 (28) | 15.72 (18.8) |
+
+The P0.15 HTMIX choice group now passes through its full-resolution window
+alternative, at peak/MSE 0/0, which the native window route had refused;
+every other output is unchanged from increment 4a. P0.15 and every Class 1
+HTMIX point, including the whole-image P0.06 components, qualify on the
+general Part 1 path. The three Class 1HF `hifi_ht1_02` HTJ2K records
+(`B_MAGB` 14, HTIRV, minimum `M_MAGB` 20) pass within their limits.
 
 #### Admission and route evidence
 
@@ -577,13 +588,17 @@ python3 scripts/run-layer2-derived-set.py \
 The selectors go together and default to DS0, Profile 0, Class 0; the runner
 refuses a set the lock does not claim. The claim lists its derived sets, a
 reversible `M_MAGB` of 27 and an HTIRV `M_MAGB` of 26, which ISO/IEC 15444-4
-6.4 permits to differ, and `HTONLY` as the only supported coding mode. The
-HTIRV limit holds for irreversible HT tile-components with up to five
+6.4 permits to differ, and `HTONLY` and `HTMIX` as supported coding modes.
+The HTIRV limit holds for irreversible HT tile-components with up to five
 decomposition levels and falls by one for each deeper level (ISO/IEC 15444-15
-8.7.3; see the limits in `general-part1-decode.md`). Because DS0 is a subset
-of DS1 and each HT set a subset of its HM set (ISO/IEC 15444-4 6.1), a DS1
-claim requires the DS0 claim of its class, an `HTMIX` claim requires
-`HTONLY`, and every set must contain HTONLY cases.
+8.7.3; see the limits in `general-part1-decode.md`), so the HTIRV claim stops
+at five levels; deeper ones are tracked by
+[emuella-j2k#171](https://github.com/emuella/emuella-j2k/issues/171). Because DS0 is a subset of
+DS1, each HT set a subset of its HM set, and each compliance class's
+guarantees include the lower class's (ISO/IEC 15444-4 6.1), a DS1 claim
+requires the DS0 claim of its class, a Class 1 claim requires the Class 0
+claim of its set and profile, an `HTMIX` claim requires `HTONLY`, and every
+set must contain HTONLY cases.
 
 The runner reads each variant's CAP marker: Ccap^15 bit 5 marks a codestream
 that may be HTIRV, and bits 0 to 4 give its `B_MAGB` (ISO/IEC 15444-15 A.3.7),
@@ -596,17 +611,17 @@ reference contract of the set's class and profile and applies the variant's
 final inclusive error limits. Choice alternatives remain alternatives and
 their catalogue minimum determines qualification.
 
-The ordinary invocation executes only applicable `HTONLY` cases. Every such
-case must execute within its finite worker timeout and produce an in-limit
-native `compare-pgx` result; a decode error, malformed aggregate, timeout or
-out-of-limit comparison rejects the qualification run. `--report-all` also
-lists `HTMIX` points as `not-applicable` with a deliberately-unsupported
-diagnostic, without invoking the worker for them. It does not turn unsupported
-points into passes or required failures.
+The ordinary invocation executes every applicable case of the supported
+coding modes. Every such case must execute within its finite worker timeout
+and produce an in-limit native `compare-pgx` result; a decode error,
+malformed aggregate, timeout or out-of-limit comparison rejects the
+qualification run. `--report-all` also lists the points of a coding mode the
+lock marks unsupported as `not-applicable` with a deliberately-unsupported
+diagnostic, without invoking the worker for them. It does not turn
+unsupported points into passes or required failures.
 
 The general Part 1 path decodes HTMIX ([HTMIX decoding](htmix-decoding.md)),
-but the lock keeps `HTMIX` unsupported while the P0.06 point is refused.
-Project-authored mixed signalling, packet admission and public route tests keep
+and the lock claims it. Project-authored mixed signalling, packet admission and public route tests keep
 the native routes HTONLY independently of actual MULTIHT set multiplicity and
 the individually qualified HTONLY request envelopes.
 
@@ -844,7 +859,10 @@ record above still passes with the same counts, and the three Class 1HF
 `hifi_ht1_02` HTJ2K records pass under the HTIRV `M_MAGB` claim of 26, at
 peak errors 32, 21 and 27 against limits 47, 36 and 42. The rendered
 `jp2/file3` contract still passes. The per-record results, with the exact
-codec revision, are in that increment's pull request.
+codec revision, are in that increment's pull request. After the HTJ2K
+request-level fallback of P5 increment 4b, every record above, the three
+HTJ2K Class 1HF records and the rendered `jp2/file3` contract still pass with
+the same counts.
 
 ### Mapped JP2 presentation
 
@@ -1012,13 +1030,14 @@ native decode admission. Decoder classification, packet parsing, code-block
 reconstruction, quantisation, and synthesis all consume the same resolved
 style and continue to reject combinations outside their supported profiles.
 
-HT COC coding-method signalling follows ISO/IEC 15444-15:2019, Annex A,
-A.3.2 and A.4, including Tables A.3–A.4, PDF pages 36–38. Bit 6 identifies an
+HT COC coding-method signalling follows ISO/IEC 15444-15:2019, Annex A, A.3.2
+and A.4, including Tables A.3–A.4, PDF pages 36–38. Bit 6 identifies an
 HT-capable tile-component; bit 7 in combination with bit 6 admits mixed classic
 and HT code-blocks. The parser retains both forms. The native HT decoder
-continues to admit only the homogeneous HT form without additional style
-flags; the general Part 1 path admits both. The canonical transcription
-consulted for this boundary was retrieval revision `10baf9472429d52f5d6b5f9b7a892dbed395b1db`.
+continues to admit only the homogeneous HT form without additional style flags;
+the general Part 1 path admits both. The canonical transcription consulted for
+this boundary was retrieval revision
+`10baf9472429d52f5d6b5f9b7a892dbed395b1db`.
 
 Part 15 signalling tests independently retain CPF values that identify a
 corresponding Part 1 profile, distinguish initial placeholder passes from the
@@ -1181,16 +1200,17 @@ protected conformance bytes.
 ### Native multi-tile spatial component decode
 
 The public partial API admits one origin-aligned raw Part 1 shape for spatial
-decode across tiles: one unsigned 8-bit unit-sampled component, reversible
-5/3 coding with exactly two decompositions, one LRCP quality layer, default
+decode across tiles: one unsigned 8-bit unit-sampled component, reversible 5/3
+coding with exactly two decompositions, one LRCP quality layer, default
 precincts and one complete tile part per SIZ tile. A tile part may carry a PLT
-series between its SOT and SOD. The series must span the tile-part payload,
-and the packet walker checks each length against the packet boundary it
-parses. Output remains planar at full resolution. A non-empty image-relative region may intersect any number of
-tiles, while `TileSelection` resolves to exactly one checked SIZ tile rectangle
-clipped to the image. Region and tile selection are mutually exclusive;
-`All` and component zero, full and zero-discard resolution, and unlimited and
-one-layer requests are equivalent within this one-component, one-layer shape.
+series between its SOT and SOD. The series must span the tile-part payload, and
+the packet walker checks each length against the packet boundary it parses.
+Output remains planar at full resolution. A non-empty image-relative region may
+intersect any number of tiles, while `TileSelection` resolves to exactly one
+checked SIZ tile rectangle clipped to the image. Region and tile selection are
+mutually exclusive; `All` and component zero, full and zero-discard resolution,
+and unlimited and one-layer requests are equivalent within this one-component,
+one-layer shape.
 
 Prepared planning retains only intersecting tile payloads and assembles their
 cropped output directly into caller rows. Synthetic 3-by-3-tile regressions
@@ -1213,11 +1233,11 @@ tile's packet lengths from the parsed code-block ranges and inserts one PLT
 segment per tile-part. Regions, tile selection, discovery, and slice and
 positioned-source preparation must then give the same samples with and without
 PLT. PLT lengths that stop short of the payload, or that sum to it but split
-packets elsewhere, are refused. Unaligned origins or extents, tile origins beyond the image origin,
-reduction, signed or higher-precision samples, subsampling, MCT, irreversible
-9/7, extra layers, progression changes, coding or quantisation overrides, ROI,
-packet relocation, inline markers, fragmented tile parts and interleaved
-output remain fail closed at this boundary.
+packets elsewhere, are refused. Unaligned origins or extents, tile origins
+beyond the image origin, reduction, signed or higher-precision samples,
+subsampling, MCT, irreversible 9/7, extra layers, progression changes, coding
+or quantisation overrides, ROI, packet relocation, inline markers, fragmented
+tile parts and interleaved output remain fail closed at this boundary.
 
 The checked image, tile and component geometry follows ISO/IEC 15444-1:2024,
 Annex A, A.5.1 and Annex B, B.1–B.5, PDF pages 41–44 and 79–85. Coding-style

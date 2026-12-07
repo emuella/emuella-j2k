@@ -20,14 +20,32 @@ m_magb = 27
 # each deeper level. ISO/IEC 15444-4 6.4 permits the separate HTIRV claim,
 # which Ccap15 bit 5 selects.
 htirv_m_magb = 26
-# HTMIX decodes on the general Part 1 path, but one DS0 HTMIX point is still
-# refused (docs/testing.md), so the claim stays HTONLY.
-supported_coding_modes = ["HTONLY"]
-unsupported_coding_modes = ["HTMIX"]
+# HTMIX codestreams decode on the general Part 1 path; every HTONLY and HTMIX
+# point of the sets below qualifies (docs/testing.md).
+supported_coding_modes = ["HTONLY", "HTMIX"]
+unsupported_coding_modes = []
 
-# Only fully qualified sets are claimed; DS0 Class 1 and DS1 still have
-# refused points (docs/testing.md).
+# The derived sets DS0 (Profile 0) and DS1 (Profile 1), each at Classes 0 and
+# 1, on suite revision 25. A Class 1 claim entails the Class 0 claim of its
+# set and profile, and a DS1 claim the DS0 claim of its class (ISO/IEC
+# 15444-4 6.1); the runner refuses a lock that breaks either nesting. This is
+# the derived-set claim, not general Part 15 or JPEG 2000 conformance.
 [[decoded_pixel_qualification.derived_sets]]
 id = "DS0"
 profile = 0
 compliance_class = "0"
+
+[[decoded_pixel_qualification.derived_sets]]
+id = "DS0"
+profile = 0
+compliance_class = "1"
+
+[[decoded_pixel_qualification.derived_sets]]
+id = "DS1"
+profile = 1
+compliance_class = "0"
+
+[[decoded_pixel_qualification.derived_sets]]
+id = "DS1"
+profile = 1
+compliance_class = "1"

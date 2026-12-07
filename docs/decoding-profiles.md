@@ -43,6 +43,20 @@ wrap them are served by the
 mode for JP2-wrapped inputs and quality-layer limits beyond the existing
 single-layer rule remain unsupported for these inputs.
 
+Raw HTJ2K reaches the general path at two points. At codestream admission it
+serves every request for a codestream that no native HT route admits. At
+request refusal, with the `std` feature, it also serves a component request
+for a codestream that a native HTJ2K route admits but whose request that
+route refuses as `Unsupported`, such as a reduction, a component selection or
+a window outside the route's profile: full-image `DecodeMode::Components`
+requests through `decode`, `decode_shape`, `decode_component_info`,
+`decode_into` and `IncrementalDecoder`, and partial requests through
+`decode_partial`, `decode_partial_into` and their descriptions. A request
+that a native route serves keeps its route and output; a refusal other than
+`Unsupported`, such as damaged data, still fails closed; and when the general
+path refuses the codestream as well, the native refusal stands. Full-image
+rendered requests do not fall back.
+
 `decode_partial` serves component requests for these inputs, for the whole
 image, a `Region` or a `TileSelection`, at full resolution or at
 `ResolutionLevel::Reduced { discard_levels }`, with or without
@@ -157,10 +171,12 @@ parsing and packet-signalling validity run before support admission. A broader
 effective codestream still uses the implemented single-set, ROI-free,
 homogeneous, reversible HT path. Actual multiple HT sets, ROI, heterogeneous
 state, HTMIX and cleanup magnitude bounds above 18 remain unsupported in
-that full-image path; when every native route refuses a raw codestream, the
-[general Part 1 path](general-part1-decode.md) decodes it instead. A separate [irreversible HT foundation](ht-lossy-foundations.md)
-admits the selected two-level, no-MCT, unsigned grey/RGB U8/U16_LE profile
-for full native component output from raw HT and JPH, including the additive
+that full-image path; when every native route refuses a raw codestream, or a
+native route refuses one of its component requests as `Unsupported`, the
+[general Part 1 path](general-part1-decode.md) decodes it instead
+([general Part 1 component decode](#general-part-1-component-decode)). A
+separate [irreversible HT foundation](ht-lossy-foundations.md) admits the
+selected two-level, no-MCT, unsigned grey/RGB U8/U16_LE profile for full native component output from raw HT and JPH, including the additive
 lossy encoder outputs. Use `DecodeMode::Components`, all components, full
 resolution and either output layout; the default rendered mode is excluded.
 Other irreversible full-image profiles remain unsupported, as does rendered
@@ -170,10 +186,10 @@ this is not general Part 15 or JPEG 2000 conformance.
 
 The native HTJ2K routes keep HTMIX unsupported, independently of MULTIHT
 permission and the HTONLY envelopes below; raw HTMIX codestreams decode only
-through the general Part 1 path ([HTMIX decoding](htmix-decoding.md)). Locked
-HTMIX points stay not applicable to the HTONLY qualification claim until
-every one is served; at suite revision 25 all but one qualify
-([per-point results](testing.md#unclaimed-revision-25-derived-sets)), but they are not claimed.
+through the general Part 1 path ([HTMIX decoding](htmix-decoding.md)). The
+decoded-pixel claim covers both coding modes: every HTONLY and HTMIX point of
+DS0 and DS1 at Classes 0 and 1 qualifies at suite revision 25
+([derived-set results](testing.md#revision-25-derived-set-results)).
 
 The [bounded DS0 qualification summary](testing.md#bounded-ds0-result)
 records all sixteen selected HTONLY points and their distinct output routes.

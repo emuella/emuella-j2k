@@ -191,6 +191,15 @@ def parse_derived_set_claims(value: object) -> tuple[DerivedSetClaim, ...]:
     classes_with_ds0 = {claim.compliance_class for claim in claims if claim.id == "DS0"}
     if any(claim.id == "DS1" and claim.compliance_class not in classes_with_ds0 for claim in claims):
         raise RunnerError("a DS1 claim requires the DS0 claim of its class")
+    # Compliance-class guarantees increase with the class (ISO/IEC 15444-4
+    # 6.1), so a Class 1 claim of a set and profile entails the Class 0 claim
+    # of that set and profile.
+    held = {(claim.id, claim.profile, claim.compliance_class) for claim in claims}
+    if any(
+        claim.compliance_class == "1" and (claim.id, claim.profile, "0") not in held
+        for claim in claims
+    ):
+        raise RunnerError("a Class 1 claim requires the Class 0 claim of its set and profile")
     return tuple(claims)
 
 
