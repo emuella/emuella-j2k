@@ -1,8 +1,10 @@
 //! Materialise the project-authored RGB oracle and codestream for native tests,
-//! and the general-path codestreams with the Rust facade's decoded planes.
+//! the general-path codestreams with the Rust facade's decoded planes, and the
+//! JP2 and JPH files with the facade's rendered and component results.
 use std::path::PathBuf;
 
 include!("../tests/native/general_fixtures.rs");
+include!("../tests/native/container_fixtures.rs");
 
 fn main() {
     let destination = PathBuf::from(std::env::args_os().nth(1).expect("fixture directory"));
@@ -34,6 +36,49 @@ fn main() {
             std::fs::write(
                 destination.join(format!("{}-{index}.planes", general.name)),
                 planes.concat(),
+            )
+            .unwrap();
+        }
+    }
+
+    // Each expectation holds the status and feature numbers, the colour model
+    // number and the output component count; a successful case also has the
+    // facade's packed planes in output order.
+    for container in container_fixtures() {
+        std::fs::write(
+            destination.join(format!("{}.{}", container.name, container.extension)),
+            &container.bytes,
+        )
+        .unwrap();
+        for (index, case) in CONTAINER_CASES.iter().enumerate() {
+            let expectation = match case.facade(&container.bytes) {
+                Ok(image) => {
+                    let emuella_j2k::ImageData::Planes(planes) = image.data else {
+                        panic!(
+                            "{} case {index}: facade output is not planar",
+                            container.name
+                        );
+                    };
+                    std::fs::write(
+                        destination.join(format!("{}-{index}.planes", container.name)),
+                        planes.concat(),
+                    )
+                    .unwrap();
+                    [
+                        0,
+                        0,
+                        expected_color_model(image.info.color_model),
+                        u8::try_from(planes.len()).unwrap(),
+                    ]
+                }
+                Err(error) => {
+                    let [status, feature] = expected_refusal(&error);
+                    [status, feature, 0, 0]
+                }
+            };
+            std::fs::write(
+                destination.join(format!("{}-{index}.expect", container.name)),
+                expectation,
             )
             .unwrap();
         }

@@ -1,7 +1,7 @@
 # emuella-j2k-capi
 
-Experimental, read-only C ABI for raw JPEG 2000 Part 1 and HTJ2K codestreams
-read from positioned sources.
+Experimental, read-only C ABI for raw JPEG 2000 Part 1 and HTJ2K codestreams,
+and JP2 and JPH files, read from positioned sources.
 The generated header in `include/emuella_j2k.h` is not yet an ABI-major-one
 compatibility promise. See the repository C ABI safety contract for ownership,
 threading and callback requirements.
@@ -129,3 +129,57 @@ component calls and contain an injected panic through the new entry point.
 The fixture generator also writes two project-authored general codestreams and,
 for each mirrored request, the in-memory facade's packed planes; both native
 languages compare every general descriptor and padded copy with them.
+
+## JP2 and JPH container decoder
+
+`emuella_j2k_container_decoder_create` opens an `EmuellaJ2kContainerDecoder`
+over a JP2 or JPH file. It reads the whole file once, with one positioned read
+from offset zero, into Rust-owned memory and inspects it there; later calls
+never use the source. A file longer than `max_file_bytes` in
+`EmuellaJ2kContainerOptionsV0` fails with `EMUELLA_J2K_STATUS_RESOURCE_LIMIT`
+before any read; a null `options` sets a 256 MiB ceiling. Raw codestreams and
+other input fail with `EMUELLA_J2K_STATUS_UNSUPPORTED`; use the general decoder
+for them. Damaged or truncated files fail here with their typed status.
+
+`emuella_j2k_container_decoder_info` fills `EmuellaJ2kContainerInfoV0` with
+the format, whether the facade can render the file and, if not, the refused
+feature, the codestream count, and any stored capture and default display
+resolution from the Resolution box. Each resolution is a vertical and
+horizontal numerator, denominator and decimal exponent, in grid points per
+metre. `emuella_j2k_container_decoder_rendered_shape` reports the whole-image
+rendered width, height, codestream, colour and output channel counts, and
+colour model.
+
+An `EmuellaJ2kContainerDecodeRequestV0` has the general request's layout and
+rules, with `mode` in place of the reserved byte:
+
+- `EMUELLA_J2K_DECODE_MODE_COMPONENTS` decodes codestream components as the
+  general decoder does, ignoring colour specification, palette and channel
+  definitions; and
+- `EMUELLA_J2K_DECODE_MODE_RENDERED` applies the file's colour, palette,
+  component mapping and channel definitions, giving greyscale, RGB, RGBA or
+  premultiplied RGBA output. The image window, no reduction and the image
+  component domain request the whole rendered image; the facade refuses an
+  explicit component selection there. A region, tile or reduction goes to the
+  facade's rendered partial decode, which may refuse it.
+
+`emuella_j2k_container_decoder_describe` describes component-mode output
+without decoding. Rendered channels have no descriptors before decode, so a
+rendered description request fails with `EMUELLA_J2K_STATUS_UNSUPPORTED`.
+`emuella_j2k_container_decode` returns an `EmuellaJ2kImage` that the existing
+accessors and copy functions read. A rendered channel's `source_component` is
+`EMUELLA_J2K_SOURCE_COMPONENT_NONE`, and `emuella_j2k_image_color_model`
+reports the image's colour model. A container decoder may serve concurrent
+calls. Destroy it with `emuella_j2k_container_decoder_destroy`.
+
+`emuella_j2k_error_unsupported_feature` reports which feature an
+`EMUELLA_J2K_STATUS_UNSUPPORTED` refusal names, such as
+`EMUELLA_J2K_FEATURE_COLOR_MODEL` for a restricted ICC profile that cannot be
+rendered; such a file still decodes in component mode.
+
+The fixture generator writes project-authored JP2 and JPH files for greyscale
+with a Resolution box, 10-bit RGB, palette with component mapping, reordered
+channel definitions with opacity and premultiplied opacity, HTJ2K in JPH and a
+restricted ICC profile, and the in-memory facade's packed planes or refusal for
+each mirrored request. Both native languages compare every descriptor, colour
+model and padded copy, or the status and feature, with them.

@@ -106,6 +106,69 @@ ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, max_threads, 80);
 ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, reserved_word, 84);
 ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, max_output_samples, 88);
 
+ASSERT_LAYOUT(EmuellaJ2kContainerOptionsV0, 24, 8);
+ASSERT_OFFSET(EmuellaJ2kContainerOptionsV0, struct_size, 0);
+ASSERT_OFFSET(EmuellaJ2kContainerOptionsV0, abi_version, 8);
+ASSERT_OFFSET(EmuellaJ2kContainerOptionsV0, reserved, 12);
+ASSERT_OFFSET(EmuellaJ2kContainerOptionsV0, max_file_bytes, 16);
+
+ASSERT_LAYOUT(EmuellaJ2kGridResolutionV0, 16, 2);
+ASSERT_OFFSET(EmuellaJ2kGridResolutionV0, vertical_numerator, 0);
+ASSERT_OFFSET(EmuellaJ2kGridResolutionV0, vertical_denominator, 2);
+ASSERT_OFFSET(EmuellaJ2kGridResolutionV0, horizontal_numerator, 4);
+ASSERT_OFFSET(EmuellaJ2kGridResolutionV0, horizontal_denominator, 6);
+ASSERT_OFFSET(EmuellaJ2kGridResolutionV0, vertical_exponent, 8);
+ASSERT_OFFSET(EmuellaJ2kGridResolutionV0, horizontal_exponent, 9);
+ASSERT_OFFSET(EmuellaJ2kGridResolutionV0, reserved_bytes, 10);
+
+ASSERT_LAYOUT(EmuellaJ2kContainerInfoV0, 64, 8);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, struct_size, 0);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, abi_version, 8);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, reserved, 12);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, format, 16);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, support, 17);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, unsupported_feature, 18);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, has_capture_resolution, 19);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, has_display_resolution, 20);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, reserved_bytes, 21);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, codestream_count, 24);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, reserved_word, 28);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, capture, 32);
+ASSERT_OFFSET(EmuellaJ2kContainerInfoV0, display, 48);
+
+ASSERT_LAYOUT(EmuellaJ2kRenderedShapeV0, 32, 8);
+ASSERT_OFFSET(EmuellaJ2kRenderedShapeV0, struct_size, 0);
+ASSERT_OFFSET(EmuellaJ2kRenderedShapeV0, abi_version, 8);
+ASSERT_OFFSET(EmuellaJ2kRenderedShapeV0, reserved, 12);
+ASSERT_OFFSET(EmuellaJ2kRenderedShapeV0, width, 16);
+ASSERT_OFFSET(EmuellaJ2kRenderedShapeV0, height, 20);
+ASSERT_OFFSET(EmuellaJ2kRenderedShapeV0, codestream_components, 24);
+ASSERT_OFFSET(EmuellaJ2kRenderedShapeV0, colour_channels, 26);
+ASSERT_OFFSET(EmuellaJ2kRenderedShapeV0, output_components, 28);
+ASSERT_OFFSET(EmuellaJ2kRenderedShapeV0, color_model, 30);
+ASSERT_OFFSET(EmuellaJ2kRenderedShapeV0, reserved_byte, 31);
+
+ASSERT_LAYOUT(EmuellaJ2kContainerDecodeRequestV0, 96, 8);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, struct_size, 0);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, abi_version, 8);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, reserved, 12);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, window, 16);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, discard_levels, 17);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, component_domain, 18);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, mode, 19);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, component_count, 20);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, max_quality_layers, 22);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, components, 24);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, x, 56);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, y, 60);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, width, 64);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, height, 68);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, tile_x, 72);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, tile_y, 76);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, max_threads, 80);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, reserved_word, 84);
+ASSERT_OFFSET(EmuellaJ2kContainerDecodeRequestV0, max_output_samples, 88);
+
 ASSERT_LAYOUT(EmuellaJ2kDecodeWorkV0, 176, 8);
 ASSERT_OFFSET(EmuellaJ2kDecodeWorkV0, struct_size, 0);
 ASSERT_OFFSET(EmuellaJ2kDecodeWorkV0, abi_version, 8);
@@ -133,6 +196,7 @@ ASSERT_OFFSET(EmuellaJ2kDecodeWorkV0, workspace_retained_heap_bytes, 168);
 
 #include "multi-component.h"
 #include "general.h"
+#include "container.h"
 
 static const std::uint8_t CODESTREAM[] = {
     0xff, 0x4f, 0xff, 0x51, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
@@ -213,6 +277,7 @@ int main(int argc, char **argv) {
   test_multi_component(argv[1], 0);
   test_multi_component(argv[1], 1);
   test_general(argv[2]);
+  test_container(argv[2]);
   SourceContext source_context{CODESTREAM, sizeof(CODESTREAM)};
   EmuellaJ2kSourceV0 source{sizeof(source), EMUELLA_J2K_ABI_VERSION, 0,
                             sizeof(CODESTREAM), &source_context, read_at};
