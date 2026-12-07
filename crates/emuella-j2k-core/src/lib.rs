@@ -11301,7 +11301,11 @@ pub fn decode_partial_component_info(
             match partial_decode_target(input, options) {
                 Ok(PartialTarget::General(general)) => Ok(general.plan.component_info),
                 Ok(PartialTarget::Profile(info)) => {
-                    selective_part1_discard_component_info(input, options, &info)?.ok_or(refusal)
+                    match component_zero_route_component_info(input, options, &info)? {
+                        Some(component_info) => Ok(component_info),
+                        None => selective_part1_discard_component_info(input, options, &info)?
+                            .ok_or(refusal),
+                    }
                 }
                 Ok(PartialTarget::CompatibilityCrop(info)) => {
                     compatibility_crop_component_info(input, options, &info)?.ok_or(refusal)
@@ -11311,6 +11315,35 @@ pub fn decode_partial_component_info(
         }
         Err(error) => Err(error),
     }
+}
+
+/// The plane descriptors of the P0.08 and P0.07 component-zero routes of
+/// [`decode_partial_profile_scoped`] when one of them serves `options` and
+/// `info` is its image description, as those routes derive them. Both come
+/// before every other profile-scoped route, in this order, so a route whose
+/// description resolves serves the request.
+fn component_zero_route_component_info(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+    info: &ImageInfo,
+) -> Result<Option<Vec<ComponentInfo>>> {
+    let metadata = inspect(input, &InspectOptions::default())?;
+    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, &metadata)? else {
+        return Ok(None);
+    };
+    if let Some(p0_08) = p0_08_heterogeneous_reversible_target_info(input, &metadata, options)? {
+        return Ok((p0_08 == *info)
+            .then(|| {
+                part1_component_info_at_resolution(codestream_bytes, &options.components, None, 5)
+            })
+            .transpose()?);
+    }
+    if let Some(p0_07) = p0_07_progression_change_target_info(input, &metadata, options)? {
+        return Ok((p0_07 == *info)
+            .then(|| part1_component_info(codestream_bytes, &options.components, options.region))
+            .transpose()?);
+    }
+    Ok(None)
 }
 
 /// The plane descriptors of [`decode_owned_selective_part1_discard`] when it
@@ -24485,6 +24518,10 @@ mod general_part1_tests {
             Ok(PartialTarget::Profile(info)) if info == image.info
         ));
         assert_eq!(decode_partial_info(&input, &options).unwrap(), image.info);
+        assert_eq!(
+            decode_partial_component_info(&input, &options).unwrap(),
+            image.component_info
+        );
         let ImageData::Planes(planes) = &image.data else {
             panic!("planar output expected");
         };
