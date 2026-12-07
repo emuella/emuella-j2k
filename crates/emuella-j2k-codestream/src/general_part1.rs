@@ -215,6 +215,8 @@ pub struct GeneralPart1Admission {
     siz: SizMarker,
     input_len: usize,
     marker_segments: usize,
+    /// [`header_digest`] of the marker segments the admission resolved.
+    header_digest: u64,
 }
 
 /// Admit `codestream`, parsed from `input`, as [`admit_general_part1_codestream`]
@@ -228,17 +230,39 @@ pub fn plan_general_part1_codestream(
         siz: codestream.siz.clone(),
         input_len: input.len(),
         marker_segments: codestream.markers.len(),
+        header_digest: header_digest(input, codestream),
     })
+}
+
+/// A 64-bit FNV-1a digest of every marker segment of `codestream`, marker
+/// code and parameters, as they appear in `input`: the main and tile-part
+/// headers an admission is resolved from, without the packet data.
+///
+/// It guards against handing a decode the admission of another codestream
+/// by mistake; it is not a defence against inputs crafted to collide.
+fn header_digest(input: &[u8], codestream: &Codestream) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut digest = OFFSET_BASIS;
+    for segment in &codestream.markers {
+        let end = segment.data_offset.saturating_add(segment.data_len);
+        let bytes = input.get(segment.offset..end).unwrap_or_default();
+        let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        for byte in length.to_le_bytes().iter().chain(bytes) {
+            digest = (digest ^ u64::from(*byte)).wrapping_mul(PRIME);
+        }
+    }
+    digest
 }
 
 /// Decode a codestream admitted by [`plan_general_part1_codestream`] from
 /// the same `input` and `codestream`. Selection and layers follow
 /// [`decode_general_part1`].
 ///
-/// An admission whose SIZ, input length or marker-segment count differs
-/// from `input` and `codestream` belongs to another codestream and is
-/// refused as invalid input, as is one whose tile disagrees with its
-/// effective COD about the component transform.
+/// An admission whose SIZ, input length, marker-segment count or digest of
+/// the marker segments' bytes differs from `input` and `codestream` belongs
+/// to another codestream and is refused as invalid input, as is one whose
+/// tile disagrees with its effective COD about the component transform.
 pub fn decode_general_part1_planned(
     input: &[u8],
     codestream: &Codestream,
@@ -392,6 +416,7 @@ fn check_admission_owner(
     if admission.siz != codestream.siz
         || admission.input_len != input.len()
         || admission.marker_segments != codestream.markers.len()
+        || admission.header_digest != header_digest(input, codestream)
     {
         return Err(foreign_admission());
     }
@@ -5166,12 +5191,17 @@ mod tests {
             .unwrap();
         let mut no_transform = bytes.clone();
         no_transform[cod.data_offset + 4] = 0;
+        // The same SIZ, length and marker count with another code-block
+        // style in COD, which the tiles' component transform does not show.
+        let mut other_style = bytes.clone();
+        other_style[cod.data_offset + 8] ^= 0x02;
         // The same SIZ and markers with one more byte of input.
         let mut longer = bytes.clone();
         longer.push(0);
         for (input, context) in [
             (&other, "another SIZ"),
             (&no_transform, "another component transform"),
+            (&other_style, "another code-block style"),
             (&longer, "another input length"),
         ] {
             let parsed = parse(input).ok();

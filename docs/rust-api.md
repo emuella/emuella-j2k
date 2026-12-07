@@ -13,7 +13,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 |---|---|---|
 | Examine bytes without reconstructing samples | `inspect`, `InspectOptions`, `Metadata`, `InputFormat`, `SupportStatus` | [Inspection and failure distinctions](error-handling.md), [profiles](supported-profiles.md#i-want-to-inspect-an-input) |
 | Obtain owned full-image output | `decode`, `DecodeOptions`, `DecodeMode`, `Image`, `ImageData`, `ComponentInfo` | [In-memory round trip](getting-started.md), [native planes](native-planes.md), [JP2 presentation](jp2-presentation.md) |
-| Discover shape and provide output storage | `decode_shape`, `DecodeShape`, `decode_into`, `ImageInfo`, `ImageViewMut`, `PlaneMut` | [Sizing and padded caller output](caller-owned-output.md) |
+| Discover shape and provide output storage | `decode_shape`, `DecodeShape`, `decode_component_info`, `decode_into`, `ImageInfo`, `ImageViewMut`, `PlaneMut` | [Sizing and padded caller output](caller-owned-output.md) |
 | Select native components, a region, tile or reduction | `decode_partial`, `decode_partial_info`, `decode_partial_component_info`, `decode_partial_into`, `PartialDecodeOptions` | [Exact decoder request profiles](decoding-profiles.md); discovery must use the same request as execution |
 | Request bounded rendered regional output | `decode_rendered_partial`, `decode_rendered_partial_info`, `decode_rendered_partial_into` | [sYCC presentation boundary](architecture.md#bounded-full-frame-and-partial-sycc-projection); this is separate from native partial output |
 | Encode lossless or target-rate Part 1 | `encode`, `encode_into`, `ImageView`, `Plane`, `EncodeOptions`, `EncodeQuality`, `OutputFormat` | [Getting started](getting-started.md), [precision](part1-precision.md), [rate control](encoder-rate-control-calibration.md) |
@@ -75,7 +75,7 @@ output; rendered partial output uses its explicitly named functions above.
 | `components` | `ComponentSelection::All` or explicit source indices; profile-specific selections remain enforced. |
 | `max_quality_layers` | `None` or a positive leading-layer limit in admitted profiles. Region/reduction requests do not inherit the profile routes' genuine two-layer truncation profile; the general Part 1 path truncates its admitted raw codestreams with any region, tile or reduction. |
 | `target_layout` | `Planar` by default; interleaved admission depends on the profile. |
-| `component_domain` | `ComponentDomain::Image` by default: reconstructed image components after any inverse RCT or ICT. `ComponentDomain::Codestream` returns codestream components before that transformation, as Part 4 Class 0 compares; it is refused where a selected transformed component could need more than its signalled precision. |
+| `component_domain` | `ComponentDomain::Image` by default: reconstructed image components after any inverse RCT or ICT; several named profile routes keep returning the transformed component zero for an explicit selection of component zero alone, and the general path serves other selections and reductions in this domain. `ComponentDomain::Codestream` returns codestream components before that transformation, as Part 4 Class 0 compares; it is refused where a selected transformed component could need more than its signalled precision. |
 | `limits` | `DecodeLimits` budgets for the requested window, applied by every partial, rendered-partial, discovery and prepared entry point. |
 
 Use [decoder profiles](decoding-profiles.md#native-reduced-and-regional-requests)

@@ -780,8 +780,6 @@ pub fn encode(spec: &SyntheticSpec, components: &[SyntheticComponent]) -> Vec<u8
     assemble(spec, components, &plans, &markers, tile_packets)
 }
 
-/// Level-shifted samples of one tile, through the tile's component transform
-/// and each component's forward wavelet transform.
 /// The image-components a decode of `encode(spec, components)` returns with
 /// `discard_levels` resolution levels discarded, as level-shifted sample
 /// values before clamping, one raster plane per component over its reduced
@@ -891,6 +889,8 @@ pub fn reduced_reference(
     outputs
 }
 
+/// Level-shifted samples of one tile, through the tile's component transform
+/// and each component's forward wavelet transform.
 fn tile_bands(
     plan: &TilePlan,
     shifted: &[Vec<i32>],
