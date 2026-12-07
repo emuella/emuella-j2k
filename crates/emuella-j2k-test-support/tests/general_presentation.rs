@@ -654,10 +654,12 @@ fn subsampled_rendered_channels_are_refused() {
     let codestream = encode(&coding, &components);
     refused(&codestream, UnsupportedFeature::ComponentLayout);
     let refs = components.iter().collect::<Vec<_>>();
-    refused(
-        &jp2(&codestream, &refs, 16, &[]),
-        UnsupportedFeature::ComponentLayout,
-    );
+    let input = jp2(&codestream, &refs, 16, &[]);
+    assert!(matches!(
+        inspect(&input, &InspectOptions::default()).unwrap().support,
+        SupportStatus::Unsupported { .. }
+    ));
+    refused(&input, UnsupportedFeature::ComponentLayout);
 }
 
 #[test]

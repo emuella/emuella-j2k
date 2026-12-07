@@ -3290,7 +3290,8 @@ mod jp2_header_validation_tests {
         let mut sycc = wrap_jp2(&rgb_raw, 5, 3, 3, 7, None);
         set_first_colour(&mut sycc, 1, Some(18));
 
-        for input in [&palette, &reordered] {
+        // The general presentation renders enumerated sYCC.
+        for input in [&palette, &reordered, &sycc] {
             assert_eq!(
                 inspect(input, &InspectOptions::default()).unwrap().support,
                 SupportStatus::Supported
@@ -3299,7 +3300,6 @@ mod jp2_header_validation_tests {
         for (input, expected_feature, fragment) in [
             (&icc, UnsupportedFeature::ColorModel, "ICC"),
             (&reserved, UnsupportedFeature::ColorModel, "reserved"),
-            (&sycc, UnsupportedFeature::ColorModel, "sYCC"),
         ] {
             let metadata = inspect(input, &InspectOptions::default()).unwrap();
             assert!(matches!(
@@ -3484,7 +3484,9 @@ mod jp2_header_validation_tests {
                 .enumerate()
             {
                 let support = inspect(&input, &InspectOptions::default()).unwrap().support;
-                if index < 3 {
+                // Index 3 is enumerated sYCC, which the general presentation
+                // renders.
+                if index <= 3 {
                     assert_eq!(support, SupportStatus::Supported);
                 } else {
                     assert!(matches!(
@@ -4171,17 +4173,29 @@ mod jp2_header_validation_tests {
             (codestream::Marker::Unknown(0xff79), &[0][..]),
         ] {
             let support = [false, true].map(|unsupported_before_crg| {
-                let permutation =
+                let codestream =
                     sycc_marker_permutation(&raw, marker, data, unsupported_before_crg);
-                let permutation = wrap_sycc_jp2(&permutation, 5, 3);
+                let permutation = wrap_sycc_jp2(&codestream, 5, 3);
                 let support = inspect(&permutation, &InspectOptions::default())
                     .unwrap()
                     .support;
                 assert!(matches!(support, SupportStatus::Unsupported { .. }));
-                assert!(matches!(
-                    decode(&permutation, &component_options),
-                    Err(J2kError::Unsupported { .. })
-                ));
+                // Component mode decodes the file's codestream as the raw
+                // codestream decodes, on the general Part 1 path where it
+                // admits the codestream.
+                match decode(&codestream, &component_options) {
+                    Ok(expected) => {
+                        let (image, route) =
+                            decode_with_route(&permutation, &component_options).unwrap();
+                        assert_eq!(route, DecodeRoute::GeneralPart1);
+                        assert_eq!(image, expected);
+                    }
+                    Err(J2kError::Unsupported { .. }) => assert!(matches!(
+                        decode(&permutation, &component_options),
+                        Err(J2kError::Unsupported { .. })
+                    )),
+                    Err(error) => panic!("{error:?}"),
+                }
                 assert!(matches!(
                     decode(&permutation, &DecodeOptions::default()),
                     Err(J2kError::Unsupported { .. })

@@ -102,9 +102,17 @@ pub(crate) fn for_request<'a>(
             };
             let admitted = match general {
                 GeneralPart1Inspection::Admitted(admitted) => Some(*admitted),
-                // Inspection found no rendering for the file; the
-                // established refusal stands.
-                GeneralPart1Inspection::Refused | GeneralPart1Inspection::Unpresentable(_) => None,
+                GeneralPart1Inspection::Refused => None,
+                // Inspection found no rendering for the file. Where its
+                // channels resolve but lie off the image grid, planning
+                // names that refusal; otherwise the established refusal
+                // stands.
+                GeneralPart1Inspection::Unpresentable(admitted) => {
+                    if resolve_jp2(input, &container, &admitted.0).is_err() {
+                        return Ok(None);
+                    }
+                    Some(*admitted)
+                }
                 GeneralPart1Inspection::NotAttempted => {
                     let parsed = codestream::parse(bytes).map_err(map_codestream_error)?;
                     (parsed.kind == codestream::CodestreamKind::J2k)
@@ -135,8 +143,8 @@ pub(crate) fn for_request<'a>(
 /// Whether inspection should classify a JP2 file as supported because the
 /// general path renders it, returning the admission it resolved so that a
 /// later decode reuses it. A file whose codestream the general path admits
-/// but whose presentation it does not render is `Unpresentable`: component
-/// requests still decode it.
+/// but whose channels it does not render, including channels off the image
+/// grid, is `Unpresentable`: component requests still decode it.
 pub(crate) fn classify_jp2(
     input: &[u8],
     container: &container::Container,
@@ -152,8 +160,10 @@ pub(crate) fn classify_jp2(
         return GeneralPart1Inspection::Refused;
     };
     let admitted = Box::new((parsed.clone(), admission));
-    match resolve_jp2(input, container, parsed) {
-        Ok(_) => GeneralPart1Inspection::Admitted(admitted),
+    match resolve_jp2(input, container, parsed)
+        .and_then(|(outputs, _, _)| check_grid(codestream_bytes, parsed, &outputs))
+    {
+        Ok(()) => GeneralPart1Inspection::Admitted(admitted),
         Err(J2kError::Unsupported { .. }) => GeneralPart1Inspection::Unpresentable(admitted),
         // Classification reports no new errors; a decode resolves the
         // presentation again and fails closed there.
@@ -458,6 +468,54 @@ fn rendered_formats(outputs: &[Output], sycc: Option<SampleFormat>) -> Vec<Sampl
         .collect()
 }
 
+/// Refuse rendered channels off the image grid: rendering applies no
+/// resampling, so every channel's component is unit-sampled with zero or
+/// absent registration.
+fn check_grid(
+    codestream: &[u8],
+    parsed: &codestream::Codestream,
+    outputs: &[Output],
+) -> Result<()> {
+    // Rendered channels share the image grid; no resampling is applied.
+    for output in outputs {
+        let component = parsed
+            .siz
+            .components
+            .get(usize::from(output.source))
+            .ok_or_else(sample_size_overflow)?;
+        if (
+            component.horizontal_separation,
+            component.vertical_separation,
+        ) != (1, 1)
+        {
+            return Err(unsupported(
+                UnsupportedFeature::ComponentLayout,
+                "rendered output does not resample subsampled components; request planar component mode",
+            ));
+        }
+    }
+    // Component registration (A.9.1) places components between grid
+    // points for rendering; only its zero offsets need no resampling.
+    let registered = parsed
+        .markers
+        .iter()
+        .filter(|segment| segment.marker == codestream::Marker::Crg)
+        .any(|segment| {
+            segment
+                .data_offset
+                .checked_add(segment.data_len)
+                .and_then(|end| codestream.get(segment.data_offset..end))
+                .is_none_or(|offsets| offsets.iter().any(|byte| *byte != 0))
+        });
+    if registered {
+        return Err(unsupported(
+            UnsupportedFeature::ComponentLayout,
+            "rendered output does not apply nonzero component registration; request component mode",
+        ));
+    }
+    Ok(())
+}
+
 impl<'a> Plan<'a> {
     fn new(
         codestream: &'a [u8],
@@ -468,43 +526,7 @@ impl<'a> Plan<'a> {
         sycc: Option<SampleFormat>,
         options: &DecodeOptions,
     ) -> Result<Self> {
-        // Rendered channels share the image grid; no resampling is applied.
-        for output in &outputs {
-            let component = parsed
-                .siz
-                .components
-                .get(usize::from(output.source))
-                .ok_or_else(sample_size_overflow)?;
-            if (
-                component.horizontal_separation,
-                component.vertical_separation,
-            ) != (1, 1)
-            {
-                return Err(unsupported(
-                    UnsupportedFeature::ComponentLayout,
-                    "rendered output does not resample subsampled components; request planar component mode",
-                ));
-            }
-        }
-        // Component registration (A.9.1) places components between grid
-        // points for rendering; only its zero offsets need no resampling.
-        let registered = parsed
-            .markers
-            .iter()
-            .filter(|segment| segment.marker == codestream::Marker::Crg)
-            .any(|segment| {
-                segment
-                    .data_offset
-                    .checked_add(segment.data_len)
-                    .and_then(|end| codestream.get(segment.data_offset..end))
-                    .is_none_or(|offsets| offsets.iter().any(|byte| *byte != 0))
-            });
-        if registered {
-            return Err(unsupported(
-                UnsupportedFeature::ComponentLayout,
-                "rendered output does not apply nonzero component registration; request component mode",
-            ));
-        }
+        check_grid(codestream, &parsed, &outputs)?;
         let formats = rendered_formats(&outputs, sycc);
         let first = *formats.first().ok_or_else(sample_size_overflow)?;
         if options.target_layout == ComponentLayout::Interleaved
