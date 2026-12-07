@@ -38,7 +38,7 @@ arithmetic-coded segment that another segment follows, and at the end of the
 last one only when the style terminates its final pass (termination on each
 coding pass, or a cleanup pass from the fourth bit-plane under selective
 arithmetic coding bypass) or when that pass completes the code-block, which
-every style terminates (Table D.8). ISO/IEC 15444-1:2024 D.4.3 lets an encoder include
+every style terminates (Table D.8, page 124). ISO/IEC 15444-1:2024 D.4.3 lets an encoder include
 an unterminated pass with any length sufficient for decoding, so a code-block
 that a quality layer truncates there carries no termination to check. Output
 buffering owns an explicit pending byte,

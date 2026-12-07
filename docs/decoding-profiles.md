@@ -81,10 +81,12 @@ RCT or ICT (ISO/IEC 15444-1:2024 G.2 and G.3, pages 154–155), so selecting a
 transformed component alone returns the plane that decoding every component
 returns. Several named routes below instead return the transformed codestream
 component zero, before the inverse transform, for an explicit selection of
-component zero; those outputs are unchanged. Caller-owned output needs one
-sample format across the selected components, so `decode_into` returns
-`Unsupported` with `ComponentLayout`, before writing any sample, when the
-selected components differ in precision or signedness.
+component zero; those outputs are unchanged. Caller-owned planar output for
+a request that the general path serves follows each component's own
+descriptor: `decode_component_info` resolves the full-image descriptors and
+`decode_partial_component_info` the partial ones, so the selected components
+may differ in precision, signedness and sampling. Interleaved caller-owned
+output still needs one shared format and grid.
 
 `PartialDecodeOptions::component_domain` set to `ComponentDomain::Codestream`
 asks for codestream components before the inverse component transformation,

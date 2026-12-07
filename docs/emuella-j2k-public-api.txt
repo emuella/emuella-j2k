@@ -965,6 +965,7 @@ impl core::marker::Unpin for emuella_j2k::WaveletTransform
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::WaveletTransform
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::WaveletTransform
 pub fn emuella_j2k::decode(input: &[u8], options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
+pub fn emuella_j2k::decode_component_info(input: &[u8], options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::ComponentInfo>>
 pub fn emuella_j2k::decode_htj2k_with_workspace(input: &[u8], options: &emuella_j2k::DecodeOptions, workspace: &mut emuella_j2k::Htj2kDecodeWorkspace) -> emuella_j2k::Result<core::option::Option<emuella_j2k::Image>>
 pub fn emuella_j2k::decode_into(input: &[u8], target: &mut emuella_j2k::ImageViewMut<'_>, options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<()>
 pub fn emuella_j2k::decode_into_with_workspace(input: &[u8], target: &mut emuella_j2k::ImageViewMut<'_>, options: &emuella_j2k::DecodeOptions, workspace: &mut emuella_j2k::Part1DecodeWorkspace) -> emuella_j2k::Result<()>

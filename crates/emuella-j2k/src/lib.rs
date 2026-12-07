@@ -10,7 +10,7 @@
 //! |---|---|---|
 //! | Inspect structure without reconstructing samples | [`inspect`] | [`InspectOptions`], [`Metadata`], [`SupportStatus`] |
 //! | Decode an owned full image | [`decode`] | [`DecodeOptions`], [`DecodeMode`], [`Image`], [`ImageData`] |
-//! | Discover and fill caller-owned storage | [`decode_shape`], [`decode_into`] | [`DecodeShape`], [`ImageInfo`], [`ImageViewMut`], [`PlaneMut`] |
+//! | Discover and fill caller-owned storage | [`decode_shape`], [`decode_component_info`], [`decode_into`] | [`DecodeShape`], [`ComponentInfo`], [`ImageInfo`], [`ImageViewMut`], [`PlaneMut`] |
 //! | Select native components, a region or reduction | [`decode_partial`], [`decode_partial_info`], [`decode_partial_component_info`], [`decode_partial_into`] | [`PartialDecodeOptions`], [`ComponentInfo`] |
 //! | Request bounded rendered partial output | [`decode_rendered_partial`], [`decode_rendered_partial_info`], [`decode_rendered_partial_into`] | [`PartialDecodeOptions`] and the sYCC profile |
 //! | Encode Part 1 lossless or target-rate output | [`encode`], [`encode_into`] | [`ImageView`], [`EncodeOptions`], [`EncodeQuality`] |
@@ -95,9 +95,9 @@ pub use emuella_j2k_core::{
 pub use emuella_j2k_core::{
     ComponentDomain, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions, DecodeShape,
     Image, ImageData, PartialDecodeOptions, Region, ResolutionLevel, TileSelection, decode,
-    decode_into, decode_partial, decode_partial_component_info, decode_partial_info,
-    decode_partial_into, decode_rendered_partial, decode_rendered_partial_info,
-    decode_rendered_partial_into, decode_shape,
+    decode_component_info, decode_into, decode_partial, decode_partial_component_info,
+    decode_partial_info, decode_partial_into, decode_rendered_partial,
+    decode_rendered_partial_info, decode_rendered_partial_into, decode_shape,
 };
 
 // Part 1 and HTJ2K encode.

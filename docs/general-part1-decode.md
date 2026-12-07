@@ -202,10 +202,14 @@ Components may also differ in precision and signedness (A.5.1, page 47).
 Inspection then reports no single image sample format, but decode and
 `decode_shape` resolve the component selection from SIZ. Each plane and its
 component information carry that component's own format, while the image
-and the shape describe the first selected component. Interleaved output and
-caller-owned `decode_into` targets need one shared format, so decode and
-`decode_shape` refuse interleaving such a selection, and `decode_into`
-refuses it.
+and the shape describe the first selected component. Interleaved output
+needs one shared format, so decode and `decode_shape` refuse interleaving
+such a selection. A planar caller-owned target sizes each plane from the
+descriptors that `decode_component_info` or `decode_partial_component_info`
+report, and `decode_into` and `decode_partial_into` validate each plane
+against its own descriptor before writing any sample. A planar target
+whose planes all take the image's single format returns `InvalidParameter`
+naming `plane.sample_format` when a selected component differs.
 
 ## Limits
 
