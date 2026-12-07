@@ -291,6 +291,17 @@ class ContractTests(unittest.TestCase):
             (lambda: plan["cases"][1].__setitem__("decoder", "JPH"), "unknown decoder family"),
             (lambda: plan["cases"][1].pop("decoder"), "unknown decoder family"),
             (lambda: plan["cases"][1].__setitem__("id", runner.DEFAULT_CASE), "repeats a case"),
+            (lambda: plan["cases"][1].__setitem__("b_magb", 8), "only HTJ2K comparisons"),
+            (
+                lambda: plan["cases"][1].update(decoder="HTJ2K", b_magb=8),
+                "declares B_MAGB and minimum M_MAGB",
+            ),
+            (
+                lambda: plan["cases"][1].update(
+                    decoder="HTJ2K", b_magb=75, minimum_m_magb=8
+                ),
+                "supported integer range",
+            ),
         )
         pristine = copy.deepcopy(self.suite)
         for mutate, expected in mutations:
@@ -302,6 +313,66 @@ class ContractTests(unittest.TestCase):
                     runner.load_matching_selections(
                         self.suite, self.inventory, self.lock, "0", 0, "J2K"
                     )
+
+def ht_main_header(rsiz: int, pcap: int, ccaps: list[int], *, sot: bool = True) -> bytes:
+    """A project-authored main header carrying only SIZ and CAP fields."""
+    siz_body = rsiz.to_bytes(2, "big") + bytes(36)
+    cap_body = pcap.to_bytes(4, "big") + b"".join(c.to_bytes(2, "big") for c in ccaps)
+    return (
+        b"\xff\x4f"
+        + b"\xff\x51" + (len(siz_body) + 2).to_bytes(2, "big") + siz_body
+        + b"\xff\x50" + (len(cap_body) + 2).to_bytes(2, "big") + cap_body
+        + (b"\xff\x90" + bytes(10) if sot else b"")
+    )
+
+
+class MagnitudeClaimTests(unittest.TestCase):
+    PART15 = runner.PART15_PCAP_BIT
+
+    def test_reads_part15_capabilities_from_cap(self) -> None:
+        header = ht_main_header(0x4000, self.PART15, [0x0020 | 6])
+        self.assertEqual(runner.parse_ht_capability(header), runner.HtCapability(True, 14))
+        # A Part 2 entry precedes the Part 15 entry in increasing Part order.
+        header = ht_main_header(0x4000, self.PART15 | (1 << 30), [0x0020, 3])
+        self.assertEqual(runner.parse_ht_capability(header), runner.HtCapability(False, 11))
+        # A later Part's entry follows it.
+        header = ht_main_header(0x4000, self.PART15 | 1, [20, 0x0020])
+        self.assertEqual(runner.parse_ht_capability(header), runner.HtCapability(False, 31))
+
+    def test_b_magb_follows_the_parameter_mapping(self) -> None:
+        self.assertEqual(
+            [runner.b_magb_from_parameter(p) for p in (0, 1, 19, 20, 30, 31)],
+            [8, 9, 27, 31, 71, 74],
+        )
+
+    def test_malformed_or_unsignalled_cap_fails_closed(self) -> None:
+        for header, expected in (
+            (ht_main_header(0, self.PART15, [3]), "lacks a signalled CAP"),
+            (ht_main_header(0x4000, 1 << 30, [3]), "Part 15"),
+            (ht_main_header(0x4000, self.PART15, [3, 4]), "Part 15"),
+            (ht_main_header(0x4000, self.PART15, [3], sot=False), "ends before SOT"),
+            (b"\xff\x51" + bytes(8), "does not begin with SOC"),
+            (ht_main_header(0x4000, self.PART15, [3])[:-14], "truncated"),
+        ):
+            with self.subTest(expected=expected):
+                with self.assertRaisesRegex(runner.RunnerError, expected):
+                    runner.parse_ht_capability(header)
+
+    def test_claim_must_cover_the_record(self) -> None:
+        case = runner.dataclasses.replace(
+            comparison_case(), decoder="HTJ2K", b_magb=14, minimum_m_magb=20
+        )
+        claims = runner.MagnitudeClaims(m_magb=19, htirv_m_magb=20)
+        runner.require_magnitude_claim(case, runner.HtCapability(True, 14), claims)
+        with self.assertRaisesRegex(runner.RunnerError, "above the reversible HT claim 19"):
+            runner.require_magnitude_claim(case, runner.HtCapability(False, 14), claims)
+        with self.assertRaisesRegex(runner.RunnerError, "catalogue records 14"):
+            runner.require_magnitude_claim(case, runner.HtCapability(True, 15), claims)
+        with self.assertRaisesRegex(runner.RunnerError, "magnitude bounds"):
+            runner.require_magnitude_claim(
+                comparison_case(), runner.HtCapability(True, 14), claims
+            )
+
 
 class WorkerTests(unittest.TestCase):
     def test_accepts_only_factual_aggregate_record(self) -> None:

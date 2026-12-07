@@ -263,13 +263,15 @@ naming `plane.sample_format` when a selected component differs.
 - The HTJ2K decoded-pixel claim declares `M_MAGB` 27, the largest MAGB
   parameter Ccap^15 can signal (ISO/IEC 15444-15 A.3.7 and Table A.2, PDF
   pages 35–37) whose bound fits the 30-plane store. By ISO/IEC 15444-15
-  8.7.3 (PDF page 32) that bound covers sub-bands of reversible transforms at
+  8.7.2 (PDF page 32) that bound covers sub-bands of reversible transforms at
   any depth. An irreversible sub-band at decomposition level `n_b` is bounded
-  only by `B + ceil(n_b) - 1` planes, so for HT code-blocks in an
+  only by `B + ceil(n_b) - 1` planes (8.7.3), so for HT code-blocks in an
   irreversible tile-component with `D` decomposition levels the guarantee is
-  `B_MAGB <= 31 - D`: 27 for at most four levels, one less for each deeper
-  level. ISO/IEC 15444-4 6.4 (PDF page 16) permits such separate HTIRV and
-  HTREV limits. Admission itself checks the 30-plane store bound above, not
+  `B_MAGB <= 31 - D`. The lock therefore declares a separate HTIRV claim of
+  26, which holds for at most five levels and is one too high for each deeper
+  level; ISO/IEC 15444-4 6.4 (PDF page 16) permits separate HTIRV and HTREV
+  limits, and the qualification runners apply the HTIRV claim when Ccap^15
+  bit 5 is set. Admission itself checks the 30-plane store bound above, not
   `M_MAGB`: a sub-band that needs more than 30 planes is refused rather than
   truncated, whatever Ccap^15 declares, and one within it decodes even when
   its HT code-blocks exceed the declared `B_MAGB`.

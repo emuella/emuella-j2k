@@ -113,6 +113,32 @@ impl HtSetScratch {
     }
 }
 
+/// Check the byte-level constraints of clause 7.1.1 (PDF page 12) on an HT
+/// refinement segment: fewer than 2047 bytes, no consecutive byte pair above
+/// `0xFF8F` read as a big-endian value, and no final `0xFF`. A decoder that
+/// skips a refinement segment still refuses one that breaks them.
+pub fn validate_ht_refinement_segment(bytes: &[u8]) -> Result<(), HtSetDecodeError> {
+    if bytes.len() >= 2047 {
+        return Err(HtSetDecodeError::invalid(
+            "HT refinement segment length exceeds 2046 bytes",
+        ));
+    }
+    if bytes
+        .windows(2)
+        .any(|pair| u16::from_be_bytes([pair[0], pair[1]]) > 0xff8f)
+    {
+        return Err(HtSetDecodeError::invalid(
+            "HT refinement segment has a byte pair above 0xFF8F",
+        ));
+    }
+    if bytes.last() == Some(&0xff) {
+        return Err(HtSetDecodeError::invalid(
+            "HT refinement segment ends in 0xFF",
+        ));
+    }
+    Ok(())
+}
+
 /// Decode one HT set into `output`, row-major with stride `width`, in the
 /// doubled half-step form described in the module documentation.
 pub fn decode_ht_set(
@@ -137,11 +163,7 @@ pub fn decode_ht_set(
         .ok_or(HtSetDecodeError::invalid(
             "HT code-block output does not cover the code-block",
         ))?;
-    if request.refinement.len() >= 2047 {
-        return Err(HtSetDecodeError::invalid(
-            "HT refinement segment length exceeds 2046 bytes",
-        ));
-    }
+    validate_ht_refinement_segment(request.refinement)?;
     if request.magnitude_bitplanes > HT_SET_MAX_MAGNITUDE_BITPLANES {
         return Err(HtSetDecodeError::unsupported(
             "HT code-block magnitude bit-planes exceed the coefficient store",
@@ -1293,6 +1315,28 @@ mod tests {
     fn refusal(request: &HtSetDecodeRequest<'_>) -> HtSetDecodeError {
         let mut output = vec![0; 16];
         decode_ht_set(request, &mut output, &mut HtSetScratch::new()).unwrap_err()
+    }
+
+    #[test]
+    fn refinement_segments_meet_the_byte_constraints() {
+        for valid in [&[][..], &[0x12, 0x34], &[0xff, 0x8f, 0x00], &[0; 2046]] {
+            validate_ht_refinement_segment(valid).unwrap();
+        }
+        for (damaged, message) in [
+            (&[0x12, 0xff][..], "HT refinement segment ends in 0xFF"),
+            (
+                &[0xff, 0x90, 0x00],
+                "HT refinement segment has a byte pair above 0xFF8F",
+            ),
+            (
+                &[0; 2047],
+                "HT refinement segment length exceeds 2046 bytes",
+            ),
+        ] {
+            let error = validate_ht_refinement_segment(damaged).unwrap_err();
+            assert_eq!(error.kind, HtSetDecodeErrorKind::Invalid);
+            assert_eq!(error.message, message);
+        }
     }
 
     #[test]

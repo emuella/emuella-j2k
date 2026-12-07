@@ -1,9 +1,9 @@
 schema_version = 1
-catalogue_commit = "e28c66366920f575b05cd3e6969759c546633c9b"
+catalogue_commit = "58011c9c258b9d5adae08c2202908b1b64fd728d"
 
 [suite]
 id = "layer2/conformance-jpeg-2000"
-revision = 23
+revision = 25
 
 [pack]
 id = "jpeg-2000/conformance"
@@ -12,11 +12,22 @@ archive_sha256 = "ac04b52e1fe38404912036c14f215099ea9a785f38644fbe76ae8f3d1523c8
 tree_sha256 = "5a5c564c70d46740a213e416b772e3f799dc7850c9ffef343cf33b2e7c937816"
 
 [decoded_pixel_qualification]
-derived_set_id = "DS0"
-profile = 0
-compliance_class = 0
-# Reversible HT sub-bands at any depth; irreversible HT tile-components with
-# at most four decomposition levels (ISO/IEC 15444-15 8.7.3).
+# Reversible HT code-blocks at any decomposition depth (ISO/IEC 15444-15
+# 8.7.2): the HT store holds 30 magnitude planes.
 m_magb = 27
+# Irreversible HT tile-components need 2^min{31, B+ceil(n_b)-1} (8.7.3), so
+# this claim holds for up to five decomposition levels and falls by one for
+# each deeper level. ISO/IEC 15444-4 6.4 permits the separate HTIRV claim,
+# which Ccap15 bit 5 selects.
+htirv_m_magb = 26
+# HTMIX decodes on the general Part 1 path, but one DS0 HTMIX point is still
+# refused (docs/testing.md), so the claim stays HTONLY.
 supported_coding_modes = ["HTONLY"]
 unsupported_coding_modes = ["HTMIX"]
+
+# Only fully qualified sets are claimed; DS0 Class 1 and DS1 still have
+# refused points (docs/testing.md).
+[[decoded_pixel_qualification.derived_sets]]
+id = "DS0"
+profile = 0
+compliance_class = "0"

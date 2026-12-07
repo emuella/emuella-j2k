@@ -24,6 +24,8 @@ sys.modules[COMMON_SPEC.name] = common
 COMMON_SPEC.loader.exec_module(common)
 
 PLAN_KEYS = {"pack_id", "standard", "clauses", "retrieval_commit", "cases"}
+# Catalogue-owned JPH rendered contracts this runner does not yet execute.
+OPTIONAL_PLAN_KEYS = {"jph_cases"}
 CASE_KEYS = {
     "id",
     "input",
@@ -99,6 +101,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="allow an arbitrary executable as diagnostic, non-qualification evidence",
     )
+    parser.add_argument("--case", help="run only this rendered case ID")
     parser.add_argument(
         "--lock", type=Path, default=ROOT / "testdata.lock.toml", help=argparse.SUPPRESS
     )
@@ -162,7 +165,7 @@ def load_rendered_cases(
     suite: dict[str, Any], inventory: dict[str, Any], lock: common.Lock
 ) -> tuple[RenderedCase, ...]:
     plan = suite.get("rendered_pixel_comparison")
-    if not isinstance(plan, dict) or set(plan) != PLAN_KEYS:
+    if not isinstance(plan, dict) or not PLAN_KEYS <= set(plan) <= PLAN_KEYS | OPTIONAL_PLAN_KEYS:
         raise RunnerError("suite lacks the exact rendered-pixel plan shape")
     if plan.get("pack_id") != lock.pack_id:
         raise RunnerError("rendered-pixel plan does not name the locked pack")
@@ -345,6 +348,10 @@ def execute(arguments: argparse.Namespace) -> int:
     common.verify_catalogue_checkout(testdata_root, lock)
     suite, pack, inventory, _, default_root = common.validate_contract(testdata_root, lock)
     cases = load_rendered_cases(suite, inventory, lock)
+    if arguments.case is not None:
+        cases = tuple(case for case in cases if case.id == arguments.case)
+        if not cases:
+            raise RunnerError("rendered-pixel plan has no such case")
     pack_root = (arguments.pack_root or default_root).resolve()
     asset_count, byte_count = common.verify_materialisation(pack_root, pack, inventory, lock)
     resolved_cases = [

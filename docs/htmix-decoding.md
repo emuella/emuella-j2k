@@ -12,9 +12,12 @@ are unchanged: they stay HTONLY, keep their outputs and decline everything
 else, so these codestreams reach only the general path. JP2 and JPH wrappers of
 them stay unsupported until presentation covers them.
 
-This is a decoding capability, not a qualification claim. The locked DS0
-HTMIX points stay not applicable until a later increment qualifies them, and
-`testdata.lock.toml` still lists `HTMIX` as unsupported.
+At suite revision 25 the general path decodes the DS0 HTMIX point P0.15 and
+every Class 1 HTMIX point within their Part 4 limits, but reduction three of
+P0.06 reaches a native reduced route that refuses it
+([per-point results](testing.md#unclaimed-revision-25-derived-sets)). The decoded-pixel claim therefore stays HTONLY:
+`testdata.lock.toml` still lists `HTMIX` as unsupported, and the locked HTMIX
+points stay not applicable to it.
 
 ## Admission by population
 
@@ -80,8 +83,9 @@ a decoder may decode any one set (B.3) and stop after any coding pass
   Nothing in the codestream distinguishes that from a genuine classic block.
 - `validate_part15_packet_signalling` still skips MIXED declarations, so
   structural inspection does not prove SINGLEHT for them.
-- No external mixed codestream has been decoded yet; the decoded-pixel claim
-  waits for qualification.
+- The Part 4 HTMIX points are the only external mixed codestreams decoded
+  so far, and the decoded-pixel claim waits until every one of them is
+  served.
 
 ## Authority and evidence
 

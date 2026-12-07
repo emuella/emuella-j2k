@@ -12,11 +12,11 @@ and declines mixed packet interpretation and reconstruction. This is a product
 boundary, not a statement that mixed codestreams are invalid, a conformance
 claim, or a commitment to implement another profile.
 
-The qualification claim remains Profile 0, Class 0, HTONLY only, now at
-`M_MAGB=27`, which selects the same DS0 variants as 18 did. For irreversible
-HT tile-components that limit holds up to four decomposition levels and falls
-by one for each deeper level (ISO/IEC 15444-15 8.7.3); see the limits in
-`general-part1-decode.md`.
+The qualification claim remains DS0 Profile 0, Class 0, HTONLY only, now at
+`M_MAGB` 27 for reversible codestreams and 26 for HTIRV ones, which select the
+same DS0 variants as 18 did. The HTIRV claim holds up to five decomposition
+levels and falls by one for each deeper level (ISO/IEC 15444-15 8.7.3); see
+the limits in `general-part1-decode.md`.
 The locked P0.06 and P0.15 HTMIX points are not applicable to that claim and
 are not executed by the derived-set runner. Their not-applicable status is
 neither a passing pixel comparison nor evidence of a malformed codestream.

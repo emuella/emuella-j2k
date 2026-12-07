@@ -157,7 +157,8 @@ parsing and packet-signalling validity run before support admission. A broader
 effective codestream still uses the implemented single-set, ROI-free,
 homogeneous, reversible HT path. Actual multiple HT sets, ROI, heterogeneous
 state, HTMIX and cleanup magnitude bounds above 18 remain unsupported in
-that full-image path. A separate [irreversible HT foundation](ht-lossy-foundations.md)
+that full-image path; when every native route refuses a raw codestream, the
+[general Part 1 path](general-part1-decode.md) decodes it instead. A separate [irreversible HT foundation](ht-lossy-foundations.md)
 admits the selected two-level, no-MCT, unsigned grey/RGB U8/U16_LE profile
 for full native component output from raw HT and JPH, including the additive
 lossy encoder outputs. Use `DecodeMode::Components`, all components, full
@@ -170,8 +171,9 @@ this is not general Part 15 or JPEG 2000 conformance.
 The native HTJ2K routes keep HTMIX unsupported, independently of MULTIHT
 permission and the HTONLY envelopes below; raw HTMIX codestreams decode only
 through the general Part 1 path ([HTMIX decoding](htmix-decoding.md)). Locked
-HTMIX points stay not applicable to the HTONLY qualification claim until they
-are qualified; they are not decoded-pixel passes.
+HTMIX points stay not applicable to the HTONLY qualification claim until
+every one is served; at suite revision 25 all but one qualify
+([per-point results](testing.md#unclaimed-revision-25-derived-sets)), but they are not claimed.
 
 The [bounded DS0 qualification summary](testing.md#bounded-ds0-result)
 records all sixteen selected HTONLY points and their distinct output routes.

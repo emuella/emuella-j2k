@@ -5122,13 +5122,36 @@ mod jp2_header_validation_tests {
                     mode,
                     ..options.clone()
                 };
+                // The legacy best-effort flag never admits raw HTJ2K, so it
+                // cannot reach the general path either.
+                let best_effort = DecodeOptions {
+                    allow_best_effort_backend_decode: true,
+                    ..request.clone()
+                };
+                unsupported(decode(&raw, &best_effort));
+                unsupported(decode_shape(&raw, &best_effort));
+                let mut incremental = IncrementalDecoder::new();
+                for chunk in raw.chunks(13) {
+                    incremental.feed(chunk);
+                }
                 match raw_outcome {
                     Some(exact) => {
+                        // `general_part1_serves_decode` also checks that
+                        // `decode_shape` agrees with the served image.
                         assert!(general_part1_serves_decode(&raw, &request));
                         let image = decode(&raw, &request).unwrap();
                         assert_eq!(planar_bytes(&image)[0] == samples, exact);
+                        let incremental_image = incremental.decode(&request).unwrap();
+                        assert_eq!(incremental_image.info, image.info);
+                        assert_eq!(planar_bytes(&incremental_image), planar_bytes(&image));
                     }
-                    None => assert!(general_part1_refuses_decode_data(&raw, &request)),
+                    None => {
+                        assert!(general_part1_refuses_decode_data(&raw, &request));
+                        assert!(matches!(
+                            incremental.decode(&request),
+                            Err(J2kError::InvalidInput { .. })
+                        ));
+                    }
                 }
             }
             let partial = PartialDecodeOptions::default();

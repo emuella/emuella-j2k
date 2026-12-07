@@ -24,9 +24,35 @@ sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
 
 
-def capability(m_magb: int = 18) -> runner.Capability:
+DS0_CLASS0 = runner.DerivedSetClaim("DS0", 0, "0")
+
+
+def capability(
+    m_magb: int = 18, htirv_m_magb: int | None = None
+) -> runner.Capability:
     return runner.Capability(
-        "DS0", 0, 0, m_magb, frozenset({"HTONLY"}), frozenset({"HTMIX"})
+        (DS0_CLASS0,),
+        runner.canary.MagnitudeClaims(
+            m_magb, m_magb if htirv_m_magb is None else htirv_m_magb
+        ),
+        frozenset({"HTONLY"}),
+        frozenset({"HTMIX"}),
+    )
+
+
+def fixture_reader(htirv: frozenset[str] = frozenset()):
+    """Read the fixture's B_MAGB from its input name, as a CAP would state it."""
+
+    def read(path: str) -> runner.canary.HtCapability:
+        b_magb = int(path.rsplit("-b", 1)[1].removesuffix(".j2k"))
+        return runner.canary.HtCapability(path in htirv, b_magb)
+
+    return read
+
+
+def derive(suite, inventory, lock, claim, reader=None):
+    return runner.load_derived_cases(
+        suite, inventory, lock, claim, DS0_CLASS0, reader or fixture_reader()
     )
 
 
@@ -116,7 +142,7 @@ def fixture_contract() -> tuple[runner.common.Lock, dict, dict]:
             {
                 "id": "DS0",
                 "profile": 0,
-                "compliance_class": 0,
+                "compliance_class": "0",
                 "selection": runner.SELECTION_RULE,
                 "cases": [
                     {
@@ -222,39 +248,74 @@ class CapabilityLockTests(unittest.TestCase):
         )
         return path
 
+    CLAIM = """[decoded_pixel_qualification]
+                m_magb = 18
+                htirv_m_magb = 18
+                supported_coding_modes = SUPPORTED
+                unsupported_coding_modes = UNSUPPORTED
+
+                [[decoded_pixel_qualification.derived_sets]]
+                id = "DS0"
+                profile = 0
+                compliance_class = "0\""""
+
+    def claim(self, supported='["HTONLY"]', unsupported='["HTMIX"]', extra="") -> str:
+        return (
+            self.CLAIM.replace("SUPPORTED", supported, 1)
+            .replace("UNSUPPORTED", unsupported, 1)
+            + extra
+        )
+
     def test_loads_exact_caller_owned_capability(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            path = self.write_lock(
-                Path(temporary),
-                """[decoded_pixel_qualification]
-                derived_set_id = "DS0"
-                profile = 0
-                compliance_class = 0
-                m_magb = 18
-                supported_coding_modes = ["HTONLY"]
-                unsupported_coding_modes = ["HTMIX"]""",
-            )
+            path = self.write_lock(Path(temporary), self.claim())
             lock, claim = runner.load_capability(path)
             self.assertEqual(lock.suite_revision, 19)
             self.assertEqual(claim, capability())
 
+    def test_loads_mixed_mode_and_ds1_claims(self) -> None:
+        extra = """
+
+                [[decoded_pixel_qualification.derived_sets]]
+                id = "DS1"
+                profile = 1
+                compliance_class = "0\""""
+        with tempfile.TemporaryDirectory() as temporary:
+            path = self.write_lock(
+                Path(temporary),
+                self.claim('["HTONLY", "HTMIX"]', "[]", extra).replace(
+                    "htirv_m_magb = 18", "htirv_m_magb = 16"
+                ),
+            )
+            _, claim = runner.load_capability(path)
+            self.assertEqual(claim.unsupported_coding_modes, frozenset())
+            self.assertEqual(claim.magnitude, runner.canary.MagnitudeClaims(18, 16))
+            self.assertEqual(
+                claim.derived_sets, (DS0_CLASS0, runner.DerivedSetClaim("DS1", 1, "0"))
+            )
+
     def test_claim_must_be_complete_disjoint_and_bounded(self) -> None:
+        ds1_only = self.claim().replace('id = "DS0"', 'id = "DS1"').replace(
+            "profile = 0", "profile = 1"
+        )
         invalid_claims = (
             "[decoded_pixel_qualification]\n",
-            """[decoded_pixel_qualification]
-            derived_set_id = "DS0"
-            profile = 0
-            compliance_class = 0
-            m_magb = 256
-            supported_coding_modes = ["HTONLY"]
-            unsupported_coding_modes = ["HTMIX"]""",
-            """[decoded_pixel_qualification]
-            derived_set_id = "DS0"
-            profile = 0
-            compliance_class = 0
-            m_magb = 18
-            supported_coding_modes = ["HTONLY", "HTMIX"]
-            unsupported_coding_modes = ["HTMIX"]""",
+            self.claim().replace("m_magb = 18", "m_magb = 75", 1),
+            self.claim().replace("htirv_m_magb = 18\n", ""),
+            self.claim('["HTONLY", "HTMIX"]'),
+            self.claim('["HTMIX"]', '["HTONLY"]'),
+            self.claim('["HTONLY"]', "[]"),
+            self.claim().replace('compliance_class = "0"', "compliance_class = 0"),
+            self.claim().replace('id = "DS0"', 'id = "DS2"'),
+            ds1_only,
+            self.claim(
+                extra="""
+
+                [[decoded_pixel_qualification.derived_sets]]
+                id = "DS0"
+                profile = 0
+                compliance_class = "0\""""
+            ),
         )
         for claim in invalid_claims:
             with self.subTest(claim=claim), tempfile.TemporaryDirectory() as temporary:
@@ -266,8 +327,8 @@ class CapabilityLockTests(unittest.TestCase):
 class DerivedContractTests(unittest.TestCase):
     def test_selects_greatest_threshold_and_replaces_final_limits(self) -> None:
         lock, suite, inventory = fixture_contract()
-        lower = runner.load_derived_cases(suite, inventory, lock, capability(12))
-        higher = runner.load_derived_cases(suite, inventory, lock, capability(18))
+        lower = derive(suite, inventory, lock, capability(12))
+        higher = derive(suite, inventory, lock, capability(18))
         self.assertEqual((lower[0].b_magb, lower[0].input), (11, "files/htonly-b11.j2k"))
         self.assertEqual((higher[0].b_magb, higher[0].input), (15, "files/htonly-b15.j2k"))
         selected = higher[0].comparison.alternatives[0]
@@ -278,14 +339,52 @@ class DerivedContractTests(unittest.TestCase):
             [("full", 4, 0.5), ("reduced", 5, 0.75)],
         )
 
+    def test_htirv_variants_select_against_their_own_claim(self) -> None:
+        lock, suite, inventory = fixture_contract()
+        reader = fixture_reader(frozenset({"files/htonly-b15.j2k"}))
+        cases = derive(suite, inventory, lock, capability(18, 14), reader)
+        self.assertEqual(
+            (cases[0].b_magb, cases[0].htirv, cases[0].input),
+            (11, False, "files/htonly-b11.j2k"),
+        )
+        cases = derive(suite, inventory, lock, capability(14, 18), reader)
+        self.assertEqual((cases[0].b_magb, cases[0].htirv), (15, True))
+
+    def test_cap_must_agree_with_the_catalogue(self) -> None:
+        lock, suite, inventory = fixture_contract()
+        reader = fixture_reader()
+
+        def disagreeing(path: str) -> runner.canary.HtCapability:
+            capability_read = reader(path)
+            if path == "files/htmix-b8.j2k":
+                return runner.canary.HtCapability(False, 9)
+            return capability_read
+
+        with self.assertRaisesRegex(runner.RunnerError, "CAP states B_MAGB 9"):
+            derive(suite, inventory, lock, capability(), disagreeing)
+
+        def unreadable(path: str) -> runner.canary.HtCapability:
+            raise runner.canary.RunnerError("HT codestream does not begin with SOC")
+
+        with self.assertRaisesRegex(runner.RunnerError, "does not begin with SOC"):
+            derive(suite, inventory, lock, capability(), unreadable)
+
+    def test_unclaimed_set_is_refused(self) -> None:
+        lock, suite, inventory = fixture_contract()
+        with self.assertRaisesRegex(runner.RunnerError, "does not claim DS1"):
+            runner.load_derived_cases(
+                suite, inventory, lock, capability(),
+                runner.DerivedSetClaim("DS1", 1, "0"), fixture_reader(),
+            )
+
     def test_no_threshold_is_not_applicable(self) -> None:
         lock, suite, inventory = fixture_contract()
-        cases = runner.load_derived_cases(suite, inventory, lock, capability(7))
+        cases = derive(suite, inventory, lock, capability(7))
         self.assertTrue(all(case.comparison is None for case in cases))
 
     def test_default_filters_modes_and_report_all_labels_unsupported(self) -> None:
         lock, suite, inventory = fixture_contract()
-        cases = runner.load_derived_cases(suite, inventory, lock, capability())
+        cases = derive(suite, inventory, lock, capability())
         self.assertEqual(
             [case.coding_mode for case in runner.selected_cases(cases, capability(), False)],
             ["HTONLY", "HTONLY"],
@@ -313,12 +412,27 @@ class DerivedContractTests(unittest.TestCase):
             lambda plan: plan["decoded_pixel_comparison"]["derived_sets"][0]["cases"][0].__setitem__("reference_case_id", "missing"),
             "expected one decoded-pixel",
         ))
+        mutations.append((
+            lambda plan: plan["decoded_pixel_comparison"]["cases"][0].__setitem__("profile", 1),
+            "references another scope",
+        ))
+        mutations.append((
+            lambda plan: [
+                case.__setitem__("coding_mode", "HTMIX")
+                for case in plan["decoded_pixel_comparison"]["derived_sets"][0]["cases"]
+            ],
+            "lacks the HT-only cases",
+        ))
+        mutations.append((
+            lambda plan: plan["decoded_pixel_comparison"]["derived_sets"][0].__setitem__("compliance_class", 0),
+            "exactly one derived set",
+        ))
         for mutate, expected in mutations:
             with self.subTest(expected=expected):
                 lock, suite, inventory = fixture_contract()
                 mutate(suite)
                 with self.assertRaisesRegex((runner.RunnerError, runner.canary.RunnerError), expected):
-                    runner.load_derived_cases(suite, inventory, lock, capability())
+                    derive(suite, inventory, lock, capability())
 
 
 class WorkerAndAggregationTests(unittest.TestCase):
@@ -382,7 +496,7 @@ class WorkerAndAggregationTests(unittest.TestCase):
         with mock.patch("sys.stdout", output):
             runner.print_outcome(outcome)
         report = output.getvalue()
-        for field in ("case=derived/case", "mode=HTONLY", "input=pass.j2k", "B_MAGB=11", "outcome=qualified", "aggregate_errors="):
+        for field in ("case=derived/case", "mode=HTONLY", "input=pass.j2k", "B_MAGB=11", "HTIRV=-", "outcome=qualified", "aggregate_errors="):
             self.assertIn(field, report)
         self.assertNotIn("pixels", report)
 
