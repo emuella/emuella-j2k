@@ -230,7 +230,7 @@ mod tests {
             assert!(write(&input, &options, &mut caller).is_err());
             assert!(caller.iter().all(|b| *b == 0xa6));
         }
-        assert_eq!(served, [1, 2, 3]);
+        assert_eq!(served, [1, 2, 3, 5]);
         let invalid = codestream::encode_htj2k_tile_window_test_fixture(3, true).unwrap();
         assert!(matches!(
             inspect(&invalid, &InspectOptions::default()),
@@ -516,6 +516,6 @@ mod tests {
             }
             assert!(caller.iter().all(|b| *b == 0xa6));
         }
-        assert_eq!(served, [2, 3, 4, 5]);
+        assert_eq!(served, [2, 3, 4, 5, 6]);
     }
 }

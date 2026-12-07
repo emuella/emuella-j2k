@@ -294,6 +294,49 @@ class CapabilityLockTests(unittest.TestCase):
                 claim.derived_sets, (DS0_CLASS0, runner.DerivedSetClaim("DS1", 1, "0"))
             )
 
+    @staticmethod
+    def derived_set(set_id: str, profile: int, compliance_class: str) -> str:
+        return f"""
+
+                [[decoded_pixel_qualification.derived_sets]]
+                id = "{set_id}"
+                profile = {profile}
+                compliance_class = "{compliance_class}\""""
+
+    def test_loads_nested_class_claims(self) -> None:
+        extra = (
+            self.derived_set("DS0", 0, "1")
+            + self.derived_set("DS1", 1, "0")
+            + self.derived_set("DS1", 1, "1")
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            path = self.write_lock(Path(temporary), self.claim(extra=extra))
+            _, claim = runner.load_capability(path)
+            self.assertEqual(
+                claim.derived_sets,
+                (
+                    DS0_CLASS0,
+                    runner.DerivedSetClaim("DS0", 0, "1"),
+                    runner.DerivedSetClaim("DS1", 1, "0"),
+                    runner.DerivedSetClaim("DS1", 1, "1"),
+                ),
+            )
+
+    def test_class_one_claim_requires_class_zero_of_its_set_and_profile(self) -> None:
+        class_one_only = self.claim().replace('compliance_class = "0"', 'compliance_class = "1"')
+        invalid_claims = (
+            class_one_only,
+            # DS1 Class 1 without DS1 Class 0, although DS0 holds both classes.
+            self.claim(extra=self.derived_set("DS0", 0, "1") + self.derived_set("DS1", 1, "1")),
+            # Class 0 of another profile does not carry the claim.
+            self.claim(extra=self.derived_set("DS0", 1, "1")),
+        )
+        for claim in invalid_claims:
+            with self.subTest(claim=claim), tempfile.TemporaryDirectory() as temporary:
+                path = self.write_lock(Path(temporary), claim)
+                with self.assertRaisesRegex(runner.RunnerError, "Class 1 claim requires"):
+                    runner.load_capability(path)
+
     def test_claim_must_be_complete_disjoint_and_bounded(self) -> None:
         ds1_only = self.claim().replace('id = "DS0"', 'id = "DS1"').replace(
             "profile = 0", "profile = 1"

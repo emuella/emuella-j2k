@@ -644,8 +644,14 @@ fn lossy_ht_all_native_formats_rates_raw_jph_owned_shape_and_padded_caller() {
                         requested_components: ComponentSelection::Indices(vec![0]),
                         ..options(ComponentLayout::Planar)
                     };
-                    assert!(decode(input, &subset).is_err());
-                    assert!(decode_shape(input, &subset).is_err());
+                    // The general Part 1 path serves a component subset of
+                    // the raw codestream that the native route declines.
+                    if input.starts_with(&[0xff, 0x4f]) {
+                        assert!(crate::general_part1_serves_decode(input, &subset));
+                    } else {
+                        assert!(decode(input, &subset).is_err());
+                        assert!(decode_shape(input, &subset).is_err());
+                    }
                 }
             }
         }
@@ -804,7 +810,14 @@ fn lossy_ht_full_admission_does_not_enable_unqualified_partial_requests() {
             max_quality_layers: Some(1),
             ..PartialDecodeOptions::default()
         });
-        for request in requests {
+        let served: &[usize] = if input.starts_with(&[0xff, 0x4f]) {
+            &[0, 1, 2, 3, 4]
+        } else {
+            &[]
+        };
+        for request in
+            crate::partial_requests_refused_by_general_part1(input, requests, served, &[])
+        {
             assert!(decode_partial_info(input, &request).is_err());
             assert!(decode_partial(input, &request).is_err());
             assert!(decode_partial_component_info(input, &request).is_err());
@@ -1268,7 +1281,9 @@ fn lossy_ht_spatial_public_rejects_geometry_layout_and_profile_neighbours() {
             ..admitted.clone()
         },
     ];
-    for request in rejected {
+    for request in
+        crate::partial_requests_refused_by_general_part1(&raw, rejected.to_vec(), &[6, 8, 9], &[])
+    {
         assert!(decode_partial_info(&raw, &request).is_err(), "{request:?}");
         assert!(
             decode_partial_component_info(&raw, &request).is_err(),
@@ -1295,9 +1310,13 @@ fn lossy_ht_spatial_public_rejects_geometry_layout_and_profile_neighbours() {
     assert!(decode_partial(&jp2, &admitted).is_err());
     let (_, u8_raw) = encoded(8, 1, 2.0);
     let (_, rgb_raw) = encoded(16, 3, 2.0);
-    for neighbour in [&u8_raw, &rgb_raw] {
-        assert!(decode_partial_info(neighbour, &admitted).is_err());
-        assert!(decode_partial(neighbour, &admitted).is_err());
+    // The general Part 1 path serves other raw codestream neighbours that the
+    // native route declines.
+    for neighbour in
+        crate::refused_by_general_part1_partial(vec![u8_raw, rgb_raw], &admitted, &[0, 1], &[])
+    {
+        assert!(decode_partial_info(&neighbour, &admitted).is_err());
+        assert!(decode_partial(&neighbour, &admitted).is_err());
     }
 
     let parsed = codestream::parse(&raw).unwrap();
@@ -1551,8 +1570,12 @@ fn lossy_ht_u16_greyscale_reduced_rejects_neighbours_atomically() {
         };
 
     assert!(decode_partial_info(&raw, &reduced_u16_options(2)).is_ok());
-    for discard_levels in [0, 3, 4, 5, 6] {
-        let request = reduced_u16_options(discard_levels);
+    for request in crate::partial_requests_refused_by_general_part1(
+        &raw,
+        [0, 3, 4, 5, 6].map(reduced_u16_options).to_vec(),
+        &[0],
+        &[],
+    ) {
         assert!(decode_partial_info(&raw, &request).is_err());
         assert!(decode_partial_component_info(&raw, &request).is_err());
         assert!(decode_partial(&raw, &request).is_err());
@@ -1587,7 +1610,9 @@ fn lossy_ht_u16_greyscale_reduced_rejects_neighbours_atomically() {
         max_quality_layers: Some(1),
         ..admitted.clone()
     });
-    for request in requests {
+    for request in
+        crate::partial_requests_refused_by_general_part1(&raw, requests, &[0, 1, 5, 6], &[])
+    {
         assert!(decode_partial_info(&raw, &request).is_err());
         assert!(decode_partial(&raw, &request).is_err());
         assert_atomic_rejection(&raw, &request, &info);
@@ -1596,36 +1621,42 @@ fn lossy_ht_u16_greyscale_reduced_rejects_neighbours_atomically() {
         target_layout: ComponentLayout::Interleaved,
         ..admitted.clone()
     };
-    assert!(decode_partial_info(&raw, &interleaved_request).is_err());
-    assert!(decode_partial(&raw, &interleaved_request).is_err());
+    // The general Part 1 path serves the interleaved request that the native
+    // route declines, into caller-owned storage too.
+    assert!(crate::general_part1_serves_partial(
+        &raw,
+        &interleaved_request
+    ));
+    let expected = decode_partial(&raw, &interleaved_request).unwrap();
     let interleaved_info = ImageInfo {
         layout: ComponentLayout::Interleaved,
         ..info.clone()
     };
+    assert_eq!(expected.info, interleaved_info);
     let mut interleaved = vec![0xa5; info.width as usize * info.height as usize * 2];
-    assert!(
-        decode_partial_into(
-            &raw,
-            &mut ImageViewMut::Interleaved {
-                info: &interleaved_info,
-                samples: &mut interleaved,
-                stride_bytes: info.width as usize * 2,
-            },
-            &admitted,
-        )
-        .is_err()
-    );
-    assert!(interleaved.iter().all(|byte| *byte == 0xa5));
+    decode_partial_into(
+        &raw,
+        &mut ImageViewMut::Interleaved {
+            info: &interleaved_info,
+            samples: &mut interleaved,
+            stride_bytes: info.width as usize * 2,
+        },
+        &admitted,
+    )
+    .unwrap();
+    assert_eq!(expected.data, ImageData::Interleaved(interleaved));
 
     let jph = wrapped_dimensions(&raw, 257, 193, 16, 1);
     assert!(decode_partial_info(&jph, &admitted).is_err());
     assert_atomic_rejection(&jph, &admitted, &info);
     let (_, u8_raw) = encoded(8, 1, 2.0);
-    assert!(decode_partial_info(&u8_raw, &admitted).is_err());
-    assert_atomic_rejection(&u8_raw, &admitted, &info);
     let (_, rgb_raw) = encoded(16, 3, 2.0);
-    assert!(decode_partial_info(&rgb_raw, &admitted).is_err());
-    assert_atomic_rejection(&rgb_raw, &admitted, &info);
+    for neighbour in
+        crate::refused_by_general_part1_partial(vec![u8_raw, rgb_raw], &admitted, &[0, 1], &[])
+    {
+        assert!(decode_partial_info(&neighbour, &admitted).is_err());
+        assert_atomic_rejection(&neighbour, &admitted, &info);
+    }
 
     let mut signed = raw.clone();
     signed[42] |= 0x80;
@@ -1639,9 +1670,16 @@ fn lossy_ht_u16_greyscale_reduced_rejects_neighbours_atomically() {
         .find(|marker| marker.marker == codestream::Marker::Cod)
         .unwrap()
         .offset;
-    for levels in [1, 3] {
-        let mut other_decomposition = raw.clone();
-        other_decomposition[cod + 9] = levels;
+    let other_decompositions = [1, 3]
+        .map(|levels| {
+            let mut other_decomposition = raw.clone();
+            other_decomposition[cod + 9] = levels;
+            other_decomposition
+        })
+        .to_vec();
+    for other_decomposition in
+        crate::refused_by_general_part1_partial(other_decompositions, &admitted, &[], &[])
+    {
         assert!(decode_partial_info(&other_decomposition, &admitted).is_err());
         assert_atomic_rejection(&other_decomposition, &admitted, &info);
     }

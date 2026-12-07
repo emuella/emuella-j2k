@@ -22,11 +22,11 @@ when deciding whether a particular input and output request is covered.
 
 - Inspect raw J2K and HTJ2K codestreams or JP2 and JPH containers, including
   metadata and a decode-support classification.
-- Decode selected classic Part 1 and HTONLY profiles as rendered pixels or
-  native components, according to the input and request. For enumerated
-  greyscale and sRGB JP2 files with unit-sampled components, palettes,
-  channel mappings and straight or premultiplied alpha produce rendered
-  output at each channel's precision, up to 32 bits.
+- Decode selected classic Part 1 and HTJ2K (HTONLY and HTMIX) profiles as
+  rendered pixels or native components, according to the input and request.
+  For enumerated greyscale and sRGB JP2 files with unit-sampled components,
+  palettes, channel mappings and straight or premultiplied alpha produce
+  rendered output at each channel's precision, up to 32 bits.
 - Encode selected lossless and target-rate Part 1 or HTJ2K profiles. Available
   raw codestream and JP2/JPH outputs depend on the encoder profile.
 - Request component, reduced-resolution or regional output for selected

@@ -12,12 +12,10 @@ are unchanged: they stay HTONLY, keep their outputs and decline everything
 else, so these codestreams reach only the general path. JP2 and JPH wrappers of
 them stay unsupported until presentation covers them.
 
-At suite revision 25 the general path decodes the DS0 HTMIX point P0.15 and
-every Class 1 HTMIX point within their Part 4 limits, but reduction three of
-P0.06 reaches a native reduced route that refuses it
-([per-point results](testing.md#unclaimed-revision-25-derived-sets)). The decoded-pixel claim therefore stays HTONLY:
-`testdata.lock.toml` still lists `HTMIX` as unsupported, and the locked HTMIX
-points stay not applicable to it.
+At suite revision 25 the general path decodes every DS0 HTMIX point, of
+Classes 0 and 1, within its Part 4 limits
+([derived-set results](testing.md#revision-25-derived-set-results)), and
+`testdata.lock.toml` claims `HTMIX` alongside `HTONLY`.
 
 ## Admission by population
 
@@ -78,14 +76,20 @@ a decoder may decode any one set (B.3) and stop after any coding pass
   that its first length field starts with a 0 bit and its bits also read as
   HT segment lengths, has its code-block decoded as HT. The clause offers no
   other test, and the decoder does not backtrack after an entropy failure.
+  The only external evidence is the two Part 4 HTMIX codestreams of suite
+  revision 25, `ds0_hm_06` and `ds0_hm_15`: every derived point decoded from
+  them, in both classes, is within its limits, three of them exactly, which a
+  classic code-block misread as HT would be unlikely to leave. They do not
+  show whether their encoder ever spends an unneeded `Lblock` increment, so
+  the risk stays open for other encoders.
 - The HTONLY encoder's code-blocks under a misdeclared population or style
   decode as classic data and give other samples, or fail as damaged data.
   Nothing in the codestream distinguishes that from a genuine classic block.
 - `validate_part15_packet_signalling` still skips MIXED declarations, so
   structural inspection does not prove SINGLEHT for them.
 - The Part 4 HTMIX points are the only external mixed codestreams decoded
-  so far, and the decoded-pixel claim waits until every one of them is
-  served.
+  so far. Their `B_MAGB` is at most 18, as for every revision-25 derived-set
+  codestream, so mixed decoding above 18 rests on project-authored tests.
 
 ## Authority and evidence
 
@@ -99,14 +103,15 @@ reproduced.
 
 Codestream tests build mixed codestreams whose classic and HT code-blocks
 alternate, with HT code-blocks that open with zero-length contributions and
-classic ones that open with zero-length leads. They must decode exactly as
-the all-classic encoding of the same coefficients does, in every progression
+classic ones that open with zero-length leads. They must reconstruct the
+encoder's original samples, exactly when the transform is reversible and within
+the tests' tolerance for the irreversible 9-7 transform, in every progression
 order and with the general constructs, and they check that placeholders are
 replaced or dropped under every layer limit. Further tests cover each
-population and style pairing, the refusals above, and the below-LSB
-fallback. Core tests check that every native HTJ2K route still declines
-these codestreams, that their wrappers stay unsupported, and that raw
-codestreams reach only the general path.
+population and style pairing, the refusals above, and the below-LSB fallback.
+Core tests check that every native HTJ2K route still declines these
+codestreams, that their wrappers stay unsupported, and that raw codestreams
+reach only the general path.
 
 ## Superseded boundary
 

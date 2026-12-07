@@ -28,7 +28,7 @@ inspection; see [JPH inspection](decoding-profiles.md#jph-inspection) and the
 | Classic Part 1 positioned source with selected regions, including a bounded reversible MCT route | Requested native components with their source geometry; no general rendered region promise | [Decoder profiles](decoding-profiles.md#classic-part-1-regional-output-with-reversible-mct), [source index](part1-source-index.md) |
 | Raw HTJ2K in selected full-image HTONLY profiles; JPH in the two-level irreversible route | Full native components with profile-specific admission | [Decoder profiles](decoding-profiles.md#htj2k-decoding-and-support-admission), [irreversible foundation](ht-lossy-foundations.md) |
 | Raw HTJ2K in selected component, region or reduced-resolution profiles | Explicit planar native component request, with profile-specific selection and geometry | [Decoder profiles](decoding-profiles.md#native-reduced-and-regional-requests), [testing matrix](testing.md#bounded-ds0-result) |
-| Other raw HTONLY HTJ2K inside the general envelope (the classic Part 1 constructs above, with HT code-blocks) | The same native component requests as for classic Part 1 inside the general envelope, after every native HT route declines | [General Part 1 component decode](decoding-profiles.md#general-part-1-component-decode), [design](general-part1-decode.md) |
+| Other raw HTJ2K, HTONLY or HTMIX, inside the general envelope (the classic Part 1 constructs above, with HT or mixed code-blocks) | The same native component requests as for classic Part 1 inside the general envelope, after every native HT route declines the codestream or refuses the request | [General Part 1 component decode](decoding-profiles.md#general-part-1-component-decode), [design](general-part1-decode.md) |
 
 Native components are codestream samples, not necessarily display channels.
 `ImageInfo` describes the reference image; component descriptors carry native
@@ -75,9 +75,14 @@ name. The P1.04 choice group passes through its three-level reduced
 alternative at the P4 increment 1 revisions, and the P0.03, P0.15 and P1.04
 choice groups pass through their full-resolution windowed alternatives on the
 general Part 1 path at the P4 increment 2 revisions. The HTJ2K claim is the
-DS0 Profile 0 Class 0 derived set, HTONLY, at `M_MAGB` 27 for reversible
-codestreams and 26 for HTIRV ones, on suite revision 25
-([bounded DS0 result](testing.md#bounded-ds0-result)). The three HTJ2K Class
-1HF `hifi_ht1_02` records also pass within their limits. DS0 Class 1, DS1 and
-`HTMIX` are not claimed while some of their points are refused
-([per-point results](testing.md#unclaimed-revision-25-derived-sets)).
+DS0 (Profile 0) and DS1 (Profile 1) derived sets at Classes 0 and 1, in both
+the HTONLY and HTMIX coding modes, at `M_MAGB` 27 for reversible codestreams
+and 26 for HTIRV ones, on suite revision 25
+([derived-set results](testing.md#revision-25-derived-set-results)). The
+HTIRV claim holds for irreversible HT tile-components with up to five
+decomposition levels; deeper ones are tracked by
+[emuella-j2k#171](https://github.com/emuella/emuella-j2k/issues/171). No revision-25 derived-set codestream
+has a `B_MAGB` above 18, so decoding above 18 rests on project-authored tests.
+The three HTJ2K Class 1HF `hifi_ht1_02` records also pass within their
+limits. This is the derived-set claim, not general Part 15 or JPEG 2000
+conformance.

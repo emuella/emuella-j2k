@@ -274,7 +274,12 @@ naming `plane.sample_format` when a selected component differs.
   bit 5 is set. Admission itself checks the 30-plane store bound above, not
   `M_MAGB`: a sub-band that needs more than 30 planes is refused rather than
   truncated, whatever Ccap^15 declares, and one within it decodes even when
-  its HT code-blocks exceed the declared `B_MAGB`.
+  its HT code-blocks exceed the declared `B_MAGB`. The HTIRV claim therefore
+  stops at five decomposition levels; deeper irreversible HT tile-components
+  are tracked by [emuella-j2k#171](https://github.com/emuella/emuella-j2k/issues/171) (a
+  wider Tier-1 store). No suite revision 25 derived-set codestream has a
+  `B_MAGB` above 18, so decoding of larger values rests on the project-authored
+  tests below.
 - All arithmetic on header-derived geometry is checked. Allocation follows
   validated geometry only.
 - Component selection reconstructs the selected components, plus components 0
@@ -323,63 +328,65 @@ JP2 and JPH presentation of HTJ2K codestreams is outside this path.
 
 ## Testing
 
-Tests use a project-authored synthetic encoder, compiled only for tests and
-the `test-fixtures` feature, that writes codestreams with every admitted
-construct: tile grids at any origin, tile-parts in tile-major or interleaved
-order with exact or zero TNsot, packet headers in the bit stream or in PPM or
-PPT segments, tile-header COD, COC, QCD, QCC and POC, main- and tile-header
-COC and QCC that give each component of a tile its own decomposition levels,
-code-block size and style, precincts, wavelet transform and quantisation,
-Maxshift RGN in the main header and in tile headers, each progression
-order, main-header POC volumes, tile-components and whole tiles with no
-samples, POC volumes that schedule no packet in some tile, default
-and explicit precincts, code-block contributions split across several quality
-layers, SOP and EPH, each code-block style bit, main-header QCC and COC, odd
-image and tile origins, one-sample rows and columns at odd coordinates,
-subsampled components, the reversible and irreversible transforms with
-derived and expounded quantisation, both component transforms, and
-precision from 1 to 32 bits, with wide samples either full-range or centred
-in their range so that a 32-bit component exactly fills the 30-plane store,
-and a wide RCT whose chroma sum exceeds 32 bits. The
-encoder applies the informative forward procedures of Annex F, F.4, on
-absolute coordinates, and the Maxshift encoder of H.2 (pages 156–157) to a
-fixed, position-derived set of coefficients. Reversible decodes must equal the encoder's input
-exactly, and irreversible decodes, including those through the irreversible
-component transform, must stay within one sample value of it up to 28 bits,
-so no external codec is used as an oracle. From 29 bits the finest
-expressible HH step reaches one sample value, and the 9-7 bound is twice
-that step, up to 16 sample values at 32 bits, where the steps run from 2
-to 8; the ICT is tested to 28 bits. Refusal tests cover each staged construct, precision of 33 and 38 bits,
-a sub-band one bit-plane past the store,
-malformed RGN placement and values, a component transform over mixed
-wavelets, and RPCL and PCRL over separations that are not powers of two
-next to CPRL over the same components; and truncation, tile-part order, TNsot and damage tests confirm the path fails
-closed.
+Tests use a project-authored synthetic encoder, compiled only for tests and the
+`test-fixtures` feature, that writes codestreams with every admitted construct:
+tile grids at any origin, tile-parts in tile-major or interleaved order with
+exact or zero TNsot, packet headers in the bit stream or in PPM or PPT
+segments, tile-header COD, COC, QCD, QCC and POC, main- and tile-header COC and
+QCC that give each component of a tile its own decomposition levels, code-block
+size and style, precincts, wavelet transform and quantisation, Maxshift RGN in
+the main header and in tile headers, each progression order, main-header POC
+volumes, tile-components and whole tiles with no samples, POC volumes that
+schedule no packet in some tile, default and explicit precincts, code-block
+contributions split across several quality layers, SOP and EPH, each code-block
+style bit, main-header QCC and COC, odd image and tile origins, one-sample rows
+and columns at odd coordinates, subsampled components, the reversible and
+irreversible transforms with derived and expounded quantisation, both component
+transforms, and precision from 1 to 32 bits, with wide samples either
+full-range or centred in their range so that a 32-bit component exactly fills
+the 30-plane store, and a wide RCT whose chroma sum exceeds 32 bits. The
+encoder applies the informative forward procedures of Annex F, F.4, on absolute
+coordinates, and the Maxshift encoder of H.2 (pages 156–157) to a fixed,
+position-derived set of coefficients. Reversible decodes must equal the
+encoder's input exactly, and irreversible decodes, including those through the
+irreversible component transform, must stay within one sample value of it up to
+28 bits, so no external codec is used as an oracle. From 29 bits the finest
+expressible HH step reaches one sample value, and the 9-7 bound is twice that
+step, up to 16 sample values at 32 bits, where the steps run from 2 to 8; the
+ICT is tested to 28 bits. Refusal tests cover each staged construct, precision
+of 33 and 38 bits, a sub-band one bit-plane past the store, malformed RGN
+placement and values, a component transform over mixed wavelets, and RPCL and
+PCRL over separations that are not powers of two next to CPRL over the same
+components; and truncation, tile-part order, TNsot and damage tests confirm the
+path fails closed.
 
-In HT mode the same encoder writes an HTJ2K codestream: Rsiz and a CAP
-marker declare Part 15 with the HTONLY set and the region-of-interest,
-heterogeneous and irreversible capabilities its constructs use (A.2 and A.3,
-PDF pages 35–37), the coding styles select HT code-blocks, and each
-code-block is coded as one cleanup pass by the crate's existing cleanup
-encoder (`emuella_j2k_ht::encode_ht_cleanup_block`), which is derived in part
-from OpenJPH, is listed in `THIRD_PARTY.md`, and serves here only to build
-test fixtures. The SigProp and MagRef test encoder in the HT crate's
-`code_block.rs` is project-authored. Each HT codestream must decode to exactly
-what the classic encoding of the same coefficients decodes to, across every
-progression order, both transforms and component transforms, explicit
-precincts, Maxshift regions, subsampled components at odd origins, tile grids
-with interleaved tile-parts, PPM, PPT, tile-header COD and RGN, SOP, EPH,
-TLM and PLM, a 32-bit component that fills the 30-plane store, and layer,
-resolution and component selection. Mixed codestreams alternate classic and
-HT code-blocks, including ones that open with zero-length contributions, and
-must decode exactly as their all-classic encoding does under every
+In HT mode the same encoder writes an HTJ2K codestream: Rsiz and a CAP marker
+declare Part 15 with the HTONLY set and the region-of-interest, heterogeneous
+and irreversible capabilities its constructs use (A.2 and A.3, PDF pages
+35–37), the coding styles select HT code-blocks, and each code-block is coded
+as one cleanup pass by the crate's existing cleanup encoder
+(`emuella_j2k_ht::encode_ht_cleanup_block`), which is derived in part from
+OpenJPH, is listed in `THIRD_PARTY.md`, and serves here only to build test
+fixtures. The SigProp and MagRef test encoder in the HT crate's `code_block.rs`
+is project-authored. Each HT codestream must decode to exactly what the classic
+encoding of the same coefficients decodes to, and so reconstructs the encoder's
+original samples exactly only when the transform is reversible and within the
+tolerance above for the 9-7 transform, across every progression order, both
+transforms and component transforms, explicit precincts, Maxshift regions,
+subsampled components at odd origins, tile grids with interleaved tile-parts,
+PPM, PPT, tile-header COD and RGN, SOP, EPH, TLM and PLM, a 32-bit component
+that fills the 30-plane store, and layer, resolution and component selection.
+Mixed codestreams alternate classic and HT code-blocks, including ones that
+open with zero-length contributions, and must reconstruct the encoder's
+original samples in the same way, exactly only when reversible, under every
 progression order and layer limit ([HTMIX decoding](htmix-decoding.md)).
-Refusal tests cover styles a population does not permit, reserved style bits
-in mixed tile-components, CAP markers that also declare Part 2, HT or mixed
-style bits in a Part 1 codestream, sub-bands beyond the store, and damaged HT
-segments, including a MagSgn prefix that ends in `0xFF`. Core tests check that every native HT route keeps its output and
-that the neighbours they decline either decode through this path, agreeing
-with their descriptions, or still fail closed.
+Refusal tests cover styles a population does not permit, reserved style bits in
+mixed tile-components, CAP markers that also declare Part 2, HT or mixed style
+bits in a Part 1 codestream, sub-bands beyond the store, and damaged HT
+segments, including a MagSgn prefix that ends in `0xFF`. Core tests check that
+every native HT route keeps its output and that the neighbours they decline
+either decode through this path, agreeing with their descriptions, or still
+fail closed.
 
 Further tests cover components of mixed precision and signedness through the
 public decode API, POC volumes that earlier volumes have fully scheduled, PPT
