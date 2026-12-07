@@ -36,8 +36,11 @@ its audit do not cover this crate.
 
 The experimental [`emuella-j2k-capi`](c-abi-safety-contract.md) adapter sits
 above the safe public facade in a separate crate. It contains the
-foreign-language unsafe boundary and is limited to positioned raw Part 1
-inspection and selected one- to four-component region decode. The facade owns
+foreign-language unsafe boundary and is limited to positioned raw codestreams:
+Part 1 inspection and selected one- to four-component region decode, and,
+through a separate general decoder handle over the facade's `SourceDecoder`,
+whole-image and partial decode of the Part 1 and HTJ2K codestreams that the
+general Part 1 path admits. The facade owns
 source parsing, admission, metadata and source-error provenance; the adapter
 owns only C representation, handle lifetimes, panic containment and failure
 translation.

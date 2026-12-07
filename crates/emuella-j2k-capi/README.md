@@ -1,6 +1,7 @@
 # emuella-j2k-capi
 
-Experimental, read-only C ABI for raw JPEG 2000 Part 1 positioned sources.
+Experimental, read-only C ABI for raw JPEG 2000 Part 1 and HTJ2K codestreams
+read from positioned sources.
 The generated header in `include/emuella_j2k.h` is not yet an ABI-major-one
 compatibility promise. See the repository C ABI safety contract for ownership,
 threading and callback requirements.
@@ -79,9 +80,52 @@ calls, with sample-slot or byte units documented in the header. The complete
 per-call allocation growth. Source callback bytes are deliberately measured by
 the consumer, where overlapping calls can be attributed correctly.
 
+## General decoder
+
+`emuella_j2k_general_decoder_create` opens an `EmuellaJ2kGeneralDecoder` over
+any raw Part 1 or HTJ2K codestream that the facade's general Part 1 path
+admits. Opening reads the main header and every tile-part header once, within
+the `EmuellaJ2kSourceIndexOptionsV0` ceilings, or within 16 MiB, 65,536 markers
+and 65,536 tile-parts when `options` is null. A refused or damaged codestream
+fails here with its typed status and no handle. Later requests read only the
+tile-part payloads they need.
+
+Each `EmuellaJ2kGeneralDecodeRequestV0` selects:
+
+- a window: `EMUELLA_J2K_WINDOW_IMAGE`, `EMUELLA_J2K_WINDOW_REGION` with
+  `x`, `y`, `width` and `height` relative to the image origin on the
+  full-resolution reference grid, or
+  `EMUELLA_J2K_WINDOW_TILE` with `tile_x` and `tile_y`; fields the window does
+  not use must be zero;
+- `discard_levels`, where zero is full resolution;
+- up to `EMUELLA_J2K_GENERAL_COMPONENT_SLOTS` inline component indices in
+  output order, where a zero `component_count` selects every component and
+  unused slots must be zero;
+- `max_quality_layers`, where zero decodes every layer;
+- `EMUELLA_J2K_COMPONENT_DOMAIN_IMAGE` for reconstructed image components or
+  `EMUELLA_J2K_COMPONENT_DOMAIN_CODESTREAM` for components before the inverse
+  multiple-component transform; and
+- `max_threads` and `max_output_samples`, where zero keeps the facade's
+  default of one thread and its built-in sample ceiling.
+
+`emuella_j2k_general_decoder_describe` returns an `EmuellaJ2kInspection` whose
+image and component descriptors are those `emuella_j2k_general_decode` would
+produce, without reading the source. `emuella_j2k_general_decode` returns an
+`EmuellaJ2kImage`; read it with the existing descriptor and copy functions by
+output position. Components may differ in size, precision and signedness. A
+sample occupies its precision rounded up to whole bytes, in the byte order its
+descriptor reports. General images carry no work observations, so
+`emuella_j2k_image_decode_work` returns `UNSUPPORTED`. A general decoder needs
+no workspace and may serve concurrent calls; a `max_threads` above one may also
+invoke the source callback concurrently within one call. Destroy it with
+`emuella_j2k_general_decoder_destroy`.
+
 The native gate generates its reversible-MCT codestream from the existing
 project-authored `native_planes::reversible_mct_region_fixture` and checks each
 requested RGB sample against its independent arithmetic oracle. Both native
 languages test reordered planes, row padding, invalid bounds, reuse and MCT
 work counts. Rust tests also compare combined work with all three individual
 component calls and contain an injected panic through the new entry point.
+The fixture generator also writes two project-authored general codestreams and,
+for each mirrored request, the in-memory facade's packed planes; both native
+languages compare every general descriptor and padded copy with them.

@@ -267,3 +267,51 @@ use emuella_j2k_capi::emuella_j2k_image_decode_work;
 // SAFETY: Null pointers are rejected before access.
 unsafe { emuella_j2k_image_decode_work(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut()); }
 ```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_general_decoder_create;
+emuella_j2k_general_decoder_create(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_general_decoder_create;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_general_decoder_create(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_general_decoder_destroy;
+emuella_j2k_general_decoder_destroy(std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_general_decoder_destroy;
+// SAFETY: null pointers are accepted for destruction or rejected before access.
+unsafe {
+    emuella_j2k_general_decoder_destroy(std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_general_decoder_describe;
+emuella_j2k_general_decoder_describe(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_general_decoder_describe;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_general_decoder_describe(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_general_decode;
+emuella_j2k_general_decode(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_general_decode;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_general_decode(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```

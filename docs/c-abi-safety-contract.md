@@ -88,10 +88,47 @@ contaminate. Disabled collection returns `UNSUPPORTED` from the work accessor
 without changing the caller's output descriptor.
 
 Raw J2K is the first input route because it is a payload form delegated by a
-NITF `IC=C8` image segment. JP2 container traversal, HTJ2K/JPH exposure,
-encoding, direct decode into foreign storage, asynchronous work and custom
-allocators are later additive decisions. The C ABI must not describe an input
+NITF `IC=C8` image segment. The
+[general raw-codestream amendment](#general-raw-codestream-admission) admits raw
+HTJ2K codestreams through the facade's general Part 1 path. JP2 and JPH
+container traversal, encoding, direct decode into foreign storage, asynchronous
+work and custom allocators are later additive decisions. The C ABI must not describe an input
 as supported merely because the Rust inspector can parse it.
+
+## General raw-codestream admission
+
+This amendment authorises a separate general decoder handle over the facade's
+`SourceDecoder`. It admits exactly the raw codestreams that the general Part 1
+path admits, Part 1 and HTJ2K alike, and serves whole-image, region and
+tile windows, resolution reduction, component selection in caller order, a
+quality-layer limit and the image or codestream component domain. Each request
+also carries the facade's output-sample ceiling and tile-thread bound.
+
+The adapter calls only the facade's safe `open_with_limits`, `info`,
+`component_info` and `decode` operations. Header and tile-part validation,
+admission, request validation against the image, reconstruction and sample
+formats remain facade-owned. The C request translates plain-data fields into
+`PartialDecodeOptions` and itself rejects only non-zero reserved fields,
+unknown enumeration values, window fields the selected window does not use,
+and inline component slots beyond the stated count. Facade refusals reach the
+existing status values through the generic error translation, under which an
+error variant without a dedicated status reports `INTERNAL`.
+
+The handle is nominally distinct. The existing decoder, both constructors,
+the region requests and their routes, outputs and work counters keep their
+meaning. A general decoder holds no mutable request state, so concurrent
+description and decode calls on one handle need no workspace; a thread bound
+above one may also invoke the source callback from worker threads within one
+call, which the concurrent-callback contract already requires consumers to
+accept. Decoded images reuse the immutable Rust-owned image handle, its
+descriptors and its copy operation, and carry no work observations.
+
+The amendment adds no raw operation and no prohibited construct. Its exports
+delegate to the six existing raw-operation sites, and the reviewed inventory
+grows only by those delegation entries. Inline component indices avoid any
+foreign slice. JP2 and JPH traversal, encoding, direct foreign output,
+asynchronous work and cancellation across the boundary, allocation callbacks
+and ABI major one remain outside this authority.
 
 ## Boundary and dependency direction
 
@@ -399,7 +436,12 @@ workspace reuse, natural `Send`/`Sync`, panic containment and poisoning.
 The additive multi-component request, indexed copy/descriptor and work accessor
 retain these six raw-operation sites and extend the helper-delegation inventory.
 Native C11/C++17 shared and static tests also check their full layouts, reordered
-MCT samples, bounds, padding, reuse and dependency work counts.
+MCT samples, bounds, padding, reuse and dependency work counts. For the general
+decoder, Rust and native tests compare descriptors and padded plane copies with
+the in-memory facade on project-authored general Part 1 and HTJ2K codestreams,
+and cover request validation before source reads, fail-closed creation on
+damaged input, output-sample limits and panic containment. Rust tests also run
+concurrent requests on one general decoder.
 Compile-fail Rust consumer tests independently require unsafe calls for each
 pointer-dependent export, with safe version queries as positive controls. The
 reversible-MCT regional regression also checks exact one-plane output through
@@ -449,9 +491,10 @@ inspection operation, including mixed-language concurrent decoder calls with
 distinct workspaces and outputs. It resolves the current symbol names,
 plain-data layouts, status values, ABI queries and package targets in its
 generated header. Major one still requires the remaining gates above and
-explicit supported-platform export controls. A later increment must not add
-JP2 traversal, encoding, direct foreign output, asynchronous work, allocation
-callbacks or new codec admission under the authority of this record alone.
+explicit supported-platform export controls. Beyond the general
+raw-codestream admission above, a later increment must not add JP2 or JPH
+traversal, encoding, direct foreign output, asynchronous work, allocation
+callbacks or further codec admission under the authority of this record alone.
 
 This contract is based on the Rust Reference's
 [C ABI](https://doc.rust-lang.org/reference/items/external-blocks.html),

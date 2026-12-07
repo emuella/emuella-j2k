@@ -1,0 +1,154 @@
+// Project-authored general-path inputs and requests, shared through `include!`
+// by the native fixture generator and the C ABI unit tests. The native tests in
+// `general.h` mirror `GENERAL_CASES` in the same order.
+
+/// A synthetic raw codestream that only the general Part 1 path admits.
+pub struct GeneralFixture {
+    pub name: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// One general request: a window, a reduction, a component selection, a
+/// layer limit, a component domain and a thread bound.
+pub struct GeneralCase {
+    pub region: Option<(u32, u32, u32, u32)>,
+    pub tile: Option<(u32, u32)>,
+    pub discard_levels: u8,
+    pub components: &'static [u16],
+    pub max_quality_layers: u16,
+    pub codestream_domain: bool,
+    pub max_threads: u32,
+}
+
+const WHOLE_IMAGE: GeneralCase = GeneralCase {
+    region: None,
+    tile: None,
+    discard_levels: 0,
+    components: &[],
+    max_quality_layers: 0,
+    codestream_domain: false,
+    max_threads: 0,
+};
+
+pub const GENERAL_CASES: [GeneralCase; 5] = [
+    WHOLE_IMAGE,
+    GeneralCase {
+        region: Some((2, 3, 11, 9)),
+        discard_levels: 1,
+        components: &[2, 0],
+        max_quality_layers: 1,
+        ..WHOLE_IMAGE
+    },
+    GeneralCase {
+        tile: Some((1, 1)),
+        components: &[1],
+        ..WHOLE_IMAGE
+    },
+    GeneralCase {
+        max_threads: 4,
+        ..WHOLE_IMAGE
+    },
+    GeneralCase {
+        components: &[0],
+        codestream_domain: true,
+        ..WHOLE_IMAGE
+    },
+];
+
+impl GeneralCase {
+    /// The facade request this case describes, built without the C ABI.
+    pub fn options(&self) -> emuella_j2k::PartialDecodeOptions {
+        let mut limits = emuella_j2k::DecodeLimits::default();
+        if self.max_threads != 0 {
+            limits = limits.with_max_threads(self.max_threads as usize);
+        }
+        emuella_j2k::PartialDecodeOptions::default()
+            .with_region(
+                self.region
+                    .map(|(x, y, width, height)| emuella_j2k::Region {
+                        x,
+                        y,
+                        width,
+                        height,
+                    }),
+            )
+            .with_tile(
+                self.tile
+                    .map(|(tile_x, tile_y)| emuella_j2k::TileSelection { tile_x, tile_y }),
+            )
+            .with_resolution(if self.discard_levels == 0 {
+                emuella_j2k::ResolutionLevel::Full
+            } else {
+                emuella_j2k::ResolutionLevel::Reduced {
+                    discard_levels: self.discard_levels,
+                }
+            })
+            .with_components(if self.components.is_empty() {
+                emuella_j2k::ComponentSelection::All
+            } else {
+                emuella_j2k::ComponentSelection::Indices(self.components.to_vec())
+            })
+            .with_max_quality_layers((self.max_quality_layers != 0).then_some(self.max_quality_layers))
+            .with_component_domain(if self.codestream_domain {
+                emuella_j2k::ComponentDomain::Codestream
+            } else {
+                emuella_j2k::ComponentDomain::Image
+            })
+            .with_limits(limits)
+    }
+}
+
+/// A multi-tile Part 1 codestream with odd origins, subsampling, the
+/// irreversible transforms, two layers, CPRL and 12- and 20-bit components.
+fn general_part1_fixture() -> GeneralFixture {
+    use emuella_j2k_codestream::general_part1_fixture::{SyntheticSpec, encode, synthetic_component};
+    let mut spec = SyntheticSpec::new(37, 29);
+    spec.image_origin = (3, 5);
+    spec.tile_origin = (1, 2);
+    spec.tile_size = Some((16, 12));
+    spec.irreversible = true;
+    spec.component_transform = true;
+    spec.layers = 2;
+    spec.progression = emuella_j2k_codestream::ProgressionOrder::Cprl;
+    spec.sampling = vec![(2, 1), (2, 1), (2, 1), (1, 3)];
+    let components = (0..4)
+        .map(|index| {
+            let (width, height) = spec.component_dimensions(index);
+            let (bits, signed) = if index == 3 { (20, true) } else { (12, false) };
+            synthetic_component(bits, signed, width, height, index as u32 + 1)
+        })
+        .collect::<Vec<_>>();
+    GeneralFixture {
+        name: "general-part1",
+        bytes: encode(&spec, &components),
+    }
+}
+
+/// An HTONLY HTJ2K codestream with tiles, precincts, SOP and EPH, PCRL, two
+/// layers, the reversible component transform and 10-bit components.
+fn general_ht_fixture() -> GeneralFixture {
+    use emuella_j2k_codestream::general_part1_fixture::{SyntheticSpec, encode, synthetic_component};
+    let mut spec = SyntheticSpec::new(23, 17);
+    spec.code_block_style = 0x40;
+    spec.tile_size = Some((8, 6));
+    spec.layers = 2;
+    spec.sop = true;
+    spec.eph = true;
+    spec.progression = emuella_j2k_codestream::ProgressionOrder::Pcrl;
+    spec.precincts = Some(vec![(3, 3), (3, 3), (4, 4)]);
+    spec.component_transform = true;
+    let components = (0..3)
+        .map(|index| {
+            let (width, height) = spec.component_dimensions(index);
+            synthetic_component(10, false, width, height, index as u32 + 11)
+        })
+        .collect::<Vec<_>>();
+    GeneralFixture {
+        name: "general-ht",
+        bytes: encode(&spec, &components),
+    }
+}
+
+pub fn general_fixtures() -> [GeneralFixture; 2] {
+    [general_part1_fixture(), general_ht_fixture()]
+}

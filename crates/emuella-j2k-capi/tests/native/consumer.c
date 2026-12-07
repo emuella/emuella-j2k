@@ -88,6 +88,27 @@ ASSERT_OFFSET(EmuellaJ2kDecodeComponentsRequestV0, discard_levels, 44);
 ASSERT_OFFSET(EmuellaJ2kDecodeComponentsRequestV0, collect_work, 45);
 ASSERT_OFFSET(EmuellaJ2kDecodeComponentsRequestV0, reserved_bytes, 46);
 
+ASSERT_LAYOUT(EmuellaJ2kGeneralDecodeRequestV0, 96, 8);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, struct_size, 0);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, abi_version, 8);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, reserved, 12);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, window, 16);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, discard_levels, 17);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, component_domain, 18);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, reserved_byte, 19);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, component_count, 20);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, max_quality_layers, 22);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, components, 24);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, x, 56);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, y, 60);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, width, 64);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, height, 68);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, tile_x, 72);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, tile_y, 76);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, max_threads, 80);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, reserved_word, 84);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeRequestV0, max_output_samples, 88);
+
 ASSERT_LAYOUT(EmuellaJ2kDecodeWorkV0, 176, 8);
 ASSERT_OFFSET(EmuellaJ2kDecodeWorkV0, struct_size, 0);
 ASSERT_OFFSET(EmuellaJ2kDecodeWorkV0, abi_version, 8);
@@ -114,6 +135,7 @@ ASSERT_OFFSET(EmuellaJ2kDecodeWorkV0, output_allocation_count, 160);
 ASSERT_OFFSET(EmuellaJ2kDecodeWorkV0, workspace_retained_heap_bytes, 168);
 
 #include "multi-component.h"
+#include "general.h"
 
 static const uint8_t CODESTREAM[] = {
     0xff, 0x4f, 0xff, 0x51, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
@@ -181,9 +203,10 @@ static void *decode_concurrently(void *opaque) {
 }
 
 int main(int argc, char **argv) {
-  assert(argc == 2);
+  assert(argc == 3);
   test_multi_component(argv[1], 0);
   test_multi_component(argv[1], 1);
+  test_general(argv[2]);
   assert(emuella_j2k_abi_version() == EMUELLA_J2K_ABI_VERSION);
   assert(strcmp(emuella_j2k_package_version(), "0.1.0") == 0);
   SourceContext source_context = {
