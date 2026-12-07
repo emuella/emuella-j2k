@@ -11332,16 +11332,16 @@ fn component_zero_route_component_info(
         return Ok(None);
     };
     if let Some(p0_08) = p0_08_heterogeneous_reversible_target_info(input, &metadata, options)? {
-        return Ok((p0_08 == *info)
+        return (p0_08 == *info)
             .then(|| {
                 part1_component_info_at_resolution(codestream_bytes, &options.components, None, 5)
             })
-            .transpose()?);
+            .transpose();
     }
     if let Some(p0_07) = p0_07_progression_change_target_info(input, &metadata, options)? {
-        return Ok((p0_07 == *info)
+        return (p0_07 == *info)
             .then(|| part1_component_info(codestream_bytes, &options.components, options.region))
-            .transpose()?);
+            .transpose();
     }
     Ok(None)
 }
