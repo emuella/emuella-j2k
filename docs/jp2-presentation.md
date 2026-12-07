@@ -219,7 +219,16 @@ channels and may name an application-defined colour (D.6.2 and D.6.3); neither
 is rendered. At most one opacity channel, associated with the whole image, is
 admitted (D.6.1), which the general presentation already renders. A JPH file
 that the native HTJ2K routes decode keeps its native route; the general
-presentation serves only JPH files those routes decline.
+presentation serves only JPH files those routes decline. A JP2 or JPH file
+wrapping a codestream of the native HTJ2K component-grid profile keeps that
+profile's `Unsupported` (`InputFormat`) refusal, since the profile decodes only
+a raw codestream.
+
+Classifying a JP2 or JPH file whose codestream the general path admits changes
+some reported refusals. A JPH file without `colr` reports `ColorModel` rather
+than a refusal of other header boxes. Partial requests for a wrapped HTJ2K
+codestream stay `Unsupported`, and `decode_partial`, `decode_partial_info` and
+`decode_partial_component_info` report the same feature.
 
 ### Resolution
 

@@ -116,7 +116,7 @@ pub(crate) fn for_request<'a>(
                 }
                 GeneralPart1Inspection::NotAttempted => {
                     let parsed = codestream::parse(bytes).map_err(map_codestream_error)?;
-                    presents(&container, &parsed)
+                    presents(&container, bytes, &parsed)
                         .then(|| admit_general_part1_codestream(bytes, &parsed))
                         .flatten()
                         .map(|admission| (parsed, admission))
@@ -152,7 +152,7 @@ pub(crate) fn classify_jp2(
     codestream_bytes: &[u8],
     parsed: &codestream::Codestream,
 ) -> GeneralPart1Inspection {
-    if !presents(container, parsed) {
+    if !presents(container, codestream_bytes, parsed) {
         return GeneralPart1Inspection::NotAttempted;
     }
     let Some(admission) = admit_general_part1_codestream(codestream_bytes, parsed) else {
@@ -172,12 +172,26 @@ pub(crate) fn classify_jp2(
 
 /// Whether the general presentation applies to a file's codestream: a Part 1
 /// codestream in a JP2 file, or an HTJ2K codestream in a JP2 or JPH file
-/// (ISO/IEC 15444-15:2019 D.5). The container parser already refuses a JPH
-/// file without an HTJ2K codestream.
-fn presents(container: &container::Container, parsed: &codestream::Codestream) -> bool {
+/// (ISO/IEC 15444-15:2019 D.5). Support classification already refuses a
+/// JPH file without an HTJ2K codestream as an unsupported input format.
+/// A wrapped codestream of the native HTJ2K component-grid profile keeps
+/// its established refusal: that route decodes only a raw codestream.
+fn presents(
+    container: &container::Container,
+    bytes: &[u8],
+    parsed: &codestream::Codestream,
+) -> bool {
     match parsed.kind {
         codestream::CodestreamKind::J2k => container.kind == container::ContainerKind::Jp2,
-        codestream::CodestreamKind::Htj2k => true,
+        #[cfg(feature = "std")]
+        codestream::CodestreamKind::Htj2k => {
+            !codestream::is_htj2k_native_component_grid_profile(bytes, parsed)
+        }
+        #[cfg(not(feature = "std"))]
+        codestream::CodestreamKind::Htj2k => {
+            let _ = bytes;
+            true
+        }
     }
 }
 
@@ -341,8 +355,9 @@ fn resolve_jp2(
                 // JPH lets several channels share one colour, as for a
                 // Bayer pattern placed by component registration
                 // (ISO/IEC 15444-15:2019 D.6.2); one rendered sample per
-                // colour cannot represent them.
-                (0, _) if colours[association - 1].is_some() => {
+                // colour cannot represent them. A repeated identical entry
+                // names no further channel.
+                (0, _) if colours[association - 1].is_some_and(|previous| previous != channel) => {
                     return Err(unsupported_presentation(
                         "several channels of one colour are not combined in rendered output; request component mode",
                     ));

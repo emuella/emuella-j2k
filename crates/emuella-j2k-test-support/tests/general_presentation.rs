@@ -1207,8 +1207,8 @@ fn jph_files_render_through_the_general_presentation() {
     let codestream = encode(&ht_spec(), std::slice::from_ref(&grey));
     let input = jph(&codestream, &[&grey], Some(17), &[]);
     renders(&input, ColorModel::Grayscale, &[direct(&grey)]);
-
-    // A JP2 file may carry an HTJ2K codestream too (15444-15 D.1).
+    // The container parser admits a JP2 file carrying an HTJ2K codestream;
+    // it renders as the JPH file does.
     let input = jp2(&codestream, &[&grey], 17, &[]);
     renders(&input, ColorModel::Grayscale, &[direct(&grey)]);
 }
@@ -1259,6 +1259,23 @@ fn shared_and_application_defined_colours_are_not_rendered() {
         assert!(matches!(error, J2kError::Unsupported { .. }), "{error:?}");
         decodes_components(&input, &refs);
     }
+    // A repeated identical entry names no second channel for the colour.
+    let three = refs[..3].to_vec();
+    let codestream = encode(&ht_spec(), &parts[..3]);
+    let definitions = [(0, 0, 3), (1, 0, 2), (2, 0, 1), (2, 0, 1)];
+    let input = jph(&codestream, &three, Some(16), &[cdef(&definitions)]);
+    renders(
+        &input,
+        ColorModel::Rgb,
+        &parts[..3].iter().rev().map(direct).collect::<Vec<_>>(),
+    );
+    let codestream = encode(&spec(), &parts[..3]);
+    let input = jp2(&codestream, &three, 16, &[cdef(&definitions)]);
+    renders(
+        &input,
+        ColorModel::Rgb,
+        &parts[..3].iter().rev().map(direct).collect::<Vec<_>>(),
+    );
 }
 
 /// `component` held on the image grid: each image sample takes the value of
