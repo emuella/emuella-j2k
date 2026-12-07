@@ -88,13 +88,25 @@ a tile does, a codestream-domain request for component zero is served by one
 of the named routes below that reconstruct component zero alone or return it
 before the inverse transform, or else by the general path at full or reduced
 resolution, which then skips the inverse RCT or ICT for every tile.
+For a raw HTJ2K codestream, a whole-image, full-resolution, planar
+codestream-domain request for component zero alone, without a quality-layer
+limit, is served by the two full-decode HTJ2K routes that return component
+zero before the inverse RCT: the
+[high-component native route](#high-component-native-output) and the native
+component grid with three transformed components
+(see [subsampled full native grids](#subsampled-full-native-grids)). The image,
+its descriptions and caller-owned output equal those of the full decode's
+explicit component-zero selection. Other HTJ2K inputs keep their partial
+routes.
 Codestream-domain requests for all components or for component one or two of
 such an input return `Unsupported` with `PartialDecodeMode`, because their
 transformed values can need one more bit than their signalled precision; so do
 the prepared Part 1 route and rendered partial output, which have no
-codestream-domain form.
-For the Part 4 conformance points this path serves, and the windowed
-alternative it does not, see the
+codestream-domain form. `emuella_j2k_core::component_domains_differ` reports
+whether the two domains differ for a component selection of a raw or wrapped
+JPEG 2000 or HTJ2K codestream.
+For the Part 4 conformance points this path serves, including the
+full-resolution windowed alternatives, see the
 [Part 1 J2K class results](testing.md#part-1-j2k-class-results).
 
 ## Classic Part 1 regional output with reversible MCT

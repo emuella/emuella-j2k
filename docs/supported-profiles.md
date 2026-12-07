@@ -22,7 +22,7 @@ inspection; see [JPH inspection](decoding-profiles.md#jph-inspection) and the
 | Input and request | Supported output to start with | Exact contract |
 |---|---|---|
 | Classic Part 1 raw J2K or JP2, selected full-image requests | Rendered greyscale/RGB or native components, according to format and admission | [Native planes](native-planes.md), [precision](part1-precision.md), [decoder profiles](decoding-profiles.md) |
-| Other raw classic Part 1 J2K inside the general envelope (any tile grid, tile-parts, origin and sampling, 1- to 32-bit precision, reversible 5/3 or irreversible 9/7 with RCT or ICT, main- and tile-header COD/COC/QCD/QCC/POC, PPM/PPT, any progression, precincts, layers, SOP/EPH, code-block style) | Full-image native components, and whole-image native components at full or reduced resolution through `decode_partial`, in the image or codestream component domain | [General Part 1 component decode](decoding-profiles.md#general-part-1-component-decode), [design](general-part1-decode.md) |
+| Other raw classic Part 1 J2K inside the general envelope (any tile grid, tile-parts, origin and sampling, 1- to 32-bit precision, reversible 5/3 or irreversible 9/7 with RCT or ICT, main- and tile-header COD/COC/QCD/QCC/POC, PPM/PPT, any progression, precincts, layers, SOP/EPH, code-block style) | Full-image native components, and native components of the whole image, a region or a tile at full or reduced resolution, with an optional quality-layer limit, through `decode_partial`, in the image or codestream component domain | [General Part 1 component decode](decoding-profiles.md#general-part-1-component-decode), [design](general-part1-decode.md) |
 | JP2 with selected palette, mapping, channel order or straight alpha | Full rendered U8 greyscale, RGB or RGBA in either layout | [JP2 presentation](jp2-presentation.md) |
 | JP2 with selected direct higher-precision greyscale or direct sYCC | Bounded rendered projection with format-specific geometry and output limits | [High-precision greyscale](architecture.md#direct-high-precision-jp2-greyscale-projection), [sYCC](architecture.md#bounded-full-frame-and-partial-sycc-projection) |
 | Classic Part 1 positioned source with selected regions, including a bounded reversible MCT route | Requested native components with their source geometry; no general rendered region promise | [Decoder profiles](decoding-profiles.md#classic-part-1-regional-output-with-reversible-mct), [source index](part1-source-index.md) |
@@ -66,10 +66,12 @@ Focused contracts retain their own resource bounds and qualification links.
 Those observations are scoped to their named revisions and inputs; they do
 not widen the supported operation table above. Decoded-pixel conformance
 is claimed for the Part 4 (ISO/IEC 15444-4:2024) J2K records of Class 0
-Profile 0 (16 records), Class 0 Profile 1 (7 records, with the P1.04 choice
-group passing through its three-level reduced alternative), Class 1 Profile 0
+Profile 0 (16 records), Class 0 Profile 1 (7 records), Class 1 Profile 0
 (35 records), Class 1 Profile 1 (17 records) and the three J2K records of
 Class 1HF Profile 1, on suite revision 23 at the codec and catalogue
 revisions the [Part 1 J2K class results](testing.md#part-1-j2k-class-results)
-name. HTJ2K records, the P1.04 full-resolution windowed alternative and
-general-path partial regions, tiles and layer limits are not claimed.
+name. The P1.04 choice group passes through its three-level reduced
+alternative at the P4 increment 1 revisions, and the P0.03, P0.15 and P1.04
+choice groups pass through their full-resolution windowed alternatives on the
+general Part 1 path at the P4 increment 2 revisions. HTJ2K records are not
+claimed.
