@@ -59,10 +59,9 @@ mod tests {
         let bytes = codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap();
         let options = request();
         let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
-        assert!(matches!(
-            metadata.support,
-            SupportStatus::Unsupported { .. }
-        ));
+        // The general Part 1 path decodes the whole codestream in component
+        // mode, so support classification reports it as supported.
+        assert!(matches!(metadata.support, SupportStatus::Supported));
         let shape = decode_shape(&bytes, &options).unwrap();
         assert_eq!(
             (shape.codestream_components, shape.output_components),
@@ -104,11 +103,12 @@ mod tests {
                 resolution,
                 ..PartialDecodeOptions::default()
             };
-            assert!(decode_partial_info(&bytes, &partial).is_err());
-            assert!(decode_partial_component_info(&bytes, &partial).is_err());
-            assert!(decode_partial(&bytes, &partial).is_err());
+            // The general Part 1 path serves single-component partial
+            // requests that the native route declines.
+            assert!(crate::general_part1_serves_partial(&bytes, &partial));
         }
-        for other in [
+        let mut served = Vec::new();
+        for (index, other) in [
             DecodeOptions::default(),
             DecodeOptions {
                 requested_components: ComponentSelection::Indices(vec![256]),
@@ -126,10 +126,19 @@ mod tests {
                 allow_best_effort_backend_decode: true,
                 ..options.clone()
             },
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // The general Part 1 path serves some component-mode neighbours.
+            if crate::general_part1_serves_decode(&bytes, &other) {
+                served.push(index);
+                continue;
+            }
             assert!(decode_shape(&bytes, &other).is_err());
             assert!(super::super::decode(&bytes, &other).is_err());
         }
+        assert_eq!(served, [1, 3]);
         let mut jph = Vec::new();
         write_jph_encode_output(metadata.image.as_ref().unwrap(), &bytes, &mut jph).unwrap();
         rejects.push(jph);

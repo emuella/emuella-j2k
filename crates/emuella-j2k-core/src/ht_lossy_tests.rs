@@ -705,19 +705,37 @@ fn lossy_ht_neighbour_support_shape_and_caller_admission_agree() {
         variants.push(bytes);
     }
     variants.push(raw[..raw.len() - 1].to_vec());
-    for bytes in variants {
+    // The general Part 1 path admits some raw neighbours for component
+    // decoding; wrapped neighbours stay unsupported.
+    let mut supported = Vec::new();
+    let mut general = Vec::new();
+    let mut refused_data = Vec::new();
+    for (index, bytes) in variants.into_iter().enumerate() {
         for input in [&bytes, &wrapped(&bytes, 8, 3)] {
-            if let Ok(metadata) = inspect(input, &InspectOptions::default()) {
-                assert!(!matches!(metadata.support, SupportStatus::Supported));
+            if let Ok(metadata) = inspect(input, &InspectOptions::default())
+                && matches!(metadata.support, SupportStatus::Supported)
+            {
+                assert!(core::ptr::eq(input, &bytes));
+                supported.push(index);
             }
             for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
                 let opts = options(layout);
+                if crate::general_part1_serves_decode(input, &opts) {
+                    general.push(index);
+                    continue;
+                }
+                if crate::general_part1_refuses_decode_data(input, &opts) {
+                    refused_data.push(index);
+                    continue;
+                }
                 assert!(decode_shape(input, &opts).is_err());
                 assert!(decode(input, &opts).is_err());
                 assert_caller(input, &decode(&raw, &opts).unwrap(), true);
             }
         }
     }
+    assert_eq!(supported, [0, 2, 3, 4, 5]);
+    assert_eq!((general, refused_data), (vec![0, 0, 4], vec![2, 2, 3, 3]));
     let image = decode(&raw, &options(ComponentLayout::Interleaved)).unwrap();
     let mut wrong_info = image.info.clone();
     wrong_info.width -= 1;
@@ -1279,8 +1297,8 @@ fn lossy_ht_spatial_public_rejects_geometry_layout_and_profile_neighbours() {
     let parsed = codestream::parse(&raw).unwrap();
     let mut signed = raw.clone();
     signed[42] |= 0x80;
-    assert!(decode_partial_info(&signed, &admitted).is_err());
-    assert!(decode_partial(&signed, &admitted).is_err());
+    // The general Part 1 path serves the signed neighbour.
+    assert!(crate::general_part1_serves_partial(&signed, &admitted));
     let cod = parsed
         .markers
         .iter()
@@ -1293,6 +1311,10 @@ fn lossy_ht_spatial_public_rejects_geometry_layout_and_profile_neighbours() {
         .find(|marker| marker.marker == codestream::Marker::Qcd)
         .unwrap()
         .offset;
+    // The general Part 1 path serves some of these neighbours and refuses
+    // the data of others, named by their offset from COD.
+    let mut served = Vec::new();
+    let mut refused_data = Vec::new();
     for (offset, value) in [
         (cod + 8, 1),
         (cod + 9, 1),
@@ -1303,9 +1325,18 @@ fn lossy_ht_spatial_public_rejects_geometry_layout_and_profile_neighbours() {
     ] {
         let mut neighbour = raw.clone();
         neighbour[offset] = value;
+        if crate::general_part1_serves_partial(&neighbour, &admitted) {
+            served.push(offset - cod);
+            continue;
+        }
+        if crate::general_part1_refuses_partial_data(&neighbour, &admitted) {
+            refused_data.push(offset - cod);
+            continue;
+        }
         assert!(decode_partial_info(&neighbour, &admitted).is_err());
         assert!(decode_partial(&neighbour, &admitted).is_err());
     }
+    assert_eq!((served, refused_data), (vec![], vec![10, 18]));
 
     // Target validation, including final extent and stride, precedes all
     // publication and preserves active bytes plus trailing storage.
@@ -1592,8 +1623,8 @@ fn lossy_ht_u16_greyscale_reduced_rejects_neighbours_atomically() {
 
     let mut signed = raw.clone();
     signed[42] |= 0x80;
-    assert!(decode_partial_info(&signed, &admitted).is_err());
-    assert_atomic_rejection(&signed, &admitted, &info);
+    // The general Part 1 path serves the signed neighbour.
+    assert!(crate::general_part1_serves_partial(&signed, &admitted));
     let parsed = codestream::parse(&raw).unwrap();
     assert!(decode(&raw, &DecodeOptions::default()).is_err());
     let cod = parsed
@@ -1638,11 +1669,25 @@ fn lossy_ht_u16_greyscale_reduced_rejects_neighbours_atomically() {
     extra_layer[cod + 6] = 0;
     extra_layer[cod + 7] = 2;
     neighbours.push(extra_layer);
-    for neighbour in neighbours {
+    // The general Part 1 path serves some of these neighbours and refuses
+    // the data of others; caller output stays atomic either way.
+    let mut served = Vec::new();
+    let mut refused_data = Vec::new();
+    for (index, neighbour) in neighbours.into_iter().enumerate() {
+        if crate::general_part1_serves_partial(&neighbour, &admitted) {
+            served.push(index);
+            continue;
+        }
+        if crate::general_part1_refuses_partial_data(&neighbour, &admitted) {
+            assert_atomic_rejection(&neighbour, &admitted, &info);
+            refused_data.push(index);
+            continue;
+        }
         assert!(decode_partial_info(&neighbour, &admitted).is_err());
         assert!(decode_partial(&neighbour, &admitted).is_err());
         assert_atomic_rejection(&neighbour, &admitted, &info);
     }
+    assert_eq!((served, refused_data), (vec![5], vec![1, 4, 6, 7]));
     let sod = raw
         .windows(2)
         .position(|bytes| bytes == codestream::Marker::Sod.code().to_be_bytes())

@@ -752,7 +752,7 @@ mod htj2k_codestream_component_zero_tests {
     /// The codestream-domain partial request for component zero returns what
     /// the full decoder's HTJ2K route returns for an explicit component-zero
     /// selection, with agreeing descriptions and caller-owned output.
-    fn assert_served_as_full_component_zero(bytes: &[u8]) {
+    fn assert_served_as_full_component_zero(bytes: &[u8]) -> Vec<bool> {
         assert!(component_domains_differ(bytes, &ComponentSelection::Indices(vec![0])).unwrap());
         let full = DecodeOptions {
             mode: DecodeMode::Components,
@@ -803,20 +803,27 @@ mod htj2k_codestream_component_zero_tests {
             assert_eq!(&actual[..row], expected);
             assert!(actual[row..].iter().all(|byte| *byte == 0x5a));
         }
-        // Every other codestream-domain shape stays outside this route.
-        for other in [
+        // Every other codestream-domain shape stays outside this route. The
+        // general Part 1 path may serve it instead; the caller names which.
+        [
             options.clone().with_components(ComponentSelection::All),
             options.clone().with_max_quality_layers(Some(1)),
-        ] {
-            assert!(decode_partial(bytes, &other).is_err());
-        }
+        ]
+        .iter()
+        .map(|other| {
+            general_part1_serves_partial(bytes, other) || {
+                assert!(decode_partial(bytes, other).is_err());
+                false
+            }
+        })
+        .collect()
     }
 
     #[test]
     fn native_mct_grid_serves_codestream_component_zero() {
         let bytes = codestream::encode_htj2k_native_mct_grid_test_fixture((31, 23), (0, 0), (4, 3))
             .unwrap();
-        assert_served_as_full_component_zero(&bytes);
+        assert_eq!(assert_served_as_full_component_zero(&bytes), [false, false]);
         // The image domain keeps its previous answer.
         let image_domain =
             codestream_component_zero().with_component_domain(ComponentDomain::Image);
@@ -826,7 +833,7 @@ mod htj2k_codestream_component_zero_tests {
     #[test]
     fn high_component_route_serves_codestream_component_zero() {
         let bytes = codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap();
-        assert_served_as_full_component_zero(&bytes);
+        assert_eq!(assert_served_as_full_component_zero(&bytes), [false, true]);
         // Components the transformation does not couple coincide in both
         // domains.
         assert!(!component_domains_differ(&bytes, &ComponentSelection::Indices(vec![3])).unwrap());
@@ -1247,13 +1254,9 @@ mod htj2k_reduced_component_tests {
             inspected.codestream.as_ref().unwrap().transform,
             Some(WaveletTransform::Irreversible97)
         );
-        assert!(matches!(
-            inspected.support,
-            SupportStatus::Unsupported {
-                feature: UnsupportedFeature::WaveletTransform,
-                ..
-            }
-        ));
+        // The general Part 1 path decodes the whole codestream in component
+        // mode, so support classification reports it as supported.
+        assert!(matches!(inspected.support, SupportStatus::Supported));
         let info = decode_partial_info(&input, &options).unwrap();
         assert_eq!((info.width, info.height, info.components), (5, 10, 1));
         assert_eq!(info.sample_format, SampleFormat::U8);
@@ -1326,10 +1329,9 @@ mod htj2k_reduced_component_tests {
             );
         }
         let metadata = inspect(&input, &InspectOptions::default()).unwrap();
-        assert!(matches!(
-            metadata.support,
-            SupportStatus::Unsupported { .. }
-        ));
+        // The general Part 1 path decodes the whole codestream in component
+        // mode, so support classification reports it as supported.
+        assert!(matches!(metadata.support, SupportStatus::Supported));
         assert!(decode(&input, &DecodeOptions::default()).is_err());
         let parsed = codestream::parse(&input).unwrap();
         let offset = |kind| {
@@ -1420,7 +1422,10 @@ mod htj2k_reduced_component_tests {
         };
         assert!(decode_partial_into(&entropy, &mut target, &request).is_err());
         assert!(caller.iter().all(|&value| value == 0xa6));
-        for neighbour in [
+        // The general Part 1 path serves some raw codestream neighbours that the
+        // native routes decline; every other neighbour stays refused.
+        let mut served = Vec::new();
+        for (index, neighbour) in [
             PartialDecodeOptions {
                 resolution: ResolutionLevel::Reduced { discard_levels: 4 },
                 ..request.clone()
@@ -1457,10 +1462,18 @@ mod htj2k_reduced_component_tests {
                 }),
                 ..request.clone()
             },
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if general_part1_serves_partial(&input, &neighbour) {
+                served.push(index);
+                continue;
+            }
             assert!(decode_partial_info(&input, &neighbour).is_err());
             assert!(decode_partial(&input, &neighbour).is_err());
         }
+        assert_eq!(served, [0, 1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
@@ -1483,10 +1496,9 @@ mod htj2k_reduced_component_tests {
             panic!("expected planar output");
         };
         let metadata = inspect(&input, &InspectOptions::default()).unwrap();
-        assert!(matches!(
-            metadata.support,
-            SupportStatus::Unsupported { .. }
-        ));
+        // The general Part 1 path decodes the whole codestream in component
+        // mode, so support classification reports it as supported.
+        assert!(matches!(metadata.support, SupportStatus::Supported));
         assert!(decode(&input, &DecodeOptions::default()).is_err());
         let mut caller = vec![0xa6; 23 * 18];
         {
@@ -1555,7 +1567,10 @@ mod htj2k_reduced_component_tests {
             assert!(decode_partial_into(&bytes, &mut target, &admitted).is_err());
             assert!(caller.iter().all(|value| *value == 0xa6));
         }
-        for request in [
+        // The general Part 1 path serves some raw codestream neighbours that the
+        // native routes decline; every other neighbour stays refused.
+        let mut served = Vec::new();
+        for (index, request) in [
             options(),
             PartialDecodeOptions {
                 resolution: ResolutionLevel::Reduced { discard_levels: 4 },
@@ -1593,10 +1608,18 @@ mod htj2k_reduced_component_tests {
                 }),
                 ..admitted.clone()
             },
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if general_part1_serves_partial(&input, &request) {
+                served.push(index);
+                continue;
+            }
             assert!(decode_partial_info(&input, &request).is_err());
             assert!(decode_partial(&input, &request).is_err());
         }
+        assert_eq!(served, [1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[test]
@@ -1639,10 +1662,9 @@ mod htj2k_reduced_component_tests {
             );
         }
         let metadata = inspect(&input, &InspectOptions::default()).unwrap();
-        assert!(matches!(
-            metadata.support,
-            SupportStatus::Unsupported { .. }
-        ));
+        // The general Part 1 path decodes the whole codestream in component
+        // mode, so support classification reports it as supported.
+        assert!(matches!(metadata.support, SupportStatus::Supported));
         assert!(decode(&input, &DecodeOptions::default()).is_err());
         let parsed = codestream::parse(&input).unwrap();
         let offset = |kind| {
@@ -1750,7 +1772,10 @@ mod htj2k_reduced_component_tests {
         };
         assert!(decode_partial_into(&entropy, &mut target, &request).is_err());
         assert!(caller.iter().all(|&value| value == 0xa6));
-        for neighbour in [
+        // The general Part 1 path serves some raw codestream neighbours that the
+        // native routes decline; every other neighbour stays refused.
+        let mut served = Vec::new();
+        for (index, neighbour) in [
             PartialDecodeOptions {
                 resolution: ResolutionLevel::Reduced { discard_levels: 2 },
                 ..request.clone()
@@ -1791,10 +1816,18 @@ mod htj2k_reduced_component_tests {
                 }),
                 ..request.clone()
             },
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if general_part1_serves_partial(&input, &neighbour) {
+                served.push(index);
+                continue;
+            }
             assert!(decode_partial_info(&input, &neighbour).is_err());
             assert!(decode_partial(&input, &neighbour).is_err());
         }
+        assert_eq!(served, [2, 3, 4, 5, 6, 7]);
     }
 
     #[test]
@@ -1841,10 +1874,9 @@ mod htj2k_reduced_component_tests {
             );
         }
         let metadata = inspect(&input, &InspectOptions::default()).unwrap();
-        assert!(matches!(
-            metadata.support,
-            SupportStatus::Unsupported { .. }
-        ));
+        // The general Part 1 path decodes the whole codestream in component
+        // mode, so support classification reports it as supported.
+        assert!(matches!(metadata.support, SupportStatus::Supported));
         assert!(decode(&input, &DecodeOptions::default()).is_err());
         let c = codestream::parse(&input).unwrap();
         let at = |kind| c.markers.iter().find(|m| m.marker == kind).unwrap().offset;
@@ -1916,7 +1948,11 @@ mod htj2k_reduced_component_tests {
             .is_err()
         );
         assert!(caller.iter().all(|&v| v == 0xa6));
-        for neighbour in [
+        // The general Part 1 path serves some raw codestream neighbours that the
+        // native routes decline; every other neighbour stays refused.
+        let mut served = Vec::new();
+        let mut refused_data = Vec::new();
+        for (index, neighbour) in [
             PartialDecodeOptions {
                 resolution: ResolutionLevel::Full,
                 ..request.clone()
@@ -1957,10 +1993,22 @@ mod htj2k_reduced_component_tests {
                 }),
                 ..request.clone()
             },
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if general_part1_serves_partial(&input, &neighbour) {
+                served.push(index);
+                continue;
+            }
+            if general_part1_refuses_partial_data(&input, &neighbour) {
+                refused_data.push(index);
+                continue;
+            }
             assert!(decode_partial_info(&input, &neighbour).is_err());
             assert!(decode_partial(&input, &neighbour).is_err());
         }
+        assert_eq!((served, refused_data), (vec![0, 3, 4, 5, 6, 7], vec![2]));
         let multiple = codestream::encode_htj2k_reduced_roi_multiple_set_test_fixture().unwrap();
         let parsed = codestream::parse(&multiple).unwrap();
         let cap = parsed
@@ -2151,13 +2199,21 @@ mod htj2k_reduced_component_tests {
                 ..admitted.clone()
             },
         ];
-        for request in rejected {
+        // The general Part 1 path serves some raw codestream neighbours that the
+        // native routes decline; every other neighbour stays refused.
+        let mut served = Vec::new();
+        for (index, request) in rejected.into_iter().enumerate() {
+            if general_part1_serves_partial(&input, &request) {
+                served.push(index);
+                continue;
+            }
             assert!(
                 decode_partial(&input, &request).is_err(),
                 "nearby request was admitted"
             );
             assert!(decode_partial_info(&input, &request).is_err());
         }
+        assert_eq!(served, [0, 1, 2, 3, 4, 5, 6, 7]);
 
         let marker_offset = |bytes: &[u8], marker: codestream::Marker| {
             codestream::parse(bytes)
@@ -7367,7 +7423,7 @@ fn decode_impl_routed(
         return Ok((image, DecodeRoute::Jp2Sycc420));
     }
     #[cfg(feature = "std")]
-    if let Some(image) = decode_algorithmic_htj2k(input, &metadata, options)? {
+    if let Some(image) = decode_algorithmic_htj2k(input, &metadata, options, &general)? {
         return Ok((image, DecodeRoute::AlgorithmicHtj2k));
     }
     if let Some(image) =
@@ -7407,7 +7463,7 @@ fn decode_general_part1(
     options: &DecodeOptions,
     general: GeneralPart1Inspection,
 ) -> Result<Option<Image>> {
-    if metadata.format != InputFormat::J2kCodestream || options.mode != DecodeMode::Components {
+    if !general_part1_serves_format(metadata, &general) || options.mode != DecodeMode::Components {
         return Ok(None);
     }
     // Inspection, which every decode runs first, usually resolved the
@@ -7436,10 +7492,24 @@ fn general_part1_component_decode_is_available(
     options: &DecodeOptions,
     general: &GeneralPart1Inspection,
 ) -> Result<bool> {
-    if metadata.format != InputFormat::J2kCodestream || options.mode != DecodeMode::Components {
+    if !general_part1_serves_format(metadata, general) || options.mode != DecodeMode::Components {
         return Ok(false);
     }
     general.admits(input)
+}
+
+/// Whether the general Part 1 path may serve `metadata`'s input: any raw
+/// Part 1 codestream, and a raw HTJ2K codestream only when support
+/// classification admitted it after every native HTJ2K route refused it.
+fn general_part1_serves_format(metadata: &Metadata, general: &GeneralPart1Inspection) -> bool {
+    metadata.format == InputFormat::J2kCodestream || general_part1_admitted_htj2k(metadata, general)
+}
+
+/// Whether support classification handed a raw HTJ2K codestream to the
+/// general Part 1 path.
+fn general_part1_admitted_htj2k(metadata: &Metadata, general: &GeneralPart1Inspection) -> bool {
+    metadata.format == InputFormat::Htj2kCodestream
+        && matches!(general, GeneralPart1Inspection::Admitted(_))
 }
 
 /// Decode the supported algorithmic HTJ2K profile with caller-retained block
@@ -7460,7 +7530,7 @@ pub fn decode_htj2k_with_workspace(
             remaining: 0,
         });
     }
-    let metadata = inspect(input, &InspectOptions::default())?;
+    let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     enforce_decode_limits(input, &metadata, options)?;
     let native_component_grid =
         validate_htj2k_native_component_grid_request(input, &metadata, options)?;
@@ -7478,7 +7548,7 @@ pub fn decode_htj2k_with_workspace(
     validate_max_quality_layers(options.mode, options.max_quality_layers)?;
     validate_max_quality_layer_profile(input, &metadata, options)?;
     reject_unsupported_rendered_projection(input, &metadata, options)?;
-    decode_algorithmic_htj2k_with_workspace(input, &metadata, options, workspace)
+    decode_algorithmic_htj2k_with_workspace(input, &metadata, options, &general, workspace)
 }
 
 /// Run the real HTJ2K cleanup-output prefix parser for an admitted algorithmic
@@ -9496,6 +9566,54 @@ pub fn decode_partial(input: &[u8], options: &PartialDecodeOptions) -> Result<Im
     decode_partial_routed(input, options).map(|(image, _)| image)
 }
 
+/// Whether the general Part 1 path serves a partial request, checking that
+/// its description agrees with the image. Tests of the native HTJ2K routes
+/// use it to separate the neighbours that the general path now serves from
+/// those that every route still refuses.
+#[cfg(test)]
+fn general_part1_serves_partial(input: &[u8], options: &PartialDecodeOptions) -> bool {
+    let Ok((image, route)) = decode_partial_routed(input, options) else {
+        return false;
+    };
+    assert_eq!(route, DecodeRoute::GeneralPart1, "{options:?}");
+    assert_eq!(decode_partial_info(input, options).unwrap(), image.info);
+    true
+}
+
+/// Whether the general Part 1 path serves a whole-image request, checking
+/// that the decoded shape agrees with the image. Tests of the native HTJ2K
+/// routes use it as [`general_part1_serves_partial`] is used for partial
+/// requests.
+#[cfg(test)]
+fn general_part1_serves_decode(input: &[u8], options: &DecodeOptions) -> bool {
+    let Ok((image, route)) = decode_with_route(input, options) else {
+        return false;
+    };
+    assert_eq!(route, DecodeRoute::GeneralPart1, "{options:?}");
+    let shape = decode_shape(input, options).unwrap();
+    assert_eq!(shape.image_info().unwrap(), image.info);
+    true
+}
+
+/// Whether the general Part 1 path admits a partial request from its headers
+/// but refuses its damaged data with a typed error. The headers describe the
+/// request, so only decoding can find the damage.
+#[cfg(test)]
+fn general_part1_refuses_partial_data(input: &[u8], options: &PartialDecodeOptions) -> bool {
+    decode_partial_info(input, options).is_ok()
+        && matches!(
+            decode_partial(input, options),
+            Err(J2kError::InvalidInput { .. })
+        )
+}
+
+/// [`general_part1_refuses_partial_data`] for whole-image requests.
+#[cfg(test)]
+fn general_part1_refuses_decode_data(input: &[u8], options: &DecodeOptions) -> bool {
+    decode_shape(input, options).is_ok()
+        && matches!(decode(input, options), Err(J2kError::InvalidInput { .. }))
+}
+
 /// [`decode_partial`] that also names the route that produced the image:
 /// [`DecodeRoute::GeneralPart1`] for the general Part 1 path and
 /// [`DecodeRoute::ProfileScoped`] for every other partial route.
@@ -9800,7 +9918,7 @@ fn plan_general_part1_partial(
     options: &PartialDecodeOptions,
     general: GeneralPart1Inspection,
 ) -> Result<Option<GeneralPart1Partial>> {
-    if metadata.format != InputFormat::J2kCodestream || options.max_quality_layers == Some(0) {
+    if !general_part1_serves_format(metadata, &general) || options.max_quality_layers == Some(0) {
         return Ok(None);
     }
     let Some((parsed, admission)) = general.into_admitted(input)? else {
@@ -14865,13 +14983,25 @@ fn support_from_codestream_with_general(
         if codestream::ht_lossy::is_profile(bytes, codestream) {
             return SupportStatus::Supported;
         }
-        return match codestream::htj2k_lossless_profile_unsupported_construct(bytes, codestream) {
-            None => SupportStatus::Supported,
-            Some((construct, detail)) => SupportStatus::Unsupported {
-                feature: unsupported_feature_from_construct(construct),
-                detail,
-            },
-        };
+        let native =
+            match codestream::htj2k_lossless_profile_unsupported_construct(bytes, codestream) {
+                None => return SupportStatus::Supported,
+                Some((construct, detail)) => SupportStatus::Unsupported {
+                    feature: unsupported_feature_from_construct(construct),
+                    detail,
+                },
+            };
+        // The general Part 1 path decodes raw HTONLY codestreams in component
+        // mode once every native HTJ2K route has refused them.
+        if raw_codestream {
+            let admission = admit_general_part1_codestream(bytes, codestream);
+            let admitted = admission.is_some();
+            *general = Some(admission);
+            if admitted {
+                return SupportStatus::Supported;
+            }
+        }
+        return native;
     }
 
     if codestream.kind == codestream::CodestreamKind::J2k
@@ -14916,22 +15046,29 @@ fn decode_algorithmic_htj2k(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
+    general: &GeneralPart1Inspection,
 ) -> Result<Option<Image>> {
     let mut workspace = Htj2kDecodeWorkspace::new();
-    decode_algorithmic_htj2k_with_workspace(input, metadata, options, &mut workspace)
+    decode_algorithmic_htj2k_with_workspace(input, metadata, options, general, &mut workspace)
 }
 
+/// The native HTJ2K routes. A codestream that support classification
+/// handed to the general Part 1 path, because every native route refused
+/// it, is left to that path.
 #[cfg(feature = "std")]
 fn decode_algorithmic_htj2k_with_workspace(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
+    general: &GeneralPart1Inspection,
     workspace: &mut Htj2kDecodeWorkspace,
 ) -> Result<Option<Image>> {
     if let Some(image) = ht_high_component::decode(input, options, workspace)? {
         return Ok(Some(image));
     }
-    if !matches!(metadata.support, SupportStatus::Supported) {
+    if !matches!(metadata.support, SupportStatus::Supported)
+        || general_part1_admitted_htj2k(metadata, general)
+    {
         return Ok(None);
     }
     let Some(codestream_bytes) = primary_htj2k_codestream_bytes(input, metadata)? else {
@@ -15409,14 +15546,20 @@ fn requested_component_indices(
 }
 
 /// As [`requested_component_indices`], counting the components of a raw
-/// Part 1 codestream from SIZ when inspection reports no single image
-/// description because its components differ in precision or signedness.
+/// Part 1 or HTJ2K codestream from SIZ when inspection reports no single
+/// image description because its components differ in precision or
+/// signedness.
 fn requested_codestream_component_indices(
     input: &[u8],
     metadata: &Metadata,
     components: &ComponentSelection,
 ) -> Result<Vec<u16>> {
-    if metadata.image.is_none() && metadata.format == InputFormat::J2kCodestream {
+    if metadata.image.is_none()
+        && matches!(
+            metadata.format,
+            InputFormat::J2kCodestream | InputFormat::Htj2kCodestream
+        )
+    {
         let parsed = codestream::parse(input).map_err(map_codestream_error)?;
         return component_indices_within(parsed.siz.component_count(), components);
     }
@@ -20833,14 +20976,26 @@ mod effective_coding_style_tests {
             .position(|bytes| bytes == [0xff, 0x50])
             .unwrap();
         actual_multiple_sets[cap + 8..cap + 10].copy_from_slice(&0x2000_u16.to_be_bytes());
+        // Every native route refuses multiple effective HT sets. The general
+        // Part 1 path admits the codestream from its headers, then refuses
+        // its data: the repeated set places its cleanup pass one bit-plane
+        // below the sub-band's least significant bit-plane (ISO/IEC 15444-15
+        // B.3; ISO/IEC 15444-1 E.1).
         assert!(matches!(
             inspect(&actual_multiple_sets, &InspectOptions::default())
                 .unwrap()
                 .support,
-            SupportStatus::Unsupported {
-                feature: UnsupportedFeature::EntropyCoder,
-                ref detail,
-            } if detail.contains("multiple effective HT coding sets")
+            SupportStatus::Supported
+        ));
+        assert!(matches!(
+            decode(
+                &actual_multiple_sets,
+                &DecodeOptions {
+                    mode: DecodeMode::Components,
+                    ..DecodeOptions::default()
+                },
+            ),
+            Err(J2kError::InvalidInput { .. })
         ));
         let mut multiple_set_samples =
             vec![0x7b; usize::try_from(info.width * info.height).unwrap()];
@@ -20858,10 +21013,11 @@ mod effective_coding_style_tests {
                 info: &info,
                 planes: &mut planes,
             };
+            // The general Part 1 path serves component mode only.
             assert!(matches!(
                 decode_into(&actual_multiple_sets, &mut target, &decode_options),
                 Err(J2kError::Unsupported {
-                    feature: UnsupportedFeature::EntropyCoder,
+                    feature: UnsupportedFeature::InputFormat,
                     ..
                 })
             ));
@@ -20881,19 +21037,29 @@ mod effective_coding_style_tests {
             .position(|bytes| bytes == [0xff, 0x50])
             .unwrap();
         empty_second_multiht[cap + 8..cap + 10].copy_from_slice(&0x2000_u16.to_be_bytes());
+        // Every native route refuses multiple HT sets. The general Part 1
+        // path decodes the last set with a non-empty cleanup segment, here
+        // the first (ISO/IEC 15444-15 B.3), in component mode only.
         assert!(matches!(
             inspect(&empty_second_multiht, &InspectOptions::default())
                 .unwrap()
                 .support,
-            SupportStatus::Unsupported {
-                feature: UnsupportedFeature::EntropyCoder,
-                ref detail,
-            } if detail.contains("multiple effective HT coding sets")
+            SupportStatus::Supported
         ));
+        let general = decode(
+            &empty_second_multiht,
+            &DecodeOptions {
+                mode: DecodeMode::Components,
+                ..DecodeOptions::default()
+            },
+        )
+        .unwrap();
+        // The fixture codes the ramp 0 to 63 over 8 by 8 samples.
+        assert_eq!(general.data, ImageData::Planes(vec![(0_u8..64).collect()]));
         assert!(matches!(
             decode(&empty_second_multiht, &decode_options),
             Err(J2kError::Unsupported {
-                feature: UnsupportedFeature::EntropyCoder,
+                feature: UnsupportedFeature::InputFormat,
                 ..
             })
         ));
@@ -20916,7 +21082,7 @@ mod effective_coding_style_tests {
             assert!(matches!(
                 decode_into(&empty_second_multiht, &mut target, &decode_options),
                 Err(J2kError::Unsupported {
-                    feature: UnsupportedFeature::EntropyCoder,
+                    feature: UnsupportedFeature::InputFormat,
                     ..
                 })
             ));
@@ -20997,20 +21163,52 @@ mod effective_coding_style_tests {
 
         let multitile_decomposition = multitile_fixture(1, 1);
         assert!(matches!(
-            inspect(&multitile_decomposition, &InspectOptions::default())
-                .unwrap()
-                .support,
+            support_from_codestream(
+                &codestream::parse(&multitile_decomposition).unwrap(),
+                Some(&multitile_decomposition),
+                false
+            ),
             SupportStatus::Unsupported {
                 feature: UnsupportedFeature::WaveletTransform,
                 ref detail,
             } if detail.contains("multi-tile HTJ2K lossless decode requires zero decomposition")
         ));
+        // The general Part 1 path admits the edited headers, then refuses the
+        // data, which was coded for zero decomposition levels.
+        let components = DecodeOptions {
+            mode: DecodeMode::Components,
+            ..DecodeOptions::default()
+        };
+        assert!(matches!(
+            inspect(&multitile_decomposition, &InspectOptions::default())
+                .unwrap()
+                .support,
+            SupportStatus::Supported
+        ));
+        assert!(matches!(
+            decode(&multitile_decomposition, &components),
+            Err(J2kError::InvalidInput { .. })
+        ));
 
         let unspecified_tile_part_count = multitile_fixture(0, 0);
+        // Part 1 permits an unspecified tile-part count (A.4.2), so the
+        // general Part 1 path decodes what the native route refuses.
         assert!(matches!(
             inspect(&unspecified_tile_part_count, &InspectOptions::default())
                 .unwrap()
                 .support,
+            SupportStatus::Supported
+        ));
+        assert_eq!(
+            decode(&unspecified_tile_part_count, &components).unwrap(),
+            decode(&multitile_fixture(0, 1), &components).unwrap()
+        );
+        assert!(matches!(
+            support_from_codestream(
+                &codestream::parse(&unspecified_tile_part_count).unwrap(),
+                Some(&unspecified_tile_part_count),
+                false
+            ),
             SupportStatus::Unsupported {
                 feature: UnsupportedFeature::MarkerSegment,
                 ref detail,
@@ -21021,7 +21219,9 @@ mod effective_coding_style_tests {
         let mut parsed = codestream::parse(&retained_payload_failure).unwrap();
         parsed.tiles[0].payload_offset = Some(usize::MAX);
         assert!(matches!(
-            support_from_codestream(&parsed, Some(&retained_payload_failure), true),
+            // The native classification alone; the general Part 1 path
+            // parses the bytes again when it decodes.
+            support_from_codestream(&parsed, Some(&retained_payload_failure), false),
             SupportStatus::Unsupported {
                 feature: UnsupportedFeature::MarkerSegment,
                 ref detail,
@@ -22675,5 +22875,99 @@ mod general_part1_tests {
             decode(&bytes, &component_options(ComponentLayout::Planar)),
             Err(J2kError::Unsupported { .. })
         ));
+    }
+
+    /// The general path decodes the HT fixtures of the native HTJ2K routes to
+    /// what those routes return. A quality-layer limit equal to the declared
+    /// layer count selects every packet, so it leaves the image unchanged,
+    /// but the native partial routes decline it and the general path serves
+    /// it instead. Where the two component domains differ, the native routes
+    /// return component 0 before the inverse component transformation, so the
+    /// general request names that domain. The reduced ROI fixture is left out:
+    /// its native route reconstructs region-of-interest coefficients with a
+    /// zero reconstruction parameter where the general path uses one half,
+    /// both values the decoder may choose (ISO/IEC 15444-1:2024 E.1.1.2,
+    /// PDF page 130).
+    #[test]
+    fn general_ht_decode_matches_native_ht_routes() {
+        let fixtures = [
+            codestream::encode_htj2k_tile_window_test_fixture(3, false).unwrap(),
+            codestream::encode_htj2k_six_level_reduced_component_test_fixture(65, 97).unwrap(),
+            codestream::encode_htj2k_scalar_derived_reduced_component_test_fixture(65, 97).unwrap(),
+            codestream::encode_htj2k_heterogeneous_reduced_component_test_fixture(65, 97).unwrap(),
+            codestream::encode_htj2k_irreversible_reduced_component_test_fixture().unwrap(),
+        ];
+        for (index, bytes) in fixtures.iter().enumerate() {
+            let mut compared = 0;
+            let layers = codestream::parse(bytes)
+                .unwrap()
+                .coding_style
+                .unwrap()
+                .layers;
+            let domain = if component_domains_differ(bytes, &ComponentSelection::Indices(vec![0]))
+                .unwrap()
+            {
+                ComponentDomain::Codestream
+            } else {
+                ComponentDomain::Image
+            };
+            for resolution in (0..=6).map(|discard_levels| match discard_levels {
+                0 => ResolutionLevel::Full,
+                _ => ResolutionLevel::Reduced { discard_levels },
+            }) {
+                for region in [
+                    None,
+                    Some(Region {
+                        x: 0,
+                        y: 0,
+                        width: 17,
+                        height: 19,
+                    }),
+                ] {
+                    let native = PartialDecodeOptions {
+                        region,
+                        resolution,
+                        components: ComponentSelection::Indices(vec![0]),
+                        ..PartialDecodeOptions::default()
+                    };
+                    let Ok((expected, DecodeRoute::ProfileScoped)) =
+                        decode_partial_routed(bytes, &native)
+                    else {
+                        continue;
+                    };
+                    let general = native
+                        .clone()
+                        .with_max_quality_layers(Some(layers))
+                        .with_component_domain(domain);
+                    let (actual, route) = decode_partial_routed(bytes, &general).unwrap();
+                    assert_eq!(route, DecodeRoute::GeneralPart1);
+                    assert_eq!(actual, expected, "fixture {index}");
+                    compared += 1;
+                }
+            }
+            assert!(compared > 0, "fixture {index}");
+        }
+
+        // The high-component route serves component 0 of the whole image,
+        // before the inverse component transformation.
+        let bytes = codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap();
+        assert!(component_domains_differ(&bytes, &ComponentSelection::Indices(vec![0])).unwrap());
+        let native = DecodeOptions {
+            mode: DecodeMode::Components,
+            requested_components: ComponentSelection::Indices(vec![0]),
+            target_layout: ComponentLayout::Planar,
+            ..DecodeOptions::default()
+        };
+        let (expected, route) = decode_with_route(&bytes, &native).unwrap();
+        assert_eq!(route, DecodeRoute::AlgorithmicHtj2k);
+        let general = PartialDecodeOptions {
+            components: ComponentSelection::Indices(vec![0]),
+            ..PartialDecodeOptions::default()
+        }
+        .with_component_domain(ComponentDomain::Codestream)
+        .with_max_quality_layers(Some(1));
+        let (actual, route) = decode_partial_routed(&bytes, &general).unwrap();
+        assert_eq!(route, DecodeRoute::GeneralPart1);
+        assert_eq!(actual.data, expected.data);
     }
 }

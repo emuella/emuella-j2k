@@ -35,8 +35,15 @@
 //! coefficient must stay below 2^s. The forward irreversible component
 //! transform is the exact numerical inverse of the decoder matrix of
 //! equations G-12 to G-14, so the round trip isolates the wavelet path.
-//! Tier-1 coding uses the crate's own classic encoder. Inputs are
-//! test-controlled; misuse panics.
+//! Tier-1 coding uses the crate's own classic encoder. A code-block style
+//! with bit 6 set (ISO/IEC 15444-15 clause A.4 and Table A.3, PDF page 37)
+//! instead codes every code-block as one HT Cleanup pass with the HT crate's
+//! own encoder, placing the Cleanup bit-plane at the least significant plane
+//! so the code-block stays lossless; the codestream then carries Rsiz bit 14
+//! and a CAP marker declaring the HTONLY set (clauses A.2 and A.3, PDF pages
+//! 35–37), with Ccap^15 bits 5, 11 and 12 set only when the spec uses the
+//! irreversible transform, tile-header coding state or RGN respectively.
+//! Inputs are test-controlled; misuse panics.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
@@ -1587,6 +1594,15 @@ fn encode_block(
     serial: usize,
     scratch: &mut tier1::CodeBlockEncodeScratch,
 ) -> CodeBlock {
+    if spec.code_block_style & HT_CODE_BLOCKS != 0 {
+        return encode_ht_block(
+            spec,
+            coefficients,
+            (width, height),
+            available_bitplanes,
+            serial,
+        );
+    }
     let subband = match kind {
         0 => tier1::Subband::LowLow,
         1 => tier1::Subband::HighLow,
@@ -1640,6 +1656,82 @@ fn encode_block(
         bytes_sent: 0,
         lblock: 3,
     }
+}
+
+/// SPcod/SPcoc bit 6: the tile-component codes HT code-blocks.
+const HT_CODE_BLOCKS: u8 = 0x40;
+
+/// Code one HT code-block as a single Cleanup pass whose bit-plane is the
+/// least significant, so every magnitude bit is coded and the code-block is
+/// lossless; its whole contribution goes in one layer.
+fn encode_ht_block(
+    spec: &SyntheticSpec,
+    coefficients: &[i32],
+    (width, height): (usize, usize),
+    available_bitplanes: u8,
+    serial: usize,
+) -> CodeBlock {
+    let encoded = emuella_j2k_ht::encode_ht_cleanup_block(
+        coefficients,
+        width as u16,
+        height as u16,
+        width,
+        available_bitplanes,
+    )
+    .expect("synthetic HT code-block encode");
+    let layers = usize::from(spec.layers);
+    let mut layer_passes = vec![0_u16; layers];
+    let (data, segments, missing_bitplanes) = match encoded {
+        Some(block) => {
+            assert_eq!(block.coding_passes, 1);
+            layer_passes[serial % layers] = 1;
+            let length = block.segment.len();
+            (
+                block.segment,
+                vec![(0, 1, length)],
+                block.missing_most_significant_bitplanes,
+            )
+        }
+        None => (Vec::new(), Vec::new(), 0),
+    };
+    CodeBlock {
+        data,
+        segments,
+        missing_bitplanes,
+        layer_passes,
+        included: false,
+        passes_sent: 0,
+        bytes_sent: 0,
+        lblock: 3,
+    }
+}
+
+/// Every coding specification a synthetic codestream uses.
+fn coding_specs(spec: &SyntheticSpec) -> impl Iterator<Item = &SyntheticSpec> {
+    core::iter::once(spec)
+        .chain(spec.component_coding.iter().map(|(_, coding)| coding))
+        .chain(spec.tile_overrides.iter().flat_map(|tile| {
+            core::iter::once(&tile.coding)
+                .chain(tile.component_coding.iter().map(|(_, coding)| coding))
+        }))
+}
+
+/// The Part 15 CAP payload for a synthetic HTONLY codestream: Pcap^15 and
+/// Ccap^15 with the HTONLY, single-HT-set code-block population, the
+/// irreversible, heterogeneous and RGN bits as the spec needs them, and the
+/// largest cleanup magnitude bound that Ccap^15 encodes with unit steps.
+fn ht_capability_payload(spec: &SyntheticSpec) -> Vec<u8> {
+    let irreversible = coding_specs(spec).any(|coding| coding.irreversible);
+    let heterogeneous = !spec.tile_overrides.is_empty()
+        || spec.packet_headers == SyntheticPacketHeaders::Ppt
+        || spec.rois.iter().any(|roi| roi.tile.is_some());
+    let ccap = (u16::from(!spec.rois.is_empty()) << 12)
+        | (u16::from(heterogeneous) << 11)
+        | (u16::from(irreversible) << 5)
+        | 19;
+    let mut payload = (1_u32 << (32 - 15)).to_be_bytes().to_vec();
+    payload.extend_from_slice(&ccap.to_be_bytes());
+    payload
 }
 
 /// Pass ranges of the terminated codeword segments for a code-block style.
@@ -2240,8 +2332,9 @@ fn assemble(
     let image = spec.reference_rect();
     let (tile_x, tile_y) = spec.tile_origin;
     let (tile_width, tile_height) = spec.nominal_tile_size();
+    let ht = spec.code_block_style & HT_CODE_BLOCKS != 0;
     let mut siz = Vec::new();
-    siz.extend_from_slice(&0_u16.to_be_bytes());
+    siz.extend_from_slice(&(u16::from(ht) << 14).to_be_bytes());
     for value in [
         image.x1 as u32,
         image.y1 as u32,
@@ -2261,6 +2354,9 @@ fn assemble(
         siz.extend_from_slice(&[separation_x as u8, separation_y as u8]);
     }
     push_segment(&mut out, 0xff51, &siz);
+    if ht {
+        push_segment(&mut out, 0xff50, &ht_capability_payload(spec));
+    }
     push_segment(&mut out, 0xff52, &coding_style_payload(spec));
     if spec.redundant_coc {
         push_component_styles(&mut out, spec, component_count);

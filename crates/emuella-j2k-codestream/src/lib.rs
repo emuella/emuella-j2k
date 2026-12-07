@@ -4893,6 +4893,7 @@ pub struct ComponentPlaneMut<'a> {
 pub struct Part1ComponentDecodeWorkspace {
     coefficient_scratch: Vec<i32>,
     tier1_scratch: tier1::CodeBlockDecodeScratch,
+    ht_scratch: ht::HtSetScratch,
     segment_scratch: Vec<u8>,
     transform_scratch: Vec<i32>,
     irreversible_transform_scratch: Vec<f32>,
@@ -35454,6 +35455,10 @@ fn parse_default_precinct_packets_in_scope(
                         | ExplicitPrecinctPermission::HtTileWindow
                 ) {
                     PacketBitplaneDomain::HtBoundedHeaders
+                } else if packet_organisation.explicit_precinct_permission
+                    == ExplicitPrecinctPermission::GeneralPart1
+                {
+                    PacketBitplaneDomain::Part1Magnitude
                 } else {
                     PacketBitplaneDomain::ClassicCoefficientStore
                 },
@@ -44057,6 +44062,10 @@ mod qcc_marker_tests {
 enum PacketBitplaneDomain {
     ClassicCoefficientStore,
     HtBoundedHeaders,
+    /// The general Part 1 path: every code-block, classic or HT, carries the
+    /// sub-band's Part 1 magnitude bit-planes (ISO/IEC 15444-1 equation E-2)
+    /// plus any Maxshift, bounded by the coefficient store.
+    Part1Magnitude,
 }
 
 fn default_precinct_subbands(
@@ -44122,6 +44131,11 @@ fn default_precinct_subbands(
                             .checked_add(maxshift.unwrap_or(0))
                             .ok_or(CodestreamError::SizeOverflow)?
                     }
+                    PacketBitplaneDomain::Part1Magnitude => bounded_maxshift_available_bitplanes(
+                        quantization
+                            .available_bitplanes(exponent_index, EntropyCoder::ClassicTier1)?,
+                        maxshift,
+                    )?,
                     _ => bounded_maxshift_available_bitplanes(
                         quantization
                             .available_bitplanes(exponent_index, coding_style.entropy_coder)?,

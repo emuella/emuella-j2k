@@ -153,10 +153,9 @@ mod tests {
             );
         }
         let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
-        assert!(matches!(
-            metadata.support,
-            SupportStatus::Unsupported { .. }
-        ));
+        // The general Part 1 path decodes the whole codestream in component
+        // mode, so support classification reports it as supported.
+        assert!(matches!(metadata.support, SupportStatus::Supported));
         let mut jph = Vec::new();
         write_jph_encode_output(metadata.image.as_ref().unwrap(), &bytes, &mut jph).unwrap();
         let mut rejected = vec![(jph, request.clone())];
@@ -216,7 +215,14 @@ mod tests {
         let mut caller = vec![0xa6; 40 * 19];
         assert!(write(&entropy, &request, &mut caller).is_err());
         assert!(caller.iter().all(|b| *b == 0xa6));
-        for (input, options) in rejected {
+        // The general Part 1 path serves some raw codestream neighbours that the
+        // native routes decline; every other neighbour stays refused.
+        let mut served = Vec::new();
+        for (index, (input, options)) in rejected.into_iter().enumerate() {
+            if crate::general_part1_serves_partial(&input, &options) {
+                served.push(index);
+                continue;
+            }
             assert!(decode_partial_info(&input, &options).is_err());
             assert!(decode_partial_component_info(&input, &options).is_err());
             assert!(decode_partial(&input, &options).is_err());
@@ -224,6 +230,7 @@ mod tests {
             assert!(write(&input, &options, &mut caller).is_err());
             assert!(caller.iter().all(|b| *b == 0xa6));
         }
+        assert_eq!(served, [1, 2, 3]);
         let invalid = codestream::encode_htj2k_tile_window_test_fixture(3, true).unwrap();
         assert!(matches!(
             inspect(&invalid, &InspectOptions::default()),
@@ -395,10 +402,9 @@ mod tests {
             );
         }
         let metadata = inspect(&bytes, &InspectOptions::default()).unwrap();
-        assert!(matches!(
-            metadata.support,
-            SupportStatus::Unsupported { .. }
-        ));
+        // The general Part 1 path decodes the whole codestream in component
+        // mode, so support classification reports it as supported.
+        assert!(matches!(metadata.support, SupportStatus::Supported));
         assert!(super::super::decode(&bytes, &DecodeOptions::default()).is_err());
         let mut rejects = Vec::new();
         let mut jph = Vec::new();
@@ -475,7 +481,14 @@ mod tests {
         ] {
             rejects.push((bytes.clone(), changed));
         }
-        for (input, options) in rejects {
+        // The general Part 1 path serves some raw codestream neighbours that the
+        // native routes decline; every other neighbour stays refused.
+        let mut served = Vec::new();
+        for (index, (input, options)) in rejects.into_iter().enumerate() {
+            if crate::general_part1_serves_partial(&input, &options) {
+                served.push(index);
+                continue;
+            }
             assert!(decode_partial_info(&input, &options).is_err());
             assert!(decode_partial_component_info(&input, &options).is_err());
             assert!(decode_partial(&input, &options).is_err());
@@ -496,5 +509,6 @@ mod tests {
             }
             assert!(caller.iter().all(|b| *b == 0xa6));
         }
+        assert_eq!(served, [2, 3, 4, 5]);
     }
 }

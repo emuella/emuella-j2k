@@ -283,7 +283,8 @@ the repository.
 The locked `layer2/conformance-jpeg-2000` suite revision 23 (first qualified
 at revision 20) and
 `jpeg-2000/conformance@15444-4-2024-ed4` pack qualify all sixteen selected
-Profile-0/Class-0 `M_MAGB=18` HTONLY points. The report-all aggregate is
+Profile-0/Class-0 HTONLY points. The declared `M_MAGB=27` selects the same
+`B_MAGB` variants as the earlier `M_MAGB=18` claim. The report-all aggregate is
 16 qualified, 0 rejected and 2 HTMIX not applicable. This is the selected
 derived-set claim, not general Part 15 or JPEG 2000 conformance.
 
@@ -545,8 +546,10 @@ python3 scripts/run-layer2-derived-set.py \
   --testdata /path/to/emuella-testdata
 ```
 
-The claim is Profile 0, Class 0, `M_MAGB=18`, with `HTONLY` as the only
-supported coding mode. `HTMIX` is deliberately unsupported. For every DS0 case
+The claim is Profile 0, Class 0, `M_MAGB=27`, with `HTONLY` as the only
+supported coding mode. For irreversible HT tile-components the limit holds up
+to four decomposition levels and falls by one for each deeper level
+(ISO/IEC 15444-15 8.7.3; see the limits in `general-part1-decode.md`). `HTMIX` is deliberately unsupported. For every DS0 case
 in a claimed mode, the runner selects the variant with the greatest `B_MAGB`
 not exceeding `M_MAGB`; a case with no such variant is not applicable. It
 resolves the selected point to exactly one scalar or choice reference contract

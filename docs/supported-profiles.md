@@ -28,6 +28,7 @@ inspection; see [JPH inspection](decoding-profiles.md#jph-inspection) and the
 | Classic Part 1 positioned source with selected regions, including a bounded reversible MCT route | Requested native components with their source geometry; no general rendered region promise | [Decoder profiles](decoding-profiles.md#classic-part-1-regional-output-with-reversible-mct), [source index](part1-source-index.md) |
 | Raw HTJ2K in selected full-image HTONLY profiles; JPH in the two-level irreversible route | Full native components with profile-specific admission | [Decoder profiles](decoding-profiles.md#htj2k-decoding-and-support-admission), [irreversible foundation](ht-lossy-foundations.md) |
 | Raw HTJ2K in selected component, region or reduced-resolution profiles | Explicit planar native component request, with profile-specific selection and geometry | [Decoder profiles](decoding-profiles.md#native-reduced-and-regional-requests), [testing matrix](testing.md#bounded-ds0-result) |
+| Other raw HTONLY HTJ2K inside the general envelope (the classic Part 1 constructs above, with HT code-blocks) | The same native component requests as for classic Part 1 inside the general envelope, after every native HT route declines | [General Part 1 component decode](decoding-profiles.md#general-part-1-component-decode), [design](general-part1-decode.md) |
 
 Native components are codestream samples, not necessarily display channels.
 `ImageInfo` describes the reference image; component descriptors carry native
@@ -74,4 +75,5 @@ name. The P1.04 choice group passes through its three-level reduced
 alternative at the P4 increment 1 revisions, and the P0.03, P0.15 and P1.04
 choice groups pass through their full-resolution windowed alternatives on the
 general Part 1 path at the P4 increment 2 revisions. HTJ2K records are not
-claimed.
+claimed; general HTONLY decoding rests on project-authored tests until it is
+qualified.
