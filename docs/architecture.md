@@ -53,9 +53,12 @@ boundary, and qualification record are documented in
 [`tier1-implementation.md`](tier1-implementation.md).
 
 The CLI and Python crates are adapters; they must not become alternate codec
-implementations. The test-support crate creates deterministic inputs through
-project-owned algorithms. External reference codecs and corpora are never
-runtime dependencies.
+implementations. The [Python binding](python-binding.md) calls the facade's
+in-memory inspection, component-mode and rendered decode operations and owns
+only request translation, numpy conversion and typed exceptions. The
+test-support crate creates deterministic inputs through project-owned
+algorithms. External reference codecs and corpora are never runtime
+dependencies.
 
 The [independent U8 native-plane contract](native-planes.md) selects a bounded
 subset of existing Part 1 component decode for atomic full-image publication.

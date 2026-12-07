@@ -18,6 +18,7 @@ cargo check -p emuella-j2k-codestream --features parallel
 python3 scripts/run-nextest.py workspace --workspace
 cargo test --workspace --doc
 env -u CARGO_TARGET_DIR -u CARGO_BUILD_BUILD_DIR sh scripts/check-c-api.sh
+sh scripts/check-python-binding.sh
 sh scripts/check-lossy-ht-public-matrix.sh
 python3 scripts/run-nextest.py native-parallel -p emuella-j2k-test-support --features emuella-j2k-core/parallel --test native_planes --test jp2_presentation --test general_presentation --test native_eight_components
 python3 scripts/run-nextest.py lossless-parallel-release --release -p emuella-j2k-test-support --features parallel --test lossless_parallel --test lossless_bypass
