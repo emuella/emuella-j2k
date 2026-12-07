@@ -250,8 +250,14 @@ naming `plane.sample_format` when a selected component differs.
 - A quality-layer limit that leaves a code-block with included coding passes
   but no codeword bytes is refused as unsupported (`Tier1Decode`), because the
   shared Tier-1 decoder treats such a contribution as malformed.
-- Partial work plans name the resolution, components and intersecting tiles,
-  but no packet or code-block work units.
+- Partial work plans follow the route the decode takes and refuse what its
+  description refuses. They name the resolution, components and the tiles
+  whose reference-grid projection meets the region, but no packet or
+  code-block work units. At a reduction, a tile whose reduced projection on
+  the reference grid misses the reduced region is left out (ISO/IEC
+  15444-1:2024 B.5, equation B-14, PDF page 85). The decode reads a tile only
+  where a selected component's own projection meets the region, so for
+  subsampled components the plan may name tiles that the decode skips.
 
 ## Staging
 
@@ -366,7 +372,15 @@ an eighth of the code-blocks. Core tests check that region, tile,
 layer-limited and reduced requests agree across `decode_partial`, its target
 and component information, `decode_partial_into` and the work plan, that a
 tile equals the region of its part of the image, and that requests the
-profile-scoped routes serve keep their routes.
+profile-scoped routes serve keep their routes. A battery of single- and
+multi-tile, subsampled, 9/7, MCT and JP2-wrapped inputs checks that the
+target description and the work plan succeed exactly when the decode does
+and match its output, and that resolved component descriptors match it; an
+HT battery does the same for the HT partial routes. Further tests compare multi-tile, multi-component layer limits
+with a codestream truncated to its first layer, cull extreme 16-bit
+reversible components without overflow, confirm that a damaged packet in an
+unselected tile is never read while a whole-image request fails closed, and
+reach the selective discard route's geometry check through a test-only seam.
 
 Corpus evidence for the envelope comes from the Part 1 J2K records of the
 ISO/IEC 15444-4:2024 conformance suite (see

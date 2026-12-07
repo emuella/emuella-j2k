@@ -11,7 +11,10 @@ formats, requests and output modes do not inherit its support.
 ## General Part 1 component decode
 
 Raw J2K codestreams that every profile-scoped route declines may still decode
-through the [general Part 1 path](general-part1-decode.md), and so may raw
+through the [general Part 1 path](general-part1-decode.md), and so may the
+codestreams of JP2 files in component mode. This includes component requests
+that the owned baseline profile classifies but whose header checks it
+refuses, such as multi-tile 9/7 codestreams. So may raw
 HTJ2K codestreams that every native HT route declines when their CAP marker
 declares only Part 15. That includes the HTDECLARED and MIXED code-block
 populations and styles that let a code-block be classic or HT (HTMIX), whose
@@ -61,11 +64,16 @@ region's reduced extent on the reference grid. A region whose projection holds
 no sample of a selected component, or of the reference grid, returns
 `InvalidParameter`. A tile selection is the region of that tile's part of the
 image area. A region equal to the whole image is the whole-image request.
-`decode_partial_info` and `decode_partial_component_info` describe exactly
-the image the decode returns, choosing its route: a multi-tile window is
-described by the profile-scoped route that serves it, and a partial request
-for a JP2 file whose codestream only the general path decodes is refused by
-both with the decode's `Unsupported` error. Interleaved output needs every selected
+`decode_partial_info` describes exactly the image the decode returns,
+choosing its route: a multi-tile window is described by the profile-scoped
+route that serves it, and a partial request for a JP2 file whose codestream
+only the general path decodes is refused with the decode's `Unsupported`
+error. The same holds for the HT partial routes, a quality-layer limit and
+the native-subsampled profile. `decode_partial_component_info` matches the
+decode whenever it resolves descriptors, but some profile-scoped routes do
+not resolve them; for example, it refuses a whole-image request for every
+component of a single-tile 9/7 codestream with the irreversible component
+transform at a reduction of zero levels. Interleaved output needs every selected
 component to share one grid and sample format and otherwise returns
 `Unsupported` with `ComponentLayout`. A region decode reads only the tiles it
 intersects and equals the matching crop of the whole-image decode; it never
