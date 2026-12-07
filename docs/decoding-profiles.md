@@ -62,7 +62,10 @@ no sample of a selected component, or of the reference grid, returns
 `InvalidParameter`. A tile selection is the region of that tile's part of the
 image area. A region equal to the whole image is the whole-image request.
 `decode_partial_info` and `decode_partial_component_info` describe exactly
-the image the decode returns. Interleaved output needs every selected
+the image the decode returns, choosing its route: a multi-tile window is
+described by the profile-scoped route that serves it, and a partial request
+for a JP2 file whose codestream only the general path decodes is refused by
+both with the decode's `Unsupported` error. Interleaved output needs every selected
 component to share one grid and sample format and otherwise returns
 `Unsupported` with `ComponentLayout`. A region decode reads only the tiles it
 intersects and equals the matching crop of the whole-image decode; it never

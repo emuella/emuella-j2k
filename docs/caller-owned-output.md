@@ -117,8 +117,12 @@ and sample format; build each `PlaneMut` from its own descriptor and keep
 `ImageViewMut::Planar::info` equal to the shape's reference description.
 Each plane is checked against its descriptor before any sample is written.
 `decode_component_info` returns `Unsupported` with `ComponentLayout` for
-interleaved, rendered and other profile requests, whose planes share the
-shape's dimensions and format.
+interleaved and rendered requests, and for component requests that another
+profile serves. Each of those profiles returns planes with the dimensions and
+format that the shape reports. The P0.10 and high-component native routes
+return transformed component zero alone, so their one plane is component
+zero's own grid as the shape reports it, even where the image's other
+components are sampled on a different grid.
 
 ## Validation, failures and reuse
 
