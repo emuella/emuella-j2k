@@ -33,9 +33,12 @@ components whose sampling separations are powers of two, as ISO/IEC
 15444-1:2024 B.12.1.3 and B.12.1.4 require; other separations are refused as
 invalid input and decode through CPRL or the layer- and resolution-major
 orders. Full-image
-`DecodeMode::Components` requests are served, for all or selected components;
-rendered output, JP2-wrapped inputs and quality-layer limits beyond the
-existing single-layer rule remain unsupported for these inputs.
+`DecodeMode::Components` requests are served, for all or selected components.
+Full-image rendered requests for these raw codestreams and for JP2 files that
+wrap them are served by the
+[general presentation](jp2-presentation.md#general-presentation); component
+mode for JP2-wrapped inputs and quality-layer limits beyond the existing
+single-layer rule remain unsupported for these inputs.
 
 `decode_partial` serves component requests for these inputs, for the whole
 image, a `Region` or a `TileSelection`, at full resolution or at

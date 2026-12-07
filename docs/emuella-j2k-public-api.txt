@@ -41,6 +41,7 @@ fn emuella_j2k::CodestreamSource::metrics(&self) -> core::option::Option<emuella
 emuella_j2k::ColorModel::Grayscale
 emuella_j2k::ColorModel::Rgb
 emuella_j2k::ColorModel::Rgba
+emuella_j2k::ColorModel::RgbaPremultiplied
 emuella_j2k::ColorModel::YCbCr
 emuella_j2k::ColorModel::Unknown
 impl core::clone::Clone for emuella_j2k::ColorModel

@@ -14,9 +14,10 @@ public contract for each admitted request lives in the
 general path runs only when every one of them has declined the input, so
 existing routes, their admission and their outputs do not change. For HTJ2K
 this includes every native HT route and the bounded DS0 point routes. It is
-reached for raw J2K and HTJ2K codestreams in `DecodeMode::Components`; rendered
-projection and JP2-wrapped codestreams of general-only inputs stay
-unsupported until a presentation policy for them is chosen; native component
+reached for raw J2K and HTJ2K codestreams in `DecodeMode::Components`, and in
+`DecodeMode::Rendered` for raw codestreams and JP2 files through the
+[general presentation](jp2-presentation.md#general-presentation); component
+mode for JP2-wrapped codestreams stays unsupported, and native component
 samples remain the compatibility anchor. `decode_partial`, its target and
 component information, `decode_partial_into` and partial work plans serve a
 raw codestream this path admits for any request that every profile-scoped
