@@ -139,9 +139,30 @@ mod tests {
             assert!(super::super::decode(&bytes, &other).is_err());
         }
         assert_eq!(served, [1, 3]);
-        let mut jph = Vec::new();
-        write_jph_encode_output(metadata.image.as_ref().unwrap(), &bytes, &mut jph).unwrap();
-        rejects.push(jph);
+        let wrap = |codestream: &[u8]| {
+            let mut jph = Vec::new();
+            write_jph_encode_output(metadata.image.as_ref().unwrap(), codestream, &mut jph)
+                .unwrap();
+            jph
+        };
+        // The native route serves raw codestreams only. The general path
+        // decodes the JPH wrapper in component mode to the samples it gives
+        // for the raw codestream.
+        let (wrapped, route) = crate::decode_with_route(&wrap(&bytes), &options).unwrap();
+        assert_eq!(route, crate::DecodeRoute::GeneralPart1);
+        assert_eq!(wrapped.info, info);
+        let interleaved = DecodeOptions {
+            target_layout: ComponentLayout::Interleaved,
+            ..options.clone()
+        };
+        let (general, route) = crate::decode_with_route(&bytes, &interleaved).unwrap();
+        assert_eq!(route, crate::DecodeRoute::GeneralPart1);
+        let (ImageData::Planes(planes), ImageData::Interleaved(samples)) =
+            (&wrapped.data, &general.data)
+        else {
+            panic!("layouts");
+        };
+        assert_eq!(planes.as_slice(), [samples.clone()]);
         let parsed = codestream::parse(&bytes).unwrap();
         let qcc = parsed
             .markers
@@ -150,7 +171,7 @@ mod tests {
             .unwrap();
         let mut quantiser = bytes.clone();
         quantiser[qcc.data_offset + 2] = 3;
-        rejects.push(quantiser);
+        rejects.push(quantiser.clone());
         let mut late = bytes.clone();
         late.remove(
             parsed.tiles[0].payload_offset.unwrap() + parsed.tiles[0].payload_len.unwrap() - 1,
@@ -163,9 +184,18 @@ mod tests {
             .data_offset;
         let length = u32::from_be_bytes(bytes[sot + 2..sot + 6].try_into().unwrap()) - 1;
         late[sot + 2..sot + 6].copy_from_slice(&length.to_be_bytes());
+        // Damaged codestreams fail closed whether raw or wrapped.
+        let wrapped = [wrap(&quantiser), wrap(&late)];
         rejects.push(late);
-        for bad in rejects {
-            assert!(decode_shape(&bad, &options).is_err());
+        let raw_rejects = rejects.len();
+        rejects.extend(wrapped);
+        for (index, bad) in rejects.into_iter().enumerate() {
+            // The wrapped late truncation passes the header-only shape and
+            // fails at decode; every other damaged input fails at both.
+            assert_eq!(
+                decode_shape(&bad, &options).is_ok(),
+                index == raw_rejects + 1
+            );
             assert!(super::super::decode(&bad, &options).is_err());
             let mut untouched = vec![0xa6; 23 * 29];
             {

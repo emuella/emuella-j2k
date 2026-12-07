@@ -275,6 +275,7 @@ mod htj2k_encode_tests {
                 brand: Some("jph ".into()),
                 compatible_brands: vec!["jph ".into()],
                 codestream_count: 1,
+                resolution: None,
             })
         );
 
@@ -4445,7 +4446,12 @@ mod jp2_header_validation_tests {
         let mut zero_crg = raw.clone();
         insert_crg(&mut zero_crg, [0; 6]);
         let zero_crg = wrap_sycc_jp2(&zero_crg, 5, 3);
-        assert!(decode(&zero_crg, &DecodeOptions::default()).is_ok());
+        assert_eq!(
+            decode_with_route(&zero_crg, &DecodeOptions::default())
+                .unwrap()
+                .1,
+            DecodeRoute::Jp2Sycc420
+        );
 
         let mut nonzero_crg = raw.clone();
         insert_crg(&mut nonzero_crg, [0, 0, 0, 1, 0, 0]);
@@ -4502,13 +4508,38 @@ mod jp2_header_validation_tests {
             container::boxes::CHANNEL_DEFINITION,
         );
 
-        for input in [
-            nonzero_crg,
-            wrong_sampling,
-            extra_colour,
-            multiple_codestreams,
-            channel_definition,
-        ] {
+        // The bounded route declines other chroma sampling; the general
+        // presentation holds each chroma sample over its grid area
+        // (ISO/IEC 15444-4 G.3), so neutral chroma renders neutral grey.
+        let (image, route) = decode_with_route(&wrong_sampling, &DecodeOptions::default()).unwrap();
+        assert_eq!(route, DecodeRoute::GeneralPart1);
+        assert_eq!(image.info.color_model, ColorModel::Rgb);
+        assert_eq!(planar_bytes(&image), [[128_u8; 15]; 3]);
+
+        // The first colour specification governs (ISO/IEC 15444-1 I.5.3.3),
+        // so a later one leaves the file to the general presentation, whose
+        // sample and hold renders as the bounded route does.
+        let varied_luma = core::array::from_fn::<u8, 15, _>(|i| (i * 17) as u8);
+        let varied_cb = [10_u8, 60, 110, 160, 210, 250];
+        let varied_cr = [250_u8, 200, 150, 100, 50, 0];
+        let varied = sycc_codestream(5, 3, &varied_luma, &varied_cb, &varied_cr);
+        let bounded = wrap_sycc_jp2(&varied, 5, 3);
+        let mut later_colour = bounded.clone();
+        append_jp2_header_child(
+            &mut later_colour,
+            colour_box(container::ColorSpecificationMethod::Enumerated, Some(16)),
+        );
+        let (expected, route) = decode_with_route(&bounded, &DecodeOptions::default()).unwrap();
+        assert_eq!(route, DecodeRoute::Jp2Sycc420);
+        let (image, route) = decode_with_route(&later_colour, &DecodeOptions::default()).unwrap();
+        assert_eq!(route, DecodeRoute::GeneralPart1);
+        assert_eq!(image, expected);
+        assert_eq!(
+            planar_bytes(&decode(&extra_colour, &DecodeOptions::default()).unwrap()),
+            [[128_u8; 15]; 3]
+        );
+
+        for input in [nonzero_crg, multiple_codestreams, channel_definition] {
             assert!(matches!(
                 decode(&input, &DecodeOptions::default()),
                 Err(J2kError::Unsupported { .. })
@@ -4528,7 +4559,6 @@ mod jp2_header_validation_tests {
                 let support = inspect(&permutation, &InspectOptions::default())
                     .unwrap()
                     .support;
-                assert!(matches!(support, SupportStatus::Unsupported { .. }));
                 // Component mode decodes the file's codestream as the raw
                 // codestream decodes, on the general Part 1 path where it
                 // admits the codestream.
@@ -4545,17 +4575,36 @@ mod jp2_header_validation_tests {
                     )),
                     Err(error) => panic!("{error:?}"),
                 }
-                assert!(matches!(
-                    decode(&permutation, &DecodeOptions::default()),
-                    Err(J2kError::Unsupported { .. })
-                ));
+                // The bounded route declines the permutation. The general
+                // presentation renders it where it admits the codestream,
+                // holding the chroma as for any subsampled sYCC file.
+                let rendered = decode_with_route(&permutation, &DecodeOptions::default());
+                match &support {
+                    SupportStatus::Supported => {
+                        let (image, route) = rendered.unwrap();
+                        assert_eq!(route, DecodeRoute::GeneralPart1);
+                        assert_eq!(
+                            decode_shape(&permutation, &DecodeOptions::default())
+                                .unwrap()
+                                .image_info()
+                                .unwrap(),
+                            image.info
+                        );
+                    }
+                    SupportStatus::Unsupported { detail, .. } => {
+                        assert!(!detail.contains("CRG"));
+                        assert!(matches!(rendered, Err(J2kError::Unsupported { .. })));
+                    }
+                    other => panic!("{other:?}"),
+                }
                 support
             });
             assert_eq!(support[0], support[1]);
-            assert!(matches!(
-                &support[0],
-                SupportStatus::Unsupported { detail, .. } if !detail.contains("CRG")
-            ));
+            // Only the unknown marker keeps the general admission out.
+            assert_eq!(
+                matches!(support[0], SupportStatus::Supported),
+                marker != codestream::Marker::Unknown(0xff79)
+            );
         }
         assert!(matches!(
             decode(&raw, &DecodeOptions::default()),
@@ -5145,9 +5194,8 @@ mod jp2_header_validation_tests {
         };
         let info = decode_shape(&base, &options).unwrap().image_info().unwrap();
         let mut workspace = Htj2kDecodeWorkspace::new();
-        // Each declaration is served by the general Part 1 path alone, and only
-        // for a raw codestream: the native HTJ2K routes stay HTONLY, and JP2
-        // and JPH presentation of HTJ2K codestreams belongs to a later phase.
+        // Each declaration is served by the general Part 1 path alone: the
+        // native HTJ2K routes stay HTONLY.
         // The HTONLY encoder's code-blocks are HT, so a declaration that reads
         // them as classic decodes other samples or fails as damaged data, and
         // a mixed declaration reads them as classic because their first
@@ -5226,33 +5274,56 @@ mod jp2_header_validation_tests {
                 .unwrap()
                 .is_none()
             );
+            // A JP2 or JPH file wrapping the codestream renders through the
+            // general presentation (ISO/IEC 15444-15:2019 D.5), and its
+            // component requests decode there too; damaged data fails closed.
             for input in [
                 wrap_jph(&raw, 8, 8, 1, 7, None),
                 wrap_jp2(&raw, 8, 8, 1, 7, None),
             ] {
                 let metadata = inspect(&input, &InspectOptions::default()).unwrap();
-                assert!(matches!(
-                    metadata.support,
-                    SupportStatus::Unsupported { .. }
-                ));
-                unsupported(decode(&input, &options));
-                unsupported(decode_shape(&input, &options));
+                assert_eq!(metadata.support, SupportStatus::Supported);
+                let mut incremental = IncrementalDecoder::new();
+                for chunk in input.chunks(13) {
+                    incremental.feed(chunk);
+                }
+                assert_eq!(
+                    incremental
+                        .inspect(&InspectOptions::default())
+                        .unwrap()
+                        .support,
+                    SupportStatus::Supported
+                );
                 for mode in [DecodeMode::Components, DecodeMode::Rendered] {
-                    unsupported(decode(
-                        &input,
-                        &DecodeOptions {
-                            mode,
-                            ..options.clone()
-                        },
-                    ));
-                    unsupported(decode(
-                        &input,
-                        &DecodeOptions {
-                            mode,
-                            allow_best_effort_backend_decode: true,
-                            ..options.clone()
-                        },
-                    ));
+                    let request = DecodeOptions {
+                        mode,
+                        ..options.clone()
+                    };
+                    match raw_outcome {
+                        Some(exact) => {
+                            let (image, route) = decode_with_route(&input, &request).unwrap();
+                            assert_eq!(route, DecodeRoute::GeneralPart1);
+                            assert_eq!(planar_bytes(&image)[0] == samples, exact);
+                            assert_eq!(
+                                decode_shape(&input, &request)
+                                    .unwrap()
+                                    .image_info()
+                                    .unwrap(),
+                                image.info
+                            );
+                            assert_eq!(incremental.decode(&request).unwrap(), image);
+                        }
+                        None => {
+                            assert!(matches!(
+                                decode(&input, &request),
+                                Err(J2kError::InvalidInput { .. })
+                            ));
+                            assert!(matches!(
+                                incremental.decode(&request),
+                                Err(J2kError::InvalidInput { .. })
+                            ));
+                        }
+                    }
                 }
                 assert!(
                     decode_htj2k_with_workspace(&input, &options, &mut workspace)
@@ -5268,19 +5339,23 @@ mod jp2_header_validation_tests {
                     .unwrap()
                     .is_none()
                 );
-                let mut incremental = IncrementalDecoder::new();
-                for chunk in input.chunks(13) {
-                    incremental.feed(chunk);
+                let mut storage = vec![0xa7; 10 * 8];
+                {
+                    let mut planes =
+                        [PlaneMut::new(&mut storage, 8, 8, 10, SampleFormat::U8).unwrap()];
+                    let mut target = ImageViewMut::Planar {
+                        info: &info,
+                        planes: &mut planes,
+                    };
+                    let written = decode_into(&input, &mut target, &options);
+                    assert_eq!(written.is_ok(), raw_outcome.is_some());
                 }
-                assert!(matches!(
-                    incremental
-                        .inspect(&InspectOptions::default())
-                        .unwrap()
-                        .support,
-                    SupportStatus::Unsupported { .. }
-                ));
-                unsupported(incremental.decode(&options));
+                if raw_outcome.is_none() {
+                    assert!(storage.iter().all(|sample| *sample == 0xa7));
+                }
 
+                // Partial requests for the wrapped codestream stay refused,
+                // and every partial entry point refuses alike.
                 for partial in [
                     PartialDecodeOptions::default(),
                     PartialDecodeOptions {
@@ -5299,13 +5374,27 @@ mod jp2_header_validation_tests {
                         ..PartialDecodeOptions::default()
                     },
                 ] {
-                    unsupported(decode_partial(&input, &partial));
-                    unsupported(decode_partial_info(&input, &partial));
-                    unsupported(decode_partial_component_info(&input, &partial));
-                    unsupported(incremental.decode_partial(&partial));
-                    unsupported(prepare_part1_decode(&input, &partial));
-                    unsupported(decode_rendered_partial(&input, &partial));
-                    unsupported(decode_rendered_partial_info(&input, &partial));
+                    let feature = |error: J2kError| match error {
+                        J2kError::Unsupported { feature, .. } => feature,
+                        other => panic!("{other:?}"),
+                    };
+                    let refused = feature(decode_partial(&input, &partial).unwrap_err());
+                    assert_eq!(
+                        feature(decode_partial_info(&input, &partial).unwrap_err()),
+                        refused
+                    );
+                    assert_eq!(
+                        feature(decode_partial_component_info(&input, &partial).unwrap_err()),
+                        refused
+                    );
+                    assert_eq!(
+                        feature(incremental.decode_partial(&partial).unwrap_err()),
+                        refused
+                    );
+                    assert_eq!(
+                        feature(decode_rendered_partial(&input, &partial).unwrap_err()),
+                        feature(decode_rendered_partial_info(&input, &partial).unwrap_err())
+                    );
                     let mut storage = vec![0xa7; 10 * 8];
                     {
                         let mut planes =
@@ -5314,13 +5403,6 @@ mod jp2_header_validation_tests {
                             info: &info,
                             planes: &mut planes,
                         };
-                        unsupported(decode_into(&input, &mut target, &options));
-                        unsupported(decode_into_with_workspace(
-                            &input,
-                            &mut target,
-                            &options,
-                            &mut Part1DecodeWorkspace::new(),
-                        ));
                         unsupported(decode_partial_into(&input, &mut target, &partial));
                         unsupported(decode_partial_into_with_workspace(
                             &input,
@@ -5496,11 +5578,22 @@ mod jp2_header_validation_tests {
 
     #[test]
     fn invalid_jph_precedes_unsupported_presentation_and_is_atomic() {
-        let mut unsupported_presentation = valid_jph(1);
-        append_valid_optional_presentation(
-            &mut unsupported_presentation,
-            container::boxes::PALETTE,
+        // The general presentation renders a JPH palette, but not a second
+        // codestream.
+        let mut palette = valid_jph(1);
+        append_valid_optional_presentation(&mut palette, container::boxes::PALETTE);
+        assert_eq!(
+            inspect(&palette, &InspectOptions::default())
+                .unwrap()
+                .support,
+            SupportStatus::Supported
         );
+        let mut unsupported_presentation = valid_jph(1);
+        container::write_contiguous_codestream_box(
+            &mut unsupported_presentation,
+            &ht_codestream(1),
+        )
+        .unwrap();
         assert!(matches!(
             inspect(&unsupported_presentation, &InspectOptions::default())
                 .unwrap()
@@ -6416,6 +6509,50 @@ pub struct ContainerInfo {
     pub brand: Option<String>,
     pub compatible_brands: Vec<String>,
     pub codestream_count: u32,
+    /// The Resolution box (`res `) in the JP2 Header box, when present.
+    /// Rendering does not depend on it.
+    pub resolution: Option<ResolutionInfo>,
+}
+
+/// The capture and default display grid resolutions of a JP2 or JPH file's
+/// Resolution box (ISO/IEC 15444-1 I.5.3.7). Either may be absent, but a
+/// Resolution box carries at least one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ResolutionInfo {
+    /// The grid resolution at which the image was captured (`resc`).
+    pub capture: Option<GridResolution>,
+    /// The grid resolution at which the image should be displayed by
+    /// default (`resd`).
+    pub default_display: Option<GridResolution>,
+}
+
+/// A grid resolution as stored, in reference grid points per metre:
+/// vertically `vertical_numerator / vertical_denominator *
+/// 10^vertical_exponent`, and horizontally likewise (ISO/IEC 15444-1
+/// Equations I-4 to I-7). Numerators and denominators are nonzero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GridResolution {
+    pub vertical_numerator: u16,
+    pub vertical_denominator: u16,
+    pub horizontal_numerator: u16,
+    pub horizontal_denominator: u16,
+    pub vertical_exponent: i8,
+    pub horizontal_exponent: i8,
+}
+
+impl GridResolution {
+    fn from_container(grid: container::GridResolution) -> Self {
+        Self {
+            vertical_numerator: grid.vertical_numerator,
+            vertical_denominator: grid.vertical_denominator,
+            horizontal_numerator: grid.horizontal_numerator,
+            horizontal_denominator: grid.horizontal_denominator,
+            vertical_exponent: grid.vertical_exponent,
+            horizontal_exponent: grid.horizontal_exponent,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8210,6 +8347,11 @@ fn general_part1_serves_full_decode(
     {
         return Ok(false);
     }
+    // The native HTJ2K routes decline a wrapped codestream that
+    // classification handed to the general path.
+    if general_part1_classified_wrapped_htj2k(metadata, general) {
+        return Ok(true);
+    }
     Ok(!native_full_decode_is_available(input, metadata)?
         || owned_baseline_refuses_component_request(input, metadata, options)?)
 }
@@ -8251,8 +8393,10 @@ fn owned_baseline_refuses_component_request(
 
 /// The codestream that the general Part 1 component path decodes for
 /// `metadata`'s input: the input itself when [`general_part1_serves_format`]
-/// holds, or the primary Part 1 codestream of a JP2 file. Partial requests
-/// for JP2 files stay on their established routes.
+/// holds, the primary Part 1 codestream of a JP2 file, or the primary HTJ2K
+/// codestream of a JP2 or JPH file that support classification handed to the
+/// general path. Partial requests for JP2 files stay on their established
+/// routes.
 fn general_part1_codestream<'a>(
     input: &'a [u8],
     metadata: &Metadata,
@@ -8268,6 +8412,9 @@ fn general_part1_codestream<'a>(
             .is_some_and(|codestream| codestream.kind == CodestreamKind::J2k)
     {
         return primary_part1_codestream_bytes(input, metadata);
+    }
+    if general_part1_classified_wrapped_htj2k(metadata, general) {
+        return primary_codestream_bytes(input, metadata);
     }
     Ok(None)
 }
@@ -8297,6 +8444,25 @@ fn general_part1_serves_format(metadata: &Metadata, general: &GeneralPart1Inspec
 fn general_part1_admitted_htj2k(metadata: &Metadata, general: &GeneralPart1Inspection) -> bool {
     metadata.format == InputFormat::Htj2kCodestream
         && matches!(general, GeneralPart1Inspection::Admitted(_))
+}
+
+/// Whether support classification handed the HTJ2K codestream of a JP2 or
+/// JPH file to the general Part 1 path, because the general presentation
+/// renders the file or only component requests decode it. The native HTJ2K
+/// routes then decline the file, as they did while it was unsupported.
+fn general_part1_classified_wrapped_htj2k(
+    metadata: &Metadata,
+    general: &GeneralPart1Inspection,
+) -> bool {
+    matches!(metadata.format, InputFormat::Jp2 | InputFormat::Jph)
+        && metadata
+            .codestream
+            .as_ref()
+            .is_some_and(|codestream| codestream.kind == CodestreamKind::Htj2k)
+        && matches!(
+            general,
+            GeneralPart1Inspection::Admitted(_) | GeneralPart1Inspection::Unpresentable(_)
+        )
 }
 
 /// Whether support classification kept a raw HTJ2K codestream on the native
@@ -16487,6 +16653,15 @@ fn metadata_from_container(
             support = SupportStatus::Supported;
         }
     }
+    let resolution = container
+        .resolution(input)
+        .map_err(map_container_error)?
+        .map(|resolution| ResolutionInfo {
+            capture: resolution.capture.map(GridResolution::from_container),
+            default_display: resolution
+                .default_display
+                .map(GridResolution::from_container),
+        });
     let records = if options.preserve_raw_metadata {
         container
             .metadata
@@ -16521,6 +16696,7 @@ fn metadata_from_container(
                     .map(|brand| brand.as_ascii_lossy())
                     .collect(),
                 codestream_count: container.codestreams.len() as u32,
+                resolution,
             }),
             support,
             records,
@@ -16602,6 +16778,17 @@ fn unsupported_container_presentation(
             "multiple-codestream JPH composition is not implemented".into(),
         )));
     }
+    // Only a JPH file may omit the colour specification (ISO/IEC
+    // 15444-15:2019 D.2); its channels then have no rendered colour
+    // interpretation, whatever other boxes describe them.
+    if container.color_specification.is_none() {
+        return Ok(Some((
+            UnsupportedFeature::ColorModel,
+            alloc::format!(
+                "{name} colourspace is unspecified; rendered colour interpretation is not implemented"
+            ),
+        )));
+    }
     let Some(header) = container
         .boxes
         .iter()
@@ -16631,14 +16818,6 @@ fn unsupported_container_presentation(
             alloc::format!(
                 "{name} `{}` presentation is not implemented; palette, component mapping, and channel definition remain fail-closed",
                 record.box_type
-            ),
-        )));
-    }
-    if container.color_specification.is_none() {
-        return Ok(Some((
-            UnsupportedFeature::ColorModel,
-            alloc::format!(
-                "{name} colourspace is unspecified; rendered colour interpretation is not implemented"
             ),
         )));
     }
@@ -17177,6 +17356,7 @@ fn decode_algorithmic_htj2k_with_workspace(
     }
     if !matches!(metadata.support, SupportStatus::Supported)
         || general_part1_admitted_htj2k(metadata, general)
+        || general_part1_classified_wrapped_htj2k(metadata, general)
     {
         return Ok(None);
     }

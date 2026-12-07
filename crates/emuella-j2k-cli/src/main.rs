@@ -1,9 +1,10 @@
 use emuella_j2k_core::{
     ColorModel, ComponentDomain, ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions,
-    DecodeRoute, Image, ImageData, ImageViewMut, InputFormat, InspectOptions, PartialDecodeOptions,
-    PlaneMut, Region, ResolutionLevel, SampleEndian, SampleFormat, component_domains_differ,
-    decode, decode_partial_component_info, decode_partial_info, decode_partial_into,
-    decode_partial_with_route, decode_with_route, inspect,
+    DecodeRoute, Image, ImageData, ImageViewMut, InputFormat, InspectOptions, J2kError,
+    PartialDecodeOptions, PlaneMut, Region, ResolutionLevel, SampleEndian, SampleFormat,
+    UnsupportedFeature, component_domains_differ, decode, decode_partial_component_info,
+    decode_partial_info, decode_partial_into, decode_partial_with_route, decode_with_route,
+    inspect,
 };
 use std::env;
 use std::ffi::OsString;
@@ -16,9 +17,29 @@ const MAX_REFERENCE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_COMPARISON_SAMPLES: u64 = 100_000_000;
 const MAX_TIFF_TRAILING_ZERO_PADDING: usize = 4;
 const RENDERED_LIMIT_EXCEEDED: &str = "rendered samples exceed the comparison limit";
+/// A typed refusal that the worker reports on standard output as well.
+const RENDERED_REFUSED: &str = "the codec refused the rendered comparison";
 
 fn usage() -> &'static str {
-    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N"
+    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N"
+}
+
+/// The full-image comparison of one reconstructed image component with an
+/// 8-bit binary PGM reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ComponentPgmContract {
+    component: u16,
+    width: u32,
+    height: u32,
+    peak_error_limit: u64,
+}
+
+/// The outcome of a rendered or component comparison: aggregates, or the
+/// codec's typed refusal of the request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ComparisonOutcome {
+    Compared(RenderedErrorAggregates),
+    Refused(UnsupportedFeature, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +300,190 @@ fn parse_rendered_comparison_arguments(
     };
     validate_rendered_contract(contract)?;
     Ok((input, reference, contract))
+}
+
+fn parse_component_pgm_arguments(
+    arguments: Vec<OsString>,
+) -> Result<(PathBuf, PathBuf, ComponentPgmContract), String> {
+    if arguments.len() < 2 {
+        return Err(usage().to_owned());
+    }
+    let input = PathBuf::from(&arguments[0]);
+    let reference = PathBuf::from(&arguments[1]);
+    let arguments = arguments[2..]
+        .iter()
+        .map(|argument| {
+            argument
+                .clone()
+                .into_string()
+                .map_err(|_| "component comparison options must be valid UTF-8".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut component = None;
+    let mut width = None;
+    let mut height = None;
+    let mut peak_error_limit = None;
+    let mut index = 0;
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "--component" if component.is_none() => {
+                let value = take_flag_value(&arguments, &mut index, "--component")?;
+                component = Some(parse_number(&value, "component")?);
+            }
+            "--width" if width.is_none() => {
+                let value = take_flag_value(&arguments, &mut index, "--width")?;
+                width = Some(parse_number(&value, "width")?);
+            }
+            "--height" if height.is_none() => {
+                let value = take_flag_value(&arguments, &mut index, "--height")?;
+                height = Some(parse_number(&value, "height")?);
+            }
+            "--peak-error-limit" if peak_error_limit.is_none() => {
+                let value = take_flag_value(&arguments, &mut index, "--peak-error-limit")?;
+                peak_error_limit = Some(parse_number(&value, "peak-error limit")?);
+            }
+            _ => return Err(usage().to_owned()),
+        }
+        index += 1;
+    }
+    let contract = ComponentPgmContract {
+        component: component.ok_or_else(|| usage().to_owned())?,
+        width: width.ok_or_else(|| usage().to_owned())?,
+        height: height.ok_or_else(|| usage().to_owned())?,
+        peak_error_limit: peak_error_limit.ok_or_else(|| usage().to_owned())?,
+    };
+    validate_component_pgm_contract(contract)?;
+    Ok((input, reference, contract))
+}
+
+fn validate_component_pgm_contract(contract: ComponentPgmContract) -> Result<(), String> {
+    let samples = u64::from(contract.width)
+        .checked_mul(u64::from(contract.height))
+        .ok_or_else(|| "component comparison dimensions overflow".to_owned())?;
+    if samples == 0 || samples > MAX_COMPARISON_SAMPLES {
+        return Err(
+            "component comparison sample count is zero or exceeds the worker bound".to_owned(),
+        );
+    }
+    if contract.peak_error_limit > u64::from(u8::MAX) {
+        return Err("component peak-error limit exceeds the 8-bit sample range".to_owned());
+    }
+    Ok(())
+}
+
+/// An 8-bit binary greyscale PGM (`P5` with a maximum value of 255): its
+/// dimensions and samples. Header comments are skipped, and exactly one
+/// whitespace byte separates the maximum value from the samples, which must
+/// fill the file exactly.
+fn parse_pgm_grey_u8(bytes: &[u8]) -> Result<(u32, u32, &[u8]), String> {
+    if !bytes.starts_with(b"P5") {
+        return Err("reference is not a binary PGM".to_owned());
+    }
+    let mut position = 2;
+    let mut fields = [0_u64; 3];
+    for field in &mut fields {
+        let mut digits = 0;
+        loop {
+            match bytes.get(position) {
+                Some(b'#') => {
+                    while bytes.get(position).is_some_and(|byte| *byte != b'\n') {
+                        position += 1;
+                    }
+                }
+                Some(byte) if byte.is_ascii_whitespace() => position += 1,
+                _ => break,
+            }
+        }
+        while let Some(byte) = bytes.get(position).filter(|byte| byte.is_ascii_digit()) {
+            *field = field
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(u64::from(byte - b'0')))
+                .filter(|value| *value <= u64::from(u32::MAX))
+                .ok_or_else(|| "PGM header value is out of range".to_owned())?;
+            position += 1;
+            digits += 1;
+        }
+        if digits == 0 {
+            return Err("PGM header is malformed".to_owned());
+        }
+    }
+    if !bytes.get(position).is_some_and(u8::is_ascii_whitespace) {
+        return Err("PGM header is malformed".to_owned());
+    }
+    position += 1;
+    let [width, height, maximum] = fields;
+    if maximum != 255 {
+        return Err("PGM reference is not 8-bit".to_owned());
+    }
+    let samples = &bytes[position..];
+    if width == 0 || height == 0 || width.checked_mul(height) != Some(samples.len() as u64) {
+        return Err("PGM samples disagree with its dimensions".to_owned());
+    }
+    Ok((width as u32, height as u32, samples))
+}
+
+/// Decode every image component of a JP2 or JPH file, after any inverse
+/// component transformation, and compare the selected one with an 8-bit
+/// PGM reference. No colour interpretation applies.
+fn compare_component_to_pgm(
+    input: &[u8],
+    pgm_bytes: &[u8],
+    contract: ComponentPgmContract,
+) -> Result<ComparisonOutcome, String> {
+    validate_component_pgm_contract(contract)?;
+    let metadata = inspect(input, &InspectOptions::default())
+        .map_err(|error| format!("input inspection failed: {error}"))?;
+    if !matches!(metadata.format, InputFormat::Jp2 | InputFormat::Jph) {
+        return Err("component comparison input is not JP2 or JPH".to_owned());
+    }
+    let (width, height, reference) = parse_pgm_grey_u8(pgm_bytes)?;
+    if width != contract.width || height != contract.height {
+        return Err("PGM metadata disagrees with the comparison contract".to_owned());
+    }
+    let decoded = match decode(
+        input,
+        &DecodeOptions::default()
+            .with_allow_best_effort_backend_decode(false)
+            .with_mode(DecodeMode::Components)
+            .with_requested_components(ComponentSelection::All)
+            .with_max_quality_layers(None)
+            .with_target_layout(ComponentLayout::Planar),
+    ) {
+        Ok(decoded) => decoded,
+        Err(J2kError::Unsupported { feature, detail }) => {
+            return Ok(ComparisonOutcome::Refused(feature, detail));
+        }
+        Err(error) => return Err(format!("component decode failed: {error}")),
+    };
+    let index = usize::from(contract.component);
+    let component = decoded
+        .component_info
+        .get(index)
+        .ok_or_else(|| "component comparison selects an absent component".to_owned())?;
+    if component.width != contract.width
+        || component.height != contract.height
+        || component.sample_format != SampleFormat::U8
+    {
+        return Err("component decode metadata disagrees with the comparison contract".to_owned());
+    }
+    let samples = match &decoded.data {
+        ImageData::Planes(planes) if planes.len() == decoded.component_info.len() => &planes[index],
+        _ => return Err("component decode did not produce one plane per component".to_owned()),
+    };
+    if samples.len() != reference.len() {
+        return Err("component and reference sample counts differ".to_owned());
+    }
+    let peak_error = samples
+        .iter()
+        .zip(reference)
+        .map(|(actual, expected)| u64::from(actual.abs_diff(*expected)))
+        .max()
+        .ok_or_else(|| "component comparison has no samples".to_owned())?;
+    Ok(ComparisonOutcome::Compared(RenderedErrorAggregates {
+        samples: u64::try_from(samples.len())
+            .map_err(|_| "component sample count overflow".to_owned())?,
+        peak_error,
+    }))
 }
 
 fn validate_rendered_contract(contract: RenderedComparisonContract) -> Result<(), String> {
@@ -1541,51 +1746,39 @@ fn compare_j2k_to_pgx_reporting_output(
     ))
 }
 
-fn compare_rendered_jp2_to_tiff(
-    jp2: &[u8],
+/// Compare a JP2 or JPH file's rendered image, as 8-bit sRGB, with an RGB
+/// TIFF reference, or report the codec's typed refusal to render it.
+fn compare_rendered_to_tiff(
+    input: &[u8],
     tiff_bytes: &[u8],
     contract: RenderedComparisonContract,
-) -> Result<RenderedErrorAggregates, String> {
+) -> Result<ComparisonOutcome, String> {
     validate_rendered_contract(contract)?;
-    let metadata = inspect(jp2, &InspectOptions::default())
+    let metadata = inspect(input, &InspectOptions::default())
         .map_err(|error| format!("input inspection failed: {error}"))?;
-    if metadata.format != InputFormat::Jp2 {
-        return Err("rendered comparison input is not JP2".to_owned());
+    if !matches!(metadata.format, InputFormat::Jp2 | InputFormat::Jph) {
+        return Err("rendered comparison input is not JP2 or JPH".to_owned());
     }
     let reference = parse_tiff_rgb_u8_contiguous(tiff_bytes)?;
     if reference.width != contract.width || reference.height != contract.height {
         return Err("TIFF metadata disagrees with the comparison contract".to_owned());
     }
-    let decoded = decode(
-        jp2,
+    let decoded = match decode(
+        input,
         &DecodeOptions::default()
             .with_allow_best_effort_backend_decode(false)
             .with_mode(DecodeMode::Rendered)
             .with_requested_components(ComponentSelection::All)
             .with_max_quality_layers(None)
             .with_target_layout(ComponentLayout::Interleaved),
-    )
-    .map_err(|error| format!("rendered decode failed: {error}"))?;
-    if decoded.info.width != contract.width
-        || decoded.info.height != contract.height
-        || decoded.info.components != contract.components
-        || decoded.info.sample_format != SampleFormat::U8
-        || decoded.info.color_model != ColorModel::Rgb
-        || decoded.info.layout != ComponentLayout::Interleaved
-        || decoded.component_info.len() != usize::from(contract.components)
-        || decoded.component_info.iter().any(|component| {
-            component.width != contract.width
-                || component.height != contract.height
-                || component.sample_format != SampleFormat::U8
-                || component.source_component.is_some()
-        })
-    {
-        return Err("rendered decode metadata disagrees with the comparison contract".to_owned());
-    }
-    let samples = match decoded.data {
-        ImageData::Interleaved(samples) => samples,
-        _ => return Err("rendered decode did not produce one interleaved buffer".to_owned()),
+    ) {
+        Ok(decoded) => decoded,
+        Err(J2kError::Unsupported { feature, detail }) => {
+            return Ok(ComparisonOutcome::Refused(feature, detail));
+        }
+        Err(error) => return Err(format!("rendered decode failed: {error}")),
     };
+    let samples = rendered_srgb_u8(decoded, contract)?;
     if samples.len() != reference.samples.len() || samples.is_empty() {
         return Err("rendered and reference sample counts differ or are empty".to_owned());
     }
@@ -1595,11 +1788,99 @@ fn compare_rendered_jp2_to_tiff(
         .map(|(actual, expected)| u64::from(actual.abs_diff(*expected)))
         .max()
         .ok_or_else(|| "rendered comparison has no samples".to_owned())?;
-    Ok(RenderedErrorAggregates {
+    Ok(ComparisonOutcome::Compared(RenderedErrorAggregates {
         samples: u64::try_from(samples.len())
             .map_err(|_| "rendered sample count overflow".to_owned())?,
         peak_error,
-    })
+    }))
+}
+
+/// The 8-bit sRGB samples, interleaved R, G and B, by which ISO/IEC
+/// 15444-4:2024 G.3 compares a rendered image with its reference.
+///
+/// Rendered greyscale and sRGB channels are unsigned. A channel of `B` bits
+/// maps to `255 * x / (2^B - 1)` (ISO/IEC 15444-1:2024 I.5.3.3: Lmin 0 and
+/// Lmax 255 for sRGB, and the sRGB non-linearity over 0 to 1 for
+/// greyscale), rounded to the nearest integer with halves upwards, so 8-bit
+/// channels compare as stored. Greyscale takes the same value in R, G and
+/// B. Opacity has no comparison here.
+fn rendered_srgb_u8(
+    decoded: Image,
+    contract: RenderedComparisonContract,
+) -> Result<Vec<u8>, String> {
+    let channels = match decoded.info.color_model {
+        ColorModel::Grayscale => 1_usize,
+        ColorModel::Rgb => 3,
+        _ => {
+            return Err(
+                "rendered decode metadata disagrees with the comparison contract".to_owned(),
+            );
+        }
+    };
+    let format = decoded.info.sample_format;
+    if decoded.info.width != contract.width
+        || decoded.info.height != contract.height
+        || usize::from(decoded.info.components) != channels
+        || usize::from(contract.components) != 3
+        || format.signed
+        || !(1..=32).contains(&format.bits_per_sample)
+        || decoded.info.layout != ComponentLayout::Interleaved
+        || decoded.component_info.len() != channels
+        || decoded.component_info.iter().any(|component| {
+            component.width != contract.width
+                || component.height != contract.height
+                || component.sample_format != format
+                || component.source_component.is_some()
+        })
+    {
+        return Err("rendered decode metadata disagrees with the comparison contract".to_owned());
+    }
+    let samples = match decoded.data {
+        ImageData::Interleaved(samples) => samples,
+        _ => return Err("rendered decode did not produce one interleaved buffer".to_owned()),
+    };
+    let bytes = format.bytes_per_sample();
+    let pixels = usize::try_from(u64::from(contract.width) * u64::from(contract.height))
+        .map_err(|_| "rendered sample count overflow".to_owned())?;
+    if samples.len() != pixels * channels * bytes {
+        return Err("rendered decode disagrees with its image description".to_owned());
+    }
+    if format.bits_per_sample == 8 && channels == 3 {
+        return Ok(samples);
+    }
+    project_to_srgb_u8(&samples, format, channels)
+}
+
+/// Projects unsigned rendered samples of any Part 1 precision onto the 8-bit
+/// comparison scale, replicating a greyscale channel into R, G and B.
+fn project_to_srgb_u8(
+    samples: &[u8],
+    format: SampleFormat,
+    channels: usize,
+) -> Result<Vec<u8>, String> {
+    let bytes = format.bytes_per_sample();
+    let maximum = (1_u64 << format.bits_per_sample) - 1;
+    let mut rendered = Vec::with_capacity(samples.len() / bytes * 3 / channels);
+    for sample in samples.chunks_exact(bytes) {
+        let value = match format.byte_order {
+            Some(SampleEndian::Big) => sample
+                .iter()
+                .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte)),
+            _ => sample
+                .iter()
+                .rev()
+                .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte)),
+        };
+        if value > maximum {
+            return Err("rendered sample exceeds its precision".to_owned());
+        }
+        // round(255 * value / maximum), halves upwards, in integers.
+        let scaled = u8::try_from((value * 510 + maximum) / (2 * maximum))
+            .map_err(|_| "rendered sample scaling overflowed".to_owned())?;
+        let copies = if channels == 1 { 3 } else { 1 };
+        rendered.extend(core::iter::repeat_n(scaled, copies));
+    }
+    Ok(rendered)
 }
 
 fn run_inspect(input: &Path) -> Result<(), String> {
@@ -1646,15 +1927,51 @@ fn run_compare(arguments: Vec<OsString>) -> Result<(), String> {
     }
 }
 
+/// Print a typed refusal as the worker's record, so that a runner can tell
+/// it from a failed comparison.
+fn report_refusal(feature: UnsupportedFeature, detail: &str) -> Result<(), String> {
+    println!("refused=unsupported feature={feature:?}");
+    Err(format!("{RENDERED_REFUSED}: {detail}"))
+}
+
 fn run_rendered_compare(arguments: Vec<OsString>) -> Result<(), String> {
     let (input, reference, contract) = parse_rendered_comparison_arguments(arguments)?;
-    let jp2 = read_bounded_scrubbed(&input, MAX_INPUT_BYTES, "input")?;
+    let input = read_bounded_scrubbed(&input, MAX_INPUT_BYTES, "input")?;
     let tiff = read_bounded_scrubbed(&reference, MAX_REFERENCE_BYTES, "reference")?;
-    let aggregates = compare_rendered_jp2_to_tiff(&jp2, &tiff, contract)?;
+    let aggregates = match compare_rendered_to_tiff(&input, &tiff, contract)? {
+        ComparisonOutcome::Compared(aggregates) => aggregates,
+        ComparisonOutcome::Refused(feature, detail) => return report_refusal(feature, &detail),
+    };
     let passed = aggregates.passes(contract);
     println!(
         "components={} width={} height={} samples={} peak={} limit={} passed={}",
         contract.components,
+        contract.width,
+        contract.height,
+        aggregates.samples,
+        aggregates.peak_error,
+        contract.peak_error_limit,
+        passed
+    );
+    if passed {
+        Ok(())
+    } else {
+        Err(RENDERED_LIMIT_EXCEEDED.to_owned())
+    }
+}
+
+fn run_component_pgm_compare(arguments: Vec<OsString>) -> Result<(), String> {
+    let (input, reference, contract) = parse_component_pgm_arguments(arguments)?;
+    let input = read_bounded_scrubbed(&input, MAX_INPUT_BYTES, "input")?;
+    let pgm = read_bounded_scrubbed(&reference, MAX_REFERENCE_BYTES, "reference")?;
+    let aggregates = match compare_component_to_pgm(&input, &pgm, contract)? {
+        ComparisonOutcome::Compared(aggregates) => aggregates,
+        ComparisonOutcome::Refused(feature, detail) => return report_refusal(feature, &detail),
+    };
+    let passed = aggregates.peak_error <= contract.peak_error_limit;
+    println!(
+        "component={} width={} height={} samples={} peak={} limit={} passed={}",
+        contract.component,
         contract.width,
         contract.height,
         aggregates.samples,
@@ -1677,6 +1994,7 @@ fn run_arguments(arguments: Vec<OsString>) -> Result<(), String> {
         Some("inspect") if remaining.len() == 1 => run_inspect(Path::new(&remaining[0])),
         Some("compare-pgx") => run_compare(remaining),
         Some("compare-rendered-tiff-rgb") => run_rendered_compare(remaining),
+        Some("compare-component-pgm") => run_component_pgm_compare(remaining),
         _ => Err(usage().to_owned()),
     }
 }
@@ -1697,7 +2015,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use emuella_j2k_core::{EncodeOptions, ImageInfo, ImageView, OutputFormat, encode};
+    use emuella_j2k_core::{
+        EncodeOptions, Htj2kEncodeOptions, ImageInfo, ImageView, OutputFormat, encode,
+        encode_htj2k_jph,
+    };
 
     fn grayscale_gradient(width: u32, height: u32) -> Vec<u8> {
         (0..height)
@@ -2130,6 +2451,19 @@ mod tests {
         (bytes, maximum_width, clear_count)
     }
 
+    fn compare_rendered_jp2_to_tiff(
+        input: &[u8],
+        tiff: &[u8],
+        contract: RenderedComparisonContract,
+    ) -> Result<RenderedErrorAggregates, String> {
+        match compare_rendered_to_tiff(input, tiff, contract)? {
+            ComparisonOutcome::Compared(aggregates) => Ok(aggregates),
+            ComparisonOutcome::Refused(feature, detail) => {
+                Err(format!("refused {feature:?}: {detail}"))
+            }
+        }
+    }
+
     fn rendered_contract(width: u32, height: u32, limit: u64) -> RenderedComparisonContract {
         RenderedComparisonContract {
             width,
@@ -2554,6 +2888,136 @@ mod tests {
     }
 
     #[test]
+    fn rendered_comparison_maps_channel_precision_to_eight_bits() {
+        // 255 * x / (2^B - 1), rounded with halves upwards: 8 / 4095 lies
+        // just below one half of an 8-bit step and 9 / 4095 just above it.
+        let render = |bits: u8, values: &[u16]| {
+            let format = SampleFormat::with_byte_order(
+                bits,
+                false,
+                (bits > 8).then_some(SampleEndian::Little),
+            )
+            .unwrap();
+            let samples = values
+                .iter()
+                .flat_map(|value| value.to_le_bytes()[..format.bytes_per_sample()].to_vec())
+                .collect::<Vec<_>>();
+            project_to_srgb_u8(&samples, format, 1)
+        };
+        assert_eq!(
+            render(12, &[0, 8, 9, 2048, 4095]).unwrap(),
+            [0, 0, 0, 0, 0, 0, 1, 1, 1, 128, 128, 128, 255, 255, 255]
+        );
+        assert_eq!(render(1, &[0, 1]).unwrap(), [0, 0, 0, 255, 255, 255]);
+        assert_eq!(render(8, &[7]).unwrap(), [7, 7, 7]);
+        assert!(render(12, &[4096]).is_err());
+    }
+
+    #[test]
+    fn parses_only_exact_eight_bit_binary_pgm() {
+        let mut pgm = b"P5\n# project-authored\n3 2\n255\n".to_vec();
+        pgm.extend_from_slice(&[0, 1, 2, 253, 254, 255]);
+        assert_eq!(
+            parse_pgm_grey_u8(&pgm).unwrap(),
+            (3, 2, [0, 1, 2, 253, 254, 255].as_slice())
+        );
+        let mut short = pgm.clone();
+        short.pop();
+        assert!(parse_pgm_grey_u8(&short).is_err());
+        let mut long = pgm.clone();
+        long.push(0);
+        assert!(parse_pgm_grey_u8(&long).is_err());
+        assert!(parse_pgm_grey_u8(b"P5 3 2 65535\n\0\0").is_err());
+        assert!(parse_pgm_grey_u8(b"P2 1 1 255\n0").is_err());
+        assert!(parse_pgm_grey_u8(b"P5 0 1 255\n").is_err());
+        assert!(parse_pgm_grey_u8(b"P5 1 1 255").is_err());
+    }
+
+    #[test]
+    fn compares_jph_components_and_rendering_with_their_references() {
+        let width = 4;
+        let height = 3;
+        let samples = rgb_gradient(width, height);
+        let info = ImageInfo::new(
+            width,
+            height,
+            3,
+            SampleFormat::U8,
+            ColorModel::Rgb,
+            ComponentLayout::Interleaved,
+        )
+        .unwrap();
+        let jph = encode_htj2k_jph(
+            ImageView::Interleaved {
+                info: &info,
+                samples: &samples,
+                stride_bytes: width as usize * 3,
+            },
+            &Htj2kEncodeOptions::default(),
+        )
+        .unwrap();
+        let tiff = tiff_rgb(width, height, &samples, TiffEndian::Little, height, false);
+        assert_eq!(
+            compare_rendered_jp2_to_tiff(&jph, &tiff, rendered_contract(width, height, 0))
+                .unwrap()
+                .peak_error,
+            0
+        );
+        let contract = |component, limit| ComponentPgmContract {
+            component,
+            width,
+            height,
+            peak_error_limit: limit,
+        };
+        for component in 0..3_u16 {
+            let mut pgm = format!("P5 {width} {height} 255\n").into_bytes();
+            pgm.extend(
+                samples
+                    .iter()
+                    .skip(usize::from(component))
+                    .step_by(3)
+                    .copied(),
+            );
+            assert_eq!(
+                compare_component_to_pgm(&jph, &pgm, contract(component, 0)).unwrap(),
+                ComparisonOutcome::Compared(RenderedErrorAggregates {
+                    samples: u64::from(width * height),
+                    peak_error: 0,
+                })
+            );
+        }
+        let mut pgm = format!("P5 {width} {height} 255\n").into_bytes();
+        pgm.extend(samples.iter().step_by(3).map(|value| value ^ 1));
+        assert_eq!(
+            compare_component_to_pgm(&jph, &pgm, contract(0, 0)).unwrap(),
+            ComparisonOutcome::Compared(RenderedErrorAggregates {
+                samples: u64::from(width * height),
+                peak_error: 1,
+            })
+        );
+        assert!(compare_component_to_pgm(&jph, &pgm, contract(3, 0)).is_err());
+        assert!(
+            compare_component_to_pgm(
+                &jph,
+                &pgm,
+                ComponentPgmContract {
+                    width: width + 1,
+                    ..contract(0, 0)
+                }
+            )
+            .unwrap_err()
+            .contains("PGM metadata")
+        );
+        let j2k = generate_rgb(width, height, OutputFormat::J2kCodestream).unwrap();
+        assert!(
+            compare_component_to_pgm(&j2k, &pgm, contract(0, 0))
+                .unwrap_err()
+                .contains("not JP2 or JPH")
+        );
+        assert!(validate_component_pgm_contract(contract(0, 256)).is_err());
+    }
+
+    #[test]
     fn rendered_worker_rejects_decoded_model_mismatch_and_scrubs_open_paths() {
         let width = 2;
         let height = 2;
@@ -2584,11 +3048,46 @@ mod tests {
             &EncodeOptions::default(),
         )
         .unwrap();
-        assert!(
-            compare_rendered_jp2_to_tiff(&jp2, &reference, rendered_contract(width, height, 0))
-                .unwrap_err()
-                .contains("metadata")
+        let aggregates =
+            compare_rendered_jp2_to_tiff(&jp2, &reference, rendered_contract(width, height, 255))
+                .expect("greyscale renders into R, G and B");
+        assert_eq!(aggregates.samples, u64::from(width) * u64::from(height) * 3);
+        let replicated = greyscale
+            .iter()
+            .flat_map(|grey| [*grey; 3])
+            .collect::<Vec<_>>();
+        let exact = tiff_rgb(
+            width,
+            height,
+            &replicated,
+            TiffEndian::Little,
+            height,
+            false,
         );
+        assert_eq!(
+            compare_rendered_jp2_to_tiff(&jp2, &exact, rendered_contract(width, height, 0))
+                .unwrap()
+                .peak_error,
+            0
+        );
+
+        // An enumerated colourspace that Part 1 does not define is a typed
+        // refusal, reported as such rather than as a comparison.
+        let mut unknown = jp2.clone();
+        let colour = unknown
+            .windows(4)
+            .position(|window| window == b"colr")
+            .expect("synthetic JP2 has a colour specification")
+            + 4;
+        assert_eq!(unknown[colour], 1);
+        unknown[colour + 3..colour + 7].copy_from_slice(&12_u32.to_be_bytes());
+        assert!(matches!(
+            compare_rendered_to_tiff(&unknown, &exact, rendered_contract(width, height, 0)),
+            Ok(ComparisonOutcome::Refused(
+                UnsupportedFeature::ColorModel,
+                _
+            ))
+        ));
 
         let absent = Path::new("/project-authored/secret/absent.jp2");
         let diagnostic = read_bounded_scrubbed(absent, MAX_INPUT_BYTES, "input").unwrap_err();

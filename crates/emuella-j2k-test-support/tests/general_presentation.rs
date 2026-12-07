@@ -3,7 +3,10 @@
 //! (ISO/IEC 15444-1:2024 I.5.3.3 to I.5.3.6, retrieval revision
 //! `34e5d1639b9f121807e620c001893ca9d2c8f977`, PDF pages 171 to 178) applied
 //! to codestreams only the general Part 1 path decodes, and component-mode
-//! decoding of such JP2 files.
+//! decoding of such JP2 files. JPH files present the same way
+//! (ISO/IEC 15444-15:2019 Annex D, retrieval revision
+//! `10baf9472429d52f5d6b5f9b7a892dbed395b1db`, PDF pages 62 to 64), with
+//! HTJ2K codestreams from the same encoder's HT code-block mode.
 //!
 //! Codestreams come from the project's lossless synthetic encoder, so every
 //! expected sample is computed here from the encoder's input samples and the
@@ -55,6 +58,40 @@ fn jp2_colr(
     colr: &[u8],
     extra: &[Vec<u8>],
 ) -> Vec<u8> {
+    file(*b"jp2 ", codestream, components, Some(colr), extra)
+}
+
+/// [`spec`] with every code-block coded as HT, giving an HTJ2K codestream.
+fn ht_spec() -> SyntheticSpec {
+    let mut spec = spec();
+    spec.code_block_style = 0x40;
+    spec
+}
+
+/// A JPH file with an enumerated colour specification, or none, which
+/// sets the header's unknown-colourspace flag (15444-15 D.2).
+fn jph(
+    codestream: &[u8],
+    components: &[&SyntheticComponent],
+    colour: Option<u32>,
+    extra: &[Vec<u8>],
+) -> Vec<u8> {
+    let colr = colour.map(|colour| {
+        let mut colr = vec![1, 0, 0];
+        colr.extend(colour.to_be_bytes());
+        colr
+    });
+    file(*b"jph ", codestream, components, colr.as_deref(), extra)
+}
+
+/// A JP2-family file of `brand` whose header holds `colr` when given.
+fn file(
+    brand: [u8; 4],
+    codestream: &[u8],
+    components: &[&SyntheticComponent],
+    colr: Option<&[u8]>,
+    extra: &[Vec<u8>],
+) -> Vec<u8> {
     let depth = |component: &SyntheticComponent| {
         (component.bits_per_sample - 1) | (u8::from(component.signed) << 7)
     };
@@ -63,16 +100,26 @@ fn jp2_colr(
     ihdr.extend(H.to_be_bytes());
     ihdr.extend(W.to_be_bytes());
     ihdr.extend((components.len() as u16).to_be_bytes());
-    ihdr.extend([if uniform { depth(components[0]) } else { 255 }, 7, 0, 0]);
+    ihdr.extend([
+        if uniform { depth(components[0]) } else { 255 },
+        7,
+        u8::from(colr.is_none()),
+        0,
+    ]);
     let mut header = jp2_box(*b"ihdr", &ihdr);
     if !uniform {
         let depths = components.iter().map(|c| depth(c)).collect::<Vec<_>>();
         header.extend(jp2_box(*b"bpcc", &depths));
     }
-    header.extend(jp2_box(*b"colr", colr));
+    if let Some(colr) = colr {
+        header.extend(jp2_box(*b"colr", colr));
+    }
     header.extend(extra.concat());
+    let mut ftyp = brand.to_vec();
+    ftyp.extend([0; 4]);
+    ftyp.extend(brand);
     let mut bytes = jp2_box(*b"jP  ", &[13, 10, 135, 10]);
-    bytes.extend(jp2_box(*b"ftyp", b"jp2 \0\0\0\0jp2 "));
+    bytes.extend(jp2_box(*b"ftyp", &ftyp));
     bytes.extend(jp2_box(*b"jp2h", &header));
     bytes.extend(jp2_box(*b"jp2c", codestream));
     bytes
@@ -1137,4 +1184,241 @@ fn decodes_components(input: &[u8], components: &[&SyntheticComponent]) {
             })
         ));
     }
+}
+
+#[test]
+fn jph_files_render_through_the_general_presentation() {
+    let rgb = [
+        component(8, false, 70),
+        component(8, false, 71),
+        component(8, false, 72),
+    ];
+    let codestream = encode(&ht_spec(), &rgb);
+    let refs = rgb.iter().collect::<Vec<_>>();
+    let input = jph(&codestream, &refs, Some(16), &[]);
+    renders(
+        &input,
+        ColorModel::Rgb,
+        &[direct(&rgb[0]), direct(&rgb[1]), direct(&rgb[2])],
+    );
+    decodes_components(&input, &refs);
+
+    let grey = component(12, false, 73);
+    let codestream = encode(&ht_spec(), std::slice::from_ref(&grey));
+    let input = jph(&codestream, &[&grey], Some(17), &[]);
+    renders(&input, ColorModel::Grayscale, &[direct(&grey)]);
+    // The container parser admits a JP2 file carrying an HTJ2K codestream;
+    // it renders as the JPH file does.
+    let input = jp2(&codestream, &[&grey], 17, &[]);
+    renders(&input, ColorModel::Grayscale, &[direct(&grey)]);
+}
+
+#[test]
+fn jph_without_a_colour_specification_decodes_only_components() {
+    // With no colour specification the colourspace is unspecified (D.2), so
+    // only component mode, which interprets no colour, decodes the file.
+    let parts = [
+        component(8, false, 74),
+        component(8, false, 75),
+        component(8, false, 76),
+    ];
+    let codestream = encode(&ht_spec(), &parts);
+    let refs = parts.iter().collect::<Vec<_>>();
+    let input = jph(&codestream, &refs, None, &[]);
+    assert!(matches!(
+        inspect(&input, &InspectOptions::default()).unwrap().support,
+        SupportStatus::Unsupported { .. }
+    ));
+    refused(&input, UnsupportedFeature::ColorModel);
+    decodes_components(&input, &refs);
+}
+
+#[test]
+fn shared_and_application_defined_colours_are_not_rendered() {
+    // Several channels may carry one colour, as in a colour filter array
+    // (D.6.2), and a channel may carry an application-defined colour
+    // (D.6.3); neither has one rendered value per colour.
+    let parts = [
+        component(8, false, 77),
+        component(8, false, 78),
+        component(8, false, 79),
+        component(8, false, 80),
+    ];
+    let codestream = encode(&ht_spec(), &parts);
+    let refs = parts.iter().collect::<Vec<_>>();
+    for definitions in [
+        [(0, 0, 1), (1, 0, 2), (2, 0, 2), (3, 0, 3)],
+        [(0, 0, 1), (1, 0, 2), (2, 0, 3), (3, 3, 0)],
+    ] {
+        let input = jph(&codestream, &refs, Some(16), &[cdef(&definitions)]);
+        assert!(matches!(
+            inspect(&input, &InspectOptions::default()).unwrap().support,
+            SupportStatus::Unsupported { .. }
+        ));
+        let error = decode(&input, &DecodeOptions::default()).unwrap_err();
+        assert!(matches!(error, J2kError::Unsupported { .. }), "{error:?}");
+        decodes_components(&input, &refs);
+    }
+    // A repeated identical entry names no second channel for the colour.
+    let three = refs[..3].to_vec();
+    let codestream = encode(&ht_spec(), &parts[..3]);
+    let definitions = [(0, 0, 3), (1, 0, 2), (2, 0, 1), (2, 0, 1)];
+    let input = jph(&codestream, &three, Some(16), &[cdef(&definitions)]);
+    renders(
+        &input,
+        ColorModel::Rgb,
+        &parts[..3].iter().rev().map(direct).collect::<Vec<_>>(),
+    );
+    let codestream = encode(&spec(), &parts[..3]);
+    let input = jp2(&codestream, &three, 16, &[cdef(&definitions)]);
+    renders(
+        &input,
+        ColorModel::Rgb,
+        &parts[..3].iter().rev().map(direct).collect::<Vec<_>>(),
+    );
+}
+
+/// `component` held on the image grid: each image sample takes the value of
+/// the component sample whose grid area contains it (sample and hold). At an
+/// image origin between component samples, the image's first grid points
+/// precede every component sample and take the first one.
+fn held(
+    coding: &SyntheticSpec,
+    index: usize,
+    component: &SyntheticComponent,
+) -> SyntheticComponent {
+    let (separation_x, separation_y) = coding.sampling[index];
+    let (origin_x, origin_y) = coding.image_origin;
+    let (width, _) = coding.component_dimensions(index);
+    let position = |origin: u32, offset: u32, separation: u8| {
+        let separation = u32::from(separation);
+        ((origin + offset) / separation).saturating_sub(origin.div_ceil(separation))
+    };
+    let samples = (0..H)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let column = position(origin_x, x, separation_x);
+            let row = position(origin_y, y, separation_y);
+            component.samples[(row * width + column) as usize]
+        })
+        .collect();
+    SyntheticComponent {
+        bits_per_sample: component.bits_per_sample,
+        signed: component.signed,
+        samples,
+    }
+}
+
+#[test]
+fn subsampled_sycc_chroma_is_held_on_the_image_grid() {
+    // ISO/IEC 15444-4 G.3 upsamples subsampled sYCC chroma before the
+    // conversion and leaves the method open; this presentation holds each
+    // sample over its grid area, at an odd image origin as well as zero.
+    for (origin, ht) in [((0, 0), false), ((3, 1), false), ((5, 2), true)] {
+        let mut coding = if ht { ht_spec() } else { spec() };
+        coding.image_origin = origin;
+        coding.sampling = vec![(1, 1), (2, 2), (2, 2)];
+        let ycc = (0..3)
+            .map(|index| {
+                let (width, height) = coding.component_dimensions(index);
+                synthetic_component(8, false, width, height, 81 + index as u32)
+            })
+            .collect::<Vec<_>>();
+        let codestream = encode(&coding, &ycc);
+        let refs = ycc.iter().collect::<Vec<_>>();
+        let input = if ht {
+            jph(&codestream, &refs, Some(18), &[])
+        } else {
+            jp2(&codestream, &refs, 18, &[])
+        };
+        let chroma = [held(&coding, 1, &ycc[1]), held(&coding, 2, &ycc[2])];
+        renders(
+            &input,
+            ColorModel::Rgb,
+            &sycc(&ycc[0], &chroma[0], &chroma[1], 8),
+        );
+
+        // Other colourspaces keep subsampled channels unsupported.
+        let input = if ht {
+            jph(&codestream, &refs, Some(16), &[])
+        } else {
+            jp2(&codestream, &refs, 16, &[])
+        };
+        refused(&input, UnsupportedFeature::ComponentLayout);
+    }
+}
+
+#[test]
+fn resolution_boxes_surface_as_stored() {
+    let grey = component(8, false, 84);
+    let codestream = encode(&spec(), std::slice::from_ref(&grey));
+    let fields = |values: [u16; 4], exponents: [i8; 2]| {
+        let mut bytes = values
+            .iter()
+            .flat_map(|value| value.to_be_bytes())
+            .collect::<Vec<_>>();
+        bytes.extend(exponents.map(|exponent| exponent as u8));
+        bytes
+    };
+    let mut res = jp2_box(*b"resc", &fields([300, 1, 254, 2], [2, -1]));
+    res.extend(jp2_box(
+        *b"resd",
+        &fields([7200, 254, 1, 65535], [-128, 127]),
+    ));
+    let input = jp2(&codestream, &[&grey], 17, &[jp2_box(*b"res ", &res)]);
+    let resolution = inspect(&input, &InspectOptions::default())
+        .unwrap()
+        .container
+        .unwrap()
+        .resolution
+        .unwrap();
+    let grid = |capture: &GridResolution| {
+        (
+            capture.vertical_numerator,
+            capture.vertical_denominator,
+            capture.horizontal_numerator,
+            capture.horizontal_denominator,
+            capture.vertical_exponent,
+            capture.horizontal_exponent,
+        )
+    };
+    assert_eq!(
+        grid(resolution.capture.as_ref().unwrap()),
+        (300, 1, 254, 2, 2, -1)
+    );
+    assert_eq!(
+        grid(resolution.default_display.as_ref().unwrap()),
+        (7200, 254, 1, 65535, -128, 127)
+    );
+    renders(&input, ColorModel::Grayscale, &[direct(&grey)]);
+
+    let display_only = jp2_box(*b"resd", &fields([1, 1, 1, 1], [0, 0]));
+    let input = jp2(
+        &codestream,
+        &[&grey],
+        17,
+        &[jp2_box(*b"res ", &display_only)],
+    );
+    let resolution = inspect(&input, &InspectOptions::default())
+        .unwrap()
+        .container
+        .unwrap()
+        .resolution
+        .unwrap();
+    assert!(resolution.capture.is_none() && resolution.default_display.is_some());
+
+    let input = jp2(&codestream, &[&grey], 17, &[]);
+    assert!(
+        inspect(&input, &InspectOptions::default())
+            .unwrap()
+            .container
+            .unwrap()
+            .resolution
+            .is_none()
+    );
+
+    // A truncated child fails closed.
+    let short = jp2_box(*b"resc", &fields([1, 1, 1, 1], [0, 0])[..9]);
+    let input = jp2(&codestream, &[&grey], 17, &[jp2_box(*b"res ", &short)]);
+    assert!(inspect(&input, &InspectOptions::default()).is_err());
 }

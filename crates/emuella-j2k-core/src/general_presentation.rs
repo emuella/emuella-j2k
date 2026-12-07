@@ -1,10 +1,11 @@
 //! Rendered presentation of inputs that only the general Part 1 path decodes.
 //!
-//! A JP2 file's palette, component mapping and channel definitions (ISO/IEC
-//! 15444-1:2024 I.5.3.4 to I.5.3.6) are applied to the image components the
-//! general path reconstructs, at any precision the path admits, either sign
-//! and any component count. A raw codestream carries no channel metadata, so
-//! one component renders as greyscale and three as RGB, as on the
+//! A JP2 or JPH file's palette, component mapping and channel definitions
+//! (ISO/IEC 15444-1:2024 I.5.3.4 to I.5.3.6, as ISO/IEC 15444-15:2019 Annex D
+//! extends them for JPH) are applied to the image components the general
+//! path reconstructs, at any precision the path admits, either sign and any
+//! component count. A raw codestream carries no channel metadata, so one
+//! component renders as greyscale and three as RGB, as on the
 //! profile-scoped routes. Enumerated sYCC is converted to sRGB. See
 //! docs/jp2-presentation.md for the contract.
 
@@ -49,8 +50,8 @@ fn channel_format(bits: u8, signed: bool) -> Result<SampleFormat> {
 }
 
 /// Resolve a rendered request that every established route refused, for a
-/// JP2 file or raw codestream whose codestream the general Part 1 admission
-/// accepts. Returns `None` when the general path does not apply, so the
+/// JP2 or JPH file or raw codestream whose codestream the general Part 1
+/// admission accepts. Returns `None` when the general path does not apply, so the
 /// established refusal stands.
 pub(crate) fn for_request<'a>(
     input: &'a [u8],
@@ -92,7 +93,7 @@ pub(crate) fn for_request<'a>(
             )
             .map(Some)
         }
-        InputFormat::Jp2 => {
+        InputFormat::Jp2 | InputFormat::Jph => {
             let container = container::parse(input).map_err(map_container_error)?;
             let Some(bytes) = container
                 .primary_codestream(input)
@@ -115,7 +116,7 @@ pub(crate) fn for_request<'a>(
                 }
                 GeneralPart1Inspection::NotAttempted => {
                     let parsed = codestream::parse(bytes).map_err(map_codestream_error)?;
-                    (parsed.kind == codestream::CodestreamKind::J2k)
+                    presents(&container, bytes, &parsed)
                         .then(|| admit_general_part1_codestream(bytes, &parsed))
                         .flatten()
                         .map(|admission| (parsed, admission))
@@ -140,8 +141,8 @@ pub(crate) fn for_request<'a>(
     }
 }
 
-/// Whether inspection should classify a JP2 file as supported because the
-/// general path renders it, returning the admission it resolved so that a
+/// Whether inspection should classify a JP2 or JPH file as supported
+/// because the general path renders it, returning the admission it resolved so that a
 /// later decode reuses it. A file whose codestream the general path admits
 /// but whose channels it does not render, including channels off the image
 /// grid, is `Unpresentable`: component requests still decode it.
@@ -151,23 +152,46 @@ pub(crate) fn classify_jp2(
     codestream_bytes: &[u8],
     parsed: &codestream::Codestream,
 ) -> GeneralPart1Inspection {
-    if container.kind != container::ContainerKind::Jp2
-        || parsed.kind != codestream::CodestreamKind::J2k
-    {
+    if !presents(container, codestream_bytes, parsed) {
         return GeneralPart1Inspection::NotAttempted;
     }
     let Some(admission) = admit_general_part1_codestream(codestream_bytes, parsed) else {
         return GeneralPart1Inspection::Refused;
     };
     let admitted = Box::new((parsed.clone(), admission));
-    match resolve_jp2(input, container, parsed)
-        .and_then(|(outputs, _, _)| check_grid(codestream_bytes, parsed, &outputs))
-    {
+    match resolve_jp2(input, container, parsed).and_then(|(outputs, _, sycc)| {
+        check_grid(codestream_bytes, parsed, &outputs, sycc.is_some())
+    }) {
         Ok(()) => GeneralPart1Inspection::Admitted(admitted),
         Err(J2kError::Unsupported { .. }) => GeneralPart1Inspection::Unpresentable(admitted),
         // Classification reports no new errors; a decode resolves the
         // presentation again and fails closed there.
         Err(_) => GeneralPart1Inspection::NotAttempted,
+    }
+}
+
+/// Whether the general presentation applies to a file's codestream: a Part 1
+/// codestream in a JP2 file, or an HTJ2K codestream in a JP2 or JPH file
+/// (ISO/IEC 15444-15:2019 D.5). Support classification already refuses a
+/// JPH file without an HTJ2K codestream as an unsupported input format.
+/// A wrapped codestream of the native HTJ2K component-grid profile keeps
+/// its established refusal: that route decodes only a raw codestream.
+fn presents(
+    container: &container::Container,
+    bytes: &[u8],
+    parsed: &codestream::Codestream,
+) -> bool {
+    match parsed.kind {
+        codestream::CodestreamKind::J2k => container.kind == container::ContainerKind::Jp2,
+        #[cfg(feature = "std")]
+        codestream::CodestreamKind::Htj2k => {
+            !codestream::is_htj2k_native_component_grid_profile(bytes, parsed)
+        }
+        #[cfg(not(feature = "std"))]
+        codestream::CodestreamKind::Htj2k => {
+            let _ = bytes;
+            true
+        }
     }
 }
 
@@ -201,9 +225,9 @@ enum Colourspace {
 }
 
 /// Resolve the rendered outputs, colour model and any sYCC output format of
-/// a JP2 file. The container parser has already validated the boxes'
-/// structure, their dependencies and the uniqueness rules of I.5.3.6, so
-/// this only selects.
+/// a JP2 or JPH file. The container parser has already validated the boxes'
+/// structure, their dependencies and the channel rules of I.5.3.6 and, for
+/// JPH, of ISO/IEC 15444-15:2019 D.6, so this only selects.
 fn resolve_jp2(
     input: &[u8],
     container: &container::Container,
@@ -211,7 +235,7 @@ fn resolve_jp2(
 ) -> Result<(Vec<Output>, ColorModel, Option<SampleFormat>)> {
     if container.codestreams.len() != 1 {
         return Err(unsupported_presentation(
-            "general JP2 presentation requires exactly one codestream",
+            "general JP2 and JPH presentation requires exactly one codestream",
         ));
     }
     // The first colour specification governs (I.5.3.3); later ones are
@@ -232,6 +256,25 @@ fn resolve_jp2(
                 ));
             }
         },
+        None => {
+            // A JPH file may omit the colour specification; its colourspace
+            // is then unspecified (ISO/IEC 15444-15:2019 D.2).
+            return Err(unsupported(
+                UnsupportedFeature::ColorModel,
+                "the file specifies no colourspace, so its channels have no rendered colour interpretation; request component mode",
+            ));
+        }
+        Some(container::ColorSpecificationBox {
+            method: container::ColorSpecificationMethod::AnyIccProfile,
+            ..
+        }) => {
+            // An input ICC profile of any class (ISO/IEC 15444-15:2019
+            // D.4.2) is specified only by ISO 15076-1.
+            return Err(unsupported(
+                UnsupportedFeature::ColorModel,
+                "rendering an any-ICC colour specification is not implemented; request component mode",
+            ));
+        }
         Some(container::ColorSpecificationBox {
             method: container::ColorSpecificationMethod::RestrictedIccProfile,
             ..
@@ -246,7 +289,7 @@ fn resolve_jp2(
         _ => {
             return Err(unsupported(
                 UnsupportedFeature::ColorModel,
-                "general JP2 presentation renders enumerated greyscale, sRGB or sYCC; other colour specifications are not implemented",
+                "general presentation renders enumerated greyscale, sRGB or sYCC; other colour specifications, including a parameterised colourspace, are not implemented; request component mode",
             ));
         }
     };
@@ -298,6 +341,8 @@ fn resolve_jp2(
     // zero) and for each colour.
     let mut whole_opacity = None;
     let mut colour_opacity = vec![None; colour_count];
+    // Whether a JPH channel has an application-defined colour.
+    let mut application_colour = false;
     if let Some(record) = child(container::boxes::CHANNEL_DEFINITION) {
         for entry in jp2_presentation::payload(input, record)?[2..]
             .as_chunks::<6>()
@@ -307,6 +352,16 @@ fn resolve_jp2(
             let kind = u16::from_be_bytes([entry[2], entry[3]]);
             let association = usize::from(u16::from_be_bytes([entry[4], entry[5]]));
             match (kind, association) {
+                // JPH lets several channels share one colour, as for a
+                // Bayer pattern placed by component registration
+                // (ISO/IEC 15444-15:2019 D.6.2); one rendered sample per
+                // colour cannot represent them. A repeated identical entry
+                // names no further channel.
+                (0, _) if colours[association - 1].is_some_and(|previous| previous != channel) => {
+                    return Err(unsupported_presentation(
+                        "several channels of one colour are not combined in rendered output; request component mode",
+                    ));
+                }
                 (0, _) => colours[association - 1] = Some(channel),
                 (1 | 2, 0) => whole_opacity = Some((channel, kind == 2)),
                 (1 | 2, 0xffff) => {
@@ -315,6 +370,9 @@ fn resolve_jp2(
                     ));
                 }
                 (1 | 2, _) => colour_opacity[association - 1] = Some((channel, kind == 2)),
+                // ISO/IEC 15444-15:2019 D.6.3: the colour is defined by an
+                // application, not by the file.
+                (3, _) => application_colour = true,
                 // A channel of unspecified type is auxiliary data that the
                 // rendered image does not include; component mode returns it.
                 _ => {}
@@ -326,12 +384,18 @@ fn resolve_jp2(
             *colour = Some(index);
         }
     }
+    if application_colour {
+        return Err(unsupported(
+            UnsupportedFeature::ColorModel,
+            "a channel's colour is application-defined, so it has no rendered colour interpretation; request component mode",
+        ));
+    }
     let colours = colours
         .into_iter()
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| J2kError::InvalidInput {
             offset: None,
-            message: "JP2 channel definitions do not describe every colour".into(),
+            message: "channel definitions do not describe every colour".into(),
         })?;
     // One opacity channel that every colour shares is the whole-image
     // opacity; per-colour opacity that differs between colours has no RGBA
@@ -455,6 +519,102 @@ fn palette_column(palette: &[u8], column: usize) -> (u8, bool, Vec<i64>) {
     (bits, signed, table)
 }
 
+/// One axis of a component's sample grid within the image: the first image
+/// coordinate on the reference grid, the component's separation on that
+/// axis, and the component's sample count across the image (B.2).
+#[derive(Clone, Copy)]
+struct Axis {
+    origin: u32,
+    separation: u32,
+    samples: usize,
+}
+
+impl Axis {
+    fn new(origin: u32, end: u32, separation: u8) -> Result<Self> {
+        let separation = u32::from(separation);
+        let samples = end.div_ceil(separation) - origin.div_ceil(separation);
+        Ok(Self {
+            origin,
+            separation,
+            samples: usize::try_from(samples).map_err(|_| sample_size_overflow())?,
+        })
+    }
+
+    /// The component sample that image position `position` (from the image
+    /// origin) shows: the sample at or before its reference-grid
+    /// coordinate, so that each sample is held over the reference-grid
+    /// points up to the next one. Positions before the first sample show
+    /// the first sample.
+    fn sample(self, position: u32) -> usize {
+        let coordinate = u64::from(self.origin) + u64::from(position);
+        let separation = u64::from(self.separation);
+        let first = u64::from(self.origin).div_ceil(separation);
+        let index = (coordinate / separation).saturating_sub(first);
+        // Bounded by the sample count, which fits in `usize`.
+        (index as usize).min(self.samples - 1)
+    }
+}
+
+/// The horizontal and vertical sample grids of image component `source`.
+fn component_axes(parsed: &codestream::Codestream, source: u16) -> Result<(Axis, Axis)> {
+    let component = parsed
+        .siz
+        .components
+        .get(usize::from(source))
+        .ok_or_else(sample_size_overflow)?;
+    Ok((
+        Axis::new(
+            parsed.siz.image_origin_x,
+            parsed.siz.reference_grid_width,
+            component.horizontal_separation,
+        )?,
+        Axis::new(
+            parsed.siz.image_origin_y,
+            parsed.siz.reference_grid_height,
+            component.vertical_separation,
+        )?,
+    ))
+}
+
+/// Bring a channel plane of a subsampled component to the image grid by
+/// sample and hold: each image position takes the component sample at or
+/// before it on the reference grid (B.2), and positions before a
+/// component's first sample take that sample. ISO/IEC 15444-4:2024 G.3
+/// leaves the interpolation method outside the standard's scope; holding
+/// each sample is the policy the bounded 4:2:0 sYCC route applies.
+fn hold_to_image_grid(
+    plane: Vec<u8>,
+    bytes: usize,
+    (horizontal, vertical): (Axis, Axis),
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>> {
+    let (image_width, image_height) = (
+        usize::try_from(width).map_err(|_| sample_size_overflow())?,
+        usize::try_from(height).map_err(|_| sample_size_overflow())?,
+    );
+    if (horizontal.samples, vertical.samples) == (image_width, image_height) {
+        return Ok(plane);
+    }
+    let columns = (0..width).map(|x| horizontal.sample(x)).collect::<Vec<_>>();
+    let mut held = Vec::new();
+    held.try_reserve_exact(
+        image_width
+            .checked_mul(image_height)
+            .and_then(|pixels| pixels.checked_mul(bytes))
+            .ok_or_else(sample_size_overflow)?,
+    )
+    .map_err(|_| sample_size_overflow())?;
+    for y in 0..height {
+        let row = vertical.sample(y) * horizontal.samples;
+        for &column in &columns {
+            let start = (row + column) * bytes;
+            held.extend_from_slice(&plane[start..start + bytes]);
+        }
+    }
+    Ok(held)
+}
+
 /// The format of each rendered channel: the stored format, except for the
 /// R, G and B channels converted from sYCC.
 fn rendered_formats(outputs: &[Output], sycc: Option<SampleFormat>) -> Vec<SampleFormat> {
@@ -468,29 +628,27 @@ fn rendered_formats(outputs: &[Output], sycc: Option<SampleFormat>) -> Vec<Sampl
         .collect()
 }
 
-/// Refuse rendered channels off the image grid: rendering applies no
-/// resampling, so every channel's component is unit-sampled with zero or
-/// absent registration.
+/// Refuse rendered channels this presentation does not place on the image
+/// grid. Subsampled components are upsampled by sample and hold only in an
+/// sYCC rendering, whose conversion needs every component on the grid
+/// (ISO/IEC 15444-4 G.3); other renderings keep them unsupported. A
+/// component with nonzero registration is refused in every rendering.
 fn check_grid(
     codestream: &[u8],
     parsed: &codestream::Codestream,
     outputs: &[Output],
+    sycc: bool,
 ) -> Result<()> {
-    // Rendered channels share the image grid; no resampling is applied.
     for output in outputs {
         let component = parsed
             .siz
             .components
             .get(usize::from(output.source))
             .ok_or_else(sample_size_overflow)?;
-        if (
-            component.horizontal_separation,
-            component.vertical_separation,
-        ) != (1, 1)
-        {
+        if !sycc && (component.horizontal_separation != 1 || component.vertical_separation != 1) {
             return Err(unsupported(
                 UnsupportedFeature::ComponentLayout,
-                "rendered output does not resample subsampled components; request planar component mode",
+                "rendered output upsamples subsampled components only for sYCC; request component mode",
             ));
         }
     }
@@ -526,7 +684,7 @@ impl<'a> Plan<'a> {
         sycc: Option<SampleFormat>,
         options: &DecodeOptions,
     ) -> Result<Self> {
-        check_grid(codestream, &parsed, &outputs)?;
+        check_grid(codestream, &parsed, &outputs, sycc.is_some())?;
         let formats = rendered_formats(&outputs, sycc);
         let first = *formats.first().ok_or_else(sample_size_overflow)?;
         if options.target_layout == ComponentLayout::Interleaved
@@ -596,8 +754,6 @@ impl<'a> Plan<'a> {
         .map_err(map_codestream_error)?;
         let width = self.parsed.image_width();
         let height = self.parsed.image_height();
-        let pixels = usize::try_from(u64::from(width) * u64::from(height))
-            .map_err(|_| sample_size_overflow())?;
         if decoded.components.len() != sources.len() {
             return Err(J2kError::InternalInvariant {
                 message: "general rendered reconstruction returned an unexpected component count"
@@ -612,9 +768,16 @@ impl<'a> Plan<'a> {
             let native = &decoded.components[position].samples;
             let component = &self.parsed.siz.components[usize::from(output.source)];
             let native_bytes = usize::from(component.bits_per_sample).div_ceil(8);
-            if native.len() != pixels * native_bytes {
+            let axes = component_axes(&self.parsed, output.source)?;
+            let pixels = axes
+                .0
+                .samples
+                .checked_mul(axes.1.samples)
+                .ok_or_else(sample_size_overflow)?;
+            if pixels == 0 || native.len() != pixels * native_bytes {
                 return Err(J2kError::InternalInvariant {
-                    message: "general rendered reconstruction disagrees with the image grid".into(),
+                    message: "general rendered reconstruction disagrees with the component grid"
+                        .into(),
                 });
             }
             let bytes = output.format.bytes_per_sample();
@@ -639,7 +802,7 @@ impl<'a> Plan<'a> {
                     }
                 }
             }
-            planes.push(plane);
+            planes.push(hold_to_image_grid(plane, bytes, axes, width, height)?);
         }
         if let Some(format) = self.sycc {
             let [y, cb, cr, ..] = planes.as_mut_slice() else {

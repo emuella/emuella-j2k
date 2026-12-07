@@ -632,14 +632,9 @@ fn lossy_ht_all_native_formats_rates_raw_jph_owned_shape_and_padded_caller() {
                         }
                         assert_caller(input, &image, false);
                     }
-                    // The general presentation renders the raw codestream;
-                    // JPH presentation stays closed.
-                    if input.starts_with(&[0xff, 0x4f]) {
-                        crate::assert_general_presentation_renders(input);
-                    } else {
-                        assert!(decode(input, &DecodeOptions::default()).is_err());
-                        assert!(decode_shape(input, &DecodeOptions::default()).is_err());
-                    }
+                    // The general presentation renders the raw codestream
+                    // and the JPH file alike.
+                    crate::assert_general_presentation_renders(input);
                     let subset = DecodeOptions {
                         requested_components: ComponentSelection::Indices(vec![0]),
                         ..options(ComponentLayout::Planar)
@@ -718,8 +713,9 @@ fn lossy_ht_neighbour_support_shape_and_caller_admission_agree() {
     }
     variants.push(raw[..raw.len() - 1].to_vec());
     // The general Part 1 path admits some raw neighbours for component
-    // decoding; wrapped neighbours stay unsupported.
+    // decoding, and the general presentation some wrapped neighbours.
     let mut supported = Vec::new();
+    let mut wrapped_supported = Vec::new();
     let mut general = Vec::new();
     let mut refused_data = Vec::new();
     for (index, bytes) in variants.into_iter().enumerate() {
@@ -727,8 +723,11 @@ fn lossy_ht_neighbour_support_shape_and_caller_admission_agree() {
             if let Ok(metadata) = inspect(input, &InspectOptions::default())
                 && matches!(metadata.support, SupportStatus::Supported)
             {
-                assert!(core::ptr::eq(input, &bytes));
-                supported.push(index);
+                if core::ptr::eq(input, &bytes) {
+                    supported.push(index);
+                } else {
+                    wrapped_supported.push(index);
+                }
             }
             for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
                 let opts = options(layout);
@@ -747,7 +746,12 @@ fn lossy_ht_neighbour_support_shape_and_caller_admission_agree() {
         }
     }
     assert_eq!(supported, [0, 2, 3, 4, 5]);
-    assert_eq!((general, refused_data), (vec![0, 0, 4], vec![2, 2, 3, 3]));
+    assert_eq!(wrapped_supported, [0, 2, 3]);
+    // Each damaged neighbour that either form admits fails closed there.
+    assert_eq!(
+        (general, refused_data),
+        (vec![0, 0, 0, 0, 4], vec![2, 2, 2, 2, 3, 3, 3, 3])
+    );
     let image = decode(&raw, &options(ComponentLayout::Interleaved)).unwrap();
     let mut wrong_info = image.info.clone();
     wrong_info.width -= 1;

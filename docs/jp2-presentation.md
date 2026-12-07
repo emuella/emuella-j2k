@@ -3,7 +3,7 @@
 This page describes two rendered presentations of JP2 palette, component
 mapping and channel definition metadata: the bounded unsigned 8-bit route
 below, and the [general presentation](#general-presentation) that serves
-codestreams only the general Part 1 path decodes.
+codestreams only the general Part 1 path decodes, in JP2 and JPH files.
 
 Full `decode`, `decode_shape`, `decode_into` and `decode_into_with_workspace`
 accept a bounded unsigned 8-bit JP2 presentation in `DecodeMode::Rendered`.
@@ -111,24 +111,26 @@ established route has declined them.
 
 A rendered request that every established route declines as unsupported is
 served by the crate-private `general_presentation` module when the input is a
-JP2 file or a raw J2K or HTJ2K codestream whose codestream the
-[general Part 1 path](general-part1-decode.md) admits. `decode_with_route`
-reports `DecodeRoute::GeneralPart1`. The established routes, their admission
-and their outputs are unchanged, and the bounded route above keeps every input
-it admits. `decode`, `decode_shape`, `decode_into` and
+raw J2K or HTJ2K codestream, a JP2 file, or a JPH file (ISO/IEC 15444-15:2019
+Annex D) whose codestream the [general Part 1 path](general-part1-decode.md)
+admits. A JP2 file may carry a Part 1 or an HTJ2K codestream; a JPH file
+carries an HTJ2K codestream (D.5). `decode_with_route` reports
+`DecodeRoute::GeneralPart1`. The established routes, their admission and their
+outputs are unchanged, and the bounded route above and the native HTJ2K routes
+keep every input they admit. `decode`, `decode_shape`, `decode_into` and
 `decode_into_with_workspace` share one resolution, and inspection reports
-`Supported` for a JP2 file that only this presentation renders.
+`Supported` for a JP2 or JPH file that only this presentation renders.
 
 | Aspect | General presentation |
 |---|---|
 | Raw codestream | One component renders as greyscale and three as RGB; other counts are `Unsupported` (`ColorModel`) |
-| Colour | The first `colr` governs (I.5.3.3); enumerated greyscale, sRGB or sYCC (Table I.10). sYCC renders as sRGB; restricted ICC, other enumerated values and other methods are `Unsupported` |
+| Colour | The first `colr` governs (I.5.3.3); enumerated greyscale, sRGB or sYCC (Table I.10). sYCC renders as sRGB; restricted ICC, other enumerated values, any-ICC (`METH` 3) and parameterised (`METH` 5) specifications, and a JPH file without `colr` (D.2) are `Unsupported` (`ColorModel`) |
 | Components | Any count and precision the general path admits, including JP2 files whose components differ (`ihdr` with `bpcc`); signed values only on raw codestreams, palette indices and auxiliary channels; component mode decodes JP2 codestream components as on a raw codestream |
 | Palette | Any table the container admits; columns of 1–32 bits render, wider columns are `Unsupported` |
-| Channels | Mapping and definitions select colour order; auxiliary channels (`Typ` 65535) are left out |
+| Channels | Mapping and definitions select colour order; auxiliary channels (`Typ` 65535) are left out. Several channels of one colour (D.6.2) are `Unsupported` (`ContainerBox`), and an application-defined colour (`Typ` 3, D.6.3) is `Unsupported` (`ColorModel`) |
 | Opacity | One channel for the whole image, or one shared identically by every colour: `Rgba`, or `RgbaPremultiplied` for `Typ` 2 |
 | Samples | Each channel in its own format: one byte up to 8 bits, otherwise little-endian whole bytes, sign-extended; values as stored, except converted sYCC colours |
-| Grid | Unit-sampled channels with zero or absent component registration (A.9.1) |
+| Grid | Unit-sampled channels, or for sYCC subsampled channels [held on the image grid](#subsampled-sycc); zero or absent component registration (A.9.1) |
 | Layout | Planar for any formats; interleaved and caller-owned output need one format across the channels |
 | Limits | The caller's `max_output_samples` bounds width × height × the larger of the codestream component count and the rendered channel count, before reconstruction; output planes are reserved fallibly |
 
@@ -156,6 +158,23 @@ its stored format. Premultiplied opacity returns `Unsupported`
 (`ContainerBox`), since its colours would need resolving before conversion.
 The corpus holds neither IEC 61966-2-1 nor its amendment, so this projection
 generalises the bounded route rather than reproducing the amendment's text.
+Above 8 bits it keeps that literal map: values are scaled to 0 to 255 before
+chroma is centred on 128. No locked comparison exercises sYCC above 8 bits, so
+that precision is covered by the synthetic vectors only.
+
+#### Subsampled sYCC
+
+The sYCC conversion needs Y, Cb and Cr at every image sample, so subsampled
+components (A.5.1) are upsampled onto the image grid first. ISO/IEC 15444-4:2024
+G.3 (PDF page 47) calls for this upsampling but leaves the method outside its
+scope. This presentation uses sample and hold, as the bounded 4:2:0 route does:
+the image sample at reference grid point `x` takes the component sample at
+`floor(x / XRsiz)`, and likewise vertically. When the image origin falls
+between component samples, the leading grid points precede every component
+sample and take the first one. Opacity and other rendered channels of the
+file are held the same way. Other colourspaces keep subsampled channels
+`Unsupported` (`ComponentLayout`), and component mode returns every component
+on its own grid.
 
 ### Restricted ICC
 
@@ -183,15 +202,48 @@ indices and signed auxiliary channels are
 admitted, and raw codestreams, which carry no colour specification, render
 signed components as stored. Opacity with no colour association, colour-specific
 opacity that differs between colours and out-of-table palette indices return
-`Unsupported` (`ContainerBox`). Subsampled channels and nonzero component
-registration return `Unsupported` (`ComponentLayout`); no resampling is
-performed. Multiple codestreams, JPH, ICC presentation, and rendered partial
-or reduced output remain unsupported.
+`Unsupported` (`ContainerBox`). Subsampled channels outside sYCC and nonzero
+component registration return `Unsupported` (`ComponentLayout`). Multiple
+codestreams, ICC presentation, and rendered partial or reduced output remain
+unsupported.
+
+### JPH
+
+JPH presentation follows JP2 presentation (15444-15 D.1), with these
+differences in Annex D. A JPH file whose header flags an unknown colourspace
+may omit `colr` (D.2); its colourspace is then unspecified, so rendered
+requests return `Unsupported` (`ColorModel`) and component mode decodes the
+file. `METH` 3 admits any ICC profile and `METH` 5 a parameterised colourspace
+(D.4); neither is rendered. Channel definitions may give one colour to several
+channels and may name an application-defined colour (D.6.2 and D.6.3); neither
+is rendered. At most one opacity channel, associated with the whole image, is
+admitted (D.6.1), which the general presentation already renders. A JPH file
+that the native HTJ2K routes decode keeps its native route; the general
+presentation serves only JPH files those routes decline. A JP2 or JPH file
+wrapping a codestream of the native HTJ2K component-grid profile keeps that
+profile's `Unsupported` (`InputFormat`) refusal, since the profile decodes only
+a raw codestream.
+
+Classifying a JP2 or JPH file whose codestream the general path admits changes
+some reported refusals. A JPH file without `colr` reports `ColorModel` rather
+than a refusal of other header boxes. Partial requests for a wrapped HTJ2K
+codestream stay `Unsupported`, and `decode_partial`, `decode_partial_info` and
+`decode_partial_component_info` report the same feature.
+
+### Resolution
+
+`ContainerInfo::resolution` reports the Resolution box (`res `, I.5.3.7, PDF
+pages 178 to 180) of a JP2 or JPH header as stored: the capture (`resc`) and
+default display (`resd`) grid resolutions, each as vertical and horizontal
+numerator, denominator and exponent, in reference grid points per metre. The
+container parser already validates the box, so a malformed one fails
+inspection as before. Rendering does not depend on it, and no aspect
+correction or display scaling is applied.
 
 ### Component mode
 
-A component-mode request for a JP2 file that every established route declines
-decodes the file's Part 1 codestream on the general path, with the same
+A component-mode request for a JP2 or JPH file that every established route
+declines decodes the file's codestream on the general path, with the same
 results as the raw codestream: `DecodeRoute::GeneralPart1`, native components
 in their own formats, subsets in requested order, and `decode_shape`,
 `decode_component_info`, `decode_into` and `decode_into_with_workspace`
@@ -199,17 +251,54 @@ agreeing. This includes files whose components differ in precision or
 signedness, for which inspection reports no single image description, and
 files whose colour specification the presentation does not render. Inspection
 still reports support for rendering, so such a file can be `Unsupported` while
-its components decode. Partial requests for JP2 files stay on their
+its components decode. Partial requests for JP2 and JPH files stay on their
 established routes: the full-decode-then-crop compatibility route does not
 use this component path, so a file that only the general path decodes is
 still refused partial output.
+
+### Annex G qualification
+
+The rendered-pixel Layer 2 journey ([testing](testing.md#rendered-annex-g-comparison))
+compares rendered output with the locked ISO/IEC 15444-4:2024 Annex G
+references at the Table G.1 limits. The claims are:
+
+- JP2 files 1, 2, 3, 4, 6 and 9 render within their limits. File 3 takes the
+  bounded 4:2:0 route, files 1 and 4 the established profile-scoped route
+  (`DecodeRoute::ProfileScoped`), and files 2, 6 and 9 the general
+  presentation.
+- JPH files 1, 2, 3, 4, 6 and 9 render within the limits of the matching JP2
+  files through the general presentation, at the variant the codec's lowest
+  `M_MAGB` claim (26) selects. Files 1, 2, 3, 4 and 6 also render within those
+  limits at every lower `B_MAGB` variant the catalogue lists.
+- The five JPH file 10 components, after the inverse component transform the
+  codestream signals, equal their PGM references exactly through component
+  mode at the `B_MAGB` 12 variant that claim selects.
+- The `B_MAGB` 11 variants of JPH files 9 and 10 do not meet their limits:
+  file 9 renders with peak error 54, and file 10 components 0 to 3 with peak
+  errors 2, 2, 2 and 1 (component 4 is exact). Both are lossy transcodes. In
+  each, the code-blocks with 12 magnitude bit-planes code bit-plane 0 only in
+  HT SigProp and MagRef passes, so that their Cleanup magnitudes stay below
+  2^11 (ISO/IEC 15444-15 8.7.3). Decoded beside the `B_MAGB` 12 variant, every
+  coefficient that differs has magnitude 1 there and 0 here. None of them has
+  a propagation neighbour that is significant earlier in the scan (7.4), so
+  their SigProp passes cannot code them. The catalogue records the lower
+  variants' limits as provisional. Revising these two is a contract matter
+  for `emuella-testdata`, and the codec makes no claim at `M_MAGB` 11.
+- JP2 and JPH files 5, 7 and 8 need restricted ICC presentation, which waits
+  on ICC.1. The lock records them as blocked, and the codec must refuse each
+  with `Unsupported` (`ColorModel`).
+
+The pull request that changes a claim records the per-case results.
 
 ## Independent acceptance evidence
 
 `crates/emuella-j2k-test-support/tests/general_presentation.rs` builds
 codestreams with the project's lossless synthetic Part 1 encoder, classic and
 HT, and states every expected sample from the encoder input and the authored
-palette. It covers palette columns of every width class from 1 to 32 bits,
+palette. It covers JP2 and JPH files with HTJ2K codestreams, JPH files without
+a colour specification, shared and application-defined colours, subsampled
+sYCC held at zero and odd image origins, resolution boxes, palette columns of
+every width class from 1 to 32 bits,
 columns above 32 bits, sYCC at 8 bits and at differing precisions with
 reordering channel definitions and opacity, signed sYCC, restricted ICC and
 unknown colourspaces, component mode for JP2 files with uniform and differing
@@ -264,7 +353,10 @@ Authority: published normative-core ISO/IEC 15444-1:2024 / ITU-T T.800 (V4),
 A.9.1 (physical PDF page 62),
 I.5.3.3 and Tables I.9–I.11 (physical PDF pages 172–173), I.5.3.4–I.5.3.5 and
 Tables I.12–I.15 (pages 174–175), I.5.3.6 and Tables I.16–I.19 (pages 176–178),
-reviewed retrieval `34e5d1639b9f121807e620c001893ca9d2c8f977`.
+reviewed retrieval `34e5d1639b9f121807e620c001893ca9d2c8f977`;
+ISO/IEC 15444-15:2019 Annex D (PDF pages 62 to 64), retrieval
+`10baf9472429d52f5d6b5f9b7a892dbed395b1db`; and ISO/IEC 15444-4:2024 G.3 and
+Table G.1, retrieval `725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7`.
 The implementation, fixtures and explanations are project-authored; none
 reproduce standards expression or derive from another codec implementation.
 Engineering admission bounds and out-of-table policy are stated separately
