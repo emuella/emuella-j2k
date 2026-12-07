@@ -249,6 +249,11 @@ pub struct SyntheticSpec {
     /// zero-length placeholder set in the layer before. Without it every
     /// code-block of such a tile-component is HT.
     pub mixed_classic_blocks: bool,
+    /// With `mixed_classic_blocks`, the classic code-block of this serial
+    /// carries no bytes in any layer that includes it, so none of its
+    /// contributions decides its coding method (ISO/IEC 15444-15 clause
+    /// B.3). The serial must name a classic code-block that codes passes.
+    pub undecided_mixed_block: Option<usize>,
 }
 
 impl SyntheticSpec {
@@ -289,6 +294,7 @@ impl SyntheticSpec {
             packet_lengths: SyntheticPacketLengths::None,
             part15_population: 0,
             mixed_classic_blocks: false,
+            undecided_mixed_block: None,
         }
     }
 
@@ -1669,6 +1675,16 @@ fn encode_block(
     let zero_length_lead = classic_in_mixed
         && serial % 4 == 1
         && layer_passes.iter().filter(|passes| **passes > 0).count() > 1;
+    if classic_in_mixed && spec.undecided_mixed_block == Some(serial) {
+        assert!(
+            !segments.is_empty(),
+            "the undecided code-block codes passes"
+        );
+        data.clear();
+        for segment in &mut segments {
+            segment.2 = 0;
+        }
+    }
     CodeBlock {
         data,
         segments,

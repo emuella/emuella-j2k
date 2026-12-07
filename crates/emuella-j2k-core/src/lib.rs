@@ -1016,29 +1016,45 @@ mod htj2k_native_component_grid_tests {
         // explicit component-zero selection to the general path. That path
         // returns the reconstructed image component zero, as every request
         // it serves does, not the native route's transformed component zero.
-        let limited = decode_with_route(
-            &bytes,
-            &DecodeOptions {
-                max_quality_layers: Some(1),
-                ..options.clone()
-            },
-        )
-        .unwrap();
-        let all = decode(
+        // The fixture has two quality layers, so a limit of two selects every
+        // layer; it still takes the general path. Whether a limit is given,
+        // not how it compares with the codestream's layer count, decides the
+        // meaning of component zero.
+        assert_eq!(
+            codestream::parse(&bytes)
+                .unwrap()
+                .coding_style
+                .map(|style| style.layers),
+            Some(2)
+        );
+        let ImageData::Planes(all) = decode(
             &bytes,
             &DecodeOptions {
                 requested_components: ComponentSelection::All,
                 ..options.clone()
             },
         )
-        .unwrap();
-        assert_eq!(limited.1, DecodeRoute::GeneralPart1);
-        let (ImageData::Planes(limited), ImageData::Planes(all)) = (limited.0.data, all.data)
+        .unwrap()
+        .data
         else {
             panic!("planar");
         };
-        assert_eq!(limited[0], all[0]);
-        assert_ne!(limited[0], expected);
+        for limit in [1, 2] {
+            let (limited, route) = decode_with_route(
+                &bytes,
+                &DecodeOptions {
+                    max_quality_layers: Some(limit),
+                    ..options.clone()
+                },
+            )
+            .unwrap();
+            assert_eq!(route, DecodeRoute::GeneralPart1, "{limit} layers");
+            let ImageData::Planes(limited) = limited.data else {
+                panic!("planar");
+            };
+            assert_eq!(limited[0], all[0], "{limit} layers");
+            assert_ne!(limited[0], expected, "{limit} layers");
+        }
         // The general Part 1 path serves the whole-image partial request that
         // the native routes decline.
         assert!(general_part1_serves_partial(
@@ -3382,9 +3398,15 @@ mod jp2_header_validation_tests {
                 info: &info,
                 planes: &mut planes,
             };
+            // Each plane is checked against its native descriptor before
+            // any decode, so a reference-sized plane of a subsampled
+            // component is an invalid target.
             assert!(matches!(
                 decode_into(input, &mut target, options),
-                Err(J2kError::InvalidInput { .. })
+                Err(J2kError::InvalidParameter {
+                    parameter: "plane",
+                    ..
+                })
             ));
         }
         for (component, buffer) in buffers.iter().enumerate() {
@@ -4416,6 +4438,12 @@ mod jp2_header_validation_tests {
         );
         assert_full_component_into_rejects_atomically(&raw, &raw_native_shape, &native_options);
         assert_full_component_into_rejects_atomically(&jp2, &jp2_native_shape, &native_options);
+        for input in [&raw, &jp2] {
+            assert_eq!(
+                decode_component_info(input, &native_options).unwrap(),
+                native.component_info
+            );
+        }
 
         let expected = [
             vec![
@@ -8163,6 +8191,12 @@ fn decode_impl_routed_with(
         }
     };
     if layer_limit {
+        // Preparation ends where the general path's decode begins, as on
+        // the established routes.
+        #[cfg(feature = "std")]
+        if let (Some(timings), Some(start)) = (timings, start) {
+            timings.core_preparation_ns = start.elapsed().as_nanos();
+        }
         return decode_general_part1(input, &metadata, options, &mut general)?
             .map(|image| (image, DecodeRoute::GeneralPart1))
             .ok_or_else(|| J2kError::InternalInvariant {
@@ -8772,7 +8806,9 @@ pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape
 /// with its own dimensions, origin, sampling separations and sample format.
 /// They are resolved where planes can differ from one another: requests
 /// served by the general Part 1 path, whose selected components may differ
-/// in precision, signedness and sampling, and native HTJ2K component grids.
+/// in precision, signedness and sampling, native HTJ2K component grids, and
+/// the profile-scoped route for Part 1 components on unequal native sampling
+/// grids, which returns each plane on its own grid.
 /// Size each plane of a planar [`decode_into`] target from its own
 /// descriptor. [`decode_shape`] still describes the reference image.
 ///
@@ -8812,10 +8848,52 @@ pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Ve
         let codestream_bytes = served_general_part1_codestream(input, &metadata, &general)?;
         return part1_component_info(codestream_bytes, &options.requested_components, None);
     }
+    if let Some(component_info) = native_subsampled_component_info(input, &metadata, options)? {
+        return Ok(component_info);
+    }
     Err(unsupported(
         UnsupportedFeature::ComponentLayout,
-        "native component descriptors are resolved for the general Part 1 path and native HTJ2K component grids; other planes follow decode_shape",
+        "native component descriptors are resolved for the general Part 1 path, native HTJ2K component grids and unequal native Part 1 grids; other planes follow decode_shape",
     ))
+}
+
+/// Native descriptors of a planar component request that the owned baseline
+/// route decodes from Part 1 components on unequal native sampling grids.
+/// That route returns each plane on its own grid, so its planes differ from
+/// the reference image that [`decode_shape`] describes. `None` for a request
+/// that another route serves; the routes before the owned baseline route in
+/// [`decode_established_routes`] are checked in the same order.
+fn native_subsampled_component_info(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+) -> Result<Option<Vec<ComponentInfo>>> {
+    if options.mode != DecodeMode::Components
+        || options.target_layout != ComponentLayout::Planar
+        || jp2_presentation::for_request(input, metadata, options)?.is_some()
+    {
+        return Ok(None);
+    }
+    #[cfg(feature = "std")]
+    if ht_high_component::shape(input, metadata, options)?.is_some() {
+        return Ok(None);
+    }
+    if p0_13_high_component_progression_decode_shape(input, metadata, options)?.is_some()
+        || p0_10_subsampled_reversible_mct_decode_shape(input, metadata, options)?.is_some()
+    {
+        return Ok(None);
+    }
+    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
+        return Ok(None);
+    };
+    if !codestream::is_owned_baseline_profile(codestream_bytes) {
+        return Ok(None);
+    }
+    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
+    if !codestream::is_supported_part1_native_subsampled_component_profile(&parsed) {
+        return Ok(None);
+    }
+    part1_component_info(codestream_bytes, &options.requested_components, None).map(Some)
 }
 
 /// [`decode_shape`], also reporting whether the general presentation serves
@@ -10767,7 +10845,11 @@ pub fn decode_into_with_workspace(
         None
     } else {
         refuse_mixed_format_caller_output(input, &metadata, &owned_options, false)?;
-        validate_htj2k_native_component_grid_request(input, &metadata, &owned_options)?
+        match validate_htj2k_native_component_grid_request(input, &metadata, &owned_options)? {
+            Some(component_info) => Some(component_info),
+            // Planes of unequal native Part 1 grids keep their own grids.
+            None => native_subsampled_component_info(input, &metadata, &owned_options)?,
+        }
     };
     if let Some(component_info) = &native_component_info {
         validate_decode_target_components(&expected_info, component_info, target)?;
@@ -21508,6 +21590,71 @@ mod effective_coding_style_tests {
         assert!(samples.iter().all(|sample| *sample == 0x6d));
     }
 
+    /// The profile-scoped route returns each plane of unequal native Part 1
+    /// grids on its own grid. `decode_component_info` describes those planes
+    /// as the decode returns them, and a planar `decode_into` target sized
+    /// from them receives the decode's samples, for every selection order.
+    #[test]
+    fn full_decode_into_follows_subsampled_native_descriptors() {
+        let (fixture, expected) = subsampled_fixture(9, 5);
+        for (selection, expected_planes) in [
+            (ComponentSelection::All, vec![0, 1, 2]),
+            (ComponentSelection::Indices(vec![1]), vec![1]),
+            (ComponentSelection::Indices(vec![2, 0]), vec![2, 0]),
+        ] {
+            let options = DecodeOptions {
+                mode: DecodeMode::Components,
+                requested_components: selection,
+                target_layout: ComponentLayout::Planar,
+                ..DecodeOptions::default()
+            };
+            let (image, route) = decode_with_route(&fixture, &options).unwrap();
+            assert_eq!(route, DecodeRoute::ProfileScoped);
+            let component_info = decode_component_info(&fixture, &options).unwrap();
+            assert_eq!(component_info, image.component_info);
+            let ImageData::Planes(planes) = &image.data else {
+                panic!("planar output expected");
+            };
+            let native = expected_planes
+                .iter()
+                .map(|component| expected[*component].clone())
+                .collect::<Vec<_>>();
+            assert_eq!(planes, &native);
+            let info = decode_shape(&fixture, &options)
+                .unwrap()
+                .image_info()
+                .unwrap();
+            let mut buffers = component_info
+                .iter()
+                .map(|component| {
+                    vec![0x6d; usize::try_from(component.width * component.height).unwrap()]
+                })
+                .collect::<Vec<_>>();
+            {
+                let mut views = buffers
+                    .iter_mut()
+                    .zip(&component_info)
+                    .map(|(samples, component)| {
+                        PlaneMut::new(
+                            samples,
+                            component.width,
+                            component.height,
+                            usize::try_from(component.width).unwrap(),
+                            component.sample_format,
+                        )
+                        .unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                let mut target = ImageViewMut::Planar {
+                    info: &info,
+                    planes: &mut views,
+                };
+                decode_into(&fixture, &mut target, &options).unwrap();
+            }
+            assert_eq!(&buffers, planes);
+        }
+    }
+
     #[test]
     fn jp2_default_image_planning_preserves_native_output_and_rejects_projection_atomically() {
         let (fixture, expected) = subsampled_fixture(9, 5);
@@ -25224,7 +25371,10 @@ mod general_part1_tests {
     /// single-tile 9-7 ICT codestream at full resolution and at no discarded
     /// level; its plane descriptors are described without decoding, equal
     /// the decode's, and size a caller-owned target that receives the same
-    /// samples.
+    /// samples. The codestream is direct-selective, so `decode_partial_into`
+    /// checks a planar target against the descriptors that
+    /// `decode_partial_component_info` returns, which only the crop's
+    /// description supplies for these requests.
     #[test]
     fn compatibility_crop_component_descriptors_follow_decode() {
         let mut spec = SyntheticSpec::new(64, 64);
@@ -25232,6 +25382,7 @@ mod general_part1_tests {
         spec.component_transform = true;
         spec.layers = 2;
         let input = encode(&spec, &spec_components(&spec, 3));
+        assert!(is_direct_selective_part1_component_profile(&input));
         for resolution in [
             ResolutionLevel::Full,
             ResolutionLevel::Reduced { discard_levels: 0 },
@@ -25636,7 +25787,14 @@ mod general_part1_tests {
     /// second tile-part after every other tile. Only its structure follows
     /// the route; the samples are synthetic.
     fn p0_07_shaped_fixture() -> Vec<u8> {
+        p0_07_shaped_fixture_with_transform(false)
+    }
+
+    /// [`p0_07_shaped_fixture`], optionally with the reversible component
+    /// transform declared in COD, which the P0.07 route does not admit.
+    fn p0_07_shaped_fixture_with_transform(component_transform: bool) -> Vec<u8> {
         let mut spec = SyntheticSpec::new(2048, 2048);
+        spec.component_transform = component_transform;
         spec.tile_size = Some((128, 128));
         spec.sop = true;
         spec.eph = true;
@@ -25701,6 +25859,197 @@ mod general_part1_tests {
             bytes[qcd.data_offset + 1 + offset] = exponent << 3;
         }
         bytes
+    }
+
+    /// A codestream with the marker structure of the Profile-0 P0.08 route,
+    /// written marker by marker: one 513 by 3072 tile of three signed 12-bit
+    /// components, the route's exact COD, COC, QCD and QCC payloads, a COM
+    /// segment, and one tile-part holding its 720 CPRL packets, each an SOP
+    /// marker segment, an empty packet header and an EPH marker. Every
+    /// code-block is excluded, so every sample is zero. With
+    /// `component_transform`, COD declares the reversible component
+    /// transform, which the route does not admit.
+    fn p0_08_shaped_fixture(component_transform: bool) -> Vec<u8> {
+        fn segment(bytes: &mut Vec<u8>, marker: u16, payload: &[u8]) {
+            bytes.extend_from_slice(&marker.to_be_bytes());
+            bytes.extend_from_slice(&u16::try_from(payload.len() + 2).unwrap().to_be_bytes());
+            bytes.extend_from_slice(payload);
+        }
+        // Reversible exponents: 11 for the lowest band, 13 for every third
+        // band after it and 12 otherwise, as the route requires.
+        let exponents = |count: usize| {
+            (0..count).map(|band| {
+                (if band == 0 {
+                    11_u8
+                } else if band % 3 == 0 {
+                    13
+                } else {
+                    12
+                }) << 3
+            })
+        };
+        let mut bytes = vec![0xff, 0x4f];
+        let mut siz = vec![0, 1];
+        for value in [513_u32, 3072, 0, 0, 513, 3072, 0, 0] {
+            siz.extend_from_slice(&value.to_be_bytes());
+        }
+        siz.extend_from_slice(&3_u16.to_be_bytes());
+        for _ in 0..3 {
+            siz.extend_from_slice(&[0x8b, 1, 1]);
+        }
+        segment(&mut bytes, 0xff51, &siz);
+        let mut cod = [0x06, 0x04, 0x00, 0x1e, 0x00, 0x07, 0x04, 0x04, 0x00, 0x01];
+        // SGcod's multiple component transformation byte.
+        cod[4] = u8::from(component_transform);
+        segment(&mut bytes, 0xff52, &cod);
+        segment(&mut bytes, 0xff53, &[0, 0, 6, 4, 4, 0, 1]);
+        segment(&mut bytes, 0xff53, &[1, 0, 7, 3, 3, 0, 1]);
+        segment(&mut bytes, 0xff53, &[2, 0, 8, 4, 4, 0, 1]);
+        segment(
+            &mut bytes,
+            0xff5c,
+            &core::iter::once(0x80)
+                .chain(exponents(22))
+                .collect::<Vec<_>>(),
+        );
+        for (component, bands) in [(0_u8, 19), (2, 25)] {
+            segment(
+                &mut bytes,
+                0xff5d,
+                &[component, 0x80]
+                    .into_iter()
+                    .chain(exponents(bands))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        segment(&mut bytes, 0xff64, &[0, 1]);
+        let packets = 720_u16;
+        let tile_part_len = 12 + 2 + usize::from(packets) * 9;
+        let mut sot = 0_u16.to_be_bytes().to_vec();
+        sot.extend_from_slice(&u32::try_from(tile_part_len).unwrap().to_be_bytes());
+        sot.extend_from_slice(&[0, 1]);
+        segment(&mut bytes, 0xff90, &sot);
+        bytes.extend_from_slice(&[0xff, 0x93]);
+        for sequence in 0..packets {
+            segment(&mut bytes, 0xff91, &sequence.to_be_bytes());
+            bytes.extend_from_slice(&[0x00, 0xff, 0x92]);
+        }
+        bytes.extend_from_slice(&[0xff, 0xd9]);
+        bytes
+    }
+
+    /// Every description of a partial request agrees with the image the
+    /// route that serves it returns, and a caller-owned target sized from
+    /// those descriptors receives the same samples, in both component
+    /// domains.
+    fn assert_partial_descriptions_follow_route(
+        input: &[u8],
+        request: &PartialDecodeOptions,
+        expected_route: DecodeRoute,
+    ) {
+        for component_domain in [ComponentDomain::Image, ComponentDomain::Codestream] {
+            let options = PartialDecodeOptions {
+                component_domain,
+                ..request.clone()
+            };
+            let (image, route) = decode_partial_routed(input, &options).unwrap();
+            assert_eq!(route, expected_route, "{component_domain:?}");
+            match partial_decode_target(input, &options).unwrap() {
+                PartialTarget::Profile(info) => {
+                    assert_eq!(expected_route, DecodeRoute::ProfileScoped);
+                    assert_eq!(info, image.info);
+                }
+                PartialTarget::General(general) => {
+                    assert_eq!(expected_route, DecodeRoute::GeneralPart1);
+                    assert_eq!(general.plan.component_info, image.component_info);
+                }
+                PartialTarget::CompatibilityCrop(_) => panic!("{component_domain:?}: crop"),
+            }
+            assert_eq!(decode_partial_info(input, &options).unwrap(), image.info);
+            assert_eq!(
+                decode_partial_component_info(input, &options).unwrap(),
+                image.component_info,
+                "{component_domain:?}"
+            );
+            let ImageData::Planes(planes) = &image.data else {
+                panic!("planar output expected");
+            };
+            assert_eq!(
+                &try_decode_partial_into_data(input, &options, &image).unwrap(),
+                planes
+            );
+        }
+    }
+
+    /// The P0.08 route's request: component zero at five discarded levels.
+    fn p0_08_request() -> PartialDecodeOptions {
+        PartialDecodeOptions {
+            resolution: ResolutionLevel::Reduced { discard_levels: 5 },
+            components: ComponentSelection::Indices(vec![0]),
+            ..PartialDecodeOptions::default()
+        }
+    }
+
+    /// The P0.08 route describes its own output: the profile target, the
+    /// image and component descriptors and a caller-owned target agree with
+    /// the 17 by 96 plane it decodes, in both component domains.
+    #[test]
+    fn p0_08_shaped_descriptors_follow_its_route() {
+        let input = p0_08_shaped_fixture(false);
+        let parsed = codestream::parse(&input).unwrap();
+        assert!(
+            codestream::is_supported_part1_p0_08_heterogeneous_reversible_component_profile(
+                &input, &parsed, 5
+            )
+        );
+        let (image, _) = decode_partial_routed(&input, &p0_08_request()).unwrap();
+        assert_eq!((image.info.width, image.info.height), (17, 96));
+        assert_eq!(image.component_info[0].sample_format.bits_per_sample, 12);
+        assert!(image.component_info[0].sample_format.signed);
+        assert_partial_descriptions_follow_route(
+            &input,
+            &p0_08_request(),
+            DecodeRoute::ProfileScoped,
+        );
+    }
+
+    /// Neither the P0.07 nor the P0.08 route admits a component transform,
+    /// so an input of either shape that declares one is served by the
+    /// general path, and every description, in the codestream domain as in
+    /// the image domain, follows that path rather than the profile route.
+    #[test]
+    fn profile_shaped_inputs_with_a_component_transform_describe_the_general_path() {
+        let input = p0_08_shaped_fixture(true);
+        let parsed = codestream::parse(&input).unwrap();
+        assert!(
+            !codestream::is_supported_part1_p0_08_heterogeneous_reversible_component_profile(
+                &input, &parsed, 5
+            )
+        );
+        assert_partial_descriptions_follow_route(
+            &input,
+            &p0_08_request(),
+            DecodeRoute::GeneralPart1,
+        );
+
+        let input = p0_07_shaped_fixture_with_transform(true);
+        let parsed = codestream::parse(&input).unwrap();
+        assert!(
+            !codestream::is_supported_part1_p0_07_progression_change_component_profile(
+                &input, &parsed
+            )
+        );
+        let request = PartialDecodeOptions {
+            region: Some(Region {
+                x: 0,
+                y: 0,
+                width: 128,
+                height: 128,
+            }),
+            components: ComponentSelection::Indices(vec![0]),
+            ..PartialDecodeOptions::default()
+        };
+        assert_partial_descriptions_follow_route(&input, &request, DecodeRoute::GeneralPart1);
     }
 
     #[test]
@@ -26006,6 +26355,85 @@ mod general_part1_tests {
                 "input {index}"
             );
         }
+    }
+
+    /// A layer-limited full decode that only the general path serves records
+    /// its preparation time, as a decode on the established routes does.
+    #[cfg(feature = "std")]
+    #[test]
+    fn layer_limited_full_decodes_record_their_preparation_time() {
+        for (index, (bytes, _)) in layered_inputs().into_iter().enumerate() {
+            let options =
+                component_options(ComponentLayout::Planar).with_max_quality_layers(Some(1));
+            let mut timings = NativeDecodeTimings {
+                core_preparation_ns: u128::MAX,
+                ..NativeDecodeTimings::default()
+            };
+            let (image, route) = decode_impl_routed(&bytes, &options, Some(&mut timings))
+                .unwrap_or_else(|error| panic!("input {index}: {error}"));
+            assert_eq!(route, DecodeRoute::GeneralPart1, "input {index}");
+            assert_ne!(timings.core_preparation_ns, u128::MAX, "input {index}");
+            assert_eq!(image, decode(&bytes, &options).unwrap(), "input {index}");
+        }
+    }
+
+    /// A mixed code-block whose contributions all carry no bytes has no
+    /// decided coding method (ISO/IEC 15444-15 B.3, PDF page 41). A request
+    /// that needs it is refused as an unsupported entropy coder, and the
+    /// same codestream serves a region whose tiles do not hold it, with the
+    /// samples of the codestream in which that code-block carries its bytes.
+    #[test]
+    fn undecided_mixed_code_blocks_are_refused_only_where_a_request_needs_them() {
+        let mut spec = SyntheticSpec::new(32, 32);
+        spec.tile_size = Some((16, 16));
+        spec.layers = 3;
+        spec.decomposition_levels = 1;
+        spec.code_block_exponents = (2, 2);
+        spec.code_block_style = 0xc0;
+        spec.part15_population = 0xc000;
+        spec.mixed_classic_blocks = true;
+        let components = spec_components(&spec, 1);
+        let decided = encode(&spec, &components);
+        // Serial 1 is a classic code-block of tile zero's lowest band.
+        spec.undecided_mixed_block = Some(1);
+        let undecided = encode(&spec, &components);
+        assert_eq!(
+            codestream::parse(&undecided).unwrap().kind,
+            codestream::CodestreamKind::Htj2k
+        );
+        let full = component_options(ComponentLayout::Planar);
+        assert!(decode(&decided, &full).is_ok());
+        let tile_zero = PartialDecodeOptions::default().with_region(Some(Region {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8,
+        }));
+        for result in [
+            decode(&undecided, &full).map(drop),
+            decode_partial(&undecided, &PartialDecodeOptions::default()).map(drop),
+            decode_partial(&undecided, &tile_zero).map(drop),
+        ] {
+            assert!(
+                matches!(
+                    result,
+                    Err(J2kError::Unsupported {
+                        feature: UnsupportedFeature::EntropyCoder,
+                        ..
+                    })
+                ),
+                "{result:?}"
+            );
+        }
+        let elsewhere = PartialDecodeOptions::default().with_region(Some(Region {
+            x: 17,
+            y: 18,
+            width: 13,
+            height: 9,
+        }));
+        let (image, route) = decode_partial_routed(&undecided, &elsewhere).unwrap();
+        assert_eq!(route, DecodeRoute::GeneralPart1);
+        assert_eq!(image, decode_partial(&decided, &elsewhere).unwrap());
     }
 
     #[test]
