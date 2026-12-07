@@ -1,7 +1,9 @@
-//! Synthetic vectors for the general JP2 presentation: palette, component
-//! mapping and channel definitions (ISO/IEC 15444-1:2024 I.5.3.4 to I.5.3.6,
-//! retrieval revision `34e5d1639b9f121807e620c001893ca9d2c8f977`, PDF pages
-//! 172 to 178) applied to codestreams only the general Part 1 path decodes.
+//! Synthetic vectors for the general JP2 presentation: colour
+//! specification, palette, component mapping and channel definitions
+//! (ISO/IEC 15444-1:2024 I.5.3.3 to I.5.3.6, retrieval revision
+//! `34e5d1639b9f121807e620c001893ca9d2c8f977`, PDF pages 171 to 178) applied
+//! to codestreams only the general Part 1 path decodes, and component-mode
+//! decoding of such JP2 files.
 //!
 //! Codestreams come from the project's lossless synthetic encoder, so every
 //! expected sample is computed here from the encoder's input samples and the
@@ -32,11 +34,25 @@ fn component(bits: u8, signed: bool, seed: u32) -> SyntheticComponent {
     synthetic_component(bits, signed, W, H, seed)
 }
 
-/// A JP2 file with `extra` boxes after the first colour specification.
+/// A JP2 file with an enumerated colour specification and `extra` boxes
+/// after it.
 fn jp2(
     codestream: &[u8],
     components: &[&SyntheticComponent],
     colour: u32,
+    extra: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut colr = vec![1, 0, 0];
+    colr.extend(colour.to_be_bytes());
+    jp2_colr(codestream, components, &colr, extra)
+}
+
+/// A JP2 file whose first colour specification box holds `colr`, with
+/// `extra` boxes after it.
+fn jp2_colr(
+    codestream: &[u8],
+    components: &[&SyntheticComponent],
+    colr: &[u8],
     extra: &[Vec<u8>],
 ) -> Vec<u8> {
     let depth = |component: &SyntheticComponent| {
@@ -53,9 +69,7 @@ fn jp2(
         let depths = components.iter().map(|c| depth(c)).collect::<Vec<_>>();
         header.extend(jp2_box(*b"bpcc", &depths));
     }
-    let mut colr = vec![1, 0, 0];
-    colr.extend(colour.to_be_bytes());
-    header.extend(jp2_box(*b"colr", &colr));
+    header.extend(jp2_box(*b"colr", colr));
     header.extend(extra.concat());
     let mut bytes = jp2_box(*b"jP  ", &[13, 10, 135, 10]);
     bytes.extend(jp2_box(*b"ftyp", b"jp2 \0\0\0\0jp2 "));
@@ -778,9 +792,325 @@ fn signed_enumerated_colour_is_refused() {
         SupportStatus::Unsupported { .. }
     ));
     refused(&input, UnsupportedFeature::ColorModel);
+    decodes_components(&input, &rgb.iter().collect::<Vec<_>>());
     renders(
         &codestream,
         ColorModel::Rgb,
         &[direct(&rgb[0]), direct(&rgb[1]), direct(&rgb[2])],
     );
+}
+
+/// R, G and B of unsigned Y, Cb and Cr components as `bits`-bit planes:
+/// each value scaled to sYCC's 0 to 255 range (Table I.10), chroma centred
+/// on 128, combined with the inverse irreversible component transform
+/// coefficients (G.3), then scaled to `bits`, rounded half up and clipped.
+fn sycc(
+    y: &SyntheticComponent,
+    cb: &SyntheticComponent,
+    cr: &SyntheticComponent,
+    bits: u8,
+) -> [Plane; 3] {
+    let unit = |component: &SyntheticComponent, index: usize| {
+        let maximum = ((1_u64 << component.bits_per_sample) - 1) as f64;
+        component.samples[index] as f64 * (255.0 / maximum)
+    };
+    let maximum = ((1_u64 << bits) - 1) as f64;
+    let mut planes = [Vec::new(), Vec::new(), Vec::new()];
+    for index in 0..y.samples.len() {
+        let luma = unit(y, index);
+        let blue = unit(cb, index) - 128.0;
+        let red = unit(cr, index) - 128.0;
+        let colours = [
+            luma + 1.402 * red,
+            luma - 0.344_13 * blue - 0.714_14 * red,
+            luma + 1.772 * blue,
+        ];
+        for (plane, colour) in planes.iter_mut().zip(colours) {
+            plane.push(((colour * (maximum / 255.0) + 0.5).floor()).clamp(0.0, maximum) as i64);
+        }
+    }
+    planes.map(|values| plane(bits, false, values))
+}
+
+#[test]
+fn sycc_renders_as_srgb_at_the_widest_channel_precision() {
+    // Eight-bit channels are the sYCC encoding as stored.
+    let ycc = [
+        component(8, false, 40),
+        component(8, false, 41),
+        component(8, false, 42),
+    ];
+    let codestream = encode(&spec(), &ycc);
+    let input = jp2(&codestream, &ycc.iter().collect::<Vec<_>>(), 18, &[]);
+    renders(&input, ColorModel::Rgb, &sycc(&ycc[0], &ycc[1], &ycc[2], 8));
+
+    // Channels of other precisions are scaled to that range first; the
+    // colours share the widest channel's precision.
+    let wide = [
+        component(12, false, 43),
+        component(5, false, 44),
+        component(16, false, 45),
+    ];
+    let codestream = encode(&spec(), &wide);
+    let input = jp2(&codestream, &wide.iter().collect::<Vec<_>>(), 18, &[]);
+    renders(
+        &input,
+        ColorModel::Rgb,
+        &sycc(&wide[0], &wide[1], &wide[2], 16),
+    );
+}
+
+#[test]
+fn sycc_channel_definitions_order_colours_and_keep_opacity() {
+    // Components hold Cr, Cb, Y and opacity, as in a file whose definitions
+    // reorder the colours (I.5.3.6, Table I.18).
+    let parts = [
+        component(8, false, 46),
+        component(8, false, 47),
+        component(8, false, 48),
+        component(8, false, 49),
+    ];
+    let codestream = encode(&spec(), &parts);
+    let refs = parts.iter().collect::<Vec<_>>();
+    let input = jp2(
+        &codestream,
+        &refs,
+        18,
+        &[cdef(&[(0, 0, 3), (1, 0, 2), (2, 0, 1), (3, 1, 0)])],
+    );
+    let [red, green, blue] = sycc(&parts[2], &parts[1], &parts[0], 8);
+    renders(
+        &input,
+        ColorModel::Rgba,
+        &[red, green, blue, direct(&parts[3])],
+    );
+
+    // Premultiplied opacity would need the colours before conversion.
+    let premultiplied = jp2(
+        &codestream,
+        &refs,
+        18,
+        &[cdef(&[(0, 0, 3), (1, 0, 2), (2, 0, 1), (3, 2, 0)])],
+    );
+    assert!(matches!(
+        inspect(&premultiplied, &InspectOptions::default())
+            .unwrap()
+            .support,
+        SupportStatus::Unsupported { .. }
+    ));
+    refused(&premultiplied, UnsupportedFeature::ContainerBox);
+    decodes_components(&premultiplied, &refs);
+}
+
+#[test]
+fn signed_sycc_is_refused() {
+    let ycc = [
+        component(8, true, 50),
+        component(8, true, 51),
+        component(8, true, 52),
+    ];
+    let codestream = encode(&spec(), &ycc);
+    let refs = ycc.iter().collect::<Vec<_>>();
+    let input = jp2(&codestream, &refs, 18, &[]);
+    assert!(matches!(
+        inspect(&input, &InspectOptions::default()).unwrap().support,
+        SupportStatus::Unsupported { .. }
+    ));
+    refused(&input, UnsupportedFeature::ColorModel);
+    decodes_components(&input, &refs);
+}
+
+#[test]
+fn restricted_icc_and_unknown_colourspaces_are_not_rendered() {
+    // Applying a restricted ICC profile needs the profile format of the
+    // cited ICC specification, which Part 1 does not reproduce; an
+    // enumerated value outside Table I.10 names no Part 1 colourspace.
+    let rgb = [
+        component(8, false, 53),
+        component(8, false, 54),
+        component(8, false, 55),
+    ];
+    let codestream = encode(&spec(), &rgb);
+    let refs = rgb.iter().collect::<Vec<_>>();
+    let mut icc = vec![2, 0, 0];
+    icc.extend(vec![0; 128]);
+    let mut cmyk = vec![1, 0, 0];
+    cmyk.extend(12_u32.to_be_bytes());
+    for colr in [icc, cmyk] {
+        let input = jp2_colr(&codestream, &refs, &colr, &[]);
+        assert!(matches!(
+            inspect(&input, &InspectOptions::default()).unwrap().support,
+            SupportStatus::Unsupported { .. }
+        ));
+        refused(&input, UnsupportedFeature::ColorModel);
+        decodes_components(&input, &refs);
+    }
+}
+
+#[test]
+fn jp2_components_decode_at_their_own_formats() {
+    // Components that differ in precision and signedness have no single
+    // image description; component mode decodes each at its own format.
+    let parts = [
+        component(4, false, 56),
+        component(12, false, 57),
+        component(17, true, 58),
+    ];
+    let codestream = encode(&spec(), &parts);
+    let refs = parts.iter().collect::<Vec<_>>();
+    let mixed = jp2(&codestream, &refs, 16, &[]);
+    assert!(
+        inspect(&mixed, &InspectOptions::default())
+            .unwrap()
+            .image
+            .is_none()
+    );
+    decodes_components(&mixed, &refs);
+
+    // A file the general presentation renders decodes its components too.
+    let uniform = [
+        component(10, false, 59),
+        component(10, false, 60),
+        component(10, false, 61),
+    ];
+    let codestream = encode(&spec(), &uniform);
+    let refs = uniform.iter().collect::<Vec<_>>();
+    let input = jp2(&codestream, &refs, 16, &[]);
+    renders(
+        &input,
+        ColorModel::Rgb,
+        &[
+            direct(&uniform[0]),
+            direct(&uniform[1]),
+            direct(&uniform[2]),
+        ],
+    );
+    decodes_components(&input, &refs);
+}
+
+/// The JP2 file decodes in component mode through the general Part 1 path
+/// as its codestream components, each at its own format, whole or as a
+/// reordered subset, owned or into caller planes, with agreeing shape and
+/// descriptors.
+#[track_caller]
+fn decodes_components(input: &[u8], components: &[&SyntheticComponent]) {
+    let count = components.len() as u16;
+    let expected = components.iter().map(|c| direct(c)).collect::<Vec<_>>();
+    let uniform = expected
+        .iter()
+        .all(|plane| plane.format == expected[0].format);
+    let options = DecodeOptions::default().with_mode(DecodeMode::Components);
+    let (image, route) = decode_with_route(input, &options).unwrap();
+    assert_eq!(route, DecodeRoute::GeneralPart1);
+    assert_eq!(
+        (image.info.width, image.info.height, image.info.components),
+        (W, H, count)
+    );
+    assert_eq!(
+        image
+            .component_info
+            .iter()
+            .map(|info| info.sample_format)
+            .collect::<Vec<_>>(),
+        expected
+            .iter()
+            .map(|plane| plane.format)
+            .collect::<Vec<_>>()
+    );
+    let ImageData::Planes(planes) = &image.data else {
+        panic!("planar output expected")
+    };
+    for (index, (actual, plane)) in planes.iter().zip(&expected).enumerate() {
+        assert_eq!(actual, &plane.bytes, "component {index}");
+    }
+    let shape = decode_shape(input, &options).unwrap();
+    assert_eq!(
+        (
+            shape.width,
+            shape.height,
+            shape.codestream_components,
+            shape.output_components,
+            shape.sample_format,
+            shape.mode
+        ),
+        (
+            W,
+            H,
+            count,
+            count,
+            expected[0].format,
+            DecodeMode::Components
+        )
+    );
+    assert_eq!(
+        decode_component_info(input, &options).unwrap(),
+        image.component_info
+    );
+
+    // The last and first components, in that order.
+    let subset = options
+        .clone()
+        .with_requested_components(ComponentSelection::Indices(vec![count - 1, 0]));
+    let (image, route) = decode_with_route(input, &subset).unwrap();
+    assert_eq!(route, DecodeRoute::GeneralPart1);
+    assert_eq!(
+        image.data,
+        ImageData::Planes(vec![
+            expected[usize::from(count) - 1].bytes.clone(),
+            expected[0].bytes.clone()
+        ])
+    );
+
+    // Caller planes, each in its component's own format.
+    let mut buffers = expected
+        .iter()
+        .map(|plane| vec![0x6d; W as usize * plane.format.bytes_per_sample() * H as usize])
+        .collect::<Vec<_>>();
+    {
+        let mut views = buffers
+            .iter_mut()
+            .zip(&expected)
+            .map(|(buffer, plane)| {
+                let stride = W as usize * plane.format.bytes_per_sample();
+                PlaneMut::new(buffer, W, H, stride, plane.format).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let info = ImageInfo::new(
+            W,
+            H,
+            count,
+            shape.sample_format,
+            shape.color_model,
+            ComponentLayout::Planar,
+        )
+        .unwrap();
+        decode_into(
+            input,
+            &mut ImageViewMut::Planar {
+                info: &info,
+                planes: &mut views,
+            },
+            &options,
+        )
+        .unwrap();
+    }
+    for (buffer, plane) in buffers.iter().zip(&expected) {
+        assert_eq!(buffer, &plane.bytes);
+    }
+
+    let interleaved = options.with_target_layout(ComponentLayout::Interleaved);
+    if uniform {
+        assert_eq!(
+            decode(input, &interleaved).unwrap().data,
+            ImageData::Interleaved(interleave(&expected))
+        );
+    } else {
+        assert!(matches!(
+            decode(input, &interleaved),
+            Err(J2kError::Unsupported {
+                feature: UnsupportedFeature::ComponentLayout,
+                ..
+            })
+        ));
+    }
 }

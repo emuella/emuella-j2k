@@ -7261,35 +7261,39 @@ enum GeneralPart1Inspection {
     /// The general admission accepted the codestream; its parse and
     /// admission are kept for the decode.
     Admitted(Box<(codestream::Codestream, codestream::GeneralPart1Admission)>),
+    /// The general admission accepted a JP2 file's codestream, but the
+    /// general presentation does not render the file. Component requests
+    /// still decode it; support classification is unchanged.
+    Unpresentable(Box<(codestream::Codestream, codestream::GeneralPart1Admission)>),
 }
 
 impl GeneralPart1Inspection {
-    /// The admitted codestream and its admission, admitting it here only
-    /// when inspection did not.
+    /// The admitted codestream and its admission, admitting `codestream_bytes`
+    /// here only when inspection did not.
     fn into_admitted(
         self,
-        input: &[u8],
+        codestream_bytes: &[u8],
     ) -> Result<Option<(codestream::Codestream, codestream::GeneralPart1Admission)>> {
         match self {
-            Self::Admitted(admitted) => Ok(Some(*admitted)),
+            Self::Admitted(admitted) | Self::Unpresentable(admitted) => Ok(Some(*admitted)),
             Self::Refused => Ok(None),
             Self::NotAttempted => {
-                let parsed = codestream::parse(input).map_err(map_codestream_error)?;
-                Ok(admit_general_part1_codestream(input, &parsed)
+                let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
+                Ok(admit_general_part1_codestream(codestream_bytes, &parsed)
                     .map(|admission| (parsed, admission)))
             }
         }
     }
 
-    /// Whether the general admission accepts the codestream, admitting it
-    /// here only when inspection did not.
-    fn admits(&self, input: &[u8]) -> Result<bool> {
+    /// Whether the general admission accepts the codestream, admitting
+    /// `codestream_bytes` here only when inspection did not.
+    fn admits(&self, codestream_bytes: &[u8]) -> Result<bool> {
         match self {
-            Self::Admitted(_) => Ok(true),
+            Self::Admitted(_) | Self::Unpresentable(_) => Ok(true),
             Self::Refused => Ok(false),
             Self::NotAttempted => {
-                let parsed = codestream::parse(input).map_err(map_codestream_error)?;
-                Ok(admit_general_part1_codestream(input, &parsed).is_some())
+                let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
+                Ok(admit_general_part1_codestream(codestream_bytes, &parsed).is_some())
             }
         }
     }
@@ -7677,8 +7681,9 @@ fn decode_established_routes(
     Err(native_decode_unsupported(metadata, options))
 }
 
-/// Decode a raw Part 1 codestream that every profile-scoped route refused but
-/// the general Part 1 admission accepts.
+/// Decode a raw Part 1 codestream, or a JP2 file's Part 1 codestream, that
+/// every profile-scoped route refused but the general Part 1 admission
+/// accepts.
 ///
 /// The general path produces native component samples here; rendered
 /// requests that every established route refuses reach
@@ -7689,26 +7694,30 @@ fn decode_general_part1(
     options: &DecodeOptions,
     general: &mut GeneralPart1Inspection,
 ) -> Result<Option<Image>> {
-    if !general_part1_serves_format(metadata, general) || options.mode != DecodeMode::Components {
+    if options.mode != DecodeMode::Components {
         return Ok(None);
     }
+    let Some(codestream_bytes) = general_part1_codestream(input, metadata, general)? else {
+        return Ok(None);
+    };
     // Inspection, which every decode runs first, usually resolved the
     // admission already; the decode then reuses its parse and admission.
     let general = core::mem::replace(general, GeneralPart1Inspection::NotAttempted);
-    let Some((parsed, admission)) = general.into_admitted(input)? else {
+    let Some((parsed, admission)) = general.into_admitted(codestream_bytes)? else {
         return Ok(None);
     };
     let indices =
         requested_codestream_component_indices(input, metadata, &options.requested_components)?;
     let decoded = codestream::decode_general_part1_planned(
-        input,
+        codestream_bytes,
         &parsed,
         &admission,
         Some(&indices),
         options.max_quality_layers,
     )
     .map_err(map_codestream_error)?;
-    let component_info = part1_component_info(input, &options.requested_components, None)?;
+    let component_info =
+        part1_component_info(codestream_bytes, &options.requested_components, None)?;
     decoded_baseline_to_image_with_component_info_impl(decoded, options, Some(component_info), None)
         .map(Some)
 }
@@ -7719,10 +7728,13 @@ fn general_part1_component_decode_is_available(
     options: &DecodeOptions,
     general: &GeneralPart1Inspection,
 ) -> Result<bool> {
-    if !general_part1_serves_format(metadata, general) || options.mode != DecodeMode::Components {
+    if options.mode != DecodeMode::Components {
         return Ok(false);
     }
-    general.admits(input)
+    match general_part1_codestream(input, metadata, general)? {
+        Some(codestream_bytes) => general.admits(codestream_bytes),
+        None => Ok(false),
+    }
 }
 
 /// Whether the full decode of a component request reaches the general Part 1
@@ -7750,9 +7762,45 @@ fn general_part1_serves_full_decode(
     Ok(!native_full_decode_is_available(input, metadata)?)
 }
 
-/// Whether the general Part 1 path may serve `metadata`'s input: any raw
-/// Part 1 codestream, and a raw HTJ2K codestream only when support
-/// classification admitted it after every native HTJ2K route refused it.
+/// The codestream that the general Part 1 component path decodes for
+/// `metadata`'s input: the input itself when [`general_part1_serves_format`]
+/// holds, or the primary Part 1 codestream of a JP2 file. Partial requests
+/// for JP2 files stay on their established routes.
+fn general_part1_codestream<'a>(
+    input: &'a [u8],
+    metadata: &Metadata,
+    general: &GeneralPart1Inspection,
+) -> Result<Option<&'a [u8]>> {
+    if general_part1_serves_format(metadata, general) {
+        return Ok(Some(input));
+    }
+    if metadata.format == InputFormat::Jp2
+        && metadata
+            .codestream
+            .as_ref()
+            .is_some_and(|codestream| codestream.kind == CodestreamKind::J2k)
+    {
+        return primary_part1_codestream_bytes(input, metadata);
+    }
+    Ok(None)
+}
+
+/// The codestream of a request that the general Part 1 component path
+/// serves; callers check that it serves the request first.
+fn served_general_part1_codestream<'a>(
+    input: &'a [u8],
+    metadata: &Metadata,
+    general: &GeneralPart1Inspection,
+) -> Result<&'a [u8]> {
+    general_part1_codestream(input, metadata, general)?.ok_or_else(|| J2kError::InternalInvariant {
+        message: "the general Part 1 path serves a request without a codestream".into(),
+    })
+}
+
+/// Whether the general Part 1 path may serve `metadata`'s input as a raw
+/// codestream: any raw Part 1 codestream, and a raw HTJ2K codestream only
+/// when support classification admitted it after every native HTJ2K route
+/// refused it.
 fn general_part1_serves_format(metadata: &Metadata, general: &GeneralPart1Inspection) -> bool {
     metadata.format == InputFormat::J2kCodestream || general_part1_admitted_htj2k(metadata, general)
 }
@@ -7888,7 +7936,8 @@ pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Ve
         return Ok(component_info);
     }
     if general_part1_serves_full_decode(input, &metadata, options, &general)? {
-        return part1_component_info(input, &options.requested_components, None);
+        let codestream_bytes = served_general_part1_codestream(input, &metadata, &general)?;
+        return part1_component_info(codestream_bytes, &options.requested_components, None);
     }
     Err(unsupported(
         UnsupportedFeature::ComponentLayout,
@@ -7988,10 +8037,15 @@ fn general_part1_mixed_format_decode_shape(
     {
         return Ok(None);
     }
-    let parsed = codestream::parse(input).map_err(map_codestream_error)?;
+    let codestream_bytes = served_general_part1_codestream(input, metadata, general)?;
+    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
     let indices =
         requested_codestream_component_indices(input, metadata, &options.requested_components)?;
-    let info = part1_component_info(input, &ComponentSelection::Indices(indices.clone()), None)?;
+    let info = part1_component_info(
+        codestream_bytes,
+        &ComponentSelection::Indices(indices.clone()),
+        None,
+    )?;
     let sample_format = info.first().ok_or_else(sample_size_overflow)?.sample_format;
     // Interleaved output needs one sample format, as decode requires.
     if options.target_layout == ComponentLayout::Interleaved
@@ -9768,7 +9822,7 @@ pub fn decode_into_with_workspace(
         && general_part1_serves_full_decode(input, &metadata, &owned_options, &general)?;
     let native_component_info = if general_planes {
         Some(part1_component_info(
-            input,
+            served_general_part1_codestream(input, &metadata, &general)?,
             &owned_options.requested_components,
             None,
         )?)
@@ -16049,22 +16103,24 @@ fn validate_requested_components(
 }
 
 /// As [`requested_component_indices`], counting the components of a raw
-/// Part 1 or HTJ2K codestream from SIZ when inspection reports no single
-/// image description because its components differ in precision or
-/// signedness.
+/// Part 1 or HTJ2K codestream, or of a JP2 file's primary codestream, from
+/// SIZ when inspection reports no single image description because its
+/// components differ in precision or signedness.
 fn requested_codestream_component_indices(
     input: &[u8],
     metadata: &Metadata,
     components: &ComponentSelection,
 ) -> Result<Vec<u16>> {
-    if metadata.image.is_none()
-        && matches!(
-            metadata.format,
-            InputFormat::J2kCodestream | InputFormat::Htj2kCodestream
-        )
-    {
-        let parsed = codestream::parse(input).map_err(map_codestream_error)?;
-        return component_indices_within(parsed.siz.component_count(), components);
+    if metadata.image.is_none() {
+        let codestream_bytes = match metadata.format {
+            InputFormat::J2kCodestream | InputFormat::Htj2kCodestream => Some(input),
+            InputFormat::Jp2 => primary_part1_codestream_bytes(input, metadata)?,
+            _ => None,
+        };
+        if let Some(codestream_bytes) = codestream_bytes {
+            let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
+            return component_indices_within(parsed.siz.component_count(), components);
+        }
     }
     requested_component_indices(metadata, components)
 }
