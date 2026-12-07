@@ -133,7 +133,10 @@ returns `InvalidParameter`. An otherwise declared buffer shorter than required
 returns `BufferTooSmall { required, provided }`. Malformed/truncated input and
 unsupported requests have separate structured errors; see
 [error handling](error-handling.md). Multiple defects have no promised error
-precedence or stable diagnostic wording.
+precedence or stable diagnostic wording. Three planar targets that do not
+match their component descriptors once returned `Unsupported` or
+`InvalidInput`; [changed error variants](error-handling.md#changed-error-variants)
+lists them.
 
 Successful shape discovery can be followed by decode failure. There is no
 general atomic-on-error promise for all `decode_into` profiles: direct Part 1

@@ -13,7 +13,8 @@ requests remain bounded while the project prepares its first release.
 - [Caller-owned output](caller-owned-output.md) executes discovery, checked
   sizing and padded buffer decoding alongside owned output.
 - [Structured errors](error-handling.md) executes malformed-input, unsupported
-  request and caller-storage failures and explains their different meanings.
+  request and caller-storage failures, explains their different meanings and
+  lists requests whose error variant changed.
 - [Supported profiles](supported-profiles.md) maps inspection, decoding and
   encoding to containers, component formats, output modes and important limits.
 - [Decoder profile contracts](decoding-profiles.md) gives exact admission and
