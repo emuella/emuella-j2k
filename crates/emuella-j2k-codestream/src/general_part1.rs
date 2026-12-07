@@ -5760,6 +5760,155 @@ mod tests {
         assert_regions_match_crops(&wide, &originals, GeneralPart1Request::default());
     }
 
+    /// The codestream of the first quality layer of `bytes`: a copy whose
+    /// COD signals one layer and whose tile-parts end before the first
+    /// packet of the second layer. It needs one tile-part per tile, LRCP
+    /// progression and SOP markers, whose packet sequence numbers (A.8.1)
+    /// locate that packet: the layer's `packets_per_layer` packets come first
+    /// in each tile (B.12.1.1). Packet headers depend only on earlier layers
+    /// (B.10), so the copy is a conforming one-layer codestream.
+    fn first_layer_oracle(bytes: &[u8], packets_per_layer: u16) -> Vec<u8> {
+        let first_sot = bytes
+            .windows(2)
+            .position(|pair| pair == [0xff, 0x90])
+            .unwrap();
+        let mut oracle = bytes[..first_sot].to_vec();
+        let cod = oracle
+            .windows(2)
+            .position(|pair| pair == [0xff, 0x52])
+            .unwrap();
+        assert_eq!(oracle[cod + 5], 0, "LRCP progression expected");
+        assert_eq!(u16::from_be_bytes([oracle[cod + 6], oracle[cod + 7]]), 2);
+        oracle[cod + 6..cod + 8].copy_from_slice(&1_u16.to_be_bytes());
+        let mut at = first_sot;
+        while bytes[at..at + 2] == [0xff, 0x90] {
+            let length = u32::from_be_bytes(bytes[at + 6..at + 10].try_into().unwrap());
+            let part = &bytes[at..at + usize::try_from(length).unwrap()];
+            let body = part
+                .windows(2)
+                .position(|pair| pair == [0xff, 0x93])
+                .unwrap()
+                + 2;
+            let second_layer = part[body..]
+                .windows(6)
+                .position(|sop| {
+                    sop[..4] == [0xff, 0x91, 0, 4]
+                        && u16::from_be_bytes([sop[4], sop[5]]) == packets_per_layer
+                })
+                .map(|offset| body + offset)
+                .unwrap();
+            let mut kept = part[..second_layer].to_vec();
+            kept[6..10].copy_from_slice(&u32::try_from(second_layer).unwrap().to_be_bytes());
+            oracle.extend_from_slice(&kept);
+            at += part.len();
+        }
+        assert_eq!(&bytes[at..], [0xff, 0xd9]);
+        oracle.extend_from_slice(&[0xff, 0xd9]);
+        oracle
+    }
+
+    /// A layer limit on a multi-tile, multi-component codestream decodes, in
+    /// every region, reduction and component selection, as the independent
+    /// first-layer codestream decodes without one.
+    #[test]
+    fn multitile_component_layer_limits_match_the_first_layer_codestream() {
+        let formats = [(8, false), (8, false), (8, false)];
+        for irreversible in [false, true] {
+            for component_transform in [false, true] {
+                let mut spec = SyntheticSpec::new(64, 48);
+                spec.tile_size = Some((24, 20));
+                spec.decomposition_levels = 2;
+                spec.code_block_exponents = (3, 3);
+                spec.layers = 2;
+                spec.sop = true;
+                spec.irreversible = irreversible;
+                spec.component_transform = component_transform;
+                let originals = components(&spec, &formats);
+                let bytes = encode(&spec, &originals);
+                // Three components of three resolutions with one precinct.
+                let oracle = first_layer_oracle(&bytes, 9);
+                let siz = parse(&bytes).unwrap().siz;
+                assert_ne!(
+                    decode_request(&bytes, GeneralPart1Request::default()).unwrap(),
+                    decode_request(&oracle, GeneralPart1Request::default()).unwrap()
+                );
+                let reversed = [2, 0];
+                for selection in [None, Some(&reversed[..])] {
+                    for discard_levels in 0..=spec.decomposition_levels {
+                        for region in
+                            core::iter::once(None).chain(regions(&siz).into_iter().map(Some))
+                        {
+                            let request = GeneralPart1Request {
+                                components: selection,
+                                discard_levels,
+                                region,
+                                ..GeneralPart1Request::default()
+                            };
+                            let context = alloc::format!("{request:?} of {spec:?}");
+                            let expected = decode_request(&oracle, request);
+                            let limited = decode_request(
+                                &bytes,
+                                GeneralPart1Request {
+                                    max_layers: Some(1),
+                                    ..request
+                                },
+                            );
+                            match (limited, expected) {
+                                (Ok(limited), Ok(expected)) => {
+                                    assert_eq!(limited, expected, "{context}");
+                                }
+                                (Err(_), Err(_)) => {}
+                                (limited, expected) => {
+                                    panic!("{context}: {limited:?} against {expected:?}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Culling leaves the coefficients of unneeded code-blocks at zero,
+    /// which a complete decode would not, so the synthesis that the culled
+    /// decode checks against `i32` must not overflow where the complete one
+    /// does not. At 16 bits or fewer it cannot: extreme reversible samples
+    /// alternating between the ends of their range decode in every region
+    /// as crops of the complete decode.
+    #[test]
+    fn culled_regions_of_extreme_16_bit_reversible_components_equal_crops() {
+        let mut spec = SyntheticSpec::new(40, 36);
+        spec.tile_size = Some((24, 20));
+        spec.decomposition_levels = 5;
+        spec.code_block_exponents = (2, 2);
+        let extreme = |signed: bool, phase: u32| {
+            let (width, height) = spec.component_dimensions(0);
+            let (low, high) = if signed {
+                (-(1_i64 << 15), (1_i64 << 15) - 1)
+            } else {
+                (0, (1_i64 << 16) - 1)
+            };
+            SyntheticComponent {
+                bits_per_sample: 16,
+                signed,
+                samples: (0..height)
+                    .flat_map(|y| {
+                        (0..width).map(move |x| {
+                            if (x + y + phase).is_multiple_of(2) {
+                                low
+                            } else {
+                                high
+                            }
+                        })
+                    })
+                    .collect(),
+            }
+        };
+        let originals = [extreme(false, 0), extreme(true, 1)];
+        const { assert!(MAX_NARROW_PRECISION >= 16) };
+        assert_regions_match_crops(&spec, &originals, GeneralPart1Request::default());
+    }
+
     #[test]
     fn a_region_reads_only_the_tiles_and_code_blocks_it_needs() {
         let mut spec = base();

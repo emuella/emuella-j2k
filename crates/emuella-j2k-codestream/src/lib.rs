@@ -25762,6 +25762,79 @@ pub fn decode_baseline_owned_components_selected_with_max_layers(
     )
 }
 
+/// Whether the owned component decode refuses a request at header
+/// validation, before it reads any packet, so the request belongs to another
+/// decode path.
+///
+/// `component_indices` of `None` is the whole-image request of
+/// [`decode_baseline_owned_components`]; `Some` is the request of
+/// [`decode_baseline_owned_components_selected_with_max_layers`]. Each branch
+/// asks the validator that the matching decode runs first, and only an
+/// unsupported-construct refusal counts. Malformed input and an invalid
+/// selection are not refusals: their decode keeps failing closed.
+pub fn owned_baseline_component_request_is_refused(
+    input: &[u8],
+    component_indices: Option<&[u16]>,
+    max_layers: Option<u16>,
+) -> bool {
+    let Ok(codestream) = parse(input) else {
+        return false;
+    };
+    let native_subsampled = is_supported_part1_native_subsampled_component_profile(&codestream);
+    let whole_image = match component_indices {
+        None => true,
+        Some(indices) => {
+            if validate_component_selection(&codestream, indices).is_err() {
+                return false;
+            }
+            let identity = usize::from(codestream.siz.component_count()) == indices.len()
+                && indices
+                    .iter()
+                    .enumerate()
+                    .all(|(position, component)| usize::from(*component) == position);
+            identity && max_layers.is_none() && !native_subsampled
+        }
+    };
+    let refused = |result: Result<CodingStyleMarker>| {
+        matches!(result, Err(CodestreamError::Unsupported { .. }))
+    };
+    if !whole_image {
+        return match validate_supported_selective_native_component_profile(input, &codestream) {
+            Ok(coding_style) => coding_style.multiple_component_transform,
+            Err(error) => refused(Err(error)),
+        };
+    }
+    if native_subsampled {
+        return false;
+    }
+    let reversible = validate_supported_part1_reversible53_default_precinct(&codestream);
+    if reversible.is_ok() {
+        return false;
+    }
+    if uniform_effective_coding_style(&codestream)
+        .is_ok_and(|coding_style| coding_style.transform == WaveletTransform::Irreversible97)
+    {
+        return refused(validate_supported_part1_irreversible97_default_precinct(
+            input,
+            &codestream,
+        ));
+    }
+    // The profile chain that `decode_baseline_owned_components_impl` tries
+    // after a refused reversible validation.
+    let chain_serves = is_supported_part1_multitile_grayscale_profile(&codestream)
+        || is_supported_grayscale_u8_two_decomposition_multitile_encode_compatible_profile(
+            &codestream,
+        )
+        || is_supported_rgb_u8_two_decomposition_multitile_encode_compatible_profile(&codestream)
+        || is_supported_grayscale_u16_two_decomposition_multitile_encode_compatible_profile(
+            &codestream,
+        )
+        || is_supported_rgb_u16_two_decomposition_multitile_encode_compatible_profile(&codestream)
+        || is_supported_native_component_multitile_profile(&codestream)
+        || is_supported_part1_high_bit_depth_component_profile(&codestream);
+    !chain_serves && refused(reversible)
+}
+
 /// Decode selected transformed component planes from the bounded
 /// reduced-resolution reversible-MCT profile qualified by Profile-0 P0.14.
 ///

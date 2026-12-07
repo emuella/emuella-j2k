@@ -11,7 +11,9 @@ formats, requests and output modes do not inherit its support.
 ## General Part 1 component decode
 
 Raw J2K codestreams that every profile-scoped route declines may still decode
-through the [general Part 1 path](general-part1-decode.md), and so may raw
+through the [general Part 1 path](general-part1-decode.md), including
+component requests that the owned baseline profile classifies but whose
+header checks it refuses, such as multi-tile 9/7 codestreams, and so may raw
 HTJ2K codestreams that every native HT route declines when their CAP marker
 declares only Part 15. That includes the HTDECLARED and MIXED code-block
 populations and styles that let a code-block be classic or HT (HTMIX), whose
@@ -65,7 +67,9 @@ image area. A region equal to the whole image is the whole-image request.
 the image the decode returns, choosing its route: a multi-tile window is
 described by the profile-scoped route that serves it, and a partial request
 for a JP2 file whose codestream only the general path decodes is refused by
-both with the decode's `Unsupported` error. Interleaved output needs every selected
+both with the decode's `Unsupported` error. The same holds for every
+request, including the HT partial routes, a quality-layer limit and the
+native-subsampled profile. Interleaved output needs every selected
 component to share one grid and sample format and otherwise returns
 `Unsupported` with `ComponentLayout`. A region decode reads only the tiles it
 intersects and equals the matching crop of the whole-image decode; it never
