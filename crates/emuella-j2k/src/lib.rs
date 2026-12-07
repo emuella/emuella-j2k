@@ -125,7 +125,7 @@ pub use emuella_j2k_core::{
 pub use emuella_j2k_core::{
     CodestreamSource, Part1ComponentDecodeRequest, Part1DecodeWork, Part1ExecutionOptions,
     Part1SourceIndex, Part1SourceIndexLimits, Part1SourceInspection, PreparedPart1Decode,
-    SliceSource, SourceError, SourceErrorKind, SourceMetrics, TileRegionRequest,
+    SliceSource, SourceDecoder, SourceError, SourceErrorKind, SourceMetrics, TileRegionRequest,
     execute_prepared_part1_decode, inspect_part1_source, prepare_part1_decode,
     prepare_part1_decode_from_source,
 };

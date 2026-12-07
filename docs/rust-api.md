@@ -15,6 +15,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Obtain owned full-image output | `decode`, `DecodeOptions`, `DecodeMode`, `Image`, `ImageData`, `ComponentInfo` | [In-memory round trip](getting-started.md), [native planes](native-planes.md), [JP2 presentation](jp2-presentation.md) |
 | Discover shape and provide output storage | `decode_shape`, `DecodeShape`, `decode_component_info`, `decode_into`, `ImageInfo`, `ImageViewMut`, `PlaneMut` | [Sizing and padded caller output](caller-owned-output.md) |
 | Select native components, a region, tile or reduction | `decode_partial`, `decode_partial_info`, `decode_partial_component_info`, `decode_partial_into`, `PartialDecodeOptions` | [Exact decoder request profiles](decoding-profiles.md); discovery must use the same request as execution |
+| Decode many requests from one positioned source, with cancellation | `SourceDecoder`, `CodestreamSource`, `Part1SourceIndexLimits`, `J2kError::Cancelled` | [Open-once source](general-part1-decode.md#open-once-source-cancellation-and-threading); raw codestreams the general Part 1 path admits |
 | Request bounded rendered regional output | `decode_rendered_partial`, `decode_rendered_partial_info`, `decode_rendered_partial_into` | [sYCC presentation boundary](architecture.md#bounded-full-frame-and-partial-sycc-projection); this is separate from native partial output |
 | Encode lossless or target-rate Part 1 | `encode`, `encode_into`, `ImageView`, `Plane`, `EncodeOptions`, `EncodeQuality`, `OutputFormat` | [Getting started](getting-started.md), [precision](part1-precision.md), [rate control](encoder-rate-control-calibration.md) |
 | Budget the selected raw D2 lossless encoder | `lossless_encode_requirements`, `encode_with_limits`, `LosslessEncodeLimits`, `LosslessEncodeRequirements` | [Scalable lossless resource contract](scalable-lossless.md), [eight positional bands](native-eight-components.md) |
@@ -115,6 +116,15 @@ and decode checks that itself. Positioned-source preparation
 takes a `Part1ComponentDecodeRequest` rather than these options and keeps its
 existing `Part1SourceIndexLimits` and built-in bounds.
 
+`max_threads` is not a budget to lower but a bound to raise: the default of
+one decodes on the calling thread, and
+`DecodeLimits::default().with_max_threads(n)` lets a decode on the general
+Part 1 path use up to `n` scoped threads, at most
+`DecodeLimits::BUILT_IN_MAX_THREADS` and one per needed tile. Output is
+identical to a serial decode. Zero is `InvalidParameter`. Other routes ignore
+it. `SourceDecoder` checks `max_output_samples` against every request, as a
+lowered budget is checked elsewhere, before any payload read.
+
 ## Encoding choices
 
 `EncodeOptions::default()` chooses JP2, LRCP, reversible 5/3, lossless coding,
@@ -175,7 +185,7 @@ supported profiles, and ordinary applications do not need them.
 | Caller decode budgets | `DecodeLimits`, carried by `DecodeOptions::limits`, `PartialDecodeOptions::limits` and the `InspectOptions::limits` pre-flight check |
 | Resource-bounded lossless encode (`std`) | `lossless_encode_requirements`, `lossless_bypass_encode_requirements`, `encode_with_limits`, `encode_lossless_bypass_with_limits`, `LosslessEncodeLimits`, `LosslessEncodeRequirements` |
 | Reusable decode workspaces | `Part1DecodeWorkspace`, `decode_into_with_workspace`, `decode_partial_into_with_workspace`; with `std`, `Htj2kDecodeWorkspace` and `decode_htj2k_with_workspace` |
-| Prepared Part 1 requests and positioned sources | `prepare_part1_decode`, `prepare_part1_decode_from_source`, `PreparedPart1Decode`, `execute_prepared_part1_decode`, `Part1ExecutionOptions`, `Part1DecodeWork`, `Part1ComponentDecodeRequest`, `TileRegionRequest`, `inspect_part1_source`, `Part1SourceInspection`, `Part1SourceIndex`, `Part1SourceIndexLimits`, `CodestreamSource`, `SliceSource`, `SourceError`, `SourceErrorKind`, `SourceMetrics` |
+| Prepared Part 1 requests and positioned sources | `SourceDecoder`, `prepare_part1_decode`, `prepare_part1_decode_from_source`, `PreparedPart1Decode`, `execute_prepared_part1_decode`, `Part1ExecutionOptions`, `Part1DecodeWork`, `Part1ComponentDecodeRequest`, `TileRegionRequest`, `inspect_part1_source`, `Part1SourceInspection`, `Part1SourceIndex`, `Part1SourceIndexLimits`, `CodestreamSource`, `SliceSource`, `SourceError`, `SourceErrorKind`, `SourceMetrics` |
 
 The facade does not export the `codestream` or `container` modules, the
 entropy-coding and transform crates or their types, profiling diagnostics,
