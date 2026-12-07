@@ -45,6 +45,13 @@ std::thread_local! {
         const { core::cell::RefCell::new(Vec::new()) };
     static DECODED_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     static DECODED_HT_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// Classic code-blocks whose included coding passes carried no bytes.
+    static EMPTY_SEGMENT_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// Tile-worker threads granted before every further one is refused, as
+    /// an operating system may refuse them.
+    static GRANTED_TILE_WORKERS: core::cell::Cell<usize> = const { core::cell::Cell::new(usize::MAX) };
+    /// Tile-worker threads refused.
+    static REFUSED_TILE_WORKERS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// Largest tile count times component count the general Part 1 path admits.
@@ -324,9 +331,14 @@ pub struct GeneralPart1Control<'a> {
     /// Once it reads `true` the decode stops and returns `Ok(None)`; nothing
     /// it had reconstructed is returned.
     pub stop: Option<&'a AtomicBool>,
-    /// The most threads that decode tiles at once. Zero and one decode on the
-    /// calling thread; without the `std` feature every decode does. Tiles
-    /// are independent (B.3), so the output does not depend on this value.
+    /// The most threads that decode tiles at once, counting the calling
+    /// thread. Zero and one decode on the calling thread; without the `std`
+    /// feature every decode does. Tiles are independent (B.3), so the output
+    /// does not depend on this value. A thread the operating system refuses
+    /// lowers the parallelism rather than failing the decode. Concurrent
+    /// threads hold the working sets of distinct needed tiles, whose sum
+    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`] bounds for every
+    /// request, so threads do not raise the decode's memory bound.
     pub threads: usize,
 }
 
@@ -1844,6 +1856,12 @@ impl TileDecode<'_> {
     /// output does not depend on the thread count. The error returned is the
     /// one the serial decode would return: that of the first failing tile in
     /// `tiles` order.
+    ///
+    /// Each worker holds one tile's working set at a time, and no two
+    /// workers hold the same tile, so the working sets held at once sum to
+    /// at most those of all `tiles`, which the caller has bounded by
+    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]. Beyond that a worker
+    /// adds only its packet scope and code-block scratch.
     fn run(
         self,
         tiles: &[GeneralPart1Tile],
@@ -1881,41 +1899,44 @@ impl TileDecode<'_> {
         let next = AtomicUsize::new(0);
         let earliest_failure = AtomicUsize::new(usize::MAX);
         let failure = Mutex::new(None::<(usize, CodestreamError)>);
-        std::thread::scope(|workers| {
-            for _ in 0..threads.min(tiles.len()) {
-                workers.spawn(|| {
-                    let scope = CodestreamPacketScope::new(self.input, self.codestream, None);
-                    loop {
-                        let position = next.fetch_add(1, Ordering::SeqCst);
-                        if position >= tiles.len()
-                            || position > earliest_failure.load(Ordering::SeqCst)
-                        {
-                            break;
-                        }
-                        let tile = tiles[position];
-                        let result = self
-                            .stop
-                            .check()
-                            .and_then(|()| self.tile(&scope, tile))
-                            .and_then(|samples| {
-                                (stitch.lock().unwrap_or_else(PoisonError::into_inner))(
-                                    tile, samples,
-                                )
-                            });
-                        if let Err(error) = result {
-                            let mut failure =
-                                failure.lock().unwrap_or_else(PoisonError::into_inner);
-                            if failure
-                                .as_ref()
-                                .is_none_or(|(earliest, _)| position < *earliest)
-                            {
-                                *failure = Some((position, error));
-                            }
-                            earliest_failure.fetch_min(position, Ordering::SeqCst);
-                        }
+        let work = || {
+            let scope = CodestreamPacketScope::new(self.input, self.codestream, None);
+            loop {
+                let position = next.fetch_add(1, Ordering::SeqCst);
+                if position >= tiles.len() || position > earliest_failure.load(Ordering::SeqCst) {
+                    break;
+                }
+                let tile = tiles[position];
+                let result = self
+                    .stop
+                    .check()
+                    .and_then(|()| self.tile(&scope, tile))
+                    .and_then(|samples| {
+                        (stitch.lock().unwrap_or_else(PoisonError::into_inner))(tile, samples)
+                    });
+                if let Err(error) = result {
+                    let mut failure = failure.lock().unwrap_or_else(PoisonError::into_inner);
+                    if failure
+                        .as_ref()
+                        .is_none_or(|(earliest, _)| position < *earliest)
+                    {
+                        *failure = Some((position, error));
                     }
-                });
+                    earliest_failure.fetch_min(position, Ordering::SeqCst);
+                }
             }
+        };
+        std::thread::scope(|workers| {
+            // The calling thread is one of the workers. A thread the
+            // operating system refuses only lowers the parallelism: no
+            // further thread is requested and the workers already running,
+            // with the calling thread, take every tile.
+            for _ in 1..threads.min(tiles.len()) {
+                if spawn_tile_worker(workers, &work).is_err() {
+                    break;
+                }
+            }
+            work();
         });
         match failure.into_inner().unwrap_or_else(PoisonError::into_inner) {
             Some((_, error)) => Err(error),
@@ -1938,6 +1959,27 @@ impl TileDecode<'_> {
             self.region,
         )
     }
+}
+
+/// Start one tile worker in `workers`, or report that the operating system
+/// refused the thread.
+#[cfg(feature = "std")]
+fn spawn_tile_worker<'scope>(
+    workers: &'scope std::thread::Scope<'scope, '_>,
+    work: &'scope (impl Fn() + Sync),
+) -> std::io::Result<()> {
+    #[cfg(test)]
+    if GRANTED_TILE_WORKERS.with(|granted| {
+        let remaining = granted.get();
+        granted.set(remaining.saturating_sub(1));
+        remaining == 0
+    }) {
+        REFUSED_TILE_WORKERS.with(|refused| refused.set(refused.get() + 1));
+        return Err(std::io::Error::other("tile worker refused by a test"));
+    }
+    std::thread::Builder::new()
+        .spawn_scoped(workers, work)
+        .map(drop)
 }
 
 /// One tile's tile-part payloads read from a positioned source, joined in
@@ -2121,6 +2163,7 @@ fn decode_tile(
         windows: &windows,
         discard_levels: request.discard_levels,
         stop,
+        undecided_mixed: &parsed.undecided_mixed,
     };
     let mut reversible = reconstruct_reversible(&payload, siz, geometry, &parsed.contributions)?;
     // A tile whose irreversible components include one above 16 bits
@@ -2257,6 +2300,9 @@ struct ComponentGeometry<'a> {
     discard_levels: u8,
     /// Checked before each code-block is decoded.
     stop: &'a Stop<'a>,
+    /// Ascending indices of the contributions whose mixed code-block method
+    /// no packet decides.
+    undecided_mixed: &'a [usize],
 }
 
 /// The samples one slot returns and the code-blocks they need.
@@ -2417,6 +2463,22 @@ impl SlotWindow {
 }
 
 impl ComponentGeometry<'_> {
+    /// Refuse contribution `index` when it is the zero-length placeholder of
+    /// a mixed code-block whose method no packet decides: read as classic
+    /// its included passes would decode through the end-of-data fill, but
+    /// read as HT they hold no HT set (ISO/IEC 15444-15 A.4, PDF page 38).
+    fn check_decided(&self, index: usize) -> Result<()> {
+        if self.undecided_mixed.binary_search(&index).is_ok() {
+            return Err(unsupported(
+                None,
+                None,
+                UnsupportedConstruct::Tier1Decode,
+                "a mixed code-block whose contributions all carry no bytes has no decided coding method",
+            ));
+        }
+        Ok(())
+    }
+
     /// One plane per slot whose wavelet transform is `transform`; the other
     /// slots get an empty plane.
     fn allocate<T: Copy>(&self, zero: T, transform: WaveletTransform) -> Result<Vec<Vec<T>>> {
@@ -2604,18 +2666,6 @@ fn decode_code_block(
         code_block_style: coding_style.code_block_style & 0x3f,
         ..coding_style
     };
-    // A packet may include coding passes whose bytes all arrive in later
-    // layers (B.10.7.1), so a layer limit can leave passes without bytes.
-    // Decoding them needs the arithmetic decoder's end-of-data fill (C.3.4),
-    // which this path does not provide, so they are refused rather than
-    // reported as damage.
-    if contribution.coding_passes != 0 && contribution.codeword_len == 0 {
-        return Err(general_unsupported(
-            None,
-            UnsupportedConstruct::Tier1Decode,
-            "a code-block whose included coding passes carry no bytes is not decoded",
-        ));
-    }
     let segment =
         code_block_segment_from_source(payload, contribution, &mut workspace.segment_scratch)?;
     let decode_spec = code_block_decode_spec(coding_style, contribution)?;
@@ -2631,7 +2681,23 @@ fn decode_code_block(
     let coefficients = &mut workspace.coefficient_scratch;
     coefficients.clear();
     coefficients.resize(decode_spec.dimensions.coefficient_count(), 0);
-    if irreversible {
+    if segment.is_empty() {
+        #[cfg(test)]
+        EMPTY_SEGMENT_CODE_BLOCKS.with(|blocks| blocks.set(blocks.get() + 1));
+        // A packet may include coding passes whose bytes all arrive in later
+        // packets (B.10.7, PDF page 93), so a layer limit can leave included
+        // passes without bytes. They decode through the arithmetic decoder's
+        // end-of-data fill (C.3.4, PDF page 117), which this entry admits and
+        // the shared Tier-1 entries refuse as damage.
+        tier1::decode_code_block_segments_with_end_of_data_fill_outcome(
+            segment,
+            coding_segments,
+            decode_spec,
+            coefficients,
+            &mut workspace.tier1_scratch,
+            irreversible,
+        )
+    } else if irreversible {
         tier1::decode_irreversible_code_block_segments_with_adaptive_scratch_outcome(
             segment,
             coding_segments,
@@ -2752,7 +2818,7 @@ fn reconstruct_reversible(
     let transform = WaveletTransform::Reversible53;
     let mut planes = geometry.allocate(0_i32, transform)?;
     let mut workspace = Part1ComponentDecodeWorkspace::new();
-    for contribution in contributions {
+    for (index, contribution) in contributions.iter().enumerate() {
         let Some((slot, stride)) = geometry.slot(contribution, transform) else {
             continue;
         };
@@ -2760,6 +2826,7 @@ fn reconstruct_reversible(
             continue;
         }
         geometry.stop.check()?;
+        geometry.check_decided(index)?;
         decode_code_block(
             payload,
             geometry.style(slot)?,
@@ -2856,7 +2923,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
     let transform = WaveletTransform::Irreversible97;
     let mut planes = geometry.allocate(T::ZERO, transform)?;
     let mut workspace = Part1ComponentDecodeWorkspace::new();
-    for contribution in contributions {
+    for (index, contribution) in contributions.iter().enumerate() {
         let Some((slot, stride)) = geometry.slot(contribution, transform) else {
             continue;
         };
@@ -2882,6 +2949,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
         let delta = T::delta(step, component.bits_per_sample, gain)
             .map_err(|_| invalid(None, Some(Marker::Qcd), "quantisation step is out of range"))?;
         geometry.stop.check()?;
+        geometry.check_decided(index)?;
         decode_code_block(
             payload,
             geometry.style(slot)?,
@@ -6428,10 +6496,11 @@ mod tests {
     }
 
     #[test]
-    fn included_coding_passes_without_bytes_are_refused_as_unsupported() {
+    fn included_coding_passes_without_bytes_decode_under_layer_limits() {
         // The synthetic encoder can place the first coding passes of a small
         // code-block in a layer before any of their bytes, so a layer limit
-        // leaves passes without bytes (B.10.7.1).
+        // leaves passes without bytes (B.10.7.1, PDF page 93). They decode
+        // through the end-of-data fill (C.3.4, PDF page 117).
         let mut spec = base();
         spec.image_origin = (2, 1);
         spec.tile_size = Some((20, 13));
@@ -6439,25 +6508,64 @@ mod tests {
         spec.component_transform = true;
         let originals = components(&spec, &[(8, false), (8, false), (8, false), (10, true)]);
         let bytes = encode(&spec, &originals);
-        let mut refused = 0;
+        let parsed = parse(&bytes).unwrap();
+        let admission = plan_general_part1_codestream(&bytes, &parsed).unwrap();
+        let mut filled = 0;
         for layers in 1..=spec.layers {
-            match decode_request(
-                &bytes,
-                GeneralPart1Request {
-                    max_layers: Some(layers),
-                    ..GeneralPart1Request::default()
-                },
-            ) {
-                Ok(_) => {}
-                Err(CodestreamError::Unsupported {
-                    construct: UnsupportedConstruct::Tier1Decode,
-                    ..
-                }) => refused += 1,
-                other => panic!("{layers} layers: {other:?}"),
+            let request = GeneralPart1Request {
+                max_layers: Some(layers),
+                ..GeneralPart1Request::default()
+            };
+            EMPTY_SEGMENT_CODE_BLOCKS.with(|blocks| blocks.set(0));
+            let serial = decode_request(&bytes, request)
+                .unwrap_or_else(|error| panic!("{layers} layers: {error}"));
+            filled += EMPTY_SEGMENT_CODE_BLOCKS.with(core::cell::Cell::get);
+            for threads in [2, 3] {
+                let threaded = decode_general_part1_controlled(
+                    &bytes,
+                    &parsed,
+                    &admission,
+                    request,
+                    GeneralPart1Control::default().with_threads(threads),
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(threaded, serial, "{layers} layers on {threads} threads");
             }
+            assert_regions_match_crops(&spec, &originals, request);
         }
-        assert!(refused > 0);
-        assert!(decode_request(&bytes, GeneralPart1Request::default()).is_ok());
+        assert!(filled > 0);
+        assert_round_trip(&spec, &[(8, false), (8, false), (8, false), (10, true)]);
+    }
+
+    #[test]
+    fn refused_tile_workers_lower_parallelism_without_failing() {
+        let mut spec = base();
+        spec.image_origin = (2, 1);
+        spec.tile_size = Some((20, 13));
+        let originals = components(&spec, &[(8, false), (10, true)]);
+        let bytes = encode(&spec, &originals);
+        let parsed = parse(&bytes).unwrap();
+        let admission = plan_general_part1_codestream(&bytes, &parsed).unwrap();
+        assert!(admission.tiles.len() > 4);
+        let serial = decode_request(&bytes, GeneralPart1Request::default()).unwrap();
+        for (threads, granted) in [(4, 0), (4, 1), (4, 2), (2, 0)] {
+            GRANTED_TILE_WORKERS.with(|workers| workers.set(granted));
+            REFUSED_TILE_WORKERS.with(|workers| workers.set(0));
+            let threaded = decode_general_part1_controlled(
+                &bytes,
+                &parsed,
+                &admission,
+                GeneralPart1Request::default(),
+                GeneralPart1Control::default().with_threads(threads),
+            );
+            GRANTED_TILE_WORKERS.with(|workers| workers.set(usize::MAX));
+            // The first refusal ends the spawning; the calling thread and
+            // the workers already granted decode every tile.
+            let refused = REFUSED_TILE_WORKERS.with(core::cell::Cell::get);
+            assert_eq!(refused, 1, "{threads} threads, {granted} granted");
+            assert_eq!(threaded.unwrap().unwrap(), serial, "{threads} threads");
+        }
     }
 
     /// SPcod/SPcoc bit 6: HT code-blocks (ISO/IEC 15444-15 Table A.3).
@@ -6776,24 +6884,20 @@ mod tests {
         let spec = mixed(&spec, 0);
         let bytes = encode(&spec, &components(&spec, &[(8, false), (10, true)]));
         mixed_placeholders();
-        let (mut dropped, mut refused) = (0, 0);
+        let (mut dropped, mut filled) = (0, 0);
         for layers in 1..4 {
-            match decoded_kinds(&bytes, Some(layers)) {
-                Ok(_) => {}
-                // A classic code-block whose retained passes carry no bytes,
-                // as for Part 1 codestreams.
-                Err(CodestreamError::Unsupported {
-                    construct: UnsupportedConstruct::Tier1Decode,
-                    ..
-                }) => refused += 1,
-                other => panic!("{layers} layers: {other:?}"),
-            }
+            EMPTY_SEGMENT_CODE_BLOCKS.with(|blocks| blocks.set(0));
+            decoded_kinds(&bytes, Some(layers))
+                .unwrap_or_else(|error| panic!("{layers} layers: {error}"));
+            // A classic code-block whose retained passes carry no bytes
+            // decodes through the end-of-data fill, as for Part 1.
+            filled += EMPTY_SEGMENT_CODE_BLOCKS.with(core::cell::Cell::get);
             dropped += mixed_placeholders().1;
         }
         // An HT code-block whose retained contributions are placeholders
         // only decodes to zero.
         assert!(dropped > 0);
-        assert!(refused > 0);
+        assert!(filled > 0);
         assert!(decoded_kinds(&bytes, None).is_ok());
         assert_eq!(mixed_placeholders().1, 0);
     }

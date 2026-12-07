@@ -41,7 +41,7 @@ tables below has a chainable `with_<field>` setter on its options type; see
 |---|---|
 | `mode` | `Rendered` requests presentation; `Components` requests native samples. Supported profiles differ. |
 | `requested_components` | `All`, or `Indices(Vec<u16>)` of source component indices. Explicit selection requires component mode; indices must be non-empty, unique and in range. Output follows the requested order. A selected component is the reconstructed image component after any inverse component transform; some named profile routes instead return the transformed codestream component zero for an explicit selection of component zero, as the [decoder profile contracts](decoding-profiles.md#general-part-1-component-decode) list. |
-| `max_quality_layers` | `None` reconstructs all layers. `Some(0)` is invalid. Positive limits require component mode and the admitted profile; genuine truncation is bounded to the raw full-image planar single-component two-layer LRCP route. |
+| `max_quality_layers` | `None` reconstructs all layers. `Some(0)` is invalid. Positive limits require component mode and the admitted profile. A full-image limit on a raw J2K or HTJ2K codestream the general Part 1 path admits is served by that path; other full-image genuine truncation is bounded to the raw full-image planar single-component two-layer LRCP route. |
 | `target_layout` | `Planar` returns one byte vector per component; `Interleaved` returns one pixel-interleaved byte vector. Native grids that differ cannot be assumed interleavable. Caller-output execution derives this choice from its target variant. |
 | `allow_best_effort_backend_decode` | Default `false`. Legacy compatibility attempt for selected native Part 1 inputs classified unsupported; it may still fail. It enables no external codec and does not admit JPH, raw HTJ2K or unknown formats. |
 | `limits` | `DecodeLimits` budgets; see [caller decode limits](#caller-decode-limits). `decode_shape` and caller-output execution apply them too. |
@@ -119,9 +119,11 @@ existing `Part1SourceIndexLimits` and built-in bounds.
 `max_threads` is not a budget to lower but a bound to raise: the default of
 one decodes on the calling thread, and
 `DecodeLimits::default().with_max_threads(n)` lets a decode on the general
-Part 1 path use up to `n` scoped threads, at most
+Part 1 path use up to `n` threads, counting the calling thread, at most
 `DecodeLimits::BUILT_IN_MAX_THREADS` and one per needed tile. Output is
-identical to a serial decode. Zero is `InvalidParameter`. Other routes ignore
+identical to a serial decode. A thread the operating system refuses lowers
+the parallelism instead of failing the decode, and threads do not raise the
+decode's memory bound. Zero is `InvalidParameter`. Other routes ignore
 it. `SourceDecoder` checks `max_output_samples` against every request, as a
 lowered budget is checked elsewhere, before any payload read.
 

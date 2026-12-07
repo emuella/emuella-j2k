@@ -36,12 +36,16 @@ components whose sampling separations are powers of two, as ISO/IEC
 15444-1:2024 B.12.1.3 and B.12.1.4 require; other separations are refused as
 invalid input and decode through CPRL or the layer- and resolution-major
 orders. Full-image
-`DecodeMode::Components` requests are served, for all or selected components.
+`DecodeMode::Components` requests are served, for all or selected components;
+for a raw J2K or HTJ2K codestream this path admits, they are served with a
+quality-layer limit as well, which the established routes refuse or do not
+apply.
 Full-image rendered requests for these raw codestreams and for JP2 files that
 wrap them are served by the
 [general presentation](jp2-presentation.md#general-presentation); component
-mode for JP2-wrapped inputs and quality-layer limits beyond the existing
-single-layer rule remain unsupported for these inputs.
+mode for JP2-wrapped inputs remains unsupported for these inputs, and so do
+quality-layer limits for JP2 and JPH files beyond the existing single-layer
+rule.
 
 Raw HTJ2K reaches the general path at two points. At codestream admission it
 serves every request for a codestream that no native HT route admits. At
@@ -179,8 +183,8 @@ separate [irreversible HT foundation](ht-lossy-foundations.md) admits the
 selected two-level, no-MCT, unsigned grey/RGB U8/U16_LE profile for full native component output from raw HT and JPH, including the additive
 lossy encoder outputs. Use `DecodeMode::Components`, all components, full
 resolution and either output layout; the default rendered mode is excluded.
-Other irreversible full-image profiles remain unsupported, as does rendered
-projection of the new irreversible profile. Supported full inputs continue
+Other irreversible full-image profiles remain unsupported on the native
+route, as does rendered projection of the new irreversible profile. Supported full inputs continue
 through the existing HT packet, entropy, reconstruction and public image path;
 this is not general Part 15 or JPEG 2000 conformance.
 
@@ -306,7 +310,7 @@ full decode/crop, resampling or a full-resolution output plane for small
 requests. Owned, reusable-workspace and padded caller output are byte-exact;
 caller bytes and padding remain unchanged on every failure. JPH, RGB, U8,
 signed, rendered or interleaved output, other component selections, tiles,
-layer limits and discard above two remain unsupported.
+layer limits and discard above two remain unsupported on this native route.
 
 ### Irreversible transformed component at reduction three
 
@@ -371,7 +375,8 @@ is reconstructed. ROI magnitudes are restored before dequantisation and 9/7
 synthesis, preserving the native precision and signedness. The 16 Mi-sample
 reference-plane preflight applies before packet preparation. Full-image decode,
 other selections/reductions, region/tile/layer requests, additional tile
-overrides, POC, relocation, HTMIX and JPH/rendered output remain unsupported.
+overrides, POC, relocation, HTMIX and JPH/rendered output remain unsupported
+on this native route.
 
 ### Tile-progression native window
 

@@ -227,8 +227,10 @@ a raw codestream.
 Classifying a JP2 or JPH file whose codestream the general path admits changes
 some reported refusals. A JPH file without `colr` reports `ColorModel` rather
 than a refusal of other header boxes. Partial requests for a wrapped HTJ2K
-codestream stay `Unsupported`, and `decode_partial`, `decode_partial_info` and
-`decode_partial_component_info` report the same feature.
+codestream that only the general path admits stay `Unsupported` until the
+general path serves partial requests for JP2 and JPH files, and
+`decode_partial`, `decode_partial_info` and `decode_partial_component_info`
+report the same feature.
 
 ### Resolution
 
@@ -280,10 +282,12 @@ references at the Table G.1 limits. The claims are:
   HT SigProp and MagRef passes, so that their Cleanup magnitudes stay below
   2^11 (ISO/IEC 15444-15 8.7.3). Decoded beside the `B_MAGB` 12 variant, every
   coefficient that differs has magnitude 1 there and 0 here. None of them has
-  a propagation neighbour that is significant earlier in the scan (7.4), so
-  their SigProp passes cannot code them. The catalogue records the lower
-  variants' limits as provisional. Revising these two is a contract matter
-  for `emuella-testdata`, and the codec makes no claim at `M_MAGB` 11.
+  a propagation neighbour that is significant after Cleanup, and none has a
+  scan-causal neighbour that becomes significant in SigProp (7.4), so their
+  SigProp passes cannot code them. The catalogue records the lower variants'
+  limits as provisional. Revising these two is a contract matter for
+  `emuella-testdata`, and the codec makes no claim for JPH files 9 and 10 at
+  `M_MAGB` 11.
 - JP2 and JPH files 5, 7 and 8 need restricted ICC presentation, which waits
   on ICC.1. The lock records them as blocked, and the codec must refuse each
   with `Unsupported` (`ColorModel`).

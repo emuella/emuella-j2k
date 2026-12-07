@@ -33397,6 +33397,10 @@ fn parse_default_precinct_lrcp_packets_in_scope(
 
 struct ParsedPacketContributions {
     contributions: Vec<PacketCodeBlockContribution>,
+    /// Ascending indices into `contributions` of the zero-length classic
+    /// placeholders of mixed code-blocks whose method no packet of the tile
+    /// decides. The general Part 1 path refuses to decode them.
+    undecided_mixed: Vec<usize>,
     excluded_body_bytes: u64,
     packet_count: u64,
     packets_skipped_via_plt: u64,
@@ -36335,13 +36339,16 @@ fn parse_default_precinct_packets_in_scope(
         ));
     }
 
-    if mixed_tile {
-        drop_resolved_mixed_placeholders(&mut contributions, &component_states)?;
-    }
+    let undecided_mixed = if mixed_tile {
+        drop_resolved_mixed_placeholders(&mut contributions, &component_states, &component_styles)?
+    } else {
+        Vec::new()
+    };
     validate_part15_single_ht_packet_sets(codestream, &contributions)?;
 
     Ok(ParsedPacketContributions {
         contributions,
+        undecided_mixed,
         excluded_body_bytes,
         packet_count,
         packets_skipped_via_plt,
@@ -38942,19 +38949,29 @@ fn discover_mixed_code_block(
 /// later, unretained layer shows to be HT code-blocks: their retained passes
 /// are HT placeholder passes, so the code-block has no retained HT set and
 /// decodes to zero (ISO/IEC 15444-15 Annex B.3, PDF page 41). Placeholders of
-/// code-blocks whose method stays undecided remain, and the decoder refuses
-/// them.
+/// code-blocks whose method stays undecided remain; their ascending indices
+/// in the retained contributions are returned so that the decoder refuses
+/// them, since neither method is established for them.
 fn drop_resolved_mixed_placeholders(
     contributions: &mut Vec<PacketCodeBlockContribution>,
     component_states: &[DefaultPrecinctComponentState],
-) -> Result<()> {
+    component_styles: &[CodingStyleMarker],
+) -> Result<Vec<usize>> {
     let mut keep = Vec::new();
     keep.try_reserve_exact(contributions.len())
         .map_err(|_| CodestreamError::SizeOverflow)?;
+    let (mut undecided, mut retained) = (Vec::new(), 0_usize);
     for contribution in contributions.iter() {
-        let placeholder = !contribution.ht_coded && contribution.codeword_len == 0 && {
+        let method = if !contribution.ht_coded && contribution.codeword_len == 0 {
+            let component = usize::from(contribution.component_index);
+            let mixed = component_styles
+                .get(component)
+                .ok_or(CodestreamError::SizeOverflow)?
+                .code_block_style
+                & 0xc0
+                == 0xc0;
             let subband = component_states
-                .get(usize::from(contribution.component_index))
+                .get(component)
                 .and_then(|state| {
                     state
                         .subbands
@@ -38964,8 +38981,18 @@ fn drop_resolved_mixed_placeholders(
                 .ok_or(CodestreamError::SizeOverflow)?;
             let index =
                 subband.code_block_index(contribution.code_block_x, contribution.code_block_y)?;
-            subband.mixed_ht_coded[index] == Some(true)
+            mixed.then_some(subband.mixed_ht_coded[index])
+        } else {
+            None
         };
+        let placeholder = method == Some(Some(true));
+        if method == Some(None) {
+            undecided
+                .try_reserve(1)
+                .map_err(|_| CodestreamError::SizeOverflow)?;
+            undecided.push(retained);
+        }
+        retained += usize::from(!placeholder);
         keep.push(!placeholder);
         #[cfg(test)]
         if placeholder {
@@ -38977,7 +39004,7 @@ fn drop_resolved_mixed_placeholders(
     }
     let mut keep = keep.into_iter();
     contributions.retain(|_| keep.next().unwrap_or(true));
-    Ok(())
+    Ok(undecided)
 }
 
 fn read_classic_codeword_lengths(
@@ -62397,5 +62424,129 @@ mod tier1_error_classification_tests {
                 }
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod mixed_placeholder_tests {
+    use super::*;
+
+    fn style(code_block_style: u8) -> CodingStyleMarker {
+        CodingStyleMarker {
+            entropy_coder: EntropyCoder::ClassicTier1,
+            sop_markers: false,
+            eph_markers: false,
+            progression_order: ProgressionOrder::Lrcp,
+            layers: 1,
+            multiple_component_transform: false,
+            decomposition_levels: 0,
+            code_block_width_exponent: 4,
+            code_block_height_exponent: 4,
+            code_block_style,
+            transform: WaveletTransform::Reversible53,
+            precincts_declared: false,
+            precinct_width_exponent: None,
+            precinct_height_exponent: None,
+            precinct_exponents: [0; 33],
+        }
+    }
+
+    fn state(component_index: u16, methods: &[Option<bool>]) -> DefaultPrecinctComponentState {
+        let blocks = methods.len();
+        DefaultPrecinctComponentState {
+            component_index,
+            subbands: alloc::vec![DefaultPrecinctSubband {
+                index: 0,
+                resolution: 0,
+                kind: PacketSubbandKind::LowLow,
+                x: 0,
+                y: 0,
+                width: 16 * blocks as u32,
+                height: 16,
+                code_block_width: 16,
+                code_block_height: 16,
+                first_code_block_grid_x: 0,
+                first_code_block_grid_y: 0,
+                grid_x0: 0,
+                grid_y0: 0,
+                code_block_cols: blocks as u16,
+                code_block_rows: 1,
+                precinct_cols: 1,
+                precinct_rows: 1,
+                available_bitplanes: 8,
+                irreversible_quantization_step: None,
+                precincts: Vec::new(),
+                included: alloc::vec![true; blocks],
+                l_block: alloc::vec![3; blocks],
+                coding_passes: alloc::vec![1; blocks],
+                first_non_empty_ht_set: alloc::vec![None; blocks],
+                mixed_ht_coded: methods.to_vec(),
+                missing_most_significant_bitplanes: alloc::vec![0; blocks],
+            }],
+        }
+    }
+
+    fn contribution(
+        component_index: u16,
+        code_block_x: u16,
+        codeword_len: usize,
+    ) -> PacketCodeBlockContribution {
+        PacketCodeBlockContribution {
+            component_index,
+            resolution: 0,
+            subband: PacketSubbandKind::LowLow,
+            subband_index: 0,
+            code_block_x,
+            code_block_y: 0,
+            x: 16 * u32::from(code_block_x),
+            y: 0,
+            width: 16,
+            height: 16,
+            available_bitplanes: 8,
+            irreversible_quantization_step: None,
+            missing_most_significant_bitplanes: 0,
+            coding_passes: 1,
+            codeword_len,
+            payload_offset: 0,
+            segment_ranges: Vec::new(),
+            coding_segments: Vec::new(),
+            ht_coded: false,
+            expanded_ht_coding_sets: None,
+        }
+    }
+
+    #[test]
+    fn undecided_mixed_placeholders_are_reported_and_resolved_ones_dropped() {
+        // Component 0 is mixed; component 1 is classic, whose code-blocks
+        // are never decided and whose empty contributions are not
+        // placeholders.
+        let states = [
+            state(0, &[Some(true), None, Some(false)]),
+            state(1, &[None, None]),
+        ];
+        let styles = [style(0xc0), style(0)];
+        let mut contributions = alloc::vec![
+            // A resolved HT placeholder is dropped.
+            contribution(0, 0, 0),
+            // A classic component's empty contribution is no placeholder.
+            contribution(1, 0, 0),
+            // An undecided code-block's placeholder is kept and reported.
+            contribution(0, 1, 0),
+            // A classic code-block's passes without bytes are kept.
+            contribution(0, 2, 0),
+            contribution(0, 2, 5),
+            contribution(0, 1, 0),
+        ];
+        let undecided =
+            drop_resolved_mixed_placeholders(&mut contributions, &states, &styles).unwrap();
+        let kept: Vec<(u16, u16, usize)> = contributions
+            .iter()
+            .map(|c| (c.component_index, c.code_block_x, c.codeword_len))
+            .collect();
+        assert_eq!(
+            kept,
+            [(1, 0, 0), (0, 1, 0), (0, 2, 0), (0, 2, 5), (0, 1, 0)]
+        );
+        assert_eq!(undecided, [1, 4]);
     }
 }

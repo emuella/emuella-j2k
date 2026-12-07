@@ -1216,6 +1216,80 @@ pub fn decode_irreversible_code_block_segments_with_adaptive_scratch_outcome(
     }
 }
 
+/// Decode one classic code-block whose included coding passes may carry no
+/// bytes at all, through the adaptive dispatch of the other entry points.
+///
+/// A packet may include coding passes whose bytes all arrive in later
+/// packets of the code-block (ISO/IEC 15444-1:2024 B.10.7, PDF page 93), so
+/// a decode limited to the earlier layers holds passes without bytes. The
+/// arithmetic decoder reads past the end of its data as it does at a marker
+/// (C.3.4, Figure C.19, PDF page 117), so such passes decode as if their
+/// segment were filled with 1-bits, and raw bypass passes read 1-bits too.
+/// A segment that carries bytes decodes exactly as through
+/// [`decode_baseline_code_block_segments_with_adaptive_scratch_outcome`] or
+/// [`decode_irreversible_code_block_segments_with_adaptive_scratch_outcome`];
+/// the other entry points keep refusing an empty segment as damage.
+#[doc(hidden)]
+pub fn decode_code_block_segments_with_end_of_data_fill_outcome(
+    segment: &[u8],
+    coding_segments: &[CodeBlockSegment],
+    spec: CodeBlockDecodeSpec,
+    coefficients: &mut [i32],
+    scratch: &mut CodeBlockDecodeScratch,
+    irreversible: bool,
+) -> Result<CodeBlockDecodeOutcome> {
+    if !segment.is_empty() || spec.coding_passes == 0 {
+        return if irreversible {
+            decode_irreversible_code_block_segments_with_adaptive_scratch_outcome(
+                segment,
+                coding_segments,
+                spec,
+                coefficients,
+                scratch,
+            )
+        } else {
+            decode_baseline_code_block_segments_with_adaptive_scratch_outcome(
+                segment,
+                coding_segments,
+                spec,
+                coefficients,
+                scratch,
+            )
+        };
+    }
+    spec.validate()?;
+    validate_code_block_segments_with(segment, coding_segments, spec, true)?;
+    let coefficient_count = spec.dimensions.coefficient_count();
+    if coefficients.len() < coefficient_count {
+        return Err(Tier1Error::CoefficientBufferTooSmall {
+            required: coefficient_count,
+            actual: coefficients.len(),
+        });
+    }
+    decode_normal_bitplanes_with_scratch_segments(
+        segment,
+        coding_segments,
+        spec,
+        &mut coefficients[..coefficient_count],
+        scratch,
+        if irreversible {
+            CoefficientReconstruction::IrreversibleDoubledHalfStep
+        } else {
+            CoefficientReconstruction::ReversibleInteger
+        },
+    )?;
+    decode_outcome(
+        CodeBlockDecode {
+            bytes_consumed: 0,
+            passes_decoded: spec.coding_passes,
+            coefficients: coefficient_count,
+        },
+        Tier1DecodeBackend::Checked,
+        coding_segments,
+        spec,
+    )
+}
+
 /// Decode one classic Part 1 code-block with reusable scratch and opt-in
 /// fine-grained tier-1 timing.
 #[cfg(feature = "std")]
@@ -1991,6 +2065,17 @@ fn validate_code_block_segments(
     coding_segments: &[CodeBlockSegment],
     spec: CodeBlockDecodeSpec,
 ) -> Result<()> {
+    validate_code_block_segments_with(segment, coding_segments, spec, false)
+}
+
+/// [`validate_code_block_segments`], admitting included coding passes that
+/// carry no bytes when `empty_passes` is set.
+fn validate_code_block_segments_with(
+    segment: &[u8],
+    coding_segments: &[CodeBlockSegment],
+    spec: CodeBlockDecodeSpec,
+    empty_passes: bool,
+) -> Result<()> {
     if spec.coding_passes == 0 {
         if !segment.is_empty()
             || coding_segments
@@ -2008,7 +2093,7 @@ fn validate_code_block_segments(
             reason: "nonzero coding-pass count has no code-block segments",
         });
     }
-    if segment.is_empty() {
+    if segment.is_empty() && !empty_passes {
         return Err(Tier1Error::MalformedBitstream {
             reason: "nonzero coding-pass count has an empty code-block segment",
         });
@@ -4120,6 +4205,133 @@ mod tests {
         coefficients[0] = 255;
         coefficients[width * height - 1] = -254;
         coefficients
+    }
+
+    #[test]
+    fn included_coding_passes_without_bytes_decode_through_the_end_of_data_fill() {
+        let dimensions = CodeBlockDimensions::new(16, 8).unwrap();
+        for (style_bits, passes) in [
+            (0, 1_u16),
+            (0, 4),
+            (CodeBlockStyle::TERMINATE_EACH_PASS, 3),
+            (CodeBlockStyle::SELECTIVE_ARITHMETIC_BYPASS, 4),
+            (
+                CodeBlockStyle::RESET_CONTEXTS | CodeBlockStyle::VERTICALLY_CAUSAL,
+                2,
+            ),
+        ] {
+            let style = CodeBlockStyle::from_bits(style_bits);
+            for irreversible in [false, true] {
+                let spec = CodeBlockDecodeSpec {
+                    dimensions,
+                    available_bitplanes: 9,
+                    missing_most_significant_bitplanes: 2,
+                    coding_passes: passes,
+                    style,
+                    subband: Subband::HighLow,
+                };
+                let empty = if style.terminates_each_pass() {
+                    segment_descriptors(style, &vec![0; usize::from(passes)], passes)
+                } else {
+                    segment_descriptors(style, &[0], passes)
+                };
+                let mut scratch = CodeBlockDecodeScratch::new();
+                let mut refused = vec![0_i32; dimensions.coefficient_count()];
+                let established = if irreversible {
+                    decode_irreversible_code_block_segments_with_adaptive_scratch_outcome(
+                        &[],
+                        &empty,
+                        spec,
+                        &mut refused,
+                        &mut scratch,
+                    )
+                } else {
+                    decode_baseline_code_block_segments_with_adaptive_scratch_outcome(
+                        &[],
+                        &empty,
+                        spec,
+                        &mut refused,
+                        &mut scratch,
+                    )
+                };
+                assert!(matches!(
+                    established,
+                    Err(Tier1Error::MalformedBitstream { .. })
+                ));
+
+                let mut filled = vec![7_i32; dimensions.coefficient_count()];
+                let outcome = decode_code_block_segments_with_end_of_data_fill_outcome(
+                    &[],
+                    &empty,
+                    spec,
+                    &mut filled,
+                    &mut scratch,
+                    irreversible,
+                )
+                .unwrap();
+                assert_eq!(outcome.decoded.bytes_consumed, 0);
+                assert_eq!(outcome.decoded.passes_decoded, passes);
+                assert_eq!(outcome.backend, Tier1DecodeBackend::Checked);
+                assert_eq!(outcome.mq_bytes + outcome.raw_bypass_bytes, 0);
+
+                // A lone 0xFF is followed by the end of the data, which the
+                // decoder reads as it reads the end of an empty segment, so
+                // the established checked decode of that byte is the oracle.
+                let mut lone = empty.clone();
+                lone[0].byte_len = 1;
+                let mut oracle = vec![0_i32; dimensions.coefficient_count()];
+                if irreversible {
+                    decode_irreversible_code_block_segments_with_scratch(
+                        &[0xff],
+                        &lone,
+                        spec,
+                        &mut oracle,
+                        &mut scratch,
+                    )
+                } else {
+                    decode_baseline_code_block_segments_with_scratch(
+                        &[0xff],
+                        &lone,
+                        spec,
+                        &mut oracle,
+                        &mut scratch,
+                    )
+                }
+                .unwrap();
+                assert_eq!(filled, oracle, "{style_bits:#x} {passes} {irreversible}");
+
+                // A segment that carries bytes decodes as before.
+                let mut through_new = vec![0_i32; dimensions.coefficient_count()];
+                let mut through_old = vec![0_i32; dimensions.coefficient_count()];
+                let new = decode_code_block_segments_with_end_of_data_fill_outcome(
+                    &[0xff],
+                    &lone,
+                    spec,
+                    &mut through_new,
+                    &mut scratch,
+                    irreversible,
+                );
+                let old = if irreversible {
+                    decode_irreversible_code_block_segments_with_adaptive_scratch_outcome(
+                        &[0xff],
+                        &lone,
+                        spec,
+                        &mut through_old,
+                        &mut scratch,
+                    )
+                } else {
+                    decode_baseline_code_block_segments_with_adaptive_scratch_outcome(
+                        &[0xff],
+                        &lone,
+                        spec,
+                        &mut through_old,
+                        &mut scratch,
+                    )
+                };
+                assert_eq!(new, old);
+                assert_eq!(through_new, through_old);
+            }
+        }
     }
 
     #[test]

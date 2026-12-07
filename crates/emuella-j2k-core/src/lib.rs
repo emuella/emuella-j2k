@@ -6682,12 +6682,17 @@ pub struct DecodeLimits {
     /// [`Self::BUILT_IN_MAX_OUTPUT_SAMPLES`].
     pub max_output_samples: u64,
     /// Maximum threads one decode on the general Part 1 path may use,
-    /// counting the calling thread's workers: tiles are decoded in parallel
-    /// on at most this many scoped threads, and at most one per needed tile.
-    /// One, the default, decodes on the calling thread. Zero is invalid, and
-    /// values above [`Self::BUILT_IN_MAX_THREADS`] act as that cap. Threaded
-    /// output equals serial output bit for bit, and a failing threaded decode
-    /// reports the error the serial decode reports. Other routes, and builds
+    /// counting the calling thread: tiles are decoded in parallel on the
+    /// calling thread and at most this many minus one scoped threads, and on
+    /// at most one thread per needed tile. One, the default, decodes on the
+    /// calling thread. Zero is invalid, and values above
+    /// [`Self::BUILT_IN_MAX_THREADS`] act as that cap. A thread the operating
+    /// system refuses lowers the parallelism rather than failing the decode.
+    /// Threaded output equals serial output bit for bit, and a failing
+    /// threaded decode reports the error the serial decode reports. Threads
+    /// do not raise the decode's memory bound: concurrent workers hold the
+    /// working sets of distinct needed tiles, whose sum the general path
+    /// bounds for every request before decoding. Other routes, and builds
     /// without the `std` feature, decode serially.
     pub max_threads: usize,
 }
@@ -8121,7 +8126,20 @@ fn decode_impl_routed_with(
 ) -> Result<(Image, DecodeRoute)> {
     #[cfg(feature = "std")]
     let start = timings.as_ref().map(|_| std::time::Instant::now());
-    let (metadata, mut general) = inspect_full_decode_request(input, options)?;
+    let (metadata, mut general, layer_limit) = match presentation {
+        GeneralPresentation::Fallback => inspect_full_decode(input, options)?,
+        GeneralPresentation::Excluded => {
+            let (metadata, general) = inspect_full_decode_request(input, options)?;
+            (metadata, general, false)
+        }
+    };
+    if layer_limit {
+        return decode_general_part1(input, &metadata, options, &mut general)?
+            .map(|image| (image, DecodeRoute::GeneralPart1))
+            .ok_or_else(|| J2kError::InternalInvariant {
+                message: "the general Part 1 path refused an admitted quality-layer request".into(),
+            });
+    }
     // Only rendered requests that every established route refuses as
     // unsupported reach the general presentation, so a request served
     // before keeps its route and output.
@@ -8172,6 +8190,29 @@ fn inspect_full_decode_request(
     input: &[u8],
     options: &DecodeOptions,
 ) -> Result<(Metadata, GeneralPart1Inspection)> {
+    inspect_full_decode_request_with(input, options, false)
+        .map(|(metadata, general, _)| (metadata, general))
+}
+
+/// [`inspect_full_decode_request`] for a request of [`decode`],
+/// [`decode_shape`], [`decode_component_info`] or [`decode_into`], which
+/// also serves a quality-layer limit that the established routes refuse
+/// when the general Part 1 path admits the raw codestream (see
+/// [`general_part1_layer_limit`]). The flag reports such a request: it goes
+/// to the general path without trying the established routes, which would
+/// ignore the limit, and its inspection holds the admission.
+fn inspect_full_decode(
+    input: &[u8],
+    options: &DecodeOptions,
+) -> Result<(Metadata, GeneralPart1Inspection, bool)> {
+    inspect_full_decode_request_with(input, options, true)
+}
+
+fn inspect_full_decode_request_with(
+    input: &[u8],
+    options: &DecodeOptions,
+    general_layer_limit: bool,
+) -> Result<(Metadata, GeneralPart1Inspection, bool)> {
     if input.is_empty() {
         return Err(J2kError::TruncatedInput {
             needed: 1,
@@ -8189,14 +8230,56 @@ fn inspect_full_decode_request(
     }
     validate_max_quality_layers(options.mode, options.max_quality_layers)?;
 
-    let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
-    validate_max_quality_layer_profile(input, &metadata, options)?;
+    let (metadata, mut general) = inspect_with_general_part1(input, &InspectOptions::default())?;
+    let mut layer_limit = false;
+    if let Err(refusal) = validate_max_quality_layer_profile(input, &metadata, options) {
+        if !general_layer_limit {
+            return Err(refusal);
+        }
+        general = general_part1_layer_limit(input, &metadata, options, general)?.ok_or(refusal)?;
+        layer_limit = true;
+    }
     validate_requested_components(input, &metadata, options)?;
     if options.allow_best_effort_backend_decode {
         validate_native_best_effort_decode_request(&metadata)?;
     }
     enforce_decode_limits(input, &metadata, options)?;
-    Ok((metadata, general))
+    Ok((metadata, general, layer_limit))
+}
+
+/// The general Part 1 admission of a full-image component request whose
+/// quality-layer limit [`validate_max_quality_layer_profile`] refuses,
+/// when its input is a raw J2K or HTJ2K codestream that the general path
+/// admits; otherwise `None`. The established routes either refuse such a
+/// limit or do not apply it, so the general path, which decodes only the
+/// coding passes of the retained layers, serves the request instead. JP2
+/// and JPH files keep the refusal.
+fn general_part1_layer_limit(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: GeneralPart1Inspection,
+) -> Result<Option<GeneralPart1Inspection>> {
+    if options.max_quality_layers.is_none()
+        || options.mode != DecodeMode::Components
+        || !matches!(
+            metadata.format,
+            InputFormat::J2kCodestream | InputFormat::Htj2kCodestream
+        )
+    {
+        return Ok(None);
+    }
+    let admitted = match general {
+        GeneralPart1Inspection::NotAttempted => {
+            let parsed = codestream::parse(input).map_err(map_codestream_error)?;
+            match admit_general_part1_codestream(input, &parsed) {
+                Some(admission) => GeneralPart1Inspection::Admitted(Box::new((parsed, admission))),
+                None => GeneralPart1Inspection::Refused,
+            }
+        }
+        general => general,
+    };
+    Ok(matches!(admitted, GeneralPart1Inspection::Admitted(_)).then_some(admitted))
 }
 
 /// Whether a refusal of the established routes leaves a rendered request to
@@ -8671,12 +8754,16 @@ pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape
 /// [`UnsupportedFeature::ComponentLayout`]: their caller-owned planes share the
 /// dimensions and sample format that [`decode_shape`] reports.
 pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Vec<ComponentInfo>> {
-    let (metadata, general) = inspect_full_decode_request(input, options)?;
+    let (metadata, general, layer_limit) = inspect_full_decode(input, options)?;
     if options.mode != DecodeMode::Components || options.target_layout != ComponentLayout::Planar {
         return Err(unsupported(
             UnsupportedFeature::ComponentLayout,
             "native component descriptors require planar component output",
         ));
+    }
+    // A quality-layer limit that only the general path serves.
+    if layer_limit {
+        return part1_component_info(input, &options.requested_components, None);
     }
     if let Err(refusal) = established_decode_shape(input, &metadata, options, &general) {
         // The same fallback as the full decode.
@@ -8705,7 +8792,12 @@ pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Ve
 /// [`decode_shape`], also reporting whether the general presentation serves
 /// the request with output channels that differ in sample format.
 fn decode_shape_routed(input: &[u8], options: &DecodeOptions) -> Result<(DecodeShape, bool)> {
-    let (metadata, general) = inspect_full_decode_request(input, options)?;
+    let (metadata, general, layer_limit) = inspect_full_decode(input, options)?;
+    // A quality-layer limit that only the general path serves.
+    if layer_limit {
+        return general_part1_fallback_decode_shape(input, &metadata, options, &general)
+            .map(|shape| (shape, false));
+    }
     // The same fallback as the full decode.
     match established_decode_shape(input, &metadata, options, &general) {
         Err(refusal) if general_presentation_fallback(&refusal, options) => {
@@ -10576,12 +10668,23 @@ pub fn decode_into_with_workspace(
     };
     // One inspection, and so at most one general Part 1 admission, serves
     // the shape, the route choice and the decode.
-    let (metadata, mut general) = inspect_full_decode_request(input, &owned_options)?;
-    // Whether a native HTJ2K route's refusal of the request hands it to the
-    // general Part 1 path, as for the full decode.
-    let mut htj2k_fallback = false;
-    let expected_shape = match established_decode_shape(input, &metadata, &owned_options, &general)
-    {
+    let (metadata, mut general, layer_limit) = inspect_full_decode(input, &owned_options)?;
+    // Whether the general Part 1 path serves the request without the
+    // established routes, as for the full decode: a native HTJ2K route's
+    // refusal hands it there, and so does a quality-layer limit that only
+    // the general path serves.
+    let mut general_fallback = layer_limit;
+    let established = if layer_limit {
+        Ok(general_part1_fallback_decode_shape(
+            input,
+            &metadata,
+            &owned_options,
+            &general,
+        )?)
+    } else {
+        established_decode_shape(input, &metadata, &owned_options, &general)
+    };
+    let expected_shape = match established {
         // The same fallback as the full decode.
         Err(refusal) if general_presentation_fallback(&refusal, &owned_options) => {
             let Some(plan) =
@@ -10611,7 +10714,7 @@ pub fn decode_into_with_workspace(
         )? {
             Some(admitted) => {
                 general = admitted;
-                htj2k_fallback = true;
+                general_fallback = true;
                 general_part1_fallback_decode_shape(input, &metadata, &owned_options, &general)?
             }
             None => return Err(refusal),
@@ -10622,7 +10725,7 @@ pub fn decode_into_with_workspace(
     // Planes of the general Part 1 path follow their own component
     // descriptors, which may differ in grid and sample format.
     let general_planes = matches!(target, ImageViewMut::Planar { .. })
-        && (htj2k_fallback
+        && (general_fallback
             || general_part1_serves_full_decode(input, &metadata, &owned_options, &general)?);
     let native_component_info = if general_planes {
         Some(part1_component_info(
@@ -10630,7 +10733,7 @@ pub fn decode_into_with_workspace(
             &owned_options.requested_components,
             None,
         )?)
-    } else if htj2k_fallback {
+    } else if general_fallback {
         refuse_mixed_format_caller_output(input, &metadata, &owned_options, true)?;
         None
     } else {
@@ -10642,10 +10745,10 @@ pub fn decode_into_with_workspace(
     } else {
         validate_decode_target(&expected_info, target)?;
     }
-    if htj2k_fallback {
+    if general_fallback {
         let decoded = decode_general_part1(input, &metadata, &owned_options, &mut general)?
             .ok_or_else(|| J2kError::InternalInvariant {
-                message: "the general Part 1 path refused an admitted HTJ2K request".into(),
+                message: "the general Part 1 path refused an admitted request".into(),
             })?;
         return if general_planes {
             copy_native_component_image_into_target(&decoded, target)
@@ -25738,14 +25841,145 @@ mod general_part1_tests {
                 "{result:?}"
             );
         }
-        // A whole-image quality-layer limit stays outside every route.
+        // A whole-image quality-layer limit is served on the general path.
         for bytes in general_only_inputs() {
-            let result = decode(
+            let (_, route) = decode_with_route(
                 &bytes,
                 &component_options(ComponentLayout::Planar).with_max_quality_layers(Some(1)),
+            )
+            .unwrap();
+            assert_eq!(route, DecodeRoute::GeneralPart1);
+        }
+    }
+
+    /// General-only J2K inputs, and the 5-3 RCT fixture as HTONLY and
+    /// HTDECLARED HTJ2K codestreams (ISO/IEC 15444-15 Table A.3), with three
+    /// quality layers.
+    fn layered_inputs() -> Vec<(Vec<u8>, u16)> {
+        let mut inputs: Vec<(Vec<u8>, u16)> = general_only_inputs()
+            .into_iter()
+            .map(|bytes| (bytes, 2))
+            .collect();
+        for population in [0, 0x8000] {
+            let mut spec = fixture_spec();
+            spec.layers = 3;
+            spec.code_block_style = 0x40;
+            spec.part15_population = population;
+            let bytes = encode(&spec, &spec_components(&spec, 3));
+            assert_eq!(
+                codestream::parse(&bytes).unwrap().kind,
+                codestream::CodestreamKind::Htj2k
             );
+            inputs.push((bytes, 3));
+        }
+        inputs
+    }
+
+    #[test]
+    fn whole_image_layer_limits_are_served_on_the_general_path() {
+        for (index, (bytes, layers)) in layered_inputs().into_iter().enumerate() {
+            let count = codestream::parse(&bytes).unwrap().siz.component_count();
+            for selection in [
+                ComponentSelection::All,
+                ComponentSelection::Indices(vec![count - 1, 0]),
+            ] {
+                for limit in 1..=layers {
+                    let context = alloc::format!("input {index}, {selection:?}, {limit} layers");
+                    let options = component_options(ComponentLayout::Planar)
+                        .with_requested_components(selection.clone())
+                        .with_max_quality_layers(Some(limit));
+                    let (image, route) = decode_with_route(&bytes, &options)
+                        .unwrap_or_else(|error| panic!("{context}: {error}"));
+                    assert_eq!(route, DecodeRoute::GeneralPart1, "{context}");
+                    // The whole-image partial decode of the same limit.
+                    let partial = PartialDecodeOptions::default()
+                        .with_components(selection.clone())
+                        .with_max_quality_layers(Some(limit));
+                    let expected = decode_partial(&bytes, &partial).unwrap();
+                    assert_eq!(image.data, expected.data, "{context}");
+                    assert_eq!(image.component_info, expected.component_info, "{context}");
+                    assert_eq!(
+                        decode_shape(&bytes, &options)
+                            .unwrap()
+                            .image_info()
+                            .unwrap(),
+                        image.info,
+                        "{context}"
+                    );
+                    assert_eq!(
+                        decode_component_info(&bytes, &options).unwrap(),
+                        image.component_info,
+                        "{context}"
+                    );
+                    let ImageData::Planes(planes) = &image.data else {
+                        panic!("{context}: planar output");
+                    };
+                    assert_eq!(
+                        &decode_into_planes(
+                            &bytes,
+                            &options,
+                            &image.info,
+                            &image.component_info,
+                            0
+                        )
+                        .unwrap(),
+                        planes,
+                        "{context}"
+                    );
+                    let threaded = options
+                        .clone()
+                        .with_limits(DecodeLimits::default().with_max_threads(3));
+                    assert_eq!(decode(&bytes, &threaded).unwrap(), image, "{context}");
+                    if limit == layers {
+                        // Every layer: the request without a limit, on
+                        // whichever route serves it, decodes the same
+                        // samples losslessly.
+                        let unlimited = options.clone().with_max_quality_layers(None);
+                        assert_eq!(decode(&bytes, &unlimited).unwrap().data, image.data);
+                    }
+                }
+            }
+            // Rendered requests keep their refusal of a layer limit.
+            let rendered = DecodeOptions::default().with_max_quality_layers(Some(1));
             assert!(
-                matches!(result, Err(J2kError::Unsupported { .. })),
+                matches!(
+                    decode(&bytes, &rendered),
+                    Err(J2kError::Unsupported {
+                        feature: UnsupportedFeature::ComponentLayout,
+                        ..
+                    })
+                ),
+                "input {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn htdeclared_with_a_bit_seven_only_style_is_invalid_input() {
+        // HTDECLARED with SPcod bit 7 but not bit 6 contradicts Part 15
+        // (ISO/IEC 15444-15 A.3.2, PDF page 36); bit 7 alone is reserved in
+        // Part 1 (ISO/IEC 15444-1 Table A.19, PDF page 49).
+        let mut spec = fixture_spec();
+        spec.code_block_style = 0x40;
+        spec.part15_population = 0x8000;
+        let mut bytes = encode(&spec, &spec_components(&spec, 3));
+        let cod = bytes
+            .windows(2)
+            .position(|pair| pair == [0xff, 0x52])
+            .unwrap();
+        // Marker, Lcod, Scod, SGcod (four bytes), then levels and the two
+        // code-block size exponents precede the code-block style (A.6.1).
+        assert_eq!(bytes[cod + 12], 0x40);
+        bytes[cod + 12] = 0x80;
+        let results = [
+            decode(&bytes, &component_options(ComponentLayout::Planar)).map(drop),
+            decode(&bytes, &DecodeOptions::default()).map(drop),
+            inspect(&bytes, &InspectOptions::default()).map(drop),
+            decode_partial(&bytes, &PartialDecodeOptions::default()).map(drop),
+        ];
+        for result in results {
+            assert!(
+                matches!(result, Err(J2kError::InvalidInput { .. })),
                 "{result:?}"
             );
         }
@@ -25959,16 +26193,14 @@ mod general_part1_tests {
         }
     }
 
-    /// A layer-limited request is served, or refused as unsupported when the
-    /// limit leaves a code-block with coding passes but no bytes.
+    /// A layer-limited request is served, including when the limit leaves
+    /// a code-block with coding passes but no bytes.
     fn assert_layer_limit_served(bytes: &[u8], options: &PartialDecodeOptions) {
-        if !refused_or_served_by_general_part1(bytes, options) {
-            let result = decode_partial(bytes, options);
-            assert!(
-                matches!(result, Err(J2kError::Unsupported { .. })),
-                "{options:?}: {result:?}"
-            );
-        }
+        assert!(
+            refused_or_served_by_general_part1(bytes, options),
+            "{options:?}: {:?}",
+            decode_partial(bytes, options)
+        );
     }
 
     /// The window of `whole`, an image-area decode, that a region decode
@@ -26502,7 +26734,13 @@ mod source_decoder_tests {
     /// RCT layout, and a tiled 9-7 ICT layout with subsampled components at
     /// non-zero origins.
     fn inputs() -> Vec<(Vec<u8>, u16)> {
+        inputs_with_style(0)
+    }
+
+    /// [`inputs`] with every code-block coded in `code_block_style`.
+    fn inputs_with_style(code_block_style: u8) -> Vec<(Vec<u8>, u16)> {
         let mut single = SyntheticSpec::new(23, 17);
+        single.code_block_style = code_block_style;
         single.layers = 2;
         single.sop = true;
         single.eph = true;
@@ -26512,6 +26750,7 @@ mod source_decoder_tests {
         let mut tiled = single.clone();
         tiled.tile_size = Some((8, 6));
         let mut subsampled = SyntheticSpec::new(37, 29);
+        subsampled.code_block_style = code_block_style;
         subsampled.image_origin = (3, 5);
         subsampled.tile_origin = (1, 2);
         subsampled.tile_size = Some((16, 12));
@@ -26612,6 +26851,41 @@ mod source_decoder_tests {
             }
         }
         assert!(compared >= 30, "{compared}");
+    }
+
+    #[test]
+    fn source_requests_equal_general_partial_decodes_of_raw_htj2k() {
+        // SPcod/SPcoc bit 6: HT code-blocks (ISO/IEC 15444-15 Table A.3).
+        let mut compared = 0;
+        for (bytes, count) in inputs_with_style(0x40) {
+            assert_eq!(
+                codestream::parse(&bytes).unwrap().kind,
+                codestream::CodestreamKind::Htj2k
+            );
+            let decoder = opened(&bytes);
+            for options in requests(count) {
+                let context = alloc::format!("{options:?}");
+                let Ok((expected, DecodeRoute::GeneralPart1)) =
+                    decode_partial_routed(&bytes, &options)
+                else {
+                    continue;
+                };
+                compared += 1;
+                assert_eq!(decoder.decode(&options).unwrap(), expected, "{context}");
+                assert_eq!(
+                    decoder.decode(&threaded(&options, 3)).unwrap(),
+                    expected,
+                    "{context}"
+                );
+                assert_eq!(decoder.info(&options).unwrap(), expected.info, "{context}");
+                assert_eq!(
+                    decoder.component_info(&options).unwrap(),
+                    decode_partial_component_info(&bytes, &options).unwrap(),
+                    "{context}"
+                );
+            }
+        }
+        assert!(compared >= 20, "{compared}");
     }
 
     #[test]

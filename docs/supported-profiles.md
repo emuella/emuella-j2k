@@ -78,7 +78,9 @@ general Part 1 path at the P4 increment 2 revisions. The HTJ2K claim is the
 DS0 (Profile 0) and DS1 (Profile 1) derived sets at Classes 0 and 1, in both
 the HTONLY and HTMIX coding modes, at `M_MAGB` 27 for reversible codestreams
 and 26 for HTIRV ones, on suite revision 25
-([derived-set results](testing.md#revision-25-derived-set-results)). The
+([derived-set results](testing.md#revision-25-derived-set-results)). Suite
+revision 25 has no Profile 1 HTMIX codestream, so the DS1 HTMIX claim rests on
+DS0 being a subset of DS1 (ISO/IEC 15444-4 6.1). The
 HTIRV claim holds for irreversible HT tile-components with up to five
 decomposition levels; deeper ones are tracked by
 [emuella-j2k#171](https://github.com/emuella/emuella-j2k/issues/171). No revision-25 derived-set codestream
