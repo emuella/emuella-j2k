@@ -1,7 +1,8 @@
 use emuella_j2k_core::{
     ColorModel, ComponentDomain, ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions,
-    DecodeRoute, ImageData, InputFormat, InspectOptions, PartialDecodeOptions, Region,
-    ResolutionLevel, SampleEndian, SampleFormat, component_domains_differ, decode,
+    DecodeRoute, Image, ImageData, ImageViewMut, InputFormat, InspectOptions, PartialDecodeOptions,
+    PlaneMut, Region, ResolutionLevel, SampleEndian, SampleFormat, component_domains_differ,
+    decode, decode_partial_component_info, decode_partial_info, decode_partial_into,
     decode_partial_with_route, decode_with_route, inspect,
 };
 use std::env;
@@ -17,7 +18,7 @@ const MAX_TIFF_TRAILING_ZERO_PADDING: usize = 4;
 const RENDERED_LIMIT_EXCEEDED: &str = "rendered samples exceed the comparison limit";
 
 fn usage() -> &'static str {
-    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N"
+    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N"
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +67,11 @@ struct ComparisonContract {
     /// or a resolution reduction. A full-resolution whole-component
     /// comparison keeps the full decode, whose output is the image domain.
     before_component_transform: bool,
+    /// Serve a partial comparison through `decode_partial_into` into
+    /// caller-owned planes sized from the partial descriptions, and require
+    /// them to equal `decode_partial`'s output byte for byte. A comparison
+    /// that the full decoder serves is unaffected.
+    caller_owned_output: bool,
     output_window: bool,
     resolution_reduction: u8,
     output_origin_x: u32,
@@ -138,6 +144,7 @@ fn parse_comparison_arguments(
     let mut component = None;
     let mut all_components = false;
     let mut before_component_transform = false;
+    let mut caller_owned_output = false;
     let mut output_window = None;
     let mut resolution_reduction = None;
     let mut output_origin_x = None;
@@ -159,6 +166,7 @@ fn parse_comparison_arguments(
             "--before-component-transform" if !before_component_transform => {
                 before_component_transform = true;
             }
+            "--caller-owned-output" if !caller_owned_output => caller_owned_output = true,
             "--full-component" if output_window.is_none() => output_window = Some(false),
             "--output-window" if output_window.is_none() => output_window = Some(true),
             "--resolution-reduction" if resolution_reduction.is_none() => {
@@ -203,6 +211,7 @@ fn parse_comparison_arguments(
         component: component.ok_or_else(|| usage().to_owned())?,
         all_components,
         before_component_transform,
+        caller_owned_output,
         output_window: output_window.ok_or_else(|| usage().to_owned())?,
         resolution_reduction: resolution_reduction.ok_or_else(|| usage().to_owned())?,
         output_origin_x: output_origin_x.ok_or_else(|| usage().to_owned())?,
@@ -1346,11 +1355,86 @@ fn partial_route_name(route: DecodeRoute) -> &'static str {
     }
 }
 
+/// Decode `options` into caller-owned planes with `decode_partial_into`, each
+/// plane sized from `decode_partial_component_info`, and return them in
+/// place of `owned`'s planes. The descriptions must equal `owned`'s, and the
+/// caller-owned planes must equal its planes byte for byte; `owned` is the
+/// `decode_partial` output of the same request, so every plane is allocated
+/// at a size that decode already produced.
+fn decode_partial_into_caller_owned(
+    codestream: &[u8],
+    options: &PartialDecodeOptions,
+    mut owned: Image,
+) -> Result<Image, String> {
+    let info = decode_partial_info(codestream, options)
+        .map_err(|error| format!("partial description failed: {error}"))?;
+    let component_info = decode_partial_component_info(codestream, options)
+        .map_err(|error| format!("partial component description failed: {error}"))?;
+    if info != owned.info || component_info != owned.component_info {
+        return Err("partial descriptions disagree with the partial decode".to_owned());
+    }
+    let mut storage = component_info
+        .iter()
+        .map(|component| {
+            let row_bytes = usize::try_from(component.width)
+                .ok()?
+                .checked_mul(component.sample_format.bytes_per_sample())?;
+            let len = row_bytes.checked_mul(usize::try_from(component.height).ok()?)?;
+            Some((row_bytes, vec![0_u8; len]))
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| "caller-owned plane size overflows".to_owned())?;
+    {
+        let mut planes = storage
+            .iter_mut()
+            .zip(&component_info)
+            .map(|((row_bytes, samples), component)| {
+                PlaneMut::new(
+                    samples,
+                    component.width,
+                    component.height,
+                    *row_bytes,
+                    component.sample_format,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("caller-owned plane is invalid: {error}"))?;
+        let mut target = ImageViewMut::Planar {
+            info: &info,
+            planes: &mut planes,
+        };
+        decode_partial_into(codestream, &mut target, options)
+            .map_err(|error| format!("caller-owned decode failed: {error}"))?;
+    }
+    let planes = storage
+        .into_iter()
+        .map(|(_, samples)| samples)
+        .collect::<Vec<_>>();
+    if !matches!(&owned.data, ImageData::Planes(owned_planes) if *owned_planes == planes) {
+        return Err("caller-owned output differs from the partial decode".to_owned());
+    }
+    owned.data = ImageData::Planes(planes);
+    Ok(owned)
+}
+
+/// [`compare_j2k_to_pgx_reporting_output`] without the output location.
+#[cfg(test)]
 fn compare_j2k_to_pgx(
     codestream: &[u8],
     pgx_bytes: &[u8],
     contract: ComparisonContract,
 ) -> Result<(ErrorAggregates, &'static str), String> {
+    compare_j2k_to_pgx_reporting_output(codestream, pgx_bytes, contract)
+        .map(|(aggregates, route, _)| (aggregates, route))
+}
+
+/// [`compare_j2k_to_pgx`], also reporting whether the compared samples were
+/// decoded into caller-owned planes.
+fn compare_j2k_to_pgx_reporting_output(
+    codestream: &[u8],
+    pgx_bytes: &[u8],
+    contract: ComparisonContract,
+) -> Result<(ErrorAggregates, &'static str, bool), String> {
     validate_contract(contract)?;
     let reference = parse_pgx(pgx_bytes)?;
     if reference.width != contract.width
@@ -1373,10 +1457,10 @@ fn compare_j2k_to_pgx(
     let codestream_domain_differs = contract.before_component_transform
         && component_domains_differ(codestream, &components)
             .map_err(|error| format!("decode failed: {error}"))?;
-    let (decoded, route) = if contract.output_window
-        || contract.resolution_reduction != 0
-        || codestream_domain_differs
-    {
+    let partial =
+        contract.output_window || contract.resolution_reduction != 0 || codestream_domain_differs;
+    let caller_owned = partial && contract.caller_owned_output;
+    let (decoded, route) = if partial {
         let options = PartialDecodeOptions::default()
             .with_region(
                 contract
@@ -1399,6 +1483,12 @@ fn compare_j2k_to_pgx(
                 ComponentDomain::Image
             });
         match decode_partial_with_route(codestream, &options) {
+            Ok((image, route)) if caller_owned => (
+                Ok(decode_partial_into_caller_owned(
+                    codestream, &options, image,
+                )?),
+                partial_route_name(route),
+            ),
             Ok((image, route)) => (Ok(image), partial_route_name(route)),
             Err(error) => (Err(error), ""),
         }
@@ -1444,7 +1534,11 @@ fn compare_j2k_to_pgx(
         decoded_format.bits_per_sample,
         contract.bits_per_sample,
     )?;
-    Ok((compare_samples(&samples, &reference.samples)?, route))
+    Ok((
+        compare_samples(&samples, &reference.samples)?,
+        route,
+        caller_owned,
+    ))
 }
 
 fn compare_rendered_jp2_to_tiff(
@@ -1521,10 +1615,18 @@ fn run_compare(arguments: Vec<OsString>) -> Result<(), String> {
     let (input, reference, contract) = parse_comparison_arguments(arguments)?;
     let codestream = read_bounded(&input, MAX_INPUT_BYTES, "input")?;
     let pgx = read_bounded(&reference, MAX_REFERENCE_BYTES, "reference")?;
-    let (aggregates, route) = compare_j2k_to_pgx(&codestream, &pgx, contract)?;
+    let (aggregates, route, caller_owned) =
+        compare_j2k_to_pgx_reporting_output(&codestream, &pgx, contract)?;
     let passed = aggregates.passes(contract);
+    // The output field appears only when the runner asked for caller-owned
+    // output, so the aggregate record is otherwise unchanged.
+    let output = match (contract.caller_owned_output, caller_owned) {
+        (false, _) => "",
+        (true, true) => " output=caller-owned",
+        (true, false) => " output=owned",
+    };
     println!(
-        "component={} route={} width={} height={} samples={} peak_error={} mean_squared_error={:.17} peak_error_limit={} mean_squared_error_limit={:.17} passed={}",
+        "component={} route={} width={} height={} samples={} peak_error={} mean_squared_error={:.17} peak_error_limit={} mean_squared_error_limit={:.17} passed={}{}",
         contract.component,
         route,
         contract.width,
@@ -1534,7 +1636,8 @@ fn run_compare(arguments: Vec<OsString>) -> Result<(), String> {
         aggregates.mean_squared_error,
         contract.peak_error_limit,
         contract.mean_squared_error_limit,
-        passed
+        passed,
+        output
     );
     if passed {
         Ok(())
@@ -2047,6 +2150,7 @@ mod tests {
             component: 0,
             all_components: false,
             before_component_transform: false,
+            caller_owned_output: false,
             output_window: false,
             resolution_reduction: 0,
             output_origin_x: 0,
@@ -2656,6 +2760,17 @@ mod tests {
             .is_err(),
             "a codestream-domain comparison requests its component alone"
         );
+        assert!(!parsed.caller_owned_output);
+        let (_, _, parsed) =
+            parse_comparison_arguments(arguments(&["--caller-owned-output"])).expect("flag parses");
+        assert!(parsed.caller_owned_output);
+        assert!(
+            parse_comparison_arguments(arguments(&[
+                "--caller-owned-output",
+                "--caller-owned-output"
+            ]))
+            .is_err()
+        );
     }
 
     #[test]
@@ -2695,6 +2810,64 @@ mod tests {
             ),
             Ok((aggregates, route))
         );
+    }
+
+    #[test]
+    fn caller_owned_output_serves_partial_comparisons_only() {
+        let source_width = 4;
+        let source_height = 3;
+        let samples = grayscale_gradient(source_width, source_height);
+        let codestream =
+            generate_grayscale_j2k(source_width, source_height).expect("synthetic J2K encodes");
+        let window = |caller_owned_output: bool, reference: &[u8]| {
+            compare_j2k_to_pgx_reporting_output(
+                &codestream,
+                &pgx(2, 2, reference),
+                ComparisonContract {
+                    caller_owned_output,
+                    output_window: true,
+                    output_origin_x: 1,
+                    output_origin_y: 1,
+                    ..contract(2, 2)
+                },
+            )
+        };
+        let expected = vec![samples[5], samples[6], samples[9], samples[10]];
+        let (owned, owned_route, owned_output) =
+            window(false, &expected).expect("owned window comparison succeeds");
+        assert!(!owned_output);
+        assert_eq!(
+            window(true, &expected),
+            Ok((owned, owned_route, true)),
+            "caller-owned planes give the owned decode's aggregates and route"
+        );
+        let mut changed = expected.clone();
+        changed[3] = changed[3].saturating_add(2);
+        let (mismatch, _, caller_owned) =
+            window(true, &changed).expect("caller-owned mismatch produces aggregates");
+        assert!(caller_owned);
+        assert_eq!(mismatch.peak_error, 2);
+
+        // A comparison that the full decoder serves is unaffected.
+        let reference = pgx(source_width, source_height, &samples);
+        let full = compare_j2k_to_pgx_reporting_output(
+            &codestream,
+            &reference,
+            contract(source_width, source_height),
+        )
+        .expect("full comparison succeeds");
+        assert_eq!(
+            compare_j2k_to_pgx_reporting_output(
+                &codestream,
+                &reference,
+                ComparisonContract {
+                    caller_owned_output: true,
+                    ..contract(source_width, source_height)
+                },
+            ),
+            Ok(full)
+        );
+        assert!(!full.2);
     }
 
     #[test]

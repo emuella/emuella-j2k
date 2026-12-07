@@ -70,15 +70,18 @@ route that serves it, and a partial request for a JP2 file whose codestream
 only the general path decodes is refused with the decode's `Unsupported`
 error. The same holds for the HT partial routes, a quality-layer limit and
 the native-subsampled profile. `decode_partial_component_info` matches the
-decode whenever it resolves descriptors, but some profile-scoped routes do
-not resolve them; for example, it refuses a whole-image request for every
-component of a single-tile 9/7 codestream with the irreversible component
-transform at a reduction of zero levels. Interleaved output needs every selected
-component to share one grid and sample format and otherwise returns
-`Unsupported` with `ComponentLayout`. A region decode reads only the tiles it
-intersects and equals the matching crop of the whole-image decode; it never
-crops a full decode. A quality-layer limit that leaves a code-block with
-coding passes but no codeword bytes returns `Unsupported`.
+decode whenever it resolves descriptors. The compatibility crop, which
+serves for example a whole-image request for every component of a
+single-tile 9/7 codestream with the irreversible component transform at a
+reduction of zero levels, resolves them where every component lies on the
+reference grid at separation one from the origin in one sample format.
+Profile-scoped routes that do not resolve them refuse with `Unsupported`.
+Interleaved output needs every selected component to share one grid and
+sample format and otherwise returns `Unsupported` with `ComponentLayout`. A
+region decode reads only the tiles it intersects and equals the matching crop
+of the whole-image decode; it never crops a full decode. A quality-layer
+limit that leaves a code-block with coding passes but no codeword bytes
+returns `Unsupported`.
 The decoded-sample bound counts the selected components at full resolution,
 so a reduction does not admit a larger codestream.
 Components above 16 bits are returned as three- or four-byte little-endian

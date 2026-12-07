@@ -2607,14 +2607,61 @@ mod htj2k_reduced_component_tests {
     #[test]
     fn ht_partial_descriptions_and_work_plans_follow_decode() {
         let [lossy, lossy_jph] = lossy_fixtures();
+        // A lossy 16-bit greyscale codestream, which the lossy HT spatial
+        // region route serves.
+        let (width, height) = (64_u32, 48_u32);
+        let greyscale = (0..width * height)
+            .flat_map(|index| {
+                u16::try_from((index % width * 997 + index / width * 331) % 65_521)
+                    .unwrap()
+                    .to_le_bytes()
+            })
+            .collect::<Vec<_>>();
+        let greyscale_info = ImageInfo::new(
+            width,
+            height,
+            1,
+            SampleFormat::U16_LE,
+            ColorModel::Grayscale,
+            ComponentLayout::Planar,
+        )
+        .unwrap();
+        let lossy_greyscale = encode_htj2k_lossy(
+            ImageView::Planar {
+                info: &greyscale_info,
+                planes: &[Plane::new(
+                    &greyscale,
+                    width,
+                    height,
+                    width as usize * 2,
+                    SampleFormat::U16_LE,
+                )
+                .unwrap()],
+            },
+            &Htj2kLossyEncodeOptions {
+                bits_per_pixel: 2.0,
+            },
+        )
+        .unwrap();
         let inputs = [
             ("reduced reversible", fixture()),
             ("reduced irreversible", irreversible_fixture()),
             ("lossless", lossless_fixture()),
             ("lossy", lossy),
             ("lossy JPH", lossy_jph),
+            ("lossy greyscale", lossy_greyscale),
+            (
+                "ROI window",
+                codestream::encode_htj2k_roi_window_test_fixture(259, 263, 4, true, 7, 4).unwrap(),
+            ),
+            (
+                "high component",
+                codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap(),
+            ),
         ];
-        let mut ht_described = 0;
+        // Requests each HT partial route describes, in the order
+        // htj2k_partial_target_info tries them.
+        let mut described = [0_usize; 4];
         let mut failures = Vec::new();
         for (name, input) in &inputs {
             for region in [
@@ -2643,10 +2690,17 @@ mod htj2k_reduced_component_tests {
                                 ..PartialDecodeOptions::default()
                             };
                             options.component_domain = domain;
-                            if htj2k_partial_target_info(input, &options)
-                                .is_ok_and(|info| info.is_some())
-                            {
-                                ht_described += 1;
+                            let routes = [
+                                ht_roi::prepare(input, &options).is_ok_and(|route| route.is_some()),
+                                prepare_lossy_ht_spatial_region_target(input, &options)
+                                    .is_ok_and(|route| route.is_some()),
+                                prepare_htj2k_reduced_component_target(input, &options)
+                                    .is_ok_and(|route| route.is_some()),
+                                prepare_htj2k_codestream_component_zero_target(input, &options)
+                                    .is_ok_and(|route| route.is_some()),
+                            ];
+                            if let Some(route) = routes.iter().position(|served| *served) {
+                                described[route] += 1;
                             }
                             let decoded = decode_partial(input, &options);
                             let info = decode_partial_info(input, &options);
@@ -2688,7 +2742,7 @@ mod htj2k_reduced_component_tests {
                 }
             }
         }
-        assert!(ht_described > 0);
+        assert!(described.iter().all(|count| *count > 0), "{described:?}");
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
@@ -11247,13 +11301,49 @@ pub fn decode_partial_component_info(
             match partial_decode_target(input, options) {
                 Ok(PartialTarget::General(general)) => Ok(general.plan.component_info),
                 Ok(PartialTarget::Profile(info)) => {
-                    selective_part1_discard_component_info(input, options, &info)?.ok_or(refusal)
+                    match component_zero_route_component_info(input, options, &info)? {
+                        Some(component_info) => Ok(component_info),
+                        None => selective_part1_discard_component_info(input, options, &info)?
+                            .ok_or(refusal),
+                    }
+                }
+                Ok(PartialTarget::CompatibilityCrop(info)) => {
+                    compatibility_crop_component_info(input, options, &info)?.ok_or(refusal)
                 }
                 Err(error) => Err(error),
             }
         }
         Err(error) => Err(error),
     }
+}
+
+/// The plane descriptors of the P0.08 and P0.07 component-zero routes of
+/// [`decode_partial_profile_scoped`] when one of them serves `options` and
+/// `info` is its image description, as those routes derive them. Both come
+/// before every other profile-scoped route, in this order, so a route whose
+/// description resolves serves the request.
+fn component_zero_route_component_info(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+    info: &ImageInfo,
+) -> Result<Option<Vec<ComponentInfo>>> {
+    let metadata = inspect(input, &InspectOptions::default())?;
+    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, &metadata)? else {
+        return Ok(None);
+    };
+    if let Some(p0_08) = p0_08_heterogeneous_reversible_target_info(input, &metadata, options)? {
+        return (p0_08 == *info)
+            .then(|| {
+                part1_component_info_at_resolution(codestream_bytes, &options.components, None, 5)
+            })
+            .transpose();
+    }
+    if let Some(p0_07) = p0_07_progression_change_target_info(input, &metadata, options)? {
+        return (p0_07 == *info)
+            .then(|| part1_component_info(codestream_bytes, &options.components, options.region))
+            .transpose();
+    }
+    Ok(None)
 }
 
 /// The plane descriptors of [`decode_owned_selective_part1_discard`] when it
@@ -11300,6 +11390,63 @@ fn selective_part1_discard_component_info(
         .iter()
         .all(|component| component.width == info.width && component.height == info.height)
         .then_some(component_info))
+}
+
+/// The plane descriptors of the compatibility crop of
+/// [`decode_partial_profile_scoped`] when it serves `options` and `info` is
+/// its image description. The crop keeps the whole-image decode's descriptor
+/// of each selected component, sized to the region and moved by its offset.
+/// The whole-image decode routes describe their planes either from the
+/// codestream (B.2) or uniformly from the decoded image, so the descriptors
+/// are known without decoding only where both agree: every component on the
+/// reference grid at separation one from the origin, in the decode's single
+/// sample format. Elsewhere this returns `None`.
+fn compatibility_crop_component_info(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+    info: &ImageInfo,
+) -> Result<Option<Vec<ComponentInfo>>> {
+    let decode_options =
+        compatibility_crop_decode_options(&inspect(input, &InspectOptions::default())?, options);
+    if decode_options.mode != DecodeMode::Components {
+        return Ok(None);
+    }
+    let (metadata, general) = inspect_full_decode_request(input, &decode_options)?;
+    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, &metadata)? else {
+        return Ok(None);
+    };
+    let shape = established_decode_shape(input, &metadata, &decode_options, &general)?;
+    let whole = part1_component_info(codestream_bytes, &ComponentSelection::All, None)?;
+    let uniform = whole.len() == usize::from(shape.output_components)
+        && shape.sample_format == info.sample_format
+        && whole.iter().all(|component| {
+            component.x_origin == 0
+                && component.y_origin == 0
+                && component.width == shape.width
+                && component.height == shape.height
+                && component.horizontal_separation == 1
+                && component.vertical_separation == 1
+                && component.sample_format == shape.sample_format
+        });
+    let region = partial_output_region(&metadata, options)?;
+    if !uniform || (region.width, region.height) != (info.width, info.height) {
+        return Ok(None);
+    }
+    partial_component_indices(&metadata, &options.components)?
+        .iter()
+        .map(|component_index| {
+            let mut component = whole
+                .get(usize::from(*component_index))
+                .cloned()
+                .ok_or_else(sample_size_overflow)?;
+            component.width = region.width;
+            component.height = region.height;
+            component.x_origin = region.x;
+            component.y_origin = region.y;
+            Ok(component)
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Some)
 }
 
 #[cfg(feature = "std")]
@@ -11986,9 +12133,13 @@ fn decode_owned_prepared_part1(input: &[u8], options: &PartialDecodeOptions) -> 
 ///
 /// The request's description decides whether, and by which route, it is
 /// served, so the plan refuses exactly what the description and the decode
-/// refuse. Its selected tiles are those whose samples the decode reads: at a
-/// reduced resolution, a tile whose reduced projection on the reference grid
-/// misses the reduced region contributes no sample and is dropped.
+/// refuse. Its selected tiles are those the decode reads. On the general
+/// Part 1 path they are exactly the tiles it decodes: every tile for a
+/// whole-image request, and otherwise the tiles whose retained
+/// tile-components meet the region's projection on a selected component's
+/// grid. On the other routes, at a reduced resolution, a tile whose reduced
+/// projection on the reference grid misses the reduced region contributes no
+/// sample and is dropped.
 #[allow(dead_code)]
 pub(crate) fn plan_partial_decode_work(
     input: &[u8],
@@ -11997,8 +12148,27 @@ pub(crate) fn plan_partial_decode_work(
     let (_, general) = resolved_partial_decode_target(input, options)?;
     if let Some(general) = general {
         let plan = general.plan;
-        let region = general_part1_request_region(&plan.codestream, options)
-            .ok_or_else(sample_size_overflow)?;
+        // The tiles the general decode reads: every tile for a whole-image
+        // request, and otherwise those whose retained tile-components meet
+        // the region's projection on a selected component's grid.
+        let selected_tiles = codestream::general_part1_request_tiles(
+            input,
+            &plan.codestream,
+            &plan.admission,
+            plan.request(),
+        )
+        .map_err(map_codestream_error)?
+        .into_iter()
+        .map(|tile| PlannedPartialTile {
+            tile_index: tile.tile_index,
+            tile_x: tile.tile_x,
+            tile_y: tile.tile_y,
+            x: tile.x,
+            y: tile.y,
+            width: tile.width,
+            height: tile.height,
+        })
+        .collect();
         return Ok(PartialDecodeWorkPlan {
             request: options.clone(),
             selected_resolution: PlannedResolution {
@@ -12011,11 +12181,7 @@ pub(crate) fn plan_partial_decode_work(
                 height: plan.info.height,
             },
             full_image_full_resolution_fallback: false,
-            selected_tiles: planned_tiles_for_reduced_region(
-                Some(input),
-                region,
-                plan.discard_levels,
-            )?,
+            selected_tiles,
             selected_components: plan.indices,
             work_units: unavailable_partial_work_units(
                 "general Part 1 decode does not expose packet or code-block work units",
@@ -16973,7 +17139,7 @@ fn resolved_partial_decode_target(
         return Ok((info, None));
     }
     match partial_decode_target(input, options)? {
-        PartialTarget::Profile(info) => Ok((info, None)),
+        PartialTarget::Profile(info) | PartialTarget::CompatibilityCrop(info) => Ok((info, None)),
         PartialTarget::General(general) => Ok((general.plan.info.clone(), Some(general))),
     }
 }
@@ -17009,8 +17175,12 @@ fn htj2k_partial_target_info(
 /// Who serves a Part 1 partial request, as [`decode_partial_routed`] chooses
 /// after its HT routes.
 enum PartialTarget {
-    /// A profile-scoped route, with its output description.
+    /// A profile-scoped route other than the compatibility crop, with its
+    /// output description.
     Profile(ImageInfo),
+    /// The compatibility crop of the profile-scoped routes, which decodes the
+    /// whole image and crops it, with its output description.
+    CompatibilityCrop(ImageInfo),
     /// The general Part 1 path, after every profile-scoped route refused the
     /// request as unsupported.
     General(Box<GeneralPartialTarget>),
@@ -17026,8 +17196,9 @@ struct GeneralPartialTarget {
 /// Mirror the route choice of [`decode_partial_routed`] after its HT routes.
 fn partial_decode_target(input: &[u8], options: &PartialDecodeOptions) -> Result<PartialTarget> {
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
-    match profile_scoped_target_info(input, &metadata, options, &general) {
-        Ok(info) => Ok(PartialTarget::Profile(info)),
+    match profile_scoped_target(input, &metadata, options, &general) {
+        Ok((info, false)) => Ok(PartialTarget::Profile(info)),
+        Ok((info, true)) => Ok(PartialTarget::CompatibilityCrop(info)),
         Err(refusal) if general_part1_partial_fallback(&refusal) => {
             plan_general_part1_partial(input, &metadata, options, general)?
                 .map(|plan| {
@@ -17040,33 +17211,45 @@ fn partial_decode_target(input: &[u8], options: &PartialDecodeOptions) -> Result
 }
 
 /// The output description of [`decode_partial_profile_scoped`].
+#[cfg(test)]
 fn profile_scoped_target_info(
     input: &[u8],
     metadata: &Metadata,
     options: &PartialDecodeOptions,
     general: &GeneralPart1Inspection,
 ) -> Result<ImageInfo> {
+    profile_scoped_target(input, metadata, options, general).map(|(info, _)| info)
+}
+
+/// The output description of [`decode_partial_profile_scoped`], and whether
+/// its compatibility crop serves the request.
+fn profile_scoped_target(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &PartialDecodeOptions,
+    general: &GeneralPart1Inspection,
+) -> Result<(ImageInfo, bool)> {
     validate_partial_quality_layer_profile(input, metadata, options)?;
     // Mirrors decode_partial: only the routes that reconstruct component zero
     // alone or return components before the inverse component transformation
     // serve a codestream-domain request that the transformation reaches.
     if codestream_domain_reaches_component_transform(input, metadata, options)? {
         if let Some(info) = p0_08_heterogeneous_reversible_target_info(input, metadata, options)? {
-            return Ok(info);
+            return Ok((info, false));
         }
         if let Some(info) = p0_07_progression_change_target_info(input, metadata, options)? {
-            return Ok(info);
+            return Ok((info, false));
         }
         if let Some(info) = selective_part1_discard_target_info(input, metadata, options)? {
-            return Ok(info);
+            return Ok((info, false));
         }
         return Err(codestream_domain_refusal());
     }
     if let Some(info) = p0_08_heterogeneous_reversible_target_info(input, metadata, options)? {
-        return Ok(info);
+        return Ok((info, false));
     }
     if let Some(info) = p0_07_progression_change_target_info(input, metadata, options)? {
-        return Ok(info);
+        return Ok((info, false));
     }
     // The bounded native multi-tile profile: the discard route below admits
     // its requests but decodes them through the prepared native route, whose
@@ -17087,11 +17270,12 @@ fn profile_scoped_target_info(
                 SampleFormat::U8,
                 ColorModel::Grayscale,
                 ComponentLayout::Planar,
-            );
+            )
+            .map(|info| (info, false));
         }
     }
     if let Some(info) = selective_part1_discard_target_info(input, metadata, options)? {
-        return Ok(info);
+        return Ok((info, false));
     }
     // The order of decode_partial_profile_scoped: the named routes first,
     // then the direct selective profiles, whose multi-tile spatial requests
@@ -17133,14 +17317,15 @@ fn profile_scoped_target_info(
                     u16::try_from(component_indices.len()).map_err(|_| sample_size_overflow())?,
                 ),
                 ComponentLayout::Planar,
-            );
+            )
+            .map(|info| (info, false));
         }
     }
     if !selective_direct && options.max_quality_layers.is_some() {
         return Err(quality_layer_route_refusal());
     }
     if let Some(info) = multitile_partial_region_target_info(input, metadata, options)? {
-        return Ok(info);
+        return Ok((info, false));
     }
     if !selective_direct {
         refuse_unrouted_native_subsampled_partial(input, metadata)?;
@@ -17184,6 +17369,7 @@ fn profile_scoped_target_info(
         ),
         options.target_layout,
     )
+    .map(|info| (info, !selective_direct))
 }
 
 fn p0_08_heterogeneous_reversible_target_info(
@@ -23711,8 +23897,7 @@ mod general_part1_tests {
 
     /// Every partial description and the work plan follow the partial decode:
     /// each succeeds exactly when the decode does, with the decode's output
-    /// description and route. Component descriptors, which some
-    /// profile-scoped routes do not resolve, must match when resolved.
+    /// description, component descriptors and route.
     #[test]
     fn general_part1_partial_descriptions_and_work_plans_follow_decode() {
         let mut failures = Vec::new();
@@ -23728,11 +23913,8 @@ mod general_part1_tests {
                         if info.as_ref().ok() != Some(&image.info) {
                             issues.push(format!("description {info:?}"));
                         }
-                        if component_info
-                            .as_ref()
-                            .is_ok_and(|component_info| *component_info != image.component_info)
-                        {
-                            issues.push("component descriptors differ".into());
+                        if component_info.as_ref().ok() != Some(&image.component_info) {
+                            issues.push(format!("component descriptors {component_info:?}"));
                         }
                         let planned_general = matches!(
                             partial_decode_target(&input, &options),
@@ -23824,6 +24006,120 @@ mod general_part1_tests {
                 .collect::<Vec<_>>(),
             vec![1, 2]
         );
+    }
+
+    /// The compatibility crop serves whole-image and region requests of a
+    /// single-tile 9-7 ICT codestream at full resolution and at no discarded
+    /// level; its plane descriptors are described without decoding, equal
+    /// the decode's, and size a caller-owned target that receives the same
+    /// samples.
+    #[test]
+    fn compatibility_crop_component_descriptors_follow_decode() {
+        let mut spec = SyntheticSpec::new(64, 64);
+        spec.irreversible = true;
+        spec.component_transform = true;
+        spec.layers = 2;
+        let input = encode(&spec, &spec_components(&spec, 3));
+        for resolution in [
+            ResolutionLevel::Full,
+            ResolutionLevel::Reduced { discard_levels: 0 },
+        ] {
+            for (region, components) in [
+                (None, ComponentSelection::All),
+                (
+                    Some(Region {
+                        x: 5,
+                        y: 9,
+                        width: 17,
+                        height: 11,
+                    }),
+                    ComponentSelection::Indices(vec![2, 0]),
+                ),
+            ] {
+                let options = PartialDecodeOptions {
+                    resolution,
+                    region,
+                    components,
+                    ..PartialDecodeOptions::default()
+                };
+                let (image, route) = decode_partial_routed(&input, &options).unwrap();
+                assert_eq!(route, DecodeRoute::ProfileScoped);
+                assert!(matches!(
+                    partial_decode_target(&input, &options),
+                    Ok(PartialTarget::CompatibilityCrop(info)) if info == image.info
+                ));
+                assert_eq!(
+                    decode_partial_component_info(&input, &options).unwrap(),
+                    image.component_info
+                );
+                let ImageData::Planes(planes) = &image.data else {
+                    panic!("planar output expected");
+                };
+                assert_eq!(
+                    &try_decode_partial_into_data(&input, &options, &image).unwrap(),
+                    planes
+                );
+            }
+        }
+    }
+
+    /// The general work plan names exactly the tiles the decode reads. A
+    /// whole-image reduced request reads every tile, including one whose
+    /// reduced projection is empty (B-14), so that damage anywhere fails
+    /// closed; a region on a subsampled component reads only the tiles whose
+    /// tile-components meet the region's projection on that component's grid
+    /// (B-2, B-12), not every tile its reference-grid projection meets.
+    #[test]
+    fn general_work_plan_names_the_tiles_the_decode_reads() {
+        let tiles = |input: &[u8], options: &PartialDecodeOptions| {
+            plan_partial_decode_work(input, options)
+                .unwrap()
+                .selected_tiles
+                .iter()
+                .map(|tile| tile.tile_index)
+                .collect::<Vec<_>>()
+        };
+        // Columns 3 to 12 on tiles from column 1, three wide: tile 0 holds
+        // column 3 alone, which projects to no column at one discarded level
+        // (ceil(3 / 2) = ceil(4 / 2) = 2).
+        let mut spec = SyntheticSpec::new(9, 3);
+        spec.image_origin = (3, 0);
+        spec.tile_origin = (1, 0);
+        spec.tile_size = Some((3, 3));
+        spec.decomposition_levels = 1;
+        let input = encode(&spec, &spec_components(&spec, 1));
+        let whole = PartialDecodeOptions {
+            resolution: ResolutionLevel::Reduced { discard_levels: 1 },
+            ..PartialDecodeOptions::default()
+        };
+        let (image, route) = decode_partial_routed(&input, &whole).unwrap();
+        assert_eq!(route, DecodeRoute::GeneralPart1);
+        assert_eq!((image.info.width, image.info.height), (4, 2));
+        assert_eq!(tiles(&input, &whole), vec![0, 1, 2, 3]);
+
+        // One component on a grid of horizontal separation 2, tiles three
+        // columns wide: tile 1 spans reference columns 3..6, component
+        // column 2, and tile 2 columns 6..9, component columns 3 and 4. The
+        // region's columns 5..7 meet both tiles on the reference grid but
+        // only component column 3, in tile 2.
+        let mut spec = SyntheticSpec::new(9, 3);
+        spec.tile_size = Some((3, 3));
+        spec.sampling = vec![(2, 1)];
+        spec.decomposition_levels = 1;
+        let input = encode(&spec, &spec_components(&spec, 1));
+        let region = PartialDecodeOptions {
+            region: Some(Region {
+                x: 5,
+                y: 0,
+                width: 2,
+                height: 3,
+            }),
+            ..PartialDecodeOptions::default()
+        };
+        let (image, route) = decode_partial_routed(&input, &region).unwrap();
+        assert_eq!(route, DecodeRoute::GeneralPart1);
+        assert_eq!(image.component_info[0].width, 1);
+        assert_eq!(tiles(&input, &region), vec![2]);
     }
 
     /// A full component decode and its shape succeed together, caller-owned
@@ -24222,6 +24518,10 @@ mod general_part1_tests {
             Ok(PartialTarget::Profile(info)) if info == image.info
         ));
         assert_eq!(decode_partial_info(&input, &options).unwrap(), image.info);
+        assert_eq!(
+            decode_partial_component_info(&input, &options).unwrap(),
+            image.component_info
+        );
         let ImageData::Planes(planes) = &image.data else {
             panic!("planar output expected");
         };

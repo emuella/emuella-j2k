@@ -40,6 +40,8 @@ std::thread_local! {
     /// Tiles and code-blocks decoded on this thread, so tests can check
     /// what a region request reads.
     static DECODED_TILES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    static DECODED_TILE_INDICES: core::cell::RefCell<Vec<u16>> =
+        const { core::cell::RefCell::new(Vec::new()) };
     static DECODED_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     static DECODED_HT_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
@@ -1210,12 +1212,45 @@ fn selected_components(siz: &SizMarker, components: Option<&[u16]>) -> Result<Ve
     Ok(selected)
 }
 
-fn decode_admitted(
+/// The tiles that [`decode_general_part1_request`] reads for `request`, in
+/// the order it decodes them, each as its image-relative intersection with
+/// the image area. A request without a region reads every tile; a request
+/// with one reads the tiles whose retained tile-components meet the region's
+/// projection on some selected component's grid at the requested resolution
+/// (B-2, B-12, B-14). It refuses what the decode refuses before reading any
+/// packet, except the aggregate decoded-sample bound.
+pub fn general_part1_request_tiles(
     input: &[u8],
+    codestream: &Codestream,
+    admission: &GeneralPart1Admission,
+    request: GeneralPart1Request<'_>,
+) -> Result<Vec<TileRect>> {
+    check_admission_owner(input, codestream, admission)?;
+    Ok(resolve_request(codestream, &admission.tiles, request)?
+        .needed
+        .into_iter()
+        .map(|tile| tile.rect)
+        .collect())
+}
+
+/// A request resolved against its admitted tiles: the selected components,
+/// the region and its reduced size, one window per distinct selected
+/// component, and the tiles the decode reads.
+struct ResolvedRequest {
+    selected: Vec<u16>,
+    region: ReferenceGridRect,
+    width: u64,
+    height: u64,
+    outputs: Vec<u16>,
+    windows: Vec<ReducedWindow>,
+    needed: Vec<GeneralPart1Tile>,
+}
+
+fn resolve_request(
     codestream: &Codestream,
     tiles: &[GeneralPart1Tile],
     request: GeneralPart1Request<'_>,
-) -> Result<DecodedImage> {
+) -> Result<ResolvedRequest> {
     let siz = &codestream.siz;
     let selected = selected_components(siz, request.components)?;
     let discard_levels = request.discard_levels;
@@ -1283,6 +1318,34 @@ fn decode_admitted(
             needed.push(*tile);
         }
     }
+    Ok(ResolvedRequest {
+        selected,
+        region,
+        width,
+        height,
+        outputs,
+        windows,
+        needed,
+    })
+}
+
+fn decode_admitted(
+    input: &[u8],
+    codestream: &Codestream,
+    tiles: &[GeneralPart1Tile],
+    request: GeneralPart1Request<'_>,
+) -> Result<DecodedImage> {
+    let siz = &codestream.siz;
+    let discard_levels = request.discard_levels;
+    let ResolvedRequest {
+        selected,
+        region,
+        width,
+        height,
+        outputs,
+        windows,
+        needed,
+    } = resolve_request(codestream, tiles, request)?;
 
     let any_component_transform =
         !request.before_component_transform && needed.iter().any(|tile| tile.component_transform);
@@ -1623,6 +1686,8 @@ fn decode_tile(
     let maxshifts = scope.general_part1_maxshifts()?;
     #[cfg(test)]
     DECODED_TILES.with(|tiles| tiles.set(tiles.get() + 1));
+    #[cfg(test)]
+    DECODED_TILE_INDICES.with(|indices| indices.borrow_mut().push(tile.rect.tile_index));
     let component_transform = tile.component_transform && !request.before_component_transform;
     let decode_set = decode_set(selected, component_transform);
     let mut topologies = Vec::new();
@@ -5303,11 +5368,24 @@ mod tests {
         assert!(plan_general_part1_codestream(&no_transform, &parsed).is_ok());
     }
 
-    /// Decode `bytes` as `request` asks, through one admission.
+    /// Decode `bytes` as `request` asks, through one admission. A decode
+    /// that succeeds must read exactly the tiles, in order, that
+    /// [`general_part1_request_tiles`] names for the request.
     fn decode_request(bytes: &[u8], request: GeneralPart1Request<'_>) -> Result<DecodedImage> {
         let parsed = parse(bytes).unwrap();
         let admission = plan_general_part1_codestream(bytes, &parsed).unwrap();
-        decode_general_part1_request(bytes, &parsed, &admission, request)
+        DECODED_TILE_INDICES.with(|indices| indices.borrow_mut().clear());
+        let decoded = decode_general_part1_request(bytes, &parsed, &admission, request);
+        if decoded.is_ok() {
+            let read = DECODED_TILE_INDICES.with(|indices| indices.take());
+            let named: Vec<u16> = general_part1_request_tiles(bytes, &parsed, &admission, request)
+                .unwrap()
+                .iter()
+                .map(|tile| tile.tile_index)
+                .collect();
+            assert_eq!(named, read, "{request:?}");
+        }
+        decoded
     }
 
     fn reduced_request(discard_levels: u8) -> GeneralPart1Request<'static> {

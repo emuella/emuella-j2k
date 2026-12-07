@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import importlib.util
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -321,6 +323,76 @@ class WorkerTests(unittest.TestCase):
             runner.parse_worker_output(
                 record.replace("general-part1", "oracle"), comparison_case()
             )
+
+    def test_caller_owned_output_is_reported_only_when_requested(self) -> None:
+        record = (
+            "component=0 route=partial-profile-scoped width=2 height=2 samples=4 "
+            "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
+            "mean_squared_error_limit=0 passed=true"
+        )
+        window = runner.dataclasses.replace(comparison_case(), output_window=True)
+        reduced = runner.dataclasses.replace(comparison_case(), resolution_reduction=1)
+        self.assertIsNone(runner.parse_worker_output(record, window).output)
+        with self.assertRaisesRegex(runner.RunnerError, "unexpected aggregate"):
+            runner.parse_worker_output(record + " output=caller-owned", window)
+        with self.assertRaisesRegex(runner.RunnerError, "unexpected aggregate"):
+            runner.parse_worker_output(record, window, caller_owned_output=True)
+        for case in (window, reduced):
+            result = runner.parse_worker_output(
+                record + " output=caller-owned", case, caller_owned_output=True
+            )
+            self.assertEqual(result.output, "caller-owned")
+            with self.assertRaisesRegex(runner.RunnerError, "caller-owned planes"):
+                runner.parse_worker_output(
+                    record + " output=owned", case, caller_owned_output=True
+                )
+        # A full-resolution whole-component comparison may stay owned.
+        self.assertEqual(
+            runner.parse_worker_output(
+                record + " output=owned", comparison_case(), caller_owned_output=True
+            ).output,
+            "owned",
+        )
+        with self.assertRaisesRegex(runner.RunnerError, "unknown output location"):
+            runner.parse_worker_output(
+                record + " output=oracle", window, caller_owned_output=True
+            )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            codec = root / "fake-codec"
+            codec.write_text(
+                textwrap.dedent(
+                    """\
+                    #!/usr/bin/env python3
+                    import sys
+
+                    output = (
+                        " output=caller-owned" if "--caller-owned-output" in sys.argv else ""
+                    )
+                    print("component=0 route=partial-profile-scoped width=2 height=2 "
+                          "samples=4 peak_error=0 mean_squared_error=0 peak_error_limit=0 "
+                          "mean_squared_error_limit=0 passed=true" + output)
+                    """
+                ),
+                encoding="utf-8",
+            )
+            codec.chmod(0o755)
+            self.assertIsNone(runner.run_case(codec, root, window, 5.0).output)
+            result = runner.run_case(codec, root, window, 5.0, caller_owned_output=True)
+            self.assertEqual(result.output, "caller-owned")
+            selection = runner.ComparisonSelection(window.id, 1, (window,), False)
+            outcome = runner.run_selection(
+                codec, root, selection, 5.0, caller_owned_output=True
+            )
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                runner.print_outcome(outcome)
+            self.assertIn("passed=true output=caller-owned\n", printed.getvalue())
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                runner.print_outcome(runner.run_selection(codec, root, selection, 5.0))
+            self.assertNotIn("output=", printed.getvalue())
 
     def test_worker_isolated_with_finite_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

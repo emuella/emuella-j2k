@@ -120,6 +120,9 @@ class ComparisonResult:
     mean_squared_error_limit: float
     passed: bool
     route: str
+    # Where the worker decoded the compared samples, reported only when the
+    # runner asked for caller-owned output: "caller-owned" or "owned".
+    output: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -180,6 +183,14 @@ def parse_args() -> argparse.Namespace:
         "--decoder",
         choices=DECODER_FAMILIES,
         help="select every record qualifying this decoder family",
+    )
+    parser.add_argument(
+        "--caller-owned-output",
+        action="store_true",
+        help=(
+            "decode output-window and reduced comparisons into caller-owned planes "
+            "with decode_partial_into, requiring them to equal decode_partial"
+        ),
     )
     parser.add_argument(
         "--lock", type=Path, default=ROOT / "testdata.lock.toml", help=argparse.SUPPRESS
@@ -494,15 +505,25 @@ def comparison_from_record(
     return comparison
 
 
-def parse_worker_output(output: str, case: ComparisonCase) -> ComparisonResult:
+def parse_worker_output(
+    output: str, case: ComparisonCase, *, caller_owned_output: bool = False
+) -> ComparisonResult:
     fields: dict[str, str] = {}
     for token in output.strip().split():
         key, separator, value = token.partition("=")
         if not separator or not key or not value or key in fields:
             raise RunnerError("codec worker returned a malformed aggregate record")
         fields[key] = value
-    if set(fields) != EXPECTED_RESULT_KEYS:
+    expected_keys = EXPECTED_RESULT_KEYS | ({"output"} if caller_owned_output else set())
+    if set(fields) != expected_keys:
         raise RunnerError("codec worker returned an unexpected aggregate record")
+    output_location = fields.get("output")
+    if output_location is not None and output_location not in ("caller-owned", "owned"):
+        raise RunnerError("codec worker named an unknown output location")
+    if output_location == "owned" and (case.output_window or case.resolution_reduction):
+        raise RunnerError(
+            "codec worker did not decode a partial comparison into caller-owned planes"
+        )
     try:
         result = ComparisonResult(
             component=int(fields["component"]),
@@ -515,6 +536,7 @@ def parse_worker_output(output: str, case: ComparisonCase) -> ComparisonResult:
             mean_squared_error_limit=float(fields["mean_squared_error_limit"]),
             passed={"true": True, "false": False}[fields["passed"]],
             route=fields["route"],
+            output=output_location,
         )
     except (ValueError, KeyError) as error:
         raise RunnerError("codec worker returned invalid aggregate values") from error
@@ -547,6 +569,8 @@ def run_case(
     pack_root: Path,
     case: ComparisonCase,
     timeout_seconds: float,
+    *,
+    caller_owned_output: bool = False,
 ) -> ComparisonResult:
     command = [
         str(codec),
@@ -557,6 +581,7 @@ def run_case(
         str(case.component),
         *(["--all-components"] if case.all_components else []),
         *(["--before-component-transform"] if case.before_component_transform else []),
+        *(["--caller-owned-output"] if caller_owned_output else []),
         "--output-window" if case.output_window else "--full-component",
         "--resolution-reduction",
         str(case.resolution_reduction),
@@ -597,7 +622,9 @@ def run_case(
         raise RunnerError(
             f"codec worker produced no aggregate record ({outcome}){detail}"
         )
-    result = parse_worker_output(completed.stdout, case)
+    result = parse_worker_output(
+        completed.stdout, case, caller_owned_output=caller_owned_output
+    )
     if completed.returncode == 0 and result.passed:
         return result
     if completed.returncode == 2 and not result.passed:
@@ -610,6 +637,8 @@ def run_selection(
     pack_root: Path,
     selection: ComparisonSelection,
     timeout_seconds: float,
+    *,
+    caller_owned_output: bool = False,
 ) -> SelectionOutcome:
     """Run alternatives in catalogue order until the selection's minimum pass."""
     attempted: list[tuple[ComparisonCase, ComparisonResult]] = []
@@ -617,7 +646,13 @@ def run_selection(
     passing = 0
     for case in selection.alternatives:
         try:
-            result = run_case(codec, pack_root, case, timeout_seconds)
+            result = run_case(
+                codec,
+                pack_root,
+                case,
+                timeout_seconds,
+                caller_owned_output=caller_owned_output,
+            )
         except RunnerError as error:
             failures.append((case, str(error)))
             continue
@@ -646,6 +681,7 @@ def print_outcome(outcome: SelectionOutcome) -> None:
             f"peak_error_limit={result.peak_error_limit} "
             f"mean_squared_error_limit={result.mean_squared_error_limit:.17g} "
             f"passed={str(result.passed).lower()}"
+            + (f" output={result.output}" if result.output is not None else "")
         )
     for case, diagnostic in outcome.failures:
         alternative = f" alternative={case.id}" if selection.is_choice_group else ""
@@ -691,7 +727,11 @@ def execute(arguments: argparse.Namespace) -> int:
         common.print_codec_identity(codec_identity, codec_snapshot)
         outcomes = [
             run_selection(
-                codec_snapshot.path, pack_root, selection, arguments.timeout_seconds
+                codec_snapshot.path,
+                pack_root,
+                selection,
+                arguments.timeout_seconds,
+                caller_owned_output=arguments.caller_owned_output,
             )
             for selection in selections
         ]
