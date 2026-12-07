@@ -729,8 +729,15 @@ fn convert_sycc(
             y + 1.772 * cb,
         ];
         for (plane, colour) in rgb.iter_mut().zip(colours) {
-            let scaled = (colour * output_scale + 0.5).floor();
-            let clipped = scaled.clamp(0.0, output_maximum) as u64;
+            // Truncation floors the rounded value once it is positive.
+            let rounded = colour * output_scale + 0.5;
+            let clipped = if rounded < 1.0 {
+                0
+            } else if rounded >= output_maximum + 1.0 {
+                output_maximum as u64
+            } else {
+                rounded as u64
+            };
             plane.extend_from_slice(&clipped.to_le_bytes()[..output_bytes]);
         }
     }
