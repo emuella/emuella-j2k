@@ -17,8 +17,13 @@ this includes every native HT route and the bounded DS0 point routes. It is
 reached for raw J2K and HTJ2K codestreams and for
 [JP2 files](jp2-presentation.md#component-mode) in `DecodeMode::Components`,
 and in `DecodeMode::Rendered` for raw codestreams and JP2 files through the
-[general presentation](jp2-presentation.md#general-presentation). Native
-component samples remain the compatibility anchor. `decode_partial`, its target and
+[general presentation](jp2-presentation.md#general-presentation). One
+request skips the existing routes: a full-image `DecodeMode::Components`
+request with a quality-layer limit, for a raw J2K or HTJ2K codestream this
+path admits, goes straight to it, because the existing routes refuse such a
+limit or would not apply it. JP2 and JPH files and rendered requests keep
+their existing layer-limit handling. Native component samples remain the
+compatibility anchor. `decode_partial`, its target and
 component information, `decode_partial_into` and partial work plans serve a
 raw codestream this path admits for any request that every profile-scoped
 partial route declines as unsupported, after those routes: the whole image,
@@ -59,7 +64,10 @@ them unchanged. Only `SourceDecoder`'s `_with_stop` methods take a flag.
 
 `DecodeLimits::max_threads` (default one, zero invalid, capped at
 `DecodeLimits::BUILT_IN_MAX_THREADS`) lets one general decode use that many
-scoped threads, never more than its needed tiles. Workers take tiles in
+threads, the calling thread and scoped threads, never more than its needed
+tiles. A thread the operating system refuses only lowers the parallelism:
+no further thread is requested, and the calling thread with the threads
+already running decodes every tile. Workers take tiles in
 order, each with its own packet scope and workspace, and output is stitched
 per tile, so threaded output equals serial output bit for bit. After a
 failure no worker starts a tile beyond the earliest failing one, so a
@@ -291,11 +299,19 @@ naming `plane.sample_format` when a selected component differs.
   skipped one cannot cause an overflow refusal of a valid request.
 - Threads are bounded by `DecodeLimits::max_threads`, at most
   `DecodeLimits::BUILT_IN_MAX_THREADS`, and by the needed tiles. Each worker
-  holds one tile's working set, so threaded peak memory grows with the
-  thread count.
-- A quality-layer limit that leaves a code-block with included coding passes
-  but no codeword bytes is refused as unsupported (`Tier1Decode`), because the
-  shared Tier-1 decoder treats such a contribution as malformed.
+  holds one needed tile's working set at a time and no two hold the same
+  tile, so the working sets held at once never exceed the sum over the
+  needed tiles that the aggregate bound above already limits for every
+  request. Threads add only each worker's packet scope and code-block
+  scratch, so no separate threaded memory bound is needed.
+- A packet may include coding passes whose bytes all arrive in later packets
+  (ISO/IEC 15444-1:2024 B.10.7, PDF page 93), so a quality-layer limit can
+  leave a classic code-block with included passes but no codeword bytes. Such
+  a code-block decodes through the arithmetic decoder's end-of-data fill
+  (C.3.4, Figure C.19, PDF page 117), as Tier-1 decodes past the end of any
+  segment. A mixed code-block whose contributions all carry no bytes has no
+  decided method and stays refused as unsupported (`Tier1Decode`); see
+  [HTMIX decoding](htmix-decoding.md).
 - Partial work plans follow the route the decode takes and refuse what its
   description refuses. They name the resolution, components and tiles, but no
   packet or code-block work units. On the general path the tiles are exactly
@@ -323,6 +339,7 @@ naming `plane.sample_format` when a selected component differs.
 | P4.4 | `SourceDecoder`, an open-once `Send` and `Sync` source decoder with lazy tile-part payload reads; cancellation through a stop flag and `J2kError::Cancelled`; tile threading bounded by `DecodeLimits::max_threads` |
 | P5.2 | HT code-blocks in HTONLY HTJ2K codestreams, with every construct above, whole and partial |
 | P5.3 | HTDECLARED and MIXED populations and mixed code-blocks (HTMIX), each code-block's method discovered from its packet contributions (ISO/IEC 15444-15 A.4, PDF page 38); HT sets below the least significant bit-plane fall back to an earlier set |
+| P4.4b | Included coding passes without bytes decoded through the end-of-data fill (ISO/IEC 15444-1:2024 B.10.7, page 93; C.3.4, page 117); undecided mixed code-blocks refused at decode time; full-image layer limits on raw codestreams; threads that count the calling thread and survive a refused worker |
 
 JP2 and JPH presentation of HTJ2K codestreams is outside this path.
 

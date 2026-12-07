@@ -28,8 +28,10 @@ unsupported_coding_modes = []
 # The derived sets DS0 (Profile 0) and DS1 (Profile 1), each at Classes 0 and
 # 1, on suite revision 25. A Class 1 claim entails the Class 0 claim of its
 # set and profile, and a DS1 claim the DS0 claim of its class (ISO/IEC
-# 15444-4 6.1); the runner refuses a lock that breaks either nesting. This is
-# the derived-set claim, not general Part 15 or JPEG 2000 conformance.
+# 15444-4 6.1); the runner refuses a lock that breaks either nesting. Suite
+# revision 25 has no Profile 1 HTMIX codestream, so the DS1 HTMIX claim rests
+# on DS0 being a subset of DS1 (ISO/IEC 15444-4 6.1). This is the derived-set
+# claim, not general Part 15 or JPEG 2000 conformance.
 [[decoded_pixel_qualification.derived_sets]]
 id = "DS0"
 profile = 0

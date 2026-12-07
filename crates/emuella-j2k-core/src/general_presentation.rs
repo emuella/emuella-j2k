@@ -187,6 +187,9 @@ fn presents(
         codestream::CodestreamKind::Htj2k => {
             !codestream::is_htj2k_native_component_grid_profile(bytes, parsed)
         }
+        // Without `std` no native HTJ2K route is built, the component-grid
+        // profile included, so no wrapped codestream has a native refusal to
+        // keep and the general presentation presents every one.
         #[cfg(not(feature = "std"))]
         codestream::CodestreamKind::Htj2k => {
             let _ = bytes;

@@ -521,4 +521,67 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn damaged_headers_fail_alike_in_the_source_scan_and_in_memory() {
+        let mut all = specs();
+        let mut ht = spec(40, 33);
+        ht.code_block_style = 0x40;
+        ht.tile_parts = 2;
+        all.push((ht, 2));
+        for (spec, count) in all {
+            let bytes = codestream_bytes(&spec, count);
+            let parsed = parse(&bytes).unwrap();
+            let offsets = |marker| {
+                parsed
+                    .markers
+                    .iter()
+                    .filter(move |segment| segment.marker == marker)
+                    .map(|segment| segment.offset)
+            };
+            // Every main-header byte after SOC, and every byte of the first
+            // three tile-part headers from SOT to SOD.
+            let mut positions: Vec<usize> = (2..offsets(Marker::Sot).next().unwrap()).collect();
+            for (sot, sod) in offsets(Marker::Sot).zip(offsets(Marker::Sod)).take(3) {
+                positions.extend(sot..sod + 2);
+            }
+            let (mut refused, mut admitted) = (0, 0);
+            for position in positions {
+                for value in [bytes[position] ^ 0xff, bytes[position].wrapping_add(1)] {
+                    let mut damaged = bytes.clone();
+                    damaged[position] = value;
+                    let context = alloc::format!("{value:#04x} at {position} of {spec:?}");
+                    let memory = parse(&damaged).and_then(|codestream| {
+                        plan_general_part1_codestream(&damaged, &codestream)
+                            .map(|admission| (codestream, admission))
+                    });
+                    let opened = GeneralPart1Source::open(
+                        source::SliceSource::new(&damaged),
+                        Part1SourceIndexLimits::default(),
+                    );
+                    // The two read the headers differently, so their errors
+                    // may name different offsets, but neither admits what
+                    // the other refuses.
+                    let ((codestream, admission), opened) = match (memory, opened) {
+                        (Ok(memory), Ok(opened)) => (memory, opened),
+                        (memory, opened) => {
+                            assert!(memory.is_err() && opened.is_err(), "{context}");
+                            refused += 1;
+                            continue;
+                        }
+                    };
+                    admitted += 1;
+                    let request = GeneralPart1Request::default();
+                    let expected =
+                        decode_general_part1_request(&damaged, &codestream, &admission, request);
+                    let decoded = opened.decode(request, GeneralPart1Control::default());
+                    match expected {
+                        Ok(expected) => assert_eq!(decoded, Ok(Some(expected)), "{context}"),
+                        Err(_) => assert!(decoded.is_err(), "{context}"),
+                    }
+                }
+            }
+            assert!(refused > 0 && admitted > 0, "{refused} {admitted} {spec:?}");
+        }
+    }
 }

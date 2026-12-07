@@ -62,7 +62,9 @@ be HT, its first HT contribution replaces the placeholder; when only an
 unretained layer decides it, the placeholder is dropped and the code-block
 decodes to zero, as an HT code-block without a retained set does (B.3). A
 code-block that stays undecided in every packet keeps its placeholder, which
-the decoder refuses as included coding passes that carry no bytes.
+the decoder refuses as unsupported (`Tier1Decode`): read as classic, its
+passes would decode through the end-of-data fill, but read as HT it holds no
+HT set, and no packet decides between them.
 
 HT sets that lie below the sub-band's least significant bit-plane code no
 magnitude bit. The decoder falls back to the last earlier set above it, and
