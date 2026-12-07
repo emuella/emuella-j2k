@@ -15,6 +15,6 @@ tree_sha256 = "5a5c564c70d46740a213e416b772e3f799dc7850c9ffef343cf33b2e7c937816"
 derived_set_id = "DS0"
 profile = 0
 compliance_class = 0
-m_magb = 18
+m_magb = 27
 supported_coding_modes = ["HTONLY"]
 unsupported_coding_modes = ["HTMIX"]

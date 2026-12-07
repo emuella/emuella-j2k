@@ -1,8 +1,9 @@
 # General Part 1 decode path
 
 The profile-scoped decoders admit codestreams that match a fixed, calibrated
-shape. The general Part 1 path decodes any classic Part 1 codestream inside a
-construct-based admission envelope, deriving each behaviour from the
+shape. The general Part 1 path decodes any classic Part 1 codestream, and any
+HTJ2K codestream whose code-blocks are all HT code-blocks (ISO/IEC 15444-15),
+inside a construct-based admission envelope, deriving each behaviour from the
 standard rather than from a profile. This document is its design record. The
 public contract for each admitted request lives in the
 [decoder profile contracts](decoding-profiles.md#general-part-1-component-decode).
@@ -11,8 +12,9 @@ public contract for each admitted request lives in the
 
 `decode` tries the existing routes first, in their established order. The
 general path runs only when every one of them has declined the input, so
-existing routes, their admission and their outputs do not change. It is
-reached for raw J2K codestreams in `DecodeMode::Components`; rendered
+existing routes, their admission and their outputs do not change. For HTJ2K
+this includes every native HT route and the bounded DS0 point routes. It is
+reached for raw J2K and HTJ2K codestreams in `DecodeMode::Components`; rendered
 projection and JP2-wrapped codestreams of general-only inputs stay
 unsupported until a presentation policy for them is chosen; native component
 samples remain the compatibility anchor. `decode_partial`, its target and
@@ -54,7 +56,7 @@ transform. The current envelope is:
 
 | Construct | Admitted now |
 |---|---|
-| Codestream | Classic Part 1; Part 2 capabilities and HT refused |
+| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities with the HTONLY code-block set (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36); Part 2 capabilities and the HTDECLARED and MIXED sets refused |
 | Tiling | Any tile grid at any image and tile origin; any number of tile-parts per tile in TPsot order, interleaved between tiles, with TNsot exact or zero (A.4.2, pages 39–40) |
 | Components | Any count, any sampling separation, signed or unsigned, 1 to 32 bits (SIZ allows up to 38, A.5.1, page 47), with precision and signedness that may differ between components; a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
 | Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count |
@@ -67,9 +69,12 @@ transform. The current envelope is:
 | Precincts | Default or explicit |
 | Layers | Any count of at least one |
 | Packet markers | SOP and EPH; PLM and PLT lengths; TLM |
-| Code-block style | Every Part 1 style bit |
+| Code-block style | Every Part 1 style bit in Part 1 codestreams; in HTJ2K, HT code-blocks with or without the vertically causal context (ISO/IEC 15444-15 A.4, Table A.3, PDF page 37) |
 
-Refusals are typed. RGN styles other than Maxshift, a sub-band whose
+Refusals are typed. In HTJ2K, a coding style that lets a code-block be
+classic or HT returns `Unsupported` (`HtBlockDecode`), and one that sets a
+style bit Table A.3 leaves reserved for HT code-blocks returns `InvalidInput`.
+RGN styles other than Maxshift, a sub-band whose
 magnitude bit-planes (equation E-2, page 130), with any Maxshift value added,
 exceed the classic Tier-1 store of 30, scalar quantisation with the 5-3 transform, no quantisation with the 9-7
 transform, image-components that hold no samples, more than 4 Mi
@@ -124,8 +129,20 @@ topology validates every grid it then walks.
 
 ## Reconstruction and tile assembly
 
-Code-blocks are decoded by the classic Tier-1 decoder with the declared
-style. For 9-7, each coefficient is dequantised from the sub-band step size
+Classic code-blocks are decoded by the classic Tier-1 decoder with the
+declared style. HT code-blocks are decoded by the block decoder of
+`emuella-j2k-ht` (ISO/IEC 15444-15 clause 7, PDF pages 13–31). A code-block
+may carry several HT sets across its quality layers; each set's cleanup pass
+lies at the bit-plane S_blk that B.3 (PDF pages 40–41) derives from the
+code-block's missing most significant bit-planes and the HT sets before it. The path decodes
+the last included set whose cleanup segment is not empty, its cleanup pass
+and any SigProp and MagRef passes, and an empty last set falls back to the
+set before it; a code-block with no such set decodes as zero. A set whose
+cleanup pass would lie below the sub-band's least significant bit-plane
+(ISO/IEC 15444-1:2024 E.1, equations E-7 and E-8, PDF pages 129–131) is
+refused as invalid input. The decoded magnitudes then follow the same
+Maxshift realignment, dequantisation and synthesis as classic code-blocks.
+For 9-7, each coefficient is dequantised from the sub-band step size
 of equation E-3 with the reconstruction parameter one half (E.1.1, pages
 129–130); derived step sizes follow equation E-5. Coefficients are placed in
 the tile-component's sub-band layout and synthesised by one origin-aware
@@ -199,8 +216,11 @@ refuses it.
   components in `f64`.
 - Admission is bounded to 4 Mi tile-components, counting those with no
   samples, which the sample bounds do not reach.
-- Code-block magnitude bit-planes are bounded by the classic Tier-1 store;
-  codestreams that need more are refused rather than truncated.
+- Code-block magnitude bit-planes are bounded by the classic Tier-1 store and
+  the HT block store, both 30 planes; codestreams that need more are refused
+  rather than truncated. The HTJ2K decoded-pixel claim declares `M_MAGB` 27,
+  the largest MAGB parameter Ccap^15 can signal (ISO/IEC 15444-15 Table A.2,
+  PDF page 35) that the store holds; admission still checks every sub-band.
 - All arithmetic on header-derived geometry is checked. Allocation follows
   validated geometry only.
 - Component selection reconstructs the selected components, plus components 0
@@ -231,8 +251,10 @@ refuses it.
 | 7 | Hardening after qualification: one admission per request, admission ownership, predictable termination of a complete final segment, and caller-owned output of mixed formats |
 | P4.1 | Whole-image reduced-resolution partial decode (ISO/IEC 15444-1:2024 B.5, equation B-14, pages 85–86) and the codestream component domain before the inverse component transformation (ISO/IEC 15444-4:2024 B.2.3.1.2, page 25) |
 | P4.2 | Region and tile partial decode at any reduction, with component selection, quality-layer limits, caller-owned targets and work plans, decoding only the tiles and code-blocks a region needs |
+| P5.2 | HT code-blocks in HTONLY HTJ2K codestreams, with every construct above, whole and partial |
 
-HTJ2K and JP2 presentation are outside this path.
+Code-blocks that may be classic or HT (HTMIX) and JP2 or JPH presentation are
+outside this path.
 
 ## Testing
 
@@ -268,6 +290,24 @@ malformed RGN placement and values, a component transform over mixed
 wavelets, and RPCL and PCRL over separations that are not powers of two
 next to CPRL over the same components; and truncation, tile-part order, TNsot and damage tests confirm the path fails
 closed.
+
+In HT mode the same encoder writes an HTJ2K codestream: Rsiz and a CAP
+marker declare Part 15 with the HTONLY set and the region-of-interest,
+heterogeneous and irreversible capabilities its constructs use (A.2 and A.3,
+PDF pages 35–37), the coding styles select HT code-blocks, and each
+code-block is coded as one cleanup pass by the project's HT block encoder,
+which has no third-party provenance. Each HT codestream must decode to exactly
+what the classic encoding of the same coefficients decodes to, across every
+progression order, both transforms and component transforms, explicit
+precincts, Maxshift regions, subsampled components at odd origins, tile grids
+with interleaved tile-parts, PPM, PPT, tile-header COD and RGN, SOP, EPH,
+TLM and PLM, a 32-bit component that fills the 30-plane store, and layer,
+resolution and component selection. Refusal tests cover HTDECLARED and MIXED
+declarations, mixed coding styles, CAP markers that also declare Part 2, HT
+style bits in a Part 1 codestream, sub-bands beyond the store, and damaged HT
+segments. Core tests check that every native HT route keeps its output and
+that the neighbours they decline either decode through this path, agreeing
+with their descriptions, or still fail closed.
 
 Further tests cover components of mixed precision and signedness through the
 public decode API, POC volumes that earlier volumes have fully scheduled, PPT
@@ -324,7 +364,12 @@ ISO/IEC 15444-1:2024, retrieval revision
 `34e5d1639b9f121807e620c001893ca9d2c8f977`: Annex A, A.4.2, A.6.1–A.6.6,
 including A.6.3 (pages 51–52), A.7.4, A.7.5 and A.8 (PDF pages 39–61);
 Annex B, B.2, B.3 and B.6–B.12, including equations B-12 and B-16 and
-B.12.1.3–B.12.1.5 (pages 79–100); Annex E, E.1 (pages 129–130); Annex F, F.3
+B.12.1.3–B.12.1.5 (pages 79–100); Annex E, E.1 (pages 129–131); Annex F, F.3
 (pages 132–143) and the informative F.4 (pages 143–153) used by the test
 encoder; Annex G, G.1.2, G.2 and G.3 (pages 153–155); Annex H, H.1 and the
 informative H.2 (pages 156–157).
+
+ISO/IEC 15444-15:2019, retrieval revision
+`10baf9472429d52f5d6b5f9b7a892dbed395b1db`: clause 7, 7.1–7.6 (PDF pages
+13–31); clause 8, 8.2 (page 31); Annex A, A.2–A.4, including Tables A.2 and
+A.3 (pages 35–37); Annex B, B.3 (pages 40–41).

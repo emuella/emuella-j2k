@@ -11,7 +11,12 @@ formats, requests and output modes do not inherit its support.
 ## General Part 1 component decode
 
 Raw J2K codestreams that every profile-scoped route declines may still decode
-through the [general Part 1 path](general-part1-decode.md). It currently admits
+through the [general Part 1 path](general-part1-decode.md), and so may raw
+HTJ2K codestreams that every native HT route declines when their CAP marker
+declares only Part 15 with the HTONLY code-block set and their coding styles
+select HT code-blocks (ISO/IEC 15444-15 A.3.2 and A.4, PDF pages 36–37).
+HTJ2K codestreams declaring the HTDECLARED or MIXED set, or a style that lets
+a code-block be classic or HT, remain unsupported. It currently admits
 any tile grid at any image and tile origin, any number of tile-parts per tile,
 interleaved between tiles, 1–32-bit signed or unsigned components, which may
 differ in precision and signedness, at any sampling separation, reversible
@@ -64,7 +69,7 @@ The decoded-sample bound counts the selected components at full resolution,
 so a reduction does not admit a larger codestream.
 Components above 16 bits are returned as three- or four-byte little-endian
 samples, as `SampleFormat::bytes_per_sample` reports, and every sub-band must
-fit the classic Tier-1 store of 30 magnitude bit-planes.
+fit the classic Tier-1 and HT block stores of 30 magnitude bit-planes.
 Each component is bounded to 64 Mi samples and one request to 256 Mi decoded
 samples, with every component counted twice when any is above 16 bits.
 Constructs outside that envelope return `Unsupported` naming the construct.

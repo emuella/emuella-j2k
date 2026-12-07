@@ -437,11 +437,24 @@ pub fn decode_general_part1(
 /// Admit a codestream tile by tile. With `input`, tile-header markers are
 /// resolved; without it, they are refused.
 fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPart1Tile>> {
-    if codestream.kind != CodestreamKind::J2k {
+    // An HTJ2K codestream is admitted when its CAP marker declares Part 15
+    // alone, with Ccap^15 declaring the HTONLY set (ISO/IEC 15444-15 clauses
+    // 8.2 and A.3.2, PDF pages 31 and 36), and every tile-component codes HT
+    // code-blocks only. The HTDECLARED and MIXED declarations are refused
+    // with mixed coding.
+    let ht = codestream.kind == CodestreamKind::Htj2k;
+    if ht
+        && !codestream.capability.as_ref().is_some_and(|capability| {
+            capability.parameters.iter().all(|item| item.index == 15)
+                && capability
+                    .part15
+                    .is_some_and(|part15| part15.code_block_mode == Part15CodeBlockMode::HtOnly)
+        })
+    {
         return Err(general_unsupported(
             Some(Marker::Cap),
-            UnsupportedConstruct::HtBlockDecode,
-            "the general Part 1 path decodes classic Part 1 codestreams only",
+            UnsupportedConstruct::MarkerSegment,
+            "the general Part 1 path admits a CAP marker declaring the Part 15 HTONLY set only",
         ));
     }
     let siz = &codestream.siz;
@@ -514,7 +527,7 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            validate_tile_component_styles(siz, &styles)?;
+            validate_tile_component_styles(siz, &styles, ht)?;
             validate_header_only_progression(codestream, &styles)?;
             styles
         }
@@ -530,10 +543,10 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
             Some((headers, maxshifts)) => {
                 let state = &headers.state;
                 tile_styles = tile_component_styles(state, siz.component_count(), rect.tile_index)?;
-                validate_tile_component_styles(siz, &tile_styles)?;
+                validate_tile_component_styles(siz, &tile_styles, ht)?;
                 let quantization =
                     tile_component_quantization(state, rect.tile_index, &tile_styles)?;
-                validate_tile_bitplanes(maxshifts, rect.tile_index, &tile_styles, &quantization)?;
+                validate_tile_bitplanes(maxshifts, rect.tile_index, &quantization)?;
                 validate_tile_progression(headers, codestream, rect.tile_index, &tile_styles)?;
                 tile_styles.as_slice()
             }
@@ -561,12 +574,16 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
 /// used only with the 5-3 transform and the ICT only with the 9-7 transform
 /// (G.2 and G.3, PDF pages 154–155), so components 0 to 2 must share one
 /// wavelet transform when COD selects a component transform.
-fn validate_tile_component_styles(siz: &SizMarker, styles: &[CodingStyleMarker]) -> Result<()> {
+fn validate_tile_component_styles(
+    siz: &SizMarker,
+    styles: &[CodingStyleMarker],
+    ht: bool,
+) -> Result<()> {
     let first = *styles.first().ok_or(CodestreamError::SizeOverflow)?;
     let mut previous = None;
     for style in styles {
         if previous != Some(*style) {
-            validate_tile_coding_style(siz, *style)?;
+            validate_tile_coding_style(siz, *style, ht)?;
             previous = Some(*style);
         }
     }
@@ -592,13 +609,14 @@ fn validate_tile_component_styles(siz: &SizMarker, styles: &[CodingStyleMarker])
 fn validate_tile_bitplanes(
     maxshifts: &Maxshifts,
     tile_index: u16,
-    styles: &[CodingStyleMarker],
     quantization: &[ComponentQuantization],
 ) -> Result<()> {
-    for ((component, style), quantization) in (0_u16..).zip(styles).zip(quantization) {
+    for (component, quantization) in (0_u16..).zip(quantization) {
         let shift = maxshifts.shift(tile_index, component);
         for subband in 0..quantization.steps.len() {
-            let available = quantization.available_bitplanes(subband, style.entropy_coder)?;
+            // HT code-blocks share the sub-band's Part 1 bit-plane count.
+            let available =
+                quantization.available_bitplanes(subband, EntropyCoder::ClassicTier1)?;
             if shift.is_none() && available > MAX_CLASSIC_MAGNITUDE_BITPLANES {
                 return Err(general_unsupported(
                     Some(Marker::Qcd),
@@ -724,16 +742,39 @@ fn image_component_samples(siz: &SizMarker, component: &ComponentParameters) -> 
     width * height
 }
 
-/// Check one tile's effective coding style.
-fn validate_tile_coding_style(siz: &SizMarker, coding_style: CodingStyleMarker) -> Result<()> {
-    if coding_style.entropy_coder != EntropyCoder::ClassicTier1 {
+/// Check one tile's effective coding style. In an HTJ2K codestream every
+/// tile-component must code HT code-blocks only: SPcod/SPcoc bit 6 set and
+/// bit 7 clear, with bit 3 the only other bit Part 15 defines for them
+/// (ISO/IEC 15444-15 clause A.4 and Table A.3, PDF page 37). Values with both
+/// bits set, which an HTONLY codestream may still carry (clause A.3.2, PDF
+/// page 36), are refused with the MIXED set.
+fn validate_tile_coding_style(
+    siz: &SizMarker,
+    coding_style: CodingStyleMarker,
+    ht: bool,
+) -> Result<()> {
+    if ht {
+        if coding_style.code_block_style & 0xc0 != 0x40 {
+            return Err(general_unsupported(
+                Some(Marker::Cod),
+                UnsupportedConstruct::HtBlockDecode,
+                "the general Part 1 path decodes HTJ2K tile-components with HT code-blocks only",
+            ));
+        }
+        if coding_style.code_block_style & !(0x40 | 0x08) != 0 {
+            return Err(invalid(
+                None,
+                Some(Marker::Cod),
+                "SPcod/SPcoc uses bits reserved for HT code-blocks",
+            ));
+        }
+    } else if coding_style.entropy_coder != EntropyCoder::ClassicTier1 {
         return Err(general_unsupported(
             Some(Marker::Cod),
             UnsupportedConstruct::EntropyCoder,
             "the general Part 1 path decodes classic Tier-1 code-blocks only",
         ));
-    }
-    if !classic_tier1_code_block_style_supported(coding_style.code_block_style) {
+    } else if !classic_tier1_code_block_style_supported(coding_style.code_block_style) {
         return Err(general_unsupported(
             Some(Marker::Cod),
             UnsupportedConstruct::Tier1Decode,
@@ -959,7 +1000,7 @@ pub(crate) fn tile_component_quantization(
         let mut resolved = declaration.quantization.clone();
         resolved.steps.truncate(expected);
         for subband in 0..expected {
-            resolved.available_bitplanes(subband, style.entropy_coder)?;
+            resolved.available_bitplanes(subband, EntropyCoder::ClassicTier1)?;
         }
         quantization.push(resolved);
     }
@@ -1006,6 +1047,9 @@ fn reject_unadmitted_markers(codestream: &Codestream, tile_headers_readable: boo
                 UnsupportedConstruct::MarkerSegment,
                 "region-of-interest scaling needs the codestream bytes for general Part 1 admission",
             )),
+            Marker::Cap | Marker::Prf | Marker::Cpf if codestream.kind == CodestreamKind::Htj2k => {
+                None
+            }
             Marker::Cap | Marker::Prf | Marker::Cpf => Some((
                 UnsupportedConstruct::MarkerSegment,
                 "capability and profile declarations are outside the general Part 1 path",
@@ -2048,6 +2092,9 @@ fn decode_code_block(
 ) -> Result<()> {
     #[cfg(test)]
     DECODED_CODE_BLOCKS.with(|blocks| blocks.set(blocks.get() + 1));
+    if contribution.ht_coded {
+        return decode_ht_code_block(payload, coding_style, contribution, irreversible, workspace);
+    }
     // A packet may include coding passes whose bytes all arrive in later
     // layers (B.10.7.1), so a layer limit can leave passes without bytes.
     // Decoding them needs the arithmetic decoder's end-of-data fill (C.3.4),
@@ -2093,6 +2140,68 @@ fn decode_code_block(
         )
     }
     .map_err(map_tier1_error)?;
+    Ok(())
+}
+
+/// Decode one HT code-block (ISO/IEC 15444-15 clause 7) into the same
+/// coefficient convention as [`decode_code_block`].
+///
+/// A decoder may decode any one HT set of a code-block (Annex B.3); this path
+/// decodes the last set whose Cleanup segment carries bytes, which holds the
+/// most bit-planes. A code-block without such a set decodes to zero
+/// (Z_blk = 0). Reversible coefficients are halved from the doubled
+/// half-step values, exactly as the classic reversible path does.
+fn decode_ht_code_block(
+    payload: &dyn PacketByteSource,
+    coding_style: CodingStyleMarker,
+    contribution: &PacketCodeBlockContribution,
+    irreversible: bool,
+    workspace: &mut Part1ComponentDecodeWorkspace,
+) -> Result<()> {
+    let count = usize::from(contribution.width) * usize::from(contribution.height);
+    workspace.coefficient_scratch.clear();
+    workspace.coefficient_scratch.resize(count, 0);
+    let Some(set) = contribution
+        .ht_coding_sets()
+        .filter(|set| set.cleanup_byte_len > 0)
+        .last()
+    else {
+        return Ok(());
+    };
+    let bytes =
+        code_block_segment_from_source(payload, contribution, &mut workspace.segment_scratch)?;
+    let set_bytes = set
+        .byte_offset
+        .checked_add(set.byte_len)
+        .and_then(|end| bytes.get(set.byte_offset..end))
+        .ok_or_else(|| invalid(None, None, "an HT set extends beyond its code-block bytes"))?;
+    let (cleanup, refinement) = set_bytes
+        .split_at_checked(set.cleanup_byte_len)
+        .ok_or_else(|| invalid(None, None, "an HT Cleanup segment extends beyond its set"))?;
+    let request = ht::HtSetDecodeRequest {
+        width: contribution.width,
+        height: contribution.height,
+        cleanup,
+        refinement,
+        coding_passes: set.coding_passes,
+        skipped_bitplanes: set.missing_most_significant_bitplanes,
+        magnitude_bitplanes: contribution.available_bitplanes,
+        vertically_causal: coding_style.code_block_style & 0x08 != 0,
+    };
+    let coefficients = &mut workspace.coefficient_scratch;
+    ht::decode_ht_set(&request, coefficients, &mut workspace.ht_scratch).map_err(|error| {
+        match error.kind {
+            ht::HtSetDecodeErrorKind::Invalid => invalid(None, None, error.message),
+            ht::HtSetDecodeErrorKind::Unsupported => {
+                general_unsupported(None, UnsupportedConstruct::HtBlockDecode, error.message)
+            }
+        }
+    })?;
+    if !irreversible {
+        for coefficient in coefficients.iter_mut() {
+            *coefficient /= 2;
+        }
+    }
     Ok(())
 }
 
@@ -5643,5 +5752,254 @@ mod tests {
         }
         assert!(refused > 0);
         assert!(decode_request(&bytes, GeneralPart1Request::default()).is_ok());
+    }
+
+    /// SPcod/SPcoc bit 6: HT code-blocks (ISO/IEC 15444-15 Table A.3).
+    const HT: u8 = 0x40;
+
+    /// `spec` with every coding specification it uses given `style`.
+    fn with_style(spec: &SyntheticSpec, style: u8) -> SyntheticSpec {
+        let mut spec = spec.clone();
+        spec.code_block_style = style;
+        for (_, coding) in &mut spec.component_coding {
+            coding.code_block_style = style;
+        }
+        for tile in &mut spec.tile_overrides {
+            tile.coding.code_block_style = style;
+            for (_, coding) in &mut tile.component_coding {
+                coding.code_block_style = style;
+            }
+        }
+        spec
+    }
+
+    /// Encode `spec` once with HT code-blocks in `style` and once with
+    /// classic code-blocks over the same coefficients. The HT decode must
+    /// match the input as [`assert_round_trip`] requires and equal the
+    /// classic decode exactly, for both transforms, since both code every
+    /// magnitude bit.
+    fn assert_ht_round_trip(spec: &SyntheticSpec, formats: &[(u8, bool)], style: u8) -> Vec<u8> {
+        let ht = with_style(spec, style);
+        let bytes = assert_round_trip(&ht, formats);
+        let codestream = parse(&bytes).unwrap();
+        assert_eq!(codestream.kind, CodestreamKind::Htj2k);
+        assert!(is_general_part1_codestream(&bytes, &codestream), "{ht:?}");
+        let classic = encode(&with_style(spec, style & !HT), &components(spec, formats));
+        assert_eq!(
+            decode_general_part1(&bytes, None, None).unwrap(),
+            decode_general_part1(&classic, None, None).unwrap(),
+            "{ht:?}"
+        );
+        bytes
+    }
+
+    #[test]
+    fn ht_code_blocks_round_trip_in_every_progression_order() {
+        for style in [HT, HT | VCAUSAL] {
+            for progression in ORDERS {
+                for explicit in [false, true] {
+                    let mut spec = base();
+                    spec.progression = progression;
+                    if explicit {
+                        explicit_precincts(&mut spec);
+                    }
+                    assert_ht_round_trip(&spec, &[(8, false), (12, true)], style);
+                    assert_ht_round_trip(&lossy(spec), &[(8, false)], style);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ht_code_blocks_round_trip_with_the_general_constructs() {
+        // Component transforms, with per-component coding.
+        let mut spec = base();
+        spec.component_transform = true;
+        spec.component_coding = vec![(3, component_coding(1, false))];
+        assert_ht_round_trip(&spec, &[(8, false); 4], HT);
+        let mut spec = lossy(base());
+        spec.component_transform = true;
+        assert_ht_round_trip(&spec, &[(8, false); 3], HT | VCAUSAL);
+
+        // Maxshift regions of interest for both transforms.
+        let mut spec = base();
+        spec.rois = vec![roi(None, 0, 12), roi(None, 1, 13)];
+        assert_ht_round_trip(&spec, &[(8, false), (8, true)], HT);
+        let mut spec = lossy(base());
+        spec.rois = vec![roi(None, 1, 15)];
+        assert_ht_round_trip(&spec, &[(8, false), (8, false)], HT);
+
+        // Subsampling with odd image and tile origins.
+        let mut spec = base();
+        spec.image_origin = (5, 3);
+        spec.tile_origin = (1, 2);
+        spec.sampling = vec![(1, 1), (2, 3), (3, 1)];
+        assert_ht_round_trip(&spec, &[(8, false), (9, true), (12, false)], HT);
+
+        // Tile grids, interleaved tile-parts, PPT, SOP and EPH, tile-header
+        // coding and Maxshift overrides.
+        let mut spec = tiled(base(), (20, 16));
+        spec.image_origin = (3, 1);
+        spec.tile_parts = 2;
+        spec.tile_part_order = SyntheticTilePartOrder::Interleaved;
+        spec.packet_headers = SyntheticPacketHeaders::Ppt;
+        spec.sop = true;
+        spec.eph = true;
+        let mut coding = override_coding(1);
+        coding.irreversible = true;
+        coding.quantisation = SyntheticQuantisation::Derived;
+        let mut transform = SyntheticTileOverride::new(2, coding);
+        transform.cod = true;
+        transform.qcd = true;
+        spec.tile_overrides = vec![transform];
+        spec.rois = vec![roi(None, 0, 12), roi(Some(1), 1, 11)];
+        assert_ht_round_trip(&spec, &[(8, false), (9, true)], HT);
+
+        // PPM, with packet length markers.
+        let mut spec = tiled(base(), (16, 16));
+        spec.packet_headers = SyntheticPacketHeaders::Ppm;
+        spec.tlm = true;
+        spec.packet_lengths = SyntheticPacketLengths::Plm;
+        assert_ht_round_trip(&spec, &[(8, false), (16, true)], HT);
+    }
+
+    #[test]
+    fn ht_code_blocks_fill_the_thirty_plane_store() {
+        let mut spec = SyntheticSpec::new(19, 13);
+        spec.decomposition_levels = 0;
+        spec.layers = 2;
+        spec.code_block_style = HT;
+        for signed in [false, true] {
+            let originals = wide_components(&spec, &[(32, signed, 31)]);
+            let bytes = assert_wide_round_trip(&spec, &originals, 0);
+            assert_eq!(parse(&bytes).unwrap().kind, CodestreamKind::Htj2k);
+        }
+    }
+
+    #[test]
+    fn ht_layers_resolutions_and_components_select_like_classic_code_blocks() {
+        let mut spec = base();
+        spec.layers = 4;
+        let formats = [(8, false), (10, true), (8, false)];
+        let originals = components(&spec, &formats);
+        let ht = encode(&with_style(&spec, HT), &originals);
+        let classic = encode(&spec, &originals);
+        // Each HT code-block arrives whole in one layer, so a layer limit
+        // leaves the later code-blocks at zero rather than refining them.
+        for layers in 1..=4 {
+            let decoded = decode_general_part1(&ht, None, Some(layers)).unwrap();
+            assert_eq!(decoded.components.len(), 3);
+        }
+        for selection in [&[2_u16][..], &[1, 0]] {
+            assert_eq!(
+                decode_general_part1(&ht, Some(selection), None).unwrap(),
+                decode_general_part1(&classic, Some(selection), None).unwrap()
+            );
+        }
+    }
+
+    /// Replace the Ccap^15 word of a synthetic HTJ2K codestream.
+    fn with_ccap15(bytes: &[u8], ccap: u16) -> Vec<u8> {
+        let mut bytes = bytes.to_vec();
+        let cap = first_marker(&bytes, 0xff50);
+        bytes[cap + 8..cap + 10].copy_from_slice(&ccap.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn htj2k_constructs_outside_the_htonly_set_are_refused() {
+        let spec = with_style(&base(), HT);
+        let bytes = encode(&spec, &components(&spec, &[(8, false), (8, false)]));
+        assert!(is_general_part1_profile(&parse(&bytes).unwrap()));
+
+        // HTDECLARED and MIXED declarations are refused, whatever the
+        // coding styles.
+        let cod = first_marker(&bytes, 0xff52);
+        for (ccap, style) in [(0x8000, HT), (0x8000, 0), (0xc000, HT), (0xc000, 0xc0)] {
+            let mut declared = with_ccap15(&bytes, ccap | 19);
+            declared[cod + 12] = style;
+            assert_refused(&declared, UnsupportedConstruct::MarkerSegment);
+        }
+
+        // Mixed code-blocks are refused even when Ccap^15 declares HTONLY
+        // (Part 15 clause A.3.2, PDF page 36).
+        let mut mixed = bytes.clone();
+        mixed[cod + 12] = 0xc0;
+        assert_refused(&mixed, UnsupportedConstruct::HtBlockDecode);
+
+        // A CAP declaring a capability beyond Part 15.
+        let cap = first_marker(&bytes, 0xff50);
+        let length = usize::from(u16::from_be_bytes([bytes[cap + 2], bytes[cap + 3]]));
+        let mut segment = vec![0xff, 0x50, 0x00, 0x0a];
+        segment.extend_from_slice(&((1_u32 << (32 - 15)) | (1 << (32 - 2))).to_be_bytes());
+        segment.extend_from_slice(&0_u16.to_be_bytes());
+        segment.extend_from_slice(&bytes[cap + 8..cap + 10]);
+        let length_with_part2 = segment.len() - 2;
+        segment[2..4].copy_from_slice(&(length_with_part2 as u16).to_be_bytes());
+        let part2 = [&bytes[..cap], &segment[..], &bytes[cap + 2 + length..]].concat();
+        assert!(!is_general_part1_profile(&parse(&part2).unwrap()));
+        assert!(matches!(
+            decode_general_part1(&part2, None, None),
+            Err(CodestreamError::Unsupported {
+                construct: UnsupportedConstruct::MarkerSegment,
+                marker: Some(Marker::Cap),
+                ..
+            })
+        ));
+
+        // Classic codestreams with HT code-block styles remain refused.
+        let classic = encode(&base(), &components(&base(), &[(8, false)]));
+        let mut styled = classic.clone();
+        let cod = first_marker(&styled, 0xff52);
+        styled[cod + 12] = HT;
+        assert!(matches!(
+            decode_general_part1(&styled, None, None),
+            Err(CodestreamError::Unsupported {
+                construct: UnsupportedConstruct::Tier1Decode,
+                marker: Some(Marker::Cod),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn ht_magnitude_bit_planes_beyond_the_store_are_refused_at_admission() {
+        let spec = with_style(&base(), HT);
+        let bytes = encode(&spec, &components(&spec, &[(16, false)]));
+        let qcd = first_marker(&bytes, 0xff5c);
+        let guard = bytes[qcd + 4] >> 5;
+        let mut beyond = bytes.clone();
+        beyond[qcd + 5] = (32 - guard) << 3;
+        let codestream = parse(&beyond).unwrap();
+        assert!(!is_general_part1_codestream(&beyond, &codestream));
+        assert!(matches!(
+            admit_general_part1_codestream(&beyond, &codestream),
+            Err(CodestreamError::Unsupported {
+                marker: Some(Marker::Qcd),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn damaged_ht_code_blocks_fail_closed() {
+        let mut spec = with_style(&base(), HT);
+        spec.sop = true;
+        spec.eph = true;
+        let bytes = encode(&spec, &components(&spec, &[(8, false), (8, false)]));
+        let sod = first_marker(&bytes, 0xff93) + 2;
+        for cut in [sod + 1, sod + 7, bytes.len() / 2, bytes.len() - 3] {
+            let mut truncated = bytes[..cut].to_vec();
+            truncated.extend_from_slice(&[0xff, 0xd9]);
+            assert!(decode_general_part1(&truncated, None, None).is_err());
+        }
+        // Flipping body bytes must either fail or decode; never panic.
+        let mut failures = 0;
+        for offset in (sod..bytes.len() - 2).step_by(3) {
+            let mut damaged = bytes.clone();
+            damaged[offset] ^= 0x5a;
+            failures += usize::from(decode_general_part1(&damaged, None, None).is_err());
+        }
+        assert!(failures > 0);
     }
 }

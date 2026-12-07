@@ -10,7 +10,8 @@ and declines mixed packet interpretation and reconstruction. This is a product
 boundary, not a statement that mixed codestreams are invalid, a conformance
 claim, or a commitment to implement another profile.
 
-The qualification claim remains Profile 0, Class 0, `M_MAGB=18`, HTONLY only.
+The qualification claim remains Profile 0, Class 0, HTONLY only, now at
+`M_MAGB=27`, which selects the same DS0 variants as 18 did.
 The locked P0.06 and P0.15 HTMIX points are not applicable to that claim and
 are not executed by the derived-set runner. Their not-applicable status is
 neither a passing pixel comparison nor evidence of a malformed codestream.
@@ -31,6 +32,11 @@ mixed-capable method signalling; the current decoder still declines that
 packet-dependent grammar. Conversely, a broader population declaration with
 homogeneous effective HT coding can have safely inspected HT packet metadata
 without receiving native decode admission.
+
+The [general Part 1 path](general-part1-decode.md), reached only after every
+native route declines, now reconstructs HTONLY codestreams, including actual
+additional HT sets. It refuses the HTDECLARED and MIXED declarations and every
+mixed-capable coding style, so this boundary is unchanged.
 
 Each separately qualified HTONLY reduced, sampled, ROI, high-component and
 tile-progression route keeps its own request, transform, effective-state,

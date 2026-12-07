@@ -545,7 +545,7 @@ python3 scripts/run-layer2-derived-set.py \
   --testdata /path/to/emuella-testdata
 ```
 
-The claim is Profile 0, Class 0, `M_MAGB=18`, with `HTONLY` as the only
+The claim is Profile 0, Class 0, `M_MAGB=27`, with `HTONLY` as the only
 supported coding mode. `HTMIX` is deliberately unsupported. For every DS0 case
 in a claimed mode, the runner selects the variant with the greatest `B_MAGB`
 not exceeding `M_MAGB`; a case with no such variant is not applicable. It

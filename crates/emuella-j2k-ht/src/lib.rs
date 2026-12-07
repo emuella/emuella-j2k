@@ -20,6 +20,7 @@ extern crate alloc;
 use core::{fmt, ops::Range};
 
 mod block_encoder;
+mod code_block;
 #[cfg(feature = "std")]
 #[path = "openjph_fast_cleanup.rs"]
 mod fast_cleanup;
@@ -29,6 +30,10 @@ mod openjph_decoder;
 use openjph_decoder::cleanup_bitplane_from_missing_msbs;
 
 pub use block_encoder::{HtCleanupEncodeError, HtCleanupEncodedBlock, encode_ht_cleanup_block};
+pub use code_block::{
+    HT_SET_MAX_MAGNITUDE_BITPLANES, HtSetDecodeError, HtSetDecodeErrorKind, HtSetDecodeRequest,
+    HtSetScratch, decode_ht_set,
+};
 
 pub use ht_vlc_tables::{
     HT_VLC_TABLE_PROVENANCE, HtVlcStandardTableKind, HtVlcTableProvenance,
