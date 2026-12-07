@@ -1276,6 +1276,46 @@ fn jph_files_render_through_the_general_presentation() {
 }
 
 #[test]
+fn mixed_precision_jph_components_decode_at_their_own_formats() {
+    // A JPH file whose components differ in precision and signedness
+    // carries a Bits Per Component box (I.5.3.2) and has no single image
+    // description, so its component selection is validated against the
+    // codestream's SIZ, as a JP2 file's is, and its components decode.
+    let parts = [
+        component(4, false, 77),
+        component(12, false, 78),
+        component(17, true, 79),
+    ];
+    let codestream = encode(&ht_spec(), &parts);
+    let refs = parts.iter().collect::<Vec<_>>();
+    let input = jph(&codestream, &refs, Some(16), &[]);
+    assert!(
+        inspect(&input, &InspectOptions::default())
+            .unwrap()
+            .image
+            .is_none()
+    );
+    decodes_components(&input, &refs);
+    // Rendering such a file stays refused.
+    assert!(matches!(
+        decode(&input, &DecodeOptions::default()),
+        Err(J2kError::Unsupported { .. })
+    ));
+
+    // A selection outside the SIZ component count is still a parameter error.
+    let outside = DecodeOptions::default()
+        .with_mode(DecodeMode::Components)
+        .with_requested_components(ComponentSelection::Indices(vec![3]));
+    assert!(matches!(
+        decode(&input, &outside),
+        Err(J2kError::InvalidParameter {
+            parameter: "components",
+            ..
+        })
+    ));
+}
+
+#[test]
 fn jph_without_a_colour_specification_decodes_only_components() {
     // With no colour specification the colourspace is unspecified (D.2), so
     // only component mode, which interprets no colour, decodes the file.
