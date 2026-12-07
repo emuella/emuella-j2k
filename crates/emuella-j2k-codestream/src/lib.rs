@@ -2592,6 +2592,12 @@ impl HtCodestreamDecodeWorkspace {
 
         let codestream = parse(input)?;
         validate_part15_packet_signalling(input, &codestream)?;
+        // The probe serves the native HTONLY routes only. A codestream whose
+        // Ccap^15 population admits classic code-blocks, or whose SPcod/SPcoc
+        // signals mixed code-blocks, reaches only the general Part 1 path.
+        if !native_htonly_signalling(&codestream) {
+            return Ok(None);
+        }
         let Some(decode_input) = ht_decode_input_from_codestream(input, &codestream) else {
             return Ok(None);
         };
@@ -35182,10 +35188,13 @@ fn parse_default_precinct_packets_in_scope(
         packet_component_styles(codestream, packet_organisation)?
     };
     // A mixed tile-component needs per-block grammar discovery before either
-    // length reader can run. Bit 6 alone is not an HT dispatch decision.
-    if component_styles
-        .iter()
-        .any(|style| style.code_block_style & 0x80 != 0)
+    // length reader can run. Bit 6 alone is not an HT dispatch decision. Only
+    // the general Part 1 path discovers it; its admission has already
+    // refused every other value with bit 7 set.
+    if !general_part1
+        && component_styles
+            .iter()
+            .any(|style| style.code_block_style & 0x80 != 0)
     {
         return Err(unsupported(
             None,
@@ -35194,6 +35203,17 @@ fn parse_default_precinct_packets_in_scope(
             "packet-dependent mixed classic/HT code-block grammar is unsupported",
         ));
     }
+    let mixed_tile = general_part1
+        && component_styles
+            .iter()
+            .any(|style| style.code_block_style & 0xc0 == 0xc0);
+    // With HTONLY every code-block is an HT code-block, whatever SPcod/SPcoc
+    // bit 7 says (ISO/IEC 15444-15 clause A.3.2, PDF page 36).
+    let part15_ht_only = codestream
+        .capability
+        .as_ref()
+        .and_then(|capability| capability.part15)
+        .is_some_and(|part15| part15.code_block_mode == Part15CodeBlockMode::HtOnly);
     let coding_style = *component_styles
         .first()
         .ok_or(CodestreamError::SizeOverflow)?;
@@ -35783,6 +35803,32 @@ fn parse_default_precinct_packets_in_scope(
                                     .ok_or(CodestreamError::SizeOverflow)?;
                             }
                             let first_coding_pass = subband.coding_passes[code_block_index];
+                            let mut replaces_mixed_placeholder = false;
+                            let ht_block =
+                                if !general_part1 || packet_style.code_block_style & 0xc0 != 0xc0 {
+                                    packet_style.code_block_style & 0x40 != 0
+                                } else if let Some(ht) = subband.mixed_ht_coded[code_block_index] {
+                                    ht
+                                } else {
+                                    let discovered = if part15_ht_only {
+                                        Some(true)
+                                    } else {
+                                        discover_mixed_code_block(
+                                            &reader,
+                                            subband.l_block[code_block_index],
+                                            first_coding_pass,
+                                            announced_coding_passes,
+                                            aggregate_quality_layers,
+                                        )?
+                                    };
+                                    subband.mixed_ht_coded[code_block_index] = discovered;
+                                    // Earlier zero-length contributions were kept
+                                    // as classic placeholders; this one replaces
+                                    // them.
+                                    replaces_mixed_placeholder =
+                                        discovered == Some(true) && first_coding_pass != 0;
+                                    discovered.unwrap_or(false)
+                                };
                             let (
                                 codeword_len,
                                 coding_segments,
@@ -35792,7 +35838,7 @@ fn parse_default_precinct_packets_in_scope(
                                 ht_coding_set,
                                 ht_coded,
                                 ht_continuation_set_passes,
-                            ) = if packet_style.code_block_style & 0x40 != 0 {
+                            ) = if ht_block {
                                 if aggregate_quality_layers {
                                     let pass_end = first_coding_pass
                                         .checked_add(announced_coding_passes)
@@ -35933,13 +35979,17 @@ fn parse_default_precinct_packets_in_scope(
                                     )
                                 }
                             } else {
+                                // Bits 6 and 7 select the coding method; a
+                                // mixed tile-component's classic code-blocks
+                                // use bits 0 to 5 (ISO/IEC 15444-15 Table
+                                // A.4, PDF page 38).
                                 let (codeword_len, coding_segments, first_segment_continues) =
                                     read_classic_codeword_lengths(
                                         &mut reader,
                                         subband.l_block[code_block_index],
                                         first_coding_pass,
                                         announced_coding_passes,
-                                        packet_style.code_block_style,
+                                        packet_style.code_block_style & 0x3f,
                                     )?;
                                 (
                                     codeword_len,
@@ -35980,6 +36030,7 @@ fn parse_default_precinct_packets_in_scope(
                                 ht_coded,
                                 first_segment_continues,
                                 ht_continuation_set_passes,
+                                replaces_mixed_placeholder,
                             });
                         }
                     }
@@ -36157,6 +36208,9 @@ fn parse_default_precinct_packets_in_scope(
         ));
     }
 
+    if mixed_tile {
+        drop_resolved_mixed_placeholders(&mut contributions, &component_states)?;
+    }
     validate_part15_single_ht_packet_sets(codestream, &contributions)?;
 
     Ok(ParsedPacketContributions {
@@ -38687,6 +38741,116 @@ struct PendingPacketContribution {
     /// through this packet. For a later set reached through an empty bridge
     /// that finishes the preceding set, 3. Zero otherwise.
     ht_continuation_set_passes: u16,
+    /// The first non-empty contribution of a mixed tile-component's HT
+    /// code-block whose earlier zero-length contributions were kept as
+    /// classic placeholders.
+    replaces_mixed_placeholder: bool,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Classic placeholders of mixed HT code-blocks replaced by their first
+    /// HT contribution, and dropped after an unretained layer decided them,
+    /// on this thread.
+    static MIXED_PLACEHOLDERS: core::cell::Cell<(usize, usize)> =
+        const { core::cell::Cell::new((0, 0)) };
+}
+
+/// Discover the coding method of a code-block of a mixed tile-component
+/// from its packet contribution: `Some(true)` for an HT code-block,
+/// `Some(false)` for a classic one, and `None` while its contributions carry
+/// no bytes. `reader` is left unchanged.
+///
+/// In a mixed tile-component the first non-zero codeword segment length of
+/// an HT code-block starts with a 0 bit, and its `Lblock` exceeds 3
+/// (ISO/IEC 15444-15 clause A.4, PDF page 38; retrieval
+/// 10baf9472429d52f5d6b5f9b7a892dbed395b1db). A contribution with that
+/// signature is read as HT segments (Annex B, PDF pages 40–41); when that
+/// succeeds with a non-empty Cleanup segment the code-block is an HT
+/// code-block, and otherwise it is a classic one, as the clause A.4 NOTE
+/// describes. Classic code-blocks there use neither selective arithmetic
+/// coding bypass nor termination on each pass, so a zero-length contribution
+/// reads the same field in either grammar and leaves the method undecided.
+///
+/// The attempt is the only test the clause offers, and the method is never
+/// revisited. A classic code-block whose encoder spent an `Lblock` increment
+/// it did not need, so that its first length field starts with a 0 bit and
+/// its bits also read as HT segment lengths, is therefore decoded as HT.
+fn discover_mixed_code_block(
+    reader: &PacketBitReader<'_>,
+    l_block: u8,
+    first_coding_pass: u16,
+    announced_coding_passes: u16,
+    layered: bool,
+) -> Result<Option<bool>> {
+    if l_block > 3 && reader.clone().read_bits_with_stuffing(1)? == 0 {
+        let mut probe = reader.clone();
+        let ht = if layered {
+            read_layered_ht_codeword_lengths(
+                &mut probe,
+                l_block,
+                first_coding_pass,
+                announced_coding_passes,
+                false,
+            )
+            .is_ok_and(|(_, _, _, cleanup)| cleanup.is_some_and(|(_, len)| len != 0))
+        } else {
+            read_ht_codeword_lengths(&mut probe, l_block, announced_coding_passes).is_ok()
+        };
+        if ht {
+            return Ok(Some(true));
+        }
+    }
+    let (codeword_len, _, _) = read_classic_codeword_lengths(
+        &mut reader.clone(),
+        l_block,
+        first_coding_pass,
+        announced_coding_passes,
+        0,
+    )?;
+    Ok((codeword_len != 0).then_some(false))
+}
+
+/// Remove the zero-length classic placeholders of mixed code-blocks that a
+/// later, unretained layer shows to be HT code-blocks: their retained passes
+/// are HT placeholder passes, so the code-block has no retained HT set and
+/// decodes to zero (ISO/IEC 15444-15 Annex B.3, PDF page 41). Placeholders of
+/// code-blocks whose method stays undecided remain, and the decoder refuses
+/// them.
+fn drop_resolved_mixed_placeholders(
+    contributions: &mut Vec<PacketCodeBlockContribution>,
+    component_states: &[DefaultPrecinctComponentState],
+) -> Result<()> {
+    let mut keep = Vec::new();
+    keep.try_reserve_exact(contributions.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    for contribution in contributions.iter() {
+        let placeholder = !contribution.ht_coded && contribution.codeword_len == 0 && {
+            let subband = component_states
+                .get(usize::from(contribution.component_index))
+                .and_then(|state| {
+                    state
+                        .subbands
+                        .iter()
+                        .find(|subband| subband.index == contribution.subband_index)
+                })
+                .ok_or(CodestreamError::SizeOverflow)?;
+            let index =
+                subband.code_block_index(contribution.code_block_x, contribution.code_block_y)?;
+            subband.mixed_ht_coded[index] == Some(true)
+        };
+        keep.push(!placeholder);
+        #[cfg(test)]
+        if placeholder {
+            MIXED_PLACEHOLDERS.with(|events| {
+                let (replaced, dropped) = events.get();
+                events.set((replaced, dropped + 1));
+            });
+        }
+    }
+    let mut keep = keep.into_iter();
+    contributions.retain(|_| keep.next().unwrap_or(true));
+    Ok(())
 }
 
 fn read_classic_codeword_lengths(
@@ -39091,6 +39255,22 @@ fn append_default_precinct_contribution(
         let contribution = contributions
             .get_mut(index)
             .ok_or(CodestreamError::SizeOverflow)?;
+        if pending.replaces_mixed_placeholder {
+            if contribution.ht_coded || contribution.codeword_len != 0 {
+                return Err(invalid(
+                    None,
+                    Some(Marker::Sod),
+                    "a mixed code-block's first HT contribution follows coded bytes",
+                ));
+            }
+            *contribution = new_default_precinct_contribution(pending, segment_offset)?;
+            #[cfg(test)]
+            MIXED_PLACEHOLDERS.with(|events| {
+                let (replaced, dropped) = events.get();
+                events.set((replaced + 1, dropped));
+            });
+            return Ok(());
+        }
         let mut retained_empty_ht_set = false;
         if let Some(mut coding_set) = pending.ht_coding_set.take() {
             let empty_set_announcement = coding_set.cleanup_byte_len == 0
@@ -39360,6 +39540,14 @@ fn push_default_precinct_contribution(
     pending: PendingPacketContribution,
     segment_offset: usize,
 ) -> Result<()> {
+    contributions.push(new_default_precinct_contribution(pending, segment_offset)?);
+    Ok(())
+}
+
+fn new_default_precinct_contribution(
+    pending: PendingPacketContribution,
+    segment_offset: usize,
+) -> Result<PacketCodeBlockContribution> {
     if pending.first_segment_continues {
         return Err(invalid(
             None,
@@ -39379,7 +39567,7 @@ fn push_default_precinct_contribution(
     }
 
     let ht_coded = pending.ht_coded;
-    contributions.push(PacketCodeBlockContribution {
+    Ok(PacketCodeBlockContribution {
         component_index: pending.component_index,
         resolution: pending.resolution,
         subband: pending.subband,
@@ -39400,8 +39588,7 @@ fn push_default_precinct_contribution(
         coding_segments: pending.coding_segments,
         ht_coded,
         expanded_ht_coding_sets: None,
-    });
-    Ok(())
+    })
 }
 
 #[derive(Debug)]
@@ -42660,6 +42847,9 @@ struct DefaultPrecinctSubband {
     l_block: Vec<u8>,
     coding_passes: Vec<u16>,
     first_non_empty_ht_set: Vec<Option<u16>>,
+    /// For a mixed tile-component, whether each code-block is an HT
+    /// code-block, once a contribution with bytes has decided it.
+    mixed_ht_coded: Vec<Option<bool>>,
     missing_most_significant_bitplanes: Vec<u8>,
 }
 
@@ -44313,6 +44503,7 @@ fn push_default_precinct_subband(
         l_block: alloc::vec![3; code_blocks],
         coding_passes: alloc::vec![0; code_blocks],
         first_non_empty_ht_set: alloc::vec![None; code_blocks],
+        mixed_ht_coded: alloc::vec![None; code_blocks],
         missing_most_significant_bitplanes: alloc::vec![0; code_blocks],
     });
     Ok(())
@@ -51725,6 +51916,27 @@ fn htj2k_tile_header_cod(codestream: &Codestream) -> Option<&MarkerSegment> {
         .markers
         .iter()
         .find(|segment| segment.marker == Marker::Cod && segment.offset > first_tile_offset)
+}
+
+/// Whether an HTJ2K codestream keeps to the HTONLY signalling the native
+/// HTJ2K routes admit: a Ccap^15 HTONLY population and no SPcod/SPcoc that
+/// signals mixed code-blocks.
+fn native_htonly_signalling(codestream: &Codestream) -> bool {
+    codestream
+        .capability
+        .as_ref()
+        .and_then(|capability| capability.part15)
+        .is_some_and(|part15| part15.code_block_mode == Part15CodeBlockMode::HtOnly)
+        && !codestream
+            .coding_style
+            .into_iter()
+            .chain(
+                codestream
+                    .component_coding_styles
+                    .iter()
+                    .map(|style| style.coding_style),
+            )
+            .any(|style| style.code_block_style & 0x80 != 0)
 }
 
 fn classify_htj2k_profile_markers(

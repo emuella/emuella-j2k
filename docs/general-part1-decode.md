@@ -57,7 +57,7 @@ transform. The current envelope is:
 
 | Construct | Admitted now |
 |---|---|
-| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities with the HTONLY code-block set (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36); Part 2 capabilities and the HTDECLARED and MIXED sets refused |
+| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36), with any code-block population and the classic, HT or mixed styles it permits ([HTMIX decoding](htmix-decoding.md)); Part 2 capabilities refused |
 | Tiling | Any tile grid at any image and tile origin; any number of tile-parts per tile in TPsot order, interleaved between tiles, with TNsot exact or zero (A.4.2, pages 39–40) |
 | Components | Any count, any sampling separation, signed or unsigned, 1 to 32 bits (SIZ allows up to 38, A.5.1, page 47), with precision and signedness that may differ between components; a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
 | Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count |
@@ -234,7 +234,10 @@ naming `plane.sample_format` when a selected component differs.
   irreversible tile-component with `D` decomposition levels the guarantee is
   `B_MAGB <= 31 - D`: 27 for at most four levels, one less for each deeper
   level. ISO/IEC 15444-4 6.4 (PDF page 16) permits such separate HTIRV and
-  HTREV limits. Beyond them the general path refuses rather than truncates.
+  HTREV limits. Admission itself checks the 30-plane store bound above, not
+  `M_MAGB`: a sub-band that needs more than 30 planes is refused rather than
+  truncated, whatever Ccap^15 declares, and one within it decodes even when
+  its HT code-blocks exceed the declared `B_MAGB`.
 - All arithmetic on header-derived geometry is checked. Allocation follows
   validated geometry only.
 - Component selection reconstructs the selected components, plus components 0
@@ -266,9 +269,9 @@ naming `plane.sample_format` when a selected component differs.
 | P4.1 | Whole-image reduced-resolution partial decode (ISO/IEC 15444-1:2024 B.5, equation B-14, pages 85–86) and the codestream component domain before the inverse component transformation (ISO/IEC 15444-4:2024 B.2.3.1.2, page 25) |
 | P4.2 | Region and tile partial decode at any reduction, with component selection, quality-layer limits, caller-owned targets and work plans, decoding only the tiles and code-blocks a region needs |
 | P5.2 | HT code-blocks in HTONLY HTJ2K codestreams, with every construct above, whole and partial |
+| P5.3 | HTDECLARED and MIXED populations and mixed code-blocks (HTMIX), each code-block's method discovered from its packet contributions (ISO/IEC 15444-15 A.4, PDF page 38); HT sets below the least significant bit-plane fall back to an earlier set |
 
-Code-blocks that may be classic or HT (HTMIX) and JP2 or JPH presentation are
-outside this path.
+JP2 and JPH presentation of HTJ2K codestreams is outside this path.
 
 ## Testing
 
@@ -319,10 +322,14 @@ progression order, both transforms and component transforms, explicit
 precincts, Maxshift regions, subsampled components at odd origins, tile grids
 with interleaved tile-parts, PPM, PPT, tile-header COD and RGN, SOP, EPH,
 TLM and PLM, a 32-bit component that fills the 30-plane store, and layer,
-resolution and component selection. Refusal tests cover HTDECLARED and MIXED
-declarations, mixed coding styles, CAP markers that also declare Part 2, HT
+resolution and component selection. Mixed codestreams alternate classic and
+HT code-blocks, including ones that open with zero-length contributions, and
+must decode exactly as their all-classic encoding does under every
+progression order and layer limit ([HTMIX decoding](htmix-decoding.md)).
+Refusal tests cover styles a population does not permit, reserved style bits
+in mixed tile-components, CAP markers that also declare Part 2, HT or mixed
 style bits in a Part 1 codestream, sub-bands beyond the store, and damaged HT
-segments. Core tests check that every native HT route keeps its output and
+segments, including a MagSgn prefix that ends in `0xFF`. Core tests check that every native HT route keeps its output and
 that the neighbours they decline either decode through this path, agreeing
 with their descriptions, or still fail closed.
 

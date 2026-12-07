@@ -111,9 +111,11 @@ codestream neighbours fail closed before fallback. JPH, other formats and
 broader irreversible HT remain outside this route; this is not general JPEG
 2000 or Part 15 conformance.
 
-The [HTMIX architecture decision](htmix-disposition.md) records the accepted
-unsupported boundary, the mixed-packet admission correction and the distinct
-block-discovery/state contracts required by any separately authorised change.
+The [HTMIX decoding decision](htmix-decoding.md) records how the general
+Part 1 path admits each code-block population and discovers each mixed
+code-block's method from its packet contributions. It supersedes the
+[HTMIX disposition](htmix-disposition.md), whose boundary the native routes
+keep.
 
 The codestream parser retains SIZ, CAP, PRF and CPF as separate structural
 state. CPF identifies the profile of the corresponding Part 1 codestream used
@@ -136,10 +138,9 @@ reads one length field per bridge segment, completes the preceding set's
 violations in the bridge remain validity errors. Well-formed bytes before the
 final set would need more than one retained set from one contribution, which
 the reader does not yet split (issue #157), so it rejects them as
-unsupported. HTMIX syntax remains
-structurally inspectable but outside native decode and packet-semantic
-admission, because a mixed code-block must first be distinguished from a
-classic Part 1 code-block.
+unsupported. HTMIX syntax remains outside native decode; the shared packet
+walker reads mixed tile-components only for the general Part 1 path, which
+distinguishes each mixed code-block from a classic Part 1 code-block first.
 
 Native HTONLY admission is deliberately later than both stages above. The
 profile classifier uses effective main-header COD/COC state and parsed packet

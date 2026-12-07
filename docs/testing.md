@@ -260,7 +260,7 @@ fields. Focused tests run through container parsing, inspection, shape
 discovery, owned decode, incremental inspection and caller-owned decode.
 
 These JPH tests do not claim JPH optional colour, palette, alpha or composition
-support, multiple-codestream presentation, HTMIX support, general encoder or
+support, multiple-codestream presentation, HTMIX presentation, general encoder or
 decoder coverage, or external conformance. Structurally valid but unimplemented
 presentation and decode profiles remain explicit support-classification
 failures rather than container-invalidity results.
@@ -317,8 +317,8 @@ Structural regression evidence is separate: 40 derived-profile HTJ2K, 20 JPH,
 HT class1hf-profile1 point. Inspection proves neither pixels nor complete
 mixed-packet validity. In particular, the existing bounded packet validator
 skips CAP Mixed declarations even when effective COD/COC is homogeneous HT.
-The two selected HTMIX points have the deliberate unsupported disposition
-documented in [the architecture decision](htmix-disposition.md); no HTMIX
+The two selected HTMIX points stay outside the claim until they are qualified
+on the general Part 1 path ([HTMIX decoding](htmix-decoding.md)); no HTMIX
 comparison worker executes and neither point is a pixel pass.
 
 #### Admission and route evidence
@@ -549,7 +549,8 @@ python3 scripts/run-layer2-derived-set.py \
 The claim is Profile 0, Class 0, `M_MAGB=27`, with `HTONLY` as the only
 supported coding mode. For irreversible HT tile-components the limit holds up
 to four decomposition levels and falls by one for each deeper level
-(ISO/IEC 15444-15 8.7.3; see the limits in `general-part1-decode.md`). `HTMIX` is deliberately unsupported. For every DS0 case
+(ISO/IEC 15444-15 8.7.3; see the limits in `general-part1-decode.md`).
+`HTMIX` is not yet a claimed mode. For every DS0 case
 in a claimed mode, the runner selects the variant with the greatest `B_MAGB`
 not exceeding `M_MAGB`; a case with no such variant is not applicable. It
 resolves the selected point to exactly one scalar or choice reference contract
@@ -564,10 +565,11 @@ lists `HTMIX` points as `not-applicable` with a deliberately-unsupported
 diagnostic, without invoking the worker for them. It does not turn unsupported
 points into passes or required failures.
 
-The [HTMIX architecture decision](htmix-disposition.md) makes this a deliberate
-support boundary. Project-authored mixed signalling, packet admission, public
-route and caller-atomicity tests preserve it independently of actual MULTIHT
-set multiplicity and the individually qualified HTONLY request envelopes.
+The general Part 1 path now decodes HTMIX ([HTMIX decoding](htmix-decoding.md)),
+but the lock keeps `HTMIX` unsupported until its points are qualified.
+Project-authored mixed signalling, packet admission and public route tests keep
+the native routes HTONLY independently of actual MULTIHT set multiplicity and
+the individually qualified HTONLY request envelopes.
 
 The runner applies the same clean catalogue, exact lock, inventory, archive,
 complete-tree, codec checkout and executable-snapshot boundaries as the
@@ -940,16 +942,17 @@ style and continue to reject combinations outside their supported profiles.
 HT COC coding-method signalling follows ISO/IEC 15444-15:2019, Annex A,
 A.3.2 and A.4, including Tables A.3–A.4, PDF pages 36–38. Bit 6 identifies an
 HT-capable tile-component; bit 7 in combination with bit 6 admits mixed classic
-and HT code-blocks. The parser retains both forms, while the current native HT
-decoder continues to admit only the homogeneous HT form without additional
-style flags. The canonical transcription consulted for this boundary was
+and HT code-blocks. The parser retains both forms. The native HT decoder
+continues to admit only the homogeneous HT form without additional style
+flags; the general Part 1 path admits both. The canonical transcription consulted for this boundary was
 retrieval revision `10baf9472429d52f5d6b5f9b7a892dbed395b1db`.
 
 Part 15 signalling tests independently retain CPF values that identify a
 corresponding Part 1 profile, distinguish initial placeholder passes from the
 first HT set, and reject later zero-length as well as non-empty sets under a
-SINGLEHT declaration. HTMIX remains a structurally retained, unsupported
-boundary rather than being passed through the homogeneous HT packet validator.
+SINGLEHT declaration. HTMIX is not passed through the homogeneous HT packet
+validator; the general Part 1 path discovers each mixed code-block's method
+instead ([HTMIX decoding](htmix-decoding.md)).
 
 ### Profile-0 component quantization overrides
 

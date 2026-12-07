@@ -238,6 +238,17 @@ pub struct SyntheticSpec {
     /// tile-part lengths (A.7.1).
     pub tlm: bool,
     pub packet_lengths: SyntheticPacketLengths,
+    /// Ccap^15 bits 15 and 14 of an HTJ2K codestream: 0 for HTONLY, 0x8000
+    /// for HTDECLARED and 0xc000 for MIXED.
+    pub part15_population: u16,
+    /// In a tile-component whose style sets bits 6 and 7, code every other
+    /// code-block classic: odd serials are classic, and every second classic
+    /// code-block spread over layers carries no bytes in its first layer.
+    /// HT code-blocks then carry the clause A.4 signature, and those that
+    /// start after the first layer and skip a bit-plane announce one
+    /// zero-length placeholder set in the layer before. Without it every
+    /// code-block of such a tile-component is HT.
+    pub mixed_classic_blocks: bool,
 }
 
 impl SyntheticSpec {
@@ -276,6 +287,8 @@ impl SyntheticSpec {
             split_ppm_after_empty_tile_parts: false,
             tlm: false,
             packet_lengths: SyntheticPacketLengths::None,
+            part15_population: 0,
+            mixed_classic_blocks: false,
         }
     }
 
@@ -1419,6 +1432,11 @@ struct CodeBlock {
     passes_sent: u16,
     bytes_sent: usize,
     lblock: u32,
+    /// The first non-empty length field starts with a 0 bit, with `Lblock`
+    /// above 3 (ISO/IEC 15444-15 clause A.4).
+    ht_signature: bool,
+    /// The first contributing layer carries no bytes.
+    zero_length_lead: bool,
 }
 
 impl CodeBlock {
@@ -1594,7 +1612,9 @@ fn encode_block(
     serial: usize,
     scratch: &mut tier1::CodeBlockEncodeScratch,
 ) -> CodeBlock {
-    if spec.code_block_style & HT_CODE_BLOCKS != 0 {
+    let mixed = spec.code_block_style & MIXED_CODE_BLOCKS == MIXED_CODE_BLOCKS;
+    let classic_in_mixed = mixed && spec.mixed_classic_blocks && serial % 2 == 1;
+    if spec.code_block_style & HT_CODE_BLOCKS != 0 && !classic_in_mixed {
         return encode_ht_block(
             spec,
             coefficients,
@@ -1618,7 +1638,7 @@ fn encode_block(
                 .expect("synthetic code-block dimensions"),
             subband,
             available_bitplanes,
-            code_block_style: spec.code_block_style,
+            code_block_style: spec.code_block_style & 0x3f,
         },
         &mut data,
         &mut lengths,
@@ -1630,7 +1650,7 @@ fn encode_block(
     let mut segments = Vec::new();
     if encoded.included && encoded.pass_count > 0 {
         let passes = encoded.pass_count;
-        let bounds = segment_bounds(spec.code_block_style, passes);
+        let bounds = segment_bounds(spec.code_block_style & 0x3f, passes);
         assert_eq!(bounds.len(), lengths.len(), "segment count");
         assert_eq!(lengths.iter().sum::<usize>(), data.len());
         segments = bounds
@@ -1646,6 +1666,9 @@ fn encode_block(
             *slot = passes / span + u16::from(offset < passes % span);
         }
     }
+    let zero_length_lead = classic_in_mixed
+        && serial % 4 == 1
+        && layer_passes.iter().filter(|passes| **passes > 0).count() > 1;
     CodeBlock {
         data,
         segments,
@@ -1655,11 +1678,16 @@ fn encode_block(
         passes_sent: 0,
         bytes_sent: 0,
         lblock: 3,
+        ht_signature: false,
+        zero_length_lead,
     }
 }
 
 /// SPcod/SPcoc bit 6: the tile-component codes HT code-blocks.
 const HT_CODE_BLOCKS: u8 = 0x40;
+/// SPcod/SPcoc bits 6 and 7: the tile-component mixes classic and HT
+/// code-blocks.
+const MIXED_CODE_BLOCKS: u8 = 0xc0;
 
 /// Code one HT code-block as a single Cleanup pass whose bit-plane is the
 /// least significant, so every magnitude bit is coded and the code-block is
@@ -1681,16 +1709,24 @@ fn encode_ht_block(
     .expect("synthetic HT code-block encode");
     let layers = usize::from(spec.layers);
     let mut layer_passes = vec![0_u16; layers];
+    let signature =
+        spec.code_block_style & MIXED_CODE_BLOCKS == MIXED_CODE_BLOCKS && spec.mixed_classic_blocks;
     let (data, segments, missing_bitplanes) = match encoded {
         Some(block) => {
             assert_eq!(block.coding_passes, 1);
-            layer_passes[serial % layers] = 1;
+            let layer = serial % layers;
             let length = block.segment.len();
-            (
-                block.segment,
-                vec![(0, 1, length)],
-                block.missing_most_significant_bitplanes,
-            )
+            let missing = block.missing_most_significant_bitplanes;
+            if signature && layer > 0 && missing > 0 {
+                // One zero-length placeholder set: S_blk = P + P0 (Annex
+                // B.3), so P falls by one.
+                layer_passes[layer - 1] = 3;
+                layer_passes[layer] = 1;
+                (block.segment, vec![(0, 3, 0), (3, 4, length)], missing - 1)
+            } else {
+                layer_passes[layer] = 1;
+                (block.segment, vec![(0, 1, length)], missing)
+            }
         }
         None => (Vec::new(), Vec::new(), 0),
     };
@@ -1703,6 +1739,8 @@ fn encode_ht_block(
         passes_sent: 0,
         bytes_sent: 0,
         lblock: 3,
+        ht_signature: signature,
+        zero_length_lead: false,
     }
 }
 
@@ -1725,7 +1763,8 @@ fn ht_capability_payload(spec: &SyntheticSpec) -> Vec<u8> {
     let heterogeneous = !spec.tile_overrides.is_empty()
         || spec.packet_headers == SyntheticPacketHeaders::Ppt
         || spec.rois.iter().any(|roi| roi.tile.is_some());
-    let ccap = (u16::from(!spec.rois.is_empty()) << 12)
+    let ccap = spec.part15_population
+        | (u16::from(!spec.rois.is_empty()) << 12)
         | (u16::from(heterogeneous) << 11)
         | (u16::from(irreversible) << 5)
         | 19;
@@ -1789,7 +1828,7 @@ impl Precinct {
                     }
                     write_pass_count(&mut writer, passes);
                     let pieces = contribution_pieces(block, passes);
-                    let needed = pieces
+                    let mut needed = pieces
                         .iter()
                         .map(|(piece_passes, length)| {
                             let bits = usize::BITS - length.leading_zeros();
@@ -1797,6 +1836,13 @@ impl Precinct {
                         })
                         .max()
                         .unwrap_or(0);
+                    if block.ht_signature
+                        && block.bytes_sent == 0
+                        && pieces.iter().any(|(_, length)| *length != 0)
+                    {
+                        // One spare bit makes the length field start with 0.
+                        needed = (needed + 1).max(4);
+                    }
                     while block.lblock < needed {
                         writer.bit(true);
                         block.lblock += 1;
@@ -1831,7 +1877,23 @@ fn contribution_pieces(block: &CodeBlock, passes: u16) -> Vec<(u16, usize)> {
             continue;
         }
         let span = usize::from(segment_end - segment_start);
-        let offset = |pass: u16| length * usize::from(pass - segment_start) / span;
+        let lead = if block.zero_length_lead {
+            block
+                .layer_passes
+                .iter()
+                .copied()
+                .find(|passes| *passes > 0)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let offset = |pass: u16| {
+            if pass <= lead {
+                0
+            } else {
+                length * usize::from(pass - segment_start) / span
+            }
+        };
         pieces.push((to - from, offset(to) - offset(from)));
     }
     pieces
@@ -2332,7 +2394,7 @@ fn assemble(
     let image = spec.reference_rect();
     let (tile_x, tile_y) = spec.tile_origin;
     let (tile_width, tile_height) = spec.nominal_tile_size();
-    let ht = spec.code_block_style & HT_CODE_BLOCKS != 0;
+    let ht = coding_specs(spec).any(|coding| coding.code_block_style & HT_CODE_BLOCKS != 0);
     let mut siz = Vec::new();
     siz.extend_from_slice(&(u16::from(ht) << 14).to_be_bytes());
     for value in [
