@@ -78,6 +78,20 @@ class ContractTests(unittest.TestCase):
             (rendered_case(),),
         )
 
+    def test_tolerates_unexecuted_jph_contracts_but_no_other_plan_key(self) -> None:
+        plan = self.suite["rendered_pixel_comparison"]
+        plan["jph_cases"] = [{"id": "annex-g/jph/project-authored"}]
+        self.assertEqual(
+            runner.load_rendered_cases(self.suite, self.inventory, self.lock),
+            (rendered_case(),),
+        )
+        plan["unexpected"] = []
+        with self.assertRaisesRegex(runner.RunnerError, "exact rendered-pixel plan shape"):
+            runner.load_rendered_cases(self.suite, self.inventory, self.lock)
+        del plan["unexpected"], plan["cases"]
+        with self.assertRaisesRegex(runner.RunnerError, "exact rendered-pixel plan shape"):
+            runner.load_rendered_cases(self.suite, self.inventory, self.lock)
+
     def test_rejects_schema_metadata_and_inventory_drift(self) -> None:
         cases = self.suite["rendered_pixel_comparison"]["cases"]
         record = cases[0]
@@ -299,6 +313,7 @@ class ResolutionAndExecutionTests(unittest.TestCase):
                 codec=codec,
                 unbound_codec=True,
                 timeout_seconds=1.0,
+                case=None,
             )
             events: list[str] = []
 
@@ -353,6 +368,21 @@ class ResolutionAndExecutionTests(unittest.TestCase):
             self.assertNotIn("files/input.jp2", report)
             self.assertNotIn("files/reference.tif", report)
 
+            arguments.case = "annex-g/absent"
+            with (
+                mock.patch.object(runner.common, "load_lock", return_value=lock),
+                mock.patch.object(runner.common, "verify_catalogue_checkout"),
+                mock.patch.object(
+                    runner.common,
+                    "validate_contract",
+                    return_value=(suite, {}, inventory, [], pack_root),
+                ),
+                mock.patch.object(runner.common, "inspect_codec_identity") as inspect_identity,
+            ):
+                with self.assertRaisesRegex(runner.RunnerError, "no such case"):
+                    runner.execute(arguments)
+            inspect_identity.assert_not_called()
+
     def test_integrity_failure_prevents_codec_identity_or_invocation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -363,6 +393,7 @@ class ResolutionAndExecutionTests(unittest.TestCase):
                 codec=root / "codec",
                 unbound_codec=True,
                 timeout_seconds=1.0,
+                case=None,
             )
             lock = runner.common.Lock(
                 "0" * 40, "suite", 1, "pack", "1", "1" * 64, "2" * 64

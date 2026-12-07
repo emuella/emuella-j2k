@@ -280,13 +280,13 @@ the repository.
 
 #### Bounded DS0 result
 
-The locked `layer2/conformance-jpeg-2000` suite revision 23 (first qualified
-at revision 20) and
-`jpeg-2000/conformance@15444-4-2024-ed4` pack qualify all sixteen selected
-Profile-0/Class-0 HTONLY points. The declared `M_MAGB=27` selects the same
-`B_MAGB` variants as the earlier `M_MAGB=18` claim. The report-all aggregate is
-16 qualified, 0 rejected and 2 HTMIX not applicable. This is the selected
-derived-set claim, not general Part 15 or JPEG 2000 conformance.
+The locked `layer2/conformance-jpeg-2000` suite revision 25 (first qualified
+at revision 20) and `jpeg-2000/conformance@15444-4-2024-ed4` pack qualify all
+sixteen selected Profile-0/Class-0 HTONLY points. The declared `M_MAGB=27`
+and HTIRV `M_MAGB=26` select the same `B_MAGB` variants as the earlier
+`M_MAGB=18` claim. The report-all aggregate is 16 qualified, 0 rejected and 2
+HTMIX not applicable. This is the selected derived-set claim, not general
+Part 15 or JPEG 2000 conformance.
 
 | Selected HTONLY point | Qualified native output |
 |---|---|
@@ -317,9 +317,36 @@ Structural regression evidence is separate: 40 derived-profile HTJ2K, 20 JPH,
 HT class1hf-profile1 point. Inspection proves neither pixels nor complete
 mixed-packet validity. In particular, the existing bounded packet validator
 skips CAP Mixed declarations even when effective COD/COC is homogeneous HT.
-The two selected HTMIX points stay outside the claim until they are qualified
-on the general Part 1 path ([HTMIX decoding](htmix-decoding.md)); no HTMIX
-comparison worker executes and neither point is a pixel pass.
+The two selected HTMIX points stay outside the claim, so the claimed run
+executes no HTMIX comparison and neither point is a pixel pass there; the
+unclaimed results below record how they decode.
+
+#### Unclaimed revision-25 derived sets
+
+Suite revision 25 also contracts the Class 1 derived points of DS0, DS1 at
+Profile 1 for Classes 0 and 1, and the Class 1HF `hifi_ht1_02` records. A
+diagnostic lock that claims every set and both coding modes, with the same
+`M_MAGB` claims, gives these per-point outcomes at the codec revision that
+first carried this section (catalogue
+`58011c9c258b9d5adae08c2202908b1b64fd728d`):
+
+| Set | Points | Qualified | Refused |
+|---|---|---|---|
+| DS0 Class 0 | 16 HTONLY, 2 HTMIX | 17 | P0.06 HTMIX |
+| DS0 Class 1 | 35 HTONLY, 5 HTMIX | 37 | P0.10 components 0–2 |
+| DS1 Class 0 | 7 HTONLY | 5 | P1.02, P1.03 |
+| DS1 Class 1 | 17 HTONLY | 17 | none |
+
+Every refusal is a native HTJ2K route refusing a request it does not admit,
+not a pixel comparison out of its limits: reduction three of P0.06, P1.02 and
+P1.03 reaches the bounded six-level reduced route, and the all-component
+request of P0.10 the component-grid route, and neither falls through to the
+general Part 1 path. P0.15 and every Class 1 HTMIX point, including the
+whole-image P0.06 components, qualify on the general Part 1 path. The three
+Class 1HF `hifi_ht1_02` HTJ2K records (`B_MAGB` 14, HTIRV, minimum `M_MAGB`
+20) pass within their limits. Until those routes defer the refused requests,
+the lock claims only DS0 Class 0 with `HTONLY`; the other sets and `HTMIX` are
+not claimed.
 
 #### Admission and route evidence
 
@@ -537,25 +564,37 @@ descriptors, owned output and padded caller output, including entropy-failure
 atomicity and unsupported JPH/request shapes. This is neither HTMIX support
 nor a general conformance claim.
 
-The codec-owned derived-set runner consumes the pinned catalogue DS0 contract
-and the capability claim in `testdata.lock.toml`:
+The codec-owned derived-set runner consumes the pinned catalogue derived-set
+contracts and the capability claim in `testdata.lock.toml`:
 
 ```sh
 cargo build -p emuella-j2k-cli
 python3 scripts/run-layer2-derived-set.py \
-  --testdata /path/to/emuella-testdata
+  --testdata /path/to/emuella-testdata \
+  --derived-set DS0 --profile 0 --compliance-class 0
 ```
 
-The claim is Profile 0, Class 0, `M_MAGB=27`, with `HTONLY` as the only
-supported coding mode. For irreversible HT tile-components the limit holds up
-to four decomposition levels and falls by one for each deeper level
-(ISO/IEC 15444-15 8.7.3; see the limits in `general-part1-decode.md`).
-`HTMIX` is not yet a claimed mode. For every DS0 case
-in a claimed mode, the runner selects the variant with the greatest `B_MAGB`
-not exceeding `M_MAGB`; a case with no such variant is not applicable. It
-resolves the selected point to exactly one scalar or choice reference contract
-and applies the variant's final inclusive error limits. Choice alternatives
-remain alternatives and their catalogue minimum determines qualification.
+The selectors go together and default to DS0, Profile 0, Class 0; the runner
+refuses a set the lock does not claim. The claim lists its derived sets, a
+reversible `M_MAGB` of 27 and an HTIRV `M_MAGB` of 26, which ISO/IEC 15444-4
+6.4 permits to differ, and `HTONLY` as the only supported coding mode. The
+HTIRV limit holds for irreversible HT tile-components with up to five
+decomposition levels and falls by one for each deeper level (ISO/IEC 15444-15
+8.7.3; see the limits in `general-part1-decode.md`). Because DS0 is a subset
+of DS1 and each HT set a subset of its HM set (ISO/IEC 15444-4 6.1), a DS1
+claim requires the DS0 claim of its class, an `HTMIX` claim requires
+`HTONLY`, and every set must contain HTONLY cases.
+
+The runner reads each variant's CAP marker: Ccap^15 bit 5 marks a codestream
+that may be HTIRV, and bits 0 to 4 give its `B_MAGB` (ISO/IEC 15444-15 A.3.7),
+which must equal the catalogue's or the run fails. For every case in a claimed
+mode, it selects the variant with the greatest `B_MAGB` not exceeding the
+`M_MAGB` claim that applies to that variant; a case with no such variant is
+not applicable. Class 1 cases each compare one component and may share one
+input. The runner resolves the selected point to exactly one scalar or choice
+reference contract of the set's class and profile and applies the variant's
+final inclusive error limits. Choice alternatives remain alternatives and
+their catalogue minimum determines qualification.
 
 The ordinary invocation executes only applicable `HTONLY` cases. Every such
 case must execute within its finite worker timeout and produce an in-limit
@@ -565,16 +604,17 @@ lists `HTMIX` points as `not-applicable` with a deliberately-unsupported
 diagnostic, without invoking the worker for them. It does not turn unsupported
 points into passes or required failures.
 
-The general Part 1 path now decodes HTMIX ([HTMIX decoding](htmix-decoding.md)),
-but the lock keeps `HTMIX` unsupported until its points are qualified.
+The general Part 1 path decodes HTMIX ([HTMIX decoding](htmix-decoding.md)),
+but the lock keeps `HTMIX` unsupported while the P0.06 point is refused.
 Project-authored mixed signalling, packet admission and public route tests keep
 the native routes HTONLY independently of actual MULTIHT set multiplicity and
 the individually qualified HTONLY request envelopes.
 
 The runner applies the same clean catalogue, exact lock, inventory, archive,
 complete-tree, codec checkout and executable-snapshot boundaries as the
-inspection journey. Its deterministic output contains only case, coding-mode,
-input and `B_MAGB` identities, factual aggregate errors, diagnostics and final
+inspection journey, and reads CAP markers only from the verified pack. Its
+deterministic output contains only case, coding-mode, input, `B_MAGB` and
+HTIRV identities, factual aggregate errors, diagnostics and final
 qualified/rejected/not-applicable counts. Inputs, PGX references and decoded
 pixels remain in the authorised store and process memory and are never printed
 or persisted. The self-contained orchestration tests create only temporary,
@@ -624,6 +664,14 @@ selected record passes. A Profile-1 claim at Class 0 or Class 1 also needs every
 Profile-0 record of that class (C.2.2.1 and C.2.4.1), and Class 1HF is Class 1
 with a higher bit-plane guarantee (A.2), so a class claim combines the runs it
 depends on.
+
+An HTJ2K record also carries its codestream's `B_MAGB` and the least `M_MAGB`
+a decoder needs to qualify on it; other records may not. Before invoking the
+worker, the runner reads the record's CAP marker from the verified pack,
+requires the `B_MAGB` it states (ISO/IEC 15444-15 A.3.7) to equal the
+catalogue's, and refuses the run unless the lock's `M_MAGB` claim that
+applies to the codestream, the HTIRV claim when Ccap^15 bit 5 is set and the
+reversible claim otherwise, reaches both values.
 
 The outer runner applies the same pinned checkout, inventory, complete-tree,
 and executable-snapshot checks as the inspection runner. It invokes one Rust
@@ -790,6 +838,14 @@ or full-image routes, and the Class 1HF records and nine Class 1 Profile 0
 records keep the profile-scoped full decode with every component decoded. The
 three HTJ2K Class 1HF records belong to HTJ2K qualification.
 
+P5 increment 4 repinned the lock to suite revision 25 (catalogue
+`58011c9c258b9d5adae08c2202908b1b64fd728d`; the pack is unchanged). Every
+record above still passes with the same counts, and the three Class 1HF
+`hifi_ht1_02` HTJ2K records pass under the HTIRV `M_MAGB` claim of 26, at
+peak errors 32, 21 and 27 against limits 47, 36 and 42. The rendered
+`jp2/file3` contract still passes. The per-record results, with the exact
+codec revision, are in that increment's pull request.
+
 ### Mapped JP2 presentation
 
 The [mapped presentation matrix](jp2-presentation.md#independent-acceptance-evidence)
@@ -875,6 +931,12 @@ python3 scripts/run-layer2-rendered-pixel.py \
   --testdata /path/to/emuella-testdata
 ```
 
+`--case ID` runs one Annex G plan case and refuses an ID the plan lacks;
+without it the runner runs every Annex G case, including ones the codec does
+not yet render. It accepts the plan's `jph_cases` contracts, added in suite
+revision 24, but does not execute them. JP2 and JPH presentation
+qualification owns both.
+
 For an already authorised local JP2/TIFF pair, the underlying worker may be
 invoked directly from the codec checkout. This command does not acquire inputs:
 
@@ -955,8 +1017,8 @@ A.3.2 and A.4, including Tables A.3–A.4, PDF pages 36–38. Bit 6 identifies a
 HT-capable tile-component; bit 7 in combination with bit 6 admits mixed classic
 and HT code-blocks. The parser retains both forms. The native HT decoder
 continues to admit only the homogeneous HT form without additional style
-flags; the general Part 1 path admits both. The canonical transcription consulted for this boundary was
-retrieval revision `10baf9472429d52f5d6b5f9b7a892dbed395b1db`.
+flags; the general Part 1 path admits both. The canonical transcription
+consulted for this boundary was retrieval revision `10baf9472429d52f5d6b5f9b7a892dbed395b1db`.
 
 Part 15 signalling tests independently retain CPF values that identify a
 corresponding Part 1 profile, distinguish initial placeholder passes from the

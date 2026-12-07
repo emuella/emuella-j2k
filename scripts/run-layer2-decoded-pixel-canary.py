@@ -6,6 +6,12 @@ class, Part 1 profile and decoder family. Class 0 compares the first codestream
 component (ISO/IEC 15444-4:2024 B.2.3.1.2); Class 1 and Class 1HF compare the
 decoded image component after any inverse ICT or RCT (B.2.5), so their worker
 decodes every component and compares the listed one.
+
+An HTJ2K record runs only when the codec's magnitude claim covers it: its
+codestream's CAP marker must state the catalogued B_MAGB (ISO/IEC 15444-15
+A.3.7), and the M_MAGB claim that applies to it, the HTIRV claim when Ccap15
+bit 5 is set and the reversible claim otherwise (ISO/IEC 15444-4 6.4), must
+reach both that B_MAGB and the record's minimum M_MAGB.
 """
 
 from __future__ import annotations
@@ -62,6 +68,15 @@ EXPECTED_RESULT_KEYS = {
     "mean_squared_error_limit",
     "passed",
 }
+# Part 1 A.5.2 signals Part i capabilities in Pcap bit 32 - i; Rsiz bit 14
+# states that the main header carries a CAP marker segment.
+PART15_PCAP_BIT = 1 << (32 - 15)
+RSIZ_CAPABILITIES = 1 << 14
+MARKER_SOC = 0xFF4F
+MARKER_SIZ = 0xFF51
+MARKER_CAP = 0xFF50
+MARKER_SOT = 0xFF90
+MAXIMUM_M_MAGB = 74
 
 
 class RunnerError(Exception):
@@ -87,6 +102,10 @@ class ComparisonCase:
     compliance_class: str = "0"
     profile: int = 0
     decoder: str = "J2K"
+    # Catalogued for HTJ2K records only: the codestream's B_MAGB and the least
+    # M_MAGB a decoder needs to qualify on the record.
+    b_magb: int | None = None
+    minimum_m_magb: int | None = None
 
     @property
     def all_components(self) -> bool:
@@ -98,6 +117,26 @@ class ComparisonCase:
         """Whether the worker compares the codestream component before the
         inverse component transform (Class 0, B.2.3.1.2)."""
         return self.compliance_class == "0"
+
+
+@dataclasses.dataclass(frozen=True)
+class HtCapability:
+    """Part 15 capabilities read from one codestream's CAP marker segment."""
+
+    htirv: bool
+    b_magb: int
+
+
+@dataclasses.dataclass(frozen=True)
+class MagnitudeClaims:
+    """The codec's M_MAGB claims, kept apart for irreversible HT codestreams
+    as ISO/IEC 15444-4 6.4 permits."""
+
+    m_magb: int
+    htirv_m_magb: int
+
+    def applicable(self, capability: HtCapability) -> int:
+        return self.htirv_m_magb if capability.htirv else self.m_magb
 
 
 @dataclasses.dataclass(frozen=True)
@@ -210,6 +249,104 @@ def parse_args() -> argparse.Namespace:
     elif arguments.case is None:
         arguments.case = DEFAULT_CASE
     return arguments
+
+
+def b_magb_from_parameter(parameter: int) -> int:
+    """B_MAGB from Ccap15 bits 0 to 4 (ISO/IEC 15444-15 A.3.7)."""
+    if parameter == 0:
+        return 8
+    if parameter < 20:
+        return parameter + 8
+    if parameter < 31:
+        return 4 * (parameter - 19) + 27
+    return 74
+
+
+def parse_ht_capability(data: bytes) -> HtCapability:
+    """Read the Part 15 capabilities from a codestream's main header."""
+    if len(data) < 4 or int.from_bytes(data[:2], "big") != MARKER_SOC:
+        raise RunnerError("HT codestream does not begin with SOC")
+    if int.from_bytes(data[2:4], "big") != MARKER_SIZ:
+        raise RunnerError("HT codestream does not follow SOC with SIZ")
+    offset = 2
+    rsiz: int | None = None
+    ccap15: int | None = None
+    while True:
+        if offset + 2 > len(data):
+            raise RunnerError("HT codestream main header ends before SOT")
+        marker = int.from_bytes(data[offset : offset + 2], "big")
+        if marker == MARKER_SOT:
+            break
+        if offset + 4 > len(data) or marker >> 8 != 0xFF:
+            raise RunnerError("HT codestream main header has a malformed marker segment")
+        length = int.from_bytes(data[offset + 2 : offset + 4], "big")
+        body = data[offset + 4 : offset + 2 + length]
+        if length < 2 or len(body) != length - 2:
+            raise RunnerError("HT codestream main header has a truncated marker segment")
+        if marker == MARKER_SIZ:
+            if rsiz is not None or len(body) < 2:
+                raise RunnerError("HT codestream main header has a malformed SIZ")
+            rsiz = int.from_bytes(body[:2], "big")
+        elif marker == MARKER_CAP:
+            if ccap15 is not None or len(body) < 4:
+                raise RunnerError("HT codestream main header has a malformed CAP")
+            pcap = int.from_bytes(body[:4], "big")
+            if not pcap & PART15_PCAP_BIT or len(body) != 4 + 2 * pcap.bit_count():
+                raise RunnerError("HT codestream CAP does not declare Part 15 capabilities")
+            # Ccap entries follow in increasing Part order, that is from the
+            # most significant Pcap bit down.
+            index = (pcap & ~((PART15_PCAP_BIT << 1) - 1)).bit_count()
+            ccap15 = int.from_bytes(body[4 + 2 * index : 6 + 2 * index], "big")
+        offset += 2 + length
+    if rsiz is None or not rsiz & RSIZ_CAPABILITIES or ccap15 is None:
+        raise RunnerError("HT codestream main header lacks a signalled CAP marker")
+    return HtCapability(
+        htirv=bool(ccap15 & 0x20), b_magb=b_magb_from_parameter(ccap15 & 0x1F)
+    )
+
+
+def read_ht_capability(path: Path) -> HtCapability:
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        raise RunnerError(f"cannot read HT codestream: {error}") from error
+    return parse_ht_capability(data)
+
+
+def parse_magnitude_claims(claim: dict[str, Any]) -> MagnitudeClaims:
+    return MagnitudeClaims(
+        m_magb=non_negative_int(claim.get("m_magb"), "M_MAGB claim", MAXIMUM_M_MAGB),
+        htirv_m_magb=non_negative_int(
+            claim.get("htirv_m_magb"), "HTIRV M_MAGB claim", MAXIMUM_M_MAGB
+        ),
+    )
+
+
+def load_magnitude_claims(path: Path) -> MagnitudeClaims:
+    claim = common.load_toml(path).get("decoded_pixel_qualification")
+    if not isinstance(claim, dict):
+        raise RunnerError("lock lacks the decoded-pixel qualification claim")
+    return parse_magnitude_claims(claim)
+
+
+def require_magnitude_claim(
+    case: ComparisonCase, capability: HtCapability, claims: MagnitudeClaims
+) -> None:
+    """Refuse an HTJ2K comparison that the codec's M_MAGB claim does not cover."""
+    if case.b_magb is None or case.minimum_m_magb is None:
+        raise RunnerError(f"{case.id} lacks its catalogued magnitude bounds")
+    if capability.b_magb != case.b_magb:
+        raise RunnerError(
+            f"{case.id} CAP states B_MAGB {capability.b_magb}, "
+            f"but the catalogue records {case.b_magb}"
+        )
+    claim = claims.applicable(capability)
+    if claim < max(case.b_magb, case.minimum_m_magb):
+        kind = "HTIRV" if capability.htirv else "reversible HT"
+        raise RunnerError(
+            f"{case.id} needs M_MAGB {max(case.b_magb, case.minimum_m_magb)}, "
+            f"above the {kind} claim {claim}"
+        )
 
 
 def non_negative_int(value: object, label: str, maximum: int | None = None) -> int:
@@ -470,6 +607,16 @@ def comparison_from_record(
         raise RunnerError("a Class 0 comparison compares only the first codestream component")
     if compliance_class in ALL_COMPONENT_CLASSES and output_window:
         raise RunnerError(f"a Class {compliance_class} comparison covers whole components")
+    magnitude = {
+        key: record[key] for key in ("b_magb", "minimum_m_magb") if key in record
+    }
+    if decoder == "HTJ2K":
+        if set(magnitude) != {"b_magb", "minimum_m_magb"}:
+            raise RunnerError("an HTJ2K comparison declares B_MAGB and minimum M_MAGB")
+        for key, value in magnitude.items():
+            magnitude[key] = non_negative_int(value, key, MAXIMUM_M_MAGB)
+    elif magnitude:
+        raise RunnerError("only HTJ2K comparisons declare magnitude bounds")
     comparison = ComparisonCase(
         id=comparison_id,
         input=input_path,
@@ -492,6 +639,7 @@ def comparison_from_record(
         compliance_class=compliance_class,
         profile=profile,
         decoder=decoder,
+        **magnitude,
     )
     scale = 1 << comparison.resolution_reduction
     for value, label in (
@@ -714,6 +862,18 @@ def execute(arguments: argparse.Namespace) -> int:
         )
     pack_root = (arguments.pack_root or default_root).resolve()
     asset_count, byte_count = common.verify_materialisation(pack_root, pack, inventory, lock)
+    ht_cases = [
+        case
+        for selection in selections
+        for case in selection.alternatives
+        if case.decoder == "HTJ2K"
+    ]
+    if ht_cases:
+        claims = load_magnitude_claims(arguments.lock.resolve())
+        for case in ht_cases:
+            require_magnitude_claim(
+                case, read_ht_capability(pack_root / case.input), claims
+            )
     codec_identity = common.inspect_codec_identity(arguments.codec, arguments.unbound_codec)
     print(
         f"verified catalogue {lock.catalogue_commit}; suite {lock.suite_id} "

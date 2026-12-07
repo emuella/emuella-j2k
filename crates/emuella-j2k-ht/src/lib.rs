@@ -32,7 +32,7 @@ use openjph_decoder::cleanup_bitplane_from_missing_msbs;
 pub use block_encoder::{HtCleanupEncodeError, HtCleanupEncodedBlock, encode_ht_cleanup_block};
 pub use code_block::{
     HT_SET_MAX_MAGNITUDE_BITPLANES, HtSetDecodeError, HtSetDecodeErrorKind, HtSetDecodeRequest,
-    HtSetScratch, decode_ht_set,
+    HtSetScratch, decode_ht_set, validate_ht_refinement_segment,
 };
 
 pub use ht_vlc_tables::{

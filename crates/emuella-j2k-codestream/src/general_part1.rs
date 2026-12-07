@@ -971,6 +971,16 @@ fn validate_tile_coding_style(
         (Some(Part15CodeBlockMode::HtDeclared | Part15CodeBlockMode::Mixed), 0x00) | (None, _) => {
             true
         }
+        // With bit 6 clear the value keeps its Part 1 meaning (A.4), in
+        // which bit 7 is reserved (ISO/IEC 15444-1 Table A.19, PDF page 49),
+        // so no population admits it.
+        (Some(_), 0x80) => {
+            return Err(invalid(
+                None,
+                Some(Marker::Cod),
+                "SPcod/SPcoc sets bit 7 without bit 6",
+            ));
+        }
         (Some(_), _) => {
             return Err(general_unsupported(
                 Some(Marker::Cod),
@@ -2693,11 +2703,14 @@ fn decode_ht_code_block(
     // SigProp and MagRef passes that lie below the least significant
     // bit-plane refine nothing, so only the Cleanup pass is decoded (Z_blk
     // = 1); a decoder may stop after any coding pass (ISO/IEC 15444-1
-    // B.10.4).
+    // B.10.4). The skipped refinement bytes must still meet the segment
+    // constraints of ISO/IEC 15444-15 7.1.1, so damage there fails closed.
     let (refinement, coding_passes) = if set.coding_passes > 1
         && u16::from(set.missing_most_significant_bitplanes) + 2 > u16::from(magnitude_bitplanes)
         && set.missing_most_significant_bitplanes < magnitude_bitplanes
     {
+        ht::validate_ht_refinement_segment(refinement)
+            .map_err(|error| invalid(None, None, error.message))?;
         (&refinement[..0], 1)
     } else {
         (refinement, set.coding_passes)
@@ -6793,12 +6806,17 @@ mod tests {
 
         // HTDECLARED with a mixed style, HTONLY with a classic style and
         // mixed styles with reserved bits contradict Part 15 (clauses A.3.2
-        // and A.4, PDF pages 36–38).
+        // and A.4, PDF pages 36–38), as does bit 7 without bit 6, which is
+        // reserved in Part 1 (ISO/IEC 15444-1 Table A.19, PDF page 49).
         for (ccap, style) in [
             (HTDECLARED, MIXED),
             (0, 0),
             (0, MIXED | 0x01),
             (0, MIXED | 0x04),
+            (0, 0x80),
+            (HTDECLARED, 0x80),
+            (MIXED_POPULATION, 0x80),
+            (MIXED_POPULATION, 0x88),
         ] {
             let mut declared = with_ccap15(&bytes, ccap | 19);
             declared[cod + 12] = style;
@@ -6946,6 +6964,14 @@ mod tests {
             decode(&refined, vec![set(0, len + 2, 3, missing)]).unwrap(),
             coefficients
         );
+        // Skipped refinement bytes still meet ISO/IEC 15444-15 7.1.1.
+        for damaged in [&[0x12_u8, 0xff][..], &[0xff, 0x90], &[0; 2047]] {
+            let refined = [&cleanup[..], damaged].concat();
+            assert!(matches!(
+                decode(&refined, vec![set(0, refined.len(), 3, missing)]),
+                Err(CodestreamError::InvalidMarker { .. })
+            ));
+        }
         // A later set below the least significant bit-plane yields to the
         // earlier set.
         let repeated = [&cleanup[..], &cleanup[..]].concat();

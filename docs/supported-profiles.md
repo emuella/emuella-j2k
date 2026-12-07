@@ -69,11 +69,15 @@ not widen the supported operation table above. Decoded-pixel conformance
 is claimed for the Part 4 (ISO/IEC 15444-4:2024) J2K records of Class 0
 Profile 0 (16 records), Class 0 Profile 1 (7 records), Class 1 Profile 0
 (35 records), Class 1 Profile 1 (17 records) and the three J2K records of
-Class 1HF Profile 1, on suite revision 23 at the codec and catalogue
+Class 1HF Profile 1, on suite revision 25 at the codec and catalogue
 revisions the [Part 1 J2K class results](testing.md#part-1-j2k-class-results)
 name. The P1.04 choice group passes through its three-level reduced
 alternative at the P4 increment 1 revisions, and the P0.03, P0.15 and P1.04
 choice groups pass through their full-resolution windowed alternatives on the
-general Part 1 path at the P4 increment 2 revisions. HTJ2K records are not
-claimed; general HTONLY decoding rests on project-authored tests until it is
-qualified.
+general Part 1 path at the P4 increment 2 revisions. The HTJ2K claim is the
+DS0 Profile 0 Class 0 derived set, HTONLY, at `M_MAGB` 27 for reversible
+codestreams and 26 for HTIRV ones, on suite revision 25
+([bounded DS0 result](testing.md#bounded-ds0-result)). The three HTJ2K Class
+1HF `hifi_ht1_02` records also pass within their limits. DS0 Class 1, DS1 and
+`HTMIX` are not claimed while some of their points are refused
+([per-point results](testing.md#unclaimed-revision-25-derived-sets)).
