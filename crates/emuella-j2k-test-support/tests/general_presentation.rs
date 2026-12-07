@@ -760,3 +760,27 @@ fn damaged_general_inputs_fail_closed() {
         );
     }
 }
+
+#[test]
+fn signed_enumerated_colour_is_refused() {
+    // Enumerated sRGB and greyscale carry unsigned values only (I.5.3.3,
+    // Table I.10): signed components used directly have no rendering, while
+    // the same raw codestream renders its signed samples as stored.
+    let rgb = [
+        component(16, true, 32),
+        component(16, true, 33),
+        component(16, true, 34),
+    ];
+    let codestream = encode(&spec(), &rgb);
+    let input = jp2(&codestream, &rgb.iter().collect::<Vec<_>>(), 16, &[]);
+    assert!(matches!(
+        inspect(&input, &InspectOptions::default()).unwrap().support,
+        SupportStatus::Unsupported { .. }
+    ));
+    refused(&input, UnsupportedFeature::ColorModel);
+    renders(
+        &codestream,
+        ColorModel::Rgb,
+        &[direct(&rgb[0]), direct(&rgb[1]), direct(&rgb[2])],
+    );
+}

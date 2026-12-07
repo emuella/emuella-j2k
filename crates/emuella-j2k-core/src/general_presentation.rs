@@ -306,6 +306,16 @@ fn resolve_jp2(
         .into_iter()
         .map(|channel| jp2_output(parsed, channels[channel], palette))
         .collect::<Result<Vec<_>>>()?;
+    // Enumerated greyscale and sRGB carry unsigned channel values only
+    // (I.5.3.3, Table I.10). The container already rejects signed mapped or
+    // defined colour and opacity channels; a signed component used directly
+    // without those boxes has no rendered meaning either.
+    if outputs.iter().any(|output| output.format.signed) {
+        return Err(unsupported(
+            UnsupportedFeature::ColorModel,
+            "enumerated greyscale and sRGB render unsigned channel values only; request component mode for signed components",
+        ));
+    }
     Ok((outputs, color_model))
 }
 
@@ -494,11 +504,14 @@ impl<'a> Plan<'a> {
                     message: "general rendered reconstruction disagrees with the image grid".into(),
                 });
             }
-            let plane = match &output.table {
-                None => native.clone(),
+            let bytes = output.format.bytes_per_sample();
+            let mut plane = Vec::new();
+            plane
+                .try_reserve_exact(pixels.checked_mul(bytes).ok_or_else(sample_size_overflow)?)
+                .map_err(|_| sample_size_overflow())?;
+            match &output.table {
+                None => plane.extend_from_slice(native),
                 Some(table) => {
-                    let bytes = output.format.bytes_per_sample();
-                    let mut plane = Vec::with_capacity(pixels * bytes);
                     for sample in native.chunks_exact(native_bytes) {
                         let index = native_value(sample, component.signed);
                         let value = usize::try_from(index)
@@ -511,9 +524,8 @@ impl<'a> Plan<'a> {
                             })?;
                         plane.extend_from_slice(&value.to_le_bytes()[..bytes]);
                     }
-                    plane
                 }
-            };
+            }
             planes.push(plane);
         }
         let shape = self.shape(options.target_layout);

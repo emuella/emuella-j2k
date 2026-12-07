@@ -872,17 +872,17 @@ fn signed_result_validity_does_not_change_direct_native_admission() {
         input
     }
     let plain = signed(1, 17, &[]);
-    // Existing direct/native metadata admission remains unchanged. The
-    // general presentation returns the signed samples as stored; empty
-    // packets reconstruct zero.
+    // Existing direct/native metadata admission remains unchanged; signed
+    // values have no enumerated greyscale rendering (I.5.3.3, Table I.10),
+    // so the general presentation keeps the rendered refusal.
     inspect(&plain, &InspectOptions::default()).unwrap();
-    let (image, route) = decode_with_route(&plain, &DecodeOptions::default()).unwrap();
-    assert_eq!(route, DecodeRoute::GeneralPart1);
-    assert_eq!(
-        (image.info.sample_format, image.info.color_model),
-        (SampleFormat::new(8, true).unwrap(), ColorModel::Grayscale)
-    );
-    assert_eq!(image.data, ImageData::Planes(vec![vec![0; 15]]));
+    assert!(matches!(
+        decode(&plain, &DecodeOptions::default()),
+        Err(J2kError::Unsupported {
+            feature: UnsupportedFeature::ColorModel,
+            ..
+        })
+    ));
     let direct = signed(
         1,
         17,

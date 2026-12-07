@@ -3855,12 +3855,20 @@ mod jp2_header_validation_tests {
             jph,
         ];
         rejected.extend(indirect_inputs);
+        // Enumerated greyscale carries unsigned values only (I.5.3.3), so
+        // the general presentation refuses the signed neighbour too.
+        assert!(matches!(
+            decode(&signed, &DecodeOptions::default()),
+            Err(J2kError::Unsupported {
+                feature: UnsupportedFeature::ColorModel,
+                ..
+            })
+        ));
+        rejected.push(signed);
         // Neighbours whose codestream the general Part 1 path admits render
         // their one component as greyscale through the general presentation,
-        // at its own precision and signedness, under the first colour
-        // specification.
+        // at its own precision, under the first colour specification.
         for input in [
-            signed,
             precision_17,
             zero_registered,
             nonzero_origin,

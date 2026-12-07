@@ -83,8 +83,8 @@ valid unsupported mechanisms return `Unsupported`.
 This resulting-channel validation deliberately applies at the optional
 presentation boundary. It does not tighten the pre-existing direct/native
 container-admission contract: direct signed JP2 without optional presentation
-remains inspectable, and renders through the general presentation below when
-the general Part 1 path admits its codestream. Signed native palette
+remains inspectable with its previous rendered rejection, because enumerated
+greyscale and sRGB carry unsigned channel values only. Signed native palette
 indices can still describe unsigned resulting channels, but lie outside this
 package's native profile. Native component decode never applies mapping,
 channel ordering, palette expansion or alpha; existing native support outside
@@ -123,14 +123,14 @@ it admits. `decode`, `decode_shape`, `decode_into` and
 |---|---|
 | Raw codestream | One component renders as greyscale and three as RGB; other counts are `Unsupported` (`ColorModel`) |
 | Colour | The first `colr` governs (I.5.3.3); enumerated greyscale or sRGB, otherwise `Unsupported` (`ColorModel`) |
-| Components | Any count, precision and sign the general path admits, including JP2 files whose components differ (`ihdr` with `bpcc`) |
+| Components | Any count and precision the general path admits, including JP2 files whose components differ (`ihdr` with `bpcc`); signed values only on raw codestreams, palette indices and auxiliary channels |
 | Palette | Any table the container admits; columns of 1–32 bits render, wider columns are `Unsupported` |
 | Channels | Mapping and definitions select colour order; auxiliary channels (`Typ` 65535) are left out |
 | Opacity | One channel for the whole image, or one shared identically by every colour: `Rgba`, or `RgbaPremultiplied` for `Typ` 2 |
 | Samples | Each channel in its own format: one byte up to 8 bits, otherwise little-endian whole bytes, sign-extended; values as stored |
 | Grid | Unit-sampled channels with zero or absent component registration (A.9.1) |
 | Layout | Planar for any formats; interleaved and caller-owned output need one format across the channels |
-| Limits | The caller's `max_output_samples` bounds width × height × rendered channels before reconstruction |
+| Limits | The caller's `max_output_samples` bounds width × height × the larger of the codestream component count and the rendered channel count, before reconstruction; output planes are reserved fallibly |
 
 Values are returned as decoded or as the palette stores them: no level shift,
 colour conversion, premultiplication or unpremultiplication is applied, and
@@ -140,10 +140,14 @@ channel's. With formats that differ, interleaved output and caller-owned
 targets return `Unsupported` (`ComponentLayout`) before any caller byte is
 written.
 
-The container's resulting-channel validation above still applies, so signed
-colour and opacity channels in mapped or channel-defined greyscale and sRGB
-files remain `InvalidInput`; signed palette indices and signed auxiliary
-channels are admitted. Opacity with no colour association, colour-specific
+Enumerated greyscale and sRGB carry unsigned channel values only (I.5.3.3,
+Table I.10, PDF page 173). The container's resulting-channel validation above
+still applies, so signed colour and opacity channels in mapped or
+channel-defined greyscale and sRGB files remain `InvalidInput`; a signed
+component rendered directly without those boxes returns `Unsupported`
+(`ColorModel`). Signed palette indices and signed auxiliary channels are
+admitted, and raw codestreams, which carry no colour specification, render
+signed components as stored. Opacity with no colour association, colour-specific
 opacity that differs between colours and out-of-table palette indices return
 `Unsupported` (`ContainerBox`). Subsampled channels and nonzero component
 registration return `Unsupported` (`ComponentLayout`); no resampling is
