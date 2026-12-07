@@ -127,6 +127,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::ContainerInfo
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ContainerInfo
 #[non_exhaustive] pub struct emuella_j2k::DecodeLimits
 pub emuella_j2k::DecodeLimits::max_output_samples: u64
+pub emuella_j2k::DecodeLimits::max_threads: usize
 impl core::clone::Clone for emuella_j2k::DecodeLimits
 impl core::cmp::Eq for emuella_j2k::DecodeLimits
 impl core::cmp::PartialEq for emuella_j2k::DecodeLimits
@@ -139,7 +140,9 @@ impl core::marker::Unpin for emuella_j2k::DecodeLimits
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DecodeLimits
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::DecodeLimits
 pub const emuella_j2k::DecodeLimits::BUILT_IN_MAX_OUTPUT_SAMPLES: u64 = _
+pub const emuella_j2k::DecodeLimits::BUILT_IN_MAX_THREADS: usize = 64
 pub fn emuella_j2k::DecodeLimits::with_max_output_samples(self, max_output_samples: u64) -> Self
+pub fn emuella_j2k::DecodeLimits::with_max_threads(self, max_threads: usize) -> Self
 pub enum emuella_j2k::DecodeMode
 emuella_j2k::DecodeMode::Rendered
 emuella_j2k::DecodeMode::Components
@@ -421,6 +424,7 @@ pub emuella_j2k::J2kError::LimitExceeded::requested: u64
 pub emuella_j2k::J2kError::LimitExceeded::maximum: u64
 emuella_j2k::J2kError::InternalInvariant
 pub emuella_j2k::J2kError::InternalInvariant::message: alloc::string::String
+emuella_j2k::J2kError::Cancelled
 impl core::clone::Clone for emuella_j2k::J2kError
 impl core::cmp::Eq for emuella_j2k::J2kError
 impl core::cmp::PartialEq for emuella_j2k::J2kError
@@ -800,6 +804,23 @@ impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::SliceSource<'a
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::SliceSource<'a>
 impl<'a> pub const fn emuella_j2k::SliceSource<'a>::as_slice(&self) -> &'a [u8]
 impl<'a> pub const fn emuella_j2k::SliceSource<'a>::new(bytes: &'a [u8]) -> Self
+pub struct emuella_j2k::SourceDecoder<S>
+emuella_j2k::SourceDecoder::0: private
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceDecoder<S>::component_info(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::ComponentInfo>>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceDecoder<S>::decode(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceDecoder<S>::decode_into(&self, options: &emuella_j2k::PartialDecodeOptions, target: &mut emuella_j2k::ImageViewMut<'_>) -> emuella_j2k::Result<()>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceDecoder<S>::decode_into_with_stop(&self, options: &emuella_j2k::PartialDecodeOptions, target: &mut emuella_j2k::ImageViewMut<'_>, stop: &core::sync::atomic::AtomicBool) -> emuella_j2k::Result<()>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceDecoder<S>::decode_with_stop(&self, options: &emuella_j2k::PartialDecodeOptions, stop: &core::sync::atomic::AtomicBool) -> emuella_j2k::Result<emuella_j2k::Image>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceDecoder<S>::header_bytes(&self) -> usize
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceDecoder<S>::info(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::ImageInfo>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceDecoder<S>::open(source: S) -> emuella_j2k::Result<Self>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceDecoder<S>::open_with_limits(source: S, limits: emuella_j2k::Part1SourceIndexLimits) -> emuella_j2k::Result<Self>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceDecoder<S>::source(&self) -> &S
+impl<S> core::marker::Send for emuella_j2k::SourceDecoder<S> where S: core::marker::Send
+impl<S> core::marker::Sync for emuella_j2k::SourceDecoder<S> where S: core::marker::Sync
+impl<S> core::marker::Unpin for emuella_j2k::SourceDecoder<S> where S: core::marker::Unpin
+impl<S> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::SourceDecoder<S> where S: core::panic::unwind_safe::RefUnwindSafe
+impl<S> core::panic::unwind_safe::UnwindSafe for emuella_j2k::SourceDecoder<S> where S: core::panic::unwind_safe::UnwindSafe
 #[non_exhaustive] pub struct emuella_j2k::SourceError
 pub emuella_j2k::SourceError::kind: emuella_j2k::SourceErrorKind
 pub emuella_j2k::SourceError::offset: u64

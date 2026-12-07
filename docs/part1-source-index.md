@@ -25,6 +25,12 @@ Different windows reuse the same index; packet plans and decoded pixels are not
 cached. Source bytes and length must remain stable for the whole index lifetime.
 A prepared plan borrows the index and cannot outlive its source binding.
 
+`SourceDecoder<S>` reuses this scanner in a general mode for the
+[general Part 1 path](general-part1-decode.md#open-once-source-cancellation-and-threading):
+it admits a final tile-part whose Psot is zero when it runs to the EOC that
+ends the source, and omits the strict-native origin checks. The index itself
+keeps its existing checks.
+
 ## Resource and failure contract
 
 Construction enforces all three caller-selected ceilings before the corresponding

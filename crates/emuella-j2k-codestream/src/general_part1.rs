@@ -34,6 +34,7 @@
 //! B.12.1.4, page 97).
 
 use super::*;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(test)]
 std::thread_local! {
@@ -75,7 +76,7 @@ const MAX_CLASSIC_MAGNITUDE_BITPLANES: u8 = 30;
 /// are resolved again when it is decoded, so admission keeps no per-component
 /// state for every tile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct GeneralPart1Tile {
+pub(crate) struct GeneralPart1Tile {
     rect: TileRect,
     /// COD selects a multiple component transform for the tile.
     component_transform: bool,
@@ -313,7 +314,136 @@ pub struct GeneralPart1Request<'a> {
     pub region: Option<ReferenceGridRect>,
 }
 
+/// Execution controls for a general Part 1 decode: a caller's stop flag and
+/// a thread budget. The default never stops and decodes on the calling
+/// thread.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct GeneralPart1Control<'a> {
+    /// Read before each tile and each code-block the decode reconstructs.
+    /// Once it reads `true` the decode stops and returns `Ok(None)`; nothing
+    /// it had reconstructed is returned.
+    pub stop: Option<&'a AtomicBool>,
+    /// The most threads that decode tiles at once. Zero and one decode on the
+    /// calling thread; without the `std` feature every decode does. Tiles
+    /// are independent (B.3), so the output does not depend on this value.
+    pub threads: usize,
+}
+
+impl<'a> GeneralPart1Control<'a> {
+    /// Returns this control with `stop` set.
+    #[must_use]
+    pub fn with_stop(mut self, stop: &'a AtomicBool) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+
+    /// Returns this control with `threads` replaced.
+    #[must_use]
+    pub fn with_threads(mut self, threads: usize) -> Self {
+        self.threads = threads;
+        self
+    }
+}
+
+/// A caller's stop flag and whether a check found it set. A check that finds
+/// it set fails with an error that is never returned: the decode reports
+/// that it stopped instead, even if the caller clears the flag again.
+pub(crate) struct Stop<'a> {
+    flag: Option<&'a AtomicBool>,
+    observed: AtomicBool,
+}
+
+impl<'a> Stop<'a> {
+    pub(crate) fn new(flag: Option<&'a AtomicBool>) -> Self {
+        Self {
+            flag,
+            observed: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn check(&self) -> Result<()> {
+        if self.flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            self.observed.store(true, Ordering::Relaxed);
+            return Err(general_unsupported(
+                None,
+                UnsupportedConstruct::PacketDecode,
+                "the general Part 1 decode was stopped",
+            ));
+        }
+        Ok(())
+    }
+
+    fn observed(&self) -> bool {
+        self.observed.load(Ordering::Relaxed)
+    }
+}
+
+/// Where a decode reads tile-part payloads: from the codestream bytes, or
+/// from the positioned source of a [`crate::GeneralPart1Source`] whose
+/// compact header bytes stand in for the codestream.
+#[derive(Clone, Copy)]
+pub(crate) enum TilePayloads<'a> {
+    Input,
+    Source {
+        source: &'a dyn source::CodestreamSource,
+        /// Each tile's tile-part payloads in codestream order.
+        spans: &'a BTreeMap<u16, Vec<SourcePayloadSpan>>,
+    },
+}
+
+/// Decode a codestream admitted by [`plan_general_part1_codestream`] from the
+/// same `input` and `codestream`, as [`decode_general_part1_request`] does,
+/// under `control`. Returns `Ok(None)` when the stop flag was found set.
+pub fn decode_general_part1_controlled(
+    input: &[u8],
+    codestream: &Codestream,
+    admission: &GeneralPart1Admission,
+    request: GeneralPart1Request<'_>,
+    control: GeneralPart1Control<'_>,
+) -> Result<Option<DecodedImage>> {
+    check_admission_owner(input, codestream, admission)?;
+    decode_admitted_controlled(
+        input,
+        codestream,
+        &admission.tiles,
+        request,
+        TilePayloads::Input,
+        control,
+    )
+}
+
+/// [`decode_admitted`] under `control`, reporting a stop as `Ok(None)`.
+pub(crate) fn decode_admitted_controlled(
+    input: &[u8],
+    codestream: &Codestream,
+    tiles: &[GeneralPart1Tile],
+    request: GeneralPart1Request<'_>,
+    payloads: TilePayloads<'_>,
+    control: GeneralPart1Control<'_>,
+) -> Result<Option<DecodedImage>> {
+    let stop = Stop::new(control.stop);
+    match decode_admitted(
+        input,
+        codestream,
+        tiles,
+        request,
+        payloads,
+        &stop,
+        control.threads,
+    ) {
+        Ok(image) => Ok(Some(image)),
+        Err(_) if stop.observed() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 impl GeneralPart1Admission {
+    /// The admitted tiles, for decodes of an admitted source.
+    pub(crate) fn admitted_tiles(&self) -> &[GeneralPart1Tile] {
+        &self.tiles
+    }
+
     /// True when some tile's COD selects a multiple component transform.
     pub fn component_transform(&self) -> bool {
         self.tiles.iter().any(|tile| tile.component_transform)
@@ -351,7 +481,15 @@ pub fn decode_general_part1_request(
     request: GeneralPart1Request<'_>,
 ) -> Result<DecodedImage> {
     check_admission_owner(input, codestream, admission)?;
-    decode_admitted(input, codestream, &admission.tiles, request)
+    decode_admitted(
+        input,
+        codestream,
+        &admission.tiles,
+        request,
+        TilePayloads::Input,
+        &Stop::new(None),
+        1,
+    )
 }
 
 /// The fewest decomposition levels among the tile-components `request`
@@ -459,6 +597,9 @@ pub fn decode_general_part1(
             max_layers,
             ..GeneralPart1Request::default()
         },
+        TilePayloads::Input,
+        &Stop::new(None),
+        1,
     )
 }
 
@@ -1334,6 +1475,9 @@ fn decode_admitted(
     codestream: &Codestream,
     tiles: &[GeneralPart1Tile],
     request: GeneralPart1Request<'_>,
+    payloads: TilePayloads<'_>,
+    stop: &Stop<'_>,
+    threads: usize,
 ) -> Result<DecodedImage> {
     let siz = &codestream.siz;
     let discard_levels = request.discard_levels;
@@ -1404,9 +1548,7 @@ fn decode_admitted(
         strides.push(usize::try_from(width).map_err(|_| CodestreamError::SizeOverflow)?);
     }
 
-    let scope = CodestreamPacketScope::new(input, codestream, None);
-    for tile in &needed {
-        let tile_samples = decode_tile(&scope, *tile, &selected, request, region)?;
+    let stitch = |tile: GeneralPart1Tile, tile_samples: Vec<(u16, Vec<u8>)>| -> Result<()> {
         for (((index, plane), stride), window) in
             outputs.iter().zip(&mut planes).zip(&strides).zip(&windows)
         {
@@ -1428,7 +1570,18 @@ fn decode_admitted(
             };
             stitch_tile_sample_plane(plane, *stride, sample_bytes(component), placement, samples)?;
         }
-    }
+        Ok(())
+    };
+    let tile_decode = TileDecode {
+        input,
+        codestream,
+        payloads,
+        stop,
+        selected: &selected,
+        request,
+        region,
+    };
+    tile_decode.run(&needed, threads, stitch)?;
 
     let mut planes: Vec<Option<Vec<u8>>> = planes.into_iter().map(Some).collect();
     let mut decoded = Vec::new();
@@ -1661,8 +1814,198 @@ fn sample_bytes(component: &ComponentParameters) -> usize {
 /// component at the requested resolution inside `region`'s projection, in
 /// the order [`ReducedWindow::placement`] places them. Each component keeps
 /// its own effective coding style, quantisation and Maxshift value.
+/// What every tile of one request shares, so that tiles can be decoded on
+/// several threads.
+#[derive(Clone, Copy)]
+struct TileDecode<'a> {
+    input: &'a [u8],
+    codestream: &'a Codestream,
+    payloads: TilePayloads<'a>,
+    stop: &'a Stop<'a>,
+    selected: &'a [u16],
+    request: GeneralPart1Request<'a>,
+    region: ReferenceGridRect,
+}
+
+impl TileDecode<'_> {
+    /// Decode `tiles` and hand each tile's samples to `stitch`, on up to
+    /// `threads` threads. Each tile's samples are independent of the other
+    /// tiles (B.3) and every stitch writes its own tile's samples, so the
+    /// output does not depend on the thread count. The error returned is the
+    /// one the serial decode would return: that of the first failing tile in
+    /// `tiles` order.
+    fn run(
+        self,
+        tiles: &[GeneralPart1Tile],
+        threads: usize,
+        mut stitch: impl FnMut(GeneralPart1Tile, Vec<(u16, Vec<u8>)>) -> Result<()> + Send,
+    ) -> Result<()> {
+        #[cfg(feature = "std")]
+        if threads > 1 && tiles.len() > 1 {
+            return self.run_threaded(tiles, threads, stitch);
+        }
+        #[cfg(not(feature = "std"))]
+        let _ = threads;
+        let scope = CodestreamPacketScope::new(self.input, self.codestream, None);
+        for tile in tiles {
+            self.stop.check()?;
+            stitch(*tile, self.tile(&scope, *tile)?)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "std")]
+    fn run_threaded(
+        self,
+        tiles: &[GeneralPart1Tile],
+        threads: usize,
+        stitch: impl FnMut(GeneralPart1Tile, Vec<(u16, Vec<u8>)>) -> Result<()> + Send,
+    ) -> Result<()> {
+        use core::sync::atomic::AtomicUsize;
+        use std::sync::{Mutex, PoisonError};
+
+        let stitch = Mutex::new(stitch);
+        // Tiles are taken in order. After a failure no worker takes a tile
+        // beyond the earliest failing one, but every tile before it is still
+        // decoded, so the earliest failure in `tiles` order is the one found.
+        let next = AtomicUsize::new(0);
+        let earliest_failure = AtomicUsize::new(usize::MAX);
+        let failure = Mutex::new(None::<(usize, CodestreamError)>);
+        std::thread::scope(|workers| {
+            for _ in 0..threads.min(tiles.len()) {
+                workers.spawn(|| {
+                    let scope = CodestreamPacketScope::new(self.input, self.codestream, None);
+                    loop {
+                        let position = next.fetch_add(1, Ordering::SeqCst);
+                        if position >= tiles.len()
+                            || position > earliest_failure.load(Ordering::SeqCst)
+                        {
+                            break;
+                        }
+                        let tile = tiles[position];
+                        let result = self
+                            .stop
+                            .check()
+                            .and_then(|()| self.tile(&scope, tile))
+                            .and_then(|samples| {
+                                (stitch.lock().unwrap_or_else(PoisonError::into_inner))(
+                                    tile, samples,
+                                )
+                            });
+                        if let Err(error) = result {
+                            let mut failure =
+                                failure.lock().unwrap_or_else(PoisonError::into_inner);
+                            if failure
+                                .as_ref()
+                                .is_none_or(|(earliest, _)| position < *earliest)
+                            {
+                                *failure = Some((position, error));
+                            }
+                            earliest_failure.fetch_min(position, Ordering::SeqCst);
+                        }
+                    }
+                });
+            }
+        });
+        match failure.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            Some((_, error)) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn tile(
+        &self,
+        scope: &CodestreamPacketScope<'_>,
+        tile: GeneralPart1Tile,
+    ) -> Result<Vec<(u16, Vec<u8>)>> {
+        decode_tile(
+            scope,
+            self.payloads,
+            self.stop,
+            tile,
+            self.selected,
+            self.request,
+            self.region,
+        )
+    }
+}
+
+/// One tile's tile-part payloads read from a positioned source, joined in
+/// codestream order.
+struct SourceTilePayload {
+    bytes: Vec<u8>,
+    /// The end of each tile-part's payload in `bytes`.
+    ends: Vec<usize>,
+}
+
+impl SourceTilePayload {
+    /// Read the tile-part payloads of `tile_index`. They must match the
+    /// tile's retained tile-parts in `scope`, in number and length.
+    fn read(
+        scope: &CodestreamPacketScope<'_>,
+        source: &dyn source::CodestreamSource,
+        spans: &BTreeMap<u16, Vec<SourcePayloadSpan>>,
+        tile_index: u16,
+    ) -> Result<Self> {
+        let spans = spans
+            .get(&tile_index)
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let mut retained = scope.retained_tile_parts(tile_index);
+        for span in spans {
+            if retained.next().map(|tile_part| tile_part.payload_len) != Some(Some(span.len)) {
+                return Err(CodestreamError::SizeOverflow);
+            }
+        }
+        if retained.next().is_some() {
+            return Err(CodestreamError::SizeOverflow);
+        }
+        let len = spans
+            .iter()
+            .try_fold(0_usize, |len, span| len.checked_add(span.len))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        bytes.resize(len, 0);
+        let mut ends = Vec::new();
+        ends.try_reserve_exact(spans.len())
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        let mut start = 0_usize;
+        for span in spans {
+            let end = start + span.len;
+            source.read_exact_at(span.source_offset, &mut bytes[start..end])?;
+            ends.push(end);
+            start = end;
+        }
+        Ok(Self { bytes, ends })
+    }
+
+    fn payload(&self) -> TilePartPayload<'_> {
+        let mut start = 0;
+        let spans = self
+            .ends
+            .iter()
+            .map(|end| {
+                let span = TilePayloadSpan {
+                    logical_offset: start,
+                    bytes: &self.bytes[start..*end],
+                };
+                start = *end;
+                span
+            })
+            .collect();
+        TilePartPayload {
+            spans,
+            len: self.bytes.len(),
+        }
+    }
+}
+
 fn decode_tile(
     scope: &CodestreamPacketScope<'_>,
+    payloads: TilePayloads<'_>,
+    stop: &Stop<'_>,
     tile: GeneralPart1Tile,
     selected: &[u16],
     request: GeneralPart1Request<'_>,
@@ -1740,7 +2083,14 @@ fn decode_tile(
         shifts.push(maxshifts.shift(tile.rect.tile_index, *index));
     }
 
-    let payload = scope.tile_payload_spans(tile.rect)?;
+    let source_payload;
+    let payload = match payloads {
+        TilePayloads::Input => scope.tile_payload_spans(tile.rect)?,
+        TilePayloads::Source { source, spans } => {
+            source_payload = SourceTilePayload::read(scope, source, spans, tile.rect.tile_index)?;
+            source_payload.payload()
+        }
+    };
     // Components may have different decomposition levels, so no resolution
     // bound applies across the tile.
     let parsed = parse_default_precinct_packets_in_scope(
@@ -1760,6 +2110,7 @@ fn decode_tile(
         shifts: &shifts,
         windows: &windows,
         discard_levels: request.discard_levels,
+        stop,
     };
     let mut reversible = reconstruct_reversible(&payload, siz, geometry, &parsed.contributions)?;
     // A tile whose irreversible components include one above 16 bits
@@ -1894,6 +2245,8 @@ struct ComponentGeometry<'a> {
     /// Resolution levels discarded; every slot has at least this many
     /// decomposition levels.
     discard_levels: u8,
+    /// Checked before each code-block is decoded.
+    stop: &'a Stop<'a>,
 }
 
 /// The samples one slot returns and the code-blocks they need.
@@ -2393,6 +2746,7 @@ fn reconstruct_reversible(
         if !geometry.retains(slot, contribution)? {
             continue;
         }
+        geometry.stop.check()?;
         decode_code_block(
             payload,
             geometry.style(slot)?,
@@ -2514,6 +2868,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
         };
         let delta = T::delta(step, component.bits_per_sample, gain)
             .map_err(|_| invalid(None, Some(Marker::Qcd), "quantisation step is out of range"))?;
+        geometry.stop.check()?;
         decode_code_block(
             payload,
             geometry.style(slot)?,

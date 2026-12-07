@@ -17,10 +17,12 @@
 
 extern crate alloc;
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
+use core::sync::atomic::AtomicBool;
 
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_container as container;
@@ -6450,7 +6452,8 @@ pub enum UnsupportedFeature {
 /// Caller-selected resource budgets for one decode request.
 ///
 /// A budget can only lower the decoder's built-in caps: a larger value is
-/// accepted, but the built-in caps still apply. Each budget is checked from
+/// accepted, but the built-in caps still apply. [`Self::max_threads`] is the
+/// exception: it allows worker threads that the default of one does not. Each budget is checked from
 /// inspected headers and the request before decode work or output allocation
 /// begins. Start from `Default::default()`, which keeps the built-in bounds,
 /// and use the `with_<field>` setters; later releases may add budgets.
@@ -6465,12 +6468,24 @@ pub struct DecodeLimits {
     /// [`J2kError::LimitExceeded`]. Defaults to
     /// [`Self::BUILT_IN_MAX_OUTPUT_SAMPLES`].
     pub max_output_samples: u64,
+    /// Maximum threads one decode on the general Part 1 path may use,
+    /// counting the calling thread's workers: tiles are decoded in parallel
+    /// on at most this many scoped threads, and at most one per needed tile.
+    /// One, the default, decodes on the calling thread. Zero is invalid, and
+    /// values above [`Self::BUILT_IN_MAX_THREADS`] act as that cap. Threaded
+    /// output equals serial output bit for bit, and a failing threaded decode
+    /// reports the error the serial decode reports. Other routes, and builds
+    /// without the `std` feature, decode serially.
+    pub max_threads: usize,
 }
 
 impl DecodeLimits {
     /// Built-in total decode-sample cap and the default `max_output_samples`.
     /// Routes also keep their own narrower built-in per-component caps.
     pub const BUILT_IN_MAX_OUTPUT_SAMPLES: u64 = 256 * 1024 * 1024;
+
+    /// Built-in cap on [`Self::max_threads`].
+    pub const BUILT_IN_MAX_THREADS: usize = 64;
 
     /// Returns these limits with `max_output_samples` replaced.
     #[must_use]
@@ -6479,10 +6494,29 @@ impl DecodeLimits {
         self
     }
 
-    /// Validate the budget and return it only when it lowers the built-in cap.
-    /// Default and larger budgets leave the existing built-in checks in sole
-    /// charge, so default requests keep their established behaviour.
+    /// Returns these limits with `max_threads` replaced.
+    #[must_use]
+    pub fn with_max_threads(mut self, max_threads: usize) -> Self {
+        self.max_threads = max_threads;
+        self
+    }
+
+    /// The worker threads a general Part 1 decode uses.
+    fn decode_threads(&self) -> usize {
+        self.max_threads.clamp(1, Self::BUILT_IN_MAX_THREADS)
+    }
+
+    /// Validate the limits and return the output-sample budget only when it
+    /// lowers the built-in cap. Default and larger budgets leave the existing
+    /// built-in checks in sole charge, so default requests keep their
+    /// established behaviour.
     fn lowered_max_output_samples(&self) -> Result<Option<u64>> {
+        if self.max_threads == 0 {
+            return Err(J2kError::InvalidParameter {
+                parameter: "max_threads",
+                message: "maximum threads must be at least one",
+            });
+        }
         if self.max_output_samples == 0 {
             return Err(J2kError::InvalidParameter {
                 parameter: "max_output_samples",
@@ -6500,6 +6534,7 @@ impl Default for DecodeLimits {
     fn default() -> Self {
         Self {
             max_output_samples: Self::BUILT_IN_MAX_OUTPUT_SAMPLES,
+            max_threads: 1,
         }
     }
 }
@@ -7007,12 +7042,14 @@ mod option_setter_tests {
             limits,
             DecodeLimits {
                 max_output_samples: 17,
+                max_threads: 1,
             }
         );
         assert_eq!(
             DecodeLimits::default(),
             DecodeLimits {
                 max_output_samples: DecodeLimits::BUILT_IN_MAX_OUTPUT_SAMPLES,
+                max_threads: 1,
             }
         );
         assert_eq!(
@@ -7057,6 +7094,7 @@ mod option_setter_tests {
                 target_layout: ComponentLayout::Interleaved,
                 limits: DecodeLimits {
                     max_output_samples: 11,
+                    max_threads: 1,
                 },
             }
         );
@@ -7078,6 +7116,7 @@ mod option_setter_tests {
                 classify_support: false,
                 limits: DecodeLimits {
                     max_output_samples: 13,
+                    max_threads: 1,
                 },
             }
         );
@@ -7115,6 +7154,7 @@ mod option_setter_tests {
                 target_layout: ComponentLayout::Interleaved,
                 limits: DecodeLimits {
                     max_output_samples: 13,
+                    max_threads: 1,
                 },
                 component_domain: ComponentDomain::Codestream,
             }
@@ -8026,14 +8066,19 @@ fn decode_general_part1(
     };
     let indices =
         requested_codestream_component_indices(input, metadata, &options.requested_components)?;
-    let decoded = codestream::decode_general_part1_planned(
+    let decoded = codestream::decode_general_part1_controlled(
         codestream_bytes,
         &parsed,
         &admission,
-        Some(&indices),
-        options.max_quality_layers,
+        codestream::GeneralPart1Request {
+            components: Some(&indices),
+            max_layers: options.max_quality_layers,
+            ..codestream::GeneralPart1Request::default()
+        },
+        codestream::GeneralPart1Control::default().with_threads(options.limits.decode_threads()),
     )
-    .map_err(map_codestream_error)?;
+    .map_err(map_codestream_error)?
+    .ok_or(J2kError::Cancelled)?;
     let component_info =
         part1_component_info(codestream_bytes, &options.requested_components, None)?;
     decoded_baseline_to_image_with_component_info_impl(decoded, options, Some(component_info), None)
@@ -9771,6 +9816,16 @@ fn part1_component_info_at_resolution(
     discard_levels: u8,
 ) -> Result<Vec<ComponentInfo>> {
     let codestream = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
+    parsed_part1_component_info(&codestream, selection, region, discard_levels)
+}
+
+/// [`part1_component_info_at_resolution`] for a parsed codestream.
+fn parsed_part1_component_info(
+    codestream: &codestream::Codestream,
+    selection: &ComponentSelection,
+    region: Option<Region>,
+    discard_levels: u8,
+) -> Result<Vec<ComponentInfo>> {
     let image = codestream
         .siz
         .image_reference_rect()
@@ -10668,9 +10723,9 @@ fn codestream_domain_refusal() -> J2kError {
 /// A component request that the general Part 1 path serves: a region, a
 /// tile or the whole image, at full or reduced resolution, with an optional
 /// quality-layer limit.
-struct GeneralPart1Partial {
-    codestream: codestream::Codestream,
-    admission: codestream::GeneralPart1Admission,
+struct GeneralPart1Partial<'a> {
+    codestream: Cow<'a, codestream::Codestream>,
+    admission: Cow<'a, codestream::GeneralPart1Admission>,
     indices: Vec<u16>,
     discard_levels: u8,
     before_component_transform: bool,
@@ -10684,7 +10739,7 @@ struct GeneralPart1Partial {
     component_info: Vec<ComponentInfo>,
 }
 
-impl GeneralPart1Partial {
+impl GeneralPart1Partial<'_> {
     fn request(&self) -> codestream::GeneralPart1Request<'_> {
         codestream::GeneralPart1Request {
             components: Some(&self.indices),
@@ -10764,7 +10819,7 @@ fn plan_general_part1_partial(
     metadata: &Metadata,
     options: &PartialDecodeOptions,
     general: GeneralPart1Inspection,
-) -> Result<Option<GeneralPart1Partial>> {
+) -> Result<Option<GeneralPart1Partial<'static>>> {
     if !general_part1_serves_format(metadata, &general) || options.max_quality_layers == Some(0) {
         return Ok(None);
     }
@@ -10775,6 +10830,29 @@ fn plan_general_part1_partial(
         return Ok(None);
     };
     let indices = requested_codestream_component_indices(input, metadata, &options.components)?;
+    plan_admitted_general_part1_partial(
+        input,
+        Cow::Owned(parsed),
+        Cow::Owned(admission),
+        indices,
+        image,
+        options,
+    )
+    .map(Some)
+}
+
+/// Plan a request for an admitted codestream once its full-resolution
+/// image-relative area `image` and codestream component `indices` are
+/// known. `input` holds the codestream, or retained header bytes that
+/// `parsed`'s marker offsets index: only marker segments are read from it.
+fn plan_admitted_general_part1_partial<'a>(
+    input: &[u8],
+    parsed: Cow<'a, codestream::Codestream>,
+    admission: Cow<'a, codestream::GeneralPart1Admission>,
+    indices: Vec<u16>,
+    image: Region,
+    options: &PartialDecodeOptions,
+) -> Result<GeneralPart1Partial<'a>> {
     let discard_levels = match options.resolution {
         ResolutionLevel::Full => 0,
         ResolutionLevel::Reduced { discard_levels } => discard_levels,
@@ -10843,8 +10921,8 @@ fn plan_general_part1_partial(
             });
         }
     }
-    let component_info = part1_component_info_at_resolution(
-        input,
+    let component_info = parsed_part1_component_info(
+        &parsed,
         &ComponentSelection::Indices(indices.clone()),
         Some(image),
         discard_levels,
@@ -10876,7 +10954,7 @@ fn plan_general_part1_partial(
         component_decode_color_model(&options.components, count),
         options.target_layout,
     )?;
-    Ok(Some(GeneralPart1Partial {
+    Ok(GeneralPart1Partial {
         codestream: parsed,
         admission,
         indices,
@@ -10886,7 +10964,7 @@ fn plan_general_part1_partial(
         region: (!whole_image).then_some(region),
         info,
         component_info,
-    }))
+    })
 }
 
 /// Serve a partial request through the general Part 1 path, or `None` when
@@ -10907,16 +10985,28 @@ fn decode_general_part1_partial(
 /// against its planned description.
 fn decode_general_part1_plan(
     input: &[u8],
-    plan: GeneralPart1Partial,
+    plan: GeneralPart1Partial<'_>,
     options: &PartialDecodeOptions,
 ) -> Result<Image> {
-    let decoded = codestream::decode_general_part1_request(
+    let decoded = codestream::decode_general_part1_controlled(
         input,
         &plan.codestream,
         &plan.admission,
         plan.request(),
+        codestream::GeneralPart1Control::default().with_threads(options.limits.decode_threads()),
     )
-    .map_err(map_codestream_error)?;
+    .map_err(map_codestream_error)?
+    .ok_or(J2kError::Cancelled)?;
+    general_part1_plan_image(decoded, plan, options)
+}
+
+/// The image of a general Part 1 decode of `plan`, checked against its
+/// planned description.
+fn general_part1_plan_image(
+    decoded: codestream::DecodedImage,
+    plan: GeneralPart1Partial<'_>,
+    options: &PartialDecodeOptions,
+) -> Result<Image> {
     let decode_options = DecodeOptions {
         mode: DecodeMode::Components,
         requested_components: options.components.clone(),
@@ -13058,6 +13148,199 @@ impl<S: codestream::source::CodestreamSource> Part1SourceIndex<S> {
     /// Validated tile-part count.
     pub fn tile_part_count(&self) -> usize {
         self.0.tile_part_count()
+    }
+}
+
+/// An open-once decoder for a raw codestream that the general Part 1
+/// admission accepts, bound to one immutable positioned source.
+///
+/// Opening reads the main header and every tile-part header once, checks the
+/// tile-part sequence and admits the codestream to the general Part 1 path. The
+/// decoder keeps the header marker segments and the source position of every
+/// tile-part payload, but no packet data. Each request then reads only the
+/// tile-part payloads of the tiles it needs; headers are neither read nor
+/// parsed again. Source bytes and length must stay unchanged for the life of
+/// the decoder.
+///
+/// Requests take [`PartialDecodeOptions`], whose default is the whole image
+/// with every component, and are served in component mode by the general
+/// Part 1 path alone. Components follow
+/// [`PartialDecodeOptions::component_domain`]: unlike the profile-scoped
+/// routes that [`decode_partial`] keeps for compatibility, an explicit
+/// selection of component zero is a reconstructed image component unless
+/// [`ComponentDomain::Codestream`] is requested. Where [`decode_partial`]
+/// serves a raw codestream through the general path, the two agree.
+///
+/// The decoder is `Send` and `Sync` when its source is, so requests may run
+/// concurrently. [`DecodeLimits::max_threads`] lets one request decode tiles
+/// in parallel, and the `_with_stop` methods take a stop flag that cancels a
+/// request with [`J2kError::Cancelled`].
+pub struct SourceDecoder<S>(codestream::GeneralPart1Source<S>);
+
+impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
+    /// Open `source` with the default [`Part1SourceIndexLimits`].
+    pub fn open(source: S) -> Result<Self> {
+        Self::open_with_limits(source, Part1SourceIndexLimits::default())
+    }
+
+    /// Open `source`, retaining at most the header bytes, markers and
+    /// tile-parts that `limits` allow.
+    ///
+    /// A final tile-part whose Psot is zero runs to the EOC that ends the
+    /// source. A codestream the general Part 1 admission refuses returns its
+    /// typed refusal.
+    pub fn open_with_limits(source: S, limits: Part1SourceIndexLimits) -> Result<Self> {
+        codestream::GeneralPart1Source::open(source, limits)
+            .map(Self)
+            .map_err(map_codestream_error)
+    }
+
+    /// Access the immutable source, for example its read metrics.
+    pub fn source(&self) -> &S {
+        self.0.source()
+    }
+
+    /// Retained header marker bytes, excluding metadata and allocator overhead.
+    pub fn header_bytes(&self) -> usize {
+        self.0.header_bytes().len()
+    }
+
+    /// The image description [`Self::decode`] returns for `options`, without
+    /// source reads.
+    pub fn info(&self, options: &PartialDecodeOptions) -> Result<ImageInfo> {
+        self.plan(options).map(|plan| plan.info)
+    }
+
+    /// Per-component descriptors of [`Self::decode`]'s output for `options`,
+    /// without source reads.
+    pub fn component_info(&self, options: &PartialDecodeOptions) -> Result<Vec<ComponentInfo>> {
+        self.plan(options).map(|plan| plan.component_info)
+    }
+
+    /// Decode `options`, reading only the payloads of the tiles it needs.
+    pub fn decode(&self, options: &PartialDecodeOptions) -> Result<Image> {
+        self.decode_plan(self.plan(options)?, options, None)
+    }
+
+    /// [`Self::decode`] that stops with [`J2kError::Cancelled`] once `stop` is
+    /// found set. The flag is checked before each tile and each code-block.
+    pub fn decode_with_stop(
+        &self,
+        options: &PartialDecodeOptions,
+        stop: &AtomicBool,
+    ) -> Result<Image> {
+        self.decode_plan(self.plan(options)?, options, Some(stop))
+    }
+
+    /// Decode `options` into a caller-owned target, which must match
+    /// [`Self::info`] or, when planar, [`Self::component_info`].
+    pub fn decode_into(
+        &self,
+        options: &PartialDecodeOptions,
+        target: &mut ImageViewMut<'_>,
+    ) -> Result<()> {
+        self.decode_into_controlled(options, target, None)
+    }
+
+    /// [`Self::decode_into`] that stops with [`J2kError::Cancelled`] once
+    /// `stop` is found set. The target is written only after a complete
+    /// decode, so a cancelled or failed request leaves it unchanged.
+    pub fn decode_into_with_stop(
+        &self,
+        options: &PartialDecodeOptions,
+        target: &mut ImageViewMut<'_>,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        self.decode_into_controlled(options, target, Some(stop))
+    }
+
+    fn plan(&self, options: &PartialDecodeOptions) -> Result<GeneralPart1Partial<'_>> {
+        options.limits.lowered_max_output_samples()?;
+        if options.max_quality_layers == Some(0) {
+            return Err(J2kError::InvalidParameter {
+                parameter: "max_quality_layers",
+                message: "maximum quality layers must be at least one",
+            });
+        }
+        let parsed = self.0.codestream();
+        let image = general_part1_request_region(parsed, options).ok_or(
+            match (options.region, options.tile) {
+                (Some(_), Some(_)) => J2kError::InvalidParameter {
+                    parameter: "region",
+                    message: "region and tile are mutually exclusive",
+                },
+                (None, Some(_)) => J2kError::InvalidParameter {
+                    parameter: "tile",
+                    message: "tile is outside the SIZ tile grid",
+                },
+                _ => J2kError::InvalidParameter {
+                    parameter: "region",
+                    message: "partial decode region must be non-empty and inside the image",
+                },
+            },
+        )?;
+        let indices = component_indices_within(parsed.siz.component_count(), &options.components)?;
+        let plan = plan_admitted_general_part1_partial(
+            self.0.header_bytes(),
+            Cow::Borrowed(parsed),
+            Cow::Borrowed(self.0.admission()),
+            indices,
+            image,
+            options,
+        )?;
+        let requested = plan
+            .component_info
+            .iter()
+            .map(|component| u64::from(component.width) * u64::from(component.height))
+            .fold(0_u64, u64::saturating_add);
+        check_output_sample_limit(
+            Some(requested),
+            options
+                .limits
+                .max_output_samples
+                .min(DecodeLimits::BUILT_IN_MAX_OUTPUT_SAMPLES),
+        )?;
+        Ok(plan)
+    }
+
+    fn decode_plan(
+        &self,
+        plan: GeneralPart1Partial<'_>,
+        options: &PartialDecodeOptions,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Image> {
+        let mut control = codestream::GeneralPart1Control::default()
+            .with_threads(options.limits.decode_threads());
+        if let Some(stop) = stop {
+            control = control.with_stop(stop);
+        }
+        let decoded = self
+            .0
+            .decode(plan.request(), control)
+            .map_err(map_codestream_error)?
+            .ok_or(J2kError::Cancelled)?;
+        general_part1_plan_image(decoded, plan, options)
+    }
+
+    fn decode_into_controlled(
+        &self,
+        options: &PartialDecodeOptions,
+        target: &mut ImageViewMut<'_>,
+        stop: Option<&AtomicBool>,
+    ) -> Result<()> {
+        let plan = self.plan(options)?;
+        let planar = matches!(target, ImageViewMut::Planar { .. });
+        if planar {
+            validate_decode_target_components(&plan.info, &plan.component_info, target)?;
+        } else {
+            validate_decode_target(&plan.info, target)?;
+        }
+        let image = self.decode_plan(plan, options, stop)?;
+        if planar {
+            copy_native_component_image_into_target(&image, target)
+        } else {
+            copy_image_into_target(&image, target)
+        }
     }
 }
 
@@ -15441,6 +15724,9 @@ pub enum J2kError {
         /// Human-readable explanation.
         message: String,
     },
+    /// The caller's stop flag was found set, and the decode stopped. No
+    /// output was returned or written. It says nothing about input validity.
+    Cancelled,
 }
 
 impl fmt::Display for J2kError {
@@ -15484,6 +15770,7 @@ impl fmt::Display for J2kError {
             Self::InternalInvariant { message } => {
                 write!(f, "internal invariant failed: {message}")
             }
+            Self::Cancelled => f.write_str("decode cancelled by its stop flag"),
         }
     }
 }
@@ -17189,7 +17476,7 @@ enum PartialTarget {
 /// A general Part 1 partial plan with the metadata its classification read,
 /// so that a later decode need not inspect, and admit, again.
 struct GeneralPartialTarget {
-    plan: GeneralPart1Partial,
+    plan: GeneralPart1Partial<'static>,
     metadata: Metadata,
 }
 
@@ -25407,5 +25694,415 @@ mod general_part1_tests {
         let (actual, route) = decode_partial_routed(&bytes, &general).unwrap();
         assert_eq!(route, DecodeRoute::GeneralPart1);
         assert_eq!(actual.data, expected.data);
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod source_decoder_tests {
+    use super::*;
+    use codestream::general_part1_fixture::{SyntheticSpec, encode, synthetic_component};
+    use core::sync::atomic::Ordering;
+
+    const _: () = {
+        const fn send_and_sync<T: Send + Sync>() {}
+        send_and_sync::<SourceDecoder<SliceSource<'static>>>();
+    };
+
+    /// A slice source that sets a stop flag when it is first read, as a
+    /// caller cancelling during the decode would.
+    struct StoppingSource<'a> {
+        bytes: SliceSource<'a>,
+        stop: &'a AtomicBool,
+    }
+
+    impl CodestreamSource for StoppingSource<'_> {
+        fn len(&self) -> core::result::Result<u64, SourceError> {
+            self.bytes.len()
+        }
+
+        fn read_exact_at(
+            &self,
+            offset: u64,
+            destination: &mut [u8],
+        ) -> core::result::Result<(), SourceError> {
+            self.stop.store(true, Ordering::SeqCst);
+            self.bytes.read_exact_at(offset, destination)
+        }
+    }
+
+    /// General-only codestreams: one tile and a 3 × 3 tile grid of the 5-3
+    /// RCT layout, and a tiled 9-7 ICT layout with subsampled components at
+    /// non-zero origins.
+    fn inputs() -> Vec<(Vec<u8>, u16)> {
+        let mut single = SyntheticSpec::new(23, 17);
+        single.layers = 2;
+        single.sop = true;
+        single.eph = true;
+        single.progression = codestream::ProgressionOrder::Pcrl;
+        single.precincts = Some(vec![(3, 3), (3, 3), (4, 4)]);
+        single.component_transform = true;
+        let mut tiled = single.clone();
+        tiled.tile_size = Some((8, 6));
+        let mut subsampled = SyntheticSpec::new(37, 29);
+        subsampled.image_origin = (3, 5);
+        subsampled.tile_origin = (1, 2);
+        subsampled.tile_size = Some((16, 12));
+        subsampled.irreversible = true;
+        subsampled.component_transform = true;
+        subsampled.layers = 2;
+        subsampled.progression = codestream::ProgressionOrder::Cprl;
+        subsampled.sampling = vec![(2, 1), (2, 1), (2, 1), (1, 3)];
+        [(single, 3), (tiled, 3), (subsampled, 4)]
+            .into_iter()
+            .map(|(spec, count)| {
+                let components = (0..usize::from(count))
+                    .map(|index| {
+                        let (width, height) = spec.component_dimensions(index);
+                        synthetic_component(8, false, width, height, index as u32 + 1)
+                    })
+                    .collect::<Vec<_>>();
+                (encode(&spec, &components), count)
+            })
+            .collect()
+    }
+
+    fn requests(count: u16) -> Vec<PartialDecodeOptions> {
+        let mut requests = Vec::new();
+        for discard_levels in [0, 1] {
+            for components in [
+                ComponentSelection::All,
+                ComponentSelection::Indices(vec![count - 1, 0]),
+            ] {
+                for region in [
+                    None,
+                    Some(Region {
+                        x: 2,
+                        y: 3,
+                        width: 11,
+                        height: 9,
+                    }),
+                ] {
+                    requests.push(
+                        PartialDecodeOptions::default()
+                            .with_region(region)
+                            .with_resolution(ResolutionLevel::Reduced { discard_levels })
+                            .with_components(components.clone()),
+                    );
+                }
+            }
+        }
+        requests.push(PartialDecodeOptions::default().with_max_quality_layers(Some(1)));
+        requests.push(
+            PartialDecodeOptions::default().with_tile(Some(TileSelection {
+                tile_x: 0,
+                tile_y: 0,
+            })),
+        );
+        requests.push(
+            PartialDecodeOptions::default()
+                .with_components(ComponentSelection::Indices(vec![0]))
+                .with_component_domain(ComponentDomain::Codestream),
+        );
+        requests
+    }
+
+    fn opened(
+        bytes: &[u8],
+    ) -> SourceDecoder<codestream::source::InstrumentedSource<SliceSource<'_>>> {
+        SourceDecoder::open(codestream::source::InstrumentedSource::new(
+            SliceSource::new(bytes),
+        ))
+        .unwrap()
+    }
+
+    fn threaded(options: &PartialDecodeOptions, threads: usize) -> PartialDecodeOptions {
+        options
+            .clone()
+            .with_limits(DecodeLimits::default().with_max_threads(threads))
+    }
+
+    #[test]
+    fn source_requests_equal_general_partial_decodes() {
+        let mut compared = 0;
+        for (bytes, count) in inputs() {
+            let decoder = opened(&bytes);
+            for options in requests(count) {
+                let context = alloc::format!("{options:?}");
+                let Ok((expected, DecodeRoute::GeneralPart1)) =
+                    decode_partial_routed(&bytes, &options)
+                else {
+                    continue;
+                };
+                compared += 1;
+                assert_eq!(decoder.decode(&options).unwrap(), expected, "{context}");
+                assert_eq!(decoder.info(&options).unwrap(), expected.info, "{context}");
+                assert_eq!(
+                    decoder.component_info(&options).unwrap(),
+                    decode_partial_component_info(&bytes, &options).unwrap(),
+                    "{context}"
+                );
+            }
+        }
+        assert!(compared >= 30, "{compared}");
+    }
+
+    #[test]
+    fn source_requests_read_only_tile_payloads() {
+        let mut checked = 0;
+        for (bytes, count) in inputs() {
+            let parsed = codestream::parse(&bytes).unwrap();
+            let decoder = opened(&bytes);
+            let opened_reads = decoder.source().metrics();
+            assert!(opened_reads.source_read_operations > 0);
+            for options in requests(count) {
+                let before = decoder.source().metrics();
+                let Ok(plan) = decoder.plan(&options) else {
+                    continue;
+                };
+                decoder.info(&options).unwrap();
+                assert_eq!(decoder.source().metrics(), before, "{options:?}");
+                let tiles = decoder.0.request_tiles(plan.request()).unwrap();
+                let payload_bytes = parsed
+                    .tiles
+                    .iter()
+                    .filter(|part| tiles.iter().any(|tile| tile.tile_index == part.tile_index))
+                    .map(|part| part.payload_len.unwrap() as u64)
+                    .sum::<u64>();
+                // A layer limit can leave included coding passes without
+                // bytes, which the general path refuses (C.3.4), as the
+                // in-memory decode does.
+                if let Err(error) = decoder.decode(&options) {
+                    assert_eq!(decode_partial(&bytes, &options), Err(error.clone()));
+                    assert!(
+                        matches!(
+                            error,
+                            J2kError::Unsupported {
+                                feature: UnsupportedFeature::EntropyCoder,
+                                ..
+                            }
+                        ),
+                        "{options:?}: {error}"
+                    );
+                    continue;
+                }
+                checked += 1;
+                // Two more decodes of one request each read exactly the
+                // payloads of its tiles: no header is read again.
+                for _ in 0..2 {
+                    let start = decoder.source().metrics().source_bytes_requested;
+                    decoder.decode(&options).unwrap();
+                    assert_eq!(
+                        decoder.source().metrics().source_bytes_requested - start,
+                        payload_bytes,
+                        "{options:?}"
+                    );
+                }
+            }
+        }
+        assert!(checked >= 30, "{checked}");
+    }
+
+    #[test]
+    fn threaded_decodes_equal_serial_decodes() {
+        for (bytes, count) in inputs() {
+            let decoder = opened(&bytes);
+            for options in requests(count) {
+                let serial = decoder.decode(&options);
+                let partial = decode_partial(&bytes, &options);
+                for threads in [2, 4, 64, 1000] {
+                    let threaded = threaded(&options, threads);
+                    assert_eq!(decoder.decode(&threaded), serial, "{options:?}");
+                    assert_eq!(decode_partial(&bytes, &threaded), partial, "{options:?}");
+                }
+            }
+            for mode in [DecodeMode::Components, DecodeMode::Rendered] {
+                let options = DecodeOptions::default().with_mode(mode);
+                let serial = decode(&bytes, &options);
+                let threaded = options
+                    .clone()
+                    .with_limits(DecodeLimits::default().with_max_threads(3));
+                assert_eq!(decode(&bytes, &threaded), serial);
+            }
+        }
+    }
+
+    #[test]
+    fn zero_threads_are_refused() {
+        let (bytes, _) = &inputs()[1];
+        let decoder = opened(bytes);
+        let options = threaded(&PartialDecodeOptions::default(), 0);
+        let refusal = Err(J2kError::InvalidParameter {
+            parameter: "max_threads",
+            message: "maximum threads must be at least one",
+        });
+        assert_eq!(decoder.decode(&options), refusal);
+        assert_eq!(decode_partial(bytes, &options), refusal);
+        let options =
+            DecodeOptions::default().with_limits(DecodeLimits::default().with_max_threads(0));
+        assert_eq!(decode(bytes, &options), refusal);
+    }
+
+    #[test]
+    fn a_cancelled_decode_writes_no_output() {
+        for (bytes, _) in inputs() {
+            let options = PartialDecodeOptions::default();
+            let info = decode_partial_info(&bytes, &options).unwrap();
+            let components = decode_partial_component_info(&bytes, &options).unwrap();
+            let expected = decode_partial(&bytes, &options).unwrap();
+            for (set_before, threads) in [(true, 1), (false, 1), (false, 3)] {
+                let stop = AtomicBool::new(false);
+                let decoder = SourceDecoder::open(StoppingSource {
+                    bytes: SliceSource::new(&bytes),
+                    stop: &stop,
+                })
+                .unwrap();
+                stop.store(set_before, Ordering::SeqCst);
+                let options = threaded(&options, threads);
+                assert_eq!(
+                    decoder.decode_with_stop(&options, &stop),
+                    Err(J2kError::Cancelled)
+                );
+                stop.store(set_before, Ordering::SeqCst);
+                let mut buffers = components
+                    .iter()
+                    .map(|component| {
+                        vec![
+                            0x5a_u8;
+                            component.width as usize
+                                * component.height as usize
+                                * component.sample_format.bytes_per_sample()
+                        ]
+                    })
+                    .collect::<Vec<_>>();
+                let mut planes = buffers
+                    .iter_mut()
+                    .zip(&components)
+                    .map(|(buffer, component)| {
+                        PlaneMut::new(
+                            buffer,
+                            component.width,
+                            component.height,
+                            component.width as usize * component.sample_format.bytes_per_sample(),
+                            component.sample_format,
+                        )
+                        .unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                let mut target = ImageViewMut::Planar {
+                    info: &info,
+                    planes: &mut planes,
+                };
+                assert_eq!(
+                    decoder.decode_into_with_stop(&options, &mut target, &stop),
+                    Err(J2kError::Cancelled)
+                );
+                assert!(buffers.iter().flatten().all(|sample| *sample == 0x5a));
+                // With a clear flag the same target receives the image.
+                let clear = AtomicBool::new(false);
+                let decoder = SourceDecoder::open(SliceSource::new(&bytes)).unwrap();
+                let mut planes = buffers
+                    .iter_mut()
+                    .zip(&components)
+                    .map(|(buffer, component)| {
+                        PlaneMut::new(
+                            buffer,
+                            component.width,
+                            component.height,
+                            component.width as usize * component.sample_format.bytes_per_sample(),
+                            component.sample_format,
+                        )
+                        .unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                let mut target = ImageViewMut::Planar {
+                    info: &info,
+                    planes: &mut planes,
+                };
+                decoder
+                    .decode_into_with_stop(&options, &mut target, &clear)
+                    .unwrap();
+                assert_eq!(ImageData::Planes(buffers), expected.data);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_requests_are_refused_before_reads() {
+        let (bytes, count) = &inputs()[1];
+        let decoder = opened(bytes);
+        let before = decoder.source().metrics();
+        let region = Some(Region {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        });
+        let tile = Some(TileSelection {
+            tile_x: 9,
+            tile_y: 0,
+        });
+        for (options, parameter) in [
+            (
+                PartialDecodeOptions::default().with_max_quality_layers(Some(0)),
+                "max_quality_layers",
+            ),
+            (PartialDecodeOptions::default().with_tile(tile), "tile"),
+            (
+                PartialDecodeOptions::default()
+                    .with_region(region)
+                    .with_tile(Some(TileSelection {
+                        tile_x: 0,
+                        tile_y: 0,
+                    })),
+                "region",
+            ),
+            (
+                PartialDecodeOptions::default().with_region(Some(Region {
+                    x: 20,
+                    y: 0,
+                    width: 4,
+                    height: 1,
+                })),
+                "region",
+            ),
+            (
+                PartialDecodeOptions::default()
+                    .with_components(ComponentSelection::Indices(vec![*count])),
+                "components",
+            ),
+        ] {
+            assert!(
+                matches!(
+                    decoder.decode(&options),
+                    Err(J2kError::InvalidParameter { parameter: refused, .. }) if refused == parameter
+                ),
+                "{options:?}"
+            );
+        }
+        let limited = PartialDecodeOptions::default()
+            .with_limits(DecodeLimits::default().with_max_output_samples(23 * 17 * 3 - 1));
+        assert_eq!(
+            decoder.decode(&limited),
+            Err(J2kError::LimitExceeded {
+                limit: "max_output_samples",
+                requested: 23 * 17 * 3,
+                maximum: 23 * 17 * 3 - 1,
+            })
+        );
+        assert_eq!(decoder.source().metrics(), before);
+    }
+
+    #[test]
+    fn opening_refuses_damaged_and_non_codestream_sources() {
+        let (bytes, _) = &inputs()[1];
+        for cut in [0, 2, 40, bytes.len() - 2] {
+            assert!(
+                SourceDecoder::open(SliceSource::new(&bytes[..cut])).is_err(),
+                "{cut}"
+            );
+        }
+        let mut jp2 = vec![0, 0, 0, 12, b'j', b'P', b' ', b' ', 13, 10, 0x87, 10];
+        jp2.extend_from_slice(bytes);
+        assert!(SourceDecoder::open(SliceSource::new(&jp2)).is_err());
     }
 }

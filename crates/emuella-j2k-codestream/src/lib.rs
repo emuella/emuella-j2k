@@ -26,6 +26,7 @@ pub use emuella_j2k_transform as transform;
 mod general_part1;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod general_part1_fixture;
+mod general_source;
 #[doc(hidden)]
 pub mod geometry;
 mod ht_high_component;
@@ -57,13 +58,15 @@ mod ht_roi;
 #[cfg(feature = "std")]
 mod ht_tile_window;
 pub use general_part1::{
-    GeneralPart1Admission, GeneralPart1Request, MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES,
-    MAX_GENERAL_PART1_TILE_COMPONENTS, admit_general_part1, admit_general_part1_codestream,
-    decode_general_part1, decode_general_part1_planned, decode_general_part1_request,
+    GeneralPart1Admission, GeneralPart1Control, GeneralPart1Request,
+    MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES, MAX_GENERAL_PART1_TILE_COMPONENTS,
+    admit_general_part1, admit_general_part1_codestream, decode_general_part1,
+    decode_general_part1_controlled, decode_general_part1_planned, decode_general_part1_request,
     general_part1_decomposition_levels, general_part1_request_tiles, is_general_part1_codestream,
     is_general_part1_profile, plan_general_part1_codestream, signals_component_transform,
     tile_regions,
 };
+pub use general_source::GeneralPart1Source;
 #[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
 #[doc(hidden)]
 pub use ht_reduced_roi::encode_htj2k_reduced_roi_multiple_set_test_fixture;
@@ -7837,6 +7840,7 @@ impl<S: source::CodestreamSource> Part1SourceIndex<S> {
                 height: u32::MAX,
             },
             Some(limits),
+            false,
         )
         .map_err(|error| match error {
             CodestreamError::Source {
@@ -8248,7 +8252,7 @@ fn scan_part1_source_headers(
     source: &dyn source::CodestreamSource,
     selected_region: TileRegionRequest,
 ) -> Result<SourceHeaderScan> {
-    scan_part1_source_headers_with_limits(source, selected_region, None)
+    scan_part1_source_headers_with_limits(source, selected_region, None, false)
 }
 
 /// Explicit retained-resource ceilings for a reusable Part 1 source index.
@@ -8313,10 +8317,18 @@ fn source_index_limit_error() -> CodestreamError {
     )
 }
 
+/// Read the main header and the selected tile-part headers of a source once,
+/// into compact marker bytes and a codestream whose marker offsets index them.
+///
+/// `general` scans for the general Part 1 path: it keeps every main and
+/// tile-part header marker at any image or tile origin, and admits a final
+/// tile-part whose Psot is zero by running it to the EOC that ends the source
+/// (ISO/IEC 15444-1 A.4.2). The general admission then judges the markers.
 fn scan_part1_source_headers_with_limits(
     source: &dyn source::CodestreamSource,
     selected_region: TileRegionRequest,
     limits: Option<Part1SourceIndexLimits>,
+    general: bool,
 ) -> Result<SourceHeaderScan> {
     // Two-byte marker windows avoid speculatively pulling packet bodies across
     // SOT/SOD while segment payloads are still coalesced into exact reads.
@@ -8443,10 +8455,11 @@ fn scan_part1_source_headers_with_limits(
         message: "codestream main header must contain SIZ marker",
     })?;
     validate_siz(&siz)?;
-    let strict_native_origin = siz.image_origin_x != 0
-        || siz.image_origin_y != 0
-        || siz.tile_origin_x != 0
-        || siz.tile_origin_y != 0;
+    let strict_native_origin = !general
+        && (siz.image_origin_x != 0
+            || siz.image_origin_y != 0
+            || siz.tile_origin_x != 0
+            || siz.tile_origin_y != 0);
     if strict_native_origin
         && (markers.len() != 3
             || markers.iter().map(|segment| segment.marker).ne([
@@ -8531,19 +8544,45 @@ fn scan_part1_source_headers_with_limits(
             &sot_bytes[4..],
             usize::try_from(next_source_offset).unwrap_or(0),
         )?;
-        let psot = tile.tile_part_length.ok_or_else(|| {
-            unsupported(
-                usize::try_from(next_source_offset).ok(),
-                Some(Marker::Sot),
-                UnsupportedConstruct::MarkerSegment,
-                "source-backed scanning requires a bounded SOT Psot length",
-            )
-        })?;
+        let psot = match tile.tile_part_length {
+            Some(psot) => u64::from(psot),
+            // Psot zero: the tile-part runs to the EOC that ends the source,
+            // so it is the last tile-part (A.4.2). TLM cannot declare it.
+            None if general && declared.is_none() => {
+                let eoc = source
+                    .len()?
+                    .checked_sub(2)
+                    .filter(|eoc| *eoc > next_source_offset)
+                    .ok_or_else(|| {
+                        invalid(
+                            usize::try_from(next_source_offset).ok(),
+                            Some(Marker::Sot),
+                            "a tile-part with Psot zero must end at the EOC that ends the source",
+                        )
+                    })?;
+                if source_marker(source, eoc)? != Marker::Eoc {
+                    return Err(invalid(
+                        usize::try_from(eoc).ok(),
+                        Some(Marker::Sot),
+                        "a tile-part with Psot zero must end at the EOC that ends the source",
+                    ));
+                }
+                eoc - next_source_offset
+            }
+            None => {
+                return Err(unsupported(
+                    usize::try_from(next_source_offset).ok(),
+                    Some(Marker::Sot),
+                    UnsupportedConstruct::MarkerSegment,
+                    "source-backed scanning requires a bounded SOT Psot length",
+                ));
+            }
+        };
         if let Some(declared) = declared.as_ref() {
             let entry = declared
                 .get(declared_index)
                 .ok_or(CodestreamError::SizeOverflow)?;
-            if entry.tile_index != tile.tile_index || entry.tile_part_length != psot {
+            if entry.tile_index != tile.tile_index || u64::from(entry.tile_part_length) != psot {
                 return Err(invalid(
                     Some(entry.marker_offset),
                     Some(Marker::Tlm),
@@ -8566,6 +8605,7 @@ fn scan_part1_source_headers_with_limits(
                 source,
                 next_source_offset,
                 psot,
+                tile.tile_part_length,
                 &mut marker_bytes,
                 &mut markers,
                 limits,
@@ -8604,13 +8644,12 @@ fn scan_part1_source_headers_with_limits(
                 ));
             }
             let inspected_header_bytes = if strict_native_origin { 14 } else { 12 };
-            let unread = u64::from(psot).saturating_sub(inspected_header_bytes);
+            let unread = psot.saturating_sub(inspected_header_bytes);
             source.record_bytes_not_read(unread, 0);
             if declared.is_some() {
                 work.tile_parts_skipped_via_tlm = work.tile_parts_skipped_via_tlm.saturating_add(1);
-                work.tile_part_bytes_skipped_via_tlm = work
-                    .tile_part_bytes_skipped_via_tlm
-                    .saturating_add(u64::from(psot));
+                work.tile_part_bytes_skipped_via_tlm =
+                    work.tile_part_bytes_skipped_via_tlm.saturating_add(psot);
             } else {
                 // Psot scanning observed and sequence-validates every SOT while
                 // leaving unselected optional headers/bodies unread. Retain a
@@ -8630,7 +8669,7 @@ fn scan_part1_source_headers_with_limits(
             payload_len: retained_payload_len,
         });
         next_source_offset = next_source_offset
-            .checked_add(u64::from(psot))
+            .checked_add(psot)
             .ok_or(CodestreamError::SizeOverflow)?;
         declared_index += 1;
     }
@@ -8734,7 +8773,8 @@ fn scan_part1_source_headers_with_limits(
 fn scan_selected_source_tile_part_header(
     source: &dyn source::CodestreamSource,
     sot_source_offset: u64,
-    psot: u32,
+    tile_part_len: u64,
+    psot: Option<u32>,
     marker_bytes: &mut Vec<u8>,
     markers: &mut Vec<MarkerSegment>,
     limits: Option<Part1SourceIndexLimits>,
@@ -8774,7 +8814,7 @@ fn scan_selected_source_tile_part_header(
             let header_len = payload_source_offset
                 .checked_sub(sot_source_offset)
                 .ok_or(CodestreamError::SizeOverflow)?;
-            let payload_len = u64::from(psot).checked_sub(header_len).ok_or_else(|| {
+            let payload_len = tile_part_len.checked_sub(header_len).ok_or_else(|| {
                 invalid(
                     Some(marker_offset),
                     Some(Marker::Sot),
@@ -8841,7 +8881,7 @@ fn scan_selected_source_tile_part_header(
                 &marker_bytes[data_offset..data_offset + data_len],
                 marker_offset,
             )?;
-            if tile.tile_part_length != Some(psot) {
+            if tile.tile_part_length != psot {
                 return Err(invalid(
                     Some(marker_offset),
                     Some(Marker::Sot),
@@ -8850,7 +8890,7 @@ fn scan_selected_source_tile_part_header(
             }
             parsed_tile = Some(tile);
         }
-        if cursor.position().saturating_sub(sot_source_offset) >= u64::from(psot) {
+        if cursor.position().saturating_sub(sot_source_offset) >= tile_part_len {
             return Err(invalid(
                 Some(marker_offset),
                 Some(Marker::Sot),

@@ -32,6 +32,41 @@ full-decode-then-crop compatibility route is not widened. `decode_shape` and
 inspection support status use the same admission predicate, so a shape or a
 `Supported` status is only reported for a request the path can decode.
 
+## Open-once source, cancellation and threading
+
+`SourceDecoder<S>` serves the general path from a positioned
+`CodestreamSource` without holding the codestream in memory. Opening scans the
+main header and every tile-part header once with the `Part1SourceIndex`
+scanner, under the same `Part1SourceIndexLimits`, in a general mode: a final
+tile-part whose Psot is zero runs to the EOC that ends the source (ISO/IEC
+15444-1 A.4.2), and the strict-native origin checks of the index do not
+apply. The scan checks the tile-part sequence against any TLM and the packet
+organisation markers, then admits the retained header bytes as the in-memory
+path does. The decoder keeps those compact header bytes, the parse whose
+marker offsets index them, the admission and each tile-part payload's source
+position. A request plans from them without a read, then reads only the
+tile-part payloads of the tiles it needs, validating each span against the
+tile-parts the request retains. Requests take `PartialDecodeOptions` and are
+served by the general path alone, with the component domain the options
+name; where `decode_partial` serves a raw codestream through the general
+path, the two return the same image.
+
+Cancellation is a caller-owned `AtomicBool`. The general decode checks it
+before each tile and before each code-block, and a set flag ends the decode
+with `J2kError::Cancelled`. Caller-owned targets are validated first and
+written only after a complete decode, so a cancelled or failed request leaves
+them unchanged. Only `SourceDecoder`'s `_with_stop` methods take a flag.
+
+`DecodeLimits::max_threads` (default one, zero invalid, capped at
+`DecodeLimits::BUILT_IN_MAX_THREADS`) lets one general decode use that many
+scoped threads, never more than its needed tiles. Workers take tiles in
+order, each with its own packet scope and workspace, and output is stitched
+per tile, so threaded output equals serial output bit for bit. After a
+failure no worker starts a tile beyond the earliest failing one, so a
+threaded decode reports the error a serial decode reports. `decode`,
+`decode_partial` and their caller-output forms honour it on the general path;
+other routes and builds without `std` decode serially.
+
 ## Admission
 
 Admission is a function of the main and tile-part headers. It does not
@@ -247,6 +282,10 @@ naming `plane.sample_format` when a selected component differs.
   coefficients of skipped code-blocks zero, except in reversible components
   above 16 bits, whose checked synthesis decodes every code-block so that a
   skipped one cannot cause an overflow refusal of a valid request.
+- Threads are bounded by `DecodeLimits::max_threads`, at most
+  `DecodeLimits::BUILT_IN_MAX_THREADS`, and by the needed tiles. Each worker
+  holds one tile's working set, so threaded peak memory grows with the
+  thread count.
 - A quality-layer limit that leaves a code-block with included coding passes
   but no codeword bytes is refused as unsupported (`Tier1Decode`), because the
   shared Tier-1 decoder treats such a contribution as malformed.
@@ -274,6 +313,7 @@ naming `plane.sample_format` when a selected component differs.
 | 7 | Hardening after qualification: one admission per request, admission ownership, predictable termination of a complete final segment, and caller-owned output of mixed formats |
 | P4.1 | Whole-image reduced-resolution partial decode (ISO/IEC 15444-1:2024 B.5, equation B-14, pages 85–86) and the codestream component domain before the inverse component transformation (ISO/IEC 15444-4:2024 B.2.3.1.2, page 25) |
 | P4.2 | Region and tile partial decode at any reduction, with component selection, quality-layer limits, caller-owned targets and work plans, decoding only the tiles and code-blocks a region needs |
+| P4.4 | `SourceDecoder`, an open-once `Send` and `Sync` source decoder with lazy tile-part payload reads; cancellation through a stop flag and `J2kError::Cancelled`; tile threading bounded by `DecodeLimits::max_threads` |
 | P5.2 | HT code-blocks in HTONLY HTJ2K codestreams, with every construct above, whole and partial |
 | P5.3 | HTDECLARED and MIXED populations and mixed code-blocks (HTMIX), each code-block's method discovered from its packet contributions (ISO/IEC 15444-15 A.4, PDF page 38); HT sets below the least significant bit-plane fall back to an earlier set |
 
