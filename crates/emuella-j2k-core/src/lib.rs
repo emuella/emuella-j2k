@@ -7558,9 +7558,11 @@ fn decode_impl_routed(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GeneralPresentation {
     Fallback,
-    /// Only the established routes serve the request. The partial
+    /// Only the established routes serve the request, and the general
+    /// Part 1 component path serves raw codestreams only. The partial
     /// compatibility route, which crops a whole-image decode, uses this so
-    /// that the general Part 1 partial path keeps the requests it served.
+    /// that the general Part 1 partial path keeps the requests it served and
+    /// JP2 partial requests keep their established refusals.
     Excluded,
 }
 
@@ -7578,6 +7580,14 @@ fn decode_impl_routed_with(
     // before keeps its route and output.
     #[cfg(not(feature = "std"))]
     let start = ();
+    if presentation == GeneralPresentation::Excluded
+        && metadata.format == InputFormat::Jp2
+        && general_part1_serves_full_decode(input, &metadata, options, &general)?
+    {
+        // The refusal that ends the established routes.
+        require_supported_metadata(&metadata)?;
+        return Err(native_decode_unsupported(&metadata, options));
+    }
     match decode_established_routes(input, &metadata, options, &mut general, timings, start) {
         Err(refusal)
             if presentation == GeneralPresentation::Fallback

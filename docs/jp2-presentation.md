@@ -200,7 +200,9 @@ signedness, for which inspection reports no single image description, and
 files whose colour specification the presentation does not render. Inspection
 still reports support for rendering, so such a file can be `Unsupported` while
 its components decode. Partial requests for JP2 files stay on their
-established routes.
+established routes: the full-decode-then-crop compatibility route does not
+use this component path, so a file that only the general path decodes is
+still refused partial output.
 
 ## Independent acceptance evidence
 

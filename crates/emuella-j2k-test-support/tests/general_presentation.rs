@@ -1100,6 +1100,24 @@ fn decodes_components(input: &[u8], components: &[&SyntheticComponent]) {
         assert_eq!(buffer, &plane.bytes);
     }
 
+    // Partial requests for the file stay on their established routes, which
+    // refuse them; the general partial service serves raw codestreams.
+    for partial in [
+        PartialDecodeOptions::default().with_region(Some(Region {
+            x: 2,
+            y: 1,
+            width: 5,
+            height: 3,
+        })),
+        PartialDecodeOptions::default()
+            .with_components(ComponentSelection::Indices(vec![count - 1, 0])),
+    ] {
+        assert!(matches!(
+            decode_partial(input, &partial),
+            Err(J2kError::Unsupported { .. })
+        ));
+    }
+
     let interleaved = options.with_target_layout(ComponentLayout::Interleaved);
     if uniform {
         assert_eq!(
