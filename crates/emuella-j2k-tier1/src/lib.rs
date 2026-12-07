@@ -1228,7 +1228,8 @@ pub fn decode_irreversible_code_block_segments_with_adaptive_scratch_outcome(
 /// A segment that carries bytes decodes exactly as through
 /// [`decode_baseline_code_block_segments_with_adaptive_scratch_outcome`] or
 /// [`decode_irreversible_code_block_segments_with_adaptive_scratch_outcome`];
-/// the other entry points keep refusing an empty segment as damage.
+/// the other entry points keep refusing a code-block whose coding passes
+/// carry no byte at all as damage.
 #[doc(hidden)]
 pub fn decode_code_block_segments_with_end_of_data_fill_outcome(
     segment: &[u8],
@@ -4375,9 +4376,10 @@ mod tests {
     /// (ISO/IEC 15444-1:2024 D.6, Table D.9), whose raw segments read
     /// 1-bits past the end of their data, and predictable termination
     /// (D.4.2), decode through the end-of-data fill exactly as segments of
-    /// one 0xFF byte decode. Under segmentation symbols (D.5), a cleanup
-    /// pass decoded from 1-bits reads a symbol other than 0xA, so a byteless
-    /// cleanup pass is refused as damage, as that byte's decode is.
+    /// one 0xFF byte decode. Under segmentation symbols (D.5), a byteless
+    /// cleanup pass is refused as damage only when the fill does not decode
+    /// the 0xA symbol, as the decode of a lone 0xFF byte is; in the cases
+    /// here the fill decodes another symbol.
     #[test]
     fn empty_bypass_termination_and_segmentation_segments_follow_the_fill() {
         const BYPASS: u8 = CodeBlockStyle::SELECTIVE_ARITHMETIC_BYPASS;
@@ -4448,6 +4450,102 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// An empty segment under predictable termination is a legitimate
+    /// coding pass, not damage. The termination procedure of ISO/IEC
+    /// 15444-1:2024 D.4.2 (PDF pages 124-125) does not emit a final 0xFF
+    /// byte, and the first byte the coder would emit for a segment is the
+    /// discarded one of the initialisation in C.2.8 (PDF page 110), so a
+    /// pass that codes few or no symbols can end with no byte at all; the
+    /// decoder then reads past the end of the data as it does at a marker
+    /// (C.3.4, Figure C.19, PDF page 117). The encoder here terminates that
+    /// way, and the general decode's end-of-data fill reproduces its
+    /// coefficients exactly. The established decoders reproduce them too
+    /// while some segment of the code-block carries bytes, and refuse a
+    /// code-block with none, which only the fill decodes.
+    #[test]
+    fn empty_predictable_termination_segments_are_legitimate_passes() {
+        const PREDICTABLE: u8 = CodeBlockStyle::PREDICTABLE_TERMINATION;
+        const TERMINATE: u8 = CodeBlockStyle::TERMINATE_EACH_PASS;
+        let mut empty_segments = 0;
+        for (width, height) in [(1_usize, 1_usize), (2, 2), (4, 1)] {
+            let dimensions = CodeBlockDimensions::new(width as u16, height as u16).unwrap();
+            for magnitude in 1_i32..=7 {
+                for sign in [1, -1] {
+                    let mut coefficients = vec![0_i32; width * height];
+                    coefficients[0] = sign * magnitude;
+                    for style_bits in [PREDICTABLE, PREDICTABLE | TERMINATE] {
+                        let context =
+                            alloc::format!("{width}x{height} {} {style_bits:#x}", sign * magnitude);
+                        let encode_spec = CodeBlockEncodeSpec {
+                            dimensions,
+                            subband: Subband::HighLow,
+                            available_bitplanes: 9,
+                            code_block_style: style_bits,
+                        };
+                        let mut bytes = Vec::new();
+                        let mut lengths = Vec::new();
+                        let encoded = encode_baseline_code_block_segments_with_scratch(
+                            &coefficients,
+                            encode_spec,
+                            &mut bytes,
+                            &mut lengths,
+                            &mut CodeBlockEncodeScratch::new(),
+                        )
+                        .unwrap();
+                        if !lengths.contains(&0) {
+                            continue;
+                        }
+                        empty_segments += lengths.iter().filter(|length| **length == 0).count();
+                        let style = CodeBlockStyle::from_bits(style_bits);
+                        let segments = segment_descriptors(style, &lengths, encoded.pass_count);
+                        let spec = CodeBlockDecodeSpec {
+                            dimensions,
+                            available_bitplanes: 9,
+                            missing_most_significant_bitplanes: encoded.missing_bitplanes,
+                            coding_passes: encoded.pass_count,
+                            style,
+                            subband: Subband::HighLow,
+                        };
+                        let mut scratch = CodeBlockDecodeScratch::new();
+                        let mut filled = vec![0_i32; coefficients.len()];
+                        let outcome = decode_code_block_segments_with_end_of_data_fill_outcome(
+                            &bytes,
+                            &segments,
+                            spec,
+                            &mut filled,
+                            &mut scratch,
+                            false,
+                        )
+                        .unwrap();
+                        assert_eq!(
+                            outcome.decoded.passes_decoded, encoded.pass_count,
+                            "{context}"
+                        );
+                        assert_eq!(filled, coefficients, "{context}");
+                        let mut established = vec![0_i32; coefficients.len()];
+                        let established = decode_baseline_code_block_segments_with_scratch(
+                            &bytes,
+                            &segments,
+                            spec,
+                            &mut established,
+                            &mut scratch,
+                        )
+                        .map(|_| established);
+                        if bytes.is_empty() {
+                            assert!(
+                                matches!(established, Err(Tier1Error::MalformedBitstream { .. })),
+                                "{context}: {established:?}"
+                            );
+                        } else {
+                            assert_eq!(established.unwrap(), coefficients, "{context}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(empty_segments > 0);
     }
 
     #[test]

@@ -226,11 +226,11 @@ a raw codestream.
 
 Classifying a JP2 or JPH file whose codestream the general path admits changes
 some reported refusals. A JPH file without `colr` reports `ColorModel` rather
-than a refusal of other header boxes. Partial requests for a wrapped HTJ2K
-codestream that only the general path admits stay `Unsupported` until the
-general path serves partial requests for JP2 and JPH files, and
-`decode_partial`, `decode_partial_info` and `decode_partial_component_info`
-report the same feature.
+than a refusal of other header boxes. Component-mode partial requests for a
+wrapped HTJ2K codestream that only the general path admits decode there, as
+[component mode](#component-mode) describes; rendered partial requests stay
+`Unsupported`, and `decode_rendered_partial` and
+`decode_rendered_partial_info` report the same feature.
 
 ### Resolution
 
@@ -253,10 +253,15 @@ agreeing. This includes files whose components differ in precision or
 signedness, for which inspection reports no single image description, and
 files whose colour specification the presentation does not render. Inspection
 still reports support for rendering, so such a file can be `Unsupported` while
-its components decode. Partial requests for JP2 and JPH files stay on their
-established routes: the full-decode-then-crop compatibility route does not
-use this component path, so a file that only the general path decodes is
-still refused partial output.
+its components decode. A full-image request with a quality-layer limit is
+served there too. Partial requests try the established partial routes first;
+the full-decode-then-crop compatibility route does not use this component
+path, so a request that they decline, for a file whose codestream the general
+path admits, decodes on the general path as the codestream's request does:
+regions, tiles, reductions, component and layer selections, both component
+domains, caller-owned targets, `IncrementalDecoder` and partial work plans
+agree with `decode_partial`. The file's presentation boxes do not apply to
+these component requests, and rendered partial requests stay refused.
 
 ### Annex G qualification
 

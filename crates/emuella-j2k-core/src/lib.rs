@@ -1055,6 +1055,27 @@ mod htj2k_native_component_grid_tests {
             assert_eq!(limited[0], all[0], "{limit} layers");
             assert_ne!(limited[0], expected, "{limit} layers");
         }
+        // A partial request keeps the same meaning: the native partial
+        // routes decline component zero of this codestream, so the general
+        // path serves it with and without a limit, also one at or above the
+        // layer count, and returns the reconstructed component zero.
+        let component_zero =
+            PartialDecodeOptions::default().with_components(ComponentSelection::Indices(vec![0]));
+        let (unlimited, route) = decode_partial_routed(&bytes, &component_zero).unwrap();
+        assert_eq!(route, DecodeRoute::GeneralPart1);
+        assert_eq!(unlimited.data, ImageData::Planes(vec![all[0].clone()]));
+        for limit in [1, 2, 3, u16::MAX] {
+            let limited = component_zero.clone().with_max_quality_layers(Some(limit));
+            assert!(
+                general_part1_serves_partial(&bytes, &limited),
+                "{limit} layers"
+            );
+            assert_eq!(
+                decode_partial(&bytes, &limited).unwrap().data,
+                ImageData::Planes(vec![all[0].clone()]),
+                "{limit} layers"
+            );
+        }
         // The general Part 1 path serves the whole-image partial request that
         // the native routes decline.
         assert!(general_part1_serves_partial(
@@ -1750,7 +1771,8 @@ mod htj2k_reduced_component_tests {
             oversized[offset..offset + 4].copy_from_slice(&32768_u32.to_be_bytes());
         }
         rejected_inputs.push(oversized);
-        for bytes in refused_by_general_part1_partial(rejected_inputs, &admitted, &[3, 4], &[1, 2])
+        for bytes in
+            refused_by_general_part1_partial(rejected_inputs, &admitted, &[0, 3, 4], &[1, 2])
         {
             assert!(decode_partial_info(&bytes, &admitted).is_err());
             assert!(decode_partial_component_info(&bytes, &admitted).is_err());
@@ -1914,7 +1936,8 @@ mod htj2k_reduced_component_tests {
             oversized[offset..offset + 4].copy_from_slice(&32768_u32.to_be_bytes());
         }
         rejected.push(oversized);
-        // A valid JPH wrapper does not grant a raw-only partial route.
+        // A valid JPH wrapper does not grant a raw-only partial route; the
+        // general path serves its component request instead.
         let mut jph = Vec::new();
         write_jph_encode_output(metadata.image.as_ref().unwrap(), &input, &mut jph).unwrap();
         rejected.push(jph);
@@ -1934,9 +1957,12 @@ mod htj2k_reduced_component_tests {
             u32::from_be_bytes(input[sot + 6..sot + 10].try_into().unwrap()) + cod_length as u32;
         tile_style[sot + 6..sot + 10].copy_from_slice(&length.to_be_bytes());
         rejected.push(tile_style);
-        for bytes in
-            refused_by_general_part1_partial(rejected, &request, &[0, 3, 7, 10, 11], &[1, 4, 8, 9])
-        {
+        for bytes in refused_by_general_part1_partial(
+            rejected,
+            &request,
+            &[0, 3, 7, 10, 11, 16],
+            &[1, 4, 8, 9],
+        ) {
             assert!(
                 decode_partial_info(&bytes, &request).is_err(),
                 "{:?}",
@@ -2106,7 +2132,7 @@ mod htj2k_reduced_component_tests {
         let mut jph = Vec::new();
         write_jph_encode_output(metadata.image.as_ref().unwrap(), &input, &mut jph).unwrap();
         rejected.push(jph);
-        for bytes in refused_by_general_part1_partial(rejected, &request, &[1], &[2]) {
+        for bytes in refused_by_general_part1_partial(rejected, &request, &[1, 5], &[2]) {
             assert!(decode_partial_info(&bytes, &request).is_err());
             assert!(decode_partial_component_info(&bytes, &request).is_err());
             assert!(decode_partial(&bytes, &request).is_err());
@@ -4443,6 +4469,15 @@ mod jp2_header_validation_tests {
                 decode_component_info(input, &native_options).unwrap(),
                 native.component_info
             );
+            // The native-subsampled route fills caller-owned planes shaped
+            // by those descriptors, through the sYCC wrapper too.
+            assert_eq!(
+                decode_with_route(input, &native_options).unwrap(),
+                (native.clone(), DecodeRoute::ProfileScoped)
+            );
+            assert_caller_planes_match(&native, |target| {
+                decode_into(input, target, &native_options)
+            });
         }
 
         let expected = [
@@ -5411,8 +5446,11 @@ mod jp2_header_validation_tests {
                     assert!(storage.iter().all(|sample| *sample == 0xa7));
                 }
 
-                // Partial requests for the wrapped codestream stay refused,
-                // and every partial entry point refuses alike.
+                // Component partial requests for the wrapped codestream
+                // decode on the general path as the raw codestream's do,
+                // through every partial entry point, and damaged data fails
+                // closed without touching a caller's planes. Rendered
+                // partial requests stay refused alike.
                 for partial in [
                     PartialDecodeOptions::default(),
                     PartialDecodeOptions {
@@ -5431,23 +5469,41 @@ mod jp2_header_validation_tests {
                         ..PartialDecodeOptions::default()
                     },
                 ] {
+                    match decode_partial(&raw, &partial) {
+                        Ok(expected) => {
+                            assert!(general_part1_serves_partial(&input, &partial));
+                            assert_eq!(decode_partial(&input, &partial).unwrap(), expected);
+                            assert_eq!(incremental.decode_partial(&partial).unwrap(), expected);
+                        }
+                        Err(J2kError::InvalidInput { .. } | J2kError::TruncatedInput { .. }) => {
+                            assert!(raw_outcome.is_none());
+                            assert!(general_part1_refuses_partial_data_atomically(
+                                &input, &partial
+                            ));
+                            assert!(matches!(
+                                incremental.decode_partial(&partial),
+                                Err(J2kError::InvalidInput { .. })
+                            ));
+                        }
+                        // A reduction past the codestream's decomposition
+                        // levels is refused for the file as for the raw
+                        // codestream, by every entry point.
+                        Err(refusal) => {
+                            let kind = core::mem::discriminant(&refusal);
+                            for error in [
+                                decode_partial(&input, &partial).unwrap_err(),
+                                decode_partial_info(&input, &partial).unwrap_err(),
+                                decode_partial_component_info(&input, &partial).unwrap_err(),
+                                incremental.decode_partial(&partial).unwrap_err(),
+                            ] {
+                                assert_eq!(core::mem::discriminant(&error), kind, "{error:?}");
+                            }
+                        }
+                    }
                     let feature = |error: J2kError| match error {
                         J2kError::Unsupported { feature, .. } => feature,
                         other => panic!("{other:?}"),
                     };
-                    let refused = feature(decode_partial(&input, &partial).unwrap_err());
-                    assert_eq!(
-                        feature(decode_partial_info(&input, &partial).unwrap_err()),
-                        refused
-                    );
-                    assert_eq!(
-                        feature(decode_partial_component_info(&input, &partial).unwrap_err()),
-                        refused
-                    );
-                    assert_eq!(
-                        feature(incremental.decode_partial(&partial).unwrap_err()),
-                        refused
-                    );
                     assert_eq!(
                         feature(decode_rendered_partial(&input, &partial).unwrap_err()),
                         feature(decode_rendered_partial_info(&input, &partial).unwrap_err())
@@ -5460,14 +5516,10 @@ mod jp2_header_validation_tests {
                             info: &info,
                             planes: &mut planes,
                         };
-                        unsupported(decode_partial_into(&input, &mut target, &partial));
-                        unsupported(decode_partial_into_with_workspace(
-                            &input,
-                            &mut target,
-                            &partial,
-                            &mut Part1DecodeWorkspace::new(),
+                        assert!(matches!(
+                            decode_rendered_partial_into(&input, &mut target, &partial),
+                            Err(J2kError::Unsupported { .. })
                         ));
-                        unsupported(decode_rendered_partial_into(&input, &mut target, &partial));
                     }
                     assert!(storage.iter().all(|sample| *sample == 0xa7));
                 }
@@ -6838,9 +6890,12 @@ pub struct DecodeOptions {
     pub requested_components: ComponentSelection,
     /// Maximum number of leading quality layers to reconstruct. `None`
     /// reconstructs every layer. Existing admitted one-layer profiles clamp
-    /// any positive limit to their complete output. Genuine truncation is
-    /// currently bounded to the raw, full-image, planar, single-component
-    /// two-layer LRCP profile, where values at or above two clamp to complete.
+    /// any positive limit to their complete output. Among the profile
+    /// routes, genuine truncation is bounded to the raw, full-image, planar,
+    /// single-component two-layer LRCP profile, where values at or above two
+    /// clamp to complete. In [`DecodeMode::Components`], a raw codestream,
+    /// JP2 file or JPH file whose codestream the general Part 1 admission
+    /// accepts is truncated through the general path instead.
     pub max_quality_layers: Option<u16>,
     /// Owned output layout; [`decode_into`] instead derives layout from its target.
     pub target_layout: ComponentLayout,
@@ -7552,8 +7607,9 @@ pub struct PartialDecodeOptions {
     /// admitted one-layer profiles preserve their positive-limit behaviour.
     /// Among the profile routes, genuine truncation is bounded to the raw,
     /// full-image, planar, single-component two-layer LRCP profile; raw
-    /// codestreams the general Part 1 admission accepts are truncated with any
-    /// region, tile or reduction through the general path.
+    /// codestreams, and JP2 and JPH files, whose codestream the general
+    /// Part 1 admission accepts are truncated with any region, tile or
+    /// reduction through the general path.
     pub max_quality_layers: Option<u16>,
     /// Requested storage layout; native unequal grids generally require planar.
     pub target_layout: ComponentLayout,
@@ -8170,8 +8226,9 @@ enum GeneralPresentation {
     /// Only the established routes serve the request, and the general
     /// Part 1 component path serves raw codestreams only. The partial
     /// compatibility route, which crops a whole-image decode, uses this so
-    /// that the general Part 1 partial path keeps the requests it served and
-    /// JP2 partial requests keep their established refusals.
+    /// that the requests the general Part 1 partial path serves, including
+    /// those for JP2 files whose codestream only that path decodes, reach it
+    /// rather than a crop.
     Excluded,
 }
 
@@ -8260,7 +8317,7 @@ fn inspect_full_decode_request(
 /// [`inspect_full_decode_request`] for a request of [`decode`],
 /// [`decode_shape`], [`decode_component_info`] or [`decode_into`], which
 /// also serves a quality-layer limit that the established routes refuse
-/// when the general Part 1 path admits the raw codestream (see
+/// when the general Part 1 path admits the codestream (see
 /// [`general_part1_layer_limit`]). The flag reports such a request: it goes
 /// to the general path without trying the established routes, which would
 /// ignore the limit, and its inspection holds the admission.
@@ -8312,37 +8369,40 @@ fn inspect_full_decode_request_with(
 
 /// The general Part 1 admission of a full-image component request whose
 /// quality-layer limit [`validate_max_quality_layer_profile`] refuses,
-/// when its input is a raw J2K or HTJ2K codestream that the general path
-/// admits; otherwise `None`. The established routes either refuse such a
-/// limit or do not apply it, so the general path, which decodes only the
-/// coding passes of the retained layers, serves the request instead. JP2
-/// and JPH files keep the refusal.
+/// when the general path admits its codestream: a raw J2K or HTJ2K
+/// codestream, or the first codestream of a JP2 or JPH file; otherwise
+/// `None`. The established routes either refuse such a limit or do not
+/// apply it, so the general path, which decodes only the coding passes of
+/// the retained layers, serves the request instead. A component request
+/// ignores a file's presentation boxes, so a JP2 or JPH file is served as
+/// its codestream is.
 fn general_part1_layer_limit(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
     general: GeneralPart1Inspection,
 ) -> Result<Option<GeneralPart1Inspection>> {
-    if options.max_quality_layers.is_none()
-        || options.mode != DecodeMode::Components
-        || !matches!(
-            metadata.format,
-            InputFormat::J2kCodestream | InputFormat::Htj2kCodestream
-        )
-    {
+    if options.max_quality_layers.is_none() || options.mode != DecodeMode::Components {
         return Ok(None);
     }
+    let Some(codestream_bytes) = primary_codestream_bytes(input, metadata)? else {
+        return Ok(None);
+    };
     let admitted = match general {
         GeneralPart1Inspection::NotAttempted => {
-            let parsed = codestream::parse(input).map_err(map_codestream_error)?;
-            match admit_general_part1_codestream(input, &parsed) {
+            let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
+            match admit_general_part1_codestream(codestream_bytes, &parsed) {
                 Some(admission) => GeneralPart1Inspection::Admitted(Box::new((parsed, admission))),
                 None => GeneralPart1Inspection::Refused,
             }
         }
         general => general,
     };
-    Ok(matches!(admitted, GeneralPart1Inspection::Admitted(_)).then_some(admitted))
+    Ok(matches!(
+        admitted,
+        GeneralPart1Inspection::Admitted(_) | GeneralPart1Inspection::Unpresentable(_)
+    )
+    .then_some(admitted))
 }
 
 /// Whether a refusal of the established routes leaves a rendered request to
@@ -8541,8 +8601,8 @@ fn owned_baseline_refuses_component_request(
 /// `metadata`'s input: the input itself when [`general_part1_serves_format`]
 /// holds, the primary Part 1 codestream of a JP2 file, or the primary HTJ2K
 /// codestream of a JP2 or JPH file that support classification handed to the
-/// general path. Partial requests for JP2 files stay on their established
-/// routes.
+/// general path. Partial requests for these files reach it only after every
+/// established partial route refused them ([`plan_general_part1_partial`]).
 fn general_part1_codestream<'a>(
     input: &'a [u8],
     metadata: &Metadata,
@@ -8828,7 +8888,11 @@ pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Ve
     }
     // A quality-layer limit that only the general path serves.
     if layer_limit {
-        return part1_component_info(input, &options.requested_components, None);
+        return part1_component_info(
+            served_general_part1_codestream(input, &metadata, &general)?,
+            &options.requested_components,
+            None,
+        );
     }
     if let Err(refusal) = established_decode_shape(input, &metadata, options, &general) {
         // The same fallback as the full decode.
@@ -8861,8 +8925,12 @@ pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Ve
 /// route decodes from Part 1 components on unequal native sampling grids.
 /// That route returns each plane on its own grid, so its planes differ from
 /// the reference image that [`decode_shape`] describes. `None` for a request
-/// that another route serves; the routes before the owned baseline route in
-/// [`decode_established_routes`] are checked in the same order.
+/// that another route serves. Of the routes before the owned baseline route
+/// in [`decode_established_routes`], those that can take such a request are
+/// checked in the same order: the JP2 presentation plan, the high-component
+/// HTJ2K shape, and the P0.13 and P0.10 routes. The bounded JP2 routes serve
+/// rendered requests only, and the other algorithmic HTJ2K routes decode
+/// HTJ2K codestreams, which the owned baseline profile check excludes.
 fn native_subsampled_component_info(
     input: &[u8],
     metadata: &Metadata,
@@ -11563,9 +11631,9 @@ fn compatibility_crop_decode_options(
 }
 
 /// Refuse, as the compatibility crop's whole-image decode does, a JP2 file
-/// whose codestream only the general Part 1 component path decodes: partial
-/// requests for JP2 files keep their established refusals, so the
-/// description of such a request refuses it with the decode's error.
+/// whose codestream only the general Part 1 component path decodes. The
+/// refusal is unsupported, so the description of such a request falls
+/// through to the general Part 1 partial plan, as the decode does.
 fn refuse_general_only_jp2_crop(
     input: &[u8],
     metadata: &Metadata,
@@ -11719,10 +11787,16 @@ fn reduced_span_is_empty(start: u32, end: u32, separation: u8, levels: u8) -> bo
     u64::from(start).div_ceil(divisor) >= u64::from(end).div_ceil(divisor)
 }
 
-/// Plan a partial request for a raw codestream that the general Part 1
+/// Plan a partial request for a codestream that the general Part 1
 /// admission accepts, or `None` when the request is outside the general
 /// partial service: an input the admission refuses, or a region or tile that
-/// [`general_part1_request_region`] does not accept.
+/// [`general_part1_request_region`] does not accept. The codestream is the
+/// one that the general component path decodes for a full-image request
+/// ([`general_part1_codestream`]): a raw codestream, the Part 1 codestream of
+/// a JP2 file, or the HTJ2K codestream of a JP2 or JPH file that support
+/// classification handed to the general path. A request for a JP2 or JPH
+/// file is a component request on that codestream, as the full component
+/// decode is, so the file's presentation boxes do not apply.
 ///
 /// A region or tile is decoded from the tiles and code-blocks it needs. A
 /// reduction may discard at most the fewest decomposition levels among the
@@ -11735,10 +11809,13 @@ fn plan_general_part1_partial(
     options: &PartialDecodeOptions,
     general: GeneralPart1Inspection,
 ) -> Result<Option<GeneralPart1Partial<'static>>> {
-    if !general_part1_serves_format(metadata, &general) || options.max_quality_layers == Some(0) {
+    if options.max_quality_layers == Some(0) {
         return Ok(None);
     }
-    let Some((parsed, admission)) = general.into_admitted(input)? else {
+    let Some(codestream_bytes) = general_part1_codestream(input, metadata, &general)? else {
+        return Ok(None);
+    };
+    let Some((parsed, admission)) = general.into_admitted(codestream_bytes)? else {
         return Ok(None);
     };
     let Some(image) = general_part1_request_region(&parsed, options) else {
@@ -11746,7 +11823,7 @@ fn plan_general_part1_partial(
     };
     let indices = requested_codestream_component_indices(input, metadata, &options.components)?;
     plan_admitted_general_part1_partial(
-        input,
+        codestream_bytes,
         Cow::Owned(parsed),
         Cow::Owned(admission),
         indices,
@@ -11893,18 +11970,28 @@ fn decode_general_part1_partial(
     let Some(plan) = plan_general_part1_partial(input, metadata, options, general)? else {
         return Ok(None);
     };
-    decode_general_part1_plan(input, plan, options).map(Some)
+    decode_general_part1_plan(input, metadata, plan, options).map(Some)
+}
+
+/// The codestream of `metadata`'s input that a general Part 1 partial plan
+/// describes: the input itself, or the first codestream of a JP2 or JPH
+/// file.
+fn planned_general_part1_codestream<'a>(input: &'a [u8], metadata: &Metadata) -> Result<&'a [u8]> {
+    primary_codestream_bytes(input, metadata)?.ok_or_else(|| J2kError::InternalInvariant {
+        message: "a general Part 1 partial plan describes an input without a codestream".into(),
+    })
 }
 
 /// Decode a planned general Part 1 partial request, checking the image
 /// against its planned description.
 fn decode_general_part1_plan(
     input: &[u8],
+    metadata: &Metadata,
     plan: GeneralPart1Partial<'_>,
     options: &PartialDecodeOptions,
 ) -> Result<Image> {
     let decoded = codestream::decode_general_part1_controlled(
-        input,
+        planned_general_part1_codestream(input, metadata)?,
         &plan.codestream,
         &plan.admission,
         plan.request(),
@@ -13168,12 +13255,13 @@ pub(crate) fn plan_partial_decode_work(
 ) -> Result<PartialDecodeWorkPlan> {
     let (_, general) = resolved_partial_decode_target(input, options)?;
     if let Some(general) = general {
-        let plan = general.plan;
+        let GeneralPartialTarget { plan, metadata } = *general;
+        let codestream_bytes = planned_general_part1_codestream(input, &metadata)?;
         // The tiles the general decode reads: every tile for a whole-image
         // request, and otherwise those whose retained tile-components meet
         // the region's projection on a selected component's grid.
         let selected_tiles = codestream::general_part1_request_tiles(
-            input,
+            codestream_bytes,
             &plan.codestream,
             &plan.admission,
             plan.request(),
@@ -13195,7 +13283,7 @@ pub(crate) fn plan_partial_decode_work(
             selected_resolution: PlannedResolution {
                 discard_levels: plan.discard_levels,
                 codestream_resolution_level: codestream_resolution_level(
-                    Some(input),
+                    Some(codestream_bytes),
                     plan.discard_levels,
                 ),
                 width: plan.info.width,
@@ -14617,7 +14705,7 @@ fn decode_general_part1_partial_into(
     if let Some(image) = decode_partial_established_route(input, &metadata, options)? {
         return copy_image_into_target(&image, target);
     }
-    let decoded = decode_general_part1_plan(input, plan, options)?;
+    let decoded = decode_general_part1_plan(input, &metadata, plan, options)?;
     if planar {
         copy_native_component_image_into_target(&decoded, target)
     } else {
@@ -18077,16 +18165,11 @@ fn requested_codestream_component_indices(
     metadata: &Metadata,
     components: &ComponentSelection,
 ) -> Result<Vec<u16>> {
-    if metadata.image.is_none() {
-        let codestream_bytes = match metadata.format {
-            InputFormat::J2kCodestream | InputFormat::Htj2kCodestream => Some(input),
-            InputFormat::Jp2 => primary_part1_codestream_bytes(input, metadata)?,
-            _ => None,
-        };
-        if let Some(codestream_bytes) = codestream_bytes {
-            let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-            return component_indices_within(parsed.siz.component_count(), components);
-        }
+    if metadata.image.is_none()
+        && let Some(codestream_bytes) = primary_codestream_bytes(input, metadata)?
+    {
+        let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
+        return component_indices_within(parsed.siz.component_count(), components);
     }
     requested_component_indices(metadata, components)
 }
@@ -20171,9 +20254,15 @@ mod effective_coding_style_tests {
         );
         let container = wrap_grayscale_jp2(&fixture.two_layer_codestream, 32, 32);
         assert_rejected_across_routes(&container, 32, 32);
-        // A JP2 file keeps its refusal of a whole-image layer limit.
-        assert!(decode(&container, &limited).is_err());
-        assert!(decode_shape(&container, &limited).is_err());
+        // A JP2 file's whole-image layer limit is served on the general
+        // path, as the wrapped codestream's limit is on the native route.
+        assert!(general_part1_serves_decode(&container, &limited));
+        assert_eq!(
+            decode(&container, &limited).unwrap().data,
+            decode(&fixture.two_layer_codestream, &limited)
+                .unwrap()
+                .data
+        );
 
         let partial_exclusions = [
             PartialDecodeOptions {
@@ -25127,9 +25216,27 @@ mod general_part1_tests {
     /// requires: signature, file type, header (image header and an
     /// enumerated colour specification) and contiguous codestream.
     fn wrap_jp2(codestream: &[u8], width: u32, height: u32, components: u16) -> Vec<u8> {
+        wrap_container(
+            container::ContainerKind::Jp2,
+            codestream,
+            width,
+            height,
+            components,
+        )
+    }
+
+    /// A JP2 or JPH file of `kind` around `codestream`, with the boxes of
+    /// [`wrap_jp2`] (a JPH file's are those of ISO/IEC 15444-15 Annex D).
+    fn wrap_container(
+        kind: container::ContainerKind,
+        codestream: &[u8],
+        width: u32,
+        height: u32,
+        components: u16,
+    ) -> Vec<u8> {
         let mut output = Vec::new();
         container::write_signature_box(&mut output).unwrap();
-        container::write_file_type_box(&mut output, container::ContainerKind::Jp2, 0, &[]).unwrap();
+        container::write_file_type_box(&mut output, kind, 0, &[]).unwrap();
         let mut children = Vec::new();
         container::write_image_header_box(
             &mut children,
@@ -25158,6 +25265,26 @@ mod general_part1_tests {
             },
         )
         .unwrap();
+        if components > 3 {
+            // A channel definition (Part 1 I.5.3.6) for every channel: the
+            // three colours, then opacity for the whole image.
+            let mut entries = components.to_be_bytes().to_vec();
+            for channel in 0..components {
+                let (kind, association) = match channel {
+                    0..=2 => (0_u16, channel + 1),
+                    _ => (1, 0),
+                };
+                for value in [channel, kind, association] {
+                    entries.extend_from_slice(&value.to_be_bytes());
+                }
+            }
+            container::write_box(
+                &mut children,
+                container::boxes::CHANNEL_DEFINITION,
+                &entries,
+            )
+            .unwrap();
+        }
         container::write_jp2_header_box(&mut output, &children).unwrap();
         container::write_contiguous_codestream_box(&mut output, codestream).unwrap();
         output
@@ -26252,6 +26379,206 @@ mod general_part1_tests {
             )
             .unwrap();
             assert_eq!(route, DecodeRoute::GeneralPart1);
+        }
+    }
+
+    /// The JP2 file, and for an HTJ2K codestream also the JPH file, around a
+    /// raw codestream, each labelled.
+    fn wrapped(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let shape = decode_shape(raw, &component_options(ComponentLayout::Planar)).unwrap();
+        let components = codestream::parse(raw).unwrap().siz.component_count();
+        let mut kinds = vec![container::ContainerKind::Jp2];
+        if codestream::parse(raw).unwrap().kind == codestream::CodestreamKind::Htj2k {
+            kinds.push(container::ContainerKind::Jph);
+        }
+        kinds
+            .into_iter()
+            .map(|kind| {
+                (
+                    alloc::format!("{kind:?}"),
+                    wrap_container(kind, raw, shape.width, shape.height, components),
+                )
+            })
+            .collect()
+    }
+
+    /// Component partial requests for a JP2 or JPH file whose codestream only
+    /// the general path admits decode on the general path, as the raw
+    /// codestream's do, through every partial entry point; a region, also at
+    /// a reduction, is the crop of the file's whole-image request.
+    #[test]
+    fn wrapped_general_only_partial_requests_follow_the_codestream() {
+        let region = Some(Region {
+            x: 3,
+            y: 2,
+            width: 11,
+            height: 9,
+        });
+        let reduced = ResolutionLevel::Reduced { discard_levels: 1 };
+        let mut served = 0;
+        for (raw, _) in layered_inputs() {
+            let last = codestream::parse(&raw).unwrap().siz.component_count() - 1;
+            let mut requests = Vec::new();
+            for (resolution, components, layers, domain) in [
+                (
+                    ResolutionLevel::Full,
+                    ComponentSelection::All,
+                    None,
+                    ComponentDomain::Image,
+                ),
+                (
+                    reduced,
+                    ComponentSelection::All,
+                    None,
+                    ComponentDomain::Image,
+                ),
+                (
+                    ResolutionLevel::Full,
+                    ComponentSelection::Indices(vec![last, 0]),
+                    None,
+                    ComponentDomain::Image,
+                ),
+                (
+                    reduced,
+                    ComponentSelection::All,
+                    Some(1),
+                    ComponentDomain::Image,
+                ),
+                (
+                    reduced,
+                    ComponentSelection::Indices(vec![0]),
+                    None,
+                    ComponentDomain::Codestream,
+                ),
+            ] {
+                let whole = PartialDecodeOptions::default()
+                    .with_resolution(resolution)
+                    .with_components(components)
+                    .with_max_quality_layers(layers)
+                    .with_component_domain(domain);
+                requests.push((whole.clone(), None));
+                requests.push((whole.clone().with_region(region), Some(whole.clone())));
+                requests.push((
+                    whole.clone().with_tile(Some(TileSelection {
+                        tile_x: 0,
+                        tile_y: 0,
+                    })),
+                    None,
+                ));
+            }
+            for (label, input) in wrapped(&raw) {
+                let mut incremental = IncrementalDecoder::new();
+                for chunk in input.chunks(97) {
+                    incremental.feed(chunk);
+                }
+                for (options, whole) in &requests {
+                    let context = alloc::format!("{label}, {options:?}");
+                    assert!(
+                        refused_or_served_by_general_part1(&input, options),
+                        "{context}: {:?}",
+                        decode_partial(&input, options).err()
+                    );
+                    let image = decode_partial(&input, options).unwrap();
+                    assert_eq!(image, decode_partial(&raw, options).unwrap(), "{context}");
+                    assert_eq!(
+                        incremental.decode_partial(options).unwrap(),
+                        image,
+                        "{context}"
+                    );
+                    if let Some(whole) = whole {
+                        let whole = decode_partial(&input, whole).unwrap();
+                        assert_eq!(
+                            crop(&whole, &image.component_info, &image.info),
+                            image,
+                            "{context}"
+                        );
+                    }
+                    served += 1;
+                }
+                // The whole-image partial request is the full component
+                // decode, and rendered partial requests stay refused.
+                assert_eq!(
+                    decode_partial(&input, &PartialDecodeOptions::default()).unwrap(),
+                    decode(&input, &component_options(ComponentLayout::Planar)).unwrap()
+                );
+                let rendered = decode_rendered_partial(&input, &requests[1].0);
+                assert!(
+                    matches!(rendered, Err(J2kError::Unsupported { .. })),
+                    "{label}: {rendered:?}"
+                );
+            }
+        }
+        // Four codestreams, two of them HTJ2K with a JPH file too, and
+        // fifteen requests on each file.
+        assert_eq!(served, 6 * 15);
+    }
+
+    /// Whole-image component requests with a quality-layer limit for a JP2 or
+    /// JPH file are served on the general path as the raw codestream's are,
+    /// with a limit at or above the layer count too; through every full
+    /// entry point. Partial requests with such a limit are served alike and
+    /// equal the unlimited request, which also takes the general path.
+    #[test]
+    fn wrapped_layer_limits_are_served_on_the_general_path() {
+        for (raw, layers) in layered_inputs() {
+            let count = codestream::parse(&raw).unwrap().siz.component_count();
+            for (label, input) in wrapped(&raw) {
+                for selection in [
+                    ComponentSelection::All,
+                    ComponentSelection::Indices(vec![count - 1, 0]),
+                ] {
+                    for limit in 1..=layers + 1 {
+                        let context = alloc::format!("{label}, {selection:?}, {limit} layers");
+                        let options = component_options(ComponentLayout::Planar)
+                            .with_requested_components(selection.clone())
+                            .with_max_quality_layers(Some(limit));
+                        assert!(
+                            general_part1_serves_decode(&input, &options),
+                            "{context}: {:?}",
+                            decode_with_route(&input, &options)
+                        );
+                        let image = decode(&input, &options).unwrap();
+                        let expected = decode(&raw, &options).unwrap();
+                        assert_eq!(image.data, expected.data, "{context}");
+                        assert_eq!(image.component_info, expected.component_info, "{context}");
+                        let partial = PartialDecodeOptions::default()
+                            .with_components(selection.clone())
+                            .with_max_quality_layers(Some(limit));
+                        assert!(
+                            refused_or_served_by_general_part1(&input, &partial),
+                            "{context}"
+                        );
+                        assert_eq!(decode_partial(&input, &partial).unwrap().data, image.data);
+                        // A rendered request keeps its refusal of the limit.
+                        let rendered = options.clone().with_mode(DecodeMode::Rendered);
+                        assert!(decode(&input, &rendered).is_err(), "{context}");
+                        assert!(decode_shape(&input, &rendered).is_err(), "{context}");
+                    }
+                    // A limit at or above the layer count selects every
+                    // packet, so it leaves the partial image unchanged.
+                    let region = PartialDecodeOptions::default()
+                        .with_components(selection.clone())
+                        .with_region(Some(Region {
+                            x: 2,
+                            y: 1,
+                            width: 13,
+                            height: 10,
+                        }));
+                    let unlimited = decode_partial_with_route(&input, &region).unwrap();
+                    assert_eq!(unlimited.1, DecodeRoute::GeneralPart1);
+                    for limit in [layers, layers + 1, u16::MAX] {
+                        assert_eq!(
+                            decode_partial_with_route(
+                                &input,
+                                &region.clone().with_max_quality_layers(Some(limit))
+                            )
+                            .unwrap(),
+                            unlimited,
+                            "{label}, {selection:?}, {limit} layers"
+                        );
+                    }
+                }
+            }
         }
     }
 
