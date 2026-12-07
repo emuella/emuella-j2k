@@ -1253,6 +1253,63 @@ mod htj2k_reduced_component_tests {
         codestream::encode_htj2k_irreversible_reduced_component_test_fixture().unwrap()
     }
 
+    /// A reversible RGB fixture with one decomposition level, which the HT
+    /// lossless branch decodes in full.
+    fn lossless_fixture() -> Vec<u8> {
+        let (width, height) = (49_u32, 49_u32);
+        let samples = (0..width * height)
+            .flat_map(|index| {
+                let value =
+                    u8::try_from((index % width * 17 + index / width * 23 + 11) % 251).unwrap();
+                [value, value / 2, 255 - value]
+            })
+            .collect::<Vec<_>>();
+        codestream::encode_htj2k_rgb_u8_reversible_mct_decomp_test_fixture(
+            codestream::RgbU8Encode {
+                width,
+                height,
+                samples: &samples,
+                stride_bytes: width as usize * 3,
+            },
+            1,
+        )
+        .unwrap()
+    }
+
+    /// A lossy RGB codestream from the project's HT encoder, which the HT
+    /// lossy branch decodes in full, and its JPH wrapping.
+    fn lossy_fixtures() -> [Vec<u8>; 2] {
+        let (width, height) = (64_u32, 48_u32);
+        let samples = (0..width * height)
+            .flat_map(|index| {
+                let value =
+                    u8::try_from((index % width * 7 + index / width * 13 + 5) % 251).unwrap();
+                [value, value / 3, 255 - value]
+            })
+            .collect::<Vec<_>>();
+        let info = ImageInfo::new(
+            width,
+            height,
+            3,
+            SampleFormat::U8,
+            ColorModel::Rgb,
+            ComponentLayout::Interleaved,
+        )
+        .unwrap();
+        let image = ImageView::Interleaved {
+            info: &info,
+            samples: &samples,
+            stride_bytes: width as usize * 3,
+        };
+        let options = Htj2kLossyEncodeOptions {
+            bits_per_pixel: 2.0,
+        };
+        [
+            encode_htj2k_lossy(image, &options).unwrap(),
+            encode_htj2k_lossy_jph(image, &options).unwrap(),
+        ]
+    }
+
     fn options() -> PartialDecodeOptions {
         PartialDecodeOptions {
             resolution: ResolutionLevel::Reduced { discard_levels: 2 },
@@ -2501,29 +2558,21 @@ mod htj2k_reduced_component_tests {
             requested_components: ComponentSelection::All,
             ..full.clone()
         };
-        let (width, height) = (49_u32, 49_u32);
-        let samples = (0..width * height)
-            .flat_map(|index| {
-                let value =
-                    u8::try_from((index % width * 17 + index / width * 23 + 11) % 251).unwrap();
-                [value, value / 2, 255 - value]
-            })
-            .collect::<Vec<_>>();
-        let lossless = codestream::encode_htj2k_rgb_u8_reversible_mct_decomp_test_fixture(
-            codestream::RgbU8Encode {
-                width,
-                height,
-                samples: &samples,
-                stride_bytes: width as usize * 3,
-            },
-            1,
-        )
-        .unwrap();
+        let lossless = lossless_fixture();
         assert_eq!(
             decode_with_route(&lossless, &every_component).unwrap().1,
             DecodeRoute::AlgorithmicHtj2k
         );
-        for input in [lossless, fixture(), irreversible_fixture()] {
+        let [lossy, _] = lossy_fixtures();
+        assert!(codestream::ht_lossy::is_profile(
+            &lossy,
+            &codestream::parse(&lossy).unwrap()
+        ));
+        assert_eq!(
+            decode_with_route(&lossy, &every_component).unwrap().1,
+            DecodeRoute::AlgorithmicHtj2k
+        );
+        for input in [lossless, lossy, fixture(), irreversible_fixture()] {
             // Neither mirrored branch serves the full decode.
             assert!(ht_high_component::prepare(&input, &full).unwrap().is_none());
             assert!(
@@ -2541,7 +2590,106 @@ mod htj2k_reduced_component_tests {
                     .unwrap()
                     .is_none()
             );
+            assert_eq!(
+                decode_partial_info(&input, &request).map_err(|error| alloc::format!("{error:?}")),
+                decode_partial(&input, &request)
+                    .map(|image| image.info)
+                    .map_err(|error| alloc::format!("{error:?}"))
+            );
         }
+    }
+
+    /// The description and the work plan of an HT partial request follow its
+    /// decode: each succeeds exactly when the decode does, with the decode's
+    /// size and component count (or, for a crop over a full decode, that full
+    /// decode), across the HT reduced, lossless and lossy routes and a JPH
+    /// file.
+    #[test]
+    fn ht_partial_descriptions_and_work_plans_follow_decode() {
+        let [lossy, lossy_jph] = lossy_fixtures();
+        let inputs = [
+            ("reduced reversible", fixture()),
+            ("reduced irreversible", irreversible_fixture()),
+            ("lossless", lossless_fixture()),
+            ("lossy", lossy),
+            ("lossy JPH", lossy_jph),
+        ];
+        let mut ht_described = 0;
+        let mut failures = Vec::new();
+        for (name, input) in &inputs {
+            for region in [
+                None,
+                Some(Region {
+                    x: 8,
+                    y: 4,
+                    width: 24,
+                    height: 20,
+                }),
+            ] {
+                for discard_levels in [0_u8, 1, 2] {
+                    for components in [
+                        ComponentSelection::All,
+                        ComponentSelection::Indices(vec![0]),
+                    ] {
+                        for domain in [ComponentDomain::Image, ComponentDomain::Codestream] {
+                            let mut options = PartialDecodeOptions {
+                                region,
+                                resolution: if discard_levels == 0 {
+                                    ResolutionLevel::Full
+                                } else {
+                                    ResolutionLevel::Reduced { discard_levels }
+                                },
+                                components: components.clone(),
+                                ..PartialDecodeOptions::default()
+                            };
+                            options.component_domain = domain;
+                            if htj2k_partial_target_info(input, &options)
+                                .is_ok_and(|info| info.is_some())
+                            {
+                                ht_described += 1;
+                            }
+                            let decoded = decode_partial(input, &options);
+                            let info = decode_partial_info(input, &options);
+                            let plan = plan_partial_decode_work(input, &options);
+                            let agrees = match &decoded {
+                                Ok(image) => {
+                                    info.as_ref().ok() == Some(&image.info)
+                                        && plan.as_ref().is_ok_and(|plan| {
+                                            // A crop over a full decode plans
+                                            // that full decode.
+                                            plan.full_image_full_resolution_fallback
+                                                || (
+                                                    plan.selected_resolution.width,
+                                                    plan.selected_resolution.height,
+                                                    plan.selected_components.len(),
+                                                ) == (
+                                                    image.info.width,
+                                                    image.info.height,
+                                                    usize::from(image.info.components),
+                                                )
+                                        })
+                                }
+                                Err(_) => info.is_err() && plan.is_err(),
+                            };
+                            if !agrees {
+                                failures.push(alloc::format!(
+                                    "{name}, {options:?}: decode {:?}, info {info:?}, plan {:?}",
+                                    decoded.as_ref().map(|image| &image.info),
+                                    plan.as_ref().map(|plan| (
+                                        &plan.selected_resolution,
+                                        plan.full_image_full_resolution_fallback,
+                                        &plan.selected_components,
+                                        &plan.evidence
+                                    ))
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(ht_described > 0);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
 
@@ -11899,7 +12047,9 @@ fn plan_htj2k_partial_decode_work(
         InputFormat::Htj2kCodestream => Some(input),
         _ => primary_part1_codestream_bytes(input, &metadata)?,
     }
-    .ok_or_else(sample_size_overflow)?;
+    .ok_or_else(|| J2kError::InternalInvariant {
+        message: "an HT partial route described an input without a codestream".into(),
+    })?;
     let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
     let region = general_part1_request_region(&parsed, options).ok_or_else(sample_size_overflow)?;
     let discard_levels = match options.resolution {
@@ -23676,7 +23826,8 @@ mod general_part1_tests {
         );
     }
 
-    /// A full component decode and its shape succeed together, and the
+    /// A full component decode and its shape succeed together, caller-owned
+    /// output equals every general Part 1 decode, and the
     /// component descriptors, which only the general Part 1 path and the HT
     /// component grids resolve, describe every general Part 1 decode: a
     /// component request that the owned baseline decode admits by profile but
@@ -23704,6 +23855,25 @@ mod general_part1_tests {
                         }
                         Err(_) => shape.is_err() && component_info.is_err(),
                     };
+                    // Caller-owned planes equal a general Part 1 decode's,
+                    // including the owned baseline requests that reach it.
+                    if let Ok((image, DecodeRoute::GeneralPart1)) = &decoded
+                        && let ImageData::Planes(planes) = &image.data
+                        && decode_into_planes(
+                            &input,
+                            &options,
+                            &image.info,
+                            &image.component_info,
+                            0,
+                        )
+                        .as_ref()
+                        .ok()
+                            != Some(planes)
+                    {
+                        failures.push(format!(
+                            "{name}, {selection:?}, {layers:?}: caller-owned planes differ"
+                        ));
+                    }
                     if !agrees {
                         failures.push(format!(
                             "{name}, {selection:?}, {layers:?}: decode {:?}, shape {:?}, \
