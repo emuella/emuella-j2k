@@ -251,13 +251,13 @@ naming `plane.sample_format` when a selected component differs.
   but no codeword bytes is refused as unsupported (`Tier1Decode`), because the
   shared Tier-1 decoder treats such a contribution as malformed.
 - Partial work plans follow the route the decode takes and refuse what its
-  description refuses. They name the resolution, components and the tiles
-  whose reference-grid projection meets the region, but no packet or
-  code-block work units. At a reduction, a tile whose reduced projection on
-  the reference grid misses the reduced region is left out (ISO/IEC
-  15444-1:2024 B.5, equation B-14, PDF page 85). The decode reads a tile only
-  where a selected component's own projection meets the region, so for
-  subsampled components the plan may name tiles that the decode skips.
+  description refuses. They name the resolution, components and tiles, but no
+  packet or code-block work units. On the general path the tiles are exactly
+  those the decode reads: every tile for a whole-image request, including one
+  whose reduced projection is empty (ISO/IEC 15444-1:2024 B.5, equation B-14,
+  PDF page 85), and for a region the tiles whose retained tile-components
+  meet the region's projection on some selected component's own grid (B-2
+  and B-12), so a subsampled component names no tile that the decode skips.
 
 ## Staging
 
@@ -375,12 +375,15 @@ tile equals the region of its part of the image, and that requests the
 profile-scoped routes serve keep their routes. A battery of single- and
 multi-tile, subsampled, 9/7, MCT and JP2-wrapped inputs checks that the
 target description and the work plan succeed exactly when the decode does
-and match its output, and that resolved component descriptors match it; an
-HT battery does the same for the HT partial routes. Further tests compare multi-tile, multi-component layer limits
-with a codestream truncated to its first layer, cull extreme 16-bit
-reversible components without overflow, confirm that a damaged packet in an
-unselected tile is never read while a whole-image request fails closed, and
-reach the selective discard route's geometry check through a test-only seam.
+and match its output, component descriptors included, and the codestream
+tests check that the general work plan names exactly the tiles each decode
+reads. An HT battery does the same for each of the four HT partial routes,
+requiring every route to serve at least one request. Further tests compare
+multi-tile, multi-component layer limits with a codestream truncated to its
+first layer, cull extreme 16-bit reversible components without overflow,
+confirm that a damaged packet in an unselected tile is never read while a
+whole-image request fails closed, and reach the selective discard route's
+geometry check through a test-only seam.
 
 Corpus evidence for the envelope comes from the Part 1 J2K records of the
 ISO/IEC 15444-4:2024 conformance suite (see

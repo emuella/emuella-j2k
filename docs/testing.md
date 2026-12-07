@@ -640,6 +640,17 @@ partial decoder serves, the route is `general-part1` when the general Part 1
 path served it and `partial-profile-scoped` otherwise; for a full decode it is
 the full-image route that `emuella_j2k_core::decode_with_route` reports.
 
+With `--caller-owned-output` the runner passes the same flag to the worker,
+which serves each comparison that the partial decoder serves through
+`decode_partial_into` into planes it sizes from `decode_partial_info` and
+`decode_partial_component_info`. It requires both descriptions to equal
+those of `decode_partial` for the same request and the caller-owned planes
+to equal its output byte for byte, then compares those planes. The record
+gains `output=caller-owned`, or `output=owned` for a full-resolution
+whole-component comparison that the full decoder serves; the runner refuses
+`owned` for an output-window or reduced record. Without the flag the record
+is unchanged. The derived-set runner does not pass it.
+
 ISO/IEC 15444-4:2024, published conformance-testing authority, Annex B, B.2,
 PDF pages 23–28, defines the logical-output preparation and the inclusive peak
 and mean-squared-error comparison. Annex C, C.2.1.1–C.2.1.3 and Table C.1, PDF
