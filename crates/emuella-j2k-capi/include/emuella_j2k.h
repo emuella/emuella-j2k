@@ -32,6 +32,24 @@
  */
 #define EMUELLA_J2K_ABI_VERSION 0
 
+#define EMUELLA_J2K_COLOR_MODEL_GRAYSCALE 1
+
+#define EMUELLA_J2K_COLOR_MODEL_RGB 2
+
+/**
+ * Red, green, blue and straight (unassociated) alpha.
+ */
+#define EMUELLA_J2K_COLOR_MODEL_RGBA 3
+
+/**
+ * Red, green, blue and premultiplied alpha, returned as stored.
+ */
+#define EMUELLA_J2K_COLOR_MODEL_RGBA_PREMULTIPLIED 4
+
+#define EMUELLA_J2K_COLOR_MODEL_UNKNOWN 0
+
+#define EMUELLA_J2K_COLOR_MODEL_YCBCR 5
+
 /**
  * Codestream components, before any inverse component transform.
  */
@@ -42,16 +60,96 @@
  */
 #define EMUELLA_J2K_COMPONENT_DOMAIN_IMAGE 0
 
+/**
+ * Default ceiling on the bytes a container decoder reads into memory: 256 MiB.
+ */
+#define EMUELLA_J2K_CONTAINER_DEFAULT_MAX_FILE_BYTES (256 << 20)
+
+/**
+ * Native codestream components, without the container's presentation boxes.
+ */
+#define EMUELLA_J2K_DECODE_MODE_COMPONENTS 1
+
+/**
+ * Rendered output: the container's colour, palette, channel and opacity
+ * presentation. Zero, so a zero-initialised container request renders.
+ */
+#define EMUELLA_J2K_DECODE_MODE_RENDERED 0
+
 #define EMUELLA_J2K_ENDIAN_BIG 2
 
 #define EMUELLA_J2K_ENDIAN_LITTLE 1
 
 #define EMUELLA_J2K_ENDIAN_NONE 0
 
+#define EMUELLA_J2K_FEATURE_COLOR_MODEL 8
+
+#define EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT 9
+
+#define EMUELLA_J2K_FEATURE_CONTAINER_BOX 3
+
+#define EMUELLA_J2K_FEATURE_ENTROPY_CODER 7
+
+#define EMUELLA_J2K_FEATURE_INCREMENTAL_INPUT 11
+
+#define EMUELLA_J2K_FEATURE_INPUT_FORMAT 1
+
+#define EMUELLA_J2K_FEATURE_MARKER_SEGMENT 4
+
+/**
+ * No unsupported feature: the value for every result other than an
+ * `UNSUPPORTED` facade refusal.
+ */
+#define EMUELLA_J2K_FEATURE_NONE 0
+
+/**
+ * A feature added by a later facade release that has no value here yet.
+ */
+#define EMUELLA_J2K_FEATURE_OTHER 255
+
+#define EMUELLA_J2K_FEATURE_OUTPUT_FORMAT 2
+
+#define EMUELLA_J2K_FEATURE_PARTIAL_DECODE_MODE 10
+
+#define EMUELLA_J2K_FEATURE_PROGRESSION_ORDER 5
+
+#define EMUELLA_J2K_FEATURE_WAVELET_TRANSFORM 6
+
+/**
+ * A JP2 file (ISO/IEC 15444-1 Annex I).
+ */
+#define EMUELLA_J2K_FORMAT_JP2 1
+
+/**
+ * A JPH file (ISO/IEC 15444-15 Annex D).
+ */
+#define EMUELLA_J2K_FORMAT_JPH 2
+
 /**
  * Inline component slots of a general request; a C request limit, not codec admission.
  */
 #define EMUELLA_J2K_GENERAL_COMPONENT_SLOTS 16
+
+/**
+ * `EmuellaJ2kComponentInfoV0::source_component` for a rendered channel, which
+ * has no single source component. No codestream component has this index.
+ */
+#define EMUELLA_J2K_SOURCE_COMPONENT_NONE 65535
+
+/**
+ * Inspection admits rendering of the whole file.
+ */
+#define EMUELLA_J2K_SUPPORT_SUPPORTED 0
+
+/**
+ * Inspection could not classify rendering support.
+ */
+#define EMUELLA_J2K_SUPPORT_UNKNOWN 2
+
+/**
+ * Inspection refuses rendering; the feature field names the reason.
+ */
+#define EMUELLA_J2K_SUPPORT_UNSUPPORTED 1
 
 /**
  * A general request decodes the whole image.
@@ -68,6 +166,8 @@
  */
 #define EMUELLA_J2K_WINDOW_TILE 2
 
+typedef struct EmuellaJ2kContainerDecoder EmuellaJ2kContainerDecoder;
+
 typedef struct EmuellaJ2kDecoder EmuellaJ2kDecoder;
 
 typedef struct EmuellaJ2kError EmuellaJ2kError;
@@ -81,6 +181,156 @@ typedef struct EmuellaJ2kInspection EmuellaJ2kInspection;
 typedef struct EmuellaJ2kWorkspace EmuellaJ2kWorkspace;
 
 typedef uint32_t EmuellaJ2kStatus;
+
+/**
+ * One request to a container decoder over a JP2 or JPH file. The fields after
+ * `mode` mean what they mean in `EmuellaJ2kGeneralDecodeRequestV0`.
+ * Zero-initialised storage with `struct_size` and `abi_version` set requests
+ * the whole rendered image. Rendered requests for a window other than the
+ * whole image, or with discarded resolution levels, go to the facade's
+ * rendered partial operation; a whole-image rendered request uses the image
+ * component domain. Fields that the chosen window does not use and every reserved field
+ * must be zero.
+ */
+typedef struct EmuellaJ2kContainerDecodeRequestV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  uint8_t window;
+  uint8_t discard_levels;
+  uint8_t component_domain;
+  /**
+   * `EMUELLA_J2K_DECODE_MODE_RENDERED` or `EMUELLA_J2K_DECODE_MODE_COMPONENTS`.
+   */
+  uint8_t mode;
+  uint16_t component_count;
+  uint16_t max_quality_layers;
+  uint16_t components[16];
+  uint32_t x;
+  uint32_t y;
+  uint32_t width;
+  uint32_t height;
+  uint32_t tile_x;
+  uint32_t tile_y;
+  uint32_t max_threads;
+  uint32_t reserved_word;
+  uint64_t max_output_samples;
+} EmuellaJ2kContainerDecodeRequestV0;
+
+/**
+ * A positioned-read callback fills the complete requested destination range.
+ * Any non-zero return is translated to source I/O failure.
+ */
+typedef EmuellaJ2kStatus (*EmuellaJ2kReadAtFn)(void *context,
+                                               uint64_t offset,
+                                               uint8_t *destination,
+                                               size_t length);
+
+/**
+ * Consumer-owned positioned source descriptor borrowed by a decoder.
+ */
+typedef struct EmuellaJ2kSourceV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  uint64_t length;
+  void *context;
+  EmuellaJ2kReadAtFn read_at;
+} EmuellaJ2kSourceV0;
+
+/**
+ * Options for opening a container decoder.
+ */
+typedef struct EmuellaJ2kContainerOptionsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Zero keeps `EMUELLA_J2K_CONTAINER_DEFAULT_MAX_FILE_BYTES`; otherwise the
+   * largest source length the decoder reads into memory.
+   */
+  uint64_t max_file_bytes;
+} EmuellaJ2kContainerOptionsV0;
+
+/**
+ * One grid resolution of a JP2 or JPH Resolution box, as stored: vertical and
+ * horizontal numerator, denominator and exponent, in reference grid points
+ * per metre.
+ */
+typedef struct EmuellaJ2kGridResolutionV0 {
+  uint16_t vertical_numerator;
+  uint16_t vertical_denominator;
+  uint16_t horizontal_numerator;
+  uint16_t horizontal_denominator;
+  int8_t vertical_exponent;
+  int8_t horizontal_exponent;
+  uint8_t reserved_bytes[6];
+} EmuellaJ2kGridResolutionV0;
+
+/**
+ * Container properties that inspection reports for a JP2 or JPH file.
+ */
+typedef struct EmuellaJ2kContainerInfoV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * `EMUELLA_J2K_FORMAT_JP2` or `EMUELLA_J2K_FORMAT_JPH`.
+   */
+  uint8_t format;
+  /**
+   * An `EMUELLA_J2K_SUPPORT_*` value for rendering the whole file.
+   */
+  uint8_t support;
+  /**
+   * An `EMUELLA_J2K_FEATURE_*` value when `support` is unsupported.
+   */
+  uint8_t unsupported_feature;
+  /**
+   * One when `capture` holds a stored capture resolution (`resc`).
+   */
+  uint8_t has_capture_resolution;
+  /**
+   * One when `display` holds a stored default display resolution (`resd`).
+   */
+  uint8_t has_display_resolution;
+  uint8_t reserved_bytes[3];
+  /**
+   * Contiguous codestream boxes in the file.
+   */
+  uint32_t codestream_count;
+  uint32_t reserved_word;
+  struct EmuellaJ2kGridResolutionV0 capture;
+  struct EmuellaJ2kGridResolutionV0 display;
+} EmuellaJ2kContainerInfoV0;
+
+/**
+ * The full-image rendered output shape, resolved without decoding samples.
+ */
+typedef struct EmuellaJ2kRenderedShapeV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  uint32_t width;
+  uint32_t height;
+  /**
+   * Components in the codestream.
+   */
+  uint16_t codestream_components;
+  /**
+   * Rendered colour channels, excluding opacity.
+   */
+  uint16_t colour_channels;
+  /**
+   * Rendered output channels, including opacity.
+   */
+  uint16_t output_components;
+  /**
+   * An `EMUELLA_J2K_COLOR_MODEL_*` value.
+   */
+  uint8_t color_model;
+  uint8_t reserved_byte;
+} EmuellaJ2kRenderedShapeV0;
 
 /**
  * One-component decode request in full-resolution image-relative coordinates.
@@ -128,27 +378,6 @@ typedef struct EmuellaJ2kDecodeComponentsRequestV0 {
   uint8_t collect_work;
   uint8_t reserved_bytes[6];
 } EmuellaJ2kDecodeComponentsRequestV0;
-
-/**
- * A positioned-read callback fills the complete requested destination range.
- * Any non-zero return is translated to source I/O failure.
- */
-typedef EmuellaJ2kStatus (*EmuellaJ2kReadAtFn)(void *context,
-                                               uint64_t offset,
-                                               uint8_t *destination,
-                                               size_t length);
-
-/**
- * Consumer-owned positioned source descriptor borrowed by a decoder.
- */
-typedef struct EmuellaJ2kSourceV0 {
-  size_t struct_size;
-  uint32_t abi_version;
-  uint32_t reserved;
-  uint64_t length;
-  void *context;
-  EmuellaJ2kReadAtFn read_at;
-} EmuellaJ2kSourceV0;
 
 /**
  * Explicit positive ceilings for required retained Part 1 source indexing.
@@ -348,6 +577,152 @@ extern "C" {
 uint32_t emuella_j2k_abi_version(void);
 
 /**
+ * Decode one container request into a new immutable Rust-owned planar image.
+ *
+ * Component mode calls the facade's `decode_partial`: native components in
+ * request order, without the file's presentation boxes. Rendered mode calls
+ * the facade's `decode` for the whole image, or `decode_rendered_partial`
+ * for a window or reduction, and applies only the presentation the facade
+ * admits; its channel descriptors report `EMUELLA_J2K_SOURCE_COMPONENT_NONE`
+ * and `emuella_j2k_image_color_model` reports the rendered model. Refusals
+ * keep the facade's typed status and feature, so restricted ICC rendering
+ * returns `UNSUPPORTED` with `EMUELLA_J2K_FEATURE_COLOR_MODEL`. The image
+ * carries no work observations. Failure clears `output` to null and
+ * publishes no partial image. Concurrent calls on one decoder are permitted.
+ *
+ * # Safety
+ * `decoder` must be null or an exact live container decoder from this
+ * library, kept alive for the call. `request` must contain a readable,
+ * initialised size/version prefix and, when it advertises the supported full
+ * size, the complete initialised request. `output` must provide writable
+ * storage for one value of its declared type.
+ * A non-null `error_output` must provide writable storage for one error pointer.
+ * Returned handles belong to the caller and must be released exactly once with
+ * their matching destroy function; output slots do not release previous handles.
+ * All non-null storage pointers must be valid for the accessed extent and
+ * correctly aligned throughout this synchronous call. Writable storage must be
+ * exclusively accessible and disjoint from inputs, other outputs, live handle
+ * allocations and callback storage. Null or misaligned arguments are rejected
+ * where checked; these checks do not establish allocation validity.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decode(const struct EmuellaJ2kContainerDecoder *decoder,
+                                              const struct EmuellaJ2kContainerDecodeRequestV0 *request,
+                                              struct EmuellaJ2kImage **output,
+                                              struct EmuellaJ2kError **error_output);
+
+/**
+ * Open a container decoder over a JP2 or JPH file.
+ *
+ * Opening reads the whole source once, in one positioned read, into
+ * Rust-owned memory, then inspects it; the source is not read again. A null
+ * `options` selects `EMUELLA_J2K_CONTAINER_DEFAULT_MAX_FILE_BYTES`; a longer
+ * source fails with `RESOURCE_LIMIT` before any read. A raw codestream fails
+ * with `UNSUPPORTED`: open it with `emuella_j2k_general_decoder_create`.
+ * Damaged input fails closed with its typed status. A file whose rendering
+ * inspection refuses still opens, since its components may decode; read the
+ * refusal with `emuella_j2k_container_decoder_info`.
+ *
+ * # Safety
+ * All source, callback, context, output and error-output obligations of
+ * `emuella_j2k_decoder_create` apply for the duration of this call only: the
+ * returned decoder retains no source, context or callback. A non-null
+ * `options` must provide a readable, initialised size/version prefix and,
+ * when the full size is advertised, the complete initialised options
+ * structure, valid and correctly aligned for this call and disjoint from
+ * writable outputs.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decoder_create(const struct EmuellaJ2kSourceV0 *source,
+                                                      const struct EmuellaJ2kContainerOptionsV0 *options,
+                                                      struct EmuellaJ2kContainerDecoder **output,
+                                                      struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe the image and components that `emuella_j2k_container_decode`
+ * returns for a component-mode `request`, without decoding samples, through
+ * the facade's `decode_partial_info` and `decode_partial_component_info`.
+ * Rendered channels are described only by the decoded image, so a rendered
+ * request fails: with the facade's refusal of the request when it has one,
+ * otherwise `UNSUPPORTED` with `EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT`.
+ *
+ * # Safety
+ * `decoder` must be null or an exact live container decoder from this
+ * library, kept alive for the call. `request` must contain a readable,
+ * initialised size/version prefix and, when it advertises the supported full
+ * size, the complete initialised request. `output` must provide writable
+ * storage for one value of its declared type.
+ * A non-null `error_output` must provide writable storage for one error pointer.
+ * Returned handles belong to the caller and must be released exactly once with
+ * their matching destroy function; output slots do not release previous handles.
+ * All non-null storage pointers must be valid for the accessed extent and
+ * correctly aligned throughout this synchronous call. Writable storage must be
+ * exclusively accessible and disjoint from inputs, other outputs, live handle
+ * allocations and callback storage. Null or misaligned arguments are rejected
+ * where checked; these checks do not establish allocation validity.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decoder_describe(const struct EmuellaJ2kContainerDecoder *decoder,
+                                                        const struct EmuellaJ2kContainerDecodeRequestV0 *request,
+                                                        struct EmuellaJ2kInspection **output,
+                                                        struct EmuellaJ2kError **error_output);
+
+/**
+ * Destroy a container decoder after all calls using it have quiesced.
+ *
+ * # Safety
+ * `decoder` must be null or the exact live container decoder handle returned
+ * by this library. A non-null handle transfers ownership back exactly once;
+ * all calls and borrowed observations using it must have quiesced. It must
+ * not be used again or destroyed concurrently.
+ */
+void emuella_j2k_container_decoder_destroy(struct EmuellaJ2kContainerDecoder *decoder);
+
+/**
+ * Copy the container properties that inspection reported: the format,
+ * rendering support with any refused feature, the codestream count and the
+ * stored Resolution box values.
+ *
+ * # Safety
+ * `decoder` must be null or an exact live container decoder from this
+ * library, kept alive for the call. Concurrent immutable observations are
+ * allowed. `output` must provide writable storage for one value of its
+ * declared type.
+ * A non-null `error_output` must provide writable storage for one error pointer.
+ * Returned handles belong to the caller and must be released exactly once with
+ * their matching destroy function; output slots do not release previous handles.
+ * All non-null storage pointers must be valid for the accessed extent and
+ * correctly aligned throughout this synchronous call. Writable storage must be
+ * exclusively accessible and disjoint from inputs, other outputs, live handle
+ * allocations and callback storage. Null or misaligned arguments are rejected
+ * where checked; these checks do not establish allocation validity.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decoder_info(const struct EmuellaJ2kContainerDecoder *decoder,
+                                                    struct EmuellaJ2kContainerInfoV0 *output,
+                                                    struct EmuellaJ2kError **error_output);
+
+/**
+ * Resolve the whole-image rendered output shape without decoding samples:
+ * the facade's `decode_shape` for a default rendered request. A file whose
+ * rendering the facade refuses returns that refusal, with its feature on the
+ * error handle.
+ *
+ * # Safety
+ * `decoder` must be null or an exact live container decoder from this
+ * library, kept alive for the call. Concurrent immutable observations are
+ * allowed. `output` must provide writable storage for one value of its
+ * declared type.
+ * A non-null `error_output` must provide writable storage for one error pointer.
+ * Returned handles belong to the caller and must be released exactly once with
+ * their matching destroy function; output slots do not release previous handles.
+ * All non-null storage pointers must be valid for the accessed extent and
+ * correctly aligned throughout this synchronous call. Writable storage must be
+ * exclusively accessible and disjoint from inputs, other outputs, live handle
+ * allocations and callback storage. Null or misaligned arguments are rejected
+ * where checked; these checks do not establish allocation validity.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decoder_rendered_shape(const struct EmuellaJ2kContainerDecoder *decoder,
+                                                              struct EmuellaJ2kRenderedShapeV0 *output,
+                                                              struct EmuellaJ2kError **error_output);
+
+/**
  * Decode one component region into a new immutable Rust-owned image.
  *
  * # Safety
@@ -539,6 +914,24 @@ EmuellaJ2kStatus emuella_j2k_error_message_size(const struct EmuellaJ2kError *er
 EmuellaJ2kStatus emuella_j2k_error_status(const struct EmuellaJ2kError *error);
 
 /**
+ * Copy the `EMUELLA_J2K_FEATURE_*` value a diagnostic retains: the refused
+ * feature of an `UNSUPPORTED` facade refusal, otherwise
+ * `EMUELLA_J2K_FEATURE_NONE`.
+ *
+ * # Safety
+ * `error` must be null or an exact live diagnostic from this library, with
+ * no destruction during the call. `output` must provide exclusive writable
+ * storage for one byte, disjoint from the diagnostic allocation.
+ * All non-null storage pointers must be valid for the accessed extent and
+ * correctly aligned throughout this synchronous call. Writable storage must be
+ * exclusively accessible and disjoint from inputs, other outputs, live handle
+ * allocations and callback storage. Null or misaligned arguments are rejected
+ * where checked; these checks do not establish allocation validity.
+ */
+EmuellaJ2kStatus emuella_j2k_error_unsupported_feature(const struct EmuellaJ2kError *error,
+                                                       uint8_t *output);
+
+/**
  * Decode one general request into a new immutable Rust-owned planar image.
  *
  * Planes follow the request's output order and use the existing image
@@ -630,6 +1023,27 @@ EmuellaJ2kStatus emuella_j2k_general_decoder_describe(const struct EmuellaJ2kGen
  * must not be used again or destroyed concurrently.
  */
 void emuella_j2k_general_decoder_destroy(struct EmuellaJ2kGeneralDecoder *decoder);
+
+/**
+ * Copy a decoded image's colour model as an `EMUELLA_J2K_COLOR_MODEL_*` value.
+ *
+ * # Safety
+ * `image` must be null or an exact live image handle from this library,
+ * kept alive without destruction throughout the call. Concurrent immutable
+ * observations are allowed. `output` must provide writable storage for one value of its
+ * declared type.
+ * A non-null `error_output` must provide writable storage for one error pointer.
+ * Returned handles belong to the caller and must be released exactly once with
+ * their matching destroy function; output slots do not release previous handles.
+ * All non-null storage pointers must be valid for the accessed extent and
+ * correctly aligned throughout this synchronous call. Writable storage must be
+ * exclusively accessible and disjoint from inputs, other outputs, live handle
+ * allocations and callback storage. Null or misaligned arguments are rejected
+ * where checked; these checks do not establish allocation validity.
+ */
+EmuellaJ2kStatus emuella_j2k_image_color_model(const struct EmuellaJ2kImage *image,
+                                               uint8_t *output,
+                                               struct EmuellaJ2kError **error_output);
 
 /**
  * Copy the first decoded component descriptor into caller-owned storage.

@@ -90,9 +90,10 @@ without changing the caller's output descriptor.
 Raw J2K is the first input route because it is a payload form delegated by a
 NITF `IC=C8` image segment. The
 [general raw-codestream amendment](#general-raw-codestream-admission) admits raw
-HTJ2K codestreams through the facade's general Part 1 path. JP2 and JPH
-container traversal, encoding, direct decode into foreign storage, asynchronous
-work and custom allocators are later additive decisions. The C ABI must not describe an input
+HTJ2K codestreams through the facade's general Part 1 path, and the
+[JP2 and JPH amendment](#jp2-and-jph-admission) admits those containers through
+the facade's in-memory operations. Encoding, direct decode into foreign
+storage, asynchronous work and custom allocators are later additive decisions. The C ABI must not describe an input
 as supported merely because the Rust inspector can parse it.
 
 ## General raw-codestream admission
@@ -126,9 +127,67 @@ descriptors and its copy operation, and carry no work observations.
 The amendment adds no raw operation and no prohibited construct. Its exports
 delegate to the six existing raw-operation sites, and the reviewed inventory
 grows only by those delegation entries. Inline component indices avoid any
-foreign slice. JP2 and JPH traversal, encoding, direct foreign output,
-asynchronous work and cancellation across the boundary, allocation callbacks
-and ABI major one remain outside this authority.
+foreign slice. Encoding, direct foreign output, asynchronous work and
+cancellation across the boundary, allocation callbacks and ABI major one remain
+outside this authority; the next section authorises JP2 and JPH traversal.
+
+## JP2 and JPH admission
+
+This amendment authorises a separate container decoder handle over JP2 and JPH
+files. The facade traverses these containers only in memory, so opening the
+handle reads the whole source once, in one positioned read from offset zero,
+into a Rust-owned buffer, and calls the facade's `inspect` on it. The handle
+then retains the bytes and the inspection result, and no later call reads the
+source; the source, context and callback obligations therefore end when
+creation returns. Before any read, a source longer than a stated file-size
+ceiling fails with `RESOURCE_LIMIT`; the default ceiling is 256 MiB and an
+options structure may set another. The buffer is reserved fallibly, so a
+reservation failure is also `RESOURCE_LIMIT`. Only files that inspection
+classifies as JP2 or JPH open; other input, raw codestreams included, fails
+with `UNSUPPORTED` and refers callers to the general decoder. Damaged and
+truncated files fail closed at creation with the facade's typed status. A file
+whose rendering inspection refuses still opens, because its components may
+decode, and the handle reports the refusal.
+
+The adapter calls only the facade's safe `inspect`, `decode_shape`, `decode`,
+`decode_partial`, `decode_partial_info`, `decode_partial_component_info`,
+`decode_component_info`, `decode_rendered_partial` and
+`decode_rendered_partial_info` operations on the retained bytes. Container
+parsing, colour specification, palette, component mapping, channel
+definitions, opacity, premultiplied opacity, the Resolution box, component
+mode, reconstruction and every refusal remain facade-owned. A container
+request reuses the general request's checks and layout, with a mode byte in
+place of its reserved byte. Component mode calls `decode_partial`; rendered
+mode calls `decode` for the whole image and `decode_rendered_partial` for a
+window or reduction, so the facade decides what it renders. The adapter itself
+rejects only an unknown mode and a whole-image rendered request in the
+codestream component domain, which the full rendered request cannot express.
+Rendered channels have no pre-decode descriptors in the facade, so a rendered
+description request fails with the facade's refusal of the request when it
+has one, otherwise `UNSUPPORTED`.
+
+Inspection results cross the boundary as plain data: the format, the
+rendering support classification with its refused feature, the codestream
+count and the stored capture and default display resolutions. A
+whole-image rendered shape reports the facade's `decode_shape`. Decoded images
+reuse the immutable image handle; a rendered channel's descriptor reports a
+reserved source-component value that no codestream component can have, and a
+new accessor reports the image's colour model. Existing images always carry a
+source index, so their descriptors are unchanged. Error handles additionally
+retain the refused feature of an `UNSUPPORTED` facade refusal, translated
+generically by variant like the status, and report none otherwise; restricted
+ICC rendering therefore reports `UNSUPPORTED` with the colour-model feature.
+The handle holds no mutable state, so concurrent calls on one handle are
+permitted.
+
+The trade-off is memory: a container decoder holds the whole file, bounded by
+the ceiling, rather than reading on demand. Source-backed container traversal
+would need a facade operation over positioned reads and is a later additive
+decision. The amendment adds no raw operation and no prohibited construct; its
+exports delegate to the six existing raw-operation sites, and the reviewed
+inventory grows only by those delegation entries. Encoding, direct foreign
+output, asynchronous work and cancellation across the boundary, allocation
+callbacks and ABI major one remain outside this authority.
 
 ## Boundary and dependency direction
 
@@ -441,7 +500,16 @@ decoder, Rust and native tests compare descriptors and padded plane copies with
 the in-memory facade on project-authored general Part 1 and HTJ2K codestreams,
 and cover request validation before source reads, fail-closed creation on
 damaged input, output-sample limits and panic containment. Rust tests also run
-concurrent requests on one general decoder.
+concurrent requests on one general decoder. For the container decoder, Rust and
+native tests compare rendered and component-mode descriptors, colour models and
+padded plane copies, or the refusal status and feature, with the in-memory
+facade on project-authored JP2 and JPH files covering greyscale with a
+Resolution box, RGB, palette with component mapping, reordered channel
+definitions with opacity and premultiplied opacity, HTJ2K in JPH and a
+restricted ICC profile. They also cover the single whole-file read, the
+file-size ceiling, request validation, fail-closed creation on damaged and
+truncated files and raw codestreams, panic containment and, in Rust,
+concurrent requests on one container decoder.
 Compile-fail Rust consumer tests independently require unsafe calls for each
 pointer-dependent export, with safe version queries as positive controls. The
 reversible-MCT regional regression also checks exact one-plane output through
@@ -492,9 +560,9 @@ distinct workspaces and outputs. It resolves the current symbol names,
 plain-data layouts, status values, ABI queries and package targets in its
 generated header. Major one still requires the remaining gates above and
 explicit supported-platform export controls. Beyond the general
-raw-codestream admission above, a later increment must not add JP2 or JPH
-traversal, encoding, direct foreign output, asynchronous work, allocation
-callbacks or further codec admission under the authority of this record alone.
+raw-codestream and JP2 and JPH admissions above, a later increment must not add
+encoding, direct foreign output, asynchronous work, allocation callbacks or
+further codec or container admission under the authority of this record alone.
 
 This contract is based on the Rust Reference's
 [C ABI](https://doc.rust-lang.org/reference/items/external-blocks.html),
