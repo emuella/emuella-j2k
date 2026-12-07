@@ -32,15 +32,47 @@
  */
 #define EMUELLA_J2K_ABI_VERSION 0
 
+/**
+ * Codestream components, before any inverse component transform.
+ */
+#define EMUELLA_J2K_COMPONENT_DOMAIN_CODESTREAM 1
+
+/**
+ * Reconstructed image components, after any inverse component transform.
+ */
+#define EMUELLA_J2K_COMPONENT_DOMAIN_IMAGE 0
+
 #define EMUELLA_J2K_ENDIAN_BIG 2
 
 #define EMUELLA_J2K_ENDIAN_LITTLE 1
 
 #define EMUELLA_J2K_ENDIAN_NONE 0
 
+/**
+ * Inline component slots of a general request; a C request limit, not codec admission.
+ */
+#define EMUELLA_J2K_GENERAL_COMPONENT_SLOTS 16
+
+/**
+ * A general request decodes the whole image.
+ */
+#define EMUELLA_J2K_WINDOW_IMAGE 0
+
+/**
+ * A general request decodes its image-relative region.
+ */
+#define EMUELLA_J2K_WINDOW_REGION 1
+
+/**
+ * A general request decodes one tile of the SIZ tile grid, clipped to the image.
+ */
+#define EMUELLA_J2K_WINDOW_TILE 2
+
 typedef struct EmuellaJ2kDecoder EmuellaJ2kDecoder;
 
 typedef struct EmuellaJ2kError EmuellaJ2kError;
+
+typedef struct EmuellaJ2kGeneralDecoder EmuellaJ2kGeneralDecoder;
 
 typedef struct EmuellaJ2kImage EmuellaJ2kImage;
 
@@ -131,6 +163,67 @@ typedef struct EmuellaJ2kSourceIndexOptionsV0 {
   uint32_t max_markers;
   uint32_t max_tile_parts;
 } EmuellaJ2kSourceIndexOptionsV0;
+
+/**
+ * One request to a general decoder over a raw Part 1 or HTJ2K codestream.
+ * Zero-initialised storage with `struct_size` and `abi_version` set requests
+ * the whole image, every component, every layer and the image domain. Fields
+ * that the chosen window does not use and every reserved field must be zero.
+ */
+typedef struct EmuellaJ2kGeneralDecodeRequestV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * `EMUELLA_J2K_WINDOW_IMAGE`, `EMUELLA_J2K_WINDOW_REGION` or
+   * `EMUELLA_J2K_WINDOW_TILE`.
+   */
+  uint8_t window;
+  /**
+   * Resolution levels to discard; zero decodes at full resolution.
+   */
+  uint8_t discard_levels;
+  /**
+   * `EMUELLA_J2K_COMPONENT_DOMAIN_IMAGE` or
+   * `EMUELLA_J2K_COMPONENT_DOMAIN_CODESTREAM`.
+   */
+  uint8_t component_domain;
+  uint8_t reserved_byte;
+  /**
+   * Zero selects every component in codestream order; otherwise the count
+   * of leading `components` entries, at most
+   * `EMUELLA_J2K_GENERAL_COMPONENT_SLOTS`. Output follows their order.
+   */
+  uint16_t component_count;
+  /**
+   * Zero means all quality layers; otherwise the leading layer count.
+   */
+  uint16_t max_quality_layers;
+  uint16_t components[16];
+  /**
+   * Image-relative full-resolution region for `EMUELLA_J2K_WINDOW_REGION`.
+   */
+  uint32_t x;
+  uint32_t y;
+  uint32_t width;
+  uint32_t height;
+  /**
+   * Zero-based SIZ tile-grid position for `EMUELLA_J2K_WINDOW_TILE`.
+   */
+  uint32_t tile_x;
+  uint32_t tile_y;
+  /**
+   * Zero decodes on the calling thread; otherwise the most threads one
+   * decode may use, counting the calling thread. Output does not change.
+   */
+  uint32_t max_threads;
+  uint32_t reserved_word;
+  /**
+   * Zero keeps the built-in output-sample budget; otherwise the budget for
+   * the summed width times height of every output component.
+   */
+  uint64_t max_output_samples;
+} EmuellaJ2kGeneralDecodeRequestV0;
 
 /**
  * Native raw-component geometry and sample representation.
@@ -444,6 +537,99 @@ EmuellaJ2kStatus emuella_j2k_error_message_size(const struct EmuellaJ2kError *er
  * where checked; these checks do not establish allocation validity.
  */
 EmuellaJ2kStatus emuella_j2k_error_status(const struct EmuellaJ2kError *error);
+
+/**
+ * Decode one general request into a new immutable Rust-owned planar image.
+ *
+ * Planes follow the request's output order and use the existing image
+ * descriptor and copy operations. Samples wider than eight bits occupy their
+ * precision rounded up to whole bytes, in the byte order each component
+ * descriptor reports. The image carries no work observations, so
+ * `emuella_j2k_image_decode_work` returns `UNSUPPORTED`. Failure clears
+ * `output` to null and publishes no partial image. The decoder holds no
+ * mutable request state, and concurrent calls on one decoder are permitted.
+ *
+ * # Safety
+ * `decoder` must be null or an exact live general decoder from this library,
+ * kept alive for the call. Its creation-time source and callback obligations
+ * still apply, including concurrent callback safety, because a decode with
+ * `max_threads` above one reads the source from several threads. `request`
+ * must contain a readable, initialised size/version prefix and, when it
+ * advertises the supported full size, the complete initialised request.
+ * `output` must provide writable storage for one value of its declared type.
+ * A non-null `error_output` must provide writable storage for one error pointer.
+ * Returned handles belong to the caller and must be released exactly once with
+ * their matching destroy function; output slots do not release previous handles.
+ * All non-null storage pointers must be valid for the accessed extent and
+ * correctly aligned throughout this synchronous call. Writable storage must be
+ * exclusively accessible and disjoint from inputs, other outputs, live handle
+ * allocations and callback storage. Null or misaligned arguments are rejected
+ * where checked; these checks do not establish allocation validity.
+ */
+EmuellaJ2kStatus emuella_j2k_general_decode(const struct EmuellaJ2kGeneralDecoder *decoder,
+                                            const struct EmuellaJ2kGeneralDecodeRequestV0 *request,
+                                            struct EmuellaJ2kImage **output,
+                                            struct EmuellaJ2kError **error_output);
+
+/**
+ * Open a general decoder over a raw Part 1 or HTJ2K codestream.
+ *
+ * Opening reads the main header and every tile-part header once, within the
+ * index ceilings, and admits the codestream to the general Part 1 path. A null
+ * `options` selects the facade's default ceilings: 16 MiB of header bytes,
+ * 65,536 markers and 65,536 tile-parts. Requests then read only the tile-part
+ * payloads they need. A codestream the general path refuses fails here with
+ * its typed status; damaged input fails closed.
+ *
+ * # Safety
+ * All source, callback, context, output and error-output obligations of
+ * `emuella_j2k_decoder_create` apply, for the lifetime of the returned general
+ * decoder. A non-null `options` must provide a readable, initialised
+ * size/version prefix and, when the full size is advertised, the complete
+ * initialised options structure, valid and correctly aligned for this call and
+ * disjoint from writable outputs.
+ */
+EmuellaJ2kStatus emuella_j2k_general_decoder_create(const struct EmuellaJ2kSourceV0 *source,
+                                                    const struct EmuellaJ2kSourceIndexOptionsV0 *options,
+                                                    struct EmuellaJ2kGeneralDecoder **output,
+                                                    struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe the image and components that `emuella_j2k_general_decode` returns
+ * for `request`, without source reads. The inspection's component positions
+ * follow the request's output order; read them with
+ * `emuella_j2k_inspection_image_info` and `emuella_j2k_inspection_component_info`.
+ *
+ * # Safety
+ * `decoder` must be null or an exact live general decoder from this library,
+ * kept alive for the call. `request` must contain a readable, initialised
+ * size/version prefix and, when it advertises the supported full size, the
+ * complete initialised request. `output` must provide writable storage for one
+ * value of its declared type.
+ * A non-null `error_output` must provide writable storage for one error pointer.
+ * Returned handles belong to the caller and must be released exactly once with
+ * their matching destroy function; output slots do not release previous handles.
+ * All non-null storage pointers must be valid for the accessed extent and
+ * correctly aligned throughout this synchronous call. Writable storage must be
+ * exclusively accessible and disjoint from inputs, other outputs, live handle
+ * allocations and callback storage. Null or misaligned arguments are rejected
+ * where checked; these checks do not establish allocation validity.
+ */
+EmuellaJ2kStatus emuella_j2k_general_decoder_describe(const struct EmuellaJ2kGeneralDecoder *decoder,
+                                                      const struct EmuellaJ2kGeneralDecodeRequestV0 *request,
+                                                      struct EmuellaJ2kInspection **output,
+                                                      struct EmuellaJ2kError **error_output);
+
+/**
+ * Destroy a general decoder after all calls and callbacks using it have quiesced.
+ *
+ * # Safety
+ * `decoder` must be null or the exact live general decoder handle returned by
+ * this library. A non-null handle transfers ownership back exactly once; all
+ * calls, callbacks and borrowed observations using it must have quiesced. It
+ * must not be used again or destroyed concurrently.
+ */
+void emuella_j2k_general_decoder_destroy(struct EmuellaJ2kGeneralDecoder *decoder);
 
 /**
  * Copy the first decoded component descriptor into caller-owned storage.

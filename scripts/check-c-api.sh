@@ -53,8 +53,8 @@ for language in c cc; do
   "$compiler" "$standard" -Wall -Wextra -Werror -I"$crate/include" "$source" \
     -L"$CARGO_TARGET_DIR/release" -lemuella_j2k_capi \
     -Wl,-rpath,"$CARGO_TARGET_DIR/release" -pthread -o "$shared"
-  "$shared" "$fixture"
+  "$shared" "$fixture" "$native_output"
   "$compiler" "$standard" -Wall -Wextra -Werror -I"$crate/include" "$source" \
     "$CARGO_TARGET_DIR/release/libemuella_j2k_capi.a" -ldl -pthread -lm -o "$static"
-  "$static" "$fixture"
+  "$static" "$fixture" "$native_output"
 done
