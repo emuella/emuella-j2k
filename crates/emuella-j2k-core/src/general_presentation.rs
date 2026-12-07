@@ -5,7 +5,8 @@
 //! general path reconstructs, at any precision the path admits, either sign
 //! and any component count. A raw codestream carries no channel metadata, so
 //! one component renders as greyscale and three as RGB, as on the
-//! profile-scoped routes. See docs/jp2-presentation.md for the contract.
+//! profile-scoped routes. Enumerated sYCC is converted to sRGB. See
+//! docs/jp2-presentation.md for the contract.
 
 use crate::*;
 use alloc::vec;
@@ -27,6 +28,9 @@ pub(crate) struct Plan<'a> {
     admission: codestream::GeneralPart1Admission,
     outputs: Vec<Output>,
     color_model: ColorModel,
+    /// For enumerated sYCC, the format of the R, G and B channels that the
+    /// first three outputs (Y, Cb and Cr) are converted to.
+    sycc: Option<SampleFormat>,
 }
 
 fn unsupported_presentation(detail: &'static str) -> J2kError {
@@ -77,7 +81,16 @@ pub(crate) fn for_request<'a>(
             } else {
                 ColorModel::Rgb
             };
-            Plan::new(input, parsed, admission, outputs, color_model, options).map(Some)
+            Plan::new(
+                input,
+                parsed,
+                admission,
+                outputs,
+                color_model,
+                None,
+                options,
+            )
+            .map(Some)
         }
         InputFormat::Jp2 => {
             let container = container::parse(input).map_err(map_container_error)?;
@@ -90,6 +103,16 @@ pub(crate) fn for_request<'a>(
             let admitted = match general {
                 GeneralPart1Inspection::Admitted(admitted) => Some(*admitted),
                 GeneralPart1Inspection::Refused => None,
+                // Inspection found no rendering for the file. Where its
+                // channels resolve but lie off the image grid, planning
+                // names that refusal; otherwise the established refusal
+                // stands.
+                GeneralPart1Inspection::Unpresentable(admitted) => {
+                    if resolve_jp2(input, &container, &admitted.0).is_err() {
+                        return Ok(None);
+                    }
+                    Some(*admitted)
+                }
                 GeneralPart1Inspection::NotAttempted => {
                     let parsed = codestream::parse(bytes).map_err(map_codestream_error)?;
                     (parsed.kind == codestream::CodestreamKind::J2k)
@@ -101,8 +124,17 @@ pub(crate) fn for_request<'a>(
             let Some((parsed, admission)) = admitted else {
                 return Ok(None);
             };
-            let (outputs, color_model) = resolve_jp2(input, &container, &parsed)?;
-            Plan::new(bytes, parsed, admission, outputs, color_model, options).map(Some)
+            let (outputs, color_model, sycc) = resolve_jp2(input, &container, &parsed)?;
+            Plan::new(
+                bytes,
+                parsed,
+                admission,
+                outputs,
+                color_model,
+                sycc,
+                options,
+            )
+            .map(Some)
         }
         _ => Ok(None),
     }
@@ -110,7 +142,9 @@ pub(crate) fn for_request<'a>(
 
 /// Whether inspection should classify a JP2 file as supported because the
 /// general path renders it, returning the admission it resolved so that a
-/// later decode reuses it.
+/// later decode reuses it. A file whose codestream the general path admits
+/// but whose channels it does not render, including channels off the image
+/// grid, is `Unpresentable`: component requests still decode it.
 pub(crate) fn classify_jp2(
     input: &[u8],
     container: &container::Container,
@@ -125,9 +159,12 @@ pub(crate) fn classify_jp2(
     let Some(admission) = admit_general_part1_codestream(codestream_bytes, parsed) else {
         return GeneralPart1Inspection::Refused;
     };
-    match resolve_jp2(input, container, parsed) {
-        Ok(_) => GeneralPart1Inspection::Admitted(Box::new((parsed.clone(), admission))),
-        Err(J2kError::Unsupported { .. }) => GeneralPart1Inspection::Refused,
+    let admitted = Box::new((parsed.clone(), admission));
+    match resolve_jp2(input, container, parsed)
+        .and_then(|(outputs, _, _)| check_grid(codestream_bytes, parsed, &outputs))
+    {
+        Ok(()) => GeneralPart1Inspection::Admitted(admitted),
+        Err(J2kError::Unsupported { .. }) => GeneralPart1Inspection::Unpresentable(admitted),
         // Classification reports no new errors; a decode resolves the
         // presentation again and fails closed there.
         Err(_) => GeneralPart1Inspection::NotAttempted,
@@ -155,14 +192,23 @@ struct Channel {
     column: Option<usize>,
 }
 
-/// Resolve the rendered outputs and colour model of a JP2 file. The
-/// container parser has already validated the boxes' structure, their
-/// dependencies and the uniqueness rules of I.5.3.6, so this only selects.
+/// The enumerated colourspaces of Part 1 (I.5.3.3, Table I.10).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Colourspace {
+    Greyscale,
+    SRgb,
+    SYcc,
+}
+
+/// Resolve the rendered outputs, colour model and any sYCC output format of
+/// a JP2 file. The container parser has already validated the boxes'
+/// structure, their dependencies and the uniqueness rules of I.5.3.6, so
+/// this only selects.
 fn resolve_jp2(
     input: &[u8],
     container: &container::Container,
     parsed: &codestream::Codestream,
-) -> Result<(Vec<Output>, ColorModel)> {
+) -> Result<(Vec<Output>, ColorModel, Option<SampleFormat>)> {
     if container.codestreams.len() != 1 {
         return Err(unsupported_presentation(
             "general JP2 presentation requires exactly one codestream",
@@ -170,23 +216,44 @@ fn resolve_jp2(
     }
     // The first colour specification governs (I.5.3.3); later ones are
     // ignored by a JP2 reader.
-    let colour_count = match container.color_specification {
+    let colourspace = match container.color_specification {
         Some(container::ColorSpecificationBox {
             method: container::ColorSpecificationMethod::Enumerated,
-            enumerated_color_space: Some(container::EnumeratedColorSpace::Greyscale),
+            enumerated_color_space: Some(space),
             ..
-        }) => 1,
+        }) => match space {
+            container::EnumeratedColorSpace::Greyscale => Colourspace::Greyscale,
+            container::EnumeratedColorSpace::SRgb => Colourspace::SRgb,
+            container::EnumeratedColorSpace::SYcc => Colourspace::SYcc,
+            container::EnumeratedColorSpace::Unknown(_) => {
+                return Err(unsupported(
+                    UnsupportedFeature::ColorModel,
+                    "the first colour specification names a colourspace that Part 1 does not enumerate",
+                ));
+            }
+        },
         Some(container::ColorSpecificationBox {
-            method: container::ColorSpecificationMethod::Enumerated,
-            enumerated_color_space: Some(container::EnumeratedColorSpace::SRgb),
+            method: container::ColorSpecificationMethod::RestrictedIccProfile,
             ..
-        }) => 3,
+        }) => {
+            // Reading the profile's tags needs the ICC profile format
+            // (ISO 15076-1), which Part 1 cites but does not reproduce.
+            return Err(unsupported(
+                UnsupportedFeature::ColorModel,
+                "rendering a restricted ICC colour specification is not implemented; request component mode",
+            ));
+        }
         _ => {
             return Err(unsupported(
                 UnsupportedFeature::ColorModel,
-                "general JP2 presentation renders enumerated greyscale or sRGB; other colour specifications are not implemented",
+                "general JP2 presentation renders enumerated greyscale, sRGB or sYCC; other colour specifications are not implemented",
             ));
         }
+    };
+    let colour_count = if colourspace == Colourspace::Greyscale {
+        1
+    } else {
+        3
     };
     let header = container
         .boxes
@@ -306,17 +373,36 @@ fn resolve_jp2(
         .into_iter()
         .map(|channel| jp2_output(parsed, channels[channel], palette))
         .collect::<Result<Vec<_>>>()?;
-    // Enumerated greyscale and sRGB carry unsigned channel values only
-    // (I.5.3.3, Table I.10). The container already rejects signed mapped or
-    // defined colour and opacity channels; a signed component used directly
-    // without those boxes has no rendered meaning either.
+    // Every Part 1 enumerated colourspace carries unsigned channel values
+    // only (I.5.3.3, Table I.10). The container already rejects signed
+    // mapped or defined greyscale and sRGB colour and opacity channels; a
+    // signed channel in any other position has no rendered meaning either.
     if outputs.iter().any(|output| output.format.signed) {
         return Err(unsupported(
             UnsupportedFeature::ColorModel,
-            "enumerated greyscale and sRGB render unsigned channel values only; request component mode for signed components",
+            "enumerated greyscale, sRGB and sYCC render unsigned channel values only; request component mode for signed components",
         ));
     }
-    Ok((outputs, color_model))
+    let sycc = if colourspace == Colourspace::SYcc {
+        if color_model == ColorModel::RgbaPremultiplied {
+            // Premultiplied luma and chroma have no defined conversion to
+            // premultiplied sRGB.
+            return Err(unsupported_presentation(
+                "premultiplied opacity with sYCC colour is not implemented",
+            ));
+        }
+        // The converted channels keep the finest of the luma and chroma
+        // precisions.
+        let bits = outputs[..3]
+            .iter()
+            .map(|output| output.format.bits_per_sample)
+            .max()
+            .ok_or_else(sample_size_overflow)?;
+        Some(channel_format(bits, false)?)
+    } else {
+        None
+    };
+    Ok((outputs, color_model, sycc))
 }
 
 fn jp2_output(
@@ -369,6 +455,67 @@ fn palette_column(palette: &[u8], column: usize) -> (u8, bool, Vec<i64>) {
     (bits, signed, table)
 }
 
+/// The format of each rendered channel: the stored format, except for the
+/// R, G and B channels converted from sYCC.
+fn rendered_formats(outputs: &[Output], sycc: Option<SampleFormat>) -> Vec<SampleFormat> {
+    outputs
+        .iter()
+        .enumerate()
+        .map(|(index, output)| match sycc {
+            Some(format) if index < 3 => format,
+            _ => output.format,
+        })
+        .collect()
+}
+
+/// Refuse rendered channels off the image grid: rendering applies no
+/// resampling, so every channel's component is unit-sampled with zero or
+/// absent registration.
+fn check_grid(
+    codestream: &[u8],
+    parsed: &codestream::Codestream,
+    outputs: &[Output],
+) -> Result<()> {
+    // Rendered channels share the image grid; no resampling is applied.
+    for output in outputs {
+        let component = parsed
+            .siz
+            .components
+            .get(usize::from(output.source))
+            .ok_or_else(sample_size_overflow)?;
+        if (
+            component.horizontal_separation,
+            component.vertical_separation,
+        ) != (1, 1)
+        {
+            return Err(unsupported(
+                UnsupportedFeature::ComponentLayout,
+                "rendered output does not resample subsampled components; request planar component mode",
+            ));
+        }
+    }
+    // Component registration (A.9.1) places components between grid
+    // points for rendering; only its zero offsets need no resampling.
+    let registered = parsed
+        .markers
+        .iter()
+        .filter(|segment| segment.marker == codestream::Marker::Crg)
+        .any(|segment| {
+            segment
+                .data_offset
+                .checked_add(segment.data_len)
+                .and_then(|end| codestream.get(segment.data_offset..end))
+                .is_none_or(|offsets| offsets.iter().any(|byte| *byte != 0))
+        });
+    if registered {
+        return Err(unsupported(
+            UnsupportedFeature::ComponentLayout,
+            "rendered output does not apply nonzero component registration; request component mode",
+        ));
+    }
+    Ok(())
+}
+
 impl<'a> Plan<'a> {
     fn new(
         codestream: &'a [u8],
@@ -376,48 +523,14 @@ impl<'a> Plan<'a> {
         admission: codestream::GeneralPart1Admission,
         outputs: Vec<Output>,
         color_model: ColorModel,
+        sycc: Option<SampleFormat>,
         options: &DecodeOptions,
     ) -> Result<Self> {
-        // Rendered channels share the image grid; no resampling is applied.
-        for output in &outputs {
-            let component = parsed
-                .siz
-                .components
-                .get(usize::from(output.source))
-                .ok_or_else(sample_size_overflow)?;
-            if (
-                component.horizontal_separation,
-                component.vertical_separation,
-            ) != (1, 1)
-            {
-                return Err(unsupported(
-                    UnsupportedFeature::ComponentLayout,
-                    "rendered output does not resample subsampled components; request planar component mode",
-                ));
-            }
-        }
-        // Component registration (A.9.1) places components between grid
-        // points for rendering; only its zero offsets need no resampling.
-        let registered = parsed
-            .markers
-            .iter()
-            .filter(|segment| segment.marker == codestream::Marker::Crg)
-            .any(|segment| {
-                segment
-                    .data_offset
-                    .checked_add(segment.data_len)
-                    .and_then(|end| codestream.get(segment.data_offset..end))
-                    .is_none_or(|offsets| offsets.iter().any(|byte| *byte != 0))
-            });
-        if registered {
-            return Err(unsupported(
-                UnsupportedFeature::ComponentLayout,
-                "rendered output does not apply nonzero component registration; request component mode",
-            ));
-        }
-        let first = outputs.first().ok_or_else(sample_size_overflow)?.format;
+        check_grid(codestream, &parsed, &outputs)?;
+        let formats = rendered_formats(&outputs, sycc);
+        let first = *formats.first().ok_or_else(sample_size_overflow)?;
         if options.target_layout == ComponentLayout::Interleaved
-            && outputs.iter().any(|output| output.format != first)
+            && formats.iter().any(|format| *format != first)
         {
             return Err(unsupported(
                 UnsupportedFeature::ComponentLayout,
@@ -437,20 +550,20 @@ impl<'a> Plan<'a> {
             admission,
             outputs,
             color_model,
+            sycc,
         })
     }
 
     /// Whether the rendered channels differ in sample format, which
     /// caller-owned targets cannot describe.
     pub(crate) fn has_mixed_formats(&self) -> bool {
-        self.outputs
-            .iter()
-            .any(|output| output.format != self.outputs[0].format)
+        let formats = rendered_formats(&self.outputs, self.sycc);
+        formats.iter().any(|format| *format != formats[0])
     }
 
     pub(crate) fn shape(&self, layout: ComponentLayout) -> DecodeShape {
         let count = self.outputs.len() as u16;
-        let sample_format = self.outputs[0].format;
+        let sample_format = rendered_formats(&self.outputs, self.sycc)[0];
         DecodeShape {
             width: self.parsed.image_width(),
             height: self.parsed.image_height(),
@@ -528,11 +641,25 @@ impl<'a> Plan<'a> {
             }
             planes.push(plane);
         }
+        if let Some(format) = self.sycc {
+            let [y, cb, cr, ..] = planes.as_mut_slice() else {
+                return Err(sample_size_overflow());
+            };
+            let stored = [
+                self.outputs[0].format,
+                self.outputs[1].format,
+                self.outputs[2].format,
+            ];
+            convert_sycc([y, cb, cr], stored, format)?;
+        }
         let shape = self.shape(options.target_layout);
         let info = shape.image_info()?;
         let mut component_info = uniform_component_info(&info, false);
-        for (descriptor, output) in component_info.iter_mut().zip(&self.outputs) {
-            descriptor.sample_format = output.format;
+        for (descriptor, format) in component_info
+            .iter_mut()
+            .zip(rendered_formats(&self.outputs, self.sycc))
+        {
+            descriptor.sample_format = format;
         }
         let data = match options.target_layout {
             ComponentLayout::Planar => ImageData::Planes(planes),
@@ -549,6 +676,80 @@ impl<'a> Plan<'a> {
             data,
         })
     }
+}
+
+/// Convert unsigned Y, Cb and Cr planes in place to R, G and B planes of
+/// `format`.
+///
+/// Each channel value is first scaled to the 0 to 255 framework of the
+/// colourspace (I.5.3.3, with `Lmin` 0 and `Lmax` 255 for sYCC in Table
+/// I.10), so that 8-bit channels are used as stored. Chroma is centred on
+/// 128 there, and the luma and chroma are combined with the coefficients of
+/// the inverse irreversible component transform (G.3, Equations G-12 to
+/// G-14), the same projection the bounded 4:2:0 sYCC route applies. Each
+/// result is scaled to the output precision, rounded to the nearest
+/// integer, halves upwards, and clipped to its range.
+fn convert_sycc(
+    planes: [&mut Vec<u8>; 3],
+    stored: [SampleFormat; 3],
+    format: SampleFormat,
+) -> Result<()> {
+    let bytes = stored.map(|format| format.bytes_per_sample());
+    let pixels = planes[0].len() / bytes[0];
+    if (0..3).any(|index| planes[index].len() != pixels * bytes[index]) {
+        return Err(J2kError::InternalInvariant {
+            message: "sYCC channel planes disagree in length".into(),
+        });
+    }
+    let scale = stored.map(|format| 255.0 / maximum(format.bits_per_sample));
+    let output_maximum = maximum(format.bits_per_sample);
+    // Exactly one for eight-bit output, which then matches the bounded
+    // 4:2:0 sYCC route sample for sample.
+    let output_scale = output_maximum / 255.0;
+    let output_bytes = format.bytes_per_sample();
+    let mut rgb: [Vec<u8>; 3] = Default::default();
+    for plane in &mut rgb {
+        plane
+            .try_reserve_exact(
+                pixels
+                    .checked_mul(output_bytes)
+                    .ok_or_else(sample_size_overflow)?,
+            )
+            .map_err(|_| sample_size_overflow())?;
+    }
+    for pixel in 0..pixels {
+        let value = |index: usize| {
+            let sample = &planes[index][pixel * bytes[index]..(pixel + 1) * bytes[index]];
+            native_value(sample, false) as f64 * scale[index]
+        };
+        let (y, cb, cr) = (value(0), value(1) - 128.0, value(2) - 128.0);
+        let colours = [
+            y + 1.402 * cr,
+            y - 0.344_13 * cb - 0.714_14 * cr,
+            y + 1.772 * cb,
+        ];
+        for (plane, colour) in rgb.iter_mut().zip(colours) {
+            // Truncation floors the rounded value once it is positive.
+            let rounded = colour * output_scale + 0.5;
+            let clipped = if rounded < 1.0 {
+                0
+            } else if rounded >= output_maximum + 1.0 {
+                output_maximum as u64
+            } else {
+                rounded as u64
+            };
+            plane.extend_from_slice(&clipped.to_le_bytes()[..output_bytes]);
+        }
+    }
+    for (plane, converted) in planes.into_iter().zip(rgb) {
+        *plane = converted;
+    }
+    Ok(())
+}
+
+/// The largest unsigned value of `bits` precision.
+fn maximum(bits: u8) -> f64 {
+    ((1_u64 << bits) - 1) as f64
 }
 
 /// A native sample stored little-endian and sign-extended to its storage
@@ -568,8 +769,44 @@ fn native_value(sample: &[u8], signed: bool) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::palette_column;
+    use super::{convert_sycc, palette_column};
+    use crate::SampleFormat;
     use alloc::vec;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn eight_bit_sycc_matches_the_bounded_route() {
+        // Every Y, Cb and Cr on a grid that includes both ends of the range
+        // converts as the bounded 4:2:0 sYCC route projects it.
+        let steps = (0..=255_u8).step_by(5).chain([1, 127, 128, 129, 254]);
+        let values = steps.collect::<Vec<_>>();
+        let (mut y, mut cb, mut cr) = (Vec::new(), Vec::new(), Vec::new());
+        for &luma in &values {
+            for &blue in &values {
+                for &red in &values {
+                    y.push(luma);
+                    cb.push(blue);
+                    cr.push(red);
+                }
+            }
+        }
+        let (luma, blue, red) = (y.clone(), cb.clone(), cr.clone());
+        let format = SampleFormat::U8;
+        convert_sycc([&mut y, &mut cb, &mut cr], [format; 3], format).unwrap();
+        for index in 0..luma.len() {
+            let luma = f64::from(luma[index]);
+            let blue = f64::from(blue[index]) - 128.0;
+            let red = f64::from(red[index]) - 128.0;
+            assert_eq!(
+                [y[index], cb[index], cr[index]],
+                [
+                    crate::round_and_clip_u8(luma + 1.402 * red),
+                    crate::round_and_clip_u8(luma - 0.344_13 * blue - 0.714_14 * red),
+                    crate::round_and_clip_u8(luma + 1.772 * blue),
+                ]
+            );
+        }
+    }
 
     #[test]
     fn palette_columns_decode_big_endian_values_in_their_sign() {

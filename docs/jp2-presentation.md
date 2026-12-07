@@ -122,38 +122,87 @@ it admits. `decode`, `decode_shape`, `decode_into` and
 | Aspect | General presentation |
 |---|---|
 | Raw codestream | One component renders as greyscale and three as RGB; other counts are `Unsupported` (`ColorModel`) |
-| Colour | The first `colr` governs (I.5.3.3); enumerated greyscale or sRGB, otherwise `Unsupported` (`ColorModel`) |
-| Components | Any count and precision the general path admits, including JP2 files whose components differ (`ihdr` with `bpcc`); signed values only on raw codestreams, palette indices and auxiliary channels |
+| Colour | The first `colr` governs (I.5.3.3); enumerated greyscale, sRGB or sYCC (Table I.10). sYCC renders as sRGB; restricted ICC, other enumerated values and other methods are `Unsupported` |
+| Components | Any count and precision the general path admits, including JP2 files whose components differ (`ihdr` with `bpcc`); signed values only on raw codestreams, palette indices and auxiliary channels; component mode decodes JP2 codestream components as on a raw codestream |
 | Palette | Any table the container admits; columns of 1–32 bits render, wider columns are `Unsupported` |
 | Channels | Mapping and definitions select colour order; auxiliary channels (`Typ` 65535) are left out |
 | Opacity | One channel for the whole image, or one shared identically by every colour: `Rgba`, or `RgbaPremultiplied` for `Typ` 2 |
-| Samples | Each channel in its own format: one byte up to 8 bits, otherwise little-endian whole bytes, sign-extended; values as stored |
+| Samples | Each channel in its own format: one byte up to 8 bits, otherwise little-endian whole bytes, sign-extended; values as stored, except converted sYCC colours |
 | Grid | Unit-sampled channels with zero or absent component registration (A.9.1) |
 | Layout | Planar for any formats; interleaved and caller-owned output need one format across the channels |
 | Limits | The caller's `max_output_samples` bounds width × height × the larger of the codestream component count and the rendered channel count, before reconstruction; output planes are reserved fallibly |
 
 Values are returned as decoded or as the palette stores them: no level shift,
-colour conversion, premultiplication or unpremultiplication is applied, and
-premultiplied opacity is labelled rather than resolved. `decode_shape`
+premultiplication or unpremultiplication is applied, premultiplied opacity is
+labelled rather than resolved, and sYCC is the only colour conversion. `decode_shape`
 describes the first channel's format; `Image::component_info` gives each
 channel's. With formats that differ, interleaved output and caller-owned
 targets return `Unsupported` (`ComponentLayout`) before any caller byte is
 written.
 
-Enumerated greyscale and sRGB carry unsigned channel values only (I.5.3.3,
-Table I.10, PDF page 173). The container's resulting-channel validation above
+### sYCC
+
+A file whose first `colr` enumerates sYCC (`EnumCS` 18) renders as sRGB, `Rgb`
+or `Rgba`, with colours 1 to 3 as Y, Cb and Cr after any mapping and channel
+definitions (Table I.18). Each value of `B` bits is first scaled to the
+colourspace's range, `Lmin` 0 to `Lmax` 255 (Table I.10, PDF page 173), so
+8-bit channels are used as stored. Chroma is centred on 128, and R, G and B
+follow with the coefficients of the inverse irreversible component transform
+(G.3, Equations G-12 to G-14, PDF page 155), as on the bounded 4:2:0 route
+above. The colours share the precision of the widest of the three channels:
+each is scaled to it, rounded to nearest with halves upwards, and clipped. At
+8 bits the result equals the bounded route's sample for sample. Opacity keeps
+its stored format. Premultiplied opacity returns `Unsupported`
+(`ContainerBox`), since its colours would need resolving before conversion.
+The corpus holds neither IEC 61966-2-1 nor its amendment, so this projection
+generalises the bounded route rather than reproducing the amendment's text.
+
+### Restricted ICC
+
+A restricted ICC specification (`METH` 2) is not rendered, and its file keeps
+`Unsupported` support. Part 1 cites the ICC profile format without reproducing
+it. Its informative J.8 (PDF pages 201 to 205) gives the arithmetic for
+monochrome and three-component matrix-based profiles: the curve and matrix
+tags of Table J.19, the gamma and table forms of `curveType`, the
+`s15Fixed16` matrix entries, and the conversion to sRGB. It does not give the
+profile header offsets, the tag table layout, the `curveType` and `XYZType`
+byte layouts, or the tags each profile class requires. Reading a profile
+safely needs ISO 15076-1, which the corpus does not hold, so ICC
+presentation waits on that specification. Component mode decodes such files.
+
+### Signed channels
+
+Enumerated greyscale, sRGB and sYCC carry unsigned channel values only
+(I.5.3.3, Table I.10, PDF page 173), and the ICC method expects unsigned
+input. The container's resulting-channel validation above
 still applies, so signed colour and opacity channels in mapped or
 channel-defined greyscale and sRGB files remain `InvalidInput`; a signed
 component rendered directly without those boxes returns `Unsupported`
-(`ColorModel`). Signed palette indices and signed auxiliary channels are
+(`ColorModel`), as does any signed sYCC colour channel. Signed palette
+indices and signed auxiliary channels are
 admitted, and raw codestreams, which carry no colour specification, render
 signed components as stored. Opacity with no colour association, colour-specific
 opacity that differs between colours and out-of-table palette indices return
 `Unsupported` (`ContainerBox`). Subsampled channels and nonzero component
 registration return `Unsupported` (`ComponentLayout`); no resampling is
-performed. Multiple codestreams, JPH, sYCC and ICC presentation, and rendered
-partial or reduced output remain unsupported. Component mode for a JP2 file
-whose components differ remains unsupported, as before.
+performed. Multiple codestreams, JPH, ICC presentation, and rendered partial
+or reduced output remain unsupported.
+
+### Component mode
+
+A component-mode request for a JP2 file that every established route declines
+decodes the file's Part 1 codestream on the general path, with the same
+results as the raw codestream: `DecodeRoute::GeneralPart1`, native components
+in their own formats, subsets in requested order, and `decode_shape`,
+`decode_component_info`, `decode_into` and `decode_into_with_workspace`
+agreeing. This includes files whose components differ in precision or
+signedness, for which inspection reports no single image description, and
+files whose colour specification the presentation does not render. Inspection
+still reports support for rendering, so such a file can be `Unsupported` while
+its components decode. Partial requests for JP2 files stay on their
+established routes: the full-decode-then-crop compatibility route does not
+use this component path, so a file that only the general path decodes is
+still refused partial output.
 
 ## Independent acceptance evidence
 
@@ -161,7 +210,10 @@ whose components differ remains unsupported, as before.
 codestreams with the project's lossless synthetic Part 1 encoder, classic and
 HT, and states every expected sample from the encoder input and the authored
 palette. It covers palette columns of every width class from 1 to 32 bits,
-columns above 32 bits, mixed direct and palette mappings reordered by channel
+columns above 32 bits, sYCC at 8 bits and at differing precisions with
+reordering channel definitions and opacity, signed sYCC, restricted ICC and
+unknown colourspaces, component mode for JP2 files with uniform and differing
+component formats, mixed direct and palette mappings reordered by channel
 definitions, straight, premultiplied, shared and differing opacity, grey with
 opacity, auxiliary channels, raw greyscale and RGB at 16, 17 and 32 bits, other
 raw component counts, subsampling, output limits, out-of-table indices and
