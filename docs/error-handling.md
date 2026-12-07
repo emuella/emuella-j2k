@@ -89,3 +89,28 @@ For caller output, validation failure and reconstruction failure have different
 implications. Use the [caller-output guide](caller-owned-output.md#validation-failures-and-reuse)
 and the selected profile's publication contract; no general unchanged-buffer
 or transactional decode guarantee follows from the error type.
+
+## Changed error variants
+
+These requests failed before and still fail, but now return a different
+variant. Each passes `decode_into` or `decode_into_with_workspace` a planar
+caller-owned target for a `DecodeMode::Components` request, and a target
+plane does not match its component's descriptor. Both entry points validate
+targets the same way.
+
+| Request | Earlier variant | Current variant |
+|---|---|---|
+| The general Part 1 path serves a selection whose components differ in precision or signedness, and a target plane takes the single sample format that the shape reports instead of its component's format | `Unsupported` with `ComponentLayout` | `InvalidParameter` naming `plane.sample_format` |
+| The general Part 1 path serves a selection with subsampled components, and a target plane for a subsampled component has the reference image's dimensions | `InvalidInput`, from the copy into the target | `InvalidParameter` naming `plane` |
+| The [subsampled native-grid route](decoding-profiles.md#subsampled-full-native-grids) serves the request, and a target plane has the reference image's dimensions instead of its component's | `InvalidInput` | `InvalidParameter` naming `plane` |
+
+The change came with caller-owned output that follows component
+descriptors. Planar targets sized from `decode_component_info` are now
+filled, and each plane is checked against its own descriptor before any
+sample is written. A plane that does not match is therefore an invalid
+caller declaration, not an unsupported layout or an input defect. Only
+requests that already failed are affected. `J2kError` is non-exhaustive and
+its variants carry no promised precedence, so code that matched the earlier
+variants for these requests should match `InvalidParameter`, or size each
+plane from its descriptor as the
+[caller-output guide](caller-owned-output.md#per-component-planes) shows.
