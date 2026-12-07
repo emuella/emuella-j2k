@@ -267,11 +267,23 @@ references at the Table G.1 limits. The claims are:
   (`DecodeRoute::ProfileScoped`), and files 2, 6 and 9 the general
   presentation.
 - JPH files 1, 2, 3, 4, 6 and 9 render within the limits of the matching JP2
-  files through the general presentation, at every `B_MAGB` variant the
-  catalogue lists.
+  files through the general presentation, at the variant the codec's lowest
+  `M_MAGB` claim (26) selects. Files 1, 2, 3, 4 and 6 also render within those
+  limits at every lower `B_MAGB` variant the catalogue lists.
 - The five JPH file 10 components, after the inverse component transform the
   codestream signals, equal their PGM references exactly through component
-  mode, at both variants.
+  mode at the `B_MAGB` 12 variant that claim selects.
+- The `B_MAGB` 11 variants of JPH files 9 and 10 do not meet their limits:
+  file 9 renders with peak error 54, and file 10 components 0 to 3 with peak
+  errors 2, 2, 2 and 1 (component 4 is exact). Both are lossy transcodes. In
+  each, the code-blocks with 12 magnitude bit-planes code bit-plane 0 only in
+  HT SigProp and MagRef passes, so that their Cleanup magnitudes stay below
+  2^11 (ISO/IEC 15444-15 8.7.3). Decoded beside the `B_MAGB` 12 variant, every
+  coefficient that differs has magnitude 1 there and 0 here. None of them has
+  a propagation neighbour that is significant earlier in the scan (7.4), so
+  their SigProp passes cannot code them. The catalogue records the lower
+  variants' limits as provisional. Revising these two is a contract matter
+  for `emuella-testdata`, and the codec makes no claim at `M_MAGB` 11.
 - JP2 and JPH files 5, 7 and 8 need restricted ICC presentation, which waits
   on ICC.1. The lock records them as blocked, and the codec must refuse each
   with `Unsupported` (`ColorModel`).
