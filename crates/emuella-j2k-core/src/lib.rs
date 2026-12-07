@@ -10206,19 +10206,7 @@ fn decode_partial_profile_scoped(
     }
     let region = partial_output_region(metadata, options)?;
     let component_indices = partial_component_indices(metadata, &options.components)?;
-    let mode = match metadata.format {
-        InputFormat::Jp2 | InputFormat::J2kCodestream => DecodeMode::Components,
-        _ => DecodeMode::Rendered,
-    };
-    // This compatibility route reconstructs the full image before cropping, so
-    // the caller's budget also applies to that full decode.
-    let mut decode_options = DecodeOptions {
-        mode,
-        target_layout: ComponentLayout::Planar,
-        limits: options.limits,
-        ..DecodeOptions::default()
-    };
-    decode_options.requested_components = ComponentSelection::All;
+    let decode_options = compatibility_crop_decode_options(metadata, options);
     let (decoded, _) =
         decode_impl_routed_with(input, &decode_options, None, GeneralPresentation::Excluded)?;
     apply_partial_selection(
@@ -10229,6 +10217,47 @@ fn decode_partial_profile_scoped(
         options.target_layout,
     )
     .map(|image| (image, DecodeRoute::ProfileScoped))
+}
+
+/// The whole-image request that the compatibility crop decodes before it
+/// crops. It reconstructs the full image, so the caller's budget also applies
+/// to that full decode.
+fn compatibility_crop_decode_options(
+    metadata: &Metadata,
+    options: &PartialDecodeOptions,
+) -> DecodeOptions {
+    let mode = match metadata.format {
+        InputFormat::Jp2 | InputFormat::J2kCodestream => DecodeMode::Components,
+        _ => DecodeMode::Rendered,
+    };
+    DecodeOptions {
+        mode,
+        requested_components: ComponentSelection::All,
+        target_layout: ComponentLayout::Planar,
+        limits: options.limits,
+        ..DecodeOptions::default()
+    }
+}
+
+/// Refuse, as the compatibility crop's whole-image decode does, a JP2 file
+/// whose codestream only the general Part 1 component path decodes: partial
+/// requests for JP2 files keep their established refusals, so the
+/// description of such a request refuses it with the decode's error.
+fn refuse_general_only_jp2_crop(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &PartialDecodeOptions,
+    general: &GeneralPart1Inspection,
+) -> Result<()> {
+    if metadata.format != InputFormat::Jp2 {
+        return Ok(());
+    }
+    let decode_options = compatibility_crop_decode_options(metadata, options);
+    if general_part1_serves_full_decode(input, metadata, &decode_options, general)? {
+        require_supported_metadata(metadata)?;
+        return Err(native_decode_unsupported(metadata, &decode_options));
+    }
+    Ok(())
 }
 
 /// Whether a refusal from the profile-scoped partial routes gives way to the
@@ -10918,12 +10947,60 @@ pub fn decode_partial_component_info(
         Err(refusal) if general_part1_partial_fallback(&refusal) => {
             match partial_decode_target(input, options) {
                 Ok(PartialTarget::General(general)) => Ok(general.plan.component_info),
-                Ok(PartialTarget::Profile(_)) => Err(refusal),
+                Ok(PartialTarget::Profile(info)) => {
+                    selective_part1_discard_component_info(input, options, &info)?.ok_or(refusal)
+                }
                 Err(error) => Err(error),
             }
         }
         Err(error) => Err(error),
     }
+}
+
+/// The plane descriptors of [`decode_owned_selective_part1_discard`] when it
+/// is the profile-scoped route that serves `options` and `info` is its image
+/// description, as the route itself derives them. Multi-tile windows that
+/// the prepared Part 1 route refuses reach this route.
+fn selective_part1_discard_component_info(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+    info: &ImageInfo,
+) -> Result<Option<Vec<ComponentInfo>>> {
+    let metadata = inspect(input, &InspectOptions::default())?;
+    if p0_08_heterogeneous_reversible_target_info(input, &metadata, options)?.is_some()
+        || p0_07_progression_change_target_info(input, &metadata, options)?.is_some()
+        || selective_part1_discard_target_info(input, &metadata, options)?.as_ref() != Some(info)
+    {
+        return Ok(None);
+    }
+    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, &metadata)? else {
+        return Ok(None);
+    };
+    let image = metadata.image.as_ref().ok_or_else(|| {
+        unsupported(
+            UnsupportedFeature::PartialDecodeMode,
+            "partial discard decode requires image dimensions",
+        )
+    })?;
+    let source_region = options.region.unwrap_or(Region {
+        x: 0,
+        y: 0,
+        width: image.width,
+        height: image.height,
+    });
+    let ResolutionLevel::Reduced { discard_levels } = options.resolution else {
+        return Ok(None);
+    };
+    let component_info = part1_component_info_at_resolution(
+        codestream_bytes,
+        &options.components,
+        Some(source_region),
+        discard_levels,
+    )?;
+    Ok(component_info
+        .iter()
+        .all(|component| component.width == info.width && component.height == info.height)
+        .then_some(component_info))
 }
 
 #[cfg(feature = "std")]
@@ -11855,11 +11932,13 @@ fn unavailable_partial_work_units(status: &'static str) -> PlannedPartialWorkUni
     }
 }
 
-fn decode_owned_multitile_partial_region(
-    input: &[u8],
+/// The request shape of [`decode_owned_multitile_partial_region`]: a raw
+/// codestream whose partial support is otherwise refused, at full resolution,
+/// with every component and the one bounded two-by-two region.
+fn is_multitile_partial_region_request(
     metadata: &Metadata,
     options: &PartialDecodeOptions,
-) -> Result<Option<Image>> {
+) -> Option<Region> {
     if metadata.format != InputFormat::J2kCodestream
         || !matches!(
             metadata.support,
@@ -11872,15 +11951,54 @@ fn decode_owned_multitile_partial_region(
         || options.tile.is_some()
         || options.components != ComponentSelection::All
     {
-        return Ok(None);
+        return None;
     }
-    let Some(region) = options.region else {
+    options
+        .region
+        .filter(|region| region.x == 2 && region.y == 0 && region.width == 2 && region.height == 2)
+}
+
+/// The output description of [`decode_owned_multitile_partial_region`] for a
+/// request of its shape. The route itself admits the codestream when it
+/// decodes, so a description here precedes a decode that may still refuse
+/// Its refusals are the route's own, as [`decode_partial`] returns them.
+fn multitile_partial_region_target_info(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &PartialDecodeOptions,
+) -> Result<Option<ImageInfo>> {
+    let Some(region) = is_multitile_partial_region_request(metadata, options) else {
         return Ok(None);
     };
-    if region.x != 2 || region.y != 0 || region.width != 2 || region.height != 2 {
-        return Ok(None);
-    }
+    codestream::admit_multitile_grayscale_region(
+        input,
+        codestream::TileRegionRequest {
+            x: region.x,
+            y: region.y,
+            width: region.width,
+            height: region.height,
+        },
+    )
+    .map_err(map_codestream_error)?;
+    ImageInfo::new(
+        region.width,
+        region.height,
+        1,
+        SampleFormat::U8,
+        ColorModel::Grayscale,
+        options.target_layout,
+    )
+    .map(Some)
+}
 
+fn decode_owned_multitile_partial_region(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &PartialDecodeOptions,
+) -> Result<Option<Image>> {
+    let Some(region) = is_multitile_partial_region_request(metadata, options) else {
+        return Ok(None);
+    };
     let decoded = codestream::decode_multitile_grayscale_region_owned(
         input,
         codestream::TileRegionRequest {
@@ -16475,7 +16593,7 @@ struct GeneralPartialTarget {
 /// Mirror the route choice of [`decode_partial_routed`] after its HT routes.
 fn partial_decode_target(input: &[u8], options: &PartialDecodeOptions) -> Result<PartialTarget> {
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
-    match profile_scoped_target_info(input, &metadata, options) {
+    match profile_scoped_target_info(input, &metadata, options, &general) {
         Ok(info) => Ok(PartialTarget::Profile(info)),
         Err(refusal) if general_part1_partial_fallback(&refusal) => {
             plan_general_part1_partial(input, &metadata, options, general)?
@@ -16493,6 +16611,7 @@ fn profile_scoped_target_info(
     input: &[u8],
     metadata: &Metadata,
     options: &PartialDecodeOptions,
+    general: &GeneralPart1Inspection,
 ) -> Result<ImageInfo> {
     validate_partial_quality_layer_profile(input, metadata, options)?;
     // Mirrors decode_partial: only the routes that reconstruct component zero
@@ -16510,6 +16629,15 @@ fn profile_scoped_target_info(
         }
         return Err(codestream_domain_refusal());
     }
+    if let Some(info) = p0_08_heterogeneous_reversible_target_info(input, metadata, options)? {
+        return Ok(info);
+    }
+    if let Some(info) = p0_07_progression_change_target_info(input, metadata, options)? {
+        return Ok(info);
+    }
+    // The bounded native multi-tile profile: the discard route below admits
+    // its requests but decodes them through the prepared native route, whose
+    // option checks decide the outcome.
     if let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? {
         let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
         if is_native_multitile_partial_profile(metadata, codestream_bytes, &parsed) {
@@ -16528,7 +16656,21 @@ fn profile_scoped_target_info(
                 ComponentLayout::Planar,
             );
         }
-        if has_multiple_part1_tiles(&parsed) && (options.region.is_some() || options.tile.is_some())
+    }
+    if let Some(info) = selective_part1_discard_target_info(input, metadata, options)? {
+        return Ok(info);
+    }
+    // The order of decode_partial_profile_scoped: the named routes first,
+    // then the direct selective profiles, whose multi-tile spatial requests
+    // only the bounded native profile serves, then the multi-tile region
+    // route and the compatibility crop. Other multi-tile spatial requests
+    // reach the crop, which serves them or refuses them to the general path
+    // exactly as decode_partial does.
+    if let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? {
+        let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
+        if is_direct_selective_part1_component_profile(codestream_bytes)
+            && has_multiple_part1_tiles(&parsed)
+            && (options.region.is_some() || options.tile.is_some())
         {
             return Err(unsupported(
                 UnsupportedFeature::PartialDecodeMode,
@@ -16569,13 +16711,7 @@ fn profile_scoped_target_info(
             );
         }
     }
-    if let Some(info) = p0_08_heterogeneous_reversible_target_info(input, metadata, options)? {
-        return Ok(info);
-    }
-    if let Some(info) = p0_07_progression_change_target_info(input, metadata, options)? {
-        return Ok(info);
-    }
-    if let Some(info) = selective_part1_discard_target_info(input, metadata, options)? {
+    if let Some(info) = multitile_partial_region_target_info(input, metadata, options)? {
         return Ok(info);
     }
     let selective_component_profile = options.tile.is_none()
@@ -16587,6 +16723,7 @@ fn profile_scoped_target_info(
     } else {
         validate_partial_options(input, metadata, options)?;
     }
+    refuse_general_only_jp2_crop(input, metadata, options, general)?;
     let region = partial_output_region(metadata, options)?;
     let component_indices = partial_component_indices(metadata, &options.components)?;
     let image = metadata.image.as_ref().ok_or_else(|| {
@@ -23005,13 +23142,13 @@ mod general_part1_tests {
         Ok(buffers)
     }
 
-    /// Where the target description comes from the general plan but a
-    /// profile-scoped route serves `decode_partial` (the info and decode
-    /// routes differ for multi-tile spatial windows), caller-owned output
-    /// keeps that route: it equals `decode_partial` byte for byte.
+    /// The target description and `decode_partial` choose the same route for
+    /// multi-tile spatial windows, inside and outside the direct profiles:
+    /// the description is the image's, and caller-owned output equals
+    /// `decode_partial` byte for byte.
     #[test]
     fn general_part1_caller_owned_windows_keep_the_decode_partial_route() {
-        let mut diverging = 0;
+        let mut profile_scoped = 0;
         let mut general = 0;
         for irreversible in [false, true] {
             for transform in [false, true] {
@@ -23062,13 +23199,41 @@ mod general_part1_tests {
                                     let Ok((image, route)) =
                                         decode_partial_routed(&input, &options)
                                     else {
+                                        assert!(
+                                            decode_partial_info(&input, &options).is_err(),
+                                            "{label}"
+                                        );
                                         continue;
                                     };
-                                    if planned_general && route == DecodeRoute::ProfileScoped {
-                                        diverging += 1;
+                                    // Spatial windows: the description names the
+                                    // route that decodes. A whole-image request on
+                                    // a multi-tile 9-7 input can reach the
+                                    // compatibility crop, whose whole-image decode
+                                    // refuses it only while decoding; caller-owned
+                                    // output keeps decode_partial's route there.
+                                    if region.is_some() {
+                                        assert_eq!(
+                                            planned_general,
+                                            route == DecodeRoute::GeneralPart1,
+                                            "{label}"
+                                        );
+                                        assert_eq!(
+                                            decode_partial_info(&input, &options).unwrap(),
+                                            image.info,
+                                            "{label}"
+                                        );
+                                        assert_eq!(
+                                            decode_partial_component_info(&input, &options)
+                                                .unwrap_or_else(|error| {
+                                                    panic!("{label}: {error:?}")
+                                                }),
+                                            image.component_info,
+                                            "{label}"
+                                        );
                                     }
-                                    if route == DecodeRoute::GeneralPart1 {
-                                        general += 1;
+                                    match route {
+                                        DecodeRoute::GeneralPart1 => general += 1,
+                                        _ => profile_scoped += 1,
                                     }
                                     let ImageData::Planes(planes) = &image.data else {
                                         panic!("planar output expected");
@@ -23086,9 +23251,10 @@ mod general_part1_tests {
                 }
             }
         }
-        // Both kinds of request occur: windows that the info and decode
-        // routes split, and requests that only the general path serves.
-        assert!(diverging > 0);
+        // Both kinds of request occur: windows that a profile-scoped route
+        // serves, which the description once took from the general plan,
+        // and requests that only the general path serves.
+        assert!(profile_scoped > 0);
         assert!(general > 0);
     }
 
@@ -23185,12 +23351,14 @@ mod general_part1_tests {
             components: ComponentSelection::Indices(vec![0]),
             ..PartialDecodeOptions::default()
         };
-        assert!(matches!(
-            partial_decode_target(&input, &options),
-            Ok(PartialTarget::General(_))
-        ));
         let (image, route) = decode_partial_routed(&input, &options).unwrap();
         assert_eq!(route, DecodeRoute::ProfileScoped);
+        // The description comes from the P0.07 route, not the general plan.
+        assert!(matches!(
+            partial_decode_target(&input, &options),
+            Ok(PartialTarget::Profile(info)) if info == image.info
+        ));
+        assert_eq!(decode_partial_info(&input, &options).unwrap(), image.info);
         let ImageData::Planes(planes) = &image.data else {
             panic!("planar output expected");
         };

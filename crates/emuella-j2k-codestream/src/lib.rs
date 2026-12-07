@@ -32769,16 +32769,14 @@ pub fn plan_tile_region_decode(
     Ok(TileRegionWorkPlan { request, tiles })
 }
 
-/// Decode a region from the admitted multi-tile grayscale profile.
-///
-/// This is deliberately narrower than public full decode support: it accepts
-/// the checked-in no-decomposition, one-layer, one-component LRCP profile,
-/// reconstructs exactly one selected tile through packet parsing and tier-1,
-/// then crops the requested region from that tile.
-pub fn decode_multitile_grayscale_region_owned(
+/// Check that [`decode_multitile_grayscale_region_owned`] admits `request`
+/// from the headers alone, returning the parsed codestream and the plan of
+/// its one selected tile. Its refusals are the decode's own, so a caller can
+/// describe the request's output only where the decode admits it.
+pub fn admit_multitile_grayscale_region(
     input: &[u8],
     request: TileRegionRequest,
-) -> Result<DecodedImage> {
+) -> Result<(Codestream, TileRegionWorkPlan)> {
     let codestream = parse(input)?;
     validate_multitile_region_shape(&codestream)?;
     let plan = plan_tile_region_decode(&codestream, request)?;
@@ -32806,6 +32804,21 @@ pub fn decode_multitile_grayscale_region_owned(
             "owned partial decode is limited to the admitted non-origin multi-tile profile",
         ));
     }
+    Ok((codestream, plan))
+}
+
+/// Decode a region from the admitted multi-tile grayscale profile.
+///
+/// This is deliberately narrower than public full decode support: it accepts
+/// the checked-in no-decomposition, one-layer, one-component LRCP profile,
+/// reconstructs exactly one selected tile through packet parsing and tier-1,
+/// then crops the requested region from that tile.
+pub fn decode_multitile_grayscale_region_owned(
+    input: &[u8],
+    request: TileRegionRequest,
+) -> Result<DecodedImage> {
+    let (codestream, plan) = admit_multitile_grayscale_region(input, request)?;
+    let planned = &plan.tiles[0];
 
     let tile_part = planned.tile_parts.first().ok_or_else(|| {
         unsupported(

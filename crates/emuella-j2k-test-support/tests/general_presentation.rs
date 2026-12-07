@@ -1101,7 +1101,8 @@ fn decodes_components(input: &[u8], components: &[&SyntheticComponent]) {
     }
 
     // Partial requests for the file stay on their established routes, which
-    // refuse them; the general partial service serves raw codestreams.
+    // refuse them; the general partial service serves raw codestreams. Their
+    // descriptions refuse them with the same error.
     for partial in [
         PartialDecodeOptions::default().with_region(Some(Region {
             x: 2,
@@ -1112,10 +1113,13 @@ fn decodes_components(input: &[u8], components: &[&SyntheticComponent]) {
         PartialDecodeOptions::default()
             .with_components(ComponentSelection::Indices(vec![count - 1, 0])),
     ] {
-        assert!(matches!(
-            decode_partial(input, &partial),
-            Err(J2kError::Unsupported { .. })
-        ));
+        let refusal = decode_partial(input, &partial).unwrap_err();
+        assert!(matches!(refusal, J2kError::Unsupported { .. }));
+        assert_eq!(decode_partial_info(input, &partial).unwrap_err(), refusal);
+        assert_eq!(
+            decode_partial_component_info(input, &partial).unwrap_err(),
+            refusal
+        );
     }
 
     let interleaved = options.with_target_layout(ComponentLayout::Interleaved);
