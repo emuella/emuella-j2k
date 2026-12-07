@@ -2507,11 +2507,20 @@ mod tests {
         .expect("image-domain comparison succeeds");
         assert_eq!((image.peak_error, route), (0, "profile-scoped"));
         // A full-resolution codestream-domain comparison goes through the
-        // partial decoder, whose component zero precedes the inverse RCT, so
-        // it does not match the red plane.
+        // partial decoder, whose component zero precedes the inverse RCT:
+        // the forward RCT's Y = floor((R + 2G + B) / 4) (ISO/IEC 15444-1
+        // G.2), which DC level shifting leaves unchanged.
+        let luma = samples
+            .chunks(3)
+            .map(|rgb| {
+                let sum = u32::from(rgb[0]) + 2 * u32::from(rgb[1]) + u32::from(rgb[2]);
+                u8::try_from(sum / 4).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_ne!(luma, red);
         let (codestream_domain, route) = compare_j2k_to_pgx(
             &codestream,
-            &pgx(width, height, &red),
+            &pgx(width, height, &luma),
             ComparisonContract {
                 before_component_transform: true,
                 ..contract(width, height)
@@ -2519,7 +2528,7 @@ mod tests {
         )
         .expect("codestream-domain comparison succeeds");
         assert_eq!(route, "general-part1");
-        assert_ne!(codestream_domain.peak_error, 0);
+        assert_eq!(codestream_domain.peak_error, 0);
     }
 
     #[test]

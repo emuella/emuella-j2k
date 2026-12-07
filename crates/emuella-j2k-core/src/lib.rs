@@ -6625,9 +6625,10 @@ pub struct PartialDecodeOptions {
     pub components: ComponentSelection,
     /// Maximum number of leading quality layers to reconstruct. Existing
     /// admitted one-layer profiles preserve their positive-limit behaviour.
-    /// Genuine truncation is currently bounded to the raw, full-image, planar,
-    /// single-component two-layer LRCP profile; spatial selection and
-    /// resolution reduction remain outside that two-layer profile.
+    /// Among the profile routes, genuine truncation is bounded to the raw,
+    /// full-image, planar, single-component two-layer LRCP profile; raw
+    /// codestreams the general Part 1 admission accepts are truncated with any
+    /// region, tile or reduction through the general path.
     pub max_quality_layers: Option<u16>,
     /// Requested storage layout; native unequal grids generally require planar.
     pub target_layout: ComponentLayout,
@@ -9374,9 +9375,10 @@ fn decode_part1_components_into_direct(
 /// Admitted direct Part 1 profiles execute their selected packet/code-block and
 /// synthesis work into the requested output geometry. Other supported inputs
 /// retain the compatibility full-decode-and-crop route. Raw Part 1 codestreams
-/// that every profile-scoped route refuses but the general Part 1 admission
-/// accepts serve whole-image component requests at full or reduced resolution
-/// through the general path.
+/// accepted by the general Part 1 admission serve, through the general path,
+/// any component request that every profile-scoped route refuses as
+/// unsupported: the whole image, a region or a tile, at full or reduced
+/// resolution, with or without a quality-layer limit.
 pub fn decode_partial(input: &[u8], options: &PartialDecodeOptions) -> Result<Image> {
     decode_partial_routed(input, options).map(|(image, _)| image)
 }
@@ -17188,7 +17190,16 @@ mod effective_coding_style_tests {
                 ..PartialDecodeOptions::default()
             },
         ];
-        // The profile routes refuse these; the general Part 1 path serves them.
+        // The profile routes refuse these; the general Part 1 path serves
+        // them with the first layer's samples: the matching window of the
+        // one-layer oracle codestream's decode.
+        let oracle_image = decode(&fixture.one_layer_oracle, &limited).unwrap();
+        let oracle = &planar_bytes(&oracle_image)[0];
+        let all_layers = component_decode_options(None);
+        assert_ne!(
+            *oracle,
+            planar_bytes(&decode(&fixture.two_layer_codestream, &all_layers).unwrap())[0]
+        );
         for options in &partial_exclusions {
             assert!(prepare_part1_decode(&fixture.two_layer_codestream, options).is_err());
             assert!(
@@ -17197,6 +17208,21 @@ mod effective_coding_style_tests {
                     options
                 )
             );
+            let image = decode_partial(&fixture.two_layer_codestream, options).unwrap();
+            let window = &image.component_info[0];
+            let (x, y, width) = (
+                usize::try_from(window.x_origin).unwrap(),
+                usize::try_from(window.y_origin).unwrap(),
+                usize::try_from(window.width).unwrap(),
+            );
+            let expected = (y..y + usize::try_from(window.height).unwrap())
+                .flat_map(|row| oracle[row * 32 + x..row * 32 + x + width].iter().copied())
+                .collect::<Vec<_>>();
+            let samples = match image.data {
+                ImageData::Planes(mut planes) => planes.swap_remove(0),
+                ImageData::Interleaved(samples) => samples,
+            };
+            assert_eq!(samples, expected, "{options:?}");
         }
 
         let marker = |bytes: &[u8], marker| marker_offset(bytes, marker, 0);

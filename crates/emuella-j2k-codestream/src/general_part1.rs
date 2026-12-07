@@ -309,7 +309,7 @@ pub fn tile_regions(codestream: &Codestream) -> Result<Vec<TileRect>> {
 /// reduced image-component, and only the retained resolutions are entropy
 /// decoded and synthesised. The reported width and height are those of the
 /// image area reduced the same way. Packet headers of every resolution are
-/// still parsed, so damaged packet data fails closed.
+/// still parsed in every tile, so damaged packet data fails closed.
 ///
 /// A request with a region decodes only the tiles whose retained
 /// tile-components meet the region's projection on some selected component,
@@ -1145,7 +1145,8 @@ fn decode_admitted(
         ));
     }
     // The tiles whose retained tile-components meet the region's projection
-    // on some selected component; no other tile is read.
+    // on some selected component; no other tile is read. A request without a
+    // region reads every tile, so damage anywhere fails closed.
     let mut needed = Vec::new();
     for tile in tiles {
         let mut meets = false;
@@ -1158,7 +1159,7 @@ fn decode_admitted(
                 .placement(siz, tile.rect, component, discard_levels)?
                 .is_some();
         }
-        if meets {
+        if meets || request.region.is_none() {
             needed
                 .try_reserve(1)
                 .map_err(|_| CodestreamError::SizeOverflow)?;
