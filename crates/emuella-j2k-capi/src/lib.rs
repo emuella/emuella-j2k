@@ -2751,7 +2751,7 @@ pub unsafe extern "C" fn emuella_j2k_container_decoder_describe(
 /// for a window or reduction, and applies only the presentation the facade
 /// admits; its channel descriptors report `EMUELLA_J2K_SOURCE_COMPONENT_NONE`
 /// and `emuella_j2k_image_color_model` reports the rendered model. Refusals
-/// keep the facade's typed status and feature, so restricted ICC rendering
+/// keep the facade's typed status and feature, so rendering any-ICC colour
 /// returns `UNSUPPORTED` with `EMUELLA_J2K_FEATURE_COLOR_MODEL`. The image
 /// carries no work observations. Failure clears `output` to null and
 /// publishes no partial image. Concurrent calls on one decoder are permitted.
@@ -5346,7 +5346,7 @@ unsafe { decoder(&mut source) };
     }
 
     #[test]
-    fn restricted_icc_rendering_reports_the_facade_refusal() {
+    fn malformed_restricted_icc_rendering_reports_the_facade_refusal() {
         let fixture = container_fixtures()
             .into_iter()
             .find(|fixture| fixture.name == "container-icc")

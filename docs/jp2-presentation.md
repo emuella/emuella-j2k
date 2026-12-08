@@ -124,19 +124,20 @@ keep every input they admit. `decode`, `decode_shape`, `decode_into` and
 | Aspect | General presentation |
 |---|---|
 | Raw codestream | One component renders as greyscale and three as RGB; other counts are `Unsupported` (`ColorModel`) |
-| Colour | The first `colr` governs (I.5.3.3); enumerated greyscale, sRGB or sYCC (Table I.10). sYCC renders as sRGB; restricted ICC, other enumerated values, any-ICC (`METH` 3) and parameterised (`METH` 5) specifications, and a JPH file without `colr` (D.2) are `Unsupported` (`ColorModel`) |
+| Colour | The first `colr` governs (I.5.3.3); enumerated greyscale, sRGB or sYCC (Table I.10), or a [restricted ICC](#restricted-icc) profile (`METH` 2) of a class Part 1 admits. sYCC and restricted ICC colour render as sRGB; other enumerated values, other or malformed restricted ICC profiles, any-ICC (`METH` 3) and parameterised (`METH` 5) specifications, and a JPH file without `colr` (D.2) are `Unsupported` |
 | Components | Any count and precision the general path admits, including JP2 files whose components differ (`ihdr` with `bpcc`); signed values only on raw codestreams, palette indices and auxiliary channels; component mode decodes JP2 codestream components as on a raw codestream |
 | Palette | Any table the container admits; columns of 1–32 bits render, wider columns are `Unsupported` |
 | Channels | Mapping and definitions select colour order; auxiliary channels (`Typ` 65535) are left out. Several channels of one colour (D.6.2) are `Unsupported` (`ContainerBox`), and an application-defined colour (`Typ` 3, D.6.3) is `Unsupported` (`ColorModel`) |
 | Opacity | One channel for the whole image, or one shared identically by every colour: `Rgba`, or `RgbaPremultiplied` for `Typ` 2 |
-| Samples | Each channel in its own format: one byte up to 8 bits, otherwise little-endian whole bytes, sign-extended; values as stored, except converted sYCC colours |
+| Samples | Each channel in its own format: one byte up to 8 bits, otherwise little-endian whole bytes, sign-extended; values as stored, except colours converted from sYCC or through a restricted ICC profile |
 | Grid | Unit-sampled channels, or for sYCC subsampled channels [held on the image grid](#subsampled-sycc); zero or absent component registration (A.9.1) |
 | Layout | Planar for any formats; interleaved and caller-owned output need one format across the channels |
 | Limits | The caller's `max_output_samples` bounds width × height × the larger of the codestream component count and the rendered channel count, before reconstruction; output planes are reserved fallibly |
 
 Values are returned as decoded or as the palette stores them: no level shift,
 premultiplication or unpremultiplication is applied, premultiplied opacity is
-labelled rather than resolved, and sYCC is the only colour conversion. `decode_shape`
+labelled rather than resolved, and the sYCC and restricted ICC conversions are
+the only colour conversions. `decode_shape`
 describes the first channel's format; `Image::component_info` gives each
 channel's. With formats that differ, interleaved output and caller-owned
 targets return `Unsupported` (`ComponentLayout`) before any caller byte is
@@ -178,34 +179,99 @@ on its own grid.
 
 ### Restricted ICC
 
-A restricted ICC specification (`METH` 2) is not rendered, and its file keeps
-`Unsupported` support. Part 1 cites the ICC profile format without reproducing
-it. Its informative J.8 (PDF pages 201 to 205) gives the arithmetic for
-monochrome and three-component matrix-based profiles: the curve and matrix
-tags of Table J.19, the gamma and table forms of `curveType`, the
-`s15Fixed16` matrix entries, and the conversion to sRGB. It does not give the
-profile header offsets, the tag table layout, the `curveType` and `XYZType`
-byte layouts, or the tags each profile class requires. Reading a profile
-safely needs ISO 15076-1, which the corpus does not hold, so ICC
-presentation waits on that specification. Component mode decodes such files.
+A file whose first `colr` holds a restricted ICC profile (`METH` 2, I.5.3.3,
+PDF pages 172 to 173) renders as sRGB when the profile is of a class that
+Part 1 admits: Monochrome or Three-Component Matrix-Based, input or display.
+The profile follows the box's `METH`, `PREC` and `APPROX` fields and is read
+by the crate-private `restricted_icc` module under ICC.1:2010 (retrieval
+revision `f5cfea6325d627acd80467b4193ebdde46bf055c`). Table I.11 cites the
+1998 edition, so profiles of major version 2, as the Annex G files carry, and
+of major version 4 are read; the header fields, tag table and tag types read
+here are common to both. Inspection reports `Supported` for a file this
+presentation renders.
+
+A profile is rendered only when all of these hold:
+
+- Its size field (7.2, PDF pages 35 to 40) equals the profile's length, which
+  covers at least the 128-byte header and the tag count; it carries the
+  profile file signature `acsp`; and its major version is 2 or 4.
+- Its device class is input (`scnr`) or display (`mntr`), its profile
+  connection space (PCS) is XYZ, and its data colour space is `GRAY` or
+  `RGB `. Output, device link, colour space, abstract and named colour
+  classes, a Lab PCS and other data colour spaces are refused.
+- Every tag table entry (7.3, PDF pages 40 to 41) lies within the profile,
+  after the tag table, at an offset that is a multiple of four.
+- A `GRAY` profile has one `kTRC` tag, and an `RGB ` profile one each of
+  `rTRC`, `gTRC`, `bTRC`, `rXYZ`, `gXYZ` and `bXYZ` (8.3.3, 8.3.4, 8.4.3 and
+  8.4.4, PDF pages 42 to 44). A missing or repeated tag is refused, so a
+  LUT-based profile without these tags is refused. Other tags are not read.
+- Each tone reproduction curve (TRC) is a `curveType` whose entries fit its
+  tag (10.5, PDF pages 63 to 64), or a `parametricCurveType` of function type
+  0 to 3 whose parameters fit its tag (10.16, PDF pages 85 to 86), with
+  `g > 0` and, for types 1 to 3, `a > 0`, and for type 3, `d >= -b/a`: outside
+  these, 10.16 notes that the curve is undefined. Function type 4 is refused:
+  the corpus transcription of Table 65 gives its first branch an offset that
+  is not among the parameters the row lists as added, so its function cannot
+  be stated from the corpus alone. For types 1 to 3 the transcription marks
+  both branches of each function as applying at and above the threshold;
+  this reader applies the power branch at and above the threshold (`-b/a`, or
+  `d` for type 3) and the other branch below it.
+- Each colourant tag is an `XYZType` holding one `XYZNumber`, whose values
+  are non-negative (10.29, PDF page 94).
+
+Each colour channel value of `B` bits is divided by `2^B - 1` and passed
+through its TRC: the identity for a `curveType` without entries, `x^γ` for one
+entry `γ` (a `u8Fixed8Number`), linear interpolation among two or more
+uniformly spaced entries over 0 to 1, or the parametric function; the result
+is clipped to 0 to 1. A Three-Component Matrix-Based profile gives PCS XYZ as
+the colourant columns weighted by the three results (Annex F.3, PDF page 122),
+which become linear sRGB through the matrix of Equation J-7 and are each
+clipped to 0 to 1 and encoded by Equation J-8 (J.8.3, informative, PDF pages
+201 to 205). A Monochrome profile gives the PCS luminance `Y` of a neutral
+(Annex F.2, PDF page 121). Equation J-7 maps the D50 PCS white to R, G and B
+within 0.0006 of one another, so the result renders as greyscale: `Y`
+encoded by Equation J-8, which is also the greyscale non-linearity of Table
+I.10 (`EnumCS` 17). It is `Grayscale`, or `Rgba` with the grey repeated into
+R, G and B when the file has opacity. The converted channels share the
+unsigned precision of the widest colour channel: each encoded value is scaled
+to it, rounded to the nearest integer with halves upwards. Opacity keeps its
+stored format. The profile's rendering intent, PCS illuminant, white point
+and chromatic adaptation tags are not read, since Equation J-7 already
+includes the adaptation from the D50 PCS to sRGB. The arithmetic is
+double-precision floating point with the module's own power function, so a
+rendered sample does not depend on the platform's mathematics library or on
+the `std` feature.
+
+The corpus holds neither IEC 61966-2-1 nor ISO 15076-1, so the conversion is
+the one J.8.3 states numerically rather than a reproduction of either. A
+profile that fails a check above is not rendered: inspection reports
+`Unsupported`, a rendered request returns the established routes' typed
+`Unsupported` refusal as before this presentation (`ColorModel` for the
+three-component files of the tests), and component mode decodes the file.
+Signed colour channels return `Unsupported` (`ColorModel`), since a TRC's
+input is an unsigned value divided by its maximum. Premultiplied opacity
+returns `Unsupported` (`ContainerBox`), as for sYCC, and subsampled channels
+`Unsupported` (`ComponentLayout`). A file with fewer channels than the
+profile's colours, or a channel definition associated with a colour beyond
+them, keeps the established routes' refusal.
 
 ### Signed channels
 
 Enumerated greyscale, sRGB and sYCC carry unsigned channel values only
-(I.5.3.3, Table I.10, PDF page 173), and the ICC method expects unsigned
-input. The container's resulting-channel validation above
+(I.5.3.3, Table I.10, PDF page 173), and a restricted ICC profile's curves
+take unsigned input. The container's resulting-channel validation above
 still applies, so signed colour and opacity channels in mapped or
 channel-defined greyscale and sRGB files remain `InvalidInput`; a signed
 component rendered directly without those boxes returns `Unsupported`
-(`ColorModel`), as does any signed sYCC colour channel. Signed palette
+(`ColorModel`), as does any signed sYCC or restricted ICC colour channel. Signed palette
 indices and signed auxiliary channels are
 admitted, and raw codestreams, which carry no colour specification, render
 signed components as stored. Opacity with no colour association, colour-specific
 opacity that differs between colours and out-of-table palette indices return
 `Unsupported` (`ContainerBox`). Subsampled channels outside sYCC and nonzero
 component registration return `Unsupported` (`ComponentLayout`). Multiple
-codestreams, ICC presentation, and rendered partial or reduced output remain
-unsupported.
+codestreams, any-ICC presentation, and rendered partial or reduced output
+remain unsupported.
 
 ### JPH
 
@@ -301,9 +367,19 @@ references at the Table G.1 limits. The claims are:
   limits as provisional. Revising these two is a contract matter for
   `emuella-testdata`, and the codec makes no claim for JPH files 9 and 10 at
   `M_MAGB` 11.
-- JP2 and JPH files 5, 7 and 8 need restricted ICC presentation, which waits
-  on ICC.1. The lock records them as blocked, and the codec must refuse each
-  with `Unsupported` (`ColorModel`).
+- JP2 files 5, 7 and 8 render through restricted ICC presentation with peak
+  error 1. So do the matching JPH files at every `B_MAGB` variant the
+  catalogue lists above 11, and JPH file 8 at its only variant, `B_MAGB` 11.
+- The `B_MAGB` 11 variants of JPH files 5 and 7 do not meet their limit:
+  file 5 renders with peak error 22 and file 7 with peak error 6, so the
+  codec makes no claim for JPH file 7 at `M_MAGB` 12 or 11, nor for JPH file 5
+  at `M_MAGB` 11. Both are lossy transcodes. Their decoded components differ
+  from the JP2 file's: file 5 in 0.4% of samples by at most 2, and file 7 by
+  at most 653 of 65535, against 28 for the `B_MAGB` 15 variant. The
+  conversion amplifies these
+  differences where a colour lies near the black end of an sRGB channel. The
+  catalogue records the lower variants' limits as provisional, and revising
+  them is a contract matter for `emuella-testdata`, as for files 9 and 10.
 
 The pull request that changes a claim records the per-case results.
 
@@ -317,14 +393,21 @@ a colour specification, shared and application-defined colours, subsampled
 sYCC held at zero and odd image origins, resolution boxes, palette columns of
 every width class from 1 to 32 bits,
 columns above 32 bits, sYCC at 8 bits and at differing precisions with
-reordering channel definitions and opacity, signed sYCC, restricted ICC and
-unknown colourspaces, component mode for JP2 files with uniform and differing
+reordering channel definitions and opacity, signed sYCC, restricted ICC
+matrix profiles with identity, gamma, table and parametric (types 0 to 3)
+curves over channels of 5, 8, 12 and 16 bits in JP2 and JPH files, input and
+display monochrome profiles with and without opacity, each refused profile
+class, version, PCS and colour space, LUT-based, type 4 parametric,
+malformed and truncated profiles, signed, premultiplied and out-of-profile
+ICC channels, unknown colourspaces, component mode for JP2 files with uniform and differing
 component formats, mixed direct and palette mappings reordered by channel
 definitions, straight, premultiplied, shared and differing opacity, grey with
 opacity, auxiliary channels, raw greyscale and RGB at 16, 17 and 32 bits, other
 raw component counts, subsampling, output limits, out-of-table indices and
 truncated input, with shape, both layouts and caller-owned output for each
-rendered case. The bounded route's vectors in
+rendered case. The `restricted_icc` module's unit tests check the profile
+reader's refusals, each curve form, the power function and the sRGB
+encoding. The bounded route's vectors in
 `crates/emuella-j2k-test-support/tests/jp2_presentation.rs` also check its
 neighbours that the general presentation now renders.
 

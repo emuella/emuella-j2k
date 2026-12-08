@@ -566,8 +566,8 @@ impl Decoder {
     ///
     /// Component mode calls the facade's `decode_partial`; rendered mode calls
     /// its `decode` for the whole image, or `decode_rendered_partial` for a
-    /// window or reduction. Refusals raise typed exceptions: restricted ICC
-    /// rendering, for example, raises `UnsupportedError` with feature
+    /// window or reduction. Refusals raise typed exceptions: rendering any-ICC
+    /// colour, for example, raises `UnsupportedError` with feature
     /// `"color_model"`.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (*, mode="components", region=None, tile=None, reduce=0, components=None,

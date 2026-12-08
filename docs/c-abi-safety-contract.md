@@ -175,8 +175,9 @@ reserved source-component value that no codestream component can have, and a
 new accessor reports the image's colour model. Existing images always carry a
 source index, so their descriptors are unchanged. Error handles additionally
 retain the refused feature of an `UNSUPPORTED` facade refusal, translated
-generically by variant like the status, and report none otherwise; restricted
-ICC rendering therefore reports `UNSUPPORTED` with the colour-model feature.
+generically by variant like the status, and report none otherwise; rendering
+a malformed restricted ICC profile therefore reports `UNSUPPORTED` with the
+colour-model feature.
 The handle holds no mutable state, so concurrent calls on one handle are
 permitted.
 
@@ -506,7 +507,7 @@ padded plane copies, or the refusal status and feature, with the in-memory
 facade on project-authored JP2 and JPH files covering greyscale with a
 Resolution box, RGB, palette with component mapping, reordered channel
 definitions with opacity and premultiplied opacity, HTJ2K in JPH and a
-restricted ICC profile. They also cover the single whole-file read, the
+malformed restricted ICC profile. They also cover the single whole-file read, the
 file-size ceiling, request validation, fail-closed creation on damaged and
 truncated files and raw codestreams, panic containment and, in Rust,
 concurrent requests on one container decoder.

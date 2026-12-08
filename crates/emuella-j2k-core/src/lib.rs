@@ -33,6 +33,7 @@ mod ht_high_component;
 mod ht_roi;
 mod jp2_presentation;
 mod native_planes;
+mod restricted_icc;
 
 #[cfg(test)]
 mod htj2k_encode_tests {

@@ -98,8 +98,9 @@ Every refusal raises a subclass of `emuella_j2k.J2kError`, itself an
 `"output_format"`, `"container_box"`, `"marker_segment"`,
 `"progression_order"`, `"wavelet_transform"`, `"entropy_coder"`,
 `"color_model"`, `"component_layout"`, `"partial_decode_mode"`,
-`"incremental_input"` or `"other"`. Rendering a JP2 file with restricted ICC
-colour, for example, raises `UnsupportedError` with feature `"color_model"`.
+`"incremental_input"` or `"other"`. Rendering a JPH file with any-ICC colour
+(`METH` 3), for example, raises `UnsupportedError` with feature
+`"color_model"`.
 Wrong Python types, such as a `str` input or a region of three values, raise
 `TypeError` or `ValueError` before reaching the facade.
 

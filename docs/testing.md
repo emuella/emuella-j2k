@@ -969,9 +969,10 @@ with a `component` compares that reconstructed image component with an 8-bit
 PGM reference through the `compare-component-pgm` worker.
 
 The lock's `[rendered_pixel_qualification]` table lists in
-`restricted_icc_cases` the cases whose rendering needs ICC.1, which the codec
-does not implement. Each must name a plan case and must be refused by the
-worker with exactly `refused=unsupported feature=ColorModel` and exit status
+`restricted_icc_cases` the cases whose restricted ICC profile the codec does
+not render. The list is empty now that the codec renders the profiles of JP2
+and JPH files 5, 7 and 8. Each listed case must name a plan case and must be
+refused by the worker with exactly `refused=unsupported feature=ColorModel` and exit status
 2; the report shows it as `status=blocked reason=restricted-icc`, not as a
 failure. A blocked case that renders, or a refusal of any other case, is a
 runner error. [JP2 presentation](jp2-presentation.md#annex-g-qualification)

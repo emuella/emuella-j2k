@@ -24,6 +24,7 @@ inspection; see [JPH inspection](decoding-profiles.md#jph-inspection) and the
 | Classic Part 1 raw J2K or JP2, selected full-image requests | Rendered greyscale/RGB or native components, according to format and admission | [Native planes](native-planes.md), [precision](part1-precision.md), [decoder profiles](decoding-profiles.md) |
 | Other raw classic Part 1 J2K inside the general envelope (any tile grid, tile-parts, origin and sampling, 1- to 32-bit precision, reversible 5/3 or irreversible 9/7 with RCT or ICT, main- and tile-header COD/COC/QCD/QCC/POC, PPM/PPT, any progression, precincts, layers, SOP/EPH, code-block style) | Full-image native components, and native components of the whole image, a region or a tile at full or reduced resolution, with an optional quality-layer limit, through `decode_partial`, in the image or codestream component domain | [General Part 1 component decode](decoding-profiles.md#general-part-1-component-decode), [design](general-part1-decode.md) |
 | JP2 with selected palette, mapping, channel order or straight alpha | Full rendered U8 greyscale, RGB or RGBA in either layout | [JP2 presentation](jp2-presentation.md) |
+| JP2 or JPH whose codestream is inside the general envelope, with enumerated greyscale, sRGB or sYCC colour or a restricted ICC (`METH` 2) Monochrome or Three-Component Matrix-Based input or display profile, after the established routes decline | Full-image rendered greyscale, RGB or RGBA through `decode`, each channel at its own precision; sYCC and restricted ICC colour converted to sRGB at the widest colour channel's precision; other ICC profiles and malformed profiles stay `Unsupported` | [General presentation](jp2-presentation.md#general-presentation), [restricted ICC](jp2-presentation.md#restricted-icc) |
 | JP2 with selected direct higher-precision greyscale or direct sYCC | Bounded rendered projection with format-specific geometry and output limits | [High-precision greyscale](architecture.md#direct-high-precision-jp2-greyscale-projection), [sYCC](architecture.md#bounded-full-frame-and-partial-sycc-projection) |
 | Classic Part 1 positioned source with selected regions, including a bounded reversible MCT route | Requested native components with their source geometry; no general rendered region promise | [Decoder profiles](decoding-profiles.md#classic-part-1-regional-output-with-reversible-mct), [source index](part1-source-index.md) |
 | Raw HTJ2K in selected full-image HTONLY profiles; JPH in the two-level irreversible route | Full native components with profile-specific admission | [Decoder profiles](decoding-profiles.md#htj2k-decoding-and-support-admission), [irreversible foundation](ht-lossy-foundations.md) |
@@ -88,4 +89,7 @@ decomposition levels; deeper ones are tracked by
 has a `B_MAGB` above 18, so decoding above 18 rests on project-authored tests.
 The three HTJ2K Class 1HF `hifi_ht1_02` records also pass within their
 limits. This is the derived-set claim, not general Part 15 or JPEG 2000
-conformance.
+conformance. Rendered output is compared with the Annex G references of
+ISO/IEC 15444-4:2024, including JP2 and JPH files 5, 7 and 8 through their
+restricted ICC profiles; [JP2 presentation](jp2-presentation.md#annex-g-qualification)
+states those claims.

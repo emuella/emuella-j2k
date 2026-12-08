@@ -970,10 +970,10 @@ fn signed_sycc_is_refused() {
 }
 
 #[test]
-fn restricted_icc_and_unknown_colourspaces_are_not_rendered() {
-    // Applying a restricted ICC profile needs the profile format of the
-    // cited ICC specification, which Part 1 does not reproduce; an
-    // enumerated value outside Table I.10 names no Part 1 colourspace.
+fn malformed_restricted_icc_and_unknown_colourspaces_are_not_rendered() {
+    // A restricted ICC profile of 128 zero bytes has no tag count and a
+    // size field that disagrees with its box; an enumerated value outside
+    // Table I.10 names no Part 1 colourspace.
     let rgb = [
         component(8, false, 53),
         component(8, false, 54),
@@ -994,6 +994,453 @@ fn restricted_icc_and_unknown_colourspaces_are_not_rendered() {
         refused(&input, UnsupportedFeature::ColorModel);
         decodes_components(&input, &refs);
     }
+}
+
+/// An ICC s15Fixed16Number (ICC.1:2010 4.6).
+fn s15_fixed16(value: f64) -> [u8; 4] {
+    ((value * 65536.0).round() as i32).to_be_bytes()
+}
+
+/// An ICC tag element: its type signature, four reserved bytes, then `body`.
+fn icc_element(signature: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut element = signature.to_vec();
+    element.extend([0; 4]);
+    element.extend(body);
+    element
+}
+
+/// A curveType element with `entries` (ICC.1:2010 10.5).
+fn curv(entries: &[u16]) -> Vec<u8> {
+    let mut body = (entries.len() as u32).to_be_bytes().to_vec();
+    body.extend(entries.iter().flat_map(|entry| entry.to_be_bytes()));
+    icc_element(b"curv", &body)
+}
+
+/// A parametricCurveType element (ICC.1:2010 10.16).
+fn para(function: u16, parameters: &[f64]) -> Vec<u8> {
+    let mut body = function.to_be_bytes().to_vec();
+    body.extend([0, 0]);
+    body.extend(parameters.iter().flat_map(|value| s15_fixed16(*value)));
+    icc_element(b"para", &body)
+}
+
+/// An XYZType element with one XYZNumber (ICC.1:2010 10.29).
+fn xyz(value: [f64; 3]) -> Vec<u8> {
+    icc_element(
+        b"XYZ ",
+        &value
+            .iter()
+            .flat_map(|value| s15_fixed16(*value))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// A synthetic ICC profile (ICC.1:2010 7.1 to 7.3): a 128-byte header of
+/// major version 2 with `class`, data colour space `space` and an XYZ PCS,
+/// then the tag table and each tag's element on a four-byte boundary.
+fn icc_profile(class: &[u8; 4], space: &[u8; 4], tags: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let table_end = 132 + 12 * tags.len();
+    let mut table = Vec::new();
+    let mut elements = Vec::new();
+    for (signature, element) in tags {
+        table.extend(**signature);
+        table.extend(((table_end + elements.len()) as u32).to_be_bytes());
+        table.extend((element.len() as u32).to_be_bytes());
+        elements.extend(element);
+        elements.resize(elements.len().next_multiple_of(4), 0);
+    }
+    let mut profile = vec![0; 128];
+    profile[8] = 2;
+    profile[12..16].copy_from_slice(class);
+    profile[16..20].copy_from_slice(space);
+    profile[20..24].copy_from_slice(b"XYZ ");
+    profile[36..40].copy_from_slice(b"acsp");
+    profile.extend((tags.len() as u32).to_be_bytes());
+    profile.extend(table);
+    profile.extend(elements);
+    let size = profile.len() as u32;
+    profile[..4].copy_from_slice(&size.to_be_bytes());
+    profile
+}
+
+/// A METH 2 colour specification box payload holding `profile`.
+fn restricted_icc(profile: &[u8]) -> Vec<u8> {
+    let mut colr = vec![2, 0, 0];
+    colr.extend(profile);
+    colr
+}
+
+/// Colourant tristimulus values for rXYZ, gXYZ and bXYZ.
+const COLOURANTS: [[f64; 3]; 3] = [
+    [0.4361, 0.2225, 0.0139],
+    [0.3851, 0.7169, 0.0971],
+    [0.1431, 0.0606, 0.7141],
+];
+
+/// The tags of a Three-Component Matrix-Based profile with `curves` for
+/// rTRC, gTRC and bTRC.
+fn matrix_tags(curves: [Vec<u8>; 3]) -> Vec<(&'static [u8; 4], Vec<u8>)> {
+    let [red, green, blue] = curves;
+    vec![
+        (b"desc", icc_element(b"desc", &[0; 8])),
+        (b"rXYZ", xyz(COLOURANTS[0])),
+        (b"gXYZ", xyz(COLOURANTS[1])),
+        (b"bXYZ", xyz(COLOURANTS[2])),
+        (b"rTRC", red),
+        (b"gTRC", green),
+        (b"bTRC", blue),
+    ]
+}
+
+/// The XYZNumber the profile stores for `value`.
+fn stored(value: f64) -> f64 {
+    f64::from(i32::from_be_bytes(s15_fixed16(value))) / 65536.0
+}
+
+/// Equation J-8 of ISO/IEC 15444-1 J.8.3 over a linear value clipped to 0
+/// to 1, scaled to `bits`, rounded half up.
+fn srgb(linear: f64, bits: u8) -> i64 {
+    let linear = linear.clamp(0.0, 1.0);
+    let encoded = if linear <= 0.003_130_8 {
+        12.92 * linear
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    let maximum = ((1_u64 << bits) - 1) as f64;
+    (encoded * maximum + 0.5).floor().clamp(0.0, maximum) as i64
+}
+
+/// The linear value of `value` of a `bits`-bit channel through a TRC.
+fn linear(value: i64, bits: u8, curve: &dyn Fn(f64) -> f64) -> f64 {
+    curve(value as f64 / ((1_u64 << bits) - 1) as f64).clamp(0.0, 1.0)
+}
+
+/// The sRGB planes of `bits` that a matrix profile with `curves` and
+/// [`COLOURANTS`] gives for `channels`: each channel through its TRC, the
+/// colourants weighted by the results (ICC.1:2010 F.3), and the PCS XYZ
+/// converted by Equation J-7 then J-8.
+fn matrix_srgb(
+    channels: [&SyntheticComponent; 3],
+    curves: [&dyn Fn(f64) -> f64; 3],
+    bits: u8,
+) -> [Plane; 3] {
+    const J7: [[f64; 3]; 3] = [
+        [3.1337, -1.6173, -0.4907],
+        [-0.9785, 1.9162, 0.0334],
+        [0.0720, -0.2290, 1.4056],
+    ];
+    let mut planes = [Vec::new(), Vec::new(), Vec::new()];
+    for index in 0..channels[0].samples.len() {
+        let mut pcs = [0.0; 3];
+        for (channel, (component, curve)) in channels.iter().zip(curves).enumerate() {
+            let value = linear(component.samples[index], component.bits_per_sample, curve);
+            for (total, colourant) in pcs.iter_mut().zip(COLOURANTS[channel]) {
+                *total += stored(colourant) * value;
+            }
+        }
+        for (plane, row) in planes.iter_mut().zip(J7) {
+            plane.push(srgb(
+                row[0] * pcs[0] + row[1] * pcs[1] + row[2] * pcs[2],
+                bits,
+            ));
+        }
+    }
+    planes.map(|values| plane(bits, false, values))
+}
+
+/// Linear interpolation of a curveType table over 0 to 1.
+fn table_curve(entries: &[u16]) -> impl Fn(f64) -> f64 + '_ {
+    move |x| {
+        let position = x * (entries.len() - 1) as f64;
+        let index = (position.floor() as usize).min(entries.len() - 2);
+        let fraction = position - index as f64;
+        let (low, high) = (f64::from(entries[index]), f64::from(entries[index + 1]));
+        (low + fraction * (high - low)) / 65535.0
+    }
+}
+
+#[test]
+fn restricted_icc_matrix_profiles_render_as_srgb() {
+    // An input profile whose TRCs are one gamma of 461/256 (u8Fixed8).
+    let rgb = [
+        component(8, false, 90),
+        component(8, false, 91),
+        component(8, false, 92),
+    ];
+    let codestream = encode(&spec(), &rgb);
+    let refs = rgb.iter().collect::<Vec<_>>();
+    let profile = icc_profile(
+        b"scnr",
+        b"RGB ",
+        &matrix_tags([curv(&[461]), curv(&[461]), curv(&[461])]),
+    );
+    let gamma = |x: f64| x.powf(461.0 / 256.0);
+    let expected = matrix_srgb([&rgb[0], &rgb[1], &rgb[2]], [&gamma; 3], 8);
+    let input = jp2_colr(&codestream, &refs, &restricted_icc(&profile), &[]);
+    renders(&input, ColorModel::Rgb, &expected);
+    decodes_components(&input, &refs);
+    // A later colour specification does not govern (I.5.3.3).
+    let mut later = vec![1, 0, 0];
+    later.extend(17_u32.to_be_bytes());
+    let input = jp2_colr(
+        &codestream,
+        &refs,
+        &restricted_icc(&profile),
+        &[jp2_box(*b"colr", &later)],
+    );
+    renders(&input, ColorModel::Rgb, &expected);
+
+    // A display profile with an identity, a table and a parametric TRC
+    // over channels of 12, 5 and 16 bits renders at 16 bits; version 4
+    // profiles share the elements read here.
+    let wide = [
+        component(12, false, 93),
+        component(5, false, 94),
+        component(16, false, 95),
+    ];
+    let codestream = encode(&spec(), &wide);
+    let refs = wide.iter().collect::<Vec<_>>();
+    let table = [0, 9000, 30000, 65535];
+    let parameters = [2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045];
+    let mut profile = icc_profile(
+        b"mntr",
+        b"RGB ",
+        &matrix_tags([curv(&[]), curv(&table), para(3, &parameters)]),
+    );
+    profile[8] = 4;
+    let [g, a, b, c, d] = parameters.map(stored);
+    let piecewise = move |x: f64| {
+        if x >= d { (a * x + b).powf(g) } else { c * x }
+    };
+    let input = jp2_colr(&codestream, &refs, &restricted_icc(&profile), &[]);
+    renders(
+        &input,
+        ColorModel::Rgb,
+        &matrix_srgb(
+            [&wide[0], &wide[1], &wide[2]],
+            [&|x| x, &table_curve(&table), &piecewise],
+            16,
+        ),
+    );
+    decodes_components(&input, &refs);
+
+    // A JPH file carries the same colour specification (ISO/IEC
+    // 15444-15:2019 D.4).
+    let codestream = encode(&ht_spec(), &rgb);
+    let refs = rgb.iter().collect::<Vec<_>>();
+    let profile = icc_profile(
+        b"scnr",
+        b"RGB ",
+        &matrix_tags([
+            para(0, &[2.2]),
+            para(1, &[2.0, 1.25, -0.25]),
+            para(2, &[1.5, 1.0, -0.1, 0.05]),
+        ]),
+    );
+    let input = file(
+        *b"jph ",
+        &codestream,
+        &refs,
+        Some(&restricted_icc(&profile)),
+        &[],
+    );
+    let [p0, p1, p2] = [stored(2.2), stored(2.0), stored(1.5)];
+    let (a1, b1) = (stored(1.25), stored(-0.25));
+    let (a2, b2, c2) = (stored(1.0), stored(-0.1), stored(0.05));
+    renders(
+        &input,
+        ColorModel::Rgb,
+        &matrix_srgb(
+            [&rgb[0], &rgb[1], &rgb[2]],
+            [
+                &|x: f64| x.powf(p0),
+                &|x: f64| {
+                    if a1 * x + b1 >= 0.0 {
+                        (a1 * x + b1).powf(p1)
+                    } else {
+                        0.0
+                    }
+                },
+                &|x: f64| {
+                    if a2 * x + b2 >= 0.0 {
+                        (a2 * x + b2).powf(p2) + c2
+                    } else {
+                        c2
+                    }
+                },
+            ],
+            8,
+        ),
+    );
+}
+
+#[test]
+fn restricted_icc_monochrome_profiles_render_as_greyscale() {
+    // The grey TRC gives the PCS luminance Y of a neutral (ICC.1:2010 F.2),
+    // which is greyscale encoded by Equation J-8.
+    let grey = component(12, false, 96);
+    let alpha = component(12, false, 97);
+    let codestream = encode(&spec(), std::slice::from_ref(&grey));
+    let table = [0, 2000, 12000, 40000, 65535];
+    let curve = table_curve(&table);
+    let expected = plane(
+        12,
+        false,
+        grey.samples
+            .iter()
+            .map(|value| srgb(linear(*value, 12, &curve), 12)),
+    );
+    for class in [b"scnr", b"mntr"] {
+        let profile = icc_profile(class, b"GRAY", &[(b"kTRC", curv(&table))]);
+        let input = jp2_colr(&codestream, &[&grey], &restricted_icc(&profile), &[]);
+        renders(
+            &input,
+            ColorModel::Grayscale,
+            std::slice::from_ref(&expected),
+        );
+    }
+
+    // With opacity, the grey repeats into R, G and B; the opacity is used
+    // as stored.
+    let codestream = encode(&spec(), &[grey.clone(), alpha.clone()]);
+    let profile = icc_profile(b"scnr", b"GRAY", &[(b"kTRC", curv(&table))]);
+    let input = jp2_colr(
+        &codestream,
+        &[&grey, &alpha],
+        &restricted_icc(&profile),
+        &[cdef(&[(0, 0, 1), (1, 1, 0)])],
+    );
+    let repeated = || plane(12, false, expected_values(&expected));
+    renders(
+        &input,
+        ColorModel::Rgba,
+        &[repeated(), repeated(), repeated(), direct(&alpha)],
+    );
+    // Premultiplied opacity would need the colour before conversion.
+    let premultiplied = jp2_colr(
+        &codestream,
+        &[&grey, &alpha],
+        &restricted_icc(&profile),
+        &[cdef(&[(0, 0, 1), (1, 2, 0)])],
+    );
+    refused(&premultiplied, UnsupportedFeature::ContainerBox);
+    decodes_components(&premultiplied, &[&grey, &alpha]);
+}
+
+/// The 12-bit values of an expected plane.
+fn expected_values(plane: &Plane) -> Vec<i64> {
+    plane
+        .bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| i64::from(u16::from_le_bytes(*pair)))
+        .collect()
+}
+
+#[test]
+fn restricted_icc_profiles_outside_part_1_are_refused() {
+    let rgb = [
+        component(8, false, 98),
+        component(8, false, 99),
+        component(8, false, 100),
+    ];
+    let codestream = encode(&spec(), &rgb);
+    let refs = rgb.iter().collect::<Vec<_>>();
+    let gamma = || [curv(&[461]), curv(&[461]), curv(&[461])];
+    let valid = icc_profile(b"scnr", b"RGB ", &matrix_tags(gamma()));
+    let mut profiles = Vec::new();
+    // Output, device link, colour space, abstract and named colour classes.
+    for class in [b"prtr", b"link", b"spac", b"abst", b"nmcl"] {
+        profiles.push(icc_profile(class, b"RGB ", &matrix_tags(gamma())));
+    }
+    let mut lab = valid.clone();
+    lab[20..24].copy_from_slice(b"Lab ");
+    profiles.push(lab);
+    profiles.push(icc_profile(b"scnr", b"CMYK", &matrix_tags(gamma())));
+    // A LUT-based profile without matrix and TRC tags.
+    profiles.push(icc_profile(b"scnr", b"RGB ", &[(b"A2B0", vec![0; 32])]));
+    let mut version = valid.clone();
+    version[8] = 5;
+    profiles.push(version);
+    // Parametric function type 4, whose two branches this reader does not
+    // interpret.
+    profiles.push(icc_profile(
+        b"scnr",
+        b"RGB ",
+        &matrix_tags([
+            para(4, &[2.4, 1.0, 0.0, 1.0, 0.04, 0.0, 0.0]),
+            curv(&[461]),
+            curv(&[461]),
+        ]),
+    ));
+    // Malformed and truncated profiles.
+    profiles.push(valid[..valid.len() - 4].to_vec());
+    let mut unsigned = valid.clone();
+    unsigned[36..40].copy_from_slice(b"bad!");
+    profiles.push(unsigned);
+    let mut outside = valid.clone();
+    outside[136..140].copy_from_slice(&(valid.len() as u32).to_be_bytes());
+    profiles.push(outside);
+    profiles.push(valid[..100].to_vec());
+    for profile in profiles {
+        let input = jp2_colr(&codestream, &refs, &restricted_icc(&profile), &[]);
+        assert!(matches!(
+            inspect(&input, &InspectOptions::default()).unwrap().support,
+            SupportStatus::Unsupported { .. }
+        ));
+        let error = decode(&input, &DecodeOptions::default()).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                J2kError::Unsupported {
+                    feature: UnsupportedFeature::ColorModel,
+                    detail,
+                } if detail.contains("ICC")
+            ),
+            "{error:?}"
+        );
+        decodes_components(&input, &refs);
+    }
+}
+
+#[test]
+fn restricted_icc_channels_outside_the_profile_are_refused() {
+    let gamma = || [curv(&[461]), curv(&[461]), curv(&[461])];
+    let matrix = restricted_icc(&icc_profile(b"scnr", b"RGB ", &matrix_tags(gamma())));
+    let grey = restricted_icc(&icc_profile(b"scnr", b"GRAY", &[(b"kTRC", curv(&[461]))]));
+
+    // Signed channels have no defined curve input.
+    let signed = [
+        component(8, true, 101),
+        component(8, true, 102),
+        component(8, true, 103),
+    ];
+    let codestream = encode(&spec(), &signed);
+    let refs = signed.iter().collect::<Vec<_>>();
+    let input = jp2_colr(&codestream, &refs, &matrix, &[]);
+    refused(&input, UnsupportedFeature::ColorModel);
+    decodes_components(&input, &refs);
+
+    // A three-colour profile over one component, and a colour association
+    // beyond a monochrome profile's one colour, have no rendering; the
+    // established routes' refusals stand.
+    let parts = [component(8, false, 104), component(8, false, 105)];
+    let codestream = encode(&spec(), &parts);
+    let refs = parts.iter().collect::<Vec<_>>();
+    let single = encode(&spec(), &parts[..1]);
+    let beyond = jp2_colr(&codestream, &refs, &grey, &[cdef(&[(0, 0, 1), (1, 0, 2)])]);
+    for input in [jp2_colr(&single, &refs[..1], &matrix, &[]), beyond.clone()] {
+        assert!(matches!(
+            inspect(&input, &InspectOptions::default()).unwrap().support,
+            SupportStatus::Unsupported { .. }
+        ));
+        assert!(matches!(
+            decode(&input, &DecodeOptions::default()),
+            Err(J2kError::Unsupported { .. })
+        ));
+    }
+    decodes_components(&beyond, &refs);
 }
 
 #[test]
