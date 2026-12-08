@@ -53,15 +53,9 @@ profile = 1
 compliance_class = "1"
 
 [rendered_pixel_qualification]
-# Annex G files whose rendered sRGB output needs an ICC profile (JP2 METH 2,
-# ISO/IEC 15444-1 I.5.3.3; the JPH files share the colour specification).
-# Interpreting one needs ICC.1, which this codec does not implement, so each
-# must be refused with a typed colour-model refusal and is reported blocked.
-restricted_icc_cases = [
-  "annex-g/jp2/file5",
-  "annex-g/jp2/file7",
-  "annex-g/jp2/file8",
-  "annex-g/jph/file5",
-  "annex-g/jph/file7",
-  "annex-g/jph/file8",
-]
+# Annex G files whose rendered output needs a restricted ICC profile (JP2
+# METH 2, ISO/IEC 15444-1 I.5.3.3) and that the codec refuses with a typed
+# colour-model refusal, reported blocked. The codec renders the Monochrome
+# and Three-Component Matrix-Based profiles of file5, file7 and file8, so no
+# case is blocked.
+restricted_icc_cases = []

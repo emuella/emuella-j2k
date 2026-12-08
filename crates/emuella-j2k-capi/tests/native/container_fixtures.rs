@@ -393,8 +393,8 @@ pub fn container_fixtures() -> Vec<ContainerFixture> {
             rendered: Some(ColorModel::Rgb),
         },
         ContainerFixture {
-            // A restricted ICC profile (METH 2) is not rendered; its
-            // components still decode.
+            // A malformed restricted ICC profile (METH 2), 128 zero bytes,
+            // is not rendered; its components still decode.
             name: "container-icc",
             extension: "jp2",
             bytes: container_file(

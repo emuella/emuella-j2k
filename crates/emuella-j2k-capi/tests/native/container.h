@@ -175,7 +175,8 @@ static void test_container_fixture(const char *directory, const struct Container
   EmuellaJ2kError *error = NULL;
   EmuellaJ2kStatus status = emuella_j2k_container_decoder_rendered_shape(decoder, &shape, &error);
   if (fixture->rendered_model == EMUELLA_J2K_COLOR_MODEL_UNKNOWN) {
-    /* Restricted ICC: rendering stays refused while components decode. */
+    /* Malformed restricted ICC: rendering stays refused while components
+       decode. */
     assert(info.support == EMUELLA_J2K_SUPPORT_UNSUPPORTED);
     assert(info.unsupported_feature == EMUELLA_J2K_FEATURE_COLOR_MODEL);
     assert(status == EMUELLA_J2K_STATUS_UNSUPPORTED);
