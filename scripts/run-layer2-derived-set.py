@@ -126,6 +126,14 @@ def parse_args() -> argparse.Namespace:
         help="report deliberately unsupported coding modes without executing them",
     )
     parser.add_argument(
+        "--general-only",
+        action="store_true",
+        help=(
+            "decode every comparison through the general Part 1 path alone, "
+            "failing where it refuses rather than falling back to another route"
+        ),
+    )
+    parser.add_argument(
         "--lock", type=Path, default=ROOT / "testdata.lock.toml", help=argparse.SUPPRESS
     )
     parser.add_argument(
@@ -445,7 +453,7 @@ def selected_cases(
 
 def run_derived_case(
     codec: Path, pack_root: Path, case: DerivedCase, capability: Capability,
-    timeout_seconds: float
+    timeout_seconds: float, *, general_only: bool = False
 ) -> CaseOutcome:
     if case.coding_mode in capability.unsupported_coding_modes:
         return CaseOutcome(case, "not-applicable", "deliberately unsupported coding mode")
@@ -460,7 +468,9 @@ def run_derived_case(
     passing = 0
     for comparison in case.comparison.alternatives:
         try:
-            result = canary.run_case(codec, pack_root, comparison, timeout_seconds)
+            result = canary.run_case(
+                codec, pack_root, comparison, timeout_seconds, general_only=general_only
+            )
         except canary.RunnerError as error:
             failures.append(f"{comparison.id}: {error}")
             continue
@@ -536,7 +546,12 @@ def execute(arguments: argparse.Namespace) -> int:
         common.print_codec_identity(codec_identity, codec_snapshot)
         outcomes = [
             run_derived_case(
-                codec_snapshot.path, pack_root, case, capability, arguments.timeout_seconds
+                codec_snapshot.path,
+                pack_root,
+                case,
+                capability,
+                arguments.timeout_seconds,
+                general_only=arguments.general_only,
             )
             for case in cases
         ]

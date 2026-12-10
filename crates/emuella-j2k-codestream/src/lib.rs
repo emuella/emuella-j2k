@@ -50,6 +50,9 @@ pub use ht_high_component::encode_htj2k_high_component_entropy_failure_test_fixt
 pub use ht_high_component::encode_htj2k_high_component_multiple_set_test_fixture;
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
+pub use ht_high_component::encode_htj2k_high_component_precision_test_fixture;
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
 pub use ht_high_component::encode_htj2k_high_component_test_fixture;
 mod ht_reduced_roi;
 #[cfg(feature = "std")]

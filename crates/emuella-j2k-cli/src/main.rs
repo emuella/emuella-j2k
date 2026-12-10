@@ -2,9 +2,9 @@ use emuella_j2k_core::{
     ColorModel, ComponentDomain, ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions,
     DecodeRoute, Image, ImageData, ImageViewMut, InputFormat, InspectOptions, J2kError,
     PartialDecodeOptions, PlaneMut, Region, ResolutionLevel, SampleEndian, SampleFormat,
-    UnsupportedFeature, component_domains_differ, decode_partial_component_info,
-    decode_partial_info, decode_partial_into, decode_partial_with_route, decode_with_route,
-    inspect,
+    UnsupportedFeature, component_domains_differ, decode_general_presentation,
+    decode_partial_component_info, decode_partial_general_part1, decode_partial_info,
+    decode_partial_into, decode_partial_with_route, decode_with_route, inspect,
 };
 use std::env;
 use std::ffi::OsString;
@@ -21,7 +21,7 @@ const RENDERED_LIMIT_EXCEEDED: &str = "rendered samples exceed the comparison li
 const RENDERED_REFUSED: &str = "the codec refused the rendered comparison";
 
 fn usage() -> &'static str {
-    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N"
+    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] [--general-only] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N [--general-only]\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N [--general-only]"
 }
 
 /// The full-image comparison of one reconstructed image component with an
@@ -32,6 +32,9 @@ struct ComponentPgmContract {
     width: u32,
     height: u32,
     peak_error_limit: u64,
+    /// Decode through the general Part 1 path alone, failing where it
+    /// refuses the request, rather than through the established route order.
+    general_only: bool,
 }
 
 /// The outcome of a rendered or component comparison: aggregates, or the
@@ -48,6 +51,10 @@ struct RenderedComparisonContract {
     height: u32,
     components: u16,
     peak_error_limit: u64,
+    /// Render through the general presentation alone, failing where it does
+    /// not render the input, rather than through the established route
+    /// order.
+    general_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +102,11 @@ struct ComparisonContract {
     /// them to equal `decode_partial`'s output byte for byte. A comparison
     /// that the full decoder serves is unaffected.
     caller_owned_output: bool,
+    /// Decode through the general Part 1 path alone, with the comparison's
+    /// components, component domain, resolution reduction and output
+    /// window, and fail where it refuses the request rather than fall back
+    /// to another route. It excludes `caller_owned_output`.
+    general_only: bool,
     output_window: bool,
     resolution_reduction: u8,
     output_origin_x: u32,
@@ -168,6 +180,7 @@ fn parse_comparison_arguments(
     let mut all_components = false;
     let mut before_component_transform = false;
     let mut caller_owned_output = false;
+    let mut general_only = false;
     let mut output_window = None;
     let mut resolution_reduction = None;
     let mut output_origin_x = None;
@@ -190,6 +203,7 @@ fn parse_comparison_arguments(
                 before_component_transform = true;
             }
             "--caller-owned-output" if !caller_owned_output => caller_owned_output = true,
+            "--general-only" if !general_only => general_only = true,
             "--full-component" if output_window.is_none() => output_window = Some(false),
             "--output-window" if output_window.is_none() => output_window = Some(true),
             "--resolution-reduction" if resolution_reduction.is_none() => {
@@ -235,6 +249,7 @@ fn parse_comparison_arguments(
         all_components,
         before_component_transform,
         caller_owned_output,
+        general_only,
         output_window: output_window.ok_or_else(|| usage().to_owned())?,
         resolution_reduction: resolution_reduction.ok_or_else(|| usage().to_owned())?,
         output_origin_x: output_origin_x.ok_or_else(|| usage().to_owned())?,
@@ -271,6 +286,7 @@ fn parse_rendered_comparison_arguments(
     let mut height = None;
     let mut components = None;
     let mut peak_error_limit = None;
+    let mut general_only = false;
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
@@ -290,6 +306,7 @@ fn parse_rendered_comparison_arguments(
                 let value = take_flag_value(&arguments, &mut index, "--peak-error-limit")?;
                 peak_error_limit = Some(parse_number(&value, "peak-error limit")?);
             }
+            "--general-only" if !general_only => general_only = true,
             _ => return Err(usage().to_owned()),
         }
         index += 1;
@@ -299,6 +316,7 @@ fn parse_rendered_comparison_arguments(
         height: height.ok_or_else(|| usage().to_owned())?,
         components: components.ok_or_else(|| usage().to_owned())?,
         peak_error_limit: peak_error_limit.ok_or_else(|| usage().to_owned())?,
+        general_only,
     };
     validate_rendered_contract(contract)?;
     Ok((input, reference, contract))
@@ -325,6 +343,7 @@ fn parse_component_pgm_arguments(
     let mut width = None;
     let mut height = None;
     let mut peak_error_limit = None;
+    let mut general_only = false;
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
@@ -344,6 +363,7 @@ fn parse_component_pgm_arguments(
                 let value = take_flag_value(&arguments, &mut index, "--peak-error-limit")?;
                 peak_error_limit = Some(parse_number(&value, "peak-error limit")?);
             }
+            "--general-only" if !general_only => general_only = true,
             _ => return Err(usage().to_owned()),
         }
         index += 1;
@@ -353,6 +373,7 @@ fn parse_component_pgm_arguments(
         width: width.ok_or_else(|| usage().to_owned())?,
         height: height.ok_or_else(|| usage().to_owned())?,
         peak_error_limit: peak_error_limit.ok_or_else(|| usage().to_owned())?,
+        general_only,
     };
     validate_component_pgm_contract(contract)?;
     Ok((input, reference, contract))
@@ -442,15 +463,30 @@ fn compare_component_to_pgm(
     if width != contract.width || height != contract.height {
         return Err("PGM metadata disagrees with the comparison contract".to_owned());
     }
-    let (decoded, route) = match decode_with_route(
-        input,
-        &DecodeOptions::default()
-            .with_allow_best_effort_backend_decode(false)
-            .with_mode(DecodeMode::Components)
-            .with_requested_components(ComponentSelection::All)
-            .with_max_quality_layers(None)
-            .with_target_layout(ComponentLayout::Planar),
-    ) {
+    // Forced onto the general path, the same request is a whole-image
+    // partial request for every component in the image domain, decoded by
+    // the general Part 1 path alone.
+    let decoded = if contract.general_only {
+        decode_partial_general_part1(
+            input,
+            &PartialDecodeOptions::default()
+                .with_components(ComponentSelection::All)
+                .with_component_domain(ComponentDomain::Image)
+                .with_target_layout(ComponentLayout::Planar),
+        )
+        .map(|image| (image, DecodeRoute::GeneralPart1))
+    } else {
+        decode_with_route(
+            input,
+            &DecodeOptions::default()
+                .with_allow_best_effort_backend_decode(false)
+                .with_mode(DecodeMode::Components)
+                .with_requested_components(ComponentSelection::All)
+                .with_max_quality_layers(None)
+                .with_target_layout(ComponentLayout::Planar),
+        )
+    };
+    let (decoded, route) = match decoded {
         Ok(decoded) => decoded,
         Err(J2kError::Unsupported { feature, detail }) => {
             return Ok(ComparisonOutcome::Refused(feature, detail));
@@ -520,6 +556,11 @@ fn validate_contract(contract: ComparisonContract) -> Result<(), String> {
     }
     if contract.before_component_transform && contract.all_components {
         return Err("a codestream-domain comparison requests its component alone".to_owned());
+    }
+    if contract.general_only && contract.caller_owned_output {
+        return Err(
+            "a general-only comparison does not decode into caller-owned planes".to_owned(),
+        );
     }
     if !contract.output_window && (contract.output_origin_x != 0 || contract.output_origin_y != 0) {
         return Err("full-component comparison cannot select an output origin".to_owned());
@@ -1651,10 +1692,13 @@ fn compare_j2k_to_pgx_reporting_output(
     // the full decoder would return image components. Elsewhere the two
     // domains coincide.
     let codestream_domain_differs = contract.before_component_transform
+        && !contract.general_only
         && component_domains_differ(codestream, &components)
             .map_err(|error| format!("decode failed: {error}"))?;
-    let partial =
-        contract.output_window || contract.resolution_reduction != 0 || codestream_domain_differs;
+    let partial = contract.general_only
+        || contract.output_window
+        || contract.resolution_reduction != 0
+        || codestream_domain_differs;
     let caller_owned = partial && contract.caller_owned_output;
     let (decoded, route) = if partial {
         let options = PartialDecodeOptions::default()
@@ -1678,15 +1722,22 @@ fn compare_j2k_to_pgx_reporting_output(
             } else {
                 ComponentDomain::Image
             });
-        match decode_partial_with_route(codestream, &options) {
-            Ok((image, route)) if caller_owned => (
-                Ok(decode_partial_into_caller_owned(
-                    codestream, &options, image,
-                )?),
-                route.name(),
-            ),
-            Ok((image, route)) => (Ok(image), route.name()),
-            Err(error) => (Err(error), ""),
+        if contract.general_only {
+            (
+                decode_partial_general_part1(codestream, &options),
+                DecodeRoute::GeneralPart1.name(),
+            )
+        } else {
+            match decode_partial_with_route(codestream, &options) {
+                Ok((image, route)) if caller_owned => (
+                    Ok(decode_partial_into_caller_owned(
+                        codestream, &options, image,
+                    )?),
+                    route.name(),
+                ),
+                Ok((image, route)) => (Ok(image), route.name()),
+                Err(error) => (Err(error), ""),
+            }
         }
     } else {
         let options = DecodeOptions::default()
@@ -1754,15 +1805,18 @@ fn compare_rendered_to_tiff(
     if reference.width != contract.width || reference.height != contract.height {
         return Err("TIFF metadata disagrees with the comparison contract".to_owned());
     }
-    let (decoded, route) = match decode_with_route(
-        input,
-        &DecodeOptions::default()
-            .with_allow_best_effort_backend_decode(false)
-            .with_mode(DecodeMode::Rendered)
-            .with_requested_components(ComponentSelection::All)
-            .with_max_quality_layers(None)
-            .with_target_layout(ComponentLayout::Interleaved),
-    ) {
+    let options = DecodeOptions::default()
+        .with_allow_best_effort_backend_decode(false)
+        .with_mode(DecodeMode::Rendered)
+        .with_requested_components(ComponentSelection::All)
+        .with_max_quality_layers(None)
+        .with_target_layout(ComponentLayout::Interleaved);
+    let decoded = if contract.general_only {
+        decode_general_presentation(input, &options).map(|image| (image, DecodeRoute::GeneralPart1))
+    } else {
+        decode_with_route(input, &options)
+    };
+    let (decoded, route) = match decoded {
         Ok(decoded) => decoded,
         Err(J2kError::Unsupported { feature, detail }) => {
             return Ok(ComparisonOutcome::Refused(feature, detail));
@@ -2464,6 +2518,7 @@ mod tests {
             height,
             components: 3,
             peak_error_limit: limit,
+            general_only: false,
         }
     }
 
@@ -2479,6 +2534,7 @@ mod tests {
             all_components: false,
             before_component_transform: false,
             caller_owned_output: false,
+            general_only: false,
             output_window: false,
             resolution_reduction: 0,
             output_origin_x: 0,
@@ -2965,6 +3021,7 @@ mod tests {
             width,
             height,
             peak_error_limit: limit,
+            general_only: false,
         };
         for component in 0..3_u16 {
             let mut pgm = format!("P5 {width} {height} 255\n").into_bytes();
@@ -2981,6 +3038,24 @@ mod tests {
                     samples: u64::from(width * height),
                     peak_error: 0,
                     route: DecodeRoute::HtLosslessNative,
+                })
+            );
+            // Forced onto the general Part 1 path, the same component
+            // compares equal and names that path.
+            assert_eq!(
+                compare_component_to_pgm(
+                    &jph,
+                    &pgm,
+                    ComponentPgmContract {
+                        general_only: true,
+                        ..contract(component, 0)
+                    }
+                )
+                .unwrap(),
+                ComparisonOutcome::Compared(RenderedErrorAggregates {
+                    samples: u64::from(width * height),
+                    peak_error: 0,
+                    route: DecodeRoute::GeneralPart1,
                 })
             );
         }
@@ -3268,6 +3343,235 @@ mod tests {
                 "--caller-owned-output"
             ]))
             .is_err()
+        );
+        assert!(!parsed.general_only);
+        let (_, _, parsed) =
+            parse_comparison_arguments(arguments(&["--general-only"])).expect("flag parses");
+        assert!(parsed.general_only);
+        assert!(
+            parse_comparison_arguments(arguments(&["--general-only", "--general-only"])).is_err()
+        );
+        assert!(
+            parse_comparison_arguments(arguments(&["--general-only", "--caller-owned-output"]))
+                .is_err(),
+            "a general-only comparison does not decode into caller-owned planes"
+        );
+    }
+
+    #[test]
+    fn general_only_comparisons_decode_through_the_general_path_alone() {
+        let width = 4;
+        let height = 3;
+        let samples = grayscale_gradient(width, height);
+        let codestream = generate_grayscale_j2k(width, height).expect("synthetic J2K encodes");
+        let general = |contract: ComparisonContract| ComparisonContract {
+            general_only: true,
+            ..contract
+        };
+        // A full-component comparison that the owned baseline serves.
+        let reference = pgx(width, height, &samples);
+        let (established, route) =
+            compare_j2k_to_pgx(&codestream, &reference, contract(width, height))
+                .expect("established comparison succeeds");
+        assert_eq!(route, "owned-baseline");
+        let (forced, route) =
+            compare_j2k_to_pgx(&codestream, &reference, general(contract(width, height)))
+                .expect("general-only comparison succeeds");
+        assert_eq!(route, "general-part1");
+        assert_eq!(forced, established);
+        // A window and a reduction keep their geometry on the general path.
+        let window = ComparisonContract {
+            output_window: true,
+            output_origin_x: 1,
+            output_origin_y: 1,
+            ..contract(2, 2)
+        };
+        let expected = vec![samples[5], samples[6], samples[9], samples[10]];
+        let (forced, route) =
+            compare_j2k_to_pgx(&codestream, &pgx(2, 2, &expected), general(window))
+                .expect("general-only window succeeds");
+        assert_eq!((forced.peak_error, route), (0, "general-part1"));
+        let larger_samples = grayscale_gradient(16, 12);
+        let larger_info = ImageInfo::new(
+            16,
+            12,
+            1,
+            SampleFormat::U8,
+            ColorModel::Grayscale,
+            ComponentLayout::Interleaved,
+        )
+        .unwrap();
+        let larger = encode(
+            ImageView::Interleaved {
+                info: &larger_info,
+                samples: &larger_samples,
+                stride_bytes: 16,
+            },
+            &EncodeOptions::default()
+                .with_format(OutputFormat::J2kCodestream)
+                .with_decomposition_levels(2),
+        )
+        .expect("synthetic J2K encodes");
+        let reduced = ComparisonContract {
+            resolution_reduction: 1,
+            ..contract(8, 6)
+        };
+        let reference = pgx(8, 6, &grayscale_gradient(8, 6));
+        let (established, _) = compare_j2k_to_pgx(&larger, &reference, reduced)
+            .expect("established reduction succeeds");
+        let (forced, route) = compare_j2k_to_pgx(&larger, &reference, general(reduced))
+            .expect("general-only reduction succeeds");
+        assert_eq!(route, "general-part1");
+        assert_eq!(forced, established);
+
+        // In both component domains of an RGB codestream with the
+        // reversible component transform.
+        let samples = rgb_gradient(width, height);
+        let codestream = generate_rgb(width, height, OutputFormat::J2kCodestream)
+            .expect("synthetic RGB encodes");
+        let red = samples.iter().step_by(3).copied().collect::<Vec<_>>();
+        let (image, route) = compare_j2k_to_pgx(
+            &codestream,
+            &pgx(width, height, &red),
+            general(ComparisonContract {
+                all_components: true,
+                ..contract(width, height)
+            }),
+        )
+        .expect("general-only image-domain comparison succeeds");
+        assert_eq!((image.peak_error, route), (0, "general-part1"));
+        let luma = samples
+            .chunks(3)
+            .map(|rgb| {
+                let sum = u32::from(rgb[0]) + 2 * u32::from(rgb[1]) + u32::from(rgb[2]);
+                u8::try_from(sum / 4).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let (codestream_domain, route) = compare_j2k_to_pgx(
+            &codestream,
+            &pgx(width, height, &luma),
+            general(ComparisonContract {
+                before_component_transform: true,
+                ..contract(width, height)
+            }),
+        )
+        .expect("general-only codestream-domain comparison succeeds");
+        assert_eq!((codestream_domain.peak_error, route), (0, "general-part1"));
+        // A request the general path refuses fails; nothing else serves it.
+        let error = compare_j2k_to_pgx(
+            &codestream,
+            &pgx(width, height, &luma),
+            general(ComparisonContract {
+                component: 1,
+                before_component_transform: true,
+                ..contract(width, height)
+            }),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("decode failed"), "{error}");
+        assert!(
+            validate_contract(ComparisonContract {
+                caller_owned_output: true,
+                ..general(contract(width, height))
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn general_only_rendering_uses_the_general_presentation_alone() {
+        let width = 3;
+        let height = 5;
+        let samples = rgb_gradient(width, height);
+        let tiff = tiff_rgb(width, height, &samples, TiffEndian::Little, height, false);
+        let jp2 = generate_rgb(width, height, OutputFormat::Jp2).expect("synthetic JP2 encodes");
+        let general = RenderedComparisonContract {
+            general_only: true,
+            ..rendered_contract(width, height, 0)
+        };
+        let established =
+            compare_rendered_jp2_to_tiff(&jp2, &tiff, rendered_contract(width, height, 0))
+                .expect("established rendering succeeds");
+        assert_eq!(established.route, DecodeRoute::OwnedBaseline);
+        let forced =
+            compare_rendered_jp2_to_tiff(&jp2, &tiff, general).expect("general rendering succeeds");
+        assert_eq!(forced.route, DecodeRoute::GeneralPart1);
+        assert_eq!(
+            (forced.samples, forced.peak_error),
+            (established.samples, 0)
+        );
+        let j2k = generate_rgb(width, height, OutputFormat::J2kCodestream)
+            .expect("synthetic J2K encodes");
+        assert!(
+            compare_rendered_jp2_to_tiff(&j2k, &tiff, general)
+                .unwrap_err()
+                .contains("not JP2")
+        );
+        let arguments = |extra: &[&str]| {
+            [
+                "in.jp2",
+                "ref.tif",
+                "--width",
+                "3",
+                "--height",
+                "5",
+                "--components",
+                "3",
+            ]
+            .iter()
+            .chain(["--peak-error-limit", "0"].iter())
+            .chain(extra)
+            .map(OsString::from)
+            .collect::<Vec<_>>()
+        };
+        assert!(
+            !parse_rendered_comparison_arguments(arguments(&[]))
+                .unwrap()
+                .2
+                .general_only
+        );
+        assert!(
+            parse_rendered_comparison_arguments(arguments(&["--general-only"]))
+                .unwrap()
+                .2
+                .general_only
+        );
+        assert!(
+            parse_rendered_comparison_arguments(arguments(&["--general-only", "--general-only"]))
+                .is_err()
+        );
+        let arguments = |extra: &[&str]| {
+            [
+                "in.jph",
+                "ref.pgm",
+                "--component",
+                "0",
+                "--width",
+                "3",
+                "--height",
+                "5",
+            ]
+            .iter()
+            .chain(["--peak-error-limit", "0"].iter())
+            .chain(extra)
+            .map(OsString::from)
+            .collect::<Vec<_>>()
+        };
+        assert!(
+            !parse_component_pgm_arguments(arguments(&[]))
+                .unwrap()
+                .2
+                .general_only
+        );
+        assert!(
+            parse_component_pgm_arguments(arguments(&["--general-only"]))
+                .unwrap()
+                .2
+                .general_only
+        );
+        assert!(
+            parse_component_pgm_arguments(arguments(&["--general-only", "--general-only"]))
+                .is_err()
         );
     }
 

@@ -267,6 +267,12 @@ admission. All-component support inspection remains unsupported. Other
 selections, partial requests, layer limits, tile overrides, packet relocation,
 HTMIX and JPH/rendered output remain outside this route.
 
+Component zero is in the codestream domain, so it differs from the general
+Part 1 path's image-domain component zero. Asked for component zero in the
+codestream domain, the general path returns the route's samples bit for bit,
+and the forward RCT of the general path's image-domain components 0 to 2
+reproduces them ([emuella-j2k#191](https://github.com/emuella/emuella-j2k/issues/191)).
+
 ## Native reduced and regional requests
 
 ### Maxshift native window

@@ -269,6 +269,37 @@ pub fn encode_htj2k_high_component_test_fixture(
     )
 }
 
+/// [`encode_htj2k_high_component_test_fixture`] with every component at
+/// `bits` bits of precision, eight through sixteen, signed or unsigned.
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
+pub fn encode_htj2k_high_component_precision_test_fixture(
+    width: u32,
+    height: u32,
+    components: u16,
+    bits: u8,
+    signed: bool,
+) -> Result<Vec<u8>> {
+    if !(4..=257).contains(&components)
+        || !(1..=64).contains(&width)
+        || !(1..=64).contains(&height)
+        || !(8..=16).contains(&bits)
+    {
+        return Err(CodestreamError::SizeOverflow);
+    }
+    fixture(
+        width,
+        height,
+        components,
+        bits,
+        signed,
+        components - 1,
+        3,
+        components / 2,
+        false,
+    )
+}
+
 /// Project-authored contradiction for structural/admission parity tests.
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]

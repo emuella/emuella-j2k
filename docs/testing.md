@@ -728,6 +728,21 @@ whole-component comparison that the full decoder serves; the runner refuses
 `owned` for an output-window or reduced record. Without the flag the record
 is unchanged. The derived-set runner does not pass it.
 
+With `--general-only` the runner passes the same flag to the worker, which
+then decodes every comparison through the general Part 1 path alone, with
+`emuella_j2k_core::decode_partial_general_part1`: the codestream is admitted
+by `plan_general_part1_codestream` and decoded by the general Part 1 request
+with the record's components, component domain, resolution reduction and
+output window, and no quality-layer limit, because no record carries one. The
+worker never tries a bounded route. Where the general path refuses, the
+comparison fails with the decode error instead of falling back, so the run
+shows where the general path does not yet serve a record. The runner refuses
+a record that names any route but `general-part1`, and the flag cannot be
+combined with `--caller-owned-output`. The derived-set runner accepts the same
+flag and passes it through. A forced run is evidence about the general path
+for route retirement, not a qualification of the codec: the default run's
+routes and verdicts are unchanged.
+
 ISO/IEC 15444-4:2024, published conformance-testing authority, Annex B, B.2,
 PDF pages 23–28, defines the logical-output preparation and the inclusive peak
 and mean-squared-error comparison. Annex C, C.2.1.1–C.2.1.3 and Table C.1, PDF
@@ -1018,6 +1033,14 @@ exit status 2 instead of an aggregate record. Both workers decode through
 `decode_with_route` and name the route that produced the image in each
 record, as `route=NAME`; the runner prints it for every compared case and
 refuses a name the decoder does not define.
+
+With `--general-only` the rendered runner passes the same flag to both
+workers. The rendered worker then renders through the general presentation
+alone, with `emuella_j2k_core::decode_general_presentation`, and the
+component worker decodes all components through the general Part 1 path
+alone, in the image domain. Neither falls back to a bounded route where the
+general path refuses: an `Unsupported` refusal is reported as for any other
+case, and the runner refuses a record whose route is not `general-part1`.
 
 The component worker decodes the JP2 or JPH file in component mode, planar,
 selects the named reconstructed component, which must be unsigned 8-bit at

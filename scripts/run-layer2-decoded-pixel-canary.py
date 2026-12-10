@@ -77,6 +77,8 @@ DECODE_ROUTES = frozenset(
         "general-part1",
     }
 )
+# The route of the general Part 1 path, which `--general-only` requires.
+GENERAL_ROUTE = "general-part1"
 EXPECTED_RESULT_KEYS = {
     "component",
     "route",
@@ -253,6 +255,14 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--general-only",
+        action="store_true",
+        help=(
+            "decode every comparison through the general Part 1 path alone, "
+            "failing where it refuses rather than falling back to another route"
+        ),
+    )
+    parser.add_argument(
         "--lock", type=Path, default=ROOT / "testdata.lock.toml", help=argparse.SUPPRESS
     )
     parser.add_argument(
@@ -261,6 +271,8 @@ def parse_args() -> argparse.Namespace:
     arguments = parser.parse_args()
     if arguments.testdata is None:
         parser.error("--testdata or EMUELLA_TESTDATA_ROOT is required")
+    if arguments.general_only and arguments.caller_owned_output:
+        parser.error("--general-only cannot be combined with --caller-owned-output")
     selectors = (arguments.compliance_class, arguments.profile, arguments.decoder)
     if any(selector is not None for selector in selectors):
         if any(selector is None for selector in selectors):
@@ -675,7 +687,11 @@ def comparison_from_record(
 
 
 def parse_worker_output(
-    output: str, case: ComparisonCase, *, caller_owned_output: bool = False
+    output: str,
+    case: ComparisonCase,
+    *,
+    caller_owned_output: bool = False,
+    general_only: bool = False,
 ) -> ComparisonResult:
     fields: dict[str, str] = {}
     for token in output.strip().split():
@@ -711,6 +727,11 @@ def parse_worker_output(
         raise RunnerError("codec worker returned invalid aggregate values") from error
     if result.route not in DECODE_ROUTES:
         raise RunnerError("codec worker named an unknown decode route")
+    if general_only and result.route != GENERAL_ROUTE:
+        raise RunnerError(
+            "codec worker did not decode a general-only comparison through the "
+            "general Part 1 path"
+        )
     expected_samples = case.width * case.height
     if (
         result.component != case.component
@@ -740,6 +761,7 @@ def run_case(
     timeout_seconds: float,
     *,
     caller_owned_output: bool = False,
+    general_only: bool = False,
 ) -> ComparisonResult:
     command = [
         str(codec),
@@ -751,6 +773,7 @@ def run_case(
         *(["--all-components"] if case.all_components else []),
         *(["--before-component-transform"] if case.before_component_transform else []),
         *(["--caller-owned-output"] if caller_owned_output else []),
+        *(["--general-only"] if general_only else []),
         "--output-window" if case.output_window else "--full-component",
         "--resolution-reduction",
         str(case.resolution_reduction),
@@ -792,7 +815,10 @@ def run_case(
             f"codec worker produced no aggregate record ({outcome}){detail}"
         )
     result = parse_worker_output(
-        completed.stdout, case, caller_owned_output=caller_owned_output
+        completed.stdout,
+        case,
+        caller_owned_output=caller_owned_output,
+        general_only=general_only,
     )
     if completed.returncode == 0 and result.passed:
         return result
@@ -808,6 +834,7 @@ def run_selection(
     timeout_seconds: float,
     *,
     caller_owned_output: bool = False,
+    general_only: bool = False,
 ) -> SelectionOutcome:
     """Run alternatives in catalogue order until the selection's minimum pass."""
     attempted: list[tuple[ComparisonCase, ComparisonResult]] = []
@@ -821,6 +848,7 @@ def run_selection(
                 case,
                 timeout_seconds,
                 caller_owned_output=caller_owned_output,
+                general_only=general_only,
             )
         except RunnerError as error:
             failures.append((case, str(error)))
@@ -913,6 +941,7 @@ def execute(arguments: argparse.Namespace) -> int:
                 selection,
                 arguments.timeout_seconds,
                 caller_owned_output=arguments.caller_owned_output,
+                general_only=arguments.general_only,
             )
             for selection in selections
         ]

@@ -465,8 +465,11 @@ class WorkerTests(unittest.TestCase):
             with self.assertRaises(runner.RunnerError):
                 runner.parse_worker_output(malformed, self.component_case())
 
-    def fake_codec(self, root: Path, stdout: str, code: int) -> Path:
+    def fake_codec(
+        self, root: Path, stdout: str, code: int, *, diagnostic: bool = True
+    ) -> Path:
         codec = root / "fake-codec"
+        stderr = 'print("diagnostic", file=sys.stderr)' if diagnostic else ""
         codec.write_text(
             textwrap.dedent(
                 f"""\
@@ -476,7 +479,7 @@ class WorkerTests(unittest.TestCase):
 
                 pathlib.Path(sys.argv[0] + ".argv").write_text("\\n".join(sys.argv[1:]))
                 print({stdout!r})
-                print("diagnostic", file=sys.stderr)
+                {stderr}
                 raise SystemExit({code})
                 """
             ),
@@ -511,6 +514,41 @@ class WorkerTests(unittest.TestCase):
                     "0",
                 ],
             )
+
+    def test_general_only_reaches_both_workers_and_requires_the_general_route(self) -> None:
+        general = "components=3 route=general-part1 width=3 height=5 samples=45 peak=0 limit=4 passed=true"
+        bounded = general.replace("general-part1", "owned-baseline")
+        self.assertEqual(
+            runner.parse_worker_output(general, rendered_case(), general_only=True).route,
+            "general-part1",
+        )
+        with self.assertRaisesRegex(runner.RunnerError, "general presentation"):
+            runner.parse_worker_output(bounded, rendered_case(), general_only=True)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            arguments = (root / "input.jp2", root / "reference.tif", rendered_case(), 5.0)
+            codec = self.fake_codec(root, general, 0, diagnostic=False)
+            self.assertEqual(
+                runner.run_case(codec, *arguments, general_only=True).route,
+                "general-part1",
+            )
+            self.assertEqual(
+                (root / "fake-codec.argv").read_text().split("\n")[-1], "--general-only"
+            )
+            runner.run_case(codec, *arguments)
+            self.assertNotIn("--general-only", (root / "fake-codec.argv").read_text())
+            codec = self.fake_codec(root, bounded, 0, diagnostic=False)
+            with self.assertRaisesRegex(runner.RunnerError, "general presentation"):
+                runner.run_case(codec, *arguments, general_only=True)
+            component = "component=2 route=general-part1 width=3 height=5 samples=15 peak=0 limit=0 passed=true"
+            codec = self.fake_codec(root, component, 0, diagnostic=False)
+            result = runner.run_case(
+                codec, root / "input.jph", root / "ref.pgm", self.component_case(), 5.0,
+                general_only=True,
+            )
+            self.assertEqual(result.route, "general-part1")
+            argv = (root / "fake-codec.argv").read_text().split("\n")
+            self.assertEqual((argv[0], argv[-1]), ("compare-component-pgm", "--general-only"))
 
     def test_reports_a_typed_colour_refusal_only_for_a_blocked_case(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -635,6 +673,7 @@ class ResolutionAndExecutionTests(unittest.TestCase):
                 timeout_seconds=5.0,
                 case=None,
                 m_magb=None,
+                general_only=False,
             )
             events: list[str] = []
 
@@ -782,6 +821,7 @@ class ResolutionAndExecutionTests(unittest.TestCase):
                 timeout_seconds=1.0,
                 case=None,
                 m_magb=None,
+                general_only=False,
             )
             lock = runner.common.Lock(
                 "0" * 40, "suite", 1, "pack", "1", "1" * 64, "2" * 64

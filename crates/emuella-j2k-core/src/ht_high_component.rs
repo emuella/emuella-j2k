@@ -54,6 +54,102 @@ mod tests {
         }
     }
 
+    /// Component zero before the inverse component transformation, with a
+    /// one-layer limit that the fixtures' single layer leaves without
+    /// effect. Without the limit, the bounded `ht-codestream-component-zero`
+    /// route serves this request; with it, only the general path does.
+    fn codestream_domain_request() -> PartialDecodeOptions {
+        PartialDecodeOptions {
+            components: ComponentSelection::Indices(vec![0]),
+            component_domain: ComponentDomain::Codestream,
+            target_layout: ComponentLayout::Planar,
+            max_quality_layers: Some(1),
+            ..PartialDecodeOptions::default()
+        }
+    }
+
+    /// The logical value of every sample of a planar decode, plane by plane.
+    fn logical_planes(image: &Image) -> Vec<Vec<i64>> {
+        let format = image.info.sample_format;
+        let ImageData::Planes(planes) = &image.data else {
+            panic!("planar");
+        };
+        let bytes = usize::from(format.bits_per_sample).div_ceil(8);
+        planes
+            .iter()
+            .map(|plane| {
+                plane
+                    .chunks_exact(bytes)
+                    .map(|sample| {
+                        let raw = match (bytes, format.byte_order) {
+                            (1, _) => u64::from(sample[0]),
+                            (2, Some(SampleEndian::Little)) => {
+                                u64::from(u16::from_le_bytes([sample[0], sample[1]]))
+                            }
+                            (2, Some(SampleEndian::Big)) => {
+                                u64::from(u16::from_be_bytes([sample[0], sample[1]]))
+                            }
+                            other => panic!("unexpected storage {other:?}"),
+                        };
+                        let storage_bits = 8 * bytes as u32;
+                        if format.signed {
+                            ((raw << (64 - storage_bits)) as i64) >> (64 - storage_bits)
+                        } else {
+                            raw as i64
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn native_component_zero_is_the_forward_rct_of_the_general_image_components() {
+        for (width, height, components, bits, signed) in [
+            (17, 29, 257, 8, false),
+            (64, 64, 4, 8, false),
+            (33, 17, 100, 8, false),
+            (64, 64, 257, 8, false),
+            (17, 29, 257, 12, true),
+            (17, 29, 257, 16, false),
+            (17, 29, 257, 16, true),
+        ] {
+            let case = (width, height, components, bits, signed);
+            let bytes = codestream::encode_htj2k_high_component_precision_test_fixture(
+                width, height, components, bits, signed,
+            )
+            .unwrap();
+            let (native, route) = crate::decode_with_route(&bytes, &request()).unwrap();
+            assert_eq!(route, crate::DecodeRoute::HtHighComponent, "{case:?}");
+            // Bit-equal to the general path in the codestream domain.
+            let (general, route) =
+                crate::decode_partial_with_route(&bytes, &codestream_domain_request()).unwrap();
+            assert_eq!(route, crate::DecodeRoute::GeneralPart1, "{case:?}");
+            assert_eq!(general.data, native.data, "{case:?}");
+            // The forward RCT of ISO/IEC 15444-1 G.2, Y = floor((R + 2G +
+            // B) / 4), of the general image-domain components 0 to 2
+            // reproduces it.
+            let image = crate::decode_partial_general_part1(
+                &bytes,
+                &PartialDecodeOptions {
+                    components: ComponentSelection::Indices(vec![0, 1, 2]),
+                    component_domain: ComponentDomain::Image,
+                    target_layout: ComponentLayout::Planar,
+                    ..PartialDecodeOptions::default()
+                },
+            )
+            .unwrap();
+            let rgb = logical_planes(&image);
+            assert_eq!(rgb.len(), 3, "{case:?}");
+            let luma = (0..rgb[0].len())
+                .map(|n| (rgb[0][n] + 2 * rgb[1][n] + rgb[2][n]).div_euclid(4))
+                .collect::<Vec<_>>();
+            let native = logical_planes(&native);
+            assert_eq!(native, [luma.clone()], "{case:?}");
+            assert_ne!(rgb[0], luma, "{case:?}: the transform is not the identity");
+        }
+    }
+
     #[test]
     fn high_component_public_metadata_execution_and_atomicity_agree() {
         let bytes = codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap();
@@ -147,9 +243,31 @@ mod tests {
                 .unwrap();
             jph
         };
-        // The native route serves raw codestreams only. The general path
-        // decodes the JPH wrapper in component mode to the samples it gives
-        // for the raw codestream.
+        // Issue #191 is a component-domain difference, not a disagreement.
+        // The native route returns component zero before the inverse RCT,
+        // in the codestream domain. Asked for that domain, the general path
+        // returns the same samples bit for bit.
+        let (native, route) = crate::decode_with_route(&bytes, &options).unwrap();
+        assert_eq!(route, crate::DecodeRoute::HtHighComponent);
+        assert_eq!(native.data, ImageData::Planes(expected.clone()));
+        let (general, route) =
+            crate::decode_partial_with_route(&bytes, &codestream_domain_request()).unwrap();
+        assert_eq!(route, crate::DecodeRoute::GeneralPart1);
+        assert_eq!(general.data, native.data);
+        // Forced onto the general path, without the layer limit, too.
+        let forced = crate::decode_partial_general_part1(
+            &bytes,
+            &PartialDecodeOptions {
+                max_quality_layers: None,
+                ..codestream_domain_request()
+            },
+        )
+        .unwrap();
+        assert_eq!(forced.data, native.data);
+        // In the image domain, after the inverse RCT, the native route serves
+        // raw codestreams only. The general path decodes the JPH wrapper in
+        // component mode to the image-domain samples it gives for the raw
+        // codestream.
         let (wrapped, route) = crate::decode_with_route(&wrap(&bytes), &options).unwrap();
         assert_eq!(route, crate::DecodeRoute::GeneralPart1);
         assert_eq!(wrapped.info, info);
@@ -165,6 +283,10 @@ mod tests {
             panic!("layouts");
         };
         assert_eq!(planes.as_slice(), [samples.clone()]);
+        assert_ne!(
+            planes, &expected,
+            "the image-domain component zero differs from the codestream-domain one"
+        );
         let parsed = codestream::parse(&bytes).unwrap();
         let qcc = parsed
             .markers
