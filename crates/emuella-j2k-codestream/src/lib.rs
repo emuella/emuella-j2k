@@ -55174,11 +55174,9 @@ fn admit_ht_six_level_reduced_component(
     Ok(())
 }
 
-/// Admit component zero at a reduced resolution: the heterogeneous
-/// sampled-RPCL ROI component at reduction three, which this crate
-/// reconstructs, or one of two shapes that retired routes answered before the
-/// inverse component transformation, whose admission predicates stay: the
-/// six-level irreversible RLCP transformed component at reduction three and
+/// Admit component zero at a reduced resolution: one of two shapes that
+/// retired routes answered before the inverse component transformation, whose
+/// admission predicates stay: the six-level irreversible RLCP transformed component at reduction three and
 /// the five-level reversible LRCP transformed component at reduction two. The
 /// caller serves those on the general path in the codestream domain. Every
 /// other request is refused as unsupported.
@@ -55607,10 +55605,10 @@ fn decode_htj2k_reduced_irreversible_component(
 }
 
 /// Decode native component zero through the bounded reduced plan of
-/// [`prepare_htj2k_reduced_component_decode`]: the heterogeneous sampled-RPCL
-/// ROI component at reduction three. Returns `None` for a non-HT codestream
-/// and for a codestream-domain admission, which the caller serves on the
-/// general path.
+/// [`prepare_htj2k_reduced_component_decode`]. Since the reduced ROI branch
+/// retired, every admission is in the codestream domain, which the caller
+/// serves on the general path, so this returns `None` for it and for a non-HT
+/// codestream, and returns the admission's refusals unchanged.
 ///
 /// The selected plane is returned before inverse colour transformation.
 /// Structural Part 15 validity and effective HT mechanism admission inspect the complete

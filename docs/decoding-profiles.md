@@ -378,8 +378,9 @@ a component-zero Maxshift ROI whose tile RGN overrides the main one, and
 reduction three, as it decodes any reduced request. It reconstructs the
 restored ROI coefficients with the reconstruction parameter one half, as it
 does every other coefficient (ISO/IEC 15444-1:2024 E.1.1.2, physical page
-130, retrieval `34e5d1639b9f121807e620c001893ca9d2c8f977`). The retired `ht-reduced-roi` branch that once served
-the request used zero for the ROI coefficients, so the samples changed while
+130, retrieval `34e5d1639b9f121807e620c001893ca9d2c8f977`). The retired
+`ht-reduced-roi` branch that once served the request used zero for the ROI
+coefficients, so the samples changed while
 `ImageInfo` and the component descriptors did not
 ([retired bounded routes](#retired-bounded-routes)). Inspection still walks
 every packet of the envelope.

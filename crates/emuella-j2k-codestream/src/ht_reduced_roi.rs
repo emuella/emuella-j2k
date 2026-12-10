@@ -157,7 +157,8 @@ pub fn encode_htj2k_reduced_roi_multiple_set_test_fixture() -> Result<Vec<u8>> {
     Ok(multiple)
 }
 
-/// Project-authored later empty HT-set announcement for signalling tests.
+/// Project-authored heterogeneous sampled-RPCL Maxshift ROI codestream with
+/// `layers` quality layers.
 #[cfg(any(test, feature = "test-fixtures"))]
 fn fixture(
     width: u32,
@@ -541,7 +542,7 @@ mod tests {
         let below_lsb = |result: Result<DecodedImage>| {
             matches!(
                 result,
-                Err(CodestreamError::InvalidMarker { ref message, .. })
+                Err(CodestreamError::InvalidMarker { message, .. })
                     if message.contains("below the sub-band's least significant bit-plane")
             )
         };
