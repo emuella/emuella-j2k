@@ -23020,10 +23020,6 @@ struct ValidatedP006ComponentProfile {
     effective_maxshift: BoundedTileMaxshift,
 }
 
-fn p0_07_main_cod_payload_matches(data: &[u8]) -> bool {
-    data == [0x06, 0x01, 0x00, 0x08, 0x00, 0x03, 0x04, 0x04, 0x00, 0x01]
-}
-
 fn validate_part1_reduced_roi_irreversible_component_profile(
     input: &[u8],
     codestream: &Codestream,
@@ -23277,576 +23273,6 @@ fn validate_part1_reduced_roi_irreversible_component_profile(
         coding_style,
         effective_maxshift,
     })
-}
-
-/// Validate the exact tile-header progression schedule qualified by
-/// Profile-0 P0.07.
-///
-/// The schedule has one LRCP volume for resolutions zero through two in tile
-/// zero's first tile part, followed by one LRCP volume for resolution three in
-/// its second tile part. The other 255 tiles use the COD-declared RLCP order.
-/// Keeping this admission separate from the general P0.03 main-header POC
-/// parser prevents either bounded contract from silently widening the other.
-fn validate_part1_p0_07_progression_change_component_profile(
-    input: &[u8],
-    codestream: &Codestream,
-) -> Result<CodingStyleMarker> {
-    if codestream.kind != CodestreamKind::J2k {
-        return Err(unsupported(
-            None,
-            None,
-            UnsupportedConstruct::MarkerSegment,
-            "the qualified Profile-0 P0.07 path is limited to raw Part 1 codestreams",
-        ));
-    }
-    if codestream.siz.capabilities != 1
-        || codestream.siz.reference_grid_width != 2048
-        || codestream.siz.reference_grid_height != 2048
-        || codestream.siz.image_origin_x != 0
-        || codestream.siz.image_origin_y != 0
-        || codestream.siz.tile_width != 128
-        || codestream.siz.tile_height != 128
-        || codestream.siz.tile_origin_x != 0
-        || codestream.siz.tile_origin_y != 0
-        || codestream.siz.components.len() != 3
-        || codestream.siz.components.iter().any(|component| {
-            component.bits_per_sample != 12
-                || !component.signed
-                || component.horizontal_separation != 1
-                || component.vertical_separation != 1
-        })
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Siz),
-            UnsupportedConstruct::ComponentSampling,
-            "the qualified Profile-0 P0.07 path requires a 2048-by-2048 signed 12-bit three-component image on a 128-by-128 origin-aligned tile grid",
-        ));
-    }
-
-    let coding_style = codestream.coding_style.ok_or_else(|| {
-        invalid(
-            None,
-            Some(Marker::Cod),
-            "the qualified Profile-0 P0.07 path requires a main-header COD marker",
-        )
-    })?;
-    if !coding_style.sop_markers
-        || !coding_style.eph_markers
-        || coding_style.progression_order != ProgressionOrder::Rlcp
-        || coding_style.layers != 8
-        || coding_style.multiple_component_transform
-        || coding_style.decomposition_levels != 3
-        || coding_style.code_block_width_exponent != 6
-        || coding_style.code_block_height_exponent != 6
-        || coding_style.code_block_style != 0
-        || coding_style.transform != WaveletTransform::Reversible53
-        || coding_style.entropy_coder != EntropyCoder::ClassicTier1
-        || coding_style.precincts_declared
-        || !codestream.component_coding_styles.is_empty()
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Cod),
-            UnsupportedConstruct::ProgressionOrder,
-            "the qualified Profile-0 P0.07 path requires eight-layer RLCP reversible coding with SOP, EPH, three decomposition levels, 64-by-64 code-blocks and default precincts",
-        ));
-    }
-
-    let tile_rects = tile_rects(codestream)?;
-    if tile_rects.len() != 256 || codestream.tiles.len() != 257 {
-        return Err(unsupported(
-            None,
-            Some(Marker::Sot),
-            UnsupportedConstruct::MultipleTiles,
-            "the qualified Profile-0 P0.07 path requires 256 tiles and 257 retained tile parts",
-        ));
-    }
-    for (position, tile_part) in codestream.tiles.iter().enumerate() {
-        let expected = match position {
-            0 => (0_u16, 0_u8, None),
-            1..=255 => (
-                u16::try_from(position).map_err(|_| CodestreamError::SizeOverflow)?,
-                0,
-                Some(1),
-            ),
-            256 => (0, 1, Some(2)),
-            _ => return Err(CodestreamError::SizeOverflow),
-        };
-        if (
-            tile_part.tile_index,
-            tile_part.tile_part_index,
-            tile_part.tile_part_count,
-        ) != expected
-        {
-            return Err(unsupported(
-                None,
-                Some(Marker::Sot),
-                UnsupportedConstruct::MarkerSegment,
-                "the qualified Profile-0 P0.07 path requires tile zero part zero, tiles one through 255, then tile zero part one, with its exact declared part counts",
-            ));
-        }
-    }
-    for tile_index in 0..256_u16 {
-        validate_retained_tile_parts_for_tile(codestream, tile_index)?;
-    }
-
-    let first_tile_offset = codestream
-        .markers
-        .iter()
-        .find(|segment| segment.marker == Marker::Sot)
-        .map(|segment| segment.offset)
-        .ok_or(CodestreamError::SizeOverflow)?;
-    let mut main_siz = 0_u8;
-    let mut main_cod = 0_u8;
-    let mut main_qcd = 0_u8;
-    for segment in codestream
-        .markers
-        .iter()
-        .take_while(|segment| segment.offset < first_tile_offset)
-    {
-        match segment.marker {
-            Marker::Soc | Marker::Com => {}
-            Marker::Siz => main_siz = main_siz.saturating_add(1),
-            Marker::Cod => main_cod = main_cod.saturating_add(1),
-            Marker::Qcd => main_qcd = main_qcd.saturating_add(1),
-            marker => {
-                return Err(unsupported(
-                    Some(segment.offset),
-                    Some(marker),
-                    UnsupportedConstruct::MarkerSegment,
-                    "marker is outside the qualified Profile-0 P0.07 main header",
-                ));
-            }
-        }
-    }
-    if (main_siz, main_cod, main_qcd) != (1, 1, 1) {
-        return Err(unsupported(
-            None,
-            Some(Marker::Qcd),
-            UnsupportedConstruct::MarkerSegment,
-            "the qualified Profile-0 P0.07 path requires exactly one main-header SIZ, COD and QCD",
-        ));
-    }
-    let main_cod_segment = codestream
-        .markers
-        .iter()
-        .find(|segment| segment.marker == Marker::Cod && segment.offset < first_tile_offset)
-        .ok_or(CodestreamError::SizeOverflow)?;
-    if !p0_07_main_cod_payload_matches(checked_slice(
-        input,
-        main_cod_segment.data_offset,
-        main_cod_segment.data_len,
-    )?) {
-        return Err(unsupported(
-            Some(main_cod_segment.offset),
-            Some(Marker::Cod),
-            UnsupportedConstruct::MarkerSegment,
-            "the qualified Profile-0 P0.07 path requires its exact ten-byte COD payload with no reserved Scod bits",
-        ));
-    }
-    if codestream.markers.iter().any(|segment| {
-        segment.offset >= first_tile_offset
-            && !matches!(
-                segment.marker,
-                Marker::Sot | Marker::Poc | Marker::Plt | Marker::Sod | Marker::Eoc
-            )
-    }) {
-        return Err(unsupported(
-            None,
-            None,
-            UnsupportedConstruct::MarkerSegment,
-            "marker is outside the qualified Profile-0 P0.07 tile headers",
-        ));
-    }
-
-    for tile_part in &codestream.tiles {
-        let payload_offset = tile_part
-            .payload_offset
-            .ok_or(CodestreamError::SizeOverflow)?;
-        let sod_index = codestream
-            .markers
-            .iter()
-            .position(|segment| {
-                segment.marker == Marker::Sod && segment.data_offset == payload_offset
-            })
-            .ok_or(CodestreamError::SizeOverflow)?;
-        let sot_index = codestream.markers[..sod_index]
-            .iter()
-            .rposition(|segment| segment.marker == Marker::Sot)
-            .ok_or(CodestreamError::SizeOverflow)?;
-        let header = &codestream.markers[sot_index..=sod_index];
-        let expected_poc = match (tile_part.tile_index, tile_part.tile_part_index) {
-            (0, 0) => Some([0_u8, 0, 0, 9, 3, 3, 0]),
-            (0, 1) => Some([0_u8, 0, 0, 9, 8, 3, 0]),
-            _ => None,
-        };
-        let expected_markers: &[Marker] = if expected_poc.is_some() {
-            &[Marker::Sot, Marker::Poc, Marker::Plt, Marker::Sod]
-        } else {
-            &[Marker::Sot, Marker::Plt, Marker::Sod]
-        };
-        if header
-            .iter()
-            .map(|segment| segment.marker)
-            .ne(expected_markers.iter().copied())
-        {
-            return Err(unsupported(
-                header.first().map(|segment| segment.offset),
-                Some(Marker::Poc),
-                UnsupportedConstruct::MarkerSegment,
-                "the qualified Profile-0 P0.07 path requires one PLT per tile part and POC only in tile zero's two parts",
-            ));
-        }
-        if let Some(expected_poc) = expected_poc {
-            let poc = header
-                .iter()
-                .find(|segment| segment.marker == Marker::Poc)
-                .ok_or(CodestreamError::SizeOverflow)?;
-            if checked_slice(input, poc.data_offset, poc.data_len)? != expected_poc {
-                return Err(unsupported(
-                    Some(poc.offset),
-                    Some(Marker::Poc),
-                    UnsupportedConstruct::ProgressionOrder,
-                    "the qualified Profile-0 P0.07 path requires its exact two LRCP progression volumes",
-                ));
-            }
-        }
-        let (packet_lengths, _) = tile_part_packet_lengths_from_plt(input, codestream, tile_part)?
-            .ok_or_else(|| {
-                invalid(
-                    Some(payload_offset),
-                    Some(Marker::Plt),
-                    "the qualified Profile-0 P0.07 path requires PLT packet lengths",
-                )
-            })?;
-        let expected_packets = if tile_part.tile_index == 0 && tile_part.tile_part_index == 0 {
-            72
-        } else if tile_part.tile_index == 0 && tile_part.tile_part_index == 1 {
-            24
-        } else {
-            96
-        };
-        if packet_lengths.len() != expected_packets {
-            return Err(unsupported(
-                Some(payload_offset),
-                Some(Marker::Plt),
-                UnsupportedConstruct::PacketDecode,
-                "the qualified Profile-0 P0.07 path requires a 72+24 tile-zero packet split and 96 packets in every other tile",
-            ));
-        }
-    }
-
-    let quantization = parse_component_quantization(input, codestream, 10)?;
-    let expected_exponents = [14_u8, 15, 15, 16, 15, 15, 16, 15, 15, 16];
-    if quantization.len() != 3
-        || quantization.iter().any(|component| {
-            component.style != transform::QuantizationStyle::NoQuantization
-                || component.guard_bits != 1
-                || component.steps.len() != expected_exponents.len()
-                || component
-                    .steps
-                    .iter()
-                    .zip(expected_exponents)
-                    .any(|(step, exponent)| step.exponent != exponent || step.mantissa != 0)
-        })
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Qcd),
-            UnsupportedConstruct::PacketDecode,
-            "the qualified Profile-0 P0.07 path requires its exact reversible QCD exponents",
-        ));
-    }
-    Ok(coding_style)
-}
-
-/// True when the codestream matches the exact tile-header POC profile
-/// qualified by Profile-0 P0.07.
-pub fn is_supported_part1_p0_07_progression_change_component_profile(
-    input: &[u8],
-    codestream: &Codestream,
-) -> bool {
-    validate_part1_p0_07_progression_change_component_profile(input, codestream).is_ok()
-}
-
-fn p0_08_exponent(subband: usize) -> u8 {
-    if subband == 0 {
-        11
-    } else if subband.is_multiple_of(3) {
-        13
-    } else {
-        12
-    }
-}
-
-fn p0_08_quantization_payload_matches(
-    data: &[u8],
-    component: Option<u8>,
-    subband_count: usize,
-) -> bool {
-    let selector_len = usize::from(component.is_some());
-    if data.len() != selector_len + 1 + subband_count {
-        return false;
-    }
-    if let Some(component) = component
-        && data[0] != component
-    {
-        return false;
-    }
-    data[selector_len] == 0x80
-        && data[selector_len + 1..]
-            .iter()
-            .enumerate()
-            .all(|(subband, value)| *value == p0_08_exponent(subband) << 3)
-}
-
-fn p0_08_cod_payload_matches(data: &[u8]) -> bool {
-    data == [0x06, 0x04, 0x00, 0x1e, 0x00, 0x07, 0x04, 0x04, 0x00, 0x01]
-}
-
-fn p0_08_coc_payload_matches(data: &[u8], component: u8) -> bool {
-    let expected = match component {
-        0 => [0, 0, 6, 4, 4, 0, 1],
-        1 => [1, 0, 7, 3, 3, 0, 1],
-        2 => [2, 0, 8, 4, 4, 0, 1],
-        _ => return false,
-    };
-    data == expected
-}
-
-fn p0_08_effective_style_matches(
-    style: CodingStyleMarker,
-    decomposition_levels: u8,
-    code_block_exponent: u8,
-) -> bool {
-    style.sop_markers
-        && style.eph_markers
-        && style.progression_order == ProgressionOrder::Cprl
-        && style.layers == 30
-        && !style.multiple_component_transform
-        && style.decomposition_levels == decomposition_levels
-        && style.code_block_width_exponent == code_block_exponent
-        && style.code_block_height_exponent == code_block_exponent
-        && style.code_block_style == 0
-        && style.transform == WaveletTransform::Reversible53
-        && style.entropy_coder == EntropyCoder::ClassicTier1
-        && !style.precincts_declared
-}
-
-fn validate_part1_p0_08_heterogeneous_reversible_component_profile(
-    input: &[u8],
-    codestream: &Codestream,
-    discard_levels: u8,
-) -> Result<CodingStyleMarker> {
-    if discard_levels != 5 {
-        return Err(unsupported(
-            None,
-            Some(Marker::Cod),
-            UnsupportedConstruct::Transform,
-            "the qualified Profile-0 P0.08 path requires exactly five discarded resolution levels",
-        ));
-    }
-    if codestream.kind != CodestreamKind::J2k
-        || codestream.siz.capabilities != 1
-        || codestream.siz.reference_grid_width != 513
-        || codestream.siz.reference_grid_height != 3072
-        || codestream.siz.image_origin_x != 0
-        || codestream.siz.image_origin_y != 0
-        || codestream.siz.tile_width != 513
-        || codestream.siz.tile_height != 3072
-        || codestream.siz.tile_origin_x != 0
-        || codestream.siz.tile_origin_y != 0
-        || codestream.siz.components.len() != 3
-        || codestream.siz.components.iter().any(|component| {
-            component.bits_per_sample != 12
-                || !component.signed
-                || component.horizontal_separation != 1
-                || component.vertical_separation != 1
-        })
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Siz),
-            UnsupportedConstruct::ComponentSampling,
-            "the qualified Profile-0 P0.08 path requires one 513-by-3072 tile with three signed 12-bit unit-sampled components",
-        ));
-    }
-    if !matches!(
-        codestream.tiles.as_slice(),
-        [tile] if tile.tile_index == 0
-            && tile.tile_part_index == 0
-            && tile.tile_part_count == Some(1)
-    ) || tile_rects(codestream)?.len() != 1
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Sot),
-            UnsupportedConstruct::MultipleTiles,
-            "the qualified Profile-0 P0.08 path requires one declared tile part in one tile",
-        ));
-    }
-    validate_retained_tile_parts_for_tile(codestream, 0)?;
-
-    let expected_markers = [
-        Marker::Siz,
-        Marker::Cod,
-        Marker::Coc,
-        Marker::Coc,
-        Marker::Coc,
-        Marker::Qcd,
-        Marker::Qcc,
-        Marker::Qcc,
-        Marker::Com,
-        Marker::Sot,
-        Marker::Sod,
-        Marker::Eoc,
-    ];
-    if codestream
-        .markers
-        .iter()
-        .map(|segment| segment.marker)
-        .ne(expected_markers)
-    {
-        return Err(unsupported(
-            None,
-            None,
-            UnsupportedConstruct::MarkerSegment,
-            "the qualified Profile-0 P0.08 path requires its exact main-header marker order and an empty tile-part header",
-        ));
-    }
-
-    let cod = &codestream.markers[1];
-    if !p0_08_cod_payload_matches(checked_slice(input, cod.data_offset, cod.data_len)?) {
-        return Err(unsupported(
-            Some(cod.offset),
-            Some(Marker::Cod),
-            UnsupportedConstruct::ProgressionOrder,
-            "the qualified Profile-0 P0.08 path requires its exact thirty-layer CPRL COD payload",
-        ));
-    }
-    for (component, segment) in codestream.markers[2..5].iter().enumerate() {
-        if !p0_08_coc_payload_matches(
-            checked_slice(input, segment.data_offset, segment.data_len)?,
-            u8::try_from(component).map_err(|_| CodestreamError::SizeOverflow)?,
-        ) {
-            return Err(unsupported(
-                Some(segment.offset),
-                Some(Marker::Coc),
-                UnsupportedConstruct::MarkerSegment,
-                "the qualified Profile-0 P0.08 path requires its exact three COC payloads",
-            ));
-        }
-    }
-    let qcd = &codestream.markers[5];
-    let qcc_zero = &codestream.markers[6];
-    let qcc_two = &codestream.markers[7];
-    if !p0_08_quantization_payload_matches(
-        checked_slice(input, qcd.data_offset, qcd.data_len)?,
-        None,
-        22,
-    ) || !p0_08_quantization_payload_matches(
-        checked_slice(input, qcc_zero.data_offset, qcc_zero.data_len)?,
-        Some(0),
-        19,
-    ) || !p0_08_quantization_payload_matches(
-        checked_slice(input, qcc_two.data_offset, qcc_two.data_len)?,
-        Some(2),
-        25,
-    ) {
-        return Err(unsupported(
-            None,
-            Some(Marker::Qcc),
-            UnsupportedConstruct::PacketDecode,
-            "the qualified Profile-0 P0.08 path requires its exact QCD and component-zero/component-two QCC payloads",
-        ));
-    }
-
-    let expected_styles = [(6_u8, 6_u8), (7, 5), (8, 6)];
-    let component_styles = expected_styles
-        .iter()
-        .enumerate()
-        .map(|(component, (decomposition_levels, code_block_exponent))| {
-            let style = codestream
-                .effective_coding_style(
-                    u16::try_from(component).map_err(|_| CodestreamError::SizeOverflow)?,
-                )
-                .ok_or(CodestreamError::SizeOverflow)?;
-            if !p0_08_effective_style_matches(
-                style,
-                *decomposition_levels,
-                *code_block_exponent,
-            ) {
-                return Err(unsupported(
-                    None,
-                    Some(Marker::Coc),
-                    UnsupportedConstruct::MarkerSegment,
-                    "the qualified Profile-0 P0.08 path requires its exact effective component styles",
-                ));
-            }
-            Ok(style)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let tile_rect = tile_rects(codestream)?[0];
-    for (component_index, style) in component_styles.iter().enumerate() {
-        let component = &codestream.siz.components[component_index];
-        let component_tile = component_tile_rect(codestream, tile_rect, component)?;
-        if !coding_style_has_single_precinct(*style, component_tile.width, component_tile.height) {
-            return Err(unsupported(
-                None,
-                Some(Marker::Coc),
-                UnsupportedConstruct::PacketDecode,
-                "the qualified Profile-0 P0.08 path requires one precinct per effective component resolution",
-            ));
-        }
-    }
-    let subband_counts = [19_usize, 22, 25];
-    let quantization = parse_component_quantization_for_styles(
-        input,
-        codestream,
-        &component_styles,
-        &subband_counts,
-        22,
-        None,
-    )?;
-    if quantization
-        .iter()
-        .zip(subband_counts)
-        .any(|(component, subband_count)| {
-            component.style != transform::QuantizationStyle::NoQuantization
-                || component.guard_bits != 4
-                || component.steps.len() != subband_count
-                || component.steps.iter().enumerate().any(|(subband, step)| {
-                    step.exponent != p0_08_exponent(subband) || step.mantissa != 0
-                })
-        })
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Qcc),
-            UnsupportedConstruct::PacketDecode,
-            "the qualified Profile-0 P0.08 path requires its exact effective reversible quantisation",
-        ));
-    }
-    component_styles
-        .first()
-        .copied()
-        .ok_or(CodestreamError::SizeOverflow)
-}
-
-/// True when the codestream matches the exact heterogeneous reversible
-/// component profile qualified by Profile-0 P0.08.
-pub fn is_supported_part1_p0_08_heterogeneous_reversible_component_profile(
-    input: &[u8],
-    codestream: &Codestream,
-    discard_levels: u8,
-) -> bool {
-    validate_part1_p0_08_heterogeneous_reversible_component_profile(
-        input,
-        codestream,
-        discard_levels,
-    )
-    .is_ok()
 }
 
 fn p0_10_exponent(subband: usize) -> u8 {
@@ -26111,96 +25537,6 @@ pub fn decode_part1_reduced_roi_irreversible_component_zero(
         height,
         bits_per_sample: 12,
         signed: false,
-        components,
-    })
-}
-
-/// Decode the upper-left tile's component zero from the exact tile-header POC
-/// schedule qualified by Profile-0 P0.07.
-///
-/// Only tile zero is reconstructed. Its two tile parts form one logical packet
-/// sequence, so SOP numbering and packet state continue across the 72+24
-/// progression-volume boundary.
-pub fn decode_part1_p0_07_progression_change_component_zero(input: &[u8]) -> Result<DecodedImage> {
-    let codestream = parse(input)?;
-    let coding_style =
-        validate_part1_p0_07_progression_change_component_profile(input, &codestream)?;
-    let tile_rect = *tile_rects(&codestream)?
-        .first()
-        .ok_or(CodestreamError::SizeOverflow)?;
-    let component_indices = [0_u16];
-    let mut workspace = Part1ComponentDecodeWorkspace::new();
-    let mut timings = None;
-    let components = decode_multitile_tile_component_samples_selected(
-        &CodestreamPacketScope::new(input, &codestream, None),
-        coding_style,
-        tile_rect,
-        &component_indices,
-        &mut timings,
-        &mut workspace,
-        None,
-        0,
-        PacketOrganisationConfig::for_component_profile(ComponentPacketProfile::Profile0P007),
-    )?
-    .into_iter()
-    .map(|samples| DecodedComponent { samples })
-    .collect::<Vec<_>>();
-    Ok(DecodedImage {
-        width: tile_rect.width,
-        height: tile_rect.height,
-        bits_per_sample: 12,
-        signed: true,
-        components,
-    })
-}
-
-/// Decode component zero at reduction five from the exact heterogeneous
-/// reversible profile qualified by Profile-0 P0.08.
-pub fn decode_part1_p0_08_heterogeneous_reversible_component_zero(
-    input: &[u8],
-    discard_levels: u8,
-) -> Result<DecodedImage> {
-    let codestream = parse(input)?;
-    let coding_style = validate_part1_p0_08_heterogeneous_reversible_component_profile(
-        input,
-        &codestream,
-        discard_levels,
-    )?;
-    let tile_rect = *tile_rects(&codestream)?
-        .first()
-        .ok_or(CodestreamError::SizeOverflow)?;
-    let component_indices = [0_u16];
-    let mut workspace = Part1ComponentDecodeWorkspace::new();
-    let mut timings = None;
-    let components = decode_multitile_tile_component_samples_selected(
-        &CodestreamPacketScope::new(input, &codestream, None),
-        coding_style,
-        tile_rect,
-        &component_indices,
-        &mut timings,
-        &mut workspace,
-        None,
-        discard_levels,
-        PacketOrganisationConfig::VALIDATED_HETEROGENEOUS_SINGLE_PRECINCT_CPRL_720,
-    )?
-    .into_iter()
-    .map(|samples| DecodedComponent { samples })
-    .collect::<Vec<_>>();
-    let retained_resolution = coding_style
-        .decomposition_levels
-        .checked_sub(discard_levels)
-        .ok_or(CodestreamError::SizeOverflow)?;
-    let (width, height) = resolution_dimensions(
-        tile_rect.width,
-        tile_rect.height,
-        coding_style.decomposition_levels,
-        retained_resolution,
-    )?;
-    Ok(DecodedImage {
-        width,
-        height,
-        bits_per_sample: 12,
-        signed: true,
         components,
     })
 }
@@ -31706,13 +31042,6 @@ fn decode_multitile_components_selected_validated(
     })
 }
 
-#[cfg_attr(not(feature = "std"), allow(unused_mut, unused_variables))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ComponentPacketProfile {
-    Default,
-    Profile0P007,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExplicitPrecinctPermission {
     None,
@@ -31735,12 +31064,10 @@ enum HeterogeneousSinglePrecinctPermission {
     None,
     ValidatedPcrl175Packets,
     ValidatedRpcl112Packets,
-    ValidatedCprl720Packets,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PacketOrganisationConfig {
-    component_profile: ComponentPacketProfile,
     explicit_precinct_permission: ExplicitPrecinctPermission,
     heterogeneous_single_precinct_permission: HeterogeneousSinglePrecinctPermission,
     validator_granted_effective_maxshift: Option<BoundedTileMaxshift>,
@@ -31748,7 +31075,11 @@ struct PacketOrganisationConfig {
 
 #[cfg_attr(not(feature = "std"), allow(dead_code))]
 impl PacketOrganisationConfig {
-    const DEFAULT: Self = Self::for_component_profile(ComponentPacketProfile::Default);
+    const DEFAULT: Self = Self {
+        explicit_precinct_permission: ExplicitPrecinctPermission::None,
+        heterogeneous_single_precinct_permission: HeterogeneousSinglePrecinctPermission::None,
+        validator_granted_effective_maxshift: None,
+    };
     const GENERAL_PART1: Self = Self {
         explicit_precinct_permission: ExplicitPrecinctPermission::GeneralPart1,
         ..Self::DEFAULT
@@ -31785,7 +31116,6 @@ impl PacketOrganisationConfig {
     // grants this permission. The shared parser independently rechecks the
     // selected grid before constructing packet topology.
     const PROFILE0_P004: Self = Self {
-        component_profile: ComponentPacketProfile::Default,
         explicit_precinct_permission: ExplicitPrecinctPermission::ValidatedProfile0P004,
         heterogeneous_single_precinct_permission: HeterogeneousSinglePrecinctPermission::None,
         validator_granted_effective_maxshift: None,
@@ -31795,22 +31125,9 @@ impl PacketOrganisationConfig {
     // shared walker rechecks every component-resolution precinct and the
     // validator-proved PCRL packet bound before consuming packet bytes.
     const VALIDATED_HETEROGENEOUS_SINGLE_PRECINCT_PCRL_175: Self = Self {
-        component_profile: ComponentPacketProfile::Default,
         explicit_precinct_permission: ExplicitPrecinctPermission::None,
         heterogeneous_single_precinct_permission:
             HeterogeneousSinglePrecinctPermission::ValidatedPcrl175Packets,
-        validator_granted_effective_maxshift: None,
-    };
-
-    // The exact P0.08 validator is the only production caller that grants
-    // this fixed capability. The shared walker independently resolves every
-    // effective component style and rechecks the single-precinct CPRL-720
-    // schedule before consuming packet bytes.
-    const VALIDATED_HETEROGENEOUS_SINGLE_PRECINCT_CPRL_720: Self = Self {
-        component_profile: ComponentPacketProfile::Default,
-        explicit_precinct_permission: ExplicitPrecinctPermission::None,
-        heterogeneous_single_precinct_permission:
-            HeterogeneousSinglePrecinctPermission::ValidatedCprl720Packets,
         validator_granted_effective_maxshift: None,
     };
 
@@ -31821,20 +31138,10 @@ impl PacketOrganisationConfig {
         effective_maxshift: BoundedTileMaxshift,
     ) -> Self {
         Self {
-            component_profile: ComponentPacketProfile::Default,
             explicit_precinct_permission: ExplicitPrecinctPermission::None,
             heterogeneous_single_precinct_permission:
                 HeterogeneousSinglePrecinctPermission::ValidatedRpcl112Packets,
             validator_granted_effective_maxshift: Some(effective_maxshift),
-        }
-    }
-
-    const fn for_component_profile(component_profile: ComponentPacketProfile) -> Self {
-        Self {
-            component_profile,
-            explicit_precinct_permission: ExplicitPrecinctPermission::None,
-            heterogeneous_single_precinct_permission: HeterogeneousSinglePrecinctPermission::None,
-            validator_granted_effective_maxshift: None,
         }
     }
 }
@@ -32696,109 +32003,6 @@ pub fn plan_tile_region_decode(
     }
 
     Ok(TileRegionWorkPlan { request, tiles })
-}
-
-/// Check that [`decode_multitile_grayscale_region_owned`] admits `request`
-/// from the headers alone, returning the parsed codestream and the plan of
-/// its one selected tile. Its refusals are the decode's own, so a caller can
-/// describe the request's output only where the decode admits it.
-pub fn admit_multitile_grayscale_region(
-    input: &[u8],
-    request: TileRegionRequest,
-) -> Result<(Codestream, TileRegionWorkPlan)> {
-    let codestream = parse(input)?;
-    validate_multitile_region_shape(&codestream)?;
-    let plan = plan_tile_region_decode(&codestream, request)?;
-    if plan.tiles.len() != 1 {
-        return Err(unsupported(
-            None,
-            None,
-            UnsupportedConstruct::PacketDecode,
-            "owned partial decode currently accepts a region inside one selected tile",
-        ));
-    }
-
-    let planned = &plan.tiles[0];
-    if planned.tile.tile_index != 1
-        || planned.intersection != request
-        || request.x != planned.tile.x
-        || request.y != planned.tile.y
-        || request.width != planned.tile.width
-        || request.height != planned.tile.height
-    {
-        return Err(unsupported(
-            None,
-            None,
-            UnsupportedConstruct::PacketDecode,
-            "owned partial decode is limited to the admitted non-origin multi-tile profile",
-        ));
-    }
-    Ok((codestream, plan))
-}
-
-/// Decode a region from the admitted multi-tile grayscale profile.
-///
-/// This is deliberately narrower than public full decode support: it accepts
-/// the checked-in no-decomposition, one-layer, one-component LRCP profile,
-/// reconstructs exactly one selected tile through packet parsing and tier-1,
-/// then crops the requested region from that tile.
-pub fn decode_multitile_grayscale_region_owned(
-    input: &[u8],
-    request: TileRegionRequest,
-) -> Result<DecodedImage> {
-    let (codestream, plan) = admit_multitile_grayscale_region(input, request)?;
-    let planned = &plan.tiles[0];
-
-    let tile_part = planned.tile_parts.first().ok_or_else(|| {
-        unsupported(
-            None,
-            Some(Marker::Sot),
-            UnsupportedConstruct::MarkerSegment,
-            "selected tile has no retained tile-part payload",
-        )
-    })?;
-    let payload = checked_slice(input, tile_part.payload_offset, tile_part.payload_len)?;
-    let packet = parse_no_decomp_lrcp_packet(payload)?;
-    let segment = checked_slice(payload, packet.payload_offset, packet.codeword_len)?;
-    let coding_style = uniform_effective_coding_style(&codestream)?;
-    let quantization = parse_component_quantization(input, &codestream, 1)?;
-    let available_bitplanes = quantization
-        .first()
-        .ok_or(CodestreamError::SizeOverflow)?
-        .available_bitplanes(0, coding_style.entropy_coder)?;
-
-    let dimensions = tier1::CodeBlockDimensions::new(
-        u16::try_from(planned.tile.width).map_err(|_| CodestreamError::SizeOverflow)?,
-        u16::try_from(planned.tile.height).map_err(|_| CodestreamError::SizeOverflow)?,
-    )
-    .map_err(map_tier1_error)?;
-    let mut coefficients = alloc::vec![0_i32; dimensions.coefficient_count()];
-    tier1::decode_baseline_code_block(
-        segment,
-        tier1::CodeBlockDecodeSpec {
-            dimensions,
-            available_bitplanes,
-            missing_most_significant_bitplanes: packet.missing_most_significant_bitplanes,
-            coding_passes: packet.coding_passes,
-            style: tier1::CodeBlockStyle::from_bits(coding_style.code_block_style),
-            subband: tier1::Subband::LowLow,
-        },
-        &mut coefficients,
-    )
-    .map_err(map_tier1_error)?;
-
-    let samples = coefficients
-        .into_iter()
-        .map(|coefficient| (coefficient + 128).clamp(0, 255) as u8)
-        .collect();
-
-    Ok(DecodedImage {
-        width: request.width,
-        height: request.height,
-        bits_per_sample: 8,
-        signed: false,
-        components: alloc::vec![DecodedComponent { samples }],
-    })
 }
 
 /// Parse a packet header for one layer, one component, no decomposition, no
@@ -34616,18 +33820,6 @@ fn validate_packet_organisation_markers(
     Ok(())
 }
 
-fn tile_part_packet_lengths_from_plt(
-    input: &[u8],
-    codestream: &Codestream,
-    tile_part: &TilePartState,
-) -> Result<Option<(Vec<usize>, usize)>> {
-    tile_part_packet_lengths_from_plt_at(input, codestream, tile_part, |payload_offset| {
-        codestream.markers.iter().position(|segment| {
-            segment.marker == Marker::Sod && segment.data_offset == payload_offset
-        })
-    })
-}
-
 /// Read one tile part's PLT series. `sod_marker_index` returns the first
 /// retained SOD marker whose payload begins at the given offset.
 fn tile_part_packet_lengths_from_plt_at(
@@ -34780,12 +33972,6 @@ fn validate_heterogeneous_single_precinct_schedule(
             112,
             Marker::Rgn,
             "the validator-granted heterogeneous single-precinct path requires exactly 112 RPCL packets",
-        ),
-        HeterogeneousSinglePrecinctPermission::ValidatedCprl720Packets => (
-            ProgressionOrder::Cprl,
-            720,
-            Marker::Coc,
-            "the validator-granted heterogeneous single-precinct path requires exactly 720 CPRL packets",
         ),
     };
     if coding_style.progression_order != required.0 || expected_packet_count != required.1 {
@@ -34973,7 +34159,6 @@ fn parse_default_precinct_packets_in_scope(
         .is_some_and(|part15| {
             !part15.multiple_ht_sets_allowed && part15.code_block_mode != Part15CodeBlockMode::Mixed
         });
-    let packet_profile = packet_organisation.component_profile;
     let heterogeneous_single_precinct_permission =
         packet_organisation.heterogeneous_single_precinct_permission;
     // The general Part 1 path resolves tile-header overrides; the
@@ -35101,14 +34286,6 @@ fn parse_default_precinct_packets_in_scope(
         coding_style,
         expected_packet_count,
     )?;
-    if packet_profile == ComponentPacketProfile::Profile0P007 && expected_packet_count != 96 {
-        return Err(unsupported(
-            None,
-            Some(Marker::Poc),
-            UnsupportedConstruct::PacketDecode,
-            "the qualified Profile-0 P0.07 path requires exactly 96 tile-zero packets",
-        ));
-    }
     let max_resolution_end = component_styles
         .iter()
         .map(|style| style.decomposition_levels)
@@ -40115,99 +39292,11 @@ fn default_precinct_packet_order(
 mod heterogeneous_packet_order_tests {
     use super::*;
 
-    fn p0_08_packet_organisation_fixture() -> Codestream {
-        parse(&p0_08_exact_fixture()).unwrap()
-    }
-
     fn packet_profile_marker_segment(marker: Marker, data: &[u8]) -> Vec<u8> {
         let mut segment = marker.code().to_be_bytes().to_vec();
         segment.extend_from_slice(&u16::try_from(data.len() + 2).unwrap().to_be_bytes());
         segment.extend_from_slice(data);
         segment
-    }
-
-    fn p0_08_exact_fixture() -> Vec<u8> {
-        let planes = [vec![0_u8; 1], vec![0_u8; 1], vec![0_u8; 1]];
-        let views = planes.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        let mut codestream = encode_planar_u8_no_decomp_test_fixture(1, 1, &views).unwrap();
-
-        let siz = find_marker(&codestream, 0, Marker::Siz).unwrap();
-        codestream[siz + 4..siz + 6].copy_from_slice(&1_u16.to_be_bytes());
-        codestream[siz + 6..siz + 10].copy_from_slice(&513_u32.to_be_bytes());
-        codestream[siz + 10..siz + 14].copy_from_slice(&3072_u32.to_be_bytes());
-        codestream[siz + 22..siz + 26].copy_from_slice(&513_u32.to_be_bytes());
-        codestream[siz + 26..siz + 30].copy_from_slice(&3072_u32.to_be_bytes());
-        for component in 0..3 {
-            let offset = siz + 40 + component * 3;
-            codestream[offset] = 0x8b;
-            codestream[offset + 1] = 1;
-            codestream[offset + 2] = 1;
-        }
-
-        let cod = find_marker(&codestream, 0, Marker::Cod).unwrap();
-        let lcod = usize::from(read_u16(&codestream, cod + 2).unwrap());
-        codestream.splice(
-            cod..cod + 2 + lcod,
-            packet_profile_marker_segment(
-                Marker::Cod,
-                &[0x06, 0x04, 0x00, 0x1e, 0x00, 0x07, 0x04, 0x04, 0x00, 0x01],
-            ),
-        );
-
-        let qcd = find_marker(&codestream, 0, Marker::Qcd).unwrap();
-        let coc_segments = (0_u8..3)
-            .flat_map(|component| {
-                let payload = match component {
-                    0 => [0, 0, 6, 4, 4, 0, 1],
-                    1 => [1, 0, 7, 3, 3, 0, 1],
-                    2 => [2, 0, 8, 4, 4, 0, 1],
-                    _ => unreachable!(),
-                };
-                packet_profile_marker_segment(Marker::Coc, &payload)
-            })
-            .collect::<Vec<_>>();
-        codestream.splice(qcd..qcd, coc_segments);
-
-        let qcd = find_marker(&codestream, 0, Marker::Qcd).unwrap();
-        let lqcd = usize::from(read_u16(&codestream, qcd + 2).unwrap());
-        let qcd_payload = core::iter::once(0x80)
-            .chain((0..22).map(|subband| p0_08_exponent(subband) << 3))
-            .collect::<Vec<_>>();
-        codestream.splice(
-            qcd..qcd + 2 + lqcd,
-            packet_profile_marker_segment(Marker::Qcd, &qcd_payload),
-        );
-
-        let sot = find_marker(&codestream, 0, Marker::Sot).unwrap();
-        let mut trailing_main_header = Vec::new();
-        for (component, subband_count) in [(0_u8, 19_usize), (2, 25)] {
-            let payload = core::iter::once(component)
-                .chain(core::iter::once(0x80))
-                .chain((0..subband_count).map(|subband| p0_08_exponent(subband) << 3))
-                .collect::<Vec<_>>();
-            trailing_main_header.extend(packet_profile_marker_segment(Marker::Qcc, &payload));
-        }
-        trailing_main_header.extend(packet_profile_marker_segment(Marker::Com, &[0, 1]));
-        codestream.splice(sot..sot, trailing_main_header);
-
-        let sot = find_marker(&codestream, 0, Marker::Sot).unwrap();
-        codestream[sot + 10] = 0;
-        codestream[sot + 11] = 1;
-        let sod = find_marker(&codestream, sot, Marker::Sod).unwrap();
-        let eoc = find_marker(&codestream, sod + 2, Marker::Eoc).unwrap();
-        let mut packets = Vec::with_capacity(720 * 9);
-        for sequence in 0_u16..720 {
-            packets.extend_from_slice(&Marker::Sop.code().to_be_bytes());
-            packets.extend_from_slice(&4_u16.to_be_bytes());
-            packets.extend_from_slice(&sequence.to_be_bytes());
-            packets.push(0);
-            packets.extend_from_slice(&Marker::Eph.code().to_be_bytes());
-        }
-        codestream.splice(sod + 2..eoc, packets);
-        let eoc = find_marker(&codestream, sod + 2, Marker::Eoc).unwrap();
-        codestream[sot + 6..sot + 10]
-            .copy_from_slice(&u32::try_from(eoc - sot).unwrap().to_be_bytes());
-        codestream
     }
 
     fn empty_header_tile_part(
@@ -40477,20 +39566,6 @@ mod heterogeneous_packet_order_tests {
     }
 
     #[test]
-    fn rejects_reserved_scod_bits_and_trailing_p0_07_cod_data() {
-        let exact = [0x06, 0x01, 0x00, 0x08, 0x00, 0x03, 0x04, 0x04, 0x00, 0x01];
-        assert!(p0_07_main_cod_payload_matches(&exact));
-
-        let mut reserved_scod = exact;
-        reserved_scod[0] |= 0x08;
-        assert!(!p0_07_main_cod_payload_matches(&reserved_scod));
-
-        let mut trailing = exact.to_vec();
-        trailing.push(0);
-        assert!(!p0_07_main_cod_payload_matches(&trailing));
-    }
-
-    #[test]
     fn visits_the_exact_720_packet_p0_08_cprl_shape() {
         let counts = vec![vec![1; 7], vec![1; 8], vec![1; 9]];
         let mut packets = Vec::new();
@@ -40541,187 +39616,6 @@ mod heterogeneous_packet_order_tests {
             ),
             (2, 8, 29),
         );
-    }
-
-    #[test]
-    fn p0_08_packet_permission_is_private_bounded_and_fail_closed() {
-        let codestream = p0_08_packet_organisation_fixture();
-        assert!(packet_component_styles(&codestream, PacketOrganisationConfig::DEFAULT).is_err());
-
-        let granted = PacketOrganisationConfig::VALIDATED_HETEROGENEOUS_SINGLE_PRECINCT_CPRL_720;
-        let styles = packet_component_styles(&codestream, granted).unwrap();
-        assert_eq!(
-            styles
-                .iter()
-                .map(|style| style.decomposition_levels)
-                .collect::<Vec<_>>(),
-            [6, 7, 8],
-        );
-        let tile = tile_rects(&codestream).unwrap()[0];
-        assert!(packet_precinct_grid_supported(
-            &codestream,
-            tile,
-            &styles,
-            styles[0],
-            granted,
-        ));
-
-        let permission = granted.heterogeneous_single_precinct_permission;
-        validate_heterogeneous_single_precinct_schedule(permission, styles[0], 720).unwrap();
-        for count in [0, 719, 721, MAX_PACKETS_PER_TILE.saturating_add(1)] {
-            assert!(
-                validate_heterogeneous_single_precinct_schedule(permission, styles[0], count)
-                    .is_err(),
-            );
-        }
-        for order in [
-            ProgressionOrder::Lrcp,
-            ProgressionOrder::Rlcp,
-            ProgressionOrder::Rpcl,
-            ProgressionOrder::Pcrl,
-        ] {
-            let mut wrong_order = styles[0];
-            wrong_order.progression_order = order;
-            assert!(
-                validate_heterogeneous_single_precinct_schedule(permission, wrong_order, 720)
-                    .is_err(),
-            );
-        }
-    }
-
-    #[test]
-    fn p0_08_packet_permission_rechecks_every_component_resolution_precinct() {
-        let mut codestream = p0_08_packet_organisation_fixture();
-        let granted = PacketOrganisationConfig::VALIDATED_HETEROGENEOUS_SINGLE_PRECINCT_CPRL_720;
-        let tile = tile_rects(&codestream).unwrap()[0];
-        let styles = packet_component_styles(&codestream, granted).unwrap();
-        assert!(packet_precinct_grid_supported(
-            &codestream,
-            tile,
-            &styles,
-            styles[0],
-            granted,
-        ));
-
-        let component_two = &mut codestream.component_coding_styles[2].coding_style;
-        component_two.precincts_declared = true;
-        component_two.precinct_width_exponent = Some(0);
-        component_two.precinct_height_exponent = Some(0);
-        component_two.precinct_exponents = [0; 33];
-        let styles = packet_component_styles(&codestream, granted).unwrap();
-        assert!(!packet_precinct_grid_supported(
-            &codestream,
-            tile,
-            &styles,
-            styles[0],
-            granted,
-        ));
-    }
-
-    #[test]
-    fn p0_08_exact_route_preserves_inline_sop_eph_and_reduced_output() {
-        let codestream = p0_08_exact_fixture();
-        let parsed = parse(&codestream).unwrap();
-        assert!(
-            is_supported_part1_p0_08_heterogeneous_reversible_component_profile(
-                &codestream,
-                &parsed,
-                5,
-            )
-        );
-        assert!(
-            !is_supported_part1_p0_08_heterogeneous_reversible_component_profile(
-                &codestream,
-                &parsed,
-                4,
-            )
-        );
-
-        let decoded =
-            decode_part1_p0_08_heterogeneous_reversible_component_zero(&codestream, 5).unwrap();
-        assert_eq!((decoded.width, decoded.height), (17, 96));
-        assert_eq!((decoded.bits_per_sample, decoded.signed), (12, true));
-        assert_eq!(decoded.components.len(), 1);
-        assert_eq!(decoded.components[0].samples, vec![0; 17 * 96 * 2]);
-
-        let mut wrong_marker_shape = codestream.clone();
-        let comment = find_marker(&wrong_marker_shape, 0, Marker::Com).unwrap();
-        let lcom = usize::from(read_u16(&wrong_marker_shape, comment + 2).unwrap());
-        wrong_marker_shape.drain(comment..comment + 2 + lcom);
-        let parsed = parse(&wrong_marker_shape).unwrap();
-        assert!(
-            !is_supported_part1_p0_08_heterogeneous_reversible_component_profile(
-                &wrong_marker_shape,
-                &parsed,
-                5,
-            )
-        );
-
-        let mut wrong_payload_shape = codestream.clone();
-        let coc = find_marker(&wrong_payload_shape, 0, Marker::Coc).unwrap();
-        wrong_payload_shape[coc + 6] = 5;
-        assert!(parse(&wrong_payload_shape).is_err());
-
-        assert!(parse(&codestream[..codestream.len() - 1]).is_err());
-    }
-
-    #[test]
-    fn p0_08_quantization_payload_requires_exact_fields_and_lengths() {
-        let qcd = core::iter::once(0x80)
-            .chain((0..22).map(|subband| p0_08_exponent(subband) << 3))
-            .collect::<Vec<_>>();
-        assert!(p0_08_quantization_payload_matches(&qcd, None, 22));
-
-        let mut qcc_zero = vec![0, 0x80];
-        qcc_zero.extend((0..19).map(|subband| p0_08_exponent(subband) << 3));
-        assert!(p0_08_quantization_payload_matches(&qcc_zero, Some(0), 19,));
-
-        let mut reserved = qcd.clone();
-        reserved[1] |= 1;
-        assert!(!p0_08_quantization_payload_matches(&reserved, None, 22));
-        let mut trailing = qcd.clone();
-        trailing.push(0);
-        assert!(!p0_08_quantization_payload_matches(&trailing, None, 22));
-        qcc_zero[0] = 1;
-        assert!(!p0_08_quantization_payload_matches(&qcc_zero, Some(0), 19,));
-
-        for truncated_len in 0..qcd.len() {
-            assert!(!p0_08_quantization_payload_matches(
-                &qcd[..truncated_len],
-                None,
-                22,
-            ));
-        }
-    }
-
-    #[test]
-    fn p0_08_coding_payloads_require_exact_fields_and_lengths() {
-        let cod = [0x06, 0x04, 0x00, 0x1e, 0x00, 0x07, 0x04, 0x04, 0x00, 0x01];
-        assert!(p0_08_cod_payload_matches(&cod));
-        let mut reserved_scod = cod;
-        reserved_scod[0] = 0x07;
-        assert!(!p0_08_cod_payload_matches(&reserved_scod));
-        let mut trailing_cod = cod.to_vec();
-        trailing_cod.push(0);
-        assert!(!p0_08_cod_payload_matches(&trailing_cod));
-
-        let coc_zero = [0_u8, 0, 6, 4, 4, 0, 1];
-        assert!(p0_08_coc_payload_matches(&coc_zero, 0));
-        let mut reserved_scoc = coc_zero;
-        reserved_scoc[1] = 1;
-        assert!(!p0_08_coc_payload_matches(&reserved_scoc, 0));
-        let mut trailing_coc = coc_zero.to_vec();
-        trailing_coc.push(0);
-        assert!(!p0_08_coc_payload_matches(&trailing_coc, 0));
-        assert!(!p0_08_coc_payload_matches(&coc_zero, 1));
-        assert!(!p0_08_coc_payload_matches(&coc_zero, 3));
-
-        for truncated_len in 0..cod.len() {
-            assert!(!p0_08_cod_payload_matches(&cod[..truncated_len]));
-        }
-        for truncated_len in 0..coc_zero.len() {
-            assert!(!p0_08_coc_payload_matches(&coc_zero[..truncated_len], 0,));
-        }
     }
 
     #[test]
@@ -44115,63 +43009,6 @@ fn checked_pow2_u32(exponent: u8) -> Result<u32> {
     1_u32
         .checked_shl(u32::from(exponent))
         .ok_or(CodestreamError::SizeOverflow)
-}
-
-fn validate_multitile_region_shape(codestream: &Codestream) -> Result<()> {
-    if codestream.kind != CodestreamKind::J2k {
-        return Err(unsupported(
-            None,
-            None,
-            UnsupportedConstruct::EntropyCoder,
-            "owned partial decode accepts only classic Part 1 codestreams",
-        ));
-    }
-    if codestream.siz.component_count() != 1
-        || codestream.siz.components.iter().any(|component| {
-            component.bits_per_sample != 8
-                || component.signed
-                || component.horizontal_separation != 1
-                || component.vertical_separation != 1
-        })
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Siz),
-            UnsupportedConstruct::ComponentSampling,
-            "owned partial decode accepts one unsigned 8-bit unit-sampled component",
-        ));
-    }
-    if codestream.siz.tile_count_x()? != 2
-        || codestream.siz.tile_count_y()? != 1
-        || codestream.image_width() != 4
-        || codestream.image_height() != 2
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Siz),
-            UnsupportedConstruct::MultipleTiles,
-            "owned partial decode accepts only the 4x2 two-tile profile grid",
-        ));
-    }
-    let coding_style = uniform_effective_coding_style(codestream)?;
-    if coding_style.entropy_coder != EntropyCoder::ClassicTier1
-        || coding_style.progression_order != ProgressionOrder::Lrcp
-        || coding_style.layers != 1
-        || coding_style.decomposition_levels != 0
-        || coding_style.transform != WaveletTransform::Reversible53
-        || coding_style.sop_markers
-        || coding_style.eph_markers
-        || coding_style.precincts_declared
-        || !classic_tier1_code_block_style_supported(coding_style.code_block_style)
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Cod),
-            UnsupportedConstruct::PacketDecode,
-            "owned partial decode accepts only no-decomposition one-layer LRCP default code-block style",
-        ));
-    }
-    Ok(())
 }
 
 fn read_single_node_tag_tree(reader: &mut PacketBitReader<'_>, max_value: u32) -> Result<u32> {

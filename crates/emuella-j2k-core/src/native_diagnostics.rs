@@ -45,10 +45,6 @@ pub enum DecodeRoute {
     /// The native lossy HTJ2K unsigned 16-bit greyscale spatial and reduced
     /// partial routes.
     HtLossyPartial,
-    /// The Part 1 P0.08 heterogeneous reversible reduced route.
-    Part1P0_08HeterogeneousReversible,
-    /// The Part 1 P0.07 progression-change window route.
-    Part1P0_07ProgressionChange,
     /// The reduced Part 1 reversible MCT component shape.
     Part1ReducedReversibleMct,
     /// The reduced Part 1 irreversible MCT component shape.
@@ -59,8 +55,6 @@ pub enum DecodeRoute {
     Part1ReducedRoiIrreversible,
     /// The selective Part 1 discard and partial routes.
     Part1Selective,
-    /// The Part 1 multi-tile greyscale region route.
-    Part1MultitileRegion,
     /// The partial compatibility route, which crops a whole-image decode.
     CompatibilityCrop,
     /// The general Part 1 path, or the general presentation of its
@@ -85,8 +79,6 @@ impl DecodeRoute {
             Self::HtLosslessNative => "ht-lossless-native",
             Self::OwnedBaseline => "owned-baseline",
             Self::HtLossyPartial => "ht-lossy-partial",
-            Self::Part1P0_08HeterogeneousReversible => "part1-p0-08-heterogeneous-reversible",
-            Self::Part1P0_07ProgressionChange => "part1-p0-07-progression-change",
             Self::Part1ReducedReversibleMct => "part1-reduced-reversible-mct",
             Self::Part1ReducedIrreversibleMct => "part1-reduced-irreversible-mct",
             Self::Part1ReducedHeterogeneousIrreversible => {
@@ -94,7 +86,6 @@ impl DecodeRoute {
             }
             Self::Part1ReducedRoiIrreversible => "part1-reduced-roi-irreversible",
             Self::Part1Selective => "part1-selective",
-            Self::Part1MultitileRegion => "part1-multitile-region",
             Self::CompatibilityCrop => "compatibility-crop",
             Self::GeneralPart1 => "general-part1",
             Self::GeneralPart1DomainAdapter => "general-part1-domain-adapter",
@@ -356,14 +347,11 @@ mod route_name_tests {
             HtLosslessNative,
             OwnedBaseline,
             HtLossyPartial,
-            Part1P0_08HeterogeneousReversible,
-            Part1P0_07ProgressionChange,
             Part1ReducedReversibleMct,
             Part1ReducedIrreversibleMct,
             Part1ReducedHeterogeneousIrreversible,
             Part1ReducedRoiIrreversible,
             Part1Selective,
-            Part1MultitileRegion,
             CompatibilityCrop,
             GeneralPart1,
             GeneralPart1DomainAdapter,

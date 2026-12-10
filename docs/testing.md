@@ -1146,16 +1146,16 @@ decoder increment.
 
 ### Profile-0 P0.07 tile-part progression schedule
 
-P0.07 has a separate, exact admission path; it does not widen the bounded
-main-header POC contract above. The qualified path accepts the locked
-256-tile, signed 12-bit reversible shape with eight COD layers, SOP/EPH, one
-PLT segment per tile part, and precisely two tile-header POC records for tile
-zero. The first tile part contributes the 72 LRCP packets for resolutions zero
-through two. Tile zero's final tile part contributes the remaining 24 LRCP
-packets for resolution three. Packet-header state and SOP numbering continue
-across that tile-part boundary. Only component zero of the upper-left
-128-by-128 tile is exposed through the public bounded output-window route;
-other regions, components, layer limits and reductions remain unsupported.
+The general Part 1 path serves the P0.07 window: component zero of the
+upper-left 128-by-128 tile of the locked 256-tile, signed 12-bit reversible
+shape with eight COD layers, SOP/EPH, one PLT segment per tile part, and two
+tile-header POC records for tile zero. The first tile part contributes the 72
+LRCP packets for resolutions zero through two. Tile zero's final tile part
+contributes the remaining 24 LRCP packets for resolution three. Packet-header
+state and SOP numbering continue across that tile-part boundary. The retired
+route `part1-p0-07-progression-change` admitted only this shape and window
+([retired routes](#retired-routes)); other regions, components, layer limits
+and reductions were already served by the general path.
 
 The POC syntax, precedence and packet-volume rules follow ISO/IEC
 15444-1:2024, Annex A, A.6.6 and Annex B, B.12–B.12.3, PDF pages 54–55 and
@@ -1164,21 +1164,21 @@ The POC syntax, precedence and packet-volume rules follow ISO/IEC
 C.2.1.1 and Table C.1, PDF page 31, supplies the scalar P0.07 component,
 window, precision and error limits; its consulted transcription was retrieval
 revision `725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7`. Project-owned packet-order
-and request-shape regressions exercise the 72+24 boundary without embedding
-protected conformance bytes.
+regressions and a synthetic fixture of the same structure exercise the 72+24
+boundary without embedding protected conformance bytes.
 
 ### Profile-0 P0.08 heterogeneous reversible component
 
-P0.08 has a named reduction-five component route. It admits one origin-aligned
-513-by-3072 tile with three signed 12-bit unit-sampled components, exactly
-three COC assignments, QCC overrides for components zero and two, thirty-layer
-CPRL reversible coding, default precincts, and required SOP/EPH packet
-markers. The effective component resolution counts are seven, eight and nine,
-forming one exact 720-packet CPRL sequence. The public route exposes only the
+The general Part 1 path serves P0.08 component zero at reduction five. The
+point has one origin-aligned 513-by-3072 tile with three signed 12-bit
+unit-sampled components, three COC assignments, QCC overrides for components
+zero and two, thirty-layer CPRL reversible coding, default precincts, and
+SOP/EPH packet markers. The effective component resolution counts are seven,
+eight and nine, forming one 720-packet CPRL sequence. The request returns the
 full reduced component zero as planar signed 12-bit output at 17 by 96; the
 comparison runner applies the existing signed arithmetic conversion to the
-signed 8-bit oracle. Other reductions, regions, components, layouts, layer
-limits, tile parts, progression changes and marker overrides remain excluded.
+signed 8-bit oracle. The retired route `part1-p0-08-heterogeneous-reversible`
+admitted only this shape and request ([retired routes](#retired-routes)).
 
 The coding-style and component-override rules follow ISO/IEC 15444-1:2024,
 Annex A, A.6.1–A.6.2 and Tables A.13–A.20, and the packet progression rules in
@@ -1187,12 +1187,13 @@ Annex B. The canonical transcription consulted was retrieval revision
 C.2.1 and Table C.1, PDF page 31, supplies the component-zero reduction-five
 geometry and error limits; its consulted transcription was retrieval revision
 `725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7`. Project-owned regressions cover
-the packet-order boundaries, exact quantisation payloads and the narrow public
-request shape without embedding protected conformance bytes.
+the 720-packet CPRL order and the request on a synthetic fixture of the same
+marker structure with non-zero samples, without embedding protected
+conformance bytes.
 
 Other whole-image reductions of P0.08, and its other components, are served by
-the general path after the named route declines; the Class 1 comparison of its
-three components at a one-level reduction uses that path.
+the general path too; the Class 1 comparison of its three components at a
+one-level reduction uses it.
 
 ### Profile-0 P0.10 subsampled reversible MCT component
 
@@ -1416,10 +1417,13 @@ codestream domain. Evidence comes from two sources:
   `7f223d02a62e7766a3fdaa744c3d0e96bc8a5b83`, catalogue `58011c9`, suite
   revision 25 and pack `jpeg-2000/conformance@15444-4-2024-ed4`. They covered
   the J2K Class 0 Profile 0 canary, DS0 Classes 0 and 1, and the rendered
-  comparison. Both modes pass every record. The runners compare P0.10 and
-  P0.13 in the codestream domain, which the general path serves, so the
-  classic P0.10 and P0.13 routes were reached only by the same comparison
-  requested in the image domain.
+  comparison. Both modes pass every record. The runners compare Class 0
+  P0.10 and P0.13 in the codestream domain, a request that the general path
+  serves directly, so no runner record reached the classic P0.10 and P0.13
+  routes, which answered only an image-domain request for component zero.
+  Their corpus evidence comes from a separate comparison of the same two
+  points with component zero requested in the image domain, which those
+  routes served, against the general path's codestream-domain decode.
 
 "Bit-identical" means that the two decoded images agree in every sample, in
 `ImageInfo` and in every component descriptor. A local diagnostic build of
@@ -1455,10 +1459,10 @@ admission predicate sends the request to the general path with
 | R13 `ht-roi-window` (retired) | DS0 C0 P0.03, P0.07, P0.15 | synthetic and corpus: equal; corpus bit-identical | within | none |
 | R15 `ht-reduced-*` (six branches, retired) | DS0 C0 P0.04, P0.05, P0.06, P0.08, P0.09, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the six-level and two-level MCT branches are served by the domain adapter |
 | R16 `ht-codestream-component-zero` (retired) | DS0 C0 P0.10 (R6 underneath), P0.13 (R5 underneath) | synthetic and corpus: equal; corpus bit-identical | within | none beyond R5 and R6 |
-| R17 `part1-p0-08-heterogeneous-reversible` | C0 P0.08 | synthetic: equal descriptions, but every fixture sample is zero; corpus: bit-identical, peak 5 and MSE 2.6078 on both paths | within | none |
-| R18 `part1-p0-07-progression-change` | C0 P0.07 | synthetic and corpus: equal; corpus bit-identical | within | none |
+| R17 `part1-p0-08-heterogeneous-reversible` (retired) | C0 P0.08 | synthetic and corpus: equal; corpus bit-identical, peak 5 and MSE 2.6078 on both paths | within | none |
+| R18 `part1-p0-07-progression-change` (retired) | C0 P0.07 | synthetic and corpus: equal; corpus bit-identical | within | none |
 | R19 `part1-reduced-*` (four branches) | C0 P0.04, P0.05, P0.06, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the P0.14 and P0.04 branches need the CS0 adapter |
-| R21 `part1-multitile-region` | none | synthetic, through the route function: equal samples and `ImageInfo` | no point | the component descriptor's `x_origin` is 0 where the general path gives 2. The public dispatch never reaches the route |
+| R21 `part1-multitile-region` (retired) | none | synthetic, through the route function: equal samples and `ImageInfo` | no point | the component descriptor's `x_origin` was 0 where the general path gives 2. The public dispatch never reached the route, so its fixture's public answer, the general path's, is unchanged |
 | R22 `compatibility-crop` | none | synthetic: equal on classic Part 1 | no point | on HTJ2K and JPH input the descriptors carry no `source_component`, and `decode_partial_component_info` refuses while the decode succeeds; an output difference that needs an owner decision |
 
 On C0 P0.04 to P0.08 and P0.14, the canary's caller-owned run requires the
@@ -1592,6 +1596,21 @@ as listed above, with an unchanged inspection table, and every record keeps
 its route, verdict, peak error and MSE: Class 0 P0.10 stays on
 `general-part1` at peak/MSE 3/0.4597 and P0.13 at 0/0. With
 `--caller-owned-output`, DS0 Class 0 qualifies 18 of 18.
+
+R17 `part1-p0-08-heterogeneous-reversible`, R18
+`part1-p0-07-progression-change` and R21 `part1-multitile-region` are
+retired. Before R17 was deleted, its synthetic fixture was re-authored with
+non-zero samples, so that its digests pin decoded data.
+`retired_part1_p0_08_and_p0_07_outputs_are_reproduced` in
+`route_parity_tests.rs` pins the digests that R17 and R18 returned on their
+fixtures, raw and in a JP2 file and in both component domains, with equal
+descriptions and caller-owned output, and
+`retired_part1_p0_08_and_p0_07_mutations_keep_their_answers` pins the answers
+to the marker, quantisation and truncation mutations that the deleted
+codestream and admission tests held. The public dispatch never reached R21:
+`retired_multitile_region_public_answer_is_unchanged` pins the digests of
+the general path's answer on its fixture, raw and in a JP2 file, with the
+component descriptor's `x_origin` of 2. LAYER2_RESULT
 
 ### P0.06 ROI reconstruction
 
