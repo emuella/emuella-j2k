@@ -31,6 +31,12 @@ assert COMMON_SPEC is not None and COMMON_SPEC.loader is not None
 common = importlib.util.module_from_spec(COMMON_SPEC)
 sys.modules[COMMON_SPEC.name] = common
 COMMON_SPEC.loader.exec_module(common)
+CANARY_SCRIPT = Path(__file__).with_name("run-layer2-decoded-pixel-canary.py")
+CANARY_SPEC = importlib.util.spec_from_file_location("layer2_canary", CANARY_SCRIPT)
+assert CANARY_SPEC is not None and CANARY_SPEC.loader is not None
+canary = importlib.util.module_from_spec(CANARY_SPEC)
+sys.modules[CANARY_SPEC.name] = canary
+CANARY_SPEC.loader.exec_module(canary)
 
 PLAN_KEYS = {"pack_id", "standard", "clauses", "retrieval_commit", "cases"}
 OPTIONAL_PLAN_KEYS = {"jph_cases"}
@@ -51,6 +57,7 @@ OPTIONAL_JPH_CASE_KEYS = {"component"}
 VARIANT_KEYS = {"input", "b_magb"}
 EXPECTED_RESULT_KEYS = {
     "components",
+    "route",
     "width",
     "height",
     "samples",
@@ -106,6 +113,7 @@ class RenderedClaim:
 @dataclasses.dataclass(frozen=True)
 class RenderedResult:
     components: int
+    route: str
     width: int
     height: int
     samples: int
@@ -447,6 +455,7 @@ def parse_worker_output(output: str, case: RenderedCase) -> RenderedResult:
     try:
         result = RenderedResult(
             components=1 if component_case else int(fields["components"]),
+            route=fields["route"],
             width=int(fields["width"]),
             height=int(fields["height"]),
             samples=int(fields["samples"]),
@@ -468,6 +477,8 @@ def parse_worker_output(output: str, case: RenderedCase) -> RenderedResult:
         raise RunnerError("codec worker aggregates disagree with the rendered contract")
     if result.passed != (result.peak <= result.limit):
         raise RunnerError("codec worker pass state disagrees with its aggregates")
+    if result.route not in canary.DECODE_ROUTES:
+        raise RunnerError("codec worker named an unknown decode route")
     return result
 
 
@@ -617,7 +628,7 @@ def execute(arguments: argparse.Namespace) -> int:
         )
         print(
             f"{identity} case={case.id}{variant} "
-            f"{channels} width={result.width} height={result.height} "
+            f"{channels} route={result.route} width={result.width} height={result.height} "
             f"samples={result.samples} peak={result.peak} limit={result.limit} "
             f"passed={str(result.passed).lower()}"
         )

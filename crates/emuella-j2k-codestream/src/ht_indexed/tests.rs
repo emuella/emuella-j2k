@@ -692,6 +692,7 @@ fn full_depth_tile(
         },
         output_width: tile_rect.width.div_ceil(1 << discard),
         output_height: tile_rect.height.div_ceil(1 << discard),
+        branch: crate::Htj2kReducedComponentBranch::LossyReduced,
     };
     decode_htj2k_reduced_irreversible_component(
         &prepared,

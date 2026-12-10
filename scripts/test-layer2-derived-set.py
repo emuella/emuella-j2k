@@ -497,7 +497,7 @@ class WorkerAndAggregationTests(unittest.TestCase):
                     raise SystemExit(2)
                 peak = 3 if input_name == "reject.j2k" else 0
                 passed = peak == 0
-                print(f"component=0 route=profile-scoped width=2 height=2 samples=4 peak_error={peak} "
+                print(f"component=0 route=ht-lossy-partial width=2 height=2 samples=4 peak_error={peak} "
                       "mean_squared_error=0 peak_error_limit=0 "
                       f"mean_squared_error_limit=0 passed={str(passed).lower()}")
                 raise SystemExit(0 if passed else 2)
@@ -533,7 +533,7 @@ class WorkerAndAggregationTests(unittest.TestCase):
 
     def test_output_has_deterministic_identity_diagnostic_and_aggregates(self) -> None:
         case = self.derived_case("pass.j2k")
-        result = runner.canary.ComparisonResult(0, 2, 2, 4, 0, 0.0, 0, 0.0, True, "profile-scoped")
+        result = runner.canary.ComparisonResult(0, 2, 2, 4, 0, 0.0, 0, 0.0, True, "ht-lossy-partial")
         outcome = runner.CaseOutcome(case, "qualified", "in limit", (("scalar", result),))
         output = io.StringIO()
         with mock.patch("sys.stdout", output):
@@ -541,6 +541,8 @@ class WorkerAndAggregationTests(unittest.TestCase):
         report = output.getvalue()
         for field in ("case=derived/case", "mode=HTONLY", "input=pass.j2k", "B_MAGB=11", "HTIRV=-", "outcome=qualified", "aggregate_errors="):
             self.assertIn(field, report)
+        # Each aggregate names the decode route that produced it.
+        self.assertIn('"route":"ht-lossy-partial"', report)
         self.assertNotIn("pixels", report)
 
 

@@ -480,6 +480,7 @@ def print_outcome(result: CaseOutcome) -> None:
         {
             "alternative": alternative,
             "component": aggregate.component,
+            "route": aggregate.route,
             "peak_error": aggregate.peak_error,
             "mean_squared_error": aggregate.mean_squared_error,
             "peak_error_limit": aggregate.peak_error_limit,

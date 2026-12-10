@@ -175,7 +175,8 @@ fn check(input: &[u8], native: &[Vec<u8>], displayed: &[Vec<u8>], model: ColorMo
             .unwrap(),
             expected.info
         );
-        let image = decode(input, &options).unwrap();
+        let (image, route) = decode_with_route(input, &options).unwrap();
+        assert_eq!(route, DecodeRoute::Jp2Presentation);
         assert_eq!(image.info, expected.info);
         assert_eq!(image.data, expected.data);
         assert_eq!(image.component_info.len(), displayed.len());
