@@ -138,11 +138,11 @@ before the inverse transform, or else by the general path at full or reduced
 resolution, which then skips the inverse RCT or ICT for every tile.
 For a raw HTJ2K codestream, a whole-image, full-resolution, planar
 codestream-domain request for component zero alone, without a quality-layer
-limit, is served by the two full-decode HTJ2K routes that return component
-zero before the inverse RCT: the
-[high-component native route](#high-component-native-output) and the native
+limit, of an input that the
+[high-component admission](#high-component-native-output) or the native
 component grid with three transformed components
-(see [subsampled full native grids](#subsampled-full-native-grids)). The image,
+(see [subsampled full native grids](#subsampled-full-native-grids)) admits is
+served by the domain adapter, route `general-part1-domain-adapter`. The image,
 its descriptions and caller-owned output equal those of the full decode's
 explicit component-zero selection. Other HTJ2K inputs keep their partial
 routes.
@@ -233,7 +233,8 @@ unsupported.
 
 ### Subsampled full native grids
 
-A separate native-grid full decode route admits one unsigned 8-bit subsampled
+The general Part 1 path decodes these grids. A native-grid admission plan,
+kept from a retired full decode route, admits one unsigned 8-bit subsampled
 component, one tile/part, three effective reversible 5/3 levels, one through
 six LRCP layers and one effective precinct per resolution. Main COC/QCC
 overrides resolve before reconstruction; component origins must be aligned to
@@ -243,24 +244,26 @@ component zero. `ImageInfo` and `decode_shape` retain reference-image dimensions
 sampling, and `decode_component_info` returns the same descriptors without
 decoding. A planar `decode_into` target takes one plane per descriptor; a
 plane sized to the reference image is refused before any sample is written.
-No resampling is performed. JPH, rendered/interleaved output, MCT,
-other transform phases, regions, reductions and layer limits are outside this
-route.
+No resampling is performed. JPH and rendered or interleaved output of an
+admitted shape remain refused. The general Part 1 path serves a request that
+the plan admits, as route `general-part1`, because a single component has no
+component transformation.
 
 The same native-grid preparation also admits three matching unsigned 8-bit
 sampled components with reversible MCT across one to 64 tiles, one part per
 tile. Each native tile-component origin must be aligned to eight samples;
 the three-level, one-to-six-layer LRCP and single-precinct limits above still
 apply. Explicitly select component zero in planar component mode to obtain
-the transformed codestream component before inverse RCT. All-component output,
-other selections, RGB presentation and JPH remain unsupported for this branch.
-Native tile bounds are assembled without resampling. The aggregate native
-component sample count is limited to 16 Mi samples before packet preparation.
+the transformed codestream component before inverse RCT; the domain adapter,
+route `general-part1-domain-adapter`, returns it from the general Part 1 path.
+All-component output, other selections, RGB presentation and JPH remain
+unsupported for this shape. The aggregate native component sample count is
+limited to 16 Mi samples before packet preparation.
 
 ### High-component native output
 
-A separate high-component native route qualifies locked P0.13 HTONLY. It
-accepts four through 257 unit-sampled 8–16-bit components in one zero-origin
+A high-component admission predicate, kept from a retired native route,
+qualifies locked P0.13 HTONLY. It accepts four through 257 unit-sampled 8–16-bit components in one zero-origin
 tile/part of at most 64×64 samples. Every effective main COD/COC has one
 reversible 5/3 level, one RLCP layer, MCT, 32/64-sample block axes and explicit
 128×128/256×256 precincts without SOP/EPH. Main POC partitions all components
@@ -269,18 +272,20 @@ are clipped to actual resolutions. Main QCD/QCC resolves reversible quantisers
 for every component, with positive exponents and at most 30 ROI-extended
 magnitude bits. One main Maxshift assignment of 1–15 must name an unselected
 component. The first three MCT component formats match; later native formats
-may differ. Every packet is validated, but only component zero is reconstructed
-before inverse RCT. Use full `decode` or `decode_htj2k_with_workspace` with
-explicit planar component zero in component mode; `decode_shape` shares the
-admission. All-component support inspection remains unsupported. Other
-selections, partial requests, layer limits, tile overrides, packet relocation,
-HTMIX and JPH/rendered output remain outside this route.
+may differ. Every packet is validated before admission. Use full `decode` or
+`decode_htj2k_with_workspace` with explicit planar component zero in component
+mode; `decode_shape` shares the admission, and `decode_component_info` refuses
+the request. The domain adapter, route `general-part1-domain-adapter`, serves
+an admitted request from the general Part 1 path in the codestream domain,
+before inverse RCT. All-component support inspection remains unsupported.
+Other selections, layer limits, tile overrides, packet relocation, HTMIX and
+JPH/rendered output are outside this admission.
 
 Component zero is in the codestream domain, so it differs from the general
-Part 1 path's image-domain component zero. Asked for component zero in the
-codestream domain, the general path returns the route's samples bit for bit,
-and the forward RCT of the general path's image-domain components 0 to 2
-reproduces them ([emuella-j2k#191](https://github.com/emuella/emuella-j2k/issues/191)).
+Part 1 path's image-domain component zero. The retired route's samples equal
+the general path's codestream-domain component zero bit for bit, and the
+forward RCT of the general path's image-domain components 0 to 2 reproduces
+them ([emuella-j2k#191](https://github.com/emuella/emuella-j2k/issues/191)).
 
 ## Native reduced and regional requests
 
@@ -398,6 +403,7 @@ refused may now succeed on the general path.
 
 | Retired route | Points it served | Changed outcomes |
 |---|---|---|
-| `ht-roi-window` (HT ROI and tile windows) | DS0 Class 0 P0.03, P0.07, P0.15 | A window of these envelopes that crosses the edge of tile zero was already served by the general path. A window inside tile zero of a codestream with a malformed packet in another tile now decodes, because the general path reads the packets of only the tiles a window intersects; the retired route walked every tile and refused it. A request that reads the malformed packet still fails. |
+| `ht-roi-window` (HT ROI and tile windows) | DS0 Class 0 P0.03, P0.07, P0.15 | A window of these envelopes that crosses the edge of tile zero was already served by the general path. A window inside tile zero of a codestream with a malformed packet in another tile now decodes, because the general path reads the packets of only the tiles a window intersects; the retired route walked every tile and refused it. A request that reads the malformed packet still fails. One such packet lacks the EPH marker that its COD requires (ISO/IEC 15444-1:2024, Table A.13 and A.8.2, PDF pages 47 and 61, retrieval revision `34e5d1639b9f121807e620c001893ca9d2c8f977`), so the codestream is invalid, yet a window that does not read the packet decodes; the window's samples equal those of the unmutated codestream. |
 | `ht-reduced-heterogeneous-reversible`, `ht-reduced-scalar-derived` and `ht-reduced-two-level-irreversible` (R15 reduced component branches) | DS0 Class 0 P0.08, P0.05 and P0.09 | A codestream inside these envelopes whose headers are valid but whose packet data is damaged now has its description returned by `decode_partial_info` and `decode_partial_component_info`, because the general path describes a request from its headers; the retired branches walked every packet first and refused it. Decoding it still fails without touching caller storage. A request outside the envelopes that the retired branches refused as unsupported may report a different `Unsupported` feature or detail. |
 | `ht-reduced-six-level-irreversible-mct` and `ht-reduced-two-level-reversible-mct` (R15 transformed component branches) | DS0 Class 0 P0.04 and P0.14 | None. Their admission predicates are kept, and the domain adapter, route `general-part1-domain-adapter`, returns the same output in both component domains. |
+| `ht-high-component`, `ht-native-component-grid` and `ht-codestream-component-zero` (R5, R6 and R16) | DS0 Class 0 P0.02, P0.10 and P0.13; DS0 Class 1 P0.02 component 0 | No request changes between success and refusal. The admission predicates of R5 and of R6's three-component shape are kept, and the domain adapter, route `general-part1-domain-adapter`, returns the same output for the full and partial requests that R5, R6 and R16 answered; the general Part 1 path serves R6's single-component shape. `decode_component_info` keeps R5's refusal. A request of an admitted shape whose HT cleanup data is damaged so that its suffix length is out of bounds, which these routes refused as an `Unsupported` code-block segment layout, is now refused as `InvalidInput`; through `decode_htj2k_with_workspace` the single-component grid had given the `Unsupported` refusal where `decode` already gave `InvalidInput`. Caller storage stays unwritten. |

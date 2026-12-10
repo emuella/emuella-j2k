@@ -47,6 +47,9 @@ mod ht_quality_calibration;
 pub use ht_high_component::encode_htj2k_high_component_entropy_failure_test_fixture;
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
+pub use ht_high_component::encode_htj2k_high_component_layout_test_fixture;
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
 pub use ht_high_component::encode_htj2k_high_component_multiple_set_test_fixture;
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
@@ -54,9 +57,14 @@ pub use ht_high_component::encode_htj2k_high_component_precision_test_fixture;
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
 pub use ht_high_component::encode_htj2k_high_component_test_fixture;
+#[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
+#[doc(hidden)]
+pub use ht_high_component::{
+    encode_htj2k_high_component_discard_test_fixtures, htj2k_high_component_layout_test_oracle,
+};
 mod ht_reduced_roi;
 #[cfg(feature = "std")]
-pub use ht_high_component::prepare_htj2k_high_component_decode;
+pub use ht_high_component::admit_htj2k_high_component_decode;
 mod ht_roi;
 #[cfg(feature = "std")]
 mod ht_tile_window;
@@ -5162,7 +5170,6 @@ pub struct Htj2kReducedComponentDecodeRequest {
 #[cfg(feature = "std")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Htj2kReducedComponentReconstruction {
-    Reversible(HtReversibleCodeBlockTransfer),
     IrreversibleFullImage,
     IrreversibleRoi(u8),
 }
@@ -5173,8 +5180,6 @@ enum Htj2kReducedComponentReconstruction {
 #[cfg(feature = "std")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Htj2kReducedComponentBranch {
-    /// The full-resolution high-component plan.
-    HighComponent,
     /// The lossy encoder's raw unsigned greyscale output at one or two
     /// discarded levels.
     LossyReduced,
@@ -5208,9 +5213,8 @@ impl<'a> Htj2kReducedComponentAdmission<'a> {
     }
 }
 
-/// Prepared admission and packet plan for the bounded reversible or
-/// irreversible transformed-component HTJ2K decode profiles. The independent
-/// high-component constructor also uses this plan at full resolution.
+/// Prepared admission and packet plan for the bounded irreversible
+/// transformed-component HTJ2K decode profiles.
 ///
 /// Preparation validates the complete structural and effective packet
 /// mechanism contract before exposing output geometry. The plan borrows the
@@ -10374,8 +10378,9 @@ pub fn encode_htj2k_grayscale_u8_no_decomp(input: GrayscaleU8Encode<'_>) -> Resu
 /// Build a project-authored single-component HTONLY fixture on one non-unit
 /// native grid with caller-chosen image and tile origins.
 ///
-/// This is test support for the bounded native component-grid decoder, not a
-/// general subsampled HTJ2K encoder.
+/// This is test support for the native component-grid admission, whose
+/// requests the general Part 1 path decodes, not a general subsampled HTJ2K
+/// encoder.
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
@@ -12266,6 +12271,18 @@ pub fn encode_htj2k_heterogeneous_reduced_component_test_fixture(
     height: u32,
 ) -> Result<Vec<u8>> {
     encode_ht_heterogeneous_reduced_fixture(width, height, 30)
+}
+
+/// The heterogeneous CPRL test support with `layers` quality layers in place
+/// of thirty, not an application encode profile.
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
+pub fn encode_htj2k_heterogeneous_reduced_component_layers_test_fixture(
+    width: u32,
+    height: u32,
+    layers: u16,
+) -> Result<Vec<u8>> {
+    encode_ht_heterogeneous_reduced_fixture(width, height, layers)
 }
 
 #[cfg(any(test, feature = "test-fixtures"))]
@@ -54252,27 +54269,17 @@ pub fn decode_htj2k_lossless_owned_with_workspace(
     }))
 }
 
-/// An admitted full native component-grid route, distinct from reduced output.
-/// Packet admission and checked native geometry are retained together.
+/// An admitted native component-grid codestream: the admission predicate
+/// of the retired native component-grid route, with the native geometry of
+/// component zero. The general Part 1 path decodes what it admits.
 #[cfg(feature = "std")]
-pub struct PreparedHtj2kNativeComponentGridDecode<'a> {
+pub struct PreparedHtj2kNativeComponentGridDecode {
     codestream: Codestream,
-    candidate: HtCodestreamDecodeCandidate,
-    coding_style: CodingStyleMarker,
-    transfer: HtReversibleCodeBlockTransfer,
     component_rect: TileRect,
-    tiles: Vec<PreparedHtj2kNativeGridTile<'a>>,
 }
 
 #[cfg(feature = "std")]
-struct PreparedHtj2kNativeGridTile<'a> {
-    payload: &'a [u8],
-    component_rect: TileRect,
-    contributions: Vec<PacketCodeBlockContribution>,
-}
-
-#[cfg(feature = "std")]
-impl PreparedHtj2kNativeComponentGridDecode<'_> {
+impl PreparedHtj2kNativeComponentGridDecode {
     /// Width of the native sample plane, not the reference image.
     pub fn output_width(&self) -> u32 {
         self.component_rect.width
@@ -54289,16 +54296,18 @@ impl PreparedHtj2kNativeComponentGridDecode<'_> {
     }
 }
 
-/// Prepare bounded unsigned 8-bit, subsampled HTONLY component-zero output.
-/// It admits one single-tile component or three matching MCT components across
-/// at most 64 tiles, three reversible levels, tile-component origins aligned to eight,
-/// one through six LRCP layers, one effective precinct per resolution and
-/// inline SOP/EPH. Output remains native, before inverse MCT; no resampling is performed.
+/// Admit unsigned 8-bit, subsampled HTONLY component-zero output: the
+/// admission of the retired native component-grid route, whose requests the
+/// general Part 1 path serves. It admits one single-tile component or three
+/// matching MCT components across at most 64 tiles, three reversible levels,
+/// tile-component origins aligned to eight, one through six LRCP layers, one
+/// effective precinct per resolution and inline SOP/EPH, after validating every
+/// packet. Output is native, before inverse MCT; no resampling is performed.
 /// Non-HT and unit-sampled inputs return `None`; other shapes fail closed.
 #[cfg(feature = "std")]
 pub fn prepare_htj2k_native_component_grid_decode(
     input: &[u8],
-) -> Result<Option<PreparedHtj2kNativeComponentGridDecode<'_>>> {
+) -> Result<Option<PreparedHtj2kNativeComponentGridDecode>> {
     let codestream = parse(input)?;
     if codestream.kind != CodestreamKind::Htj2k {
         return Ok(None);
@@ -54375,16 +54384,7 @@ pub fn prepare_htj2k_native_component_grid_decode(
             }
         }
     }
-    let quantization = &quantization[0];
-    let exponent = quantization.steps[0].exponent;
-    let k_max = exponent + quantization.guard_bits - 1;
-    let transfer = HtReversibleCodeBlockTransfer {
-        qcd_guard_bits: quantization.guard_bits,
-        qcd_exponent: exponent,
-        k_max,
-        shift: 31 - k_max,
-    };
-    let candidate = ht_decode_candidate_with_permissions(&codestream, false, true)
+    ht_decode_candidate_with_permissions(&codestream, false, true)
         .ok_or(CodestreamError::SizeOverflow)?
         .map_err(|classification| {
             unsupported(
@@ -54395,7 +54395,6 @@ pub fn prepare_htj2k_native_component_grid_decode(
             )
         })?;
     validate_one_tile_part_per_tile(&codestream)?;
-    let mut tiles = Vec::new();
     let scope = CodestreamPacketScope::new(input, &codestream, None);
     for tile_rect in tile_rects(&codestream)? {
         if !ht_native_components_single_precinct_grid(&codestream, tile_rect, coding_style) {
@@ -54416,15 +54415,7 @@ pub fn prepare_htj2k_native_component_grid_decode(
         classify_htonly_native_packet_mechanisms(&contributions).map_err(|diagnostic| {
             unsupported(None, None, diagnostic.construct, diagnostic.detail)
         })?;
-        tiles.push(PreparedHtj2kNativeGridTile {
-            payload,
-            component_rect: component_tile_rect(
-                &codestream,
-                tile_rect,
-                &codestream.siz.components[0],
-            )?,
-            contributions,
-        });
+        component_tile_rect(&codestream, tile_rect, &codestream.siz.components[0])?;
     }
     let native = codestream.siz.image_reference_rect()?.to_component_grid(
         codestream.siz.components[0].horizontal_separation,
@@ -54441,135 +54432,286 @@ pub fn prepare_htj2k_native_component_grid_decode(
     };
     Ok(Some(PreparedHtj2kNativeComponentGridDecode {
         codestream,
-        candidate,
-        coding_style,
-        transfer,
         component_rect,
-        tiles,
     }))
 }
 
-/// Execute a completely admitted native-grid plan into private owned storage.
-/// The image dimensions describe the reference image; the sole plane has the
-/// native dimensions computed from SIZ by the prepared plan.
-#[cfg(feature = "std")]
-pub fn decode_prepared_htj2k_native_component_grid_owned_with_workspace(
-    prepared: &PreparedHtj2kNativeComponentGridDecode<'_>,
-    workspace: &mut HtCodestreamDecodeWorkspace,
-) -> Result<DecodedImage> {
-    let plane_len =
-        checked_component_sample_count(prepared.output_width(), prepared.output_height())?;
-    let mut samples = Vec::new();
-    samples.try_reserve_exact(plane_len).map_err(|_| {
-        unsupported(
-            None,
-            Some(Marker::Siz),
-            UnsupportedConstruct::PacketDecode,
-            "native HTJ2K assembled plane allocation could not be reserved",
-        )
-    })?;
-    samples.resize(plane_len, 0);
-    for tile in &prepared.tiles {
-        let (_, _, components) = decode_htj2k_lossless_decomp_components(
-            prepared.candidate,
-            tile.payload,
-            &tile.contributions,
-            prepared.transfer,
-            &prepared.codestream,
-            prepared.coding_style,
-            tile.component_rect,
-            Some(Htj2kReducedComponentDecodeRequest {
-                component_index: 0,
-                discard_levels: 0,
-            }),
-            workspace,
+/// A project-authored native component-grid fixture, with the samples of
+/// codestream component zero that it codes. Each shape was checked against
+/// these samples on the retired native component-grid route; the general
+/// Part 1 path now decodes it.
+#[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub enum Htj2kNativeGridFixture {
+    /// [`encode_htj2k_native_mct_grid_test_fixture`]; with `explicit`, its
+    /// precincts are declared explicitly and its quantiser has zero guard
+    /// bits, keeping each transfer bound.
+    Mct {
+        origin: (u32, u32),
+        tile_origin: (u32, u32),
+        sampling: (u8, u8),
+        explicit: bool,
+    },
+    /// One 35 by 41 component on the native grid of `sampling`, with the
+    /// image at `origin` and the tile origin three and five samples before.
+    Single {
+        origin: (u32, u32),
+        sampling: (u8, u8),
+    },
+    /// [`Self::Single`] at sampling (2, 1) with explicit precincts of
+    /// exponent `precinct` in both directions.
+    SingleExplicitPrecincts { origin: (u32, u32), precinct: u8 },
+    /// [`Self::Single`] at sampling (2, 1) moved to an eight-sample phase.
+    SingleEightSamplePhase,
+    /// [`Self::Single`] at sampling (2, 1) with six layers and inline SOP
+    /// and EPH markers.
+    SingleSixLayers,
+    /// [`Self::Single`] at sampling (2, 1) with its coding style and
+    /// quantiser carried by main-header COC and QCC segments.
+    SingleMainCocAndQcc,
+}
+
+/// The bytes of a native component-grid fixture and the samples of its
+/// codestream component zero.
+#[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
+#[doc(hidden)]
+pub fn encode_htj2k_native_grid_variant_test_fixture(
+    fixture: Htj2kNativeGridFixture,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let single = |origin: (u32, u32), sampling: (u8, u8)| -> Result<(Vec<u8>, Vec<u8>)> {
+        let (width, height) = (35_u32, 41_u32);
+        let samples = (0..width * height)
+            .map(|i| ((i * 29 + i / width * 17) % 251) as u8)
+            .collect::<Vec<_>>();
+        let bytes = encode_htj2k_grayscale_u8_native_component_grid_test_fixture(
+            width * u32::from(sampling.0),
+            height * u32::from(sampling.1),
+            origin.0,
+            origin.1,
+            origin.0.saturating_sub(3),
+            origin.1.saturating_sub(5),
+            sampling.0,
+            sampling.1,
+            &samples,
         )?;
-        stitch_tile_sample_plane(
-            &mut samples,
-            usize::try_from(prepared.output_width()).map_err(|_| CodestreamError::SizeOverflow)?,
-            1,
-            tile.component_rect,
-            &components[0].samples,
-        )?;
+        Ok((bytes, samples))
+    };
+    let marker =
+        |bytes: &[u8], marker| find_marker(bytes, 0, marker).ok_or(CodestreamError::SizeOverflow);
+    match fixture {
+        Htj2kNativeGridFixture::Mct {
+            origin,
+            tile_origin,
+            sampling,
+            explicit,
+        } => {
+            let samples = (0..35 * 41)
+                .map(|i| ((i % 251 + 2 * ((i * 3 + 17) % 251) + (i * 7 + 29) % 251) / 4) as u8)
+                .collect::<Vec<_>>();
+            let mut bytes =
+                encode_htj2k_native_mct_grid_test_fixture(origin, tile_origin, sampling)?;
+            if explicit {
+                let parsed = parse(&bytes)?;
+                let segment = |marker| {
+                    parsed
+                        .markers
+                        .iter()
+                        .find(|segment| segment.marker == marker)
+                        .copied()
+                        .ok_or(CodestreamError::SizeOverflow)
+                };
+                let (cod, qcd) = (segment(Marker::Cod)?, segment(Marker::Qcd)?);
+                bytes[qcd.data_offset] = 0;
+                for exponent in &mut bytes[qcd.data_offset + 1..qcd.data_offset + qcd.data_len] {
+                    *exponent += 8;
+                }
+                bytes[cod.offset + 2..cod.offset + 4].copy_from_slice(&16_u16.to_be_bytes());
+                bytes[cod.data_offset] |= 1;
+                bytes.splice(
+                    cod.data_offset + cod.data_len..cod.data_offset + cod.data_len,
+                    [0x66; 4],
+                );
+            }
+            Ok((bytes, samples))
+        }
+        Htj2kNativeGridFixture::Single { origin, sampling } => single(origin, sampling),
+        Htj2kNativeGridFixture::SingleExplicitPrecincts { origin, precinct } => {
+            let (mut bytes, samples) = single(origin, (2, 1))?;
+            let cod = marker(&bytes, Marker::Cod)?;
+            let length = usize::from(read_u16(&bytes, cod + 2)?);
+            bytes[cod + 4] |= 1;
+            bytes[cod + 2..cod + 4].copy_from_slice(
+                &u16::try_from(length + 4)
+                    .map_err(|_| CodestreamError::SizeOverflow)?
+                    .to_be_bytes(),
+            );
+            bytes.splice(cod + 2 + length..cod + 2 + length, [precinct; 4]);
+            Ok((bytes, samples))
+        }
+        Htj2kNativeGridFixture::SingleEightSamplePhase => {
+            let (mut bytes, samples) = single((0, 0), (2, 1))?;
+            let siz = marker(&bytes, Marker::Siz)?;
+            for (offset, value) in [(6, 85_u32), (10, 49), (14, 15), (18, 8), (22, 85), (26, 49)] {
+                bytes[siz + offset..siz + offset + 4].copy_from_slice(&value.to_be_bytes());
+            }
+            Ok((bytes, samples))
+        }
+        Htj2kNativeGridFixture::SingleSixLayers => {
+            let (mut bytes, samples) = single((0, 0), (2, 1))?;
+            let parsed = parse(&bytes)?;
+            let tile = *tile_rects(&parsed)?
+                .first()
+                .ok_or(CodestreamError::SizeOverflow)?;
+            let original = tile_payload(&bytes, &parsed.tiles[0])?;
+            let contributions =
+                parse_default_precinct_lrcp_packets(&bytes, &parsed, tile, original)?;
+            let mut payload = Vec::new();
+            let mut start = 0;
+            for sequence in 0_u16..24 {
+                payload.extend_from_slice(&[0xff, 0x91, 0, 4]);
+                payload.extend_from_slice(&sequence.to_be_bytes());
+                if sequence < 4 {
+                    let blocks = contributions
+                        .iter()
+                        .filter(|c| u16::from(c.resolution) == sequence)
+                        .collect::<Vec<_>>();
+                    let header_end = blocks
+                        .iter()
+                        .map(|c| c.payload_offset)
+                        .min()
+                        .ok_or(CodestreamError::SizeOverflow)?;
+                    let end = blocks
+                        .iter()
+                        .map(|c| c.payload_offset + c.codeword_len)
+                        .max()
+                        .ok_or(CodestreamError::SizeOverflow)?;
+                    payload.extend_from_slice(&original[start..header_end]);
+                    payload.extend_from_slice(&[0xff, 0x92]);
+                    payload.extend_from_slice(&original[header_end..end]);
+                    start = end;
+                } else {
+                    payload.extend_from_slice(&[0, 0xff, 0x92]);
+                }
+            }
+            if start != original.len() {
+                return Err(CodestreamError::SizeOverflow);
+            }
+            let offset = parsed.tiles[0]
+                .payload_offset
+                .ok_or(CodestreamError::SizeOverflow)?;
+            let original_len = original.len();
+            bytes.splice(offset..offset + original_len, payload.iter().copied());
+            let sot = marker(&bytes, Marker::Sot)?;
+            bytes[sot + 6..sot + 10].copy_from_slice(
+                &u32::try_from(payload.len() + 14)
+                    .map_err(|_| CodestreamError::SizeOverflow)?
+                    .to_be_bytes(),
+            );
+            let cod = marker(&bytes, Marker::Cod)?;
+            bytes[cod + 4] = 6;
+            bytes[cod + 6..cod + 8].copy_from_slice(&6_u16.to_be_bytes());
+            Ok((bytes, samples))
+        }
+        Htj2kNativeGridFixture::SingleMainCocAndQcc => {
+            let (mut bytes, samples) = single((0, 0), (2, 1))?;
+            let parsed = parse(&bytes)?;
+            let segment = |marker| {
+                parsed
+                    .markers
+                    .iter()
+                    .find(|segment| segment.marker == marker)
+                    .copied()
+                    .ok_or(CodestreamError::SizeOverflow)
+            };
+            let (cod, qcd) = (segment(Marker::Cod)?, segment(Marker::Qcd)?);
+            let mut coc = alloc::vec![0xff, 0x53, 0, 9, 0, 0];
+            coc.extend_from_slice(&bytes[cod.offset + 9..cod.offset + 14]);
+            let mut qcc = alloc::vec![0xff, 0x5d];
+            qcc.extend_from_slice(
+                &u16::try_from(qcd.data_len + 3)
+                    .map_err(|_| CodestreamError::SizeOverflow)?
+                    .to_be_bytes(),
+            );
+            qcc.push(0);
+            qcc.extend_from_slice(&bytes[qcd.data_offset..qcd.data_offset + qcd.data_len]);
+            // Preserve each effective transfer bound while varying the owner
+            // of its guard bits and exponent.
+            qcc[5] = 3 << 5;
+            for exponent in &mut qcc[6..] {
+                *exponent -= 2 << 3;
+            }
+            let mut default_qcd = alloc::vec![0xff, 0x5c, 0, 23, (2 << 5) | 2];
+            for _ in 0..10 {
+                default_qcd.extend_from_slice(&(8_u16 << 11).to_be_bytes());
+            }
+            default_qcd.extend_from_slice(&qcc);
+            bytes.splice(qcd.offset..qcd.data_offset + qcd.data_len, default_qcd);
+            bytes[cod.offset + 13] = 0;
+            bytes[cod.offset + 10] = 3;
+            let cap = marker(&bytes, Marker::Cap)?;
+            bytes[cap + 9] |= 0x20;
+            bytes.splice(
+                cod.data_offset + cod.data_len..cod.data_offset + cod.data_len,
+                coc,
+            );
+            Ok((bytes, samples))
+        }
     }
-    Ok(DecodedImage {
-        width: prepared.codestream.image_width(),
-        height: prepared.codestream.image_height(),
-        bits_per_sample: 8,
-        signed: false,
-        components: alloc::vec![DecodedComponent { samples }],
-    })
 }
 
 #[cfg(test)]
 mod htj2k_native_component_grid_tests {
     use super::*;
 
+    fn variant(fixture: Htj2kNativeGridFixture) -> Vec<u8> {
+        encode_htj2k_native_grid_variant_test_fixture(fixture)
+            .unwrap()
+            .0
+    }
+
+    /// The admission of the retired native component-grid route, which the
+    /// domain adapter and the general Part 1 path keep for their refusals:
+    /// the MCT grid fixtures, with explicit precincts too, admit with their
+    /// native geometry, and explicit precincts smaller than the native grid
+    /// fail closed.
     #[test]
-    fn native_mct_grid_stitches_clipped_tiles_before_inverse_colour_transform() {
-        let expected = (0..35 * 41)
-            .map(|i| ((i % 251 + 2 * ((i * 3 + 17) % 251) + (i * 7 + 29) % 251) / 4) as u8)
-            .collect::<Vec<_>>();
+    fn native_mct_grid_admits_clipped_tiles_and_explicit_precincts() {
         for (origin, tile_origin, sampling) in [
             ((0, 0), (0, 0), (4, 4)),
             ((31, 23), (0, 0), (4, 3)),
             ((63, 47), (32, 24), (4, 3)),
         ] {
-            let bytes =
-                encode_htj2k_native_mct_grid_test_fixture(origin, tile_origin, sampling).unwrap();
-            let parsed = parse(&bytes).unwrap();
-            assert!(is_htj2k_native_component_grid_profile(&bytes, &parsed));
-            let prepared = prepare_htj2k_native_component_grid_decode(&bytes)
-                .unwrap()
-                .unwrap();
-            assert!(prepared.requires_component_zero_selection());
-            assert_eq!(
-                (prepared.output_width(), prepared.output_height()),
-                (35, 41)
-            );
-            assert_eq!(prepared.tiles.len(), 4);
-            for _ in 0..2 {
-                let decoded = decode_prepared_htj2k_native_component_grid_owned_with_workspace(
-                    &prepared,
-                    &mut HtCodestreamDecodeWorkspace::new(),
-                )
-                .unwrap();
-                assert_eq!(decoded.components.len(), 1);
-                assert_eq!(decoded.components[0].samples, expected, "origin {origin:?}");
+            for explicit in [false, true] {
+                let bytes = variant(Htj2kNativeGridFixture::Mct {
+                    origin,
+                    tile_origin,
+                    sampling,
+                    explicit,
+                });
+                let parsed = parse(&bytes).unwrap();
+                assert!(is_htj2k_native_component_grid_profile(&bytes, &parsed));
+                let prepared = prepare_htj2k_native_component_grid_decode(&bytes)
+                    .unwrap()
+                    .unwrap();
+                assert!(prepared.requires_component_zero_selection());
+                assert_eq!(
+                    (prepared.output_width(), prepared.output_height()),
+                    (35, 41)
+                );
+                assert_eq!(parsed.tiles.len(), 4);
+                if explicit {
+                    let cod = parsed
+                        .markers
+                        .iter()
+                        .find(|marker| marker.marker == Marker::Cod)
+                        .unwrap();
+                    let mut split = bytes.clone();
+                    split[cod.data_offset + cod.data_len - 4..cod.data_offset + cod.data_len]
+                        .fill(0x44);
+                    assert!(prepare_htj2k_native_component_grid_decode(&split).is_err());
+                }
             }
-            let cod = parsed
-                .markers
-                .iter()
-                .find(|marker| marker.marker == Marker::Cod)
-                .unwrap();
-            let qcd = parsed
-                .markers
-                .iter()
-                .find(|marker| marker.marker == Marker::Qcd)
-                .unwrap();
-            let mut explicit = bytes.clone();
-            // Keep the transfer bound while exercising zero guard bits.
-            explicit[qcd.data_offset] = 0;
-            for exponent in &mut explicit[qcd.data_offset + 1..qcd.data_offset + qcd.data_len] {
-                *exponent += 8;
-            }
-            explicit[cod.offset + 2..cod.offset + 4].copy_from_slice(&16_u16.to_be_bytes());
-            explicit[cod.data_offset] |= 1;
-            explicit.splice(
-                cod.data_offset + cod.data_len..cod.data_offset + cod.data_len,
-                [0x66; 4],
-            );
-            let plan = prepare_htj2k_native_component_grid_decode(&explicit)
-                .unwrap()
-                .unwrap();
-            let decoded = decode_prepared_htj2k_native_component_grid_owned_with_workspace(
-                &plan,
-                &mut HtCodestreamDecodeWorkspace::new(),
-            )
-            .unwrap();
-            assert_eq!(decoded.components[0].samples, expected);
-            explicit[cod.data_offset + cod.data_len..cod.data_offset + cod.data_len + 4].fill(0x44);
-            assert!(prepare_htj2k_native_component_grid_decode(&explicit).is_err());
         }
     }
 
@@ -54619,37 +54761,22 @@ mod htj2k_native_component_grid_tests {
     }
 
     fn fixture(origin: (u32, u32), sampling: (u8, u8)) -> (Vec<u8>, Vec<u8>) {
-        let width = 35_u32;
-        let height = 41_u32;
-        let reference_width = width * u32::from(sampling.0);
-        let reference_height = height * u32::from(sampling.1);
-        let samples = (0..width * height)
-            .map(|i| ((i * 29 + i / width * 17) % 251) as u8)
-            .collect::<Vec<_>>();
-        let bytes = encode_htj2k_grayscale_u8_native_component_grid_test_fixture(
-            reference_width,
-            reference_height,
-            origin.0,
-            origin.1,
-            origin.0.saturating_sub(3),
-            origin.1.saturating_sub(5),
-            sampling.0,
-            sampling.1,
-            &samples,
-        )
-        .unwrap();
-        (bytes, samples)
+        encode_htj2k_native_grid_variant_test_fixture(Htj2kNativeGridFixture::Single {
+            origin,
+            sampling,
+        })
+        .unwrap()
     }
 
     #[test]
-    fn native_component_grid_reconstructs_absolute_sampled_bounds() {
+    fn native_component_grid_admits_absolute_sampled_bounds() {
         for (origin, sampling) in [
             ((0, 0), (2, 1)),
             ((0, 0), (1, 3)),
             ((1023, 1534), (2, 3)),
             ((2047, 1023), (4, 2)),
         ] {
-            let (bytes, samples) = fixture(origin, sampling);
+            let (bytes, _) = fixture(origin, sampling);
             let plan = prepare_htj2k_native_component_grid_decode(&bytes)
                 .unwrap()
                 .unwrap();
@@ -54657,20 +54784,7 @@ mod htj2k_native_component_grid_tests {
                 (plan.component_rect.width, plan.component_rect.height),
                 (35, 41)
             );
-            let mut workspace = HtCodestreamDecodeWorkspace::new();
-            let decoded = decode_prepared_htj2k_native_component_grid_owned_with_workspace(
-                &plan,
-                &mut workspace,
-            )
-            .unwrap();
-            assert_eq!(
-                decoded.components[0].samples, samples,
-                "{origin:?} {sampling:?}"
-            );
-            assert_eq!(
-                (decoded.width, decoded.height),
-                (35 * u32::from(sampling.0), 41 * u32::from(sampling.1))
-            );
+            assert!(!plan.requires_component_zero_selection());
             assert!(!is_htj2k_lossless_profile(&bytes, &parse(&bytes).unwrap()));
         }
     }
@@ -54705,27 +54819,19 @@ mod htj2k_native_component_grid_tests {
     #[test]
     fn native_component_grid_uses_native_not_reference_precinct_bounds() {
         for origin in [(0, 0), (1023, 512)] {
-            let (bytes, samples) = fixture(origin, (2, 1));
             for precinct in [0x66, 0x77] {
-                let mut explicit = bytes.clone();
+                let mut explicit =
+                    variant(Htj2kNativeGridFixture::SingleExplicitPrecincts { origin, precinct });
                 let cod = find_marker(&explicit, 0, Marker::Cod).unwrap();
-                let length = usize::from(read_u16(&explicit, cod + 2).unwrap());
-                explicit[cod + 4] |= 1;
-                explicit[cod + 2..cod + 4]
-                    .copy_from_slice(&u16::try_from(length + 4).unwrap().to_be_bytes());
-                explicit.splice(cod + 2 + length..cod + 2 + length, [precinct; 4]);
+                let length = usize::from(read_u16(&explicit, cod + 2).unwrap()) - 4;
                 let parsed = parse(&explicit).unwrap();
                 // The ordinary unit-grid marker planner remains unchanged.
                 assert!(ht_decode_candidate(&parsed).unwrap().is_err());
-                let plan = prepare_htj2k_native_component_grid_decode(&explicit)
-                    .unwrap()
-                    .unwrap();
-                let decoded = decode_prepared_htj2k_native_component_grid_owned_with_workspace(
-                    &plan,
-                    &mut HtCodestreamDecodeWorkspace::new(),
-                )
-                .unwrap();
-                assert_eq!(decoded.components[0].samples, samples);
+                assert!(
+                    prepare_htj2k_native_component_grid_decode(&explicit)
+                        .unwrap()
+                        .is_some()
+                );
                 // 32-sample precincts split the actual 35×41 native grid.
                 explicit[cod + 2 + length..cod + 2 + length + 4].fill(0x55);
                 assert!(prepare_htj2k_native_component_grid_decode(&explicit).is_err());
@@ -54735,20 +54841,13 @@ mod htj2k_native_component_grid_tests {
 
     #[test]
     fn native_component_grid_admits_eight_sample_phase_and_rejects_neighbours() {
-        let (mut bytes, samples) = fixture((0, 0), (2, 1));
+        let bytes = variant(Htj2kNativeGridFixture::SingleEightSamplePhase);
         let siz = find_marker(&bytes, 0, Marker::Siz).unwrap();
-        for (offset, value) in [(6, 85_u32), (10, 49), (14, 15), (18, 8), (22, 85), (26, 49)] {
-            bytes[siz + offset..siz + offset + 4].copy_from_slice(&value.to_be_bytes());
-        }
-        let plan = prepare_htj2k_native_component_grid_decode(&bytes)
-            .unwrap()
-            .unwrap();
-        let decoded = decode_prepared_htj2k_native_component_grid_owned_with_workspace(
-            &plan,
-            &mut HtCodestreamDecodeWorkspace::new(),
-        )
-        .unwrap();
-        assert_eq!(decoded.components[0].samples, samples);
+        assert!(
+            prepare_htj2k_native_component_grid_decode(&bytes)
+                .unwrap()
+                .is_some()
+        );
         let cod = find_marker(&bytes, 0, Marker::Cod).unwrap();
         for (offset, value) in [
             (cod + 5, 1),
@@ -54773,115 +54872,40 @@ mod htj2k_native_component_grid_tests {
 
     #[test]
     fn native_component_grid_walks_six_layers_with_inline_delimiters() {
-        let (mut bytes, samples) = fixture((0, 0), (2, 1));
+        let mut bytes = variant(Htj2kNativeGridFixture::SingleSixLayers);
         let parsed = parse(&bytes).unwrap();
-        let tile = tile_rects(&parsed).unwrap()[0];
-        let original = tile_payload(&bytes, &parsed.tiles[0]).unwrap();
-        let contributions =
-            parse_default_precinct_lrcp_packets(&bytes, &parsed, tile, original).unwrap();
-        let mut payload = Vec::new();
-        let mut start = 0;
-        for sequence in 0_u16..24 {
-            payload.extend_from_slice(&[0xff, 0x91, 0, 4]);
-            payload.extend_from_slice(&sequence.to_be_bytes());
-            if sequence < 4 {
-                let blocks = contributions
-                    .iter()
-                    .filter(|c| c.resolution == sequence as u8)
-                    .collect::<Vec<_>>();
-                let header_end = blocks.iter().map(|c| c.payload_offset).min().unwrap();
-                let end = blocks
-                    .iter()
-                    .map(|c| c.payload_offset + c.codeword_len)
-                    .max()
-                    .unwrap();
-                payload.extend_from_slice(&original[start..header_end]);
-                payload.extend_from_slice(&[0xff, 0x92]);
-                payload.extend_from_slice(&original[header_end..end]);
-                start = end;
-            } else {
-                payload.extend_from_slice(&[0, 0xff, 0x92]);
-            }
-        }
-        assert_eq!(start, original.len());
-        let offset = parsed.tiles[0].payload_offset.unwrap();
-        bytes.splice(offset..offset + original.len(), payload.iter().copied());
-        let sot = find_marker(&bytes, 0, Marker::Sot).unwrap();
-        bytes[sot + 6..sot + 10]
-            .copy_from_slice(&u32::try_from(payload.len() + 14).unwrap().to_be_bytes());
-        let cod = find_marker(&bytes, 0, Marker::Cod).unwrap();
-        bytes[cod + 4] = 6;
-        bytes[cod + 6..cod + 8].copy_from_slice(&6_u16.to_be_bytes());
-        let plan = prepare_htj2k_native_component_grid_decode(&bytes)
-            .unwrap()
-            .unwrap();
-        let decoded = decode_prepared_htj2k_native_component_grid_owned_with_workspace(
-            &plan,
-            &mut HtCodestreamDecodeWorkspace::new(),
-        )
-        .unwrap();
-        assert_eq!(decoded.components[0].samples, samples);
-        let end = offset + payload.len();
+        assert_eq!(parsed.coding_style.unwrap().layers, 6);
+        assert!(
+            prepare_htj2k_native_component_grid_decode(&bytes)
+                .unwrap()
+                .is_some()
+        );
+        let tile = parsed.tiles[0];
+        let (offset, payload_len) = (tile.payload_offset.unwrap(), tile.payload_len.unwrap());
+        let end = offset + payload_len;
         bytes[end - 1] = 0;
         assert!(prepare_htj2k_native_component_grid_decode(&bytes).is_err());
     }
 
     #[test]
-    fn native_component_grid_resolves_main_coc_and_qcc_before_transfer() {
-        let (mut bytes, samples) = fixture((0, 0), (2, 1));
-        let parsed = parse(&bytes).unwrap();
-        let cod = parsed
-            .markers
-            .iter()
-            .find(|m| m.marker == Marker::Cod)
-            .unwrap();
-        let qcd = parsed
-            .markers
-            .iter()
-            .find(|m| m.marker == Marker::Qcd)
-            .unwrap();
-        let mut coc = vec![0xff, 0x53, 0, 9, 0, 0];
-        coc.extend_from_slice(&bytes[cod.offset + 9..cod.offset + 14]);
-        let mut qcc = vec![0xff, 0x5d];
-        qcc.extend_from_slice(&u16::try_from(qcd.data_len + 3).unwrap().to_be_bytes());
-        qcc.push(0);
-        qcc.extend_from_slice(&bytes[qcd.data_offset..qcd.data_offset + qcd.data_len]);
-        // Preserve each effective transfer bound while varying the owner of
-        // its guard bits and exponent. The packet coder remains unchanged.
-        qcc[5] = 3 << 5;
-        for exponent in &mut qcc[6..] {
-            *exponent -= 2 << 3;
-        }
-        let mut default_qcd = vec![0xff, 0x5c, 0, 23, (2 << 5) | 2];
-        for _ in 0..10 {
-            default_qcd.extend_from_slice(&(8_u16 << 11).to_be_bytes());
-        }
-        default_qcd.extend_from_slice(&qcc);
-        bytes.splice(qcd.offset..qcd.data_offset + qcd.data_len, default_qcd);
-        bytes[cod.offset + 13] = 0;
-        bytes[cod.offset + 10] = 3;
-        let cap = find_marker(&bytes, 0, Marker::Cap).unwrap();
-        bytes[cap + 9] |= 0x20;
-        bytes.splice(
-            cod.data_offset + cod.data_len..cod.data_offset + cod.data_len,
-            coc,
-        );
+    fn native_component_grid_admits_main_coc_and_qcc() {
+        let bytes = variant(Htj2kNativeGridFixture::SingleMainCocAndQcc);
         let parsed = parse(&bytes).unwrap();
         assert_eq!(
             parsed.coding_style.unwrap().transform,
             WaveletTransform::Irreversible97
         );
-        let plan = prepare_htj2k_native_component_grid_decode(&bytes)
-            .unwrap()
-            .unwrap();
-        assert_eq!(plan.coding_style.transform, WaveletTransform::Reversible53);
-        assert_eq!(plan.transfer.qcd_guard_bits, 3);
-        let decoded = decode_prepared_htj2k_native_component_grid_owned_with_workspace(
-            &plan,
-            &mut HtCodestreamDecodeWorkspace::new(),
-        )
-        .unwrap();
-        assert_eq!(decoded.components[0].samples, samples);
+        // The main-header COC and QCC give component zero the reversible
+        // transform and three guard bits.
+        assert_eq!(
+            parsed.effective_coding_style(0).unwrap().transform,
+            WaveletTransform::Reversible53
+        );
+        assert!(
+            prepare_htj2k_native_component_grid_decode(&bytes)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -55383,25 +55407,8 @@ pub fn decode_prepared_htj2k_reduced_component_owned_with_workspace(
     workspace: &mut HtCodestreamDecodeWorkspace,
 ) -> Result<DecodedImage> {
     let (_, payload) = single_part1_profile_tile(prepared.input, &prepared.codestream)?;
-    let (width, height, components) = match prepared.reconstruction {
-        Htj2kReducedComponentReconstruction::Reversible(transfer) => {
-            decode_htj2k_lossless_decomp_components(
-                prepared.candidate,
-                payload,
-                &prepared.contributions,
-                transfer,
-                &prepared.codestream,
-                prepared.coding_style,
-                prepared.tile_rect,
-                Some(prepared.request),
-                workspace,
-            )?
-        }
-        Htj2kReducedComponentReconstruction::IrreversibleFullImage
-        | Htj2kReducedComponentReconstruction::IrreversibleRoi(_) => {
-            decode_htj2k_reduced_irreversible_component(prepared, payload, workspace)?
-        }
-    };
+    let (width, height, components) =
+        decode_htj2k_reduced_irreversible_component(prepared, payload, workspace)?;
     if width != prepared.output_width || height != prepared.output_height {
         return Err(CodestreamError::SizeOverflow);
     }
@@ -57573,8 +57580,8 @@ pub fn is_htj2k_lossless_profile(input: &[u8], codestream: &Codestream) -> bool 
     classify_htj2k_lossless_profile(input, codestream).is_ok()
 }
 
-/// Return whether the codestream fits either bounded native component-grid
-/// route, including structural and effective packet admission.
+/// Return whether the codestream fits either native component-grid
+/// admission, including structural and effective packet admission.
 #[cfg(feature = "std")]
 pub fn is_htj2k_native_component_grid_profile(input: &[u8], codestream: &Codestream) -> bool {
     codestream.kind == CodestreamKind::Htj2k

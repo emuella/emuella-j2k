@@ -36,10 +36,6 @@ pub enum DecodeRoute {
     Jp2HighPrecisionGreyscale,
     /// The full sYCC 4:2:0 JP2 rendering.
     Jp2Sycc420,
-    /// The native HTJ2K high-component route.
-    HtHighComponent,
-    /// The native HTJ2K component grid.
-    HtNativeComponentGrid,
     /// The native two-level irreversible HTJ2K full decode.
     HtLossyFull,
     /// The native lossless HTJ2K decode, including its parallel form.
@@ -55,8 +51,6 @@ pub enum DecodeRoute {
     HtLossyPartial,
     /// The reduced HTJ2K heterogeneous ROI component.
     HtReducedRoi,
-    /// The HTJ2K codestream-domain component-zero dispatch.
-    HtCodestreamComponentZero,
     /// The Part 1 P0.08 heterogeneous reversible reduced route.
     Part1P0_08HeterogeneousReversible,
     /// The Part 1 P0.07 progression-change window route.
@@ -93,8 +87,6 @@ impl DecodeRoute {
             Self::Jp2Presentation => "jp2-presentation",
             Self::Jp2HighPrecisionGreyscale => "jp2-high-precision-greyscale",
             Self::Jp2Sycc420 => "jp2-sycc-420",
-            Self::HtHighComponent => "ht-high-component",
-            Self::HtNativeComponentGrid => "ht-native-component-grid",
             Self::HtLossyFull => "ht-lossy-full",
             Self::HtLosslessNative => "ht-lossless-native",
             Self::Part1P0_13HighComponentProgression => "part1-p0-13-high-component-progression",
@@ -102,7 +94,6 @@ impl DecodeRoute {
             Self::OwnedBaseline => "owned-baseline",
             Self::HtLossyPartial => "ht-lossy-partial",
             Self::HtReducedRoi => "ht-reduced-roi",
-            Self::HtCodestreamComponentZero => "ht-codestream-component-zero",
             Self::Part1P0_08HeterogeneousReversible => "part1-p0-08-heterogeneous-reversible",
             Self::Part1P0_07ProgressionChange => "part1-p0-07-progression-change",
             Self::Part1ReducedReversibleMct => "part1-reduced-reversible-mct",
@@ -370,8 +361,6 @@ mod route_name_tests {
             Jp2Presentation,
             Jp2HighPrecisionGreyscale,
             Jp2Sycc420,
-            HtHighComponent,
-            HtNativeComponentGrid,
             HtLossyFull,
             HtLosslessNative,
             Part1P0_13HighComponentProgression,
@@ -379,7 +368,6 @@ mod route_name_tests {
             OwnedBaseline,
             HtLossyPartial,
             HtReducedRoi,
-            HtCodestreamComponentZero,
             Part1P0_08HeterogeneousReversible,
             Part1P0_07ProgressionChange,
             Part1ReducedReversibleMct,

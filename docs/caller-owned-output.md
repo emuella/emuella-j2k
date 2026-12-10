@@ -110,10 +110,10 @@ above is deliberately scoped to this example.
 When the selected components differ in precision, signedness or sampling,
 size a planar target from per-component descriptors instead of the shape.
 `decode_component_info` returns the full-image descriptors for a planar
-`DecodeMode::Components` request that the general Part 1 path, a native
-HTJ2K component grid or the
-[subsampled native-grid route](decoding-profiles.md#subsampled-full-native-grids)
-serves, and `decode_partial_component_info` returns
+`DecodeMode::Components` request that the general Part 1 path serves,
+including the
+[subsampled full native grids](decoding-profiles.md#subsampled-full-native-grids)
+and component zero of the native HTJ2K component grid, and `decode_partial_component_info` returns
 those of a partial request. Each descriptor gives that plane's width, height
 and sample format; build each `PlaneMut` from its own descriptor and keep
 `ImageViewMut::Planar::info` equal to the shape's reference description.
@@ -121,7 +121,8 @@ Each plane is checked against its descriptor before any sample is written.
 `decode_component_info` returns `Unsupported` with `ComponentLayout` for
 interleaved and rendered requests, and for component requests that another
 profile serves. Each of those profiles returns planes with the dimensions and
-format that the shape reports. The P0.10 and high-component native routes
+format that the shape reports. The P0.10 route and the
+[high-component admission](decoding-profiles.md#high-component-native-output)
 return transformed component zero alone, so their one plane is component
 zero's own grid as the shape reports it, even where the image's other
 components are sampled on a different grid.
