@@ -49,8 +49,6 @@ pub enum DecodeRoute {
     /// The native lossy HTJ2K unsigned 16-bit greyscale spatial and reduced
     /// partial routes.
     HtLossyPartial,
-    /// The reduced HTJ2K heterogeneous ROI component.
-    HtReducedRoi,
     /// The Part 1 P0.08 heterogeneous reversible reduced route.
     Part1P0_08HeterogeneousReversible,
     /// The Part 1 P0.07 progression-change window route.
@@ -93,7 +91,6 @@ impl DecodeRoute {
             Self::Part1P0_10SubsampledReversibleMct => "part1-p0-10-subsampled-reversible-mct",
             Self::OwnedBaseline => "owned-baseline",
             Self::HtLossyPartial => "ht-lossy-partial",
-            Self::HtReducedRoi => "ht-reduced-roi",
             Self::Part1P0_08HeterogeneousReversible => "part1-p0-08-heterogeneous-reversible",
             Self::Part1P0_07ProgressionChange => "part1-p0-07-progression-change",
             Self::Part1ReducedReversibleMct => "part1-reduced-reversible-mct",
@@ -367,7 +364,6 @@ mod route_name_tests {
             Part1P0_10SubsampledReversibleMct,
             OwnedBaseline,
             HtLossyPartial,
-            HtReducedRoi,
             Part1P0_08HeterogeneousReversible,
             Part1P0_07ProgressionChange,
             Part1ReducedReversibleMct,

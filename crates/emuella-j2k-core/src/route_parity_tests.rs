@@ -2287,33 +2287,41 @@ fn domain_adapter_damaged_data_is_never_answered_in_the_image_domain() {
     assert!(admitted_and_refused >= 2, "{admitted_and_refused}");
 }
 
-/// R15's reduced ROI branch reconstructs region-of-interest coefficients
-/// with a zero reconstruction parameter where the general path uses one
-/// half, both values the decoder may choose (ISO/IEC 15444-1:2024 E.1.1.2,
-/// PDF page 130), so its samples differ in both domains.
+/// R15's reduced ROI branch, retired under settled decision 11 of the
+/// bounded-route retirement programme. It reconstructed region-of-interest
+/// coefficients with a zero reconstruction parameter where the general path
+/// uses one half, both values the decoder may choose (ISO/IEC 15444-1:2024
+/// E.1.1.2, PDF page 130). The general path serves its request in both
+/// component domains; its output is pinned by its digests. The branch's
+/// output, recorded before it was deleted, differed only in its samples: its
+/// `ImageInfo` and component descriptors are the general path's. The codestream
+/// crate's reduced ROI oracle test shows that the sample difference is wholly
+/// the reconstruction parameter.
 #[test]
-fn ht_reduced_roi_branch_differs_from_the_general_path_in_reconstruction() {
+fn retired_ht_reduced_roi_output_differs_only_in_its_samples() {
+    const RETIRED_BRANCH: [&str; 3] = [
+        "ea536c40dae1e976b11659a9256ef935de1c590614fa22e120b8b343e2e0b42a",
+        "0bfee68305e9cc809e6b74debc786e384eb854fa30a9cc0d885dd9949d550d61",
+        "3a1ebd3b9dce365e9e59b0771c586fa523f4960d46b1f37bf8c3bc4cfa16f99d",
+    ];
+    const GENERAL_SAMPLES: &str =
+        "a14034438255908feafb6c093dd806fdc2020571b966edef402e6fc78383f75c";
     let input = codestream::encode_htj2k_reduced_roi_test_fixture(65, 97).unwrap();
-    let request = reduced(3);
-    let image = routed_partial(&input, &request, DecodeRoute::HtReducedRoi);
-    assert_eq!(
-        partial_domains(&input, &request, &image),
-        [SAMPLES_DIFFER, SAMPLES_DIFFER]
-    );
-    // The ROI reconstruction difference: 115 of the 117 12-bit samples
-    // differ, by at most 132.
-    assert_eq!(image.info.sample_format.bits_per_sample, 12);
     for domain in [ComponentDomain::Image, ComponentDomain::Codestream] {
-        let general = general_partial(&input, &request, domain).unwrap();
+        let request = reduced(3).with_component_domain(domain);
+        let image = routed_partial(&input, &request, DecodeRoute::GeneralPart1);
         assert_eq!(
-            sample_difference(&image, &general),
-            (115, 132),
-            "{domain:?}"
+            output_digests(&image),
+            [GENERAL_SAMPLES, RETIRED_BRANCH[1], RETIRED_BRANCH[2]],
+            "{request:?}"
         );
+        assert_eq!(
+            partial_domains(&input, &request, &image),
+            [EQUAL, EQUAL],
+            "{request:?}"
+        );
+        assert_partial_descriptions(&input, &request, &image);
     }
-    assert_partial_descriptions(&input, &request, &image);
-
-    // Neighbour: one fewer discarded level.
     assert_partial_neighbour_on_general_path(&input, &reduced(2));
 }
 

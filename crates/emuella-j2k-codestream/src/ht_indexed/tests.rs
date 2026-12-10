@@ -683,7 +683,6 @@ fn full_depth_tile(
         coding_style: uniform_effective_coding_style(&parsed).unwrap(),
         candidate: metadata.candidate,
         codestream: parsed,
-        reconstruction: Htj2kReducedComponentReconstruction::IrreversibleFullImage,
         tile_rect,
         contributions,
         request: Htj2kReducedComponentDecodeRequest {

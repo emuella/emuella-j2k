@@ -372,23 +372,17 @@ Inspection still walks every packet of these envelopes.
 
 ### Heterogeneous reduced ROI component
 
-A separate heterogeneous reduced ROI route qualifies locked P0.06 HTONLY.
-It selects planar native component zero at reduction three, from a zero-origin
-single tile/part with four independently signed or unsigned 8–16-bit components
-sampled 1×1, 2×1, 1×2 and 2×2. Effective main COD/COC has six levels, 9/7
-for components zero through two and 5/3 for three, 64×64 HTONLY blocks, one
-through four RPCL layers, no MCT or inline SOP/EPH, and explicit square
-128/256 precincts. Main QCD/QCC resolves scalar-expounded zero through two
-and reversible three, with positive exponents and at most 30 ROI-extended
-magnitude bits. Exactly one component-zero main RGN and one tile RGN have
-shifts 1–15; the tile overrides the main and its effective shift must be 1–9.
-Every component's packets are validated; only zero through resolution three
-is reconstructed. ROI magnitudes are restored before dequantisation and 9/7
-synthesis, preserving the native precision and signedness. The 16 Mi-sample
-reference-plane preflight applies before packet preparation. Full-image decode,
-other selections/reductions, region/tile/layer requests, additional tile
-overrides, POC, relocation, HTMIX and JPH/rendered output remain unsupported
-on this native route.
+The general Part 1 path decodes the reduced component-zero request of the
+locked P0.06 HTONLY point, with its four sampled components in one RPCL tile,
+a component-zero Maxshift ROI whose tile RGN overrides the main one, and
+reduction three, as it decodes any reduced request. It reconstructs the
+restored ROI coefficients with the reconstruction parameter one half, as it
+does every other coefficient (ISO/IEC 15444-1:2024 E.1.1.2, physical page
+130, retrieval `34e5d1639b9f121807e620c001893ca9d2c8f977`). The retired `ht-reduced-roi` branch that once served
+the request used zero for the ROI coefficients, so the samples changed while
+`ImageInfo` and the component descriptors did not
+([retired bounded routes](#retired-bounded-routes)). Inspection still walks
+every packet of the envelope.
 
 ## Retired bounded routes
 
@@ -399,11 +393,15 @@ point and fixture the route served
 notes record each retired route and every request whose outcome changed. A
 request that still fails may report a different `Unsupported` feature or
 detail; that is not a breaking change. A request that the retired route
-refused may now succeed on the general path.
+refused may now succeed on the general path. One retired route returned
+different samples: `ht-reduced-roi`, whose samples differ from the general
+path's only in a reconstruction parameter that the decoder may choose, and
+whose point the general path passes within its limits.
 
 | Retired route | Points it served | Changed outcomes |
 |---|---|---|
 | `ht-roi-window` (HT ROI and tile windows) | DS0 Class 0 P0.03, P0.07, P0.15 | A window of these envelopes that crosses the edge of tile zero was already served by the general path. A window inside tile zero of a codestream with a malformed packet in another tile now decodes, because the general path reads the packets of only the tiles a window intersects; the retired route walked every tile and refused it. A request that reads the malformed packet still fails. One such packet lacks the EPH marker that its COD requires (ISO/IEC 15444-1:2024, Table A.13 and A.8.2, PDF pages 47 and 61, retrieval revision `34e5d1639b9f121807e620c001893ca9d2c8f977`), so the codestream is invalid, yet a window that does not read the packet decodes; the window's samples equal those of the unmutated codestream. |
 | `ht-reduced-heterogeneous-reversible`, `ht-reduced-scalar-derived` and `ht-reduced-two-level-irreversible` (R15 reduced component branches) | DS0 Class 0 P0.08, P0.05 and P0.09 | A codestream inside these envelopes whose headers are valid but whose packet data is damaged now has its description returned by `decode_partial_info` and `decode_partial_component_info`, because the general path describes a request from its headers; the retired branches walked every packet first and refused it. Decoding it still fails without touching caller storage. A request outside the envelopes that the retired branches refused as unsupported may report a different `Unsupported` feature or detail. |
 | `ht-reduced-six-level-irreversible-mct` and `ht-reduced-two-level-reversible-mct` (R15 transformed component branches) | DS0 Class 0 P0.04 and P0.14 | None. Their admission predicates are kept, and the domain adapter, route `general-part1-domain-adapter`, returns the same output in both component domains. |
+| `ht-reduced-roi` (R15 reduced ROI branch) | DS0 Class 0 P0.06 | Its request returns different samples with the same `ImageInfo` and component descriptors. The branch reconstructed ROI coefficients with the reconstruction parameter zero and the general path uses one half, both permitted (ISO/IEC 15444-1:2024 E.1.1.2, equation E-6, PDF page 130, retrieval `34e5d1639b9f121807e620c001893ca9d2c8f977`). Against the Part 4 reference, P0.06 now compares at peak error 28 and MSE 46.6543, where the branch gave 27 and 50.1348; the limits are 109 and 743. A codestream inside the envelope whose headers are valid but whose packet data is damaged now has its description returned by `decode_partial_info` and `decode_partial_component_info`; decoding it still fails without touching caller storage. |
 | `ht-high-component`, `ht-native-component-grid` and `ht-codestream-component-zero` (R5, R6 and R16) | DS0 Class 0 P0.02, P0.10 and P0.13; DS0 Class 1 P0.02 component 0 | No request changes between success and refusal. The admission predicates of R5 and of R6's three-component shape are kept, and the domain adapter, route `general-part1-domain-adapter`, returns the same output for the full and partial requests that R5, R6 and R16 answered; the general Part 1 path serves R6's single-component shape. `decode_component_info` keeps R5's refusal. A request of an admitted shape whose HT cleanup data is damaged so that its suffix length is out of bounds, which these routes refused as an `Unsupported` code-block segment layout, is now refused as `InvalidInput`; through `decode_htj2k_with_workspace` the single-component grid had given the `Unsupported` refusal where `decode` already gave `InvalidInput`. Caller storage stays unwritten. |

@@ -55,7 +55,6 @@ DECODE_ROUTES = frozenset(
         "part1-p0-10-subsampled-reversible-mct",
         "owned-baseline",
         "ht-lossy-partial",
-        "ht-reduced-roi",
         "part1-p0-08-heterogeneous-reversible",
         "part1-p0-07-progression-change",
         "part1-reduced-reversible-mct",

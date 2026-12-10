@@ -1446,7 +1446,7 @@ mod htj2k_reduced_component_tests {
                     codestream::encode_htj2k_reduced_roi_test_fixture(65, 97).unwrap(),
                     3,
                 ),
-                DecodeRoute::HtReducedRoi,
+                DecodeRoute::GeneralPart1,
             ),
             (
                 reduced(
@@ -2203,7 +2203,9 @@ mod htj2k_reduced_component_tests {
         let mut jph = Vec::new();
         write_jph_encode_output(metadata.image.as_ref().unwrap(), &input, &mut jph).unwrap();
         rejected.push(jph);
-        for bytes in refused_by_general_part1_partial(rejected, &request, &[1, 5], &[2]) {
+        // The general Part 1 path describes the codestream with a damaged
+        // late packet from its headers and refuses its decode atomically.
+        for bytes in refused_by_general_part1_partial(rejected, &request, &[1, 5], &[2, 3]) {
             assert!(decode_partial_info(&bytes, &request).is_err());
             assert!(decode_partial_component_info(&bytes, &request).is_err());
             assert!(decode_partial(&bytes, &request).is_err());
@@ -12998,14 +13000,12 @@ fn decode_owned_htj2k_reduced_component(
 }
 
 /// The route of a reduced HTJ2K component plan: the lossy encoder's reduced
-/// output belongs to the lossy partial route and the ROI plan to the reduced
-/// ROI route.
+/// output belongs to the lossy partial route.
 #[cfg(feature = "std")]
 fn htj2k_reduced_component_route(branch: codestream::Htj2kReducedComponentBranch) -> DecodeRoute {
     use codestream::Htj2kReducedComponentBranch as Branch;
     match branch {
         Branch::LossyReduced => DecodeRoute::HtLossyPartial,
-        Branch::Roi => DecodeRoute::HtReducedRoi,
     }
 }
 
