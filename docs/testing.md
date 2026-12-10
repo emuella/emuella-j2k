@@ -681,8 +681,8 @@ decoded pixel payloads are neither persisted nor printed. The route is the
 `DecodeRoute::name` that `emuella_j2k_core::decode_partial_with_route` reports
 for a request the partial decoder serves, or that
 `emuella_j2k_core::decode_with_route` reports for a full decode: one stable
-lowercase name for each bounded route, such as `owned-baseline`,
-`ht-lossy-partial` or `jp2-presentation`, `general-part1` for
+lowercase name for each bounded route, such as `owned-baseline` or
+`ht-lossy-partial`, `general-part1` for
 the general Part 1 path, and `general-part1-domain-adapter` for the domain
 adapter. The runner refuses a name the
 decoder does not define, and its self-test requires its list to equal the
@@ -1460,7 +1460,7 @@ admission predicate sends the request to the general path with
 
 | Route | Part 4 points | Equality with the general path | Resources | Difference |
 |---|---|---|---|---|
-| R1 `jp2-presentation` | none | synthetic: equal to the general presentation, including the out-of-table palette refusal | no point | none |
+| R1 `jp2-presentation` (retired) | none | synthetic: equal to the general presentation, including the out-of-table palette refusal | no point | none |
 | R2 `jp2-high-precision-greyscale` (retired) | none | synthetic: equal to the general presentation | no point | none |
 | R3 `jp2-sycc-420` (retired) | Annex G JP2 file 3 | synthetic and corpus: equal; corpus bit-identical | within | none |
 | R5 `ht-high-component` (retired) | DS0 C0 P0.13, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refused `decode_component_info`, which the general path serves, and the adapter keeps that refusal |
@@ -1675,7 +1675,8 @@ changed answer: irreversible sYCC 4:2:0 files larger than one sample, which
 R3 admitted but failed with an internal invariant, now render.
 `htj2k_workspace_entry_points_still_decline_retired_high_precision_greyscale`
 pins that `decode_htj2k_with_workspace` still declines the greyscale files
-with `Ok(None)` and refuses their subsampled neighbour as before. On the full
+with `Ok(None)` and refuses their subsampled and irreversible neighbours as
+before. On the full
 local Layer 2 journey at catalogue `58011c9`, suite revision 25, every count
 again equals that of the retirement's base revision, as listed above, with an
 unchanged inspection table. Annex G JP2 file 3 moves to `general-part1` in

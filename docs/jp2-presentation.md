@@ -1,12 +1,14 @@
 # JP2 mapped presentation
 
-This page describes two rendered presentations of JP2 palette, component
-mapping and channel definition metadata: the bounded unsigned 8-bit route
-below, and the [general presentation](#general-presentation) that serves
-codestreams only the general Part 1 path decodes, in JP2 and JPH files.
+This page describes the rendered presentation of JP2 palette, component
+mapping and channel definition metadata: the bounded unsigned 8-bit profile
+below, and the [general presentation](#general-presentation) that renders it
+and serves codestreams only the general Part 1 path decodes, in JP2 and JPH
+files. The profile's own route, `jp2-presentation`, is retired
+([retired bounded routes](decoding-profiles.md#retired-bounded-routes)).
 
 Full `decode`, `decode_shape`, `decode_into` and `decode_into_with_workspace`
-accept a bounded unsigned 8-bit JP2 presentation in `DecodeMode::Rendered`.
+accept the bounded unsigned 8-bit JP2 presentation in `DecodeMode::Rendered`.
 Palette expansion, direct and palette component mappings, mixed mappings and
 channel definitions produce greyscale, RGB or straight RGBA samples. These are
 general metadata operations: source indices, palette columns and logical
@@ -53,9 +55,13 @@ Nonzero colour samples beneath alpha zero are retained. Rendered component
 descriptors use output order, the full unit-sampled image grid and
 `source_component: None`, including directly mapped channels.
 
-The crate-private `jp2_presentation::Plan` borrows palette bytes and holds the
-resolved source/column/role assignments. Inspection support, shape discovery and
-owned decoding use the same admission logic. `Metadata::image` retains its
+The crate-private `jp2_presentation` module keeps the profile's admission,
+which resolves the source, column and role assignments. Inspection support,
+the rendered-projection refusals and the expanded-output bound use it. A
+rendered request that it admits goes to the general presentation at the
+retired route's place in route order, so shape discovery, owned and
+caller-owned decoding share one resolution, and `decode_with_route` reports
+`DecodeRoute::GeneralPart1`. `Metadata::image` retains its
 existing native header summary, including native component count; use
 `decode_shape` for the resolved rendered count and colour model. Its
 `colour_channels` and `output_components` include alpha for RGBA, consistently
@@ -98,7 +104,7 @@ condition. Native access remains available; caller bytes are unchanged.
 ICC, sYCC with optional presentation, premultiplied or colour-specific alpha,
 unknown/unassociated channel semantics, additional mapped channels, higher
 precision, resampling, registration, rendered partial/reduced output,
-JPH/HT presentation and multiple codestreams remain outside this route.
+JPH/HT presentation and multiple codestreams remain outside this profile.
 Additional colour descriptions are conservatively unsupported; the first
 `colr` is never replaced by a later supported description. Unused palette
 columns also remain subject to the U8 table restriction. The JPH/HT and
@@ -116,8 +122,10 @@ Annex D) whose codestream the [general Part 1 path](general-part1-decode.md)
 admits. A JP2 file may carry a Part 1 or an HTJ2K codestream; a JPH file
 carries an HTJ2K codestream (D.5). `decode_with_route` reports
 `DecodeRoute::GeneralPart1`. The established routes, their admission and their
-outputs are unchanged, and the bounded route above and the native HTJ2K routes
-keep every input they admit. `decode`, `decode_shape`, `decode_into` and
+outputs are unchanged, and the native HTJ2K routes keep every input they
+admit. The bounded profile above renders here with the samples, `ImageInfo`,
+component descriptors and caller-owned output that its retired route
+returned. `decode`, `decode_shape`, `decode_into` and
 `decode_into_with_workspace` share one resolution, and inspection reports
 `Supported` for a JP2 or JPH file that only this presentation renders.
 
@@ -409,9 +417,9 @@ raw component counts, subsampling, output limits, out-of-table indices and
 truncated input, with shape, both layouts and caller-owned output for each
 rendered case. The `restricted_icc` module's unit tests check the profile
 reader's refusals, each curve form, the power function and the sRGB
-encoding. The bounded route's vectors in
-`crates/emuella-j2k-test-support/tests/jp2_presentation.rs` also check its
-neighbours that the general presentation now renders.
+encoding. The bounded profile's vectors in
+`crates/emuella-j2k-test-support/tests/jp2_presentation.rs` check the
+general presentation on that profile and on its neighbours.
 
 `crates/emuella-j2k-test-support/tests/jp2_presentation.rs` supplies independently
 stated native planes and display vectors. Its varied packets use the authored

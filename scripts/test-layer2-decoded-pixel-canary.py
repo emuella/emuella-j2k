@@ -407,7 +407,7 @@ class WorkerTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         # Each `DecodeRoute::name` arm maps a variant to its record name.
         names = set(re.findall(r'=>\s*\{?\s*"([a-z0-9-]+)"', source))
-        self.assertEqual(len(names), 9)
+        self.assertEqual(len(names), 8)
         self.assertEqual(runner.DECODE_ROUTES, names)
         record = (
             "component=0 route={} width=2 height=2 samples=4 "
@@ -417,7 +417,12 @@ class WorkerTests(unittest.TestCase):
         for name in sorted(names):
             result = runner.parse_worker_output(record.format(name), comparison_case())
             self.assertEqual(result.route, name)
-        for retired in ("profile-scoped", "partial-profile-scoped", "algorithmic-htj2k"):
+        for retired in (
+            "profile-scoped",
+            "partial-profile-scoped",
+            "algorithmic-htj2k",
+            "jp2-presentation",
+        ):
             with self.assertRaisesRegex(runner.RunnerError, "unknown decode route"):
                 runner.parse_worker_output(record.format(retired), comparison_case())
 

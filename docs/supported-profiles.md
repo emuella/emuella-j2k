@@ -23,7 +23,7 @@ inspection; see [JPH inspection](decoding-profiles.md#jph-inspection) and the
 |---|---|---|
 | Classic Part 1 raw J2K or JP2, selected full-image requests | Rendered greyscale/RGB or native components, according to format and admission; component zero of the Profile-0 P0.10 and P0.13 shapes before the inverse component transformation, through the general Part 1 path's domain adapter | [Native planes](native-planes.md), [precision](part1-precision.md), [decoder profiles](decoding-profiles.md) |
 | Other raw classic Part 1 J2K inside the general envelope (any tile grid, tile-parts, origin and sampling, 1- to 32-bit precision, reversible 5/3 or irreversible 9/7 with RCT or ICT, main- and tile-header COD/COC/QCD/QCC/POC, PPM/PPT, any progression, precincts, layers, SOP/EPH, code-block style) | Full-image native components, and native components of the whole image, a region or a tile at full or reduced resolution, with an optional quality-layer limit, through `decode_partial`, in the image or codestream component domain; reduced component zero of the Profile-0 P0.04 and P0.14 shapes before the inverse component transformation, through the domain adapter | [General Part 1 component decode](decoding-profiles.md#general-part-1-component-decode), [design](general-part1-decode.md) |
-| JP2 with selected palette, mapping, channel order or straight alpha | Full rendered U8 greyscale, RGB or RGBA in either layout | [JP2 presentation](jp2-presentation.md) |
+| JP2 with selected palette, mapping, channel order or straight alpha | Full rendered U8 greyscale, RGB or RGBA in either layout, through the general presentation | [JP2 presentation](jp2-presentation.md) |
 | JP2 or JPH whose codestream is inside the general envelope, with enumerated greyscale, sRGB or sYCC colour or a restricted ICC (`METH` 2) Monochrome or Three-Component Matrix-Based input or display profile, after the established routes decline | Full-image rendered greyscale, RGB or RGBA through `decode`, each channel at its own precision; sYCC and restricted ICC colour converted to sRGB at the widest colour channel's precision; other ICC profiles and malformed profiles stay `Unsupported` | [General presentation](jp2-presentation.md#general-presentation), [restricted ICC](jp2-presentation.md#restricted-icc) |
 | JP2 with direct unsigned 8-bit sYCC 4:2:0, a rendered region | `decode_rendered_partial` of a full-resolution rectangle, reversible 5/3 only | [sYCC rendered partial](architecture.md#bounded-sycc-rendered-partial-projection) |
 | Classic Part 1 positioned source with selected regions, including a bounded reversible MCT route | Requested native components with their source geometry; no general rendered region promise | [Decoder profiles](decoding-profiles.md#classic-part-1-regional-output-with-reversible-mct), [source index](part1-source-index.md) |
@@ -35,7 +35,7 @@ inspection; see [JPH inspection](decoding-profiles.md#jph-inspection) and the
 Native components are codestream samples, not necessarily display channels.
 `ImageInfo` describes the reference image; component descriptors carry native
 sampling and origin where they differ. `DecodeMode::Rendered` may apply a
-bounded JP2 presentation, while `DecodeMode::Components` preserves native
+JP2 presentation, while `DecodeMode::Components` preserves native
 component meaning. A successful selected component request does not imply
 all-component, full-image, rendered, interleaved, JPH or another reduction
 request. [Exact decoder profiles](decoding-profiles.md) state those neighbours.

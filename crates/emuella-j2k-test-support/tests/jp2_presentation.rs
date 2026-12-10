@@ -1,4 +1,5 @@
-//! Independent display vectors for the bounded JP2 presentation contract.
+//! Independent display vectors for the bounded JP2 presentation profile,
+//! which the general presentation renders.
 use emuella_j2k_container as container;
 use emuella_j2k_core::*;
 use emuella_j2k_test_support::native_planes::{
@@ -176,7 +177,7 @@ fn check(input: &[u8], native: &[Vec<u8>], displayed: &[Vec<u8>], model: ColorMo
             expected.info
         );
         let (image, route) = decode_with_route(input, &options).unwrap();
-        assert_eq!(route, DecodeRoute::Jp2Presentation);
+        assert_eq!(route, DecodeRoute::GeneralPart1);
         assert_eq!(image.info, expected.info);
         assert_eq!(image.data, expected.data);
         assert_eq!(image.component_info.len(), displayed.len());

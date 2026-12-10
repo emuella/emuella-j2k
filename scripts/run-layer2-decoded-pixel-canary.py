@@ -46,7 +46,6 @@ MAXIMUM_RESOLUTION_REDUCTION = 5
 # name per `DecodeRoute` of emuella-j2k-core.
 DECODE_ROUTES = frozenset(
     {
-        "jp2-presentation",
         "ht-lossy-full",
         "ht-lossless-native",
         "owned-baseline",

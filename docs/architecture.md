@@ -657,10 +657,11 @@ behaviour unless they interrupt a required sequence.
 This admission establishes container and codestream consistency only. It does
 not produce presentation pixels or select palette application, component
 mapping, channel or alpha interpretation, ICC transforms, colour conversion,
-resampling, resolution handling or multiple-codestream composition. The separate [bounded mapped JP2 route](jp2-presentation.md) resolves palette,
-mapping, channel order and straight alpha through one shared plan after this
-admission. Its U8 zero-decomposition profile stages native reconstruction and
-projection before caller publication, with a separate expanded-output bound.
+resampling, resolution handling or multiple-codestream composition. The
+separate [bounded mapped JP2 profile](jp2-presentation.md) admits palette,
+mapping, channel order and straight alpha after this admission, and the
+general presentation renders it, staging reconstruction and projection before
+caller publication, with a separate expanded-output bound.
 Unimplemented presentation metadata is reported by support classification
 without making an otherwise well-formed container invalid. Signed resulting
 grey/sRGB channels in optional mapping/channel definitions are invalid; the
@@ -669,7 +670,7 @@ decode may still expose admitted raw codestream planes and applies no
 presentation transform. Component output metadata is inferred from the raw
 selection: all one- and three-component outputs are labelled grayscale and RGB
 respectively, while other counts and explicit subsets remain unknown. JP2
-colour metadata does not alter that inference. The bounded mapped route and
+colour metadata does not alter that inference. The bounded mapped profile and
 the separate direct greyscale and sYCC profiles above have their own admission
 predicates. Rendered requests outside those profiles fail closed for high-depth
 or signed samples, optional presentation, sYCC, ICC, vendor, reserved or

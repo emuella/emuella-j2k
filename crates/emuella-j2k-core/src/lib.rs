@@ -8063,9 +8063,7 @@ fn enforce_decode_limits(input: &[u8], metadata: &Metadata, options: &DecodeOpti
         DecodeMode::Components => OutputSampleMeasure::Native(&options.requested_components),
         DecodeMode::Rendered => match jp2_presentation::for_request(input, metadata, options) {
             Ok(plan) => OutputSampleMeasure::Rendered {
-                channels: plan.map_or(0, |plan| {
-                    plan.shape(options.target_layout).output_components
-                }),
+                channels: plan.map_or(0, |plan| plan.output_channels()),
             },
             // The established routes refuse such a request again, and the
             // general presentation, when it serves it, checks its own
@@ -8467,11 +8465,7 @@ fn decode_established_routes(
     mut timings: Option<&mut NativeDecodeTimings>,
     start: DecodeStart,
 ) -> Result<(Image, DecodeRoute)> {
-    if let Some(plan) = jp2_presentation::for_request(input, metadata, options)? {
-        return plan
-            .decode(options)
-            .map(|image| (image, DecodeRoute::Jp2Presentation));
-    }
+    jp2_presentation::hand_off_to_general_presentation(input, metadata, options)?;
     reject_unsupported_rendered_projection(input, metadata, options)?;
     reject_unsupported_part1_rendered_sampling(input, metadata, options)?;
     #[cfg(feature = "std")]
@@ -9020,21 +9014,18 @@ pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Ve
 /// the reference image that [`decode_shape`] describes. `None` for a request
 /// that another route serves. Of the routes before the owned baseline route
 /// in [`decode_established_routes`], those that can take such a request are
-/// checked in the same order: the JP2 presentation plan, then the domain
-/// adapter's kept admissions of the high-component HTJ2K shape and of
-/// classic Part 1 component zero (the retired P0.13 and P0.10 routes'
-/// predicates). The bounded JP2 routes serve rendered requests only, and the
-/// other algorithmic HTJ2K routes decode HTJ2K codestreams, which the owned
-/// baseline profile check excludes.
+/// checked in the same order: the domain adapter's kept admissions of the
+/// high-component HTJ2K shape and of classic Part 1 component zero (the
+/// retired P0.13 and P0.10 routes' predicates). The hand-off of the retired
+/// bounded JP2 presentation's admissions takes rendered requests only, and
+/// the other algorithmic HTJ2K routes decode HTJ2K codestreams, which the
+/// owned baseline profile check excludes.
 fn native_subsampled_component_info(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
 ) -> Result<Option<Vec<ComponentInfo>>> {
-    if options.mode != DecodeMode::Components
-        || options.target_layout != ComponentLayout::Planar
-        || jp2_presentation::for_request(input, metadata, options)?.is_some()
-    {
+    if options.mode != DecodeMode::Components || options.target_layout != ComponentLayout::Planar {
         return Ok(None);
     }
     #[cfg(feature = "std")]
@@ -9095,9 +9086,7 @@ fn established_decode_shape(
     general: &GeneralPart1Inspection,
 ) -> Result<DecodeShape> {
     let metadata = metadata.clone();
-    if let Some(plan) = jp2_presentation::for_request(input, &metadata, options)? {
-        return Ok(plan.shape(options.target_layout));
-    }
+    jp2_presentation::hand_off_to_general_presentation(input, &metadata, options)?;
     reject_unsupported_rendered_projection(input, &metadata, options)?;
     reject_unsupported_part1_rendered_sampling(input, &metadata, options)?;
 
@@ -9850,7 +9839,11 @@ fn reject_unsupported_rendered_projection_except(
 
 /// The direct unsigned 9- to 16-bit JP2 greyscale profile that the retired
 /// `jp2-high-precision-greyscale` route admitted. The general presentation
-/// renders it; only the HTJ2K workspace entry points still consult it.
+/// renders it; only the HTJ2K workspace entry points still consult it, to
+/// decline exactly this profile with `Ok(None)` as they did while the route
+/// existed. A weaker check would decline neighbours that those entry points
+/// refuse, such as the irreversible one: its container, sample format and
+/// component grid match the profile and only its coding does not.
 fn is_retired_high_precision_greyscale_profile(
     container: &container::Container,
     codestream_bytes: &[u8],
