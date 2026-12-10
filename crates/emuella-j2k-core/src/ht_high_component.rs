@@ -1,31 +1,23 @@
-//! Native high-component HT presentation before inverse RCT.
+//! The high-component HT admission. The retired high-component route served
+//! component zero before the inverse RCT; the domain adapter now serves each
+//! request that its admission predicate admits on the general Part 1 path.
 use super::*;
 
-pub(super) fn prepare<'a>(
-    input: &'a [u8],
-    options: &DecodeOptions,
-) -> Result<Option<codestream::PreparedHtj2kReducedComponentDecode<'a>>> {
+/// Whether the high-component admission admits a full-decode request.
+pub(super) fn admits(input: &[u8], options: &DecodeOptions) -> Result<bool> {
     if !input.starts_with(&[0xff, 0x4f]) || !is_p0_13_decode_request(options) {
-        return Ok(None);
+        return Ok(false);
     }
-    codestream::prepare_htj2k_high_component_decode(input).map_err(map_codestream_error)
+    codestream::admit_htj2k_high_component_decode(input).map_err(map_codestream_error)
 }
 
-pub(super) fn decode(
-    input: &[u8],
-    options: &DecodeOptions,
-    workspace: &mut Htj2kDecodeWorkspace,
-) -> Result<Option<Image>> {
-    let Some(prepared) = prepare(input, options)? else {
+/// Component zero before the inverse RCT, from the domain adapter, for a
+/// request that the high-component admission admits.
+pub(super) fn decode(input: &[u8], options: &DecodeOptions) -> Result<Option<Image>> {
+    if !admits(input, options)? {
         return Ok(None);
-    };
-    let decoded = codestream::decode_prepared_htj2k_reduced_component_owned_with_workspace(
-        &prepared,
-        &mut workspace.codestream,
-    )
-    .map_err(map_codestream_error)?;
-    let components = part1_component_info(input, &options.requested_components, None)?;
-    decoded_baseline_to_image_with_component_info(decoded, options, Some(components)).map(Some)
+    }
+    decode_component_zero_through_domain_adapter(input, options).map(Some)
 }
 
 pub(super) fn shape(
@@ -33,7 +25,7 @@ pub(super) fn shape(
     metadata: &Metadata,
     options: &DecodeOptions,
 ) -> Result<Option<DecodeShape>> {
-    if prepare(input, options)?.is_none() {
+    if !admits(input, options)? {
         return Ok(None);
     }
     let mut shape = decode_shape_from_metadata(metadata, options)?;
@@ -56,8 +48,8 @@ mod tests {
 
     /// Component zero before the inverse component transformation, with a
     /// one-layer limit that the fixtures' single layer leaves without
-    /// effect. Without the limit, the bounded `ht-codestream-component-zero`
-    /// route serves this request; with it, only the general path does.
+    /// effect. Without the limit, the domain adapter serves this request;
+    /// with it, the general path does.
     fn codestream_domain_request() -> PartialDecodeOptions {
         PartialDecodeOptions {
             components: ComponentSelection::Indices(vec![0]),
@@ -120,7 +112,11 @@ mod tests {
             )
             .unwrap();
             let (native, route) = crate::decode_with_route(&bytes, &request()).unwrap();
-            assert_eq!(route, crate::DecodeRoute::HtHighComponent, "{case:?}");
+            assert_eq!(
+                route,
+                crate::DecodeRoute::GeneralPart1DomainAdapter,
+                "{case:?}"
+            );
             // Bit-equal to the general path in the codestream domain.
             let (general, route) =
                 crate::decode_partial_with_route(&bytes, &codestream_domain_request()).unwrap();
@@ -199,7 +195,7 @@ mod tests {
                 ..PartialDecodeOptions::default()
             };
             // The general Part 1 path serves single-component partial
-            // requests that the native route declines.
+            // requests that the high-component admission declines.
             assert!(crate::general_part1_serves_partial(&bytes, &partial));
         }
         let mut served = Vec::new();
@@ -243,11 +239,11 @@ mod tests {
             jph
         };
         // Issue #191 is a component-domain difference, not a disagreement.
-        // The native route returns component zero before the inverse RCT,
+        // The domain adapter returns component zero before the inverse RCT,
         // in the codestream domain. Asked for that domain, the general path
         // returns the same samples bit for bit.
         let (native, route) = crate::decode_with_route(&bytes, &options).unwrap();
-        assert_eq!(route, crate::DecodeRoute::HtHighComponent);
+        assert_eq!(route, crate::DecodeRoute::GeneralPart1DomainAdapter);
         assert_eq!(native.data, ImageData::Planes(expected.clone()));
         let (general, route) =
             crate::decode_partial_with_route(&bytes, &codestream_domain_request()).unwrap();
@@ -263,7 +259,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(forced.data, native.data);
-        // In the image domain, after the inverse RCT, the native route serves
+        // In the image domain, after the inverse RCT, the domain adapter serves
         // raw codestreams only. The general path decodes the JPH wrapper in
         // component mode to the image-domain samples it gives for the raw
         // codestream.

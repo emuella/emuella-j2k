@@ -407,7 +407,7 @@ class WorkerTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         # Each `DecodeRoute::name` arm maps a variant to its record name.
         names = set(re.findall(r'=>\s*\{?\s*"([a-z0-9-]+)"', source))
-        self.assertEqual(len(names), 24)
+        self.assertEqual(len(names), 21)
         self.assertEqual(runner.DECODE_ROUTES, names)
         record = (
             "component=0 route={} width=2 height=2 samples=4 "
@@ -503,7 +503,7 @@ class WorkerTests(unittest.TestCase):
             runner.parse_worker_output(general, case, general_only=True).route,
             "general-part1",
         )
-        for bounded in ("owned-baseline", "part1-selective", "ht-high-component"):
+        for bounded in ("owned-baseline", "part1-selective", "ht-lossless-native"):
             self.assertEqual(
                 runner.parse_worker_output(record.format(bounded), case).route, bounded
             )

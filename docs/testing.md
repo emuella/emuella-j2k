@@ -301,7 +301,7 @@ conformance.
 | Selected HTONLY point | Qualified native output |
 |---|---|
 | P0.01, P0.11, P0.12, P0.16 | Existing bounded lossless component output |
-| P0.02 | Single subsampled component grid |
+| P0.02 | Single subsampled component grid, on the general Part 1 path |
 | P0.03, P0.15 | Full-resolution component-zero ROI window, on the general Part 1 path; the required choice alternative, not both alternatives |
 | P0.04 | Irreversible RLCP component zero, reduction three, before inverse ICT through the domain adapter |
 | P0.05 | Sampled scalar-derived PCRL component zero, reduction three, on the general Part 1 path |
@@ -309,8 +309,8 @@ conformance.
 | P0.07 | Tile-zero/component-zero window with effective tile progression, on the general Part 1 path |
 | P0.08 | Heterogeneous reversible CPRL component zero, reduction five, on the general Part 1 path |
 | P0.09 | Irreversible component zero, reduction two, on the general Part 1 path |
-| P0.10 | Subsampled multi-tile component zero before inverse RCT |
-| P0.13 | High-component native component zero before inverse RCT |
+| P0.10 | Subsampled multi-tile component zero before inverse RCT through the domain adapter |
+| P0.13 | High-component native component zero before inverse RCT through the domain adapter |
 | P0.14 | Reversible component zero, reduction two, before inverse RCT through the domain adapter |
 
 Each row retains the independently documented admission, resource, selection,
@@ -1444,13 +1444,13 @@ admission predicate sends the request to the general path with
 | R1 `jp2-presentation` | none | synthetic: equal to the general presentation, including the out-of-table palette refusal | no point | none |
 | R2 `jp2-high-precision-greyscale` | none | synthetic: equal to the general presentation | no point | none |
 | R3 `jp2-sycc-420` | Annex G JP2 file 3 | synthetic and corpus: equal; corpus bit-identical | within | none |
-| R5 `ht-high-component` | DS0 C0 P0.13, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refuses `decode_component_info`, which the general path serves |
-| R6 `ht-native-component-grid` | DS0 C0 P0.02; DS0 C1 P0.02 component 0; DS0 C0 P0.10, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter |
+| R5 `ht-high-component` (retired) | DS0 C0 P0.13, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refuses `decode_component_info`, which the general path serves |
+| R6 `ht-native-component-grid` (retired) | DS0 C0 P0.02; DS0 C1 P0.02 component 0; DS0 C0 P0.10, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter |
 | R9 `part1-p0-13-high-component-progression` | C0 P0.13, full component request | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refuses `decode_component_info` |
 | R10 `part1-p0-10-subsampled-reversible-mct` | C0 P0.10, full component request | samples and component descriptors equal in the codestream domain | within | `ImageInfo` and the shape describe the 64×64 native plane, where the general path describes the 256×256 reference grid; the adapter must also keep that shape. CS0 adapter; refuses `decode_component_info` |
 | R13 `ht-roi-window` (retired) | DS0 C0 P0.03, P0.07, P0.15 | synthetic and corpus: equal; corpus bit-identical | within | none |
 | R15 `ht-reduced-*` (six branches; all but `ht-reduced-roi` retired) | DS0 C0 P0.04, P0.05, P0.06, P0.08, P0.09, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the six-level and two-level MCT branches are served by the domain adapter |
-| R16 `ht-codestream-component-zero` | DS0 C0 P0.10 (R6 underneath), P0.13 (R5 underneath) | synthetic and corpus: equal; corpus bit-identical | within | none beyond R5 and R6 |
+| R16 `ht-codestream-component-zero` (retired) | DS0 C0 P0.10 (R6 underneath), P0.13 (R5 underneath) | synthetic and corpus: equal; corpus bit-identical | within | none beyond R5 and R6 |
 | R17 `part1-p0-08-heterogeneous-reversible` | C0 P0.08 | synthetic: equal descriptions, but every fixture sample is zero; corpus: bit-identical, peak 5 and MSE 2.6078 on both paths | within | none |
 | R18 `part1-p0-07-progression-change` | C0 P0.07 | synthetic and corpus: equal; corpus bit-identical | within | none |
 | R19 `part1-reduced-*` (four branches) | C0 P0.04, P0.05, P0.06, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the P0.14 and P0.04 branches need the CS0 adapter |
@@ -1512,6 +1512,40 @@ MSE. Only five DS0 Class 0 points change route: P0.04 and P0.14 to
 `general-part1-domain-adapter`, and P0.05, P0.08 and P0.09 to
 `general-part1`. With `--caller-owned-output`, DS0 Class 0 qualifies 18 of
 18.
+
+R5 `ht-high-component`, R6 `ht-native-component-grid` and R16
+`ht-codestream-component-zero` are retired. R5's admission predicate and that
+of R6's three-component shape are kept: the domain adapter serves the full
+component-zero requests they admit, and the partial codestream-domain
+requests that R16 answered with either route. R6's single-component shape has
+no component transformation, so the general path serves it.
+`retired_ht_high_component_outputs_are_reproduced` and
+`retired_ht_native_component_grid_outputs_are_reproduced` in
+`route_parity_tests.rs` pin the digests the routes returned on their
+precision, layout and grid fixtures, with equal descriptions and caller-owned
+output, and R16's partial answers. In `htj2k_workspace_fallback_tests.rs`,
+`former_high_component_shapes_are_served_by_the_workspace_api` and
+`former_native_component_grid_shapes_are_served_by_the_workspace_api` decode
+every former R5 and R6 shape through `decode_htj2k_with_workspace` against
+independently computed samples where the fixture provides them.
+`domain_adapter_refusal_is_never_answered_in_the_image_domain` injects a
+refusal into the adapter's general decode and shows that every request an
+adapter predicate admits, whole-image or partial, returns that refusal
+without writing caller storage, although the general path would answer the
+same request in the image domain;
+`domain_adapter_damaged_data_is_never_answered_in_the_image_domain` shows the
+same for damaged tile data and for a selected entropy failure after packet
+admission. `retired_ht_reduced_component_quantiser_mutations_keep_their_answers`
+and `heterogeneous_reduced_layer_counts_keep_their_answers` pin the general
+path's answers to the quantiser and layer-count mutations that the deleted
+R15 codestream tests held. On the full local Layer 2 journey at catalogue
+`58011c9`, suite revision 25, every count again equals that of the
+retirement's base revision, as listed above, with an unchanged inspection
+table. Every record keeps its verdict, peak error and MSE. Only four DS0
+records change route: Class 0 P0.10 and P0.13 to
+`general-part1-domain-adapter`, and Class 0 P0.02 and Class 1 P0.02
+component 0 to `general-part1`. With `--caller-owned-output`, DS0 Class 0
+qualifies 18 of 18.
 
 ### P0.06 ROI reconstruction
 

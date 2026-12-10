@@ -102,7 +102,7 @@ targets the same way.
 |---|---|---|
 | The general Part 1 path serves a selection whose components differ in precision or signedness, and a target plane takes the single sample format that the shape reports instead of its component's format | `Unsupported` with `ComponentLayout` | `InvalidParameter` naming `plane.sample_format` |
 | The general Part 1 path serves a selection with subsampled components, and a target plane for a subsampled component has the reference image's dimensions | `InvalidInput`, from the copy into the target | `InvalidParameter` naming `plane` |
-| The [subsampled native-grid route](decoding-profiles.md#subsampled-full-native-grids) serves the request, and a target plane has the reference image's dimensions instead of its component's | `InvalidInput` | `InvalidParameter` naming `plane` |
+| The request is for a [subsampled full native grid](decoding-profiles.md#subsampled-full-native-grids), and a target plane has the reference image's dimensions instead of its component's | `InvalidInput` | `InvalidParameter` naming `plane` |
 
 The change came with caller-owned output that follows component
 descriptors. Planar targets sized from `decode_component_info` are now

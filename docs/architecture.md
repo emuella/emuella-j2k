@@ -236,12 +236,16 @@ the classic coefficient-store limit, so every legal shift through 37 remains
 structurally checkable. Native shift and coefficient-width limits still apply
 afterwards; other packet permissions keep their existing bounds.
 All packet headers, lengths, magnitude declarations and
-HT-set signalling are validated before selected-plane retention. Discarded
-components are not entropy-decoded or reconstructed. Component zero reuses
-the prepared reversible executor with zero discarded levels and no inverse
-RCT. The full planar component-zero request and metadata shape share that
-plan; reconstruction completes in private storage before caller publication.
-General all-component inspection remains unsupported for this shape.
+HT-set signalling are validated before the request is admitted. This
+admission predicate is all that remains of the retired high-component route.
+A full planar component-zero request that it admits goes to the domain
+adapter, route `general-part1-domain-adapter`, which decodes it on the general
+Part 1 path with `before_component_transform` set: the general path returns
+component zero before the inverse RCT, with the samples, `ImageInfo` and shape
+that the retired route returned, and publishes to caller storage only after
+the decode succeeds. `decode_component_info` keeps the retired route's
+refusal for this shape, and general all-component inspection remains
+unsupported for it.
 
 This follows Part 1:2024 A.6.1–A.6.6 and B.12 (physical pages 46, 49–55,
 96 and 98–99), retrieval `34e5d1639b9f121807e620c001893ca9d2c8f977`;
@@ -343,8 +347,8 @@ fixtures are project-authored without protected payloads or standards expression
 
 ### Full native grids
 
-The full native component-grid route has its own prepared admission plan. It
-requires one unsigned 8-bit non-unit-sampled component, one tile and tile-part,
+The retired full native component-grid route keeps its prepared admission
+plan. It requires one unsigned 8-bit non-unit-sampled component, one tile and tile-part,
 three effective reversible 5/3 levels, one through six LRCP layers, one
 effective precinct per resolution and inline headers (including SOP/EPH).
 Main COD/COC and QCD/QCC resolve before block dimensions, transform and
@@ -352,20 +356,18 @@ coefficient-transfer guard bits are selected. Unused irreversible defaults do
 not change an effective reversible component into an irreversible one.
 
 Absolute SIZ endpoints determine the native plane. The 16 Mi-sample bound is
-checked before packet-state construction. Component origins aligned to eight
-samples preserve the existing low-pass-first phase through all three synthesis
-levels, including non-zero and odd reference-image origins. Other phases fail
-closed. The plan retains native dimensions alongside admitted contributions;
-the HT block coder receives a grid-neutral block candidate only after this
-ownership boundary. Reversible coefficient transfer and integer synthesis use
-the native dimensions, not the reference-image dimensions.
+checked before packet-state construction. The plan admits component origins
+aligned to eight samples, including non-zero and odd reference-image origins;
+other phases fail closed.
 
-The public route accepts only raw codestreams, component mode and planar all-
-or component-zero selection. Reference-image `ImageInfo`/`decode_shape` and
-native `ComponentInfo` remain distinct. Owned reconstruction completes before
-copying validated native rows into caller storage; row padding is untouched.
-No rendered resampling, JPH projection, MCT, multi-tile composition, ROI,
-tile-header overrides, reductions or layer limits are admitted. The existing
+The decode that reconstructed these planes is retired, and the general Part 1
+path decodes what the plan admits. The public
+request is still limited to raw codestreams, component mode and planar all-
+or component-zero selection, and other requests of an admitted shape keep
+their refusals. For the one-component shape the codestream and image domains
+coincide, so the general path serves the request directly, as route
+`general-part1`, with the reference-image `ImageInfo`/`decode_shape` and the
+native `ComponentInfo` that the retired route returned. The existing
 unit-sampled lossless and reduced classifiers retain their boundaries.
 
 A second shape uses this prepared grid mechanism for three matching unsigned
@@ -375,14 +377,13 @@ style and effective reversible quantisation, and one native precinct per
 component/resolution/tile. Every absolute tile-component origin must align to
 eight samples; image-edge clipping may produce smaller final tiles. Aggregate
 native component samples are bounded to 16 Mi before packet preparation.
-Tile payloads and admitted contributions remain paired in the prepared plan.
-Only component zero undergoes HT entropy decoding and inverse DWT; the checked
-native tile rectangles place its samples into a privately allocated image
-plane. The other components' packet grammar is still validated.
+The other components' packet grammar is validated during admission.
 
-This branch requires explicit planar component-zero selection and publishes
-the transformed codestream component before inverse RCT. It does not decode
-display RGB and then attempt to recover luminance after clipping. All-component
+This shape requires explicit planar component-zero selection. A request that
+it admits goes to the domain adapter, route `general-part1-domain-adapter`,
+which returns the transformed codestream component before inverse RCT from
+the general Part 1 path, as the retired route did. It does not decode display
+RGB and then attempt to recover luminance after clipping. All-component
 output, other selectors, rendered resampling, JPH, ROI, heterogeneous tile
 state, reductions and layer limits remain excluded. The original one-component
 shape is still single-tile and permits either all or component-zero selection.

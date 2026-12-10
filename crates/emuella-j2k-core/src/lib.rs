@@ -753,9 +753,10 @@ mod htj2k_codestream_component_zero_tests {
     }
 
     /// The codestream-domain partial request for component zero returns what
-    /// the full decoder's HTJ2K route returns for an explicit component-zero
-    /// selection, with agreeing descriptions and caller-owned output.
-    fn assert_served_as_full_component_zero(bytes: &[u8], full_route: DecodeRoute) -> Vec<bool> {
+    /// the full decode returns for an explicit component-zero selection, both
+    /// through the domain adapter, with agreeing descriptions and
+    /// caller-owned output.
+    fn assert_served_as_full_component_zero(bytes: &[u8]) -> Vec<bool> {
         assert!(component_domains_differ(bytes, &ComponentSelection::Indices(vec![0])).unwrap());
         let full = DecodeOptions {
             mode: DecodeMode::Components,
@@ -764,7 +765,7 @@ mod htj2k_codestream_component_zero_tests {
             ..DecodeOptions::default()
         };
         let (expected, route) = decode_with_route(bytes, &full).unwrap();
-        assert_eq!(route, full_route);
+        assert_eq!(route, DecodeRoute::GeneralPart1DomainAdapter);
         let options = codestream_component_zero();
         for options in [
             options.clone(),
@@ -773,7 +774,7 @@ mod htj2k_codestream_component_zero_tests {
                 .with_resolution(ResolutionLevel::Reduced { discard_levels: 0 }),
         ] {
             let (image, route) = decode_partial_with_route(bytes, &options).unwrap();
-            assert_eq!(route, DecodeRoute::HtCodestreamComponentZero);
+            assert_eq!(route, DecodeRoute::GeneralPart1DomainAdapter);
             assert_eq!(image, expected);
             assert_eq!(decode_partial_info(bytes, &options).unwrap(), expected.info);
             assert_eq!(
@@ -806,7 +807,7 @@ mod htj2k_codestream_component_zero_tests {
             assert_eq!(&actual[..row], expected);
             assert!(actual[row..].iter().all(|byte| *byte == 0x5a));
         }
-        // Every other codestream-domain shape stays outside this route. The
+        // Every other codestream-domain shape stays outside the adapter. The
         // general Part 1 path may serve it instead; the caller names which.
         [
             options.clone().with_components(ComponentSelection::All),
@@ -823,15 +824,12 @@ mod htj2k_codestream_component_zero_tests {
     }
 
     #[test]
-    fn native_mct_grid_serves_codestream_component_zero() {
+    fn native_mct_grid_admission_serves_codestream_component_zero() {
         let bytes = codestream::encode_htj2k_native_mct_grid_test_fixture((31, 23), (0, 0), (4, 3))
             .unwrap();
-        assert_eq!(
-            assert_served_as_full_component_zero(&bytes, DecodeRoute::HtNativeComponentGrid),
-            [false, true]
-        );
-        // The native routes refuse the image domain, so the general Part 1
-        // path serves it.
+        assert_eq!(assert_served_as_full_component_zero(&bytes), [false, true]);
+        // The native component-grid admission refuses the image domain, so
+        // the general Part 1 path serves it.
         let image_domain =
             codestream_component_zero().with_component_domain(ComponentDomain::Image);
         assert!(general_part1_serves_partial(&bytes, &image_domain));
@@ -897,12 +895,9 @@ mod htj2k_codestream_component_zero_tests {
     }
 
     #[test]
-    fn high_component_route_serves_codestream_component_zero() {
+    fn high_component_admission_serves_codestream_component_zero() {
         let bytes = codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap();
-        assert_eq!(
-            assert_served_as_full_component_zero(&bytes, DecodeRoute::HtHighComponent),
-            [false, true]
-        );
+        assert_eq!(assert_served_as_full_component_zero(&bytes), [false, true]);
         // Components the transformation does not couple coincide in both
         // domains.
         assert!(!component_domains_differ(&bytes, &ComponentSelection::Indices(vec![3])).unwrap());
@@ -2739,12 +2734,13 @@ mod htj2k_reduced_component_tests {
         }
     }
 
-    /// The codestream component-zero route mirrors only the full-decode
-    /// branches that return component zero before the inverse component
-    /// transformation: it declines inputs whose full decode neither mirrored
-    /// branch serves, such as the lossless HT branch's.
+    /// The codestream component-zero admission mirrors only the full-decode
+    /// admissions whose requests the domain adapter serves before the
+    /// inverse component transformation: it declines inputs whose full
+    /// decode neither mirrored admission admits, such as the lossless HT
+    /// branch's.
     #[test]
-    fn codestream_component_zero_route_declines_lossy_and_lossless_full_decodes() {
+    fn codestream_component_zero_admission_declines_lossy_and_lossless_full_decodes() {
         let mut request = PartialDecodeOptions {
             components: ComponentSelection::Indices(vec![0]),
             ..PartialDecodeOptions::default()
@@ -2777,12 +2773,8 @@ mod htj2k_reduced_component_tests {
         );
         for input in [lossless, lossy, fixture(), irreversible_fixture()] {
             // Neither mirrored branch serves the full decode.
-            assert!(ht_high_component::prepare(&input, &full).unwrap().is_none());
-            assert!(
-                ht_high_component::prepare(&input, &every_component)
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(!ht_high_component::admits(&input, &full).unwrap());
+            assert!(!ht_high_component::admits(&input, &every_component).unwrap());
             assert!(
                 codestream::prepare_htj2k_native_component_grid_decode(&input)
                     .unwrap()
@@ -8796,10 +8788,10 @@ fn general_part1_after_refusal(
 
 /// The general Part 1 admission of a raw HTJ2K component request that the
 /// native HTJ2K routes admitted at classification but refused as
-/// unsupported, or `None` when the request is not such a request or the
-/// general path refuses its codestream as well. Full-image requests serve
-/// such a request on the general path, as [`decode_general_part1`] decodes
-/// it.
+/// unsupported, or `None` when the request is not such a request, when the
+/// domain adapter admits it, or when the general path refuses its codestream
+/// as well. Full-image requests serve such a request on the general path, as
+/// [`decode_general_part1`] decodes it.
 fn htj2k_component_request_fallback(
     input: &[u8],
     metadata: &Metadata,
@@ -8811,6 +8803,15 @@ fn htj2k_component_request_fallback(
         || !general_part1_fallback(refusal)
         || !htj2k_kept_on_native_routes(metadata, general)
     {
+        return Ok(None);
+    }
+    // A request that the domain adapter admits is answered in the codestream
+    // domain or refused, never handed to the image domain.
+    #[cfg(feature = "std")]
+    if matches!(
+        htj2k_full_decode_adapter_admits(input, metadata, options, general),
+        Ok(true)
+    ) {
         return Ok(None);
     }
     let admitted =
@@ -8904,7 +8905,7 @@ fn decode_native_htj2k_with_workspace(
 ) -> Result<Option<Image>> {
     let native_component_grid =
         validate_htj2k_native_component_grid_request(input, metadata, options)?;
-    if let Some(image) = ht_high_component::decode(input, options, workspace)? {
+    if let Some(image) = ht_high_component::decode(input, options)? {
         return Ok(Some(image));
     }
     if native_component_grid.is_none()
@@ -11563,11 +11564,12 @@ fn decode_partial_routed(
     enforce_partial_decode_limits(input, options, DecodeMode::Components)?;
 
     #[cfg(feature = "std")]
-    let ht_refusal = match ht_partial_route(input, decode_partial_ht_routes(input, options))? {
-        HtPartialRoute::Served(routed) => return Ok(routed),
-        HtPartialRoute::Declined => None,
-        HtPartialRoute::Refused(refusal) => Some(refusal),
-    };
+    let ht_refusal =
+        match ht_partial_route(input, options, decode_partial_ht_routes(input, options))? {
+            HtPartialRoute::Served(routed) => return Ok(routed),
+            HtPartialRoute::Declined => None,
+            HtPartialRoute::Refused(refusal) => Some(refusal),
+        };
     #[cfg(not(feature = "std"))]
     let ht_refusal = None;
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
@@ -11605,13 +11607,24 @@ enum HtPartialRoute<T> {
 }
 
 /// Classify one outcome of the HTJ2K partial routes for `input`. A refusal
-/// of any other input, and every other error, ends the request as before.
+/// of any other input, a refusal of a request that the domain adapter
+/// admits, and every other error, end the request.
 #[cfg(feature = "std")]
-fn ht_partial_route<T>(input: &[u8], outcome: Result<Option<T>>) -> Result<HtPartialRoute<T>> {
+fn ht_partial_route<T>(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+    outcome: Result<Option<T>>,
+) -> Result<HtPartialRoute<T>> {
     match outcome {
         Ok(Some(served)) => Ok(HtPartialRoute::Served(served)),
         Ok(None) => Ok(HtPartialRoute::Declined),
-        Err(refusal) if general_part1_fallback(&refusal) && is_raw_htj2k_codestream(input) => {
+        // A request that the domain adapter admits is answered in the
+        // codestream domain or refused, never handed to the image domain.
+        Err(refusal)
+            if general_part1_fallback(&refusal)
+                && is_raw_htj2k_codestream(input)
+                && !matches!(htj2k_partial_adapter_admits(input, options), Ok(true)) =>
+        {
             Ok(HtPartialRoute::Refused(refusal))
         }
         Err(error) => Err(error),
@@ -11641,7 +11654,7 @@ fn decode_partial_ht_routes(
         return Ok(Some(routed));
     }
     if let Some(image) = decode_owned_htj2k_codestream_component_zero(input, options)? {
-        return Ok(Some((image, DecodeRoute::HtCodestreamComponentZero)));
+        return Ok(Some((image, DecodeRoute::GeneralPart1DomainAdapter)));
     }
     refuse_unrouted_lossy_ht_spatial_region(input, options)?;
     Ok(None)
@@ -12503,7 +12516,7 @@ pub fn decode_partial_component_info(
     }
     enforce_partial_decode_limits(input, options, DecodeMode::Components)?;
     #[cfg(feature = "std")]
-    match ht_partial_route(input, htj2k_partial_component_info(input, options))? {
+    match ht_partial_route(input, options, htj2k_partial_component_info(input, options))? {
         HtPartialRoute::Served(component_info) => return Ok(component_info),
         HtPartialRoute::Declined => {}
         // The same fallback as the decode.
@@ -12565,10 +12578,8 @@ fn htj2k_partial_component_info(
     if let Some(target) = prepare_htj2k_reduced_component_target(input, options)? {
         return Ok(Some(target.component_info().to_vec()));
     }
-    if let Some((_, _, component_info)) =
-        prepare_htj2k_codestream_component_zero_target(input, options)?
-    {
-        return Ok(Some(component_info));
+    if let Some((_, general)) = prepare_htj2k_codestream_component_zero_target(input, options)? {
+        return Ok(Some(general.plan.component_info));
     }
     refuse_unrouted_lossy_ht_spatial_region(input, options)?;
     Ok(None)
@@ -12877,11 +12888,13 @@ fn general_part1_domain_adapter(
     Ok((options, Box::new(GeneralPartialTarget { plan, metadata })))
 }
 
+/// The admission of the reduced HTJ2K component routes and of the retired
+/// route that the domain adapter now serves for them, in their order.
 #[cfg(feature = "std")]
-fn prepare_htj2k_reduced_component_target<'a>(
+fn htj2k_reduced_component_admission<'a>(
     input: &'a [u8],
     options: &PartialDecodeOptions,
-) -> Result<Option<HtReducedComponentTarget<'a>>> {
+) -> Result<Option<codestream::Htj2kReducedComponentAdmission<'a>>> {
     if !is_htj2k_reduced_component_request(options) || !input.starts_with(&[0xff, 0x4f]) {
         return Ok(None);
     }
@@ -12897,15 +12910,22 @@ fn prepare_htj2k_reduced_component_target<'a>(
             .map_err(map_codestream_error)?,
         _ => None,
     };
-    let admission = match lossy {
+    Ok(match lossy {
         Some(prepared) => Some(codestream::Htj2kReducedComponentAdmission::Native(
             Box::new(prepared),
         )),
         None if discard_levels == 1 => None,
         None => codestream::prepare_htj2k_reduced_component_decode(input, request)
             .map_err(map_codestream_error)?,
-    };
-    let prepared = match admission {
+    })
+}
+
+#[cfg(feature = "std")]
+fn prepare_htj2k_reduced_component_target<'a>(
+    input: &'a [u8],
+    options: &PartialDecodeOptions,
+) -> Result<Option<HtReducedComponentTarget<'a>>> {
+    let prepared = match htj2k_reduced_component_admission(input, options)? {
         None => return Ok(None),
         Some(codestream::Htj2kReducedComponentAdmission::CodestreamDomain) => {
             let (options, general) = general_part1_domain_adapter(input, options)?;
@@ -12953,8 +12973,7 @@ fn decode_owned_htj2k_reduced_component(
     let (prepared, component_info) = match prepare_htj2k_reduced_component_target(input, options)? {
         None => return Ok(None),
         Some(HtReducedComponentTarget::DomainAdapter(options, general)) => {
-            let GeneralPartialTarget { plan, metadata } = *general;
-            return decode_general_part1_plan(input, &metadata, plan, &options)
+            return decode_domain_adapter_plan(input, &options, general)
                 .map(|image| Some((image, DecodeRoute::GeneralPart1DomainAdapter)));
         }
         Some(HtReducedComponentTarget::Native(prepared, _, component_info)) => {
@@ -12979,13 +12998,12 @@ fn decode_owned_htj2k_reduced_component(
 }
 
 /// The route of a reduced HTJ2K component plan: the lossy encoder's reduced
-/// output belongs to the lossy partial route, the high-component plan to its
-/// own route, and the ROI plan to the reduced ROI route.
+/// output belongs to the lossy partial route and the ROI plan to the reduced
+/// ROI route.
 #[cfg(feature = "std")]
 fn htj2k_reduced_component_route(branch: codestream::Htj2kReducedComponentBranch) -> DecodeRoute {
     use codestream::Htj2kReducedComponentBranch as Branch;
     match branch {
-        Branch::HighComponent => DecodeRoute::HtHighComponent,
         Branch::LossyReduced => DecodeRoute::HtLossyPartial,
         Branch::Roi => DecodeRoute::HtReducedRoi,
     }
@@ -13007,22 +13025,20 @@ fn is_htj2k_codestream_component_zero_request(options: &PartialDecodeOptions) ->
         && options.target_layout == ComponentLayout::Planar
 }
 
-/// Codestream component zero of a raw HTJ2K codestream that signals the
-/// multiple component transformation, as the two full-decode HTJ2K routes
-/// that reconstruct component zero before the inverse transformation return
-/// it: the high-component native route and the native component grid with
-/// three transformed components. Part 4 Class 0 compares this component
-/// (ISO/IEC 15444-4:2024 B.2.3.1.2, page 25).
-///
-/// Returns the full-decode request that [`decode`] serves through that route,
-/// with its image and component descriptions.
+/// Whether a raw HTJ2K codestream-domain request for component zero is one
+/// that the two retired full-decode routes returning component zero before
+/// the inverse component transformation admitted, in their order: the
+/// high-component admission, then the native component grid with three
+/// transformed components. Part 4 Class 0 compares this component
+/// (ISO/IEC 15444-4:2024 B.2.3.1.2, page 25). The domain adapter serves
+/// each such request.
 #[cfg(feature = "std")]
-fn prepare_htj2k_codestream_component_zero_target(
+fn htj2k_codestream_component_zero_admits(
     input: &[u8],
     options: &PartialDecodeOptions,
-) -> Result<Option<(DecodeOptions, ImageInfo, Vec<ComponentInfo>)>> {
+) -> Result<bool> {
     if !is_htj2k_codestream_component_zero_request(options) || !input.starts_with(&[0xff, 0x4f]) {
-        return Ok(None);
+        return Ok(false);
     }
     let decode_options = DecodeOptions {
         mode: DecodeMode::Components,
@@ -13031,34 +13047,85 @@ fn prepare_htj2k_codestream_component_zero_target(
         limits: options.limits,
         ..DecodeOptions::default()
     };
-    // The order of decode_algorithmic_htj2k_with_workspace: the high-component
-    // route first, then the native component grid for supported inputs.
-    let component_info = if ht_high_component::prepare(input, &decode_options)?.is_some() {
-        part1_component_info(input, &decode_options.requested_components, None)?
-    } else {
-        let metadata = inspect(input, &InspectOptions::default())?;
-        if !matches!(metadata.support, SupportStatus::Supported)
-            || metadata.format != InputFormat::Htj2kCodestream
-        {
-            return Ok(None);
-        }
-        // Three native-grid components are the transformed ones; the grid
-        // route returns component zero before the inverse RCT.
-        if !codestream::prepare_htj2k_native_component_grid_decode(input)
-            .map_err(map_codestream_error)?
-            .is_some_and(|prepared| prepared.requires_component_zero_selection())
-        {
-            return Ok(None);
-        }
-        let Some(component_info) =
-            validate_htj2k_native_component_grid_request(input, &metadata, &decode_options)?
-        else {
-            return Ok(None);
-        };
-        component_info
+    if ht_high_component::admits(input, &decode_options)? {
+        return Ok(true);
+    }
+    let metadata = inspect(input, &InspectOptions::default())?;
+    if !matches!(metadata.support, SupportStatus::Supported)
+        || metadata.format != InputFormat::Htj2kCodestream
+    {
+        return Ok(false);
+    }
+    native_mct_component_grid_admits(input, &metadata, &decode_options)
+}
+
+/// Whether the native component-grid admission admits a full-decode request
+/// for component zero of three transformed components.
+#[cfg(feature = "std")]
+fn native_mct_component_grid_admits(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+) -> Result<bool> {
+    let Some(codestream_bytes) = primary_htj2k_codestream_bytes(input, metadata)? else {
+        return Ok(false);
     };
-    let info = decode_shape(input, &decode_options)?.image_info()?;
-    Ok(Some((decode_options, info, component_info)))
+    // The grid's own preparation decides first, so that an input outside the
+    // grid keeps the answer of the route that serves it.
+    if !codestream::prepare_htj2k_native_component_grid_decode(codestream_bytes)
+        .map_err(map_codestream_error)?
+        .is_some_and(|prepared| prepared.requires_component_zero_selection())
+    {
+        return Ok(false);
+    }
+    Ok(validate_htj2k_native_component_grid_request(input, metadata, options)?.is_some())
+}
+
+/// Whether the domain adapter serves a full-decode request, as
+/// [`decode_algorithmic_htj2k_with_workspace`] chooses: the high-component
+/// admission or the native component grid with three transformed components
+/// admits it.
+#[cfg(feature = "std")]
+fn htj2k_full_decode_adapter_admits(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: &GeneralPart1Inspection,
+) -> Result<bool> {
+    if ht_high_component::admits(input, options)? {
+        return Ok(true);
+    }
+    if !matches!(metadata.support, SupportStatus::Supported)
+        || general_part1_admitted_htj2k(metadata, general)
+        || general_part1_classified_wrapped_htj2k(metadata, general)
+    {
+        return Ok(false);
+    }
+    native_mct_component_grid_admits(input, metadata, options)
+}
+
+/// Whether the domain adapter serves a partial request: the codestream-domain
+/// admission of the reduced component routes or the codestream component
+/// zero admission admits it.
+#[cfg(feature = "std")]
+fn htj2k_partial_adapter_admits(input: &[u8], options: &PartialDecodeOptions) -> Result<bool> {
+    Ok(matches!(
+        htj2k_reduced_component_admission(input, options)?,
+        Some(codestream::Htj2kReducedComponentAdmission::CodestreamDomain)
+    ) || htj2k_codestream_component_zero_admits(input, options)?)
+}
+
+/// The domain adapter's codestream-domain request and general Part 1 plan for
+/// a request that [`htj2k_codestream_component_zero_admits`] admits.
+#[cfg(feature = "std")]
+fn prepare_htj2k_codestream_component_zero_target(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+) -> Result<Option<(PartialDecodeOptions, Box<GeneralPartialTarget>)>> {
+    if !htj2k_codestream_component_zero_admits(input, options)? {
+        return Ok(None);
+    }
+    general_part1_domain_adapter(input, options).map(Some)
 }
 
 #[cfg(feature = "std")]
@@ -13066,30 +13133,55 @@ fn decode_owned_htj2k_codestream_component_zero(
     input: &[u8],
     options: &PartialDecodeOptions,
 ) -> Result<Option<Image>> {
-    let Some((decode_options, _info, component_info)) =
-        prepare_htj2k_codestream_component_zero_target(input, options)?
+    let Some((options, general)) = prepare_htj2k_codestream_component_zero_target(input, options)?
     else {
         return Ok(None);
     };
-    // Decode through the branch that the target preparation chose, in the
-    // order of decode_algorithmic_htj2k_with_workspace, rather than through
-    // whichever HTJ2K branch the full decode reaches: only these two return
-    // component zero before the inverse RCT.
-    let mut workspace = Htj2kDecodeWorkspace::new();
-    if let Some(image) = ht_high_component::decode(input, &decode_options, &mut workspace)? {
-        return Ok(Some(image));
+    decode_domain_adapter_plan(input, &options, general).map(Some)
+}
+
+/// Component zero before the inverse component transformation, from the
+/// domain adapter, for a full-decode request that a retired route's
+/// admission predicate admits.
+#[cfg(feature = "std")]
+fn decode_component_zero_through_domain_adapter(
+    input: &[u8],
+    options: &DecodeOptions,
+) -> Result<Image> {
+    let request = PartialDecodeOptions {
+        components: options.requested_components.clone(),
+        component_domain: ComponentDomain::Codestream,
+        target_layout: options.target_layout,
+        limits: options.limits,
+        ..PartialDecodeOptions::default()
+    };
+    let (request, general) = general_part1_domain_adapter(input, &request)?;
+    decode_domain_adapter_plan(input, &request, general)
+}
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// Whether [`decode_domain_adapter_plan`] refuses as unsupported, so that
+    /// tests reach the callers' handling of a refused adapter decode.
+    static DOMAIN_ADAPTER_DECODE_REFUSES: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Decode the domain adapter's general Part 1 plan.
+#[cfg(feature = "std")]
+fn decode_domain_adapter_plan(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+    general: Box<GeneralPartialTarget>,
+) -> Result<Image> {
+    #[cfg(test)]
+    if DOMAIN_ADAPTER_DECODE_REFUSES.with(core::cell::Cell::get) {
+        return Err(unsupported(
+            UnsupportedFeature::PartialDecodeMode,
+            "injected domain adapter decode refusal",
+        ));
     }
-    let prepared = codestream::prepare_htj2k_native_component_grid_decode(input)
-        .map_err(map_codestream_error)?
-        .filter(|prepared| prepared.requires_component_zero_selection())
-        .ok_or_else(codestream_domain_refusal)?;
-    let decoded = codestream::decode_prepared_htj2k_native_component_grid_owned_with_workspace(
-        &prepared,
-        &mut workspace.codestream,
-    )
-    .map_err(map_codestream_error)?;
-    decoded_baseline_to_image_with_component_info(decoded, &decode_options, Some(component_info))
-        .map(Some)
+    let GeneralPartialTarget { plan, metadata } = *general;
+    decode_general_part1_plan(input, &metadata, plan, options)
 }
 
 #[cfg(feature = "std")]
@@ -14870,7 +14962,7 @@ pub fn decode_partial_into_with_workspace(
     }
     #[cfg(feature = "std")]
     let htj2k_codestream_component_zero = matches!(target, ImageViewMut::Planar { .. })
-        && prepare_htj2k_codestream_component_zero_target(input, &owned_options)?.is_some();
+        && htj2k_codestream_component_zero_admits(input, &owned_options)?;
     #[cfg(not(feature = "std"))]
     let htj2k_codestream_component_zero = false;
     let direct_component_info = if htj2k_codestream_component_zero {
@@ -14954,7 +15046,7 @@ fn decode_partial_established_route(
     options: &PartialDecodeOptions,
 ) -> Result<Option<Image>> {
     #[cfg(feature = "std")]
-    match ht_partial_route(input, decode_partial_ht_routes(input, options))? {
+    match ht_partial_route(input, options, decode_partial_ht_routes(input, options))? {
         HtPartialRoute::Served((image, _)) => return Ok(Some(image)),
         HtPartialRoute::Declined => {}
         HtPartialRoute::Refused(_) => return Ok(None),
@@ -17885,8 +17977,8 @@ fn decode_algorithmic_htj2k_with_workspace(
     general: &GeneralPart1Inspection,
     workspace: &mut Htj2kDecodeWorkspace,
 ) -> Result<Option<(Image, DecodeRoute)>> {
-    if let Some(image) = ht_high_component::decode(input, options, workspace)? {
-        return Ok(Some((image, DecodeRoute::HtHighComponent)));
+    if let Some(image) = ht_high_component::decode(input, options)? {
+        return Ok(Some((image, DecodeRoute::GeneralPart1DomainAdapter)));
     }
     if !matches!(metadata.support, SupportStatus::Supported)
         || general_part1_admitted_htj2k(metadata, general)
@@ -17901,13 +17993,21 @@ fn decode_algorithmic_htj2k_with_workspace(
     if let Some(prepared) = codestream::prepare_htj2k_native_component_grid_decode(codestream_bytes)
         .map_err(map_codestream_error)?
     {
-        let decoded = codestream::decode_prepared_htj2k_native_component_grid_owned_with_workspace(
-            &prepared,
-            &mut workspace.codestream,
-        )
-        .map_err(map_codestream_error)?;
-        return decoded_baseline_to_image_with_component_info(decoded, options, component_info)
-            .map(|image| Some((image, DecodeRoute::HtNativeComponentGrid)));
+        // Three grid components are transformed ones: the domain adapter
+        // returns component zero before the inverse RCT.
+        if prepared.requires_component_zero_selection() {
+            return decode_component_zero_through_domain_adapter(input, options)
+                .map(|image| Some((image, DecodeRoute::GeneralPart1DomainAdapter)));
+        }
+        // One component has no component transformation, so its codestream
+        // and image domains coincide and the general path decodes it.
+        let mut general =
+            general_part1_after_refusal(input, metadata, GeneralPart1Inspection::NotAttempted)?;
+        return decode_general_part1(input, metadata, options, &mut general)?
+            .map(|image| Some((image, DecodeRoute::GeneralPart1)))
+            .ok_or_else(|| J2kError::InternalInvariant {
+                message: "the general Part 1 path declined a request that the native component-grid admission admits".into(),
+            });
     }
     if let Some(decoded) = codestream::ht_lossy::decode_owned_with_workspace(
         codestream_bytes,
@@ -18685,11 +18785,12 @@ fn resolved_partial_decode_target(
     }
 
     #[cfg(feature = "std")]
-    let ht_refusal = match ht_partial_route(input, htj2k_partial_target_info(input, options))? {
-        HtPartialRoute::Served(info) => return Ok((info, None)),
-        HtPartialRoute::Declined => None,
-        HtPartialRoute::Refused(refusal) => Some(refusal),
-    };
+    let ht_refusal =
+        match ht_partial_route(input, options, htj2k_partial_target_info(input, options))? {
+            HtPartialRoute::Served(info) => return Ok((info, None)),
+            HtPartialRoute::Declined => None,
+            HtPartialRoute::Refused(refusal) => Some(refusal),
+        };
     #[cfg(not(feature = "std"))]
     let ht_refusal = None;
     match partial_decode_target_after(input, options, ht_refusal)? {
@@ -18711,8 +18812,8 @@ fn htj2k_partial_target_info(
     if let Some(target) = prepare_htj2k_reduced_component_target(input, options)? {
         return Ok(Some(target.info().clone()));
     }
-    if let Some((_, info, _)) = prepare_htj2k_codestream_component_zero_target(input, options)? {
-        return Ok(Some(info));
+    if let Some((_, general)) = prepare_htj2k_codestream_component_zero_target(input, options)? {
+        return Ok(Some(general.plan.info));
     }
     refuse_unrouted_lossy_ht_spatial_region(input, options)?;
     Ok(None)
@@ -27659,8 +27760,8 @@ mod general_part1_tests {
     /// reduced component branches are pinned in `route_parity_tests`.
     #[test]
     fn general_ht_decode_matches_native_ht_routes() {
-        // The high-component route serves component 0 of the whole image,
-        // before the inverse component transformation.
+        // The domain adapter serves component 0 of a high-component
+        // codestream, before the inverse component transformation.
         let bytes = codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap();
         assert!(component_domains_differ(&bytes, &ComponentSelection::Indices(vec![0])).unwrap());
         let native = DecodeOptions {
@@ -27670,7 +27771,7 @@ mod general_part1_tests {
             ..DecodeOptions::default()
         };
         let (expected, route) = decode_with_route(&bytes, &native).unwrap();
-        assert_eq!(route, DecodeRoute::HtHighComponent);
+        assert_eq!(route, DecodeRoute::GeneralPart1DomainAdapter);
         let general = PartialDecodeOptions {
             components: ComponentSelection::Indices(vec![0]),
             ..PartialDecodeOptions::default()

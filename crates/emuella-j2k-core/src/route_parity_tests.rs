@@ -324,8 +324,9 @@ fn assert_partial_descriptions(input: &[u8], request: &PartialDecodeOptions, ima
     );
 }
 
-/// The refusal of component descriptors by the named whole-image routes R5,
-/// R9 and R10, which serve the decode itself.
+/// The refusal of component descriptors that the retired R5 gave and the
+/// domain adapter keeps for its shapes, and that the named whole-image routes
+/// R9 and R10 give, which serve the decode itself.
 fn is_native_component_descriptor_refusal(refusal: &Result<Vec<ComponentInfo>>) -> bool {
     matches!(
         refusal,
@@ -951,62 +952,329 @@ fn jp2_sycc_420_matches_the_general_presentation() {
     assert_eq!(decode_general_presentation(&file, &general), refusal);
 }
 
-/// R5: the HT high-component route decodes component zero in the codestream
-/// domain, as the general path does there. Named differences: its samples
-/// are codestream component zero, before the inverse component transform,
-/// where the general path's whole-image component decode gives the image
-/// domain; and it refuses component descriptors.
-#[test]
-fn ht_high_component_matches_the_general_path_in_the_codestream_domain() {
-    let input = codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap();
-    let options = component_zero();
-    let image = routed(&input, &options, DecodeRoute::HtHighComponent);
-    assert_eq!(
-        full_domains(&input, &options, &image),
-        [SAMPLES_DIFFER, EQUAL]
-    );
-    assert_full_shape_and_caller_output(&input, &options, &image);
-    assert!(is_native_component_descriptor_refusal(
-        &decode_component_info(&input, &options)
-    ));
+/// The planar codestream-domain component-zero request that the retired HT
+/// codestream-component-zero dispatch (R16) answered.
+fn codestream_component_zero() -> PartialDecodeOptions {
+    PartialDecodeOptions::default()
+        .with_components(ComponentSelection::Indices(vec![0]))
+        .with_component_domain(ComponentDomain::Codestream)
+}
 
-    // Neighbours: another component, and interleaved output.
+/// A whole-image component-zero request that a retired route answered in the
+/// codestream domain, now served by the domain adapter: its outputs match
+/// the digests recorded from the route before it was deleted and those of the
+/// general path in the codestream domain, its shape and caller-owned output
+/// follow the decode, and the codestream-domain partial
+/// request that the retired R16 answered is served by the adapter with the
+/// same image. The component descriptors of the request follow the decode,
+/// or, for the high-component shapes, keep the refusal that R5 gave.
+fn assert_adapter_reproduces_component_zero(
+    input: &[u8],
+    digests: [&str; 3],
+    descriptors_refused: bool,
+    context: &str,
+) {
+    let options = component_zero();
+    let image = routed(input, &options, DecodeRoute::GeneralPart1DomainAdapter);
+    assert_eq!(output_digests(&image), digests, "{context}");
+    assert_eq!(full_domains(input, &options, &image)[1], EQUAL, "{context}");
+    assert_full_shape_and_caller_output(input, &options, &image);
+    let descriptors = decode_component_info(input, &options);
+    if descriptors_refused {
+        assert!(
+            is_native_component_descriptor_refusal(&descriptors),
+            "{context}: {descriptors:?}"
+        );
+    } else {
+        assert_eq!(descriptors, Ok(image.component_info.clone()), "{context}");
+    }
+    let request = codestream_component_zero();
+    let partial = routed_partial(input, &request, DecodeRoute::GeneralPart1DomainAdapter);
+    assert_eq!(partial, image, "{context}");
+    assert_partial_descriptions(input, &request, &partial);
+}
+
+/// R5 and R16, retired: the domain adapter reproduces the outputs that the
+/// HT high-component route returned for component zero of its fixtures,
+/// before the inverse component transform, pinned by the SHA-256 digests of
+/// samples, `ImageInfo` and component descriptors recorded from that route
+/// before it was deleted. The codestream-domain partial request that R16
+/// served through R5 gives the same image.
+#[test]
+fn retired_ht_high_component_outputs_are_reproduced() {
+    let eight_bit = [
+        "308fcda19eaf8c5767184b404e0e48f3362f5241816932a1cf20e37f39b7c206",
+        "faf55f380bae5d06eb980dc4fc40ff7c60b6343edfa5874077660133b763ca85",
+        "32cec2fb7f978ff3c9a5f8865ffc1af061ec4ea012c568de6e998dd37cb8c211",
+    ];
+    let square = [
+        "76274b2a0c2502142323db931ca45fadfdf77de82d6a671e1c6626c6314c4adc",
+        "14d4222228b062caf48d07c2f12d82f7946596a5353164fd54fdbbc98693288a",
+        "2cd036974870b79b41f56980b3ab4a2fcf9f56801aea6af9daa7f4ddfd17df9a",
+    ];
+    assert_adapter_reproduces_component_zero(
+        &codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap(),
+        eight_bit,
+        true,
+        "17x29x257",
+    );
+    for ((width, height, count, bits, signed), digests) in [
+        ((17, 29, 257, 8, false), eight_bit),
+        ((64, 64, 4, 8, false), square),
+        (
+            (33, 17, 100, 8, false),
+            [
+                "2008e32170c674d935e69a3af5f30121e85350343837993491b2a19c399b4635",
+                "d97e98a4ad73b3739ee5ba6c6461a611ec7be083225ad6383807d9024da59ec3",
+                "f6fdaf8bbe7ea430b5a442e81a6531276c5ba03210f68587a4b28876b3c72802",
+            ],
+        ),
+        ((64, 64, 257, 8, false), square),
+        (
+            (17, 29, 257, 12, true),
+            [
+                "4dce367439cf285d4d896414128d9678cf58767d7815ef163038892c8ee81072",
+                "27ba54ab8f5891785bb21b32ac80a766a0bfba11b5343c0c0634e7d00d664166",
+                "88147c476ceb3e60bdd6f8e4a2f205ae93dd7d43fa6bcfd168829e227d60c514",
+            ],
+        ),
+        (
+            (17, 29, 257, 16, false),
+            [
+                "4c6114417ab5ef8c17bb34e5a35fdc322e633a0543b783e2fd437420a89f862e",
+                "7a9076c14d7d78a714176f006d1bbafcf620106862253f9b22641e66919de6a3",
+                "9458a252d740531cde5951bc4708d06fdab9ea14539f75bcb5bd23e2f172c7a2",
+            ],
+        ),
+        (
+            (17, 29, 257, 16, true),
+            [
+                "4dce367439cf285d4d896414128d9678cf58767d7815ef163038892c8ee81072",
+                "6f74dcb2b39f37e91d6395b98e56d3eb976e00738b1ede3b71983ac11ce8b67b",
+                "44ecda515d6e6d50744d2e7c5782351fed5e955e65e021b6f49afaddbb26436e",
+            ],
+        ),
+    ] {
+        assert_adapter_reproduces_component_zero(
+            &codestream::encode_htj2k_high_component_precision_test_fixture(
+                width, height, count, bits, signed,
+            )
+            .unwrap(),
+            digests,
+            true,
+            &format!("precision {width}x{height}x{count} {bits} {signed}"),
+        );
+    }
+    for ((count, split, roi, shift, width, height, bits, signed), digests) in [
+        (
+            (4_u16, 2_u16, 3_u16, 1_u8, 17_u32, 29_u32, 8_u8, false),
+            eight_bit,
+        ),
+        (
+            (255, 127, 254, 3, 1, 1, 12, true),
+            [
+                "1a2f6d609ce7efe5eaf0edb904df64fec5cf81ad873d5a39a1850c9b28022b0f",
+                "ae608945c49897d75147ebd8900d6280e87d7d408ce22e8f34870b268b949827",
+                "dc0917e7bc90446de25e4946dc5c3f042f605d0cb9cad4a7d5b8d4562d5b4428",
+            ],
+        ),
+        (
+            (256, 255, 255, 11, 3, 5, 16, false),
+            [
+                "7297e9d7f7721c3e7f9f138d32da860c5992ccf98f691ede13a43c5d192d980c",
+                "9cf7f829e9a0b6daa19bf66662a4481d07c0d5ead0049fb80bbb0c8da50499e1",
+                "9e11b473202c90c2936940d5ff38f1a24fbce1477b069835aba03c9e718b7e72",
+            ],
+        ),
+        (
+            (257, 256, 256, 15, 7, 3, 16, true),
+            [
+                "c7bb49e65e03c51bf7a30b9afcd52fecbcc1b36ea0e0c6bc1f934c27e1c483fe",
+                "9fc80d3efc6e2475e07dff0a74355d088268dc6c7f38b9aeb23aa8c6c77272fd",
+                "7bde8930348b9957c5b7600f4d23a4d9bff19a26e5a41d7663afcc51c8c57ba8",
+            ],
+        ),
+        (
+            (257, 128, 3, 11, 1, 1, 8, false),
+            [
+                "cbe5cfdf7c2118a9c3d78ef1d684f3afa089201352886449a06a6511cfef74a7",
+                "5e92d958c6d17e538043043a04cc7a905383a4333df84ae27c7cedb990736044",
+                "8ff4698b79fd6c8045c9aaf3c825f09af68cacd00a06d5361d55de5bd523e289",
+            ],
+        ),
+        (
+            (9, 4, 8, 7, 64, 64, 8, true),
+            [
+                "80fe9e879b644f3a33e1b25928528f8cd7a8eaf5c4b900c98f2fd2054b9aa7db",
+                "76cc36fd32c64294897a027bb6605293d07417b16e1b13fec024da26e7b0dad6",
+                "d59e01bd42d8431b3a52ac8e773a191198d3f8866868f499108239b0b19f26bc",
+            ],
+        ),
+    ] {
+        assert_adapter_reproduces_component_zero(
+            &codestream::encode_htj2k_high_component_layout_test_fixture(
+                width, height, count, bits, signed, roi, shift, split,
+            )
+            .unwrap(),
+            digests,
+            true,
+            &format!("layout {count} {split} {roi} {shift} {width}x{height} {bits} {signed}"),
+        );
+    }
+
+    // Neighbours: another component, interleaved output, and the image
+    // domain of the partial request.
+    let input = codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap();
     assert_full_neighbour_on_general_path(
         &input,
-        &options
-            .clone()
-            .with_requested_components(ComponentSelection::Indices(vec![1])),
+        &component_zero().with_requested_components(ComponentSelection::Indices(vec![1])),
     );
     assert_full_neighbour_on_general_path(
         &input,
-        &options.with_target_layout(ComponentLayout::Interleaved),
+        &component_zero().with_target_layout(ComponentLayout::Interleaved),
+    );
+    assert_partial_neighbour_on_general_path(
+        &input,
+        &codestream_component_zero().with_component_domain(ComponentDomain::Image),
     );
 }
 
-/// R6: the HT native component grid decodes component zero in the
-/// codestream domain, as the general path does there. Named difference: its
-/// samples are codestream component zero, before the inverse component
-/// transform. Both refuse interleaved output of unequal component grids.
+/// The 35 by 41 component-zero samples of the single-component native grid
+/// fixtures.
+fn native_grid_fixture(origin: (u32, u32), sampling: (u8, u8)) -> Vec<u8> {
+    let (width, height) = (35_u32, 41_u32);
+    let samples = (0..width * height)
+        .map(|index| ((index * 29 + index / width * 17) % 251) as u8)
+        .collect::<Vec<_>>();
+    codestream::encode_htj2k_grayscale_u8_native_component_grid_test_fixture(
+        width * u32::from(sampling.0),
+        height * u32::from(sampling.1),
+        origin.0,
+        origin.1,
+        origin.0.saturating_sub(3),
+        origin.1.saturating_sub(5),
+        sampling.0,
+        sampling.1,
+        &samples,
+    )
+    .unwrap()
+}
+
+/// R6 and R16, retired: the domain adapter reproduces the outputs that the
+/// HT native component grid returned for component zero of its
+/// three-component MCT fixtures, before the inverse component transform, and
+/// the general path those that it returned for its single-component
+/// subsampled fixtures, where the image and codestream domains coincide.
+/// Each output is pinned by the SHA-256 digests recorded from the route
+/// before it was deleted. The codestream-domain partial request that R16
+/// served through R6 gives the same image.
 #[test]
-fn ht_native_component_grid_matches_the_general_path_in_the_codestream_domain() {
+fn retired_ht_native_component_grid_outputs_are_reproduced() {
+    for ((origin, tile_origin, sampling), digests) in [
+        (
+            ((0, 0), (0, 0), (4, 4)),
+            [
+                "fee55259130d3f6abfc03d54b36ca447a49ac586235c57bb2cfce1140b991ec1",
+                "8c92843844701b92fa12ed9eb1d1949899b1556d3d9a63d9d8e03789a519ab23",
+                "b8353e330501c1466ba0d9e89cd3fff8a4f96863d2d793d7ecf3f89dcdabe433",
+            ],
+        ),
+        (
+            ((31, 23), (0, 0), (4, 3)),
+            [
+                "fee55259130d3f6abfc03d54b36ca447a49ac586235c57bb2cfce1140b991ec1",
+                "7f27275e94bc4d0a18515ab40afc8933862a7f84897de75cf5bd9ea31c7f294a",
+                "aa6e9801268951db84007ac0f095dac165df767091df1835ad865abbf3e87d3a",
+            ],
+        ),
+        (
+            ((63, 47), (32, 24), (4, 3)),
+            [
+                "fee55259130d3f6abfc03d54b36ca447a49ac586235c57bb2cfce1140b991ec1",
+                "7f27275e94bc4d0a18515ab40afc8933862a7f84897de75cf5bd9ea31c7f294a",
+                "7a4b579148717da39a66f1d61001bdbf8155c05009b34b86bb75fcd8ba1d060a",
+            ],
+        ),
+    ] {
+        assert_adapter_reproduces_component_zero(
+            &codestream::encode_htj2k_native_mct_grid_test_fixture(origin, tile_origin, sampling)
+                .unwrap(),
+            digests,
+            false,
+            &format!("mct {origin:?} {tile_origin:?} {sampling:?}"),
+        );
+    }
+
+    let samples = "e31f1d41fd85a5b7bb9a92d6a2565f68f96e4269720bc59f7002f8300f6cbd69";
+    for ((origin, sampling), [zero_info, all_info, descriptors]) in [
+        (
+            ((0, 0), (2, 1)),
+            [
+                "8413de6a5a570e025200fcfd386cb3e219931e897965e91c220c26bdf5cbff4d",
+                "ce1d64ea8730c1229052f45bafddf859ae3c185dff4018e294199b776bfa36ca",
+                "853776232d2e1578f9a1fbbd6034594d96eec1ec0743ca569509db6df20799cf",
+            ],
+        ),
+        (
+            ((0, 0), (1, 3)),
+            [
+                "be578585062bcec291a9e8e4b8e0d963594bedc9220160de12298af85081e01d",
+                "a171820426eb9ccd604a5eef37366d714debb40102438e5d17568ebfbf929fce",
+                "f915333324b3dbc7eb8228d67a0f5ca6893665377149861cc7cabfe0ba97e624",
+            ],
+        ),
+        (
+            ((1023, 1534), (2, 3)),
+            [
+                "3f5b41bacbc6a09ba124582a3bf3736d5d56b941ce2567a6397a7896d8873fdf",
+                "9b10edbb34387ce232da5688d270492a404d30d7db68f9430eaf5dda88943e57",
+                "f2bb9ef67c440580928596c15f6afb9ff96e62d76de94167f4aa2292345625f7",
+            ],
+        ),
+        (
+            ((2047, 1023), (4, 2)),
+            [
+                "7bf2ad0e1168875293fa1f8fa393b0e2a59f6ff2df44df5d0159094515ac5858",
+                "96cd6622dc6e06daef9614811718b45bb07f2b061fbbc64848f6318db536f221",
+                "0f65ede20c41dd04041f6a360265eb39a4ac83b0cfcbc1309b51bcac81b98f1f",
+            ],
+        ),
+    ] {
+        let input = native_grid_fixture(origin, sampling);
+        for (options, info) in [
+            (component_zero(), zero_info),
+            (
+                DecodeOptions::default().with_mode(DecodeMode::Components),
+                all_info,
+            ),
+        ] {
+            let image = routed(&input, &options, DecodeRoute::GeneralPart1);
+            assert_eq!(
+                output_digests(&image),
+                [samples, info, descriptors],
+                "{origin:?} {sampling:?} {options:?}"
+            );
+            assert_eq!(full_domains(&input, &options, &image), [EQUAL, EQUAL]);
+            assert_full_descriptions(&input, &options, &image);
+        }
+        let request = codestream_component_zero();
+        let partial = routed_partial(&input, &request, DecodeRoute::GeneralPart1);
+        assert_eq!(
+            partial,
+            routed(&input, &component_zero(), DecodeRoute::GeneralPart1)
+        );
+        assert_partial_descriptions(&input, &request, &partial);
+    }
+
+    // Neighbours of the MCT grid: another component, and interleaved output
+    // of its unequal component grids, which every path refuses.
     let input =
         codestream::encode_htj2k_native_mct_grid_test_fixture((31, 23), (0, 0), (4, 3)).unwrap();
-    let options = component_zero();
-    let image = routed(&input, &options, DecodeRoute::HtNativeComponentGrid);
-    assert_eq!(
-        full_domains(&input, &options, &image),
-        [SAMPLES_DIFFER, EQUAL]
-    );
-    assert_full_descriptions(&input, &options, &image);
-
-    // Neighbours: another component, and interleaved output.
     assert_full_neighbour_on_general_path(
         &input,
-        &options
-            .clone()
-            .with_requested_components(ComponentSelection::Indices(vec![1])),
+        &component_zero().with_requested_components(ComponentSelection::Indices(vec![1])),
     );
-    let interleaved = options.with_target_layout(ComponentLayout::Interleaved);
+    let interleaved = component_zero().with_target_layout(ComponentLayout::Interleaved);
     let refusal = decode(&input, &interleaved);
     assert!(
         matches!(
@@ -1566,6 +1834,196 @@ fn retired_ht_reduced_component_damage_is_refused_by_the_decode() {
     }
 }
 
+/// The public answer to a partial request: the route that serves it and the
+/// SHA-256 digests of its samples, `ImageInfo` and component descriptors, or
+/// its refusal.
+fn partial_answer(input: &[u8], request: &PartialDecodeOptions) -> String {
+    match decode_partial_with_route(input, request) {
+        Ok((image, route)) => {
+            assert_eq!(decode_partial(input, request), Ok(image.clone()));
+            let [samples, info, descriptors] = output_digests(&image);
+            format!("{route:?} {samples} {info} {descriptors}")
+        }
+        Err(refusal) => {
+            assert_eq!(decode_partial(input, request), Err(refusal.clone()));
+            format!("{refusal:?}")
+        }
+    }
+}
+
+/// The main-header quantisation segments of a codestream: QCD, then each QCC
+/// in order.
+fn quantisation_segments(
+    input: &[u8],
+) -> (codestream::MarkerSegment, Vec<codestream::MarkerSegment>) {
+    let parsed = codestream::parse(input).unwrap();
+    let qcd = *parsed
+        .markers
+        .iter()
+        .find(|segment| segment.marker == codestream::Marker::Qcd)
+        .unwrap();
+    let qccs = parsed
+        .markers
+        .iter()
+        .filter(|segment| segment.marker == codestream::Marker::Qcc)
+        .copied()
+        .collect();
+    (qcd, qccs)
+}
+
+/// The input with each `(offset, value)` byte written.
+fn with_bytes(input: &[u8], bytes: &[(usize, u8)]) -> Vec<u8> {
+    let mut changed = input.to_vec();
+    for &(offset, value) in bytes {
+        changed[offset] = value;
+    }
+    changed
+}
+
+/// The quantisation mutations that the deleted R15 codestream tests held,
+/// with the public answers of the general path and the domain adapter
+/// pinned as they stood when R15 retired: the route, and the digests of the
+/// output or the refusal. The
+/// scalar-derived fixture with the derived exponent of its selected
+/// component collapsed, QCC and QCD styles 0x63 and a QCC exponent of 31;
+/// the heterogeneous fixture with QCC style 0x43 and a QCC exponent of 31;
+/// and the six-level fixture with its unused QCD and unselected QCC
+/// changed, which leave component zero unchanged, and its selected QCC
+/// changed, which does not.
+#[test]
+fn retired_ht_reduced_component_quantiser_mutations_keep_their_answers() {
+    let mut mismatches = Vec::new();
+    let mut check = |name: &str, input: &[u8], request: &PartialDecodeOptions, expected: &str| {
+        let answer = partial_answer(input, request);
+        if answer != expected {
+            mismatches.push(format!("{name}: {answer}"));
+        }
+    };
+
+    let scalar =
+        codestream::encode_htj2k_scalar_derived_reduced_component_test_fixture(65, 97).unwrap();
+    let (qcd, qccs) = quantisation_segments(&scalar);
+    let qcc = |component: u8| {
+        *qccs
+            .iter()
+            .find(|segment| scalar[segment.data_offset] == component)
+            .unwrap()
+    };
+    for (name, bytes, expected) in [
+        (
+            "scalar QCC(0) exponent collapse",
+            (qcc(0).data_offset + 2, 0),
+            "InvalidInput { offset: None, message: \"HT cleanup pass lies below the sub-band's least significant bit-plane\" }",
+        ),
+        (
+            "scalar QCC(1) style 0x63",
+            (qcc(1).data_offset + 1, 0x63),
+            "InvalidInput { offset: Some(162), message: \"quantization marker declares a reserved style\" }",
+        ),
+        (
+            "scalar QCC(3) exponent 31",
+            (qcc(3).data_offset + 2, 31 << 3),
+            "Unsupported { feature: WaveletTransform, detail: \"HT reduction three requires the bounded six-level, twenty-layer RLCP irreversible MCT envelope\" }",
+        ),
+        (
+            "scalar QCD style 0x63",
+            (qcd.data_offset, 0x63),
+            "InvalidInput { offset: Some(78), message: \"quantization marker declares a reserved style\" }",
+        ),
+    ] {
+        check(name, &with_bytes(&scalar, &[bytes]), &reduced(3), expected);
+    }
+
+    let heterogeneous =
+        codestream::encode_htj2k_heterogeneous_reduced_component_test_fixture(65, 97).unwrap();
+    let (_, qccs) = quantisation_segments(&heterogeneous);
+    for (name, bytes, expected) in [
+        (
+            "heterogeneous QCC[2] style 0x43",
+            (qccs[2].data_offset + 1, 0x43),
+            "InvalidInput { offset: Some(212), message: \"quantization marker declares a reserved style\" }",
+        ),
+        (
+            "heterogeneous QCC[2] exponent 31",
+            (qccs[2].data_offset + 2, 31 << 3),
+            "Unsupported { feature: ComponentLayout, detail: \"bounded reduced HTJ2K component admission selects component zero at two or three discarded resolution levels\" }",
+        ),
+    ] {
+        check(
+            name,
+            &with_bytes(&heterogeneous, &[bytes]),
+            &reduced(5),
+            expected,
+        );
+    }
+
+    let six_level =
+        codestream::encode_htj2k_six_level_reduced_component_test_fixture(145, 137).unwrap();
+    let original = partial_answer(&six_level, &reduced(3));
+    let (qcd, qccs) = quantisation_segments(&six_level);
+    let flipped = |offsets: &mut dyn Iterator<Item = usize>| {
+        let mut changed = six_level.clone();
+        for offset in offsets {
+            changed[offset] ^= 0x7f;
+        }
+        changed
+    };
+    let unused = flipped(&mut [qcd.offset + 6, qccs[1].offset + 7, qccs[2].offset + 7].into_iter());
+    assert_eq!(partial_answer(&unused, &reduced(3)), original);
+    let selected = flipped(&mut (qccs[0].offset + 7..qccs[0].offset + 43).step_by(2));
+    let answer = partial_answer(&selected, &reduced(3));
+    assert_ne!(answer, original);
+    check(
+        "six-level selected QCC",
+        &selected,
+        &reduced(3),
+        "GeneralPart1DomainAdapter 524878b7b68fa3fe9084fd2e4e5c01a79a8ad06b3cc3e9ab368a4abc40a0b03f 85e1fcf1b8aa50c0fecd15ddb2945bd1f3c1fd9534a872c6304446125f6a2ac7 ae7868cff67b2f885b898036a8d4fd11b790f59cf1c516893284ecbbe1702600",
+    );
+
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+/// The heterogeneous fixture coded with one and with seven quality layers,
+/// as the deleted R15 codestream tests held it, at every precision and
+/// signedness of component zero: the general path decodes the same output as
+/// for the thirty-layer fixture, whose digests the retired R15 oracle shapes
+/// pin.
+#[test]
+fn heterogeneous_reduced_layer_counts_keep_their_answers() {
+    let with_component_zero_format = |mut input: Vec<u8>, bits: u8, signed: bool| {
+        let siz = codestream::parse(&input)
+            .unwrap()
+            .markers
+            .iter()
+            .find(|segment| segment.marker == codestream::Marker::Siz)
+            .unwrap()
+            .offset;
+        input[siz + 40] = (bits - 1) | if signed { 0x80 } else { 0 };
+        input
+    };
+    let thirty =
+        codestream::encode_htj2k_heterogeneous_reduced_component_test_fixture(65, 97).unwrap();
+    for layers in [1, 7] {
+        let input = codestream::encode_htj2k_heterogeneous_reduced_component_layers_test_fixture(
+            65, 97, layers,
+        )
+        .unwrap();
+        for bits in [8, 12, 16] {
+            for signed in [false, true] {
+                let expected = with_component_zero_format(thirty.clone(), bits, signed);
+                let input = with_component_zero_format(input.clone(), bits, signed);
+                let image = routed_partial(&input, &reduced(5), DecodeRoute::GeneralPart1);
+                assert_eq!(
+                    image,
+                    routed_partial(&expected, &reduced(5), DecodeRoute::GeneralPart1),
+                    "{layers} {bits} {signed}"
+                );
+                assert_partial_descriptions(&input, &reduced(5), &image);
+            }
+        }
+    }
+}
+
 /// The codestream with a component registration (CRG) segment of zero
 /// offsets added to its main header: a valid input outside the admission
 /// predicates of the domain adapter, which admit no CRG segment.
@@ -1613,6 +2071,222 @@ fn inputs_just_outside_the_domain_adapter_keep_their_image_domain_answer() {
     }
 }
 
+/// While alive, the domain adapter's general decode refuses every plan as
+/// unsupported, as the general path may refuse a plan it admitted.
+struct AdapterDecodeRefuses;
+
+impl AdapterDecodeRefuses {
+    fn new() -> Self {
+        DOMAIN_ADAPTER_DECODE_REFUSES.with(|refuses| refuses.set(true));
+        Self
+    }
+}
+
+impl Drop for AdapterDecodeRefuses {
+    fn drop(&mut self) {
+        DOMAIN_ADAPTER_DECODE_REFUSES.with(|refuses| refuses.set(false));
+    }
+}
+
+/// The refusal that [`AdapterDecodeRefuses`] injects.
+fn injected_adapter_refusal() -> J2kError {
+    unsupported(
+        UnsupportedFeature::PartialDecodeMode,
+        "injected domain adapter decode refusal",
+    )
+}
+
+/// A caller-owned decode, into buffers shaped as `image` and filled with
+/// the sentinel, refuses as `expected` and leaves every byte unwritten.
+fn assert_caller_owned_refusal(
+    image: &Image,
+    expected: &J2kError,
+    decode_into_target: impl FnOnce(&mut ImageViewMut<'_>) -> Result<()>,
+) {
+    let mut refusal = None;
+    let written = caller_owned(image, |target| {
+        refusal = Some(decode_into_target(target));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(refusal, Some(Err(expected.clone())));
+    let untouched = match written {
+        ImageData::Planes(planes) => planes.iter().flatten().all(|byte| *byte == SENTINEL),
+        ImageData::Interleaved(samples) => samples.iter().all(|byte| *byte == SENTINEL),
+    };
+    assert!(untouched, "a refused caller-owned decode wrote samples");
+}
+
+/// Inputs, each with a whole-image or a partial request.
+type Requests<T> = Vec<(Vec<u8>, T)>;
+
+/// The whole-image and partial requests that the domain adapter serves: R5's
+/// and R6's component zero before the inverse component transform, R16's
+/// codestream-domain component zero, and R15's six-level and two-level MCT
+/// reductions in both component domains.
+fn domain_adapter_requests() -> (Requests<DecodeOptions>, Requests<PartialDecodeOptions>) {
+    let high_component = codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap();
+    let native_grid =
+        codestream::encode_htj2k_native_mct_grid_test_fixture((31, 23), (0, 0), (4, 3)).unwrap();
+    let six_level =
+        codestream::encode_htj2k_six_level_reduced_component_test_fixture(145, 137).unwrap();
+    let two_level = rgb_u8_reversible_mct(5);
+    let full = vec![
+        (high_component.clone(), component_zero()),
+        (native_grid.clone(), component_zero()),
+    ];
+    let mut partial = vec![
+        (high_component, codestream_component_zero()),
+        (native_grid, codestream_component_zero()),
+    ];
+    for (input, discard_levels) in [(six_level, 3), (two_level, 2)] {
+        for domain in [ComponentDomain::Image, ComponentDomain::Codestream] {
+            partial.push((
+                input.clone(),
+                reduced(discard_levels).with_component_domain(domain),
+            ));
+        }
+    }
+    (full, partial)
+}
+
+/// When the domain adapter's general decode refuses a plan as unsupported,
+/// the request that an adapter predicate admitted is refused through every
+/// decode entry point, with caller storage unwritten, and is never answered
+/// in the image domain, although the general path answers it there.
+#[test]
+fn domain_adapter_refusal_is_never_answered_in_the_image_domain() {
+    let refusal = injected_adapter_refusal();
+    let (full, partial) = domain_adapter_requests();
+    for (input, options) in &full {
+        let image = routed(input, options, DecodeRoute::GeneralPart1DomainAdapter);
+        assert!(general_components(input, options, ComponentDomain::Image).is_ok());
+        let _refuses = AdapterDecodeRefuses::new();
+        assert_eq!(decode(input, options), Err(refusal.clone()), "{options:?}");
+        assert_eq!(
+            decode_with_route(input, options),
+            Err(refusal.clone()),
+            "{options:?}"
+        );
+        assert_eq!(
+            decode_htj2k_with_workspace(input, options, &mut Htj2kDecodeWorkspace::new()),
+            Err(refusal.clone()),
+            "{options:?}"
+        );
+        assert_caller_owned_refusal(&image, &refusal, |target| {
+            decode_into(input, target, options)
+        });
+    }
+    for (input, request) in &partial {
+        let image = routed_partial(input, request, DecodeRoute::GeneralPart1DomainAdapter);
+        assert!(general_partial(input, request, ComponentDomain::Image).is_ok());
+        let _refuses = AdapterDecodeRefuses::new();
+        assert_eq!(
+            decode_partial(input, request),
+            Err(refusal.clone()),
+            "{request:?}"
+        );
+        assert_eq!(
+            decode_partial_with_route(input, request),
+            Err(refusal.clone()),
+            "{request:?}"
+        );
+        assert_caller_owned_refusal(&image, &refusal, |target| {
+            decode_partial_into(input, target, request)
+        });
+    }
+}
+
+/// The inputs with damaged tile data: the first byte of the first tile
+/// part's payload changed, and its last byte set to 0xff.
+fn with_damaged_tile_data(input: &[u8]) -> [Vec<u8>; 2] {
+    let tile = codestream::parse(input).unwrap().tiles[0];
+    let (offset, len) = (tile.payload_offset.unwrap(), tile.payload_len.unwrap());
+    let mut first = input.to_vec();
+    first[offset] ^= 0x5a;
+    let mut last = input.to_vec();
+    last[offset + len - 1] = 0xff;
+    [first, last]
+}
+
+/// Damaged tile data in the domain adapter's inputs, and the high-component
+/// entropy-failure fixture, whose selected code-block fails to decode after
+/// its packets are admitted. Where an adapter predicate refuses the damaged
+/// input, the request is refused as the predicate refuses it; where the
+/// predicate admits it, the request is answered as the general path answers
+/// it in the codestream domain. A refusal leaves caller storage unwritten,
+/// and no request is answered in the image domain.
+#[test]
+fn domain_adapter_damaged_data_is_never_answered_in_the_image_domain() {
+    let (mut full, mut partial) = domain_adapter_requests();
+    let mut damaged_full = Vec::new();
+    let mut damaged_partial = Vec::new();
+    let entropy = codestream::encode_htj2k_high_component_entropy_failure_test_fixture().unwrap();
+    let one_sample = codestream::encode_htj2k_high_component_test_fixture(1, 1, 257).unwrap();
+    full.push((one_sample.clone(), component_zero()));
+    partial.push((one_sample, codestream_component_zero()));
+    damaged_full.push((full.len() - 1, entropy.clone()));
+    damaged_partial.push((partial.len() - 1, entropy));
+    for (index, (input, _)) in full.iter().enumerate().take(full.len() - 1) {
+        for damaged in with_damaged_tile_data(input) {
+            damaged_full.push((index, damaged));
+        }
+    }
+    for (index, (input, _)) in partial.iter().enumerate().take(partial.len() - 1) {
+        for damaged in with_damaged_tile_data(input) {
+            damaged_partial.push((index, damaged));
+        }
+    }
+
+    let mut admitted_and_refused = 0;
+    for (index, damaged) in &damaged_full {
+        let (input, options) = &full[*index];
+        let image = routed(input, options, DecodeRoute::GeneralPart1DomainAdapter);
+        let admitted = inspect_with_general_part1(damaged, &InspectOptions::default()).and_then(
+            |(metadata, general)| {
+                htj2k_full_decode_adapter_admits(damaged, &metadata, options, &general)
+            },
+        );
+        let expected = match &admitted {
+            Ok(false) => continue,
+            Ok(true) => general_components(damaged, options, ComponentDomain::Codestream),
+            Err(refusal) => Err(refusal.clone()),
+        };
+        assert_eq!(decode(damaged, options), expected, "{options:?}");
+        assert_eq!(
+            decode_htj2k_with_workspace(damaged, options, &mut Htj2kDecodeWorkspace::new()),
+            expected.clone().map(Some),
+            "{options:?}"
+        );
+        if let Err(refusal) = &expected {
+            admitted_and_refused += usize::from(admitted.is_ok());
+            assert_caller_owned_refusal(&image, refusal, |target| {
+                decode_into(damaged, target, options)
+            });
+        }
+    }
+    for (index, damaged) in &damaged_partial {
+        let (input, request) = &partial[*index];
+        let image = routed_partial(input, request, DecodeRoute::GeneralPart1DomainAdapter);
+        let admitted = htj2k_partial_adapter_admits(damaged, request);
+        let expected = match &admitted {
+            Ok(false) => continue,
+            Ok(true) => general_partial(damaged, request, ComponentDomain::Codestream),
+            Err(refusal) => Err(refusal.clone()),
+        };
+        assert_eq!(decode_partial(damaged, request), expected, "{request:?}");
+        if let Err(refusal) = &expected {
+            admitted_and_refused += usize::from(admitted.is_ok());
+            assert_caller_owned_refusal(&image, refusal, |target| {
+                decode_partial_into(damaged, target, request)
+            });
+        }
+    }
+    // The entropy-failure fixture reaches the adapter's general decode on
+    // both the whole-image and the partial request.
+    assert!(admitted_and_refused >= 2, "{admitted_and_refused}");
+}
+
 /// R15's reduced ROI branch reconstructs region-of-interest coefficients
 /// with a zero reconstruction parameter where the general path uses one
 /// half, both values the decoder may choose (ISO/IEC 15444-1:2024 E.1.1.2,
@@ -1641,51 +2315,6 @@ fn ht_reduced_roi_branch_differs_from_the_general_path_in_reconstruction() {
 
     // Neighbour: one fewer discarded level.
     assert_partial_neighbour_on_general_path(&input, &reduced(2));
-}
-
-/// R16: the HT codestream-component-zero dispatch serves component zero in
-/// the codestream domain as the general path does there, and its samples
-/// are those of the whole-image route that serves it underneath: R5 for the
-/// high-component fixture and R6 for the native grid.
-#[test]
-fn ht_codestream_component_zero_matches_the_general_path_and_names_its_route() {
-    let request = PartialDecodeOptions::default()
-        .with_components(ComponentSelection::Indices(vec![0]))
-        .with_component_domain(ComponentDomain::Codestream);
-    for (input, underlying) in [
-        (
-            codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap(),
-            DecodeRoute::HtHighComponent,
-        ),
-        (
-            codestream::encode_htj2k_native_mct_grid_test_fixture((31, 23), (0, 0), (4, 3))
-                .unwrap(),
-            DecodeRoute::HtNativeComponentGrid,
-        ),
-    ] {
-        let image = routed_partial(&input, &request, DecodeRoute::HtCodestreamComponentZero);
-        assert_eq!(
-            Ok(&image),
-            general_partial(&input, &request, ComponentDomain::Codestream).as_ref()
-        );
-        assert_eq!(
-            agreement(
-                &image,
-                &general_partial(&input, &request, ComponentDomain::Image).unwrap()
-            ),
-            SAMPLES_DIFFER
-        );
-        assert_eq!(routed(&input, &component_zero(), underlying), image);
-        assert_partial_descriptions(&input, &request, &image);
-
-        // Neighbour: the image domain.
-        assert_partial_neighbour_on_general_path(
-            &input,
-            &request
-                .clone()
-                .with_component_domain(ComponentDomain::Image),
-        );
-    }
 }
 
 /// R17: the classic P0.08 reduced route serves its request as the general

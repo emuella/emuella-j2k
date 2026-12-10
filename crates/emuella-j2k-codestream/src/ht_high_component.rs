@@ -1,4 +1,6 @@
-//! HT-owned high-component packet admission and native component-zero output.
+//! HT-owned high-component packet admission: the admission predicate of the
+//! retired high-component route, whose requests the general Part 1 path
+//! serves through the domain adapter.
 //!
 //! Project-authored from ISO/IEC 15444-1:2024 A.6.1–A.6.6 and B.12
 //! (physical pages 46, 49–55, 96 and 98–99), retrieval
@@ -124,19 +126,20 @@ pub(super) fn validate_schedule(c: &Codestream, volumes: &[ProgressionVolume]) -
     Ok(())
 }
 
-/// Prepare native full-resolution component zero after validating all packets.
+/// Whether the high-component envelope admits `input`, after validating all
+/// of its packets.
 ///
-/// This independent HT route admits the documented high-component main-header
-/// ROI envelope. ROI must belong to an unselected component. The returned plan
-/// reuses reversible selected-plane execution with zero discarded levels;
-/// it neither performs inverse RCT nor reconstructs discarded components.
+/// This is the admission predicate of the retired high-component route: the
+/// documented high-component main-header ROI envelope, with the ROI on an
+/// unselected component. A request for component zero of an admitted
+/// codestream is served before the inverse component transformation.
+/// Structural contradictions fail as they did on the route, and a legal but
+/// unadmitted construct fails as unsupported.
 #[cfg(feature = "std")]
-pub fn prepare_htj2k_high_component_decode(
-    input: &[u8],
-) -> Result<Option<PreparedHtj2kReducedComponentDecode<'_>>> {
+pub fn admit_htj2k_high_component_decode(input: &[u8]) -> Result<bool> {
     let c = parse(input)?;
     if !envelope(&c) {
-        return Ok(None);
+        return Ok(false);
     }
     let roi = resolve_maxshift(input, &c)?;
     #[cfg(test)]
@@ -211,37 +214,8 @@ pub fn prepare_htj2k_high_component_decode(
         ht_code_block_dimension_from_exponent(coding_style.code_block_width_exponent);
     state.code_block_height =
         ht_code_block_dimension_from_exponent(coding_style.code_block_height_exponent);
-    let marker_candidate =
-        ht::plan_decode_candidate(state).map_err(|d| outside(d.reason.message()))?;
-    let k_max = q[0].steps[0].exponent + q[0].guard_bits - 1;
-    let transfer = HtReversibleCodeBlockTransfer {
-        qcd_guard_bits: q[0].guard_bits,
-        qcd_exponent: q[0].steps[0].exponent,
-        k_max,
-        shift: 31 - k_max,
-    };
-    Ok(Some(PreparedHtj2kReducedComponentDecode {
-        input,
-        candidate: HtCodestreamDecodeCandidate {
-            marker_candidate,
-            tile_part: c.tiles[0],
-        },
-        coding_style,
-        reconstruction: Htj2kReducedComponentReconstruction::Reversible(transfer),
-        tile_rect,
-        contributions: contributions
-            .into_iter()
-            .filter(|p| p.component_index == 0)
-            .collect(),
-        request: Htj2kReducedComponentDecodeRequest {
-            component_index: 0,
-            discard_levels: 0,
-        },
-        output_width: c.image_width(),
-        output_height: c.image_height(),
-        branch: crate::Htj2kReducedComponentBranch::HighComponent,
-        codestream: c,
-    }))
+    ht::plan_decode_candidate(state).map_err(|d| outside(d.reason.message()))?;
+    Ok(true)
 }
 
 /// Project-authored high-component packet fixture, not an application encoder.
@@ -300,6 +274,25 @@ pub fn encode_htj2k_high_component_precision_test_fixture(
     )
 }
 
+/// The high-component fixture with every layout parameter chosen: `count`
+/// components of `bits` bits, the region of interest on component `roi`
+/// with Maxshift `shift`, and the RLCP volume ending at component `split`.
+#[allow(clippy::too_many_arguments)]
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
+pub fn encode_htj2k_high_component_layout_test_fixture(
+    width: u32,
+    height: u32,
+    count: u16,
+    bits: u8,
+    signed: bool,
+    roi: u16,
+    shift: u8,
+    split: u16,
+) -> Result<Vec<u8>> {
+    fixture(width, height, count, bits, signed, roi, shift, split, false)
+}
+
 /// Project-authored contradiction for structural/admission parity tests.
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
@@ -312,18 +305,125 @@ pub fn encode_htj2k_high_component_multiple_set_test_fixture() -> Result<Vec<u8>
 #[doc(hidden)]
 pub fn encode_htj2k_high_component_entropy_failure_test_fixture() -> Result<Vec<u8>> {
     let mut bytes = encode_htj2k_high_component_test_fixture(1, 1, 257)?;
-    let p = prepare_htj2k_high_component_decode(&bytes)?.ok_or(CodestreamError::SizeOverflow)?;
-    let first = p
+    let c = parse(&bytes)?;
+    let (tile_rect, payload) = single_part1_profile_tile(&bytes, &c)?;
+    let packets = parse_default_precinct_packets_from_source_with_ht_retention(
+        &bytes,
+        &c,
+        tile_rect,
+        &ContiguousPacketSource { bytes: payload },
+        None,
+        None,
+        None,
+        PacketOrganisationConfig::HT_HIGH_COMPONENT,
+        None,
+        HtCodingSetRetention::NativeAdmission,
+    )?;
+    let first = packets
         .contributions
-        .first()
+        .iter()
+        .find(|p| p.component_index == 0)
         .ok_or(CodestreamError::SizeOverflow)?;
-    let end = p.codestream.tiles[0]
+    let end = c.tiles[0]
         .payload_offset
         .ok_or(CodestreamError::SizeOverflow)?
         + first.payload_offset
         + first.codeword_len;
     bytes[end - 2..end].copy_from_slice(&[0xff, 0xff]);
     Ok(bytes)
+}
+
+/// Component zero of [`encode_htj2k_high_component_layout_test_fixture`] at
+/// `width` by `height` and `bits` bits, computed independently of any
+/// decoder from the coefficients that the fixture codes: one reversible 5-3
+/// level over its known subband values.
+#[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
+#[doc(hidden)]
+pub fn htj2k_high_component_layout_test_oracle(
+    width: u32,
+    height: u32,
+    bits: u8,
+    signed: bool,
+) -> Result<Vec<u8>> {
+    let mut expected = alloc::vec![0_i32; (width * height) as usize];
+    for s in decomp_subband_specs(width, height, 1)? {
+        for y in 0..s.height {
+            for x in 0..s.width {
+                let v = ((x + 3 * y + u32::from(s.index)) % 9) as i32 - 4;
+                expected[((s.y + y) * width + s.x + x) as usize] = if v == 0 { 1 } else { v };
+            }
+        }
+    }
+    inverse_reversible_5_3_levels_with_scratch(
+        &mut expected,
+        width as usize,
+        width,
+        height,
+        1,
+        &mut alloc::vec![0; width.max(height) as usize * 3],
+    )?;
+    component_sample_slice_to_bytes(bits, signed, &expected)
+}
+
+/// The 3 by 5 by 257 high-component fixture with the ROI on component 256
+/// at Maxshift eleven and the RLCP volume ending at component 128: as
+/// coded; with the last codeword of component 256 damaged and that
+/// component's SIZ format changed to signed 16-bit (`discarded`), neither of
+/// which component zero depends on; or without the COC and QCC segments of
+/// components zero, one and 255, which then inherit the defaults
+/// (`inherited`). Component zero decodes to the same samples from all
+/// three, as it did on the retired high-component route.
+#[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
+#[doc(hidden)]
+pub fn encode_htj2k_high_component_discard_test_fixtures() -> Result<[Vec<u8>; 3]> {
+    let bytes = fixture(3, 5, 257, 8, false, 256, 11, 128, false)?;
+    let c = parse(&bytes)?;
+    let (tile_rect, payload) = single_part1_profile_tile(&bytes, &c)?;
+    let packets = parse_default_precinct_packets_from_source_with_ht_retention(
+        &bytes,
+        &c,
+        tile_rect,
+        &ContiguousPacketSource { bytes: payload },
+        None,
+        None,
+        None,
+        PacketOrganisationConfig::HT_HIGH_COMPONENT,
+        None,
+        HtCodingSetRetention::NativeAdmission,
+    )?;
+    let last = packets
+        .contributions
+        .iter()
+        .rev()
+        .find(|c| c.component_index == 256)
+        .ok_or(CodestreamError::SizeOverflow)?;
+    let end = c.tiles[0]
+        .payload_offset
+        .ok_or(CodestreamError::SizeOverflow)?
+        + last.payload_offset
+        + last.codeword_len;
+    let mut discarded = bytes.clone();
+    discarded[end - 2..end].copy_from_slice(&[0xff, 0xff]);
+    let siz = c
+        .markers
+        .iter()
+        .find(|m| m.marker == Marker::Siz)
+        .ok_or(CodestreamError::SizeOverflow)?
+        .data_offset;
+    discarded[siz + 36 + 256 * 3] = 0x8f;
+    let mut inherited = bytes.clone();
+    for m in c
+        .markers
+        .iter()
+        .rev()
+        .filter(|m| matches!(m.marker, Marker::Coc | Marker::Qcc))
+    {
+        let component = read_u16(&bytes, m.data_offset)?;
+        if matches!(component, 0 | 1 | 255) {
+            inherited.drain(m.offset..m.data_offset + m.data_len);
+        }
+    }
+    Ok([bytes, discarded, inherited])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -507,8 +607,9 @@ fn fixture(
 mod tests {
     use super::*;
 
-    fn prepared(bytes: &[u8]) -> PreparedHtj2kReducedComponentDecode<'_> {
-        prepare_htj2k_high_component_decode(bytes).unwrap().unwrap()
+    fn admitted(bytes: &[u8]) -> Codestream {
+        assert!(admit_htj2k_high_component_decode(bytes).unwrap());
+        parse(bytes).unwrap()
     }
 
     fn offset(bytes: &[u8], marker: Marker, last: bool) -> usize {
@@ -524,7 +625,7 @@ mod tests {
     #[test]
     fn high_component_checks_discarded_state_and_preflights_resources() {
         let bytes = encode_htj2k_high_component_test_fixture(3, 5, 257).unwrap();
-        let p = prepared(&bytes);
+        let p = admitted(&bytes);
         let qcc = offset(&bytes, Marker::Qcc, true);
         let rgn = offset(&bytes, Marker::Rgn, false);
         let coc = offset(&bytes, Marker::Coc, true);
@@ -544,7 +645,7 @@ mod tests {
             let mut bad = bytes.clone();
             bad[at] = value;
             assert!(
-                prepare_htj2k_high_component_decode(&bad).is_err(),
+                admit_htj2k_high_component_decode(&bad).is_err(),
                 "at={at} value={value}"
             );
         }
@@ -553,32 +654,27 @@ mod tests {
         irreversible[coc + 7] = 0;
         let cap = offset(&bytes, Marker::Cap, false);
         irreversible[cap + 4..cap + 6].copy_from_slice(&0x182a_u16.to_be_bytes());
-        assert!(
-            prepare_htj2k_high_component_decode(&irreversible)
-                .unwrap()
-                .is_none()
-        );
+        assert!(!admit_htj2k_high_component_decode(&irreversible).unwrap());
         // The final unselected packet must be parsed even after zero is ready.
         let mut late = bytes.clone();
-        let end = p.codestream.tiles[0].payload_offset.unwrap()
-            + p.codestream.tiles[0].payload_len.unwrap();
+        let end = p.tiles[0].payload_offset.unwrap() + p.tiles[0].payload_len.unwrap();
         late.remove(end - 1);
         let sot = offset(&bytes, Marker::Sot, false);
         let length = read_u32(&bytes, sot + 2).unwrap() - 1;
         late[sot + 2..sot + 6].copy_from_slice(&length.to_be_bytes());
-        assert!(prepare_htj2k_high_component_decode(&late).is_err());
+        assert!(admit_htj2k_high_component_decode(&late).is_err());
         for size in [65, 32768, u32::MAX] {
             let mut big = bytes.clone();
             let siz = offset(&bytes, Marker::Siz, false);
             big[siz + 2..siz + 6].copy_from_slice(&size.to_be_bytes());
             big[siz + 18..siz + 22].copy_from_slice(&size.to_be_bytes());
             STRUCTURAL_CALLS.with(|n| n.set(0));
-            assert!(prepare_htj2k_high_component_decode(&big).unwrap().is_none());
+            assert!(!admit_htj2k_high_component_decode(&big).unwrap());
             assert_eq!(STRUCTURAL_CALLS.with(|n| n.get()), 0);
         }
         // One pass over marker headers; no component-by-marker scanning here.
         for extra in [0, 257, 4096] {
-            let mut c = p.codestream.clone();
+            let mut c = p.clone();
             let com = MarkerSegment {
                 marker: Marker::Com,
                 offset: 0,
@@ -617,7 +713,7 @@ mod tests {
             bad[rgn + 3] = shift;
             bad[qcc + 3] = exponent << 3;
             assert!(matches!(
-                prepare_htj2k_high_component_decode(&bad),
+                admit_htj2k_high_component_decode(&bad),
                 Err(CodestreamError::InvalidMarker {
                     marker: Some(Marker::Cap),
                     ..
@@ -635,7 +731,7 @@ mod tests {
             bad[cap + 4..cap + 6].copy_from_slice(&(ccap | 0x2000).to_be_bytes());
             validate_part15_packet_signalling(&bad, &parse(&bad).unwrap()).unwrap();
             assert!(matches!(
-                prepare_htj2k_high_component_decode(&bad),
+                admit_htj2k_high_component_decode(&bad),
                 Err(CodestreamError::Unsupported { .. })
             ));
         }
@@ -643,13 +739,13 @@ mod tests {
         permitted[cap + 4..cap + 6].copy_from_slice(&0x300a_u16.to_be_bytes());
         validate_part15_packet_signalling(&permitted, &parse(&permitted).unwrap()).unwrap();
         assert!(matches!(
-            prepare_htj2k_high_component_decode(&permitted),
+            admit_htj2k_high_component_decode(&permitted),
             Err(CodestreamError::Unsupported { .. })
         ));
     }
 
     #[test]
-    fn high_component_index_widths_progression_and_native_output() {
+    fn high_component_index_widths_and_progression_are_admitted() {
         for (count, split, roi, shift, width, height, bits, signed) in [
             (4, 2, 3, 1, 17, 29, 8, false),
             (255, 127, 254, 3, 1, 1, 12, true),
@@ -658,20 +754,21 @@ mod tests {
             (257, 128, 3, 11, 1, 1, 8, false),
             (9, 4, 8, 7, 64, 64, 8, true),
         ] {
-            let bytes =
-                fixture(width, height, count, bits, signed, roi, shift, split, false).unwrap();
-            let p = prepared(&bytes);
+            let bytes = encode_htj2k_high_component_layout_test_fixture(
+                width, height, count, bits, signed, roi, shift, split,
+            )
+            .unwrap();
+            let c = admitted(&bytes);
             assert_eq!(
-                component_selector_len(&p.codestream.siz),
+                component_selector_len(&c.siz),
                 if count < 257 { 1 } else { 2 }
             );
+            let (tile_rect, payload) = single_part1_profile_tile(&bytes, &c).unwrap();
             let packets = parse_default_precinct_packets_from_source_with_ht_retention(
                 &bytes,
-                &p.codestream,
-                p.tile_rect,
-                &ContiguousPacketSource {
-                    bytes: single_part1_profile_tile(&bytes, &p.codestream).unwrap().1,
-                },
+                &c,
+                tile_rect,
+                &ContiguousPacketSource { bytes: payload },
                 None,
                 None,
                 None,
@@ -687,7 +784,6 @@ mod tests {
                     .iter()
                     .any(|c| c.component_index == count - 1)
             );
-            assert!(p.contributions.iter().all(|c| c.component_index == 0));
             for contribution in &packets.contributions {
                 let component = contribution.component_index;
                 assert_eq!(
@@ -697,114 +793,29 @@ mod tests {
                     9 + contribution.subband_index + if component == roi { shift } else { 0 }
                 );
             }
-            let mut expected = vec![0_i32; (width * height) as usize];
-            for s in decomp_subband_specs(width, height, 1).unwrap() {
-                for y in 0..s.height {
-                    for x in 0..s.width {
-                        let v = ((x + 3 * y + u32::from(s.index)) % 9) as i32 - 4;
-                        expected[((s.y + y) * width + s.x + x) as usize] =
-                            if v == 0 { 1 } else { v };
-                    }
-                }
-            }
-            inverse_reversible_5_3_levels_with_scratch(
-                &mut expected,
-                width as usize,
-                width,
-                height,
-                1,
-                &mut vec![0; width.max(height) as usize * 3],
-            )
-            .unwrap();
-            let expected = component_sample_slice_to_bytes(bits, signed, &expected).unwrap();
-            let decoded = decode_prepared_htj2k_reduced_component_owned_with_workspace(
-                &p,
-                &mut HtCodestreamDecodeWorkspace::new(),
-            )
-            .unwrap();
-            assert_eq!(decoded.components.len(), 1);
+            // The oracle covers every sample of component zero.
             assert_eq!(
-                decoded.components[0].samples, expected,
-                "count={count} roi={roi} shift={shift}"
+                htj2k_high_component_layout_test_oracle(width, height, bits, signed)
+                    .unwrap()
+                    .len(),
+                (width * height) as usize * usize::from(bits.div_ceil(8))
             );
         }
     }
 
     #[test]
-    fn high_component_discarded_entropy_and_formats_do_not_leak_into_output() {
-        let bytes = fixture(3, 5, 257, 8, false, 256, 11, 128, false).unwrap();
-        let p = prepared(&bytes);
-        let expected = decode_prepared_htj2k_reduced_component_owned_with_workspace(
-            &p,
-            &mut HtCodestreamDecodeWorkspace::new(),
-        )
-        .unwrap();
-        let payload = single_part1_profile_tile(&bytes, &p.codestream).unwrap().1;
-        let packets = parse_default_precinct_packets_from_source_with_ht_retention(
-            &bytes,
-            &p.codestream,
-            p.tile_rect,
-            &ContiguousPacketSource { bytes: payload },
-            None,
-            None,
-            None,
-            PacketOrganisationConfig::HT_HIGH_COMPONENT,
-            None,
-            HtCodingSetRetention::NativeAdmission,
-        )
-        .unwrap();
-        let last = packets
-            .contributions
-            .iter()
-            .rev()
-            .find(|c| c.component_index == 256)
-            .unwrap();
-        let end =
-            p.codestream.tiles[0].payload_offset.unwrap() + last.payload_offset + last.codeword_len;
-        let mut changed = bytes.clone();
-        changed[end - 2..end].copy_from_slice(&[0xff, 0xff]);
-        let siz = offset(&bytes, Marker::Siz, false);
-        changed[siz + 36 + 256 * 3] = 0x8f; // Unselected signed 16-bit format.
-        let changed = prepared(&changed);
-        let actual = decode_prepared_htj2k_reduced_component_owned_with_workspace(
-            &changed,
-            &mut HtCodestreamDecodeWorkspace::new(),
-        )
-        .unwrap();
-        assert_eq!(actual, expected);
-        let mut inherited = bytes.clone();
-        for m in p
-            .codestream
-            .markers
-            .iter()
-            .rev()
-            .filter(|m| matches!(m.marker, Marker::Coc | Marker::Qcc))
-        {
-            let component = read_u16(&bytes, m.data_offset).unwrap();
-            if matches!(component, 0 | 1 | 255) {
-                inherited.drain(m.offset..m.data_offset + m.data_len);
-            }
+    fn high_component_discarded_entropy_and_formats_are_admitted() {
+        // Damage to a discarded component's codeword and format, and
+        // inherited coding styles and quantisers, stay inside the envelope.
+        for bytes in encode_htj2k_high_component_discard_test_fixtures().unwrap() {
+            admitted(&bytes);
         }
-        let inherited = prepared(&inherited);
-        assert_eq!(
-            decode_prepared_htj2k_reduced_component_owned_with_workspace(
-                &inherited,
-                &mut HtCodestreamDecodeWorkspace::new()
-            )
-            .unwrap(),
-            expected
-        );
         let oversized = fixture(1, 1, 258, 8, false, 257, 3, 128, false).unwrap();
         STRUCTURAL_CALLS.with(|n| n.set(0));
-        assert!(
-            prepare_htj2k_high_component_decode(&oversized)
-                .unwrap()
-                .is_none()
-        );
+        assert!(!admit_htj2k_high_component_decode(&oversized).unwrap());
         assert_eq!(STRUCTURAL_CALLS.with(|n| n.get()), 0);
         // Packet magnitude accounting uses the ROI-extended quantiser, not
-        // sample precision. The existing sign/threshold restoration is not
-        // applied to selected zero by this independently admitted route.
+        // sample precision.
         for shift in [1, 3, 11, 15] {
             let t = 1_i32 << shift;
             let mut values = [-t - 1, -t, -t + 1, -1, 0, 1, t - 1, t, t + 1];
