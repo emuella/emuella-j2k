@@ -552,9 +552,9 @@ a codestream reconstruction input and does not acquire JP2 presentation
 semantics. JPH and HTJ2K admission are unchanged.
 
 Public native component output remains unchanged. Unequal-grid rendered decode
-continues to fail closed except for the bounded full-frame sYCC projection
-below. Direct high-precision greyscale rendering has a separate unit-grid
-boundary. Existing resolution reductions continue to describe native component
+is limited to sYCC, whose subsampled channels the general presentation and the
+bounded sYCC rendered partial below hold on the image grid. Existing
+resolution reductions continue to describe native component
 reconstruction; no rendered-reduction interpretation is selected by
 common-grid or JP2 default-image planning.
 
@@ -566,53 +566,26 @@ I.5.3.1.1. The reviewed retrieval revision was
 tests are project-authored and do not reproduce standards prose, equations or
 tables.
 
-## Direct high-precision JP2 greyscale projection
+## Bounded sYCC rendered partial projection
 
-The core admits one direct unsigned 9–16-bit JP2 greyscale rendered profile.
-The first and only contiguous codestream has one unit-sampled component, zero
-image and tile origins, one tile, reversible 5/3 coding, no decomposition and
-no multiple-component transform or CRG. The JP2 header has exactly one colour
-specification, whose first method is enumerated greyscale; image-header and SIZ
-precision and signedness agree. Palette, component mapping, channel definition,
-ICC interpretation and additional colour specifications are absent.
-
-Rendered output reuses the native reconstructed plane unchanged. Each code
-value occupies one little-endian `u16` word; `SampleFormat.bits_per_sample`
-retains the declared precision, `signed` is false, the colour model is
-greyscale, and rendered component descriptors do not claim a source component.
-There is no second level shift, scaling, clipping, rounding or narrowing at the
-container boundary. Shape discovery, owned planar and interleaved decode, and
-caller-owned decode all select the same contract before output mutation.
-
-Signed greyscale, precision above 16 bits, RGB, sYCC or mixed-precision
-high-depth images, unequal or registered grids, multiple tiles, non-zero
-origins, decomposition, indirect mapping, alpha and ICC remain unsupported.
-Raw J2K does not acquire JP2 colour semantics, and JPH remains outside this
-Part 1 profile. Native component decode is unchanged.
-
-The precision, component and container boundary follows ISO/IEC 15444-1:2024,
-Annex A, A.5.1 and Tables A.9 and A.11, Annex B, B.1–B.2, Annex G,
-G.1–G.1.2, and Annex I, I.3.5 and I.5.3.1–I.5.3.3, I.5.3.5–I.5.3.6. The
-reviewed retrieval revision was
-`34e5d1639b9f121807e620c001893ca9d2c8f977` (reviewed bundle
-`1a7a03799078b476bf38e91786b979059b4c533d`, source SHA-256
-`3b15e13add906b67e6528f13dc69dde999abc9c0d089afa7eccea7075806f5a1`). The
-description and synthetic fixtures are project-authored.
-
-## Bounded full-frame and partial sYCC projection
-
-The core admits one direct, unsigned 8-bit JP2 sYCC projection. The first
-component is Y on a 1 × 1 SIZ grid and the second and third components are Cb
-and Cr on matching 2 × 2 grids. The input must contain exactly one contiguous
-codestream and one enumerated sYCC colour specification, no multiple-component
-transform, and no palette, component mapping or channel definition. This also
-excludes alpha, ICC interpretation and additional colour specifications. The
-native codestream must satisfy the existing single-tile subsampled-component
-decoder gate, including zero image and tile origins. CRG may be absent or may
-contain exactly one all-zero registration pair for each of the three
-components. Every nearby profile remains unsupported, including signed or
-higher-precision samples, different sampling, non-zero registration, multiple
-codestreams and indirect component mappings.
+The additive `decode_rendered_partial`, `decode_rendered_partial_info` and
+`decode_rendered_partial_into` APIs reuse `PartialDecodeOptions` without
+changing the native partial API. They render a region of one direct, unsigned
+8-bit JP2 sYCC profile. The first component is Y on a 1 × 1 SIZ grid and the
+second and third components are Cb and Cr on matching 2 × 2 grids. The input
+must contain exactly one contiguous codestream, ending with its EOC marker,
+and one enumerated sYCC colour specification, and no multiple-component
+transform. Beside the codestream, the file holds only its signature, file type
+and JP2 header boxes, and the header holds only the image header,
+bits-per-component and colour specification boxes. This excludes palettes,
+component mappings, channel definitions, alpha, ICC interpretation and
+additional colour specifications. The native codestream must satisfy the
+existing single-tile subsampled-component decoder gate, including zero image
+and tile origins. CRG may be absent or may contain exactly one all-zero
+registration pair for each of the three components. Every nearby profile
+remains unsupported, including signed or higher-precision samples, different
+sampling, non-zero registration, multiple codestreams and indirect component
+mappings.
 
 With zero registration, chroma sample `(x / 2, y / 2)` is selected for output
 sample `(x, y)`, using integer division. This is a nearest-neighbour,
@@ -621,32 +594,31 @@ odd right or bottom edge. The selected Y, Cb and Cr values are converted using
 binary64 arithmetic and the sYCC coefficients `1.402`, `0.34413`, `0.71414`
 and `1.772`, with a chroma centre of 128. Each result is rounded to the nearest
 integer, with halfway cases away from zero, then clipped to `[0, 255]`. Output
-is three unsigned 8-bit sRGB channels at the full SIZ image width and height,
-stored in the caller-selected planar or interleaved layout.
+is three unsigned 8-bit sRGB channels, stored in the caller-selected planar or
+interleaved layout.
 
-The additive `decode_rendered_partial`, `decode_rendered_partial_info` and
-`decode_rendered_partial_into` APIs reuse `PartialDecodeOptions` without
-changing the native partial API. They admit a non-empty, full-resolution,
-image-relative rectangle wholly inside this same direct JP2 profile. The
-request must select all channels, no tile and no quality-layer limit. Partial
-decode additionally requires reversible 5/3 coding and the existing direct
-selective codestream profile; it never selects compatibility or
-full-image-decode-and-crop fallback.
+A request is a non-empty, full-resolution, image-relative rectangle wholly
+inside the image. It must select all channels, no tile and no quality-layer
+limit, and the codestream must use reversible 5/3 coding and the existing
+direct selective codestream profile; irreversible 9/7 requests fail closed.
+The APIs never select compatibility or full-image-decode-and-crop fallback.
 
 For a requested half-open rectangle, the selective source rectangle starts at
 the preceding even x and y coordinates and ends at the requested right and
 bottom edges. This retains the co-sited chroma needed by odd starts. The
 prepared codestream plan reconstructs only that source rectangle into owned
-native staging, then the shared projector selects chroma from the absolute
-output coordinate and crops surplus luma. Caller-owned publication occurs only
-after reconstruction and projection both succeed. Rendered descriptors have
-no source-component identity; their origin is the absolute requested x and y,
+native staging, then the projector selects chroma from the absolute output
+coordinate and crops surplus luma. Caller-owned publication occurs only after
+reconstruction and projection both succeed. Rendered descriptors have no
+source-component identity; their origin is the absolute requested x and y,
 their separation is one, and their dimensions are the requested dimensions.
-The ordinary reversible full-frame sYCC renderer uses this same checked plan
-and projector while retaining its existing acceptance of inert top-level
-metadata. The partial API applies the stricter direct-metadata boundary above.
-The existing irreversible full-frame renderer remains available, but partial
-9/7 requests fail closed.
+
+A whole-image rendered decode of such a file, reversible or irreversible, is
+served by the [general presentation](jp2-presentation.md#subsampled-sycc),
+which holds and converts the samples as this projection does. The general
+presentation also renders 9- to 16-bit greyscale at its own precision. The
+bounded whole-image sYCC 4:2:0 and direct high-precision greyscale routes that
+once served these files are retired ([retired bounded routes](decoding-profiles.md#retired-bounded-routes)).
 
 | Boundary | Supported now | Deferred |
 | --- | --- | --- |

@@ -662,7 +662,7 @@ fn component_axes(parsed: &codestream::Codestream, source: u16) -> Result<(Axis,
 /// before it on the reference grid (B.2), and positions before a
 /// component's first sample take that sample. ISO/IEC 15444-4:2024 G.3
 /// leaves the interpolation method outside the standard's scope; holding
-/// each sample is the policy the bounded 4:2:0 sYCC route applies.
+/// each sample is the policy the bounded sYCC rendered partial applies.
 fn hold_to_image_grid(
     plane: Vec<u8>,
     bytes: usize,
@@ -949,7 +949,7 @@ impl<'a> Plan<'a> {
 /// I.10), so that 8-bit channels are used as stored. Chroma is centred on
 /// 128 there, and the luma and chroma are combined with the coefficients of
 /// the inverse irreversible component transform (G.3, Equations G-12 to
-/// G-14), the same projection the bounded 4:2:0 sYCC route applies. Each
+/// G-14), the same projection the bounded sYCC rendered partial applies. Each
 /// result is scaled to the output precision, rounded to the nearest
 /// integer, halves upwards, and clipped to its range.
 fn convert_sycc(
@@ -966,8 +966,8 @@ fn convert_sycc(
     }
     let scale = stored.map(|format| 255.0 / maximum(format.bits_per_sample));
     let output_maximum = maximum(format.bits_per_sample);
-    // Exactly one for eight-bit output, which then matches the bounded
-    // 4:2:0 sYCC route sample for sample.
+    // Exactly one for eight-bit output, which then matches the bounded sYCC
+    // rendered partial sample for sample.
     let output_scale = output_maximum / 255.0;
     let output_bytes = format.bytes_per_sample();
     let mut rgb: [Vec<u8>; 3] = Default::default();
@@ -1038,9 +1038,9 @@ mod tests {
     use alloc::vec::Vec;
 
     #[test]
-    fn eight_bit_sycc_matches_the_bounded_route() {
+    fn eight_bit_sycc_matches_the_bounded_rendered_partial() {
         // Every Y, Cb and Cr on a grid that includes both ends of the range
-        // converts as the bounded 4:2:0 sYCC route projects it.
+        // converts as the bounded sYCC rendered partial projects it.
         let steps = (0..=255_u8).step_by(5).chain([1, 127, 128, 129, 254]);
         let values = steps.collect::<Vec<_>>();
         let (mut y, mut cb, mut cr) = (Vec::new(), Vec::new(), Vec::new());

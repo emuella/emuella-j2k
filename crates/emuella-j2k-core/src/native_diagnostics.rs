@@ -32,10 +32,6 @@ pub enum DecodeRoute {
     /// The bounded JP2 presentation (palette, component mapping, channel
     /// definitions, 8-bit output).
     Jp2Presentation,
-    /// The direct high-precision JP2 greyscale rendering.
-    Jp2HighPrecisionGreyscale,
-    /// The full sYCC 4:2:0 JP2 rendering.
-    Jp2Sycc420,
     /// The native two-level irreversible HTJ2K full decode.
     HtLossyFull,
     /// The native lossless HTJ2K decode, including its parallel form.
@@ -65,8 +61,6 @@ impl DecodeRoute {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Jp2Presentation => "jp2-presentation",
-            Self::Jp2HighPrecisionGreyscale => "jp2-high-precision-greyscale",
-            Self::Jp2Sycc420 => "jp2-sycc-420",
             Self::HtLossyFull => "ht-lossy-full",
             Self::HtLosslessNative => "ht-lossless-native",
             Self::OwnedBaseline => "owned-baseline",
@@ -327,8 +321,6 @@ mod route_name_tests {
         use DecodeRoute::*;
         let routes = [
             Jp2Presentation,
-            Jp2HighPrecisionGreyscale,
-            Jp2Sycc420,
             HtLossyFull,
             HtLosslessNative,
             OwnedBaseline,

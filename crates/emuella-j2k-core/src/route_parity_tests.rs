@@ -802,83 +802,452 @@ fn jp2_presentation_matches_the_general_presentation() {
     );
 }
 
-/// R2: the direct high-precision JP2 greyscale route renders 9-, 12- and
-/// 16-bit greyscale as the general presentation does.
-#[test]
-fn jp2_high_precision_greyscale_matches_the_general_presentation() {
-    let premultiplied = alpha_jp2(2);
-    let general = rendered(ComponentLayout::Planar);
-    for bits in [9_u8, 12, 16] {
+/// The project-authored fixtures of the retired direct high-precision JP2
+/// greyscale route (R2) and sYCC 4:2:0 route (R3): 9-, 12- and 16-bit
+/// greyscale, a varied 5 by 3 sYCC 4:2:0 file without decomposition, one
+/// whose conversion clips, and a 129 by 65 file of two reversible
+/// decomposition levels.
+fn retired_presentation_fixtures() -> Vec<(&'static str, Vec<u8>)> {
+    let mut fixtures = Vec::new();
+    for (name, bits) in [
+        ("9-bit greyscale", 9_u8),
+        ("12-bit greyscale", 12),
+        ("16-bit greyscale", 16),
+    ] {
         let (raw, _, _) = jp2::high_precision_greyscale_codestream(bits);
-        let file = jp2::wrap_jp2(&raw, 7, 3, 1, bits - 1, None);
-        let image = assert_rendered_parity(
-            &file,
-            &general,
-            DecodeRoute::Jp2HighPrecisionGreyscale,
-            (&premultiplied, &general),
-        );
-        assert_eq!(image.info.sample_format.bits_per_sample, bits);
+        fixtures.push((name, jp2::wrap_jp2(&raw, 7, 3, 1, bits - 1, None)));
+    }
+    let varied = core::array::from_fn::<u8, 15, _>(|index| (index * 17) as u8);
+    let clipping = [
+        0_u8, 32, 64, 96, 128, 160, 192, 224, 255, 1, 127, 200, 250, 80, 40,
+    ];
+    for (name, luma, cb, cr) in [
+        (
+            "varied sYCC",
+            varied,
+            [10_u8, 60, 110, 160, 210, 250],
+            [250_u8, 200, 150, 100, 50, 0],
+        ),
+        (
+            "clipping sYCC",
+            clipping,
+            [128, 0, 255, 64, 192, 128],
+            [128, 255, 0, 192, 64, 128],
+        ),
+    ] {
+        let raw = jp2::sycc_codestream(5, 3, &luma, &cb, &cr);
+        fixtures.push((name, jp2::wrap_sycc_jp2(&raw, 5, 3)));
+    }
+    fixtures.push(("two-level sYCC", jp2::rendered_partial_fixture().0));
+    fixtures
+}
 
-        // Neighbour: a horizontally subsampled component, which rendered
-        // output does not upsample outside sYCC.
-        let mut sampled = raw.clone();
-        let siz = sampled
+/// A JP2 sYCC file of three 8-bit components whose chroma is subsampled by
+/// two in both directions, coded with the irreversible 9/7 transform at
+/// `levels` decomposition levels.
+fn irreversible_sycc_420(width: u32, height: u32, levels: u8) -> Vec<u8> {
+    let mut spec = SyntheticSpec::new(width, height);
+    spec.sampling = vec![(1, 1), (2, 2), (2, 2)];
+    spec.decomposition_levels = levels;
+    spec.irreversible = true;
+    let components = (0..3_u32)
+        .map(|index| {
+            let (component_width, component_height) = spec.component_dimensions(index as usize);
+            synthetic_component(8, false, component_width, component_height, 91 + index)
+        })
+        .collect::<Vec<_>>();
+    let mut file = jp2::wrap_jp2(&encode(&spec, &components), width, height, 3, 7, None);
+    jp2::set_first_colour(&mut file, 1, Some(18));
+    file
+}
+
+/// Mutations of the retired routes' fixtures and of the neighbours that
+/// their deleted tests checked, with irreversible sYCC 4:2:0 files.
+fn retired_presentation_mutations() -> Vec<(String, Vec<u8>)> {
+    let fixtures = retired_presentation_fixtures();
+    let fixture = |name: &str| {
+        fixtures
+            .iter()
+            .find(|(fixture, _)| *fixture == name)
+            .unwrap()
+            .1
+            .clone()
+    };
+    let truncated = |input: Vec<u8>| input[..input.len() - 1].to_vec();
+    let flipped = |mut input: Vec<u8>| {
+        let at = input.len() - 3;
+        input[at] ^= 0xff;
+        input
+    };
+    let mut mutations = Vec::new();
+    for bits in [9_u8, 12, 16] {
+        let (mut raw, _, _) = jp2::high_precision_greyscale_codestream(bits);
+        let siz = raw
             .windows(2)
             .position(|marker| marker == [0xff, 0x51])
             .unwrap();
-        sampled[siz + 41] = 2;
-        let file = jp2::wrap_jp2(&sampled, 7, 3, 1, bits - 1, None);
-        let refusal = decode(&file, &general);
-        assert!(
-            matches!(
-                &refusal,
-                Err(J2kError::Unsupported {
-                    feature: UnsupportedFeature::ComponentLayout,
-                    detail,
-                }) if detail.starts_with("rendered output upsamples subsampled components only for sYCC")
-            ),
-            "{refusal:?}"
-        );
-        assert_eq!(decode_general_presentation(&file, &general), refusal);
+        raw[siz + 41] = 2;
+        mutations.push((
+            format!("{bits}-bit greyscale subsampled horizontally"),
+            jp2::wrap_jp2(&raw, 7, 3, 1, bits - 1, None),
+        ));
     }
+    let (raw, _, _) = jp2::high_precision_greyscale_codestream(12);
+    mutations.push((
+        "12-bit greyscale with agreeing BPCC".into(),
+        jp2::wrap_jp2(&raw, 7, 3, 1, 255, Some(&[11])),
+    ));
+    for name in ["12-bit greyscale", "varied sYCC", "two-level sYCC"] {
+        mutations.push((
+            format!("{name} truncated by one byte"),
+            truncated(fixture(name)),
+        ));
+        mutations.push((
+            format!("{name} with its third-last byte flipped"),
+            flipped(fixture(name)),
+        ));
+    }
+    let varied = core::array::from_fn::<u8, 15, _>(|index| (index * 17) as u8);
+    let raw = jp2::sycc_codestream(
+        5,
+        3,
+        &varied,
+        &[10, 60, 110, 160, 210, 250],
+        &[250, 200, 150, 100, 50, 0],
+    );
+    for (name, offsets) in [
+        ("zero", [0; 6]),
+        ("nonzero", [0, 0, 0, 1, 0, 0]),
+        ("half-sample", [0, 0, 32768, 32768, 32768, 32768]),
+    ] {
+        let mut registered = raw.clone();
+        jp2::insert_crg(&mut registered, offsets);
+        mutations.push((
+            format!("varied sYCC with {name} component registration"),
+            jp2::wrap_sycc_jp2(&registered, 5, 3),
+        ));
+    }
+    for (width, height, levels) in [(1, 1, 0), (5, 3, 0), (9, 7, 1), (33, 18, 2)] {
+        mutations.push((
+            format!("irreversible {width} by {height} sYCC, {levels} levels"),
+            irreversible_sycc_420(width, height, levels),
+        ));
+    }
+    mutations
 }
 
-/// R3: the sYCC 4:2:0 route renders as the general presentation does, in
-/// both layouts. Both refuse nonzero component registration.
+/// R2 and R3, retired: the general presentation reproduces the outputs that
+/// the direct high-precision JP2 greyscale and sYCC 4:2:0 routes returned
+/// for their fixtures, in both layouts, pinned by the SHA-256 digests of
+/// samples, `ImageInfo` and component descriptors recorded from those
+/// routes before they were deleted. The shape description and caller-owned
+/// output follow the decode, and component descriptors keep the refusal
+/// that every rendered request gives.
 #[test]
-fn jp2_sycc_420_matches_the_general_presentation() {
+fn retired_high_precision_greyscale_and_sycc_420_outputs_are_reproduced() {
     let premultiplied = alpha_jp2(2);
     let general = rendered(ComponentLayout::Planar);
-    let luma = core::array::from_fn::<u8, 15, _>(|index| (index * 17) as u8);
-    let cb = [10_u8, 60, 110, 160, 210, 250];
-    let cr = [250_u8, 200, 150, 100, 50, 0];
-    let raw = jp2::sycc_codestream(5, 3, &luma, &cb, &cr);
-    let file = jp2::wrap_sycc_jp2(&raw, 5, 3);
-    for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
-        assert_rendered_parity(
-            &file,
-            &rendered(layout),
-            DecodeRoute::Jp2Sycc420,
-            (&premultiplied, &general),
+    let fixtures = retired_presentation_fixtures();
+    let expected = [
+        (
+            "9-bit greyscale",
+            ComponentLayout::Planar,
+            [
+                "84751993cd0e5e1b572cbe6bcda6cb818e026d28bd20bd1914181cb2c419faaf",
+                "cddfa046dd4c231f3066089c1a28084e8419ecb807f063c112c76bc5aa41eebb",
+                "0bda23110dab8025898c10517c604ee93d9da473e9c4da3eec8bd5755b1a7db1",
+            ],
+        ),
+        (
+            "9-bit greyscale",
+            ComponentLayout::Interleaved,
+            [
+                "84751993cd0e5e1b572cbe6bcda6cb818e026d28bd20bd1914181cb2c419faaf",
+                "58c137678e3cad529d15003ffc3e31274ff45f83530a548b4ded085826046e72",
+                "0bda23110dab8025898c10517c604ee93d9da473e9c4da3eec8bd5755b1a7db1",
+            ],
+        ),
+        (
+            "12-bit greyscale",
+            ComponentLayout::Planar,
+            [
+                "1b51b51970ac9d78c6d02e5345f455daf13cd2ee5c8803fc0e7990a5563360cc",
+                "e48ca12f93c331b7e5170cdcdb31ae4d29e19640104b93f9676753b1043de500",
+                "513951df756c0a1db5c315e49fc65f6227eb6ac80dfb32293406c57f47e3242f",
+            ],
+        ),
+        (
+            "12-bit greyscale",
+            ComponentLayout::Interleaved,
+            [
+                "1b51b51970ac9d78c6d02e5345f455daf13cd2ee5c8803fc0e7990a5563360cc",
+                "7d57a948beafef5081e5c97f16eaa05013253f4df9fb4ec1c2b67060299d61bd",
+                "513951df756c0a1db5c315e49fc65f6227eb6ac80dfb32293406c57f47e3242f",
+            ],
+        ),
+        (
+            "16-bit greyscale",
+            ComponentLayout::Planar,
+            [
+                "3c701ea76f20084adf7176f0bfe266c836a4c5612632d977a697a78dcc81d6b6",
+                "c72d659d6c4fb20dc427baab487697fb89cfdb53999edc9115edda402c087dfa",
+                "260c87dd373a00e1339a02fd6cef4d3f25e6d3c27e58a147051c360727240346",
+            ],
+        ),
+        (
+            "16-bit greyscale",
+            ComponentLayout::Interleaved,
+            [
+                "3c701ea76f20084adf7176f0bfe266c836a4c5612632d977a697a78dcc81d6b6",
+                "b18664eda952c1c443d055d40255e88d599bda5a722170329e5ab7d075dad36b",
+                "260c87dd373a00e1339a02fd6cef4d3f25e6d3c27e58a147051c360727240346",
+            ],
+        ),
+        (
+            "varied sYCC",
+            ComponentLayout::Planar,
+            [
+                "37bbe1d7a38902b629ea8cd4031a80a6fb842a5d48df324aca29ceb1adcb28f7",
+                "5b45b0cead613c69fcf5f5556ca95feae544ad671343a45048697ee81ab3a9ed",
+                "e876f7f738456b9685612cc0b267ca47b0296e16669cb4dd5d02bf2aeecb2266",
+            ],
+        ),
+        (
+            "varied sYCC",
+            ComponentLayout::Interleaved,
+            [
+                "a801607e013cc8d2ada0a4a919238870b1904852812b13421e1f1028d75cc7ec",
+                "3f91a8e5c723a17194fe4c4a1c566dbfb14b71393ae6ce72e49f192d9bb3c0f5",
+                "e876f7f738456b9685612cc0b267ca47b0296e16669cb4dd5d02bf2aeecb2266",
+            ],
+        ),
+        (
+            "clipping sYCC",
+            ComponentLayout::Planar,
+            [
+                "751e5daf4eba4da95e945cf512096c1675e94205de6260fdf6dcad7cac3cf2e1",
+                "5b45b0cead613c69fcf5f5556ca95feae544ad671343a45048697ee81ab3a9ed",
+                "e876f7f738456b9685612cc0b267ca47b0296e16669cb4dd5d02bf2aeecb2266",
+            ],
+        ),
+        (
+            "clipping sYCC",
+            ComponentLayout::Interleaved,
+            [
+                "eef0b786f8c015e645dc6b4d024fb739aa3e3106e4ff28ed35a1929984e6622a",
+                "3f91a8e5c723a17194fe4c4a1c566dbfb14b71393ae6ce72e49f192d9bb3c0f5",
+                "e876f7f738456b9685612cc0b267ca47b0296e16669cb4dd5d02bf2aeecb2266",
+            ],
+        ),
+        (
+            "two-level sYCC",
+            ComponentLayout::Planar,
+            [
+                "daf75b431f79a7a80b15182e7f1a366dfd0d6e8ba7c7191701029338cd3feffa",
+                "2729572713af2ee4b7aebbc3ca2ff151496b39df68548f2e250d4ae342b29b6c",
+                "63dde7cb983712d967df0a8d95d530d810b59c54b5864180d5f693ff4fd2c0fd",
+            ],
+        ),
+        (
+            "two-level sYCC",
+            ComponentLayout::Interleaved,
+            [
+                "620a6c644c485a729910131bd03ea93f45726207d01e4b4efb18dba7a838a48e",
+                "66e1760c2c2918cefe98527fb66d41b8bf55acaf97c43a2d574750f71cfa2a02",
+                "63dde7cb983712d967df0a8d95d530d810b59c54b5864180d5f693ff4fd2c0fd",
+            ],
+        ),
+    ];
+    assert_eq!(expected.len(), 2 * fixtures.len());
+    let mut mismatches = Vec::new();
+    for (name, layout, digests) in expected {
+        let input = &fixtures
+            .iter()
+            .find(|(fixture, _)| *fixture == name)
+            .unwrap()
+            .1;
+        let options = rendered(layout);
+        let image = routed(input, &options, DecodeRoute::GeneralPart1);
+        if output_digests(&image) != digests.map(String::from) {
+            mismatches.push(format!("{name} {layout:?}: {:?}", output_digests(&image)));
+        }
+        assert_eq!(
+            Ok(&image),
+            decode_general_presentation(input, &options).as_ref(),
+            "{name} {layout:?}"
+        );
+        assert_full_shape_and_caller_output(input, &options, &image);
+        let refusal = decode_component_info(input, &options);
+        assert!(refusal.is_err(), "{name} {layout:?}: {refusal:?}");
+        assert_eq!(refusal, decode_component_info(&premultiplied, &general));
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+/// The neighbours of the deleted R2 and R3 tests, and further mutations of
+/// their fixtures, keep their answers to a rendered request: a horizontally
+/// subsampled greyscale component and a nonzero component registration
+/// offset are refused, a truncated file is refused, and a flipped byte,
+/// agreeing bits-per-component metadata and a zero registration offset
+/// render as the routes rendered them. Each answer is the route and the
+/// first output digest, or the refusal, recorded before the routes were
+/// deleted. The exception is irreversible sYCC 4:2:0 larger than one
+/// sample: R3 admitted it but failed with an internal invariant, and the
+/// general presentation now renders it (see the compatibility notes in
+/// `docs/decoding-profiles.md`).
+#[test]
+fn retired_high_precision_greyscale_and_sycc_420_mutations_keep_their_answers() {
+    let answer = |input: &[u8]| match decode_with_route(input, &rendered(ComponentLayout::Planar)) {
+        Ok((image, route)) => format!("{} {}", route.name(), output_digests(&image)[0]),
+        Err(error) => format!("{error:?}"),
+    };
+    let expected = [
+        (
+            "9-bit greyscale subsampled horizontally",
+            "Unsupported { feature: ComponentLayout, detail: \"rendered output upsamples subsampled components only for sYCC; request component mode\" }",
+        ),
+        (
+            "12-bit greyscale subsampled horizontally",
+            "Unsupported { feature: ComponentLayout, detail: \"rendered output upsamples subsampled components only for sYCC; request component mode\" }",
+        ),
+        (
+            "16-bit greyscale subsampled horizontally",
+            "Unsupported { feature: ComponentLayout, detail: \"rendered output upsamples subsampled components only for sYCC; request component mode\" }",
+        ),
+        (
+            "12-bit greyscale with agreeing BPCC",
+            "general-part1 1b51b51970ac9d78c6d02e5345f455daf13cd2ee5c8803fc0e7990a5563360cc",
+        ),
+        (
+            "12-bit greyscale truncated by one byte",
+            "TruncatedInput { needed: 1, remaining: 114 }",
+        ),
+        (
+            "12-bit greyscale with its third-last byte flipped",
+            "general-part1 bc9d3597659accffe5bfe649dbcf3609213fc890154e2160460a0c9344dbdd79",
+        ),
+        (
+            "varied sYCC truncated by one byte",
+            "TruncatedInput { needed: 1, remaining: 135 }",
+        ),
+        (
+            "varied sYCC with its third-last byte flipped",
+            "general-part1 37bbe1d7a38902b629ea8cd4031a80a6fb842a5d48df324aca29ceb1adcb28f7",
+        ),
+        (
+            "two-level sYCC truncated by one byte",
+            "TruncatedInput { needed: 1, remaining: 10354 }",
+        ),
+        (
+            "two-level sYCC with its third-last byte flipped",
+            "general-part1 e5b969d80aa32b9e53e2602737b206e8e92b19586ecbc52effb0e77a73bdb836",
+        ),
+        (
+            "varied sYCC with zero component registration",
+            "general-part1 37bbe1d7a38902b629ea8cd4031a80a6fb842a5d48df324aca29ceb1adcb28f7",
+        ),
+        (
+            "varied sYCC with nonzero component registration",
+            "Unsupported { feature: ComponentLayout, detail: \"rendered output does not apply nonzero component registration; request component mode\" }",
+        ),
+        (
+            "varied sYCC with half-sample component registration",
+            "Unsupported { feature: ComponentLayout, detail: \"rendered output does not apply nonzero component registration; request component mode\" }",
+        ),
+        (
+            "irreversible 1 by 1 sYCC, 0 levels",
+            "general-part1 e5134ecefd6e703de2408fe9b77aa90d519f41c43dce5230544ab7290748465a",
+        ),
+        (
+            "irreversible 5 by 3 sYCC, 0 levels",
+            "general-part1 f8ab415333bbc28d4858b74c9ec3de175014b662bdbe2a3d9b733eb7e8588554",
+        ),
+        (
+            "irreversible 9 by 7 sYCC, 1 levels",
+            "general-part1 63082071bc253f5ac4bc9e96f5c901cebcb64efc81dc0553031ebbb7fdb71d1f",
+        ),
+        (
+            "irreversible 33 by 18 sYCC, 2 levels",
+            "general-part1 80f7c41b505bff50ce6a6eb3d8ee9828cbc4147dff55d1a859a518d717a5cb9e",
+        ),
+    ];
+    let mutations = retired_presentation_mutations();
+    assert_eq!(mutations.len(), expected.len());
+    let mut mismatches = Vec::new();
+    for ((name, input), (expected_name, expected)) in mutations.iter().zip(expected) {
+        assert_eq!(name, expected_name);
+        let actual = answer(input);
+        if actual != expected {
+            mismatches.push(format!("{name}: {actual}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+/// The HTJ2K workspace entry points declined a rendered request for a file of
+/// the retired direct high-precision greyscale profile with `Ok(None)`, as for
+/// any input without an HTJ2K codestream, and still do. A neighbour outside
+/// that profile keeps the rendered-projection refusal that it had.
+#[test]
+fn htj2k_workspace_entry_points_still_decline_retired_high_precision_greyscale() {
+    let options = DecodeOptions::default();
+    let fixtures = retired_presentation_fixtures();
+    let mutations = retired_presentation_mutations();
+    let declined = fixtures
+        .iter()
+        .map(|(name, input)| ((*name).to_string(), input))
+        .chain(
+            mutations
+                .iter()
+                .filter(|(name, _)| {
+                    name == "12-bit greyscale with agreeing BPCC"
+                        || name == "12-bit greyscale with its third-last byte flipped"
+                })
+                .map(|(name, input)| (name.clone(), input)),
+        );
+    for (name, input) in declined {
+        assert!(
+            matches!(
+                decode_htj2k_with_workspace(input, &options, &mut Htj2kDecodeWorkspace::new()),
+                Ok(None)
+            ),
+            "{name}"
+        );
+        assert!(
+            matches!(
+                decode_htj2k_cleanup_vlc_output_probe_with_workspace(
+                    input,
+                    &options,
+                    &mut Htj2kDecodeWorkspace::new()
+                ),
+                Ok(None)
+            ),
+            "{name}"
         );
     }
 
-    // Neighbour: a nonzero component registration offset.
-    let mut registered = raw;
-    jp2::insert_crg(&mut registered, [0, 0, 0, 1, 0, 0]);
-    let file = jp2::wrap_sycc_jp2(&registered, 5, 3);
-    let refusal = decode(&file, &general);
-    assert!(
-        matches!(
-            &refusal,
+    let (_, subsampled) = mutations
+        .iter()
+        .find(|(name, _)| name == "12-bit greyscale subsampled horizontally")
+        .unwrap();
+    for refusal in [
+        decode_htj2k_with_workspace(subsampled, &options, &mut Htj2kDecodeWorkspace::new())
+            .map(|_| ()),
+        decode_htj2k_cleanup_vlc_output_probe_with_workspace(
+            subsampled,
+            &options,
+            &mut Htj2kDecodeWorkspace::new(),
+        )
+        .map(|_| ()),
+    ] {
+        assert!(matches!(
+            refusal,
             Err(J2kError::Unsupported {
-                feature: UnsupportedFeature::ComponentLayout,
-                ..
-            })
-        ),
-        "{refusal:?}"
-    );
-    assert_eq!(decode_general_presentation(&file, &general), refusal);
+                feature: UnsupportedFeature::ColorModel,
+                ref detail,
+            }) if detail.contains("high-bit-depth or signed")
+        ));
+    }
 }
 
 /// The planar codestream-domain component-zero request that the retired HT
