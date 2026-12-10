@@ -16,6 +16,8 @@ use codestream::general_part1_fixture::{
     SyntheticComponent, SyntheticPoc, SyntheticRoi, SyntheticSpec, encode, synthetic_component,
     synthetic_component_around_centre,
 };
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 
 /// Which parts of a routed decode agree with a general decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1109,32 +1111,92 @@ fn part1_p0_10_matches_the_general_path_samples_in_the_codestream_domain() {
     );
 }
 
+/// The SHA-256 digests, in lowercase hexadecimal, of a decode's samples
+/// (each plane in turn, or the interleaved buffer), of the `Debug` form of
+/// its `ImageInfo`, and of the `Debug` form of its component descriptors.
+/// A retired route's outputs are pinned by these digests, recorded from the
+/// route before it was deleted.
+fn output_digests(image: &Image) -> [String; 3] {
+    let hex = |bytes: &[u8]| {
+        let mut encoded = String::with_capacity(64);
+        for byte in Sha256::digest(bytes) {
+            write!(encoded, "{byte:02x}").unwrap();
+        }
+        encoded
+    };
+    let samples = match &image.data {
+        ImageData::Planes(planes) => planes.concat(),
+        ImageData::Interleaved(samples) => samples.clone(),
+    };
+    [
+        hex(&samples),
+        hex(format!("{:?}", image.info).as_bytes()),
+        hex(format!("{:?}", image.component_info).as_bytes()),
+    ]
+}
+
+/// The two fixtures of the retired HT ROI and tile window route (R13): the
+/// three-tile progression fixture with 32-sample tiles, and the 259×263 ROI
+/// fixture with 128-sample tiles.
+fn retired_ht_window_fixtures() -> [(Vec<u8>, u32); 2] {
+    [
+        (
+            codestream::encode_htj2k_tile_window_test_fixture(3, false).unwrap(),
+            32,
+        ),
+        (
+            codestream::encode_htj2k_roi_window_test_fixture(259, 263, 4, true, 7, 4).unwrap(),
+            128,
+        ),
+    ]
+}
+
+/// A planar component-zero window request.
+fn component_zero_window(x: u32, y: u32, width: u32, height: u32) -> PartialDecodeOptions {
+    PartialDecodeOptions::default()
+        .with_region(Some(Region {
+            x,
+            y,
+            width,
+            height,
+        }))
+        .with_components(ComponentSelection::Indices(vec![0]))
+}
+
 /// R13: the HT ROI and tile window route serves a component-zero window of
 /// both its fixtures as the general path does, in both domains.
 #[test]
 fn ht_roi_window_matches_the_general_path() {
-    let region = Some(Region {
-        x: 3,
-        y: 5,
-        width: 17,
-        height: 19,
-    });
-    let window = PartialDecodeOptions::default()
-        .with_region(region)
-        .with_components(ComponentSelection::Indices(vec![0]));
-    for input in [
-        codestream::encode_htj2k_tile_window_test_fixture(3, false).unwrap(),
-        codestream::encode_htj2k_roi_window_test_fixture(259, 263, 4, true, 7, 4).unwrap(),
-    ] {
-        let image = routed_partial(&input, &window, DecodeRoute::HtRoiWindow);
-        assert_eq!(partial_domains(&input, &window, &image), [EQUAL, EQUAL]);
-        assert_partial_descriptions(&input, &window, &image);
+    for (input, tile) in retired_ht_window_fixtures() {
+        for window in [
+            component_zero_window(3, 5, 17, 19),
+            component_zero_window(0, 0, tile, tile),
+        ] {
+            let image = routed_partial(&input, &window, DecodeRoute::HtRoiWindow);
+            assert_eq!(partial_domains(&input, &window, &image), [EQUAL, EQUAL]);
+            assert_partial_descriptions(&input, &window, &image);
+        }
 
         // Neighbour: every component.
         assert_partial_neighbour_on_general_path(
             &input,
-            &window.clone().with_components(ComponentSelection::All),
+            &component_zero_window(3, 5, 17, 19).with_components(ComponentSelection::All),
         );
+    }
+}
+
+/// A component-zero window that crosses the right edge of tile zero lies
+/// outside R13, which refused it as unsupported; the general path serves
+/// it, on both of that route's fixtures.
+#[test]
+fn window_crossing_tile_zero_is_served_by_the_general_path() {
+    for (input, tile) in retired_ht_window_fixtures() {
+        let window = component_zero_window(tile - 1, 5, 17, 19);
+        assert!(matches!(
+            ht_roi::prepare(&input, &window),
+            Err(J2kError::Unsupported { .. })
+        ));
+        assert_partial_neighbour_on_general_path(&input, &window);
     }
 }
 
