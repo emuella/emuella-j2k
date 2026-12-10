@@ -119,76 +119,6 @@ fn bytes_per_sample(format: SampleFormat) -> usize {
     usize::from(format.bits_per_sample.div_ceil(8))
 }
 
-fn sample_value(bytes: &[u8], format: SampleFormat) -> i64 {
-    let value = match format.byte_order {
-        Some(SampleEndian::Little) => bytes
-            .iter()
-            .rev()
-            .fold(0_u64, |value, byte| value << 8 | u64::from(*byte)),
-        _ => bytes
-            .iter()
-            .fold(0_u64, |value, byte| value << 8 | u64::from(*byte)),
-    };
-    let unused = 64 - 8 * bytes.len() as u32;
-    if format.signed {
-        ((value << unused) as i64) >> unused
-    } else {
-        value as i64
-    }
-}
-
-/// The samples of a decode, one vector per output component.
-fn samples(image: &Image) -> Vec<Vec<i64>> {
-    match &image.data {
-        ImageData::Planes(planes) => planes
-            .iter()
-            .zip(&image.component_info)
-            .map(|(plane, component)| {
-                plane
-                    .chunks(bytes_per_sample(component.sample_format))
-                    .map(|sample| sample_value(sample, component.sample_format))
-                    .collect()
-            })
-            .collect(),
-        ImageData::Interleaved(bytes) => {
-            let format = image.info.sample_format;
-            let values = bytes
-                .chunks(bytes_per_sample(format))
-                .map(|sample| sample_value(sample, format))
-                .collect::<Vec<_>>();
-            let count = usize::from(image.info.components);
-            (0..count)
-                .map(|channel| {
-                    values
-                        .iter()
-                        .skip(channel)
-                        .step_by(count)
-                        .copied()
-                        .collect()
-                })
-                .collect()
-        }
-    }
-}
-
-/// How many samples differ between two decodes of one shape, and the largest
-/// absolute difference.
-fn sample_difference(routed: &Image, general: &Image) -> (usize, i64) {
-    let (routed, general) = (samples(routed), samples(general));
-    assert_eq!(
-        routed.iter().map(Vec::len).collect::<Vec<_>>(),
-        general.iter().map(Vec::len).collect::<Vec<_>>()
-    );
-    routed
-        .iter()
-        .flatten()
-        .zip(general.iter().flatten())
-        .filter(|(routed, general)| routed != general)
-        .fold((0, 0), |(count, peak), (routed, general)| {
-            (count + 1, peak.max((routed - general).abs()))
-        })
-}
-
 /// The value every caller-owned byte holds before a decode.
 const SENTINEL: u8 = 0x5c;
 /// The bytes after each caller-owned row, which a decode must not write.
@@ -2475,14 +2405,7 @@ fn p0_07_window(height: u32) -> PartialDecodeOptions {
 
 /// The P0.08 fixture in a JP2 file: three signed 12-bit components.
 fn p0_08_jp2() -> Vec<u8> {
-    jp2::wrap_jp2(
-        &part1::p0_08_shaped_fixture(false),
-        513,
-        3072,
-        3,
-        0x8b,
-        None,
-    )
+    jp2::wrap_jp2(p0_08_fixture(), 513, 3072, 3, 0x8b, None)
 }
 
 /// The P0.07 fixture in a JP2 file: three signed 12-bit components.
@@ -2512,7 +2435,7 @@ fn retired_part1_p0_08_and_p0_07_outputs_are_reproduced() {
     ];
     for (input, request, digests, context) in [
         (
-            part1::p0_08_shaped_fixture(false),
+            p0_08_fixture().to_vec(),
             part1::p0_08_request(),
             p0_08,
             "P0.08",
@@ -2539,7 +2462,7 @@ fn retired_part1_p0_08_and_p0_07_outputs_are_reproduced() {
         }
     }
     let image = routed_partial(
-        &part1::p0_08_shaped_fixture(false),
+        p0_08_fixture(),
         &part1::p0_08_request(),
         DecodeRoute::GeneralPart1,
     );
@@ -2554,7 +2477,7 @@ fn retired_part1_p0_08_and_p0_07_outputs_are_reproduced() {
     assert!(distinct.len() > 100, "{}", distinct.len());
 
     // Neighbours: one fewer discarded level, and a shorter window.
-    assert_partial_neighbour_on_general_path(&part1::p0_08_shaped_fixture(false), &reduced(4));
+    assert_partial_neighbour_on_general_path(p0_08_fixture(), &reduced(4));
     assert_partial_neighbour_on_general_path(&part1::p0_07_shaped_fixture(), &p0_07_window(64));
 }
 
@@ -2587,7 +2510,7 @@ fn retired_part1_p0_08_and_p0_07_mutations_keep_their_answers() {
             .collect::<Vec<_>>();
         with_main_header(input, &kept)
     };
-    let p0_08 = part1::p0_08_shaped_fixture(false);
+    let p0_08 = p0_08_fixture();
     let p0_07 = part1::p0_07_shaped_fixture();
     let p0_08_request = part1::p0_08_request();
     let p0_07_request = p0_07_window(128);
@@ -2596,49 +2519,49 @@ fn retired_part1_p0_08_and_p0_07_mutations_keep_their_answers() {
     for (name, input, request, expected) in [
         (
             "P0.08 reserved Scod bit",
-            edited(&p0_08, 0xff52, &|cod| cod[0] |= 0x08),
+            edited(p0_08, 0xff52, &|cod| cod[0] |= 0x08),
             &p0_08_request,
             "Unsupported { feature: MarkerSegment, detail: \"COD Scod uses reserved coding-style bits\" }",
         ),
         (
             "P0.08 COD trailing byte",
-            edited(&p0_08, 0xff52, &|cod| cod.push(0)),
+            edited(p0_08, 0xff52, &|cod| cod.push(0)),
             &p0_08_request,
             "InvalidInput { offset: Some(51), message: \"COD marker length does not match Scod and the decomposition count\" }",
         ),
         (
             "P0.08 COC reserved Scoc bit",
-            edited(&p0_08, 0xff53, &|coc| coc[1] = 1),
+            edited(p0_08, 0xff53, &|coc| coc[1] = 1),
             &p0_08_request,
             "InvalidInput { offset: Some(65), message: \"COC marker length does not match Scoc and the decomposition count\" }",
         ),
         (
             "P0.08 COC trailing byte",
-            edited(&p0_08, 0xff53, &|coc| coc.push(0)),
+            edited(p0_08, 0xff53, &|coc| coc.push(0)),
             &p0_08_request,
             "InvalidInput { offset: Some(65), message: \"COC marker length does not match Scoc and the decomposition count\" }",
         ),
         (
             "P0.08 QCD reserved bit",
-            edited(&p0_08, 0xff5c, &|qcd| qcd[1] |= 1),
+            edited(p0_08, 0xff5c, &|qcd| qcd[1] |= 1),
             &p0_08_request,
             "general-part1 c95846aca1d765d124f5f6cc40b8d6a3d143371144c2cf029c92cea58eaeb1f3",
         ),
         (
             "P0.08 QCD trailing byte",
-            edited(&p0_08, 0xff5c, &|qcd| qcd.push(0)),
+            edited(p0_08, 0xff5c, &|qcd| qcd.push(0)),
             &p0_08_request,
             "InvalidInput { offset: Some(98), message: \"no-quantization marker must contain one exponent byte per subband\" }",
         ),
         (
             "P0.08 QCC for component one",
-            edited(&p0_08, 0xff5d, &|qcc| qcc[0] = 1),
+            edited(p0_08, 0xff5d, &|qcc| qcc[0] = 1),
             &p0_08_request,
             "InvalidInput { offset: Some(125), message: \"no-quantization marker must contain one exponent byte per subband\" }",
         ),
         (
             "P0.08 COM removed",
-            without_comment(&p0_08),
+            without_comment(p0_08),
             &p0_08_request,
             "general-part1 c95846aca1d765d124f5f6cc40b8d6a3d143371144c2cf029c92cea58eaeb1f3",
         ),
@@ -2681,62 +2604,528 @@ fn retired_part1_p0_08_and_p0_07_mutations_keep_their_answers() {
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
-/// R19: each classic reduced route serves its reduced component-zero
-/// request. Named differences: the P0.14 and P0.04 routes give codestream
-/// component zero for an image-domain request; the P0.06 route
-/// reconstructs region-of-interest coefficients with a zero reconstruction
-/// parameter where the general path uses one half (ISO/IEC 15444-1:2024
-/// E.1.1.2, PDF page 130), so its samples differ in both domains.
-#[test]
-fn part1_reduced_routes_match_the_general_path_in_their_domain() {
-    for (input, discard_levels, route, expected) in [
-        (
-            p0_14_fixture(),
-            2,
-            DecodeRoute::Part1ReducedReversibleMct,
-            [SAMPLES_DIFFER, EQUAL],
-        ),
-        (
-            p0_04_fixture(),
-            3,
-            DecodeRoute::Part1ReducedIrreversibleMct,
-            [SAMPLES_DIFFER, EQUAL],
-        ),
-        (
-            p0_05_fixture(),
-            3,
-            DecodeRoute::Part1ReducedHeterogeneousIrreversible,
-            [EQUAL, EQUAL],
-        ),
-        (
-            p0_06_fixture(),
-            3,
-            DecodeRoute::Part1ReducedRoiIrreversible,
-            [SAMPLES_DIFFER, SAMPLES_DIFFER],
-        ),
-    ] {
-        let request = reduced(discard_levels);
-        let image = routed_partial(&input, &request, route);
-        assert_eq!(
-            partial_domains(&input, &request, &image),
-            expected,
-            "{route:?}"
-        );
-        if route == DecodeRoute::Part1ReducedRoiIrreversible {
-            // The ROI reconstruction difference: 154 of the 1105 12-bit
-            // samples differ, each by one.
-            assert_eq!(image.info.sample_format.bits_per_sample, 12);
-            let general = general_partial(&input, &request, ComponentDomain::Image).unwrap();
-            assert_eq!(sample_difference(&image, &general), (154, 1));
-        }
-        assert_partial_descriptions(&input, &request, &image);
+/// The P0.08 fixture, encoded once for the tests that share it.
+fn p0_08_fixture() -> &'static [u8] {
+    static FIXTURE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    FIXTURE.get_or_init(|| part1::p0_08_shaped_fixture(false))
+}
 
+/// `input` in a JP2 file of `components` channels at `bpc` (the BPC box
+/// convention), with a channel-definition box marking channels after the
+/// third as unspecified, which a four-component file requires.
+fn jp2_with_channel_definitions(
+    input: &[u8],
+    width: u32,
+    height: u32,
+    components: u16,
+    bpc: u8,
+) -> Vec<u8> {
+    let mut file = jp2::wrap_jp2(input, width, height, components, bpc, None);
+    if components > 3 {
+        let mut cdef = components.to_be_bytes().to_vec();
+        for channel in 0..components {
+            let (kind, association) = if channel < 3 {
+                (0, channel + 1)
+            } else {
+                (u16::MAX, u16::MAX)
+            };
+            for value in [channel, kind, association] {
+                cdef.extend_from_slice(&value.to_be_bytes());
+            }
+        }
+        jp2::append_jp2_header_child(
+            &mut file,
+            jp2::presentation_box(container::boxes::CHANNEL_DEFINITION, &cdef),
+        );
+    }
+    file
+}
+
+/// R19, retired: the classic reduced component routes. Their requests,
+/// raw or in a JP2 file and in both component domains, keep the outputs
+/// recorded from the routes before they were deleted, pinned by SHA-256
+/// digests of samples, `ImageInfo` and component descriptors: the domain
+/// adapter reproduces the P0.14 and P0.04 routes, which answered an
+/// image-domain request in the codestream domain, and the general path the
+/// P0.05 route. The P0.06 route reconstructed realigned region-of-interest
+/// coefficients with r = 0 in equation E-6, where the general path uses
+/// r = 1/2, a parameter the decoder chooses (ISO/IEC 15444-1:2024 E.1.1.2,
+/// PDF page 130, and H.1, PDF page 156). Its samples digest was
+/// `7927e30a4b2c5f9e3b85fe533143016f1eb185d5aa926e2e3e8876c95fd8980a`; the
+/// general path's differs in 154 of 1105 samples, each by one, which the
+/// codestream crate's `p0_06_outputs_differ_only_in_the_reconstruction_parameter`
+/// shows is that parameter alone, on this same fixture. Its `ImageInfo` and
+/// descriptors are unchanged. Descriptions and caller-owned output follow
+/// the decode, and the neighbouring requests stay on the general path.
+#[test]
+fn retired_part1_reduced_component_outputs_are_reproduced() {
+    let mct = |samples| {
+        [
+            samples,
+            "09324afbb5dc36c1c0aaa572b2b2d5c1069204644fe9dd986021fc5be7e1d1fa",
+            "92bc28e5b72e08abb9c8d5a6aa6ba2e058f118b9b8411548fc26f796f11cd821",
+        ]
+    };
+    let adapter = (
+        DecodeRoute::GeneralPart1DomainAdapter,
+        [SAMPLES_DIFFER, EQUAL],
+    );
+    let general = (DecodeRoute::GeneralPart1, [EQUAL, EQUAL]);
+    let cases = [
+        (
+            "P0.14",
+            p0_14_fixture(),
+            (64, 64, 3, 7),
+            2,
+            adapter,
+            mct("86a5ac38061abda51cac3a3d0879a61cff5d360fed5eddd03688e9cccd04ac54"),
+        ),
+        (
+            "P0.04",
+            p0_04_fixture(),
+            (128, 128, 3, 7),
+            3,
+            adapter,
+            mct("9861cfd0c8e233bd60c181a4eb44058402c423d0e802295dfd83254f22405fa4"),
+        ),
+        (
+            "P0.05",
+            p0_05_fixture(),
+            (1024, 1024, 4, 7),
+            3,
+            general,
+            [
+                "4921de2b5a149bab848f26be43e7fd8e7e528c6cb33d62a23ba0e15f8c10543b",
+                "9719474c640a70a63a70e64eaa9478056f95bda5bd559ed0db6c4d48bb0ce5e9",
+                "995211712db45a0965c137df3a11f4719ed4d93c1de9efe21434ef6dfffe6da5",
+            ],
+        ),
+        (
+            "P0.06",
+            p0_06_fixture(),
+            (513, 129, 4, 11),
+            3,
+            general,
+            [
+                "9fd0e714823cde3394e7b447cf2a698860e27b597259d62699cf8fec8aa31439",
+                "b566bc4460a5e8e6a1238dd77d3b182a37455c99bd9e49161c6f12dcdb729abc",
+                "051f1c91c5ac1c7067a0f415120a8b348e37859d10b4123f9b61cf0f48a0125a",
+            ],
+        ),
+    ];
+    // The codestream crate's P0.06 test decodes this same codestream.
+    assert_eq!(
+        Sha256::digest(&cases[3].1)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+        "dfe4c0b5e7a38d0a641a129c2dd60d6a6aabd494b929c96a1bd178aa1f14bc20"
+    );
+    for (context, input, (width, height, count, bpc), discard_levels, (route, expected), digests) in
+        cases
+    {
+        let file = jp2_with_channel_definitions(&input, width, height, count, bpc);
+        for (input, container) in [(&input, "raw"), (&file, "JP2")] {
+            for domain in [ComponentDomain::Image, ComponentDomain::Codestream] {
+                let request = reduced(discard_levels).with_component_domain(domain);
+                let image = routed_partial(input, &request, route);
+                assert_eq!(
+                    output_digests(&image),
+                    digests,
+                    "{context} {container} {domain:?}"
+                );
+                assert_eq!(
+                    partial_domains(input, &request, &image),
+                    expected,
+                    "{context} {container} {domain:?}"
+                );
+                assert_partial_descriptions(input, &request, &image);
+            }
+        }
         // Neighbours: one fewer discarded level, and every component.
         assert_partial_neighbour_on_general_path(&input, &reduced(discard_levels - 1));
         assert_partial_neighbour_on_general_path(
             &input,
-            &request.with_components(ComponentSelection::All),
+            &reduced(discard_levels).with_components(ComponentSelection::All),
         );
+    }
+}
+
+/// The input mutations of the deleted R19 codestream tests keep their
+/// answers to the routes' requests at three discarded levels, in the image
+/// and the codestream domain. Each answer is the route and the first output
+/// digest, or the refusal. The answers before the routes were deleted were
+/// the same apart from the route name, with one exception: an image and
+/// tile of 131200 by 131200 in the P0.04 shape, which the retired route
+/// refused because its precinct count exceeded the bounded packet parser
+/// state, is now refused with the general Part 1 path's sample bound.
+#[test]
+fn retired_part1_reduced_component_mutations_keep_their_answers() {
+    use r19_surgery::{
+        edited, main_offset, multiple_precincts, tile_edited, with_main, with_tile, without,
+    };
+    let answer = |input: &[u8], request: &PartialDecodeOptions| match decode_partial_with_route(
+        input, request,
+    ) {
+        Ok((image, route)) => format!("{} {}", route.name(), output_digests(&image)[0]),
+        Err(error) => format!("{error:?}"),
+    };
+    let same = |answer| [answer, answer];
+    let p0_04 = p0_04_fixture();
+    let p0_05 = p0_05_fixture();
+    let p0_06 = p0_06_fixture();
+    let p0_06_digest =
+        "general-part1 9fd0e714823cde3394e7b447cf2a698860e27b597259d62699cf8fec8aa31439";
+    let p0_05_digest =
+        "general-part1 4921de2b5a149bab848f26be43e7fd8e7e528c6cb33d62a23ba0e15f8c10543b";
+    let mut mismatches = Vec::new();
+    for (name, input, expected) in [
+        (
+            "P0.04 COD precinct size byte 0x66",
+            edited(&p0_04, 0xff52, 0, &|cod| cod[10] = 0x66),
+            [
+                "general-part1 c2778dc1aa3b6e9d9c63a664f6dfd506c942a7543d1d87179586daee885280b3",
+                "general-part1 9861cfd0c8e233bd60c181a4eb44058402c423d0e802295dfd83254f22405fa4",
+            ],
+        ),
+        (
+            "P0.04 image and tile 131200 square",
+            edited(&p0_04, 0xff51, 0, &|siz| {
+                for offset in [2, 6, 18, 22] {
+                    siz[offset..offset + 4].copy_from_slice(&131_200_u32.to_be_bytes());
+                }
+            }),
+            same(
+                r#"Unsupported { feature: MarkerSegment, detail: "the general Part 1 path decodes 1 to 64 Mi samples per component" }"#,
+            ),
+        ),
+        (
+            "P0.05 component-one COC four levels",
+            edited(&p0_05, 0xff53, 0, &|coc| coc[2] = 4),
+            same(
+                r#"InvalidInput { offset: None, message: "packet header contains a non-zero stuffing bit" }"#,
+            ),
+        ),
+        (
+            "P0.05 component-zero QCC no quantisation",
+            edited(&p0_05, 0xff5d, 0, &|qcc| qcc[1] = 2 << 5),
+            same(
+                r#"InvalidInput { offset: Some(133), message: "no-quantization marker must contain one exponent byte per subband" }"#,
+            ),
+        ),
+        (
+            "P0.05 image and tile 2048 wide",
+            edited(&p0_05, 0xff51, 0, &|siz| {
+                for offset in [2, 18] {
+                    siz[offset..offset + 4].copy_from_slice(&2048_u32.to_be_bytes());
+                }
+            }),
+            same(
+                r#"InvalidInput { offset: None, message: "packet header contains a non-zero stuffing bit" }"#,
+            ),
+        ),
+        (
+            "P0.05 duplicate main-header SIZ",
+            with_main(&p0_05, 0xff51, find(&main_header(&p0_05).0, 0xff51)),
+            same(
+                r#"InvalidInput { offset: Some(2), message: "SIZ must occur exactly once immediately after SOC" }"#,
+            ),
+        ),
+        (
+            "P0.05 tile-header SIZ",
+            with_tile(&p0_05, 0xff51, &find(&main_header(&p0_05).0, 0xff51)),
+            same(
+                r#"InvalidInput { offset: Some(2), message: "SIZ must occur exactly once immediately after SOC" }"#,
+            ),
+        ),
+        (
+            "P0.05 main-header RGN",
+            with_main(&p0_05, 0xff5e, vec![0, 0, 1]),
+            same(p0_05_digest),
+        ),
+        (
+            "P0.05 RPCL progression",
+            edited(&p0_05, 0xff52, 0, &|cod| cod[1] = 2),
+            same(
+                r#"InvalidInput { offset: None, message: "packet header contains a non-zero stuffing bit" }"#,
+            ),
+        ),
+        (
+            "P0.05 multiple precincts",
+            edited(&p0_05, 0xff52, 0, &multiple_precincts),
+            same("TruncatedInput { needed: 1244207, remaining: 2306980 }"),
+        ),
+        (
+            "P0.05 component-three QCC for component two",
+            edited(&p0_05, 0xff5d, 1, &|qcc| qcc[0] = 2),
+            same(
+                r#"Unsupported { feature: PartialDecodeMode, detail: "reduced-resolution decode is not implemented for this profile" }"#,
+            ),
+        ),
+        (
+            "P0.05 tile-header QCC",
+            with_tile(&p0_05, 0xff5d, &find(&main_header(&p0_05).0, 0xff5d)),
+            same(p0_05_digest),
+        ),
+        (
+            "P0.05 truncated in the first QCC",
+            p0_05[..main_offset(&p0_05, 0xff5d) + 5].to_vec(),
+            same("TruncatedInput { needed: 39, remaining: 1 }"),
+        ),
+        (
+            "P0.05 component-three QCC removed",
+            without(&p0_05, 0xff5d, 1),
+            same(
+                r#"Unsupported { feature: PartialDecodeMode, detail: "reduced-resolution decode is not implemented for this profile" }"#,
+            ),
+        ),
+        (
+            "P0.05 component-three COC seven levels",
+            edited(
+                &edited(&p0_05, 0xff53, 1, &|coc| coc[2] = 7),
+                0xff5d,
+                1,
+                &|qcc| {
+                    qcc.truncate(2);
+                    qcc.extend(std::iter::repeat_n(qcc[1], 21));
+                },
+            ),
+            same(
+                r#"InvalidInput { offset: Some(177), message: "no-quantization marker must contain one exponent byte per subband" }"#,
+            ),
+        ),
+        (
+            "P0.06 component-zero precision 8 bits",
+            edited(&p0_06, 0xff51, 0, &|siz| siz[36] = 7),
+            same("general-part1 1591ca2e290a8bd88047512c88fd8e3ff950a7ca7363db40e910670b66541d9c"),
+        ),
+        (
+            "P0.06 component-one sampling 1x2",
+            edited(&p0_06, 0xff51, 0, &|siz| siz[40] = 1),
+            same(
+                r#"InvalidInput { offset: None, message: "default-precinct LRCP packets did not consume the tile-part payload" }"#,
+            ),
+        ),
+        (
+            "P0.06 component-one QCC for component zero",
+            edited(&p0_06, 0xff5d, 0, &|qcc| qcc[0] = 0),
+            same(p0_06_digest),
+        ),
+        (
+            "P0.06 component-one QCC removed",
+            without(&p0_06, 0xff5d, 0),
+            same(p0_06_digest),
+        ),
+        (
+            "P0.06 main-header RGN removed",
+            without(&p0_06, 0xff5e, 0),
+            same(p0_06_digest),
+        ),
+        (
+            "P0.06 main-header Maxshift 10",
+            edited(&p0_06, 0xff5e, 0, &|rgn| rgn[2] = 10),
+            same(p0_06_digest),
+        ),
+        (
+            "P0.06 tile-header Maxshift 8",
+            tile_edited(&p0_06, 0xff5e, &|rgn| rgn[2] = 8),
+            same(
+                r#"Unsupported { feature: EntropyCoder, detail: "classic tier-1 block reconstruction failed in owned baseline decode" }"#,
+            ),
+        ),
+        (
+            "P0.06 Maxshift 9 main and 11 tile",
+            tile_edited(
+                &edited(&p0_06, 0xff5e, 0, &|rgn| rgn[2] = 9),
+                0xff5e,
+                &|rgn| rgn[2] = 11,
+            ),
+            same("general-part1 a1ea208be7f92fe01868e7d4b84ed6f2c7bac985ce8de87be0ab49c93d3f22b4"),
+        ),
+        (
+            "P0.06 PCRL progression",
+            edited(&p0_06, 0xff52, 0, &|cod| cod[1] = 3),
+            same(
+                r#"InvalidInput { offset: None, message: "default-precinct LRCP packets did not consume the tile-part payload" }"#,
+            ),
+        ),
+        (
+            "P0.06 three layers",
+            edited(&p0_06, 0xff52, 0, &|cod| cod[3] = 3),
+            same(
+                r#"InvalidInput { offset: None, message: "default-precinct LRCP packets did not consume the tile-part payload" }"#,
+            ),
+        ),
+        (
+            "P0.06 five decomposition levels",
+            edited(&p0_06, 0xff52, 0, &|cod| cod[5] = 5),
+            same(
+                r#"InvalidInput { offset: Some(122), message: "scalar-expounded marker must contain one exponent/mantissa pair per subband" }"#,
+            ),
+        ),
+        (
+            "P0.06 multiple precincts",
+            edited(&p0_06, 0xff52, 0, &multiple_precincts),
+            same(
+                r#"InvalidInput { offset: None, message: "packet header field value exceeds 32 bits" }"#,
+            ),
+        ),
+        (
+            "P0.06 component-three COC for component two",
+            edited(&p0_06, 0xff53, 0, &|coc| coc[0] = 2),
+            same(
+                r#"Unsupported { feature: PartialDecodeMode, detail: "reduced-resolution decode is not implemented for this profile" }"#,
+            ),
+        ),
+        (
+            "P0.06 image origin one",
+            edited(&p0_06, 0xff51, 0, &|siz| {
+                siz[10..14].copy_from_slice(&1_u32.to_be_bytes());
+            }),
+            same("general-part1 4c1c0623dcff76abe04e8729f76f561681a1c6ac877d6ef6116e0425d6e72d86"),
+        ),
+        (
+            "P0.06 two tile-parts declared",
+            {
+                let mut input = p0_06.clone();
+                input[main_header(&p0_06).1 + 11] = 2;
+                input
+            },
+            same(
+                r#"InvalidInput { offset: None, message: "SOT TNsot must match the observed tile-part count" }"#,
+            ),
+        ),
+        (
+            "P0.06 truncated in the tile-header RGN",
+            {
+                let sot = main_header(&p0_06).1;
+                let rgn = sot
+                    + p0_06[sot..]
+                        .windows(2)
+                        .position(|pair| pair == [0xff, 0x5e])
+                        .unwrap();
+                p0_06[..rgn + 6].to_vec()
+            },
+            same("TruncatedInput { needed: 1, remaining: 2 }"),
+        ),
+    ] {
+        for (domain, expected) in [ComponentDomain::Image, ComponentDomain::Codestream]
+            .into_iter()
+            .zip(expected)
+        {
+            let actual = answer(&input, &reduced(3).with_component_domain(domain));
+            if actual != expected {
+                mismatches.push(format!("{name} {domain:?}: {actual}"));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+/// Main-header marker surgery for the R19 mutation cases.
+mod r19_surgery {
+    use super::*;
+
+    /// Marker segments in order: each marker and its payload.
+    type Segments = Vec<(u16, Vec<u8>)>;
+
+    /// `input` with the `nth` main-header `marker` payload edited.
+    pub(super) fn edited(
+        input: &[u8],
+        marker: u16,
+        nth: usize,
+        edit: &dyn Fn(&mut Vec<u8>),
+    ) -> Vec<u8> {
+        let (mut segments, _) = main_header(input);
+        let payload = &mut segments
+            .iter_mut()
+            .filter(|(m, _)| *m == marker)
+            .nth(nth)
+            .unwrap()
+            .1;
+        edit(payload);
+        with_main_header(input, &segments)
+    }
+
+    /// `input` without the `nth` main-header `marker` segment.
+    pub(super) fn without(input: &[u8], marker: u16, nth: usize) -> Vec<u8> {
+        let (mut segments, _) = main_header(input);
+        let index = segments
+            .iter()
+            .enumerate()
+            .filter(|(_, (m, _))| *m == marker)
+            .nth(nth)
+            .unwrap()
+            .0;
+        segments.remove(index);
+        with_main_header(input, &segments)
+    }
+
+    /// `input` with a `marker` segment appended to its main header.
+    pub(super) fn with_main(input: &[u8], marker: u16, payload: Vec<u8>) -> Vec<u8> {
+        let (mut segments, _) = main_header(input);
+        segments.push((marker, payload));
+        with_main_header(input, &segments)
+    }
+
+    /// `input`, whose one tile-part is rewritten from its header segments
+    /// after `edit`.
+    fn with_tile_header(input: &[u8], edit: &dyn Fn(&mut Segments)) -> Vec<u8> {
+        let parts = tile_parts(input);
+        assert_eq!(parts.len(), 1);
+        let (tile, header, body) = &parts[0];
+        let mut segments = Vec::new();
+        let mut offset = 0;
+        while offset < header.len() {
+            let marker = u16::from_be_bytes([header[offset], header[offset + 1]]);
+            let length = usize::from(u16::from_be_bytes([header[offset + 2], header[offset + 3]]));
+            segments.push((marker, header[offset + 4..offset + 2 + length].to_vec()));
+            offset += 2 + length;
+        }
+        edit(&mut segments);
+        let header = segments
+            .iter()
+            .flat_map(|(marker, payload)| segment(*marker, payload))
+            .collect::<Vec<_>>();
+        let (_, sot) = main_header(input);
+        let mut output = input[..sot].to_vec();
+        output.extend(tile_part(*tile, 0, 1, &header, body));
+        output.extend_from_slice(&[0xff, 0xd9]);
+        output
+    }
+
+    /// `input` with a `marker` segment first in its tile-part header.
+    pub(super) fn with_tile(input: &[u8], marker: u16, payload: &[u8]) -> Vec<u8> {
+        with_tile_header(input, &|segments| {
+            segments.insert(0, (marker, payload.to_vec()));
+        })
+    }
+
+    /// `input` with its tile-part header's `marker` payloads edited.
+    pub(super) fn tile_edited(input: &[u8], marker: u16, edit: &dyn Fn(&mut Vec<u8>)) -> Vec<u8> {
+        with_tile_header(input, &|segments| {
+            for (_, payload) in segments.iter_mut().filter(|(m, _)| *m == marker) {
+                edit(payload);
+            }
+        })
+    }
+
+    /// The offset of the first main-header `marker`.
+    pub(super) fn main_offset(input: &[u8], marker: u16) -> usize {
+        let mut offset = 2;
+        while u16::from_be_bytes([input[offset], input[offset + 1]]) != marker {
+            offset += 2 + usize::from(u16::from_be_bytes([input[offset + 2], input[offset + 3]]));
+        }
+        offset
+    }
+
+    /// COD or COC style payload edited to declare one 16 by 16 precinct
+    /// per resolution.
+    pub(super) fn multiple_precincts(cod: &mut Vec<u8>) {
+        cod[0] |= 1;
+        cod.truncate(10);
+        let levels = usize::from(cod[5]);
+        cod.extend(std::iter::repeat_n(0x44, levels + 1));
     }
 }
 

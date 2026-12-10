@@ -52,6 +52,9 @@ std::thread_local! {
     static GRANTED_TILE_WORKERS: core::cell::Cell<usize> = const { core::cell::Cell::new(usize::MAX) };
     /// Tile-worker threads refused.
     static REFUSED_TILE_WORKERS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// Reconstruct realigned region-of-interest coefficients with r = 0 in
+    /// place of r = 1/2, so a test can show what that choice alone changes.
+    static ROI_RECONSTRUCTION_AT_ZERO: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 /// Largest tile count times component count the general Part 1 path admits.
@@ -3306,7 +3309,11 @@ fn realign_irreversible_maxshift_coefficients(coefficients: &mut [i32], shift: u
         let realigned = if doubled.trailing_zeros() >= shift {
             doubled >> shift
         } else {
-            ((doubled >> (shift + 1)) << 1) | 1
+            #[cfg(not(test))]
+            let offset = 1;
+            #[cfg(test)]
+            let offset = u32::from(!ROI_RECONSTRUCTION_AT_ZERO.get());
+            ((doubled >> (shift + 1)) << 1) | offset
         };
         let realigned = i32::try_from(realigned).map_err(|_| CodestreamError::SizeOverflow)?;
         *coefficient = if coefficient.is_negative() {
@@ -7133,5 +7140,146 @@ mod tests {
             failures += usize::from(decode_general_part1(&damaged, None, None).is_err());
         }
         assert!(failures > 0);
+    }
+
+    /// The synthetic P0.06 parity fixture of the core crate's route tests:
+    /// Rsiz 2, one 513 by 129 tile, four unsigned 12-bit components sampled
+    /// 1x1/2x1/1x2/2x2, four-layer RPCL six-level 9-7 with 64 by 64
+    /// code-blocks, a 5-3 COC for component three, QCC for components one to
+    /// three, and component-zero Maxshift 11 in the main header overridden
+    /// by 9 in tile zero, its twelve encoded tile-parts joined into one.
+    fn p0_06_parity_fixture() -> Vec<u8> {
+        let mut spec = SyntheticSpec::new(513, 129);
+        spec.sampling = vec![(1, 1), (2, 1), (1, 2), (2, 2)];
+        spec.irreversible = true;
+        spec.decomposition_levels = 6;
+        spec.code_block_exponents = (6, 6);
+        spec.progression = ProgressionOrder::Rpcl;
+        spec.layers = 4;
+        let mut reversible = spec.clone();
+        reversible.irreversible = false;
+        spec.component_coding = vec![(1, spec.clone()), (2, spec.clone()), (3, reversible)];
+        spec.rois = vec![roi(None, 0, 11), roi(Some(0), 0, 9)];
+        spec.tile_parts = 12;
+        let planes = (0..4)
+            .map(|index| {
+                let (width, height) = spec.component_dimensions(index);
+                synthetic_component_around_centre(12, false, 5, width, height, 13 + index as u32)
+            })
+            .collect::<Vec<_>>();
+        let encoded = encode(&spec, &planes);
+        // Main header: keep every segment but the COC of components one and
+        // two, and signal Rsiz 2.
+        let mut output = vec![0xff, 0x4f];
+        let mut offset = 2;
+        while encoded[offset..offset + 2] != [0xff, 0x90] {
+            let length = usize::from(u16::from_be_bytes([
+                encoded[offset + 2],
+                encoded[offset + 3],
+            ]));
+            let segment = &encoded[offset..offset + 2 + length];
+            if segment[..2] == [0xff, 0x51] {
+                output.extend_from_slice(&segment[..4]);
+                output.extend_from_slice(&2_u16.to_be_bytes());
+                output.extend_from_slice(&segment[6..]);
+            } else if !(segment[..2] == [0xff, 0x53] && matches!(segment[4], 1 | 2)) {
+                output.extend_from_slice(segment);
+            }
+            offset += 2 + length;
+        }
+        // Tile-parts: the first one's header with every body joined.
+        let mut header = None;
+        let mut body = Vec::new();
+        while encoded[offset..offset + 2] == [0xff, 0x90] {
+            let psot = u32::from_be_bytes(encoded[offset + 6..offset + 10].try_into().unwrap());
+            let part = &encoded[offset..offset + psot as usize];
+            let sod = (12..part.len() - 1)
+                .find(|&index| part[index..index + 2] == [0xff, 0x93])
+                .unwrap();
+            header.get_or_insert_with(|| part[12..sod].to_vec());
+            body.extend_from_slice(&part[sod + 2..]);
+            offset += psot as usize;
+        }
+        let header = header.unwrap();
+        let psot = u32::try_from(14 + header.len() + body.len()).unwrap();
+        output.extend_from_slice(&[0xff, 0x90, 0, 10, 0, 0]);
+        output.extend_from_slice(&psot.to_be_bytes());
+        output.extend_from_slice(&[0, 1]);
+        output.extend_from_slice(&header);
+        output.extend_from_slice(&[0xff, 0x93]);
+        output.extend_from_slice(&body);
+        output.extend_from_slice(&[0xff, 0xd9]);
+        output
+    }
+
+    /// SHA-256 of the P0.06 parity fixture's bytes, which the core crate's
+    /// route tests also pin, so both crates decode the same codestream.
+    const P0_06_PARITY_FIXTURE: &str =
+        "dfe4c0b5e7a38d0a641a129c2dd60d6a6aabd494b929c96a1bd178aa1f14bc20";
+    /// SHA-256 of the component-zero samples at reduction three that the
+    /// retired `part1-reduced-roi-irreversible` route returned for that
+    /// fixture, recorded before its deletion.
+    const P0_06_RETIRED_ROUTE_SAMPLES: &str =
+        "7927e30a4b2c5f9e3b85fe533143016f1eb185d5aa926e2e3e8876c95fd8980a";
+
+    /// The general path reconstructs a realigned region-of-interest
+    /// coefficient (H.1 steps 3 and 4, PDF page 156) with r = 1/2 in
+    /// equation E-6, a parameter the decoder chooses (E.1.1.2, PDF page 130;
+    /// ISO/IEC 15444-1:2024, retrieval
+    /// 34e5d1639b9f121807e620c001893ca9d2c8f977). The general path with only
+    /// that choice changed to r = 0 reproduces the retired route's samples
+    /// exactly, so on this fixture the two paths differ only in the
+    /// reconstruction parameter: in 154 of the 1105 samples, by one.
+    #[test]
+    fn p0_06_outputs_differ_only_in_the_reconstruction_parameter() {
+        let digest = |bytes: &[u8]| {
+            use core::fmt::Write;
+            use sha2::{Digest, Sha256};
+            Sha256::digest(bytes)
+                .iter()
+                .fold(String::new(), |mut encoded, byte| {
+                    write!(encoded, "{byte:02x}").unwrap();
+                    encoded
+                })
+        };
+        let component_zero_at_reduction_three = || GeneralPart1Request {
+            components: Some(&[0]),
+            discard_levels: 3,
+            ..GeneralPart1Request::default()
+        };
+        let input = p0_06_parity_fixture();
+        assert_eq!(digest(&input), P0_06_PARITY_FIXTURE);
+        let general = decode_request(&input, component_zero_at_reduction_three()).unwrap();
+        ROI_RECONSTRUCTION_AT_ZERO.set(true);
+        let at_zero = decode_request(&input, component_zero_at_reduction_three());
+        ROI_RECONSTRUCTION_AT_ZERO.set(false);
+        let at_zero = at_zero.unwrap();
+        assert_eq!(
+            (general.width, general.height, general.bits_per_sample),
+            (65, 17, 12)
+        );
+        let (general, at_zero) = (
+            &general.components[0].samples,
+            &at_zero.components[0].samples,
+        );
+        assert_eq!(digest(at_zero), P0_06_RETIRED_ROUTE_SAMPLES);
+        let differences: Vec<i32> = general
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(at_zero.as_chunks::<2>().0)
+            .map(|(general, at_zero)| {
+                i32::from(u16::from_le_bytes(*general)) - i32::from(u16::from_le_bytes(*at_zero))
+            })
+            .filter(|&difference| difference != 0)
+            .collect();
+        assert_eq!(general.len(), 2 * 1105);
+        assert_eq!(
+            (
+                differences.len(),
+                differences.iter().map(|difference| difference.abs()).max()
+            ),
+            (154, Some(1))
+        );
     }
 }

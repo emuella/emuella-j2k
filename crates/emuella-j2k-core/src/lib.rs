@@ -11534,24 +11534,15 @@ fn decode_partial_profile_scoped(
     options: &PartialDecodeOptions,
 ) -> Result<(Image, DecodeRoute)> {
     validate_partial_quality_layer_profile(input, metadata, options)?;
-    if let Some(image) = decode_owned_part1_reduced_reversible_mct(input, metadata, options)? {
-        return Ok((image, DecodeRoute::Part1ReducedReversibleMct));
+    if part1_reduced_mct_adapter_admits(input, metadata, options)? {
+        let (options, general) = part1_reduced_mct_adapter(input, metadata, options)?;
+        return decode_domain_adapter_plan(input, &options, general)
+            .map(|image| (image, DecodeRoute::GeneralPart1DomainAdapter));
     }
-    if let Some(image) = decode_owned_part1_reduced_irreversible_mct(input, metadata, options)? {
-        return Ok((image, DecodeRoute::Part1ReducedIrreversibleMct));
-    }
-    if let Some(image) =
-        decode_owned_part1_reduced_heterogeneous_irreversible(input, metadata, options)?
-    {
-        return Ok((image, DecodeRoute::Part1ReducedHeterogeneousIrreversible));
-    }
-    if let Some(image) = decode_owned_part1_reduced_roi_irreversible(input, metadata, options)? {
-        return Ok((image, DecodeRoute::Part1ReducedRoiIrreversible));
-    }
-    // Every route above reconstructs component zero alone or returns
-    // components before the inverse component transformation; the routes below
-    // can apply it, so a codestream-domain request that the transformation
-    // reaches is refused here, leaving it to the general Part 1 path.
+    // The domain adapter above returns component zero before the inverse
+    // component transformation; the routes below can apply it, so a
+    // codestream-domain request that the transformation reaches is refused
+    // here, leaving it to the general Part 1 path.
     if codestream_domain_reaches_component_transform(input, metadata, options)? {
         return Err(codestream_domain_refusal());
     }
@@ -12032,197 +12023,84 @@ fn general_part1_plan_image(
     Ok(image)
 }
 
-fn decode_owned_part1_reduced_reversible_mct(
+/// Whether the domain adapter serves `options` for the retired reduced
+/// reversible- and irreversible-MCT component routes, whose admission
+/// predicates it keeps: a planar component-zero request at reduced
+/// resolution, without a region, tile or quality-layer limit, of a primary
+/// Part 1 codestream in either profile. A reversible-profile request for any
+/// other valid selection is refused as unsupported, as the retired route
+/// refused it, which leaves it to the general Part 1 path.
+fn part1_reduced_mct_adapter_admits(
     input: &[u8],
     metadata: &Metadata,
     options: &PartialDecodeOptions,
-) -> Result<Option<Image>> {
+) -> Result<bool> {
     let ResolutionLevel::Reduced { discard_levels } = options.resolution else {
-        return Ok(None);
+        return Ok(false);
     };
     if options.region.is_some()
         || options.tile.is_some()
         || options.target_layout != ComponentLayout::Planar
         || options.max_quality_layers.is_some()
     {
-        return Ok(None);
+        return Ok(false);
     }
     let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
-        return Ok(None);
+        return Ok(false);
     };
     let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if !codestream::is_supported_part1_reduced_reversible_mct_component_profile(
+    if codestream::is_supported_part1_reduced_reversible_mct_component_profile(
         codestream_bytes,
         &parsed,
         discard_levels,
     ) {
-        return Ok(None);
+        if partial_component_indices(metadata, &options.components)? != [0] {
+            return Err(unsupported(
+                UnsupportedFeature::ComponentLayout,
+                "the qualified reduced reversible-MCT component path selects component zero only",
+            ));
+        }
+        return Ok(true);
     }
-    let component_indices = partial_component_indices(metadata, &options.components)?;
-    let decoded = codestream::decode_part1_reduced_reversible_mct_components_selected(
-        codestream_bytes,
-        &component_indices,
-        discard_levels,
+    Ok(
+        matches!(&options.components, ComponentSelection::Indices(indices) if indices.as_slice() == [0_u16])
+            && codestream::is_supported_part1_reduced_irreversible_mct_component_profile(
+                codestream_bytes,
+                &parsed,
+                discard_levels,
+            ),
     )
-    .map_err(map_codestream_error)?;
-    let component_info = part1_component_info_at_resolution(
-        codestream_bytes,
-        &options.components,
-        options.region,
-        discard_levels,
-    )?;
-    let decode_options = DecodeOptions {
-        mode: DecodeMode::Components,
-        requested_components: options.components.clone(),
-        target_layout: options.target_layout,
-        ..DecodeOptions::default()
-    };
-    decoded_baseline_to_image_with_component_info(decoded, &decode_options, Some(component_info))
-        .map(Some)
 }
 
-fn decode_owned_part1_reduced_irreversible_mct(
+/// The domain adapter's plan for a request that
+/// [`part1_reduced_mct_adapter_admits`] admits. The admission predicates
+/// bound neither the image nor the tile size, so a codestream that the
+/// general Part 1 path refuses to plan is refused with that path's reason.
+fn part1_reduced_mct_adapter(
     input: &[u8],
     metadata: &Metadata,
     options: &PartialDecodeOptions,
-) -> Result<Option<Image>> {
-    let ResolutionLevel::Reduced { discard_levels } = options.resolution else {
-        return Ok(None);
-    };
-    if options.region.is_some()
-        || options.tile.is_some()
-        || options.target_layout != ComponentLayout::Planar
-        || options.max_quality_layers.is_some()
-        || !matches!(&options.components, ComponentSelection::Indices(indices) if indices.as_slice() == [0_u16])
-    {
-        return Ok(None);
+) -> Result<(PartialDecodeOptions, Box<GeneralPartialTarget>)> {
+    let request = options
+        .clone()
+        .with_component_domain(ComponentDomain::Codestream);
+    let (inspected, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
+    let general = general_part1_after_refusal(input, &inspected, general)?;
+    if let Some(plan) = plan_general_part1_partial(input, &inspected, &request, general)? {
+        return Ok((
+            request,
+            Box::new(GeneralPartialTarget {
+                plan,
+                metadata: inspected,
+            }),
+        ));
     }
-    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
-        return Ok(None);
-    };
-    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if !codestream::is_supported_part1_reduced_irreversible_mct_component_profile(
-        codestream_bytes,
-        &parsed,
-        discard_levels,
-    ) {
-        return Ok(None);
+    if let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? {
+        let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
+        codestream::plan_general_part1_codestream(codestream_bytes, &parsed)
+            .map_err(map_codestream_error)?;
     }
-    let decoded = codestream::decode_part1_reduced_irreversible_mct_component_zero(
-        codestream_bytes,
-        discard_levels,
-    )
-    .map_err(map_codestream_error)?;
-    let component_info = part1_component_info_at_resolution(
-        codestream_bytes,
-        &options.components,
-        None,
-        discard_levels,
-    )?;
-    let decode_options = DecodeOptions {
-        mode: DecodeMode::Components,
-        requested_components: options.components.clone(),
-        target_layout: options.target_layout,
-        ..DecodeOptions::default()
-    };
-    decoded_baseline_to_image_with_component_info(decoded, &decode_options, Some(component_info))
-        .map(Some)
-}
-
-fn decode_owned_part1_reduced_heterogeneous_irreversible(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &PartialDecodeOptions,
-) -> Result<Option<Image>> {
-    let ResolutionLevel::Reduced { discard_levels } = options.resolution else {
-        return Ok(None);
-    };
-    if options.region.is_some()
-        || options.tile.is_some()
-        || options.target_layout != ComponentLayout::Planar
-        || options.max_quality_layers.is_some()
-        || !matches!(&options.components, ComponentSelection::Indices(indices) if indices.as_slice() == [0_u16])
-    {
-        return Ok(None);
-    }
-    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
-        return Ok(None);
-    };
-    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if !codestream::is_supported_part1_reduced_heterogeneous_irreversible_component_profile(
-        codestream_bytes,
-        &parsed,
-        discard_levels,
-    ) {
-        return Ok(None);
-    }
-    let decoded = codestream::decode_part1_reduced_heterogeneous_irreversible_component_zero(
-        codestream_bytes,
-        discard_levels,
-    )
-    .map_err(map_codestream_error)?;
-    let component_info = part1_component_info_at_resolution(
-        codestream_bytes,
-        &options.components,
-        None,
-        discard_levels,
-    )?;
-    let decode_options = DecodeOptions {
-        mode: DecodeMode::Components,
-        requested_components: options.components.clone(),
-        target_layout: options.target_layout,
-        ..DecodeOptions::default()
-    };
-    decoded_baseline_to_image_with_component_info(decoded, &decode_options, Some(component_info))
-        .map(Some)
-}
-
-fn decode_owned_part1_reduced_roi_irreversible(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &PartialDecodeOptions,
-) -> Result<Option<Image>> {
-    let ResolutionLevel::Reduced { discard_levels } = options.resolution else {
-        return Ok(None);
-    };
-    if options.region.is_some()
-        || options.tile.is_some()
-        || options.target_layout != ComponentLayout::Planar
-        || options.max_quality_layers.is_some()
-        || !matches!(&options.components, ComponentSelection::Indices(indices) if indices.as_slice() == [0_u16])
-    {
-        return Ok(None);
-    }
-    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
-        return Ok(None);
-    };
-    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if !codestream::is_supported_part1_reduced_roi_irreversible_component_profile(
-        codestream_bytes,
-        &parsed,
-        discard_levels,
-    ) {
-        return Ok(None);
-    }
-    let decoded = codestream::decode_part1_reduced_roi_irreversible_component_zero(
-        codestream_bytes,
-        discard_levels,
-    )
-    .map_err(map_codestream_error)?;
-    let component_info = part1_component_info_at_resolution(
-        codestream_bytes,
-        &options.components,
-        None,
-        discard_levels,
-    )?;
-    let decode_options = DecodeOptions {
-        mode: DecodeMode::Components,
-        requested_components: options.components.clone(),
-        target_layout: options.target_layout,
-        ..DecodeOptions::default()
-    };
-    decoded_baseline_to_image_with_component_info(decoded, &decode_options, Some(component_info))
-        .map(Some)
+    general_part1_domain_adapter(input, options)
 }
 
 /// Resolve the exact output image description for a partial decode request
@@ -18511,9 +18389,10 @@ fn profile_scoped_target(
     general: &GeneralPart1Inspection,
 ) -> Result<(ImageInfo, bool)> {
     validate_partial_quality_layer_profile(input, metadata, options)?;
-    // Mirrors decode_partial: only the routes that reconstruct component zero
-    // alone or return components before the inverse component transformation
-    // serve a codestream-domain request that the transformation reaches.
+    // Mirrors decode_partial: only the domain adapter, which returns
+    // component zero before the inverse component transformation, serves a
+    // codestream-domain request that the transformation reaches. The reduced
+    // MCT profile below describes the requests it serves.
     if codestream_domain_reaches_component_transform(input, metadata, options)? {
         if let Some(info) = selective_part1_discard_target_info(input, metadata, options)? {
             return Ok((info, false));
@@ -18668,36 +18547,18 @@ fn selective_part1_discard_target_info(
         // reduced-image compatibility path.
         return Ok(None);
     }
-    let reduced_mct_component_zero = matches!(
-        &options.components,
-        ComponentSelection::Indices(indices) if indices.as_slice() == [0_u16]
-    );
-    let reduced_heterogeneous_profile = options.region.is_none()
-        && options.max_quality_layers.is_none()
-        && reduced_mct_component_zero
-        && codestream::is_supported_part1_reduced_heterogeneous_irreversible_component_profile(
-            codestream_bytes,
-            &parsed,
-            discard_levels,
-        );
-    let reduced_roi_profile = options.region.is_none()
-        && options.max_quality_layers.is_none()
-        && reduced_mct_component_zero
-        && codestream::is_supported_part1_reduced_roi_irreversible_component_profile(
-            codestream_bytes,
-            &parsed,
-            discard_levels,
-        );
-    let Some(coding_style) = parsed.uniform_effective_coding_style().or_else(|| {
-        (reduced_heterogeneous_profile || reduced_roi_profile)
-            .then(|| parsed.effective_coding_style(0))
-            .flatten()
-    }) else {
+    let Some(coding_style) = parsed.uniform_effective_coding_style() else {
         return Ok(None);
     };
+    // The requests that the domain adapter serves for the retired reduced
+    // MCT component routes, which decode_partial_profile_scoped serves or
+    // refuses before the discard route below can see them.
     let reduced_mct_profile = options.region.is_none()
         && options.max_quality_layers.is_none()
-        && reduced_mct_component_zero
+        && matches!(
+            &options.components,
+            ComponentSelection::Indices(indices) if indices.as_slice() == [0_u16]
+        )
         && coding_style.multiple_component_transform
         && (codestream::is_supported_part1_reduced_reversible_mct_component_profile(
             codestream_bytes,
@@ -18708,9 +18569,7 @@ fn selective_part1_discard_target_info(
             &parsed,
             discard_levels,
         ));
-    let reduced_profile =
-        reduced_mct_profile || reduced_heterogeneous_profile || reduced_roi_profile;
-    if (!is_direct_selective_part1_component_profile(codestream_bytes) && !reduced_profile)
+    if (!is_direct_selective_part1_component_profile(codestream_bytes) && !reduced_mct_profile)
         || (coding_style.multiple_component_transform && !reduced_mct_profile)
         || discard_levels > coding_style.decomposition_levels
     {
@@ -25702,6 +25561,7 @@ mod general_part1_tests {
     /// exponents than these, so the decode is deterministic but not the
     /// encoded samples. With `component_transform`, COD declares the
     /// reversible component transform, which the point does not declare.
+    /// It pins R17's header payloads, not coefficient magnitudes.
     pub(super) fn p0_08_shaped_fixture(component_transform: bool) -> Vec<u8> {
         fn segment(bytes: &mut Vec<u8>, marker: u16, payload: &[u8]) {
             bytes.extend_from_slice(&marker.to_be_bytes());
