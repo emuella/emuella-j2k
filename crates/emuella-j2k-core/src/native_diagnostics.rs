@@ -159,6 +159,100 @@ pub fn decode_partial_with_route(
     decode_partial_routed(input, options)
 }
 
+/// Decode a component request through the general Part 1 path alone, never
+/// trying a bounded route, so that qualification can compare the general
+/// path with whichever route [`decode_partial_with_route`] reports.
+///
+/// The request is the codestream of `input` (a raw J2K or HTJ2K codestream,
+/// or the first codestream of a JP2 or JPH file) admitted by
+/// `plan_general_part1_codestream` and decoded by the general Part 1 request
+/// with the options' components, component domain, resolution reduction,
+/// region or tile and quality-layer limit. The image is described as
+/// [`decode_partial`] describes the general path's output. Where the general
+/// path refuses the codestream or the request, the request fails; nothing
+/// falls back to another route.
+///
+/// # Errors
+/// Returns `Unsupported` with `PartialDecodeMode` when the general Part 1
+/// admission refuses the codestream, `Unsupported` with `InputFormat` for an
+/// input without a codestream, and otherwise the error the general path
+/// returns for the request.
+pub fn decode_partial_general_part1(input: &[u8], options: &PartialDecodeOptions) -> Result<Image> {
+    if input.is_empty() {
+        return Err(J2kError::TruncatedInput {
+            needed: 1,
+            remaining: 0,
+        });
+    }
+    if options.max_quality_layers == Some(0) {
+        return Err(J2kError::InvalidParameter {
+            parameter: "max_quality_layers",
+            message: "maximum quality layers must be at least one",
+        });
+    }
+    enforce_partial_decode_limits(input, options, DecodeMode::Components)?;
+    let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
+    let codestream_bytes = primary_codestream_bytes(input, &metadata)?.ok_or_else(|| {
+        unsupported(
+            UnsupportedFeature::InputFormat,
+            "the general Part 1 path decodes only a JPEG 2000 or HTJ2K codestream",
+        )
+    })?;
+    let (parsed, admission) = general.into_admitted(codestream_bytes)?.ok_or_else(|| {
+        unsupported(
+            UnsupportedFeature::PartialDecodeMode,
+            "the general Part 1 admission refuses this codestream",
+        )
+    })?;
+    let image = general_part1_request_region(&parsed, options).ok_or(J2kError::InvalidParameter {
+        parameter: "region",
+        message: "the region or tile is empty, outside the image, outside the tile grid or given with the other",
+    })?;
+    let indices = requested_codestream_component_indices(input, &metadata, &options.components)?;
+    let plan = plan_admitted_general_part1_partial(
+        codestream_bytes,
+        Cow::Owned(parsed),
+        Cow::Owned(admission),
+        indices,
+        image,
+        options,
+    )?;
+    decode_general_part1_plan(input, &metadata, plan, options)
+}
+
+/// Render a request through the general presentation alone, never trying a
+/// bounded route, so that qualification can compare the general
+/// presentation with whichever route [`decode_with_route`] reports.
+///
+/// The request is validated as [`decode`] validates it. The general
+/// presentation then renders the components that the general Part 1 path
+/// decodes from the input's codestream, as it does for a rendered request
+/// that every established route refuses. Where it does not render the input,
+/// the request fails; nothing falls back to another route.
+///
+/// # Errors
+/// Returns `InvalidParameter` for a request outside [`DecodeMode::Rendered`],
+/// `Unsupported` with `ContainerBox` when the general presentation does not
+/// render the input, and otherwise the error validation or the general
+/// presentation returns.
+pub fn decode_general_presentation(input: &[u8], options: &DecodeOptions) -> Result<Image> {
+    if options.mode != DecodeMode::Rendered {
+        return Err(J2kError::InvalidParameter {
+            parameter: "mode",
+            message: "the general presentation serves only rendered requests",
+        });
+    }
+    let (metadata, general) = inspect_full_decode_request(input, options)?;
+    general_presentation::for_request(input, &metadata, options, general)?
+        .ok_or_else(|| {
+            unsupported(
+                UnsupportedFeature::ContainerBox,
+                "the general presentation does not render this input",
+            )
+        })?
+        .decode(options)
+}
+
 /// Whether the codestream and image domains differ for `components` of
 /// `input`: whether the selection includes one of the first three components
 /// of a codestream with at least three components in which some tile signals
@@ -328,5 +422,159 @@ mod route_name_tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), routes.len());
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod general_only_tests {
+    use super::*;
+
+    fn rgb(format: OutputFormat, decomposition_levels: u8) -> Vec<u8> {
+        let (width, height) = (16_u32, 12_u32);
+        let samples = (0..width * height * 3)
+            .map(|n| (n * 37 % 251) as u8)
+            .collect::<Vec<_>>();
+        let info = ImageInfo::new(
+            width,
+            height,
+            3,
+            SampleFormat::U8,
+            ColorModel::Rgb,
+            ComponentLayout::Interleaved,
+        )
+        .unwrap();
+        encode(
+            ImageView::Interleaved {
+                info: &info,
+                samples: &samples,
+                stride_bytes: width as usize * 3,
+            },
+            &EncodeOptions::default()
+                .with_format(format)
+                .with_decomposition_levels(decomposition_levels),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn general_part1_requests_match_the_general_route_without_a_bounded_route() {
+        for format in [OutputFormat::J2kCodestream, OutputFormat::Jp2] {
+            let input = rgb(format, 2);
+            for options in [
+                PartialDecodeOptions::default(),
+                PartialDecodeOptions {
+                    components: ComponentSelection::Indices(vec![2, 0]),
+                    resolution: ResolutionLevel::Reduced { discard_levels: 1 },
+                    ..PartialDecodeOptions::default()
+                },
+                PartialDecodeOptions {
+                    region: Some(Region {
+                        x: 3,
+                        y: 2,
+                        width: 9,
+                        height: 7,
+                    }),
+                    max_quality_layers: Some(1),
+                    target_layout: ComponentLayout::Planar,
+                    ..PartialDecodeOptions::default()
+                },
+                PartialDecodeOptions {
+                    components: ComponentSelection::Indices(vec![0]),
+                    component_domain: ComponentDomain::Codestream,
+                    ..PartialDecodeOptions::default()
+                },
+            ] {
+                let forced = decode_partial_general_part1(&input, &options).unwrap();
+                let (routed, route) = decode_partial_with_route(&input, &options).unwrap();
+                // Whichever route the established order chooses, the general
+                // path gives the same image for these project-authored inputs.
+                assert_eq!(forced, routed, "{format:?} {options:?} via {route:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn general_part1_requests_fail_rather_than_fall_back() {
+        let input = rgb(OutputFormat::J2kCodestream, 1);
+        assert!(matches!(
+            decode_partial_general_part1(&[], &PartialDecodeOptions::default()),
+            Err(J2kError::TruncatedInput { .. })
+        ));
+        assert!(matches!(
+            decode_partial_general_part1(
+                &input,
+                &PartialDecodeOptions {
+                    max_quality_layers: Some(0),
+                    ..PartialDecodeOptions::default()
+                }
+            ),
+            Err(J2kError::InvalidParameter { .. })
+        ));
+        assert!(matches!(
+            decode_partial_general_part1(
+                &input,
+                &PartialDecodeOptions {
+                    region: Some(Region {
+                        x: 16,
+                        y: 0,
+                        width: 1,
+                        height: 1,
+                    }),
+                    ..PartialDecodeOptions::default()
+                }
+            ),
+            Err(J2kError::InvalidParameter {
+                parameter: "region",
+                ..
+            })
+        ));
+        assert!(
+            decode_partial_general_part1(
+                &input,
+                &PartialDecodeOptions {
+                    resolution: ResolutionLevel::Reduced { discard_levels: 2 },
+                    ..PartialDecodeOptions::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            decode_partial_general_part1(b"not a codestream", &PartialDecodeOptions::default())
+                .is_err()
+        );
+        let mut truncated = input.clone();
+        truncated.truncate(input.len() - 9);
+        assert!(
+            decode_partial_general_part1(&truncated, &PartialDecodeOptions::default()).is_err()
+        );
+    }
+
+    #[test]
+    fn general_presentation_renders_alone_or_fails() {
+        let jp2 = rgb(OutputFormat::Jp2, 1);
+        let rendered = DecodeOptions::default();
+        let (established, route) = decode_with_route(&jp2, &rendered).unwrap();
+        assert_ne!(route, DecodeRoute::GeneralPart1);
+        assert_eq!(
+            decode_general_presentation(&jp2, &rendered).unwrap(),
+            established
+        );
+        assert!(matches!(
+            decode_general_presentation(
+                &jp2,
+                &DecodeOptions {
+                    mode: DecodeMode::Components,
+                    ..DecodeOptions::default()
+                }
+            ),
+            Err(J2kError::InvalidParameter {
+                parameter: "mode",
+                ..
+            })
+        ));
+        assert!(decode_general_presentation(&[], &rendered).is_err());
+        let mut truncated = jp2.clone();
+        truncated.truncate(jp2.len() - 9);
+        assert!(decode_general_presentation(&truncated, &rendered).is_err());
     }
 }

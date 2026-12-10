@@ -13,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 
 sys.dont_write_bytecode = True
@@ -489,6 +490,78 @@ class WorkerTests(unittest.TestCase):
             with contextlib.redirect_stdout(printed):
                 runner.print_outcome(runner.run_selection(codec, root, selection, 5.0))
             self.assertNotIn("output=", printed.getvalue())
+
+    def test_general_only_passes_the_flag_and_requires_the_general_route(self) -> None:
+        record = (
+            "component=0 route={} width=2 height=2 samples=4 "
+            "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
+            "mean_squared_error_limit=0 passed=true"
+        )
+        case = comparison_case()
+        general = record.format("general-part1")
+        self.assertEqual(
+            runner.parse_worker_output(general, case, general_only=True).route,
+            "general-part1",
+        )
+        for bounded in ("owned-baseline", "part1-selective", "ht-high-component"):
+            self.assertEqual(
+                runner.parse_worker_output(record.format(bounded), case).route, bounded
+            )
+            with self.assertRaisesRegex(runner.RunnerError, "general Part 1 path"):
+                runner.parse_worker_output(
+                    record.format(bounded), case, general_only=True
+                )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            codec = root / "fake-codec"
+            codec.write_text(
+                textwrap.dedent(
+                    """\
+                    #!/usr/bin/env python3
+                    import sys
+
+                    if "refused.j2k" in sys.argv[2]:
+                        print("emuella-j2k: decode failed: general path refusal",
+                              file=sys.stderr)
+                        raise SystemExit(2)
+                    route = "general-part1" if "--general-only" in sys.argv else "owned-baseline"
+                    print(f"component=0 route={route} width=2 height=2 samples=4 "
+                          "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
+                          "mean_squared_error_limit=0 passed=true")
+                    """
+                ),
+                encoding="utf-8",
+            )
+            codec.chmod(0o755)
+            self.assertEqual(runner.run_case(codec, root, case, 5.0).route, "owned-baseline")
+            self.assertEqual(
+                runner.run_case(codec, root, case, 5.0, general_only=True).route,
+                "general-part1",
+            )
+            # A refusal of the general path is the comparison's failure.
+            refused = runner.dataclasses.replace(case, input="files/refused.j2k")
+            selection = runner.ComparisonSelection(
+                "general", 1, (refused, case), False
+            )
+            outcome = runner.run_selection(codec, root, selection, 5.0, general_only=True)
+            self.assertEqual(outcome.verdict, "pass")
+            self.assertEqual([result.route for _, result in outcome.attempted], ["general-part1"])
+            self.assertIn("general path refusal", outcome.failures[0][1])
+
+    def test_general_only_excludes_caller_owned_output(self) -> None:
+        argv = [
+            "runner",
+            "--testdata",
+            "testdata",
+            "--general-only",
+            "--caller-owned-output",
+        ]
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                runner.parse_args()
+        with mock.patch.object(sys, "argv", argv[:-1]):
+            self.assertTrue(runner.parse_args().general_only)
 
     def test_worker_isolated_with_finite_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

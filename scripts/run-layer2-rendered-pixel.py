@@ -154,6 +154,14 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--general-only",
+        action="store_true",
+        help=(
+            "render every case through the general presentation alone, failing "
+            "where it refuses rather than falling back to another route"
+        ),
+    )
+    parser.add_argument(
         "--lock", type=Path, default=ROOT / "testdata.lock.toml", help=argparse.SUPPRESS
     )
     parser.add_argument(
@@ -439,7 +447,9 @@ def resolve_inventory_path(pack_root: Path, path: str, label: str) -> Path:
     return resolved
 
 
-def parse_worker_output(output: str, case: RenderedCase) -> RenderedResult:
+def parse_worker_output(
+    output: str, case: RenderedCase, *, general_only: bool = False
+) -> RenderedResult:
     fields: dict[str, str] = {}
     for token in output.strip().split():
         key, separator, value = token.partition("=")
@@ -479,6 +489,11 @@ def parse_worker_output(output: str, case: RenderedCase) -> RenderedResult:
         raise RunnerError("codec worker pass state disagrees with its aggregates")
     if result.route not in canary.DECODE_ROUTES:
         raise RunnerError("codec worker named an unknown decode route")
+    if general_only and result.route != canary.GENERAL_ROUTE:
+        raise RunnerError(
+            "codec worker did not render a general-only case through the general "
+            "presentation"
+        )
     return result
 
 
@@ -489,6 +504,8 @@ def run_case(
     case: RenderedCase,
     timeout_seconds: float,
     blocked: bool = False,
+    *,
+    general_only: bool = False,
 ) -> RenderedResult | None:
     """Runs one case; returns None for a blocked case the codec refused."""
 
@@ -519,6 +536,8 @@ def run_case(
             *shape,
         ]
     command += ["--peak-error-limit", str(case.peak_error_limit)]
+    if general_only:
+        command.append("--general-only")
     try:
         completed = subprocess.run(
             command, capture_output=True, text=True, timeout=timeout_seconds
@@ -546,7 +565,7 @@ def run_case(
         raise RunnerError(f"codec worker refused a case the lock does not block ({detail})")
     if blocked:
         raise RunnerError("codec worker did not refuse a case the lock blocks")
-    result = parse_worker_output(completed.stdout, case)
+    result = parse_worker_output(completed.stdout, case, general_only=general_only)
     if completed.returncode == 0 and result.passed and not completed.stderr.strip():
         return result
     if completed.returncode == 2 and not result.passed:
@@ -607,6 +626,7 @@ def execute(arguments: argparse.Namespace) -> int:
                         case,
                         arguments.timeout_seconds,
                         case.id in claim.blocked,
+                        general_only=arguments.general_only,
                     ),
                 )
             )

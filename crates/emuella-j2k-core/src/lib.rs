@@ -8275,8 +8275,8 @@ fn requested_output_samples(
 
 mod native_diagnostics;
 pub use native_diagnostics::{
-    DecodeRoute, NativeDecodeTimings, NativePackingRoute, decode_partial_with_route,
-    decode_with_route,
+    DecodeRoute, NativeDecodeTimings, NativePackingRoute, decode_general_presentation,
+    decode_partial_general_part1, decode_partial_with_route, decode_with_route,
 };
 #[cfg(feature = "std")]
 pub use native_diagnostics::{component_domains_differ, decode_native_d2_profiled};

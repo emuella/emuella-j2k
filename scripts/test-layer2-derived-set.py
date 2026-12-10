@@ -531,6 +531,45 @@ class WorkerAndAggregationTests(unittest.TestCase):
             self.assertEqual(timed.outcome, "rejected")
             self.assertIn("finite timeout", timed.diagnostic)
 
+    def test_general_only_reaches_the_worker_and_requires_the_general_route(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            codec = root / "fake-codec"
+            codec.write_text(
+                textwrap.dedent(
+                    """\
+                    #!/usr/bin/env python3
+                    import sys
+                    from pathlib import Path
+
+                    general = "--general-only" in sys.argv
+                    bounded = Path(sys.argv[2]).name == "bounded.j2k"
+                    route = "general-part1" if general and not bounded else "ht-lossy-partial"
+                    print(f"component=0 route={route} width=2 height=2 samples=4 peak_error=0 "
+                          "mean_squared_error=0 peak_error_limit=0 "
+                          "mean_squared_error_limit=0 passed=true")
+                    """
+                ),
+                encoding="utf-8",
+            )
+            codec.chmod(0o755)
+            established = runner.run_derived_case(
+                codec, root, self.derived_case("pass.j2k"), capability(), 5.0
+            )
+            forced = runner.run_derived_case(
+                codec, root, self.derived_case("pass.j2k"), capability(), 5.0,
+                general_only=True,
+            )
+            self.assertEqual(established.aggregates[0][1].route, "ht-lossy-partial")
+            self.assertEqual(forced.outcome, "qualified")
+            self.assertEqual(forced.aggregates[0][1].route, "general-part1")
+            fallback = runner.run_derived_case(
+                codec, root, self.derived_case("bounded.j2k"), capability(), 5.0,
+                general_only=True,
+            )
+            self.assertEqual(fallback.outcome, "rejected")
+            self.assertIn("general Part 1 path", fallback.diagnostic)
+
     def test_output_has_deterministic_identity_diagnostic_and_aggregates(self) -> None:
         case = self.derived_case("pass.j2k")
         result = runner.canary.ComparisonResult(0, 2, 2, 4, 0, 0.0, 0, 0.0, True, "ht-lossy-partial")
