@@ -1490,14 +1490,14 @@ do, which is every one of those points except P0.06.
 
 The bounded P0.06 branches of R15 and R19 reconstruct ROI coefficients with
 the reconstruction parameter at zero, and the general path at one half.
-ISO/IEC 15444-1:2024 E.1.1.2 leaves that parameter to the decoder. On both P0.06 points (classic and DS0
-HTONLY) the two decodes differ in 1,095 of 1,105 decoded 12-bit samples, by at
-most 312. At the 8-bit comparison precision, 976 samples differ, by at most
-19. Against the reference, the bounded route gives peak 27 and MSE 50.1348,
+ISO/IEC 15444-1:2024 E.1.1.2 leaves that parameter to the decoder. On both
+P0.06 points (classic and DS0 HTONLY) the two decodes therefore differ in their
+samples. Against the reference, the bounded route gives peak 27 and MSE 50.1348,
 and the general path peak 28 and MSE 46.6543. Both are within the P0.06
-limits of 109 and 743. The synthetic fixtures show the same cause: R19 differs
-in 154 of 1,105 samples, each by 1. R15's reduced-ROI fixture differs in 115
-of 117 samples, by up to 132, but the general path refuses that fixture's
+limits of 109 and 743. The project-authored synthetic fixtures show the same
+cause: R19's fixture differs in 154 of its 1,105 samples, each by 1. R15's
+reduced-ROI fixture differs in 115 of its 117 samples, by up to 132, but the
+general path refuses that fixture's
 full-resolution decode, so the fixture itself is in doubt. Retiring either
 branch changes the decoded samples of this point, within its limits.
 
