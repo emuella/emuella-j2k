@@ -723,7 +723,9 @@ to equal its output byte for byte, then compares those planes. The record
 gains `output=caller-owned`, or `output=owned` for a full-resolution
 whole-component comparison that the full decoder serves; the runner refuses
 `owned` for an output-window or reduced record. Without the flag the record
-is unchanged. The derived-set runner does not pass it.
+is unchanged. The derived-set runner accepts the same flag and passes it
+through; each aggregate in its `aggregate_errors` then gains the same
+`output` field.
 
 With `--general-only` the runner passes the same flag to the worker, which
 then decodes every comparison through the general Part 1 path alone, with
@@ -1483,6 +1485,33 @@ On C0 P0.04 to P0.08 and P0.14, the canary's caller-owned run requires the
 `decode_partial_into` output to equal the routed decode, and it does. The
 caller-owned writes therefore agree with the general path wherever the samples
 do, which is every one of those points except P0.06.
+
+### Retired routes
+
+Retiring a route replaces its parity comparison with a regression test. Before
+the route's code is deleted, the SHA-256 digests of the samples, of
+`ImageInfo` and of the component descriptors that it returns on its
+synthetic fixtures are recorded; the test then requires the general path to
+reproduce those digests, with equal descriptions and caller-owned output. The
+Part 4 points the route served are rerun on the full local Layer 2 journey.
+
+R13 `ht-roi-window` is retired. `retired_ht_roi_window_outputs_are_reproduced`
+in `route_parity_tests.rs` pins four windows: an interior window and the whole
+of tile zero, on the tile-progression fixture and on the Maxshift ROI fixture.
+A window that crosses the edge of tile zero, which R13 refused, was already
+served by the general path and still is. On the full local Layer 2 journey at
+catalogue `58011c9`, suite revision 25, every count equals that of the
+retirement's base revision: J2K Class 0 Profile 0 16 of 16, Class 0 Profile 1
+7 of 7, Class 1 Profile 0 35 of 35, Class 1 Profile 1 17 of 17, Class 1HF
+Profile 1 J2K and HTJ2K 3 of 3 each; DS0 Class 0 18 of 18 and Class 1 40 of
+40; DS1 Class 0 7 of 7 and Class 1 17 of 17; rendered 23 of 23 at the default
+`M_MAGB` and 15, 22 at 12 and 16 at 11; and an unchanged inspection table,
+whose three Annex H Part 2 rejections lie outside these claims. Every
+record keeps its verdict, peak error and MSE. Only DS0 Class 0 P0.03, P0.07
+and P0.15 change route, from `ht-roi-window` to `general-part1`, each at
+peak/MSE 0/0. With `--caller-owned-output`, DS0 Class 0 qualifies 18 of 18,
+and those three points decode into caller-owned planes equal to the owned
+decode.
 
 ### P0.06 ROI reconstruction
 
