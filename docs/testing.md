@@ -1489,6 +1489,30 @@ peak/MSE 0/0. With `--caller-owned-output`, DS0 Class 0 qualifies 18 of 18,
 and those three points decode into caller-owned planes equal to the owned
 decode.
 
+R15's branches other than `ht-reduced-roi` are retired. The six-level
+irreversible and two-level reversible MCT branches keep their admission
+predicates, and the domain adapter, route `general-part1-domain-adapter`,
+serves the requests they admit on the general path with
+`before_component_transform` set. The heterogeneous reversible,
+scalar-derived and two-level irreversible branches equalled the general path
+and are gone. `retired_ht_reduced_component_outputs_are_reproduced` and
+`retired_ht_reduced_component_oracle_shapes_are_reproduced` in
+`route_parity_tests.rs` pin the digests the five branches returned on their
+fixtures and oracle shapes, in both requested domains for the adapter.
+`inputs_just_outside_the_domain_adapter_keep_their_image_domain_answer` shows
+that an input just outside each kept predicate (a component registration, a
+quality-layer limit, a different decomposition count) still receives the
+general path's image-domain answer. The refusal tests that the deleted R13
+codestream test held for malformed markers, trailing parts and an oversized
+SIZ now assert the general path's answers in `ht_window_tests.rs`. On the full
+local Layer 2 journey at catalogue `58011c9`, suite revision 25, every count
+again equals that of the retirement's base revision, as listed above, with an
+unchanged inspection table. Every record keeps its verdict, peak error and
+MSE. Only five DS0 Class 0 points change route: P0.04 and P0.14 to
+`general-part1-domain-adapter`, and P0.05, P0.08 and P0.09 to
+`general-part1`. With `--caller-owned-output`, DS0 Class 0 qualifies 18 of
+18.
+
 ### P0.06 ROI reconstruction
 
 The bounded P0.06 branches of R15 and R19 reconstruct ROI coefficients with
