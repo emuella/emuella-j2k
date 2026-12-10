@@ -757,7 +757,7 @@ mod htj2k_codestream_component_zero_tests {
     /// The codestream-domain partial request for component zero returns what
     /// the full decoder's HTJ2K route returns for an explicit component-zero
     /// selection, with agreeing descriptions and caller-owned output.
-    fn assert_served_as_full_component_zero(bytes: &[u8]) -> Vec<bool> {
+    fn assert_served_as_full_component_zero(bytes: &[u8], full_route: DecodeRoute) -> Vec<bool> {
         assert!(component_domains_differ(bytes, &ComponentSelection::Indices(vec![0])).unwrap());
         let full = DecodeOptions {
             mode: DecodeMode::Components,
@@ -766,7 +766,7 @@ mod htj2k_codestream_component_zero_tests {
             ..DecodeOptions::default()
         };
         let (expected, route) = decode_with_route(bytes, &full).unwrap();
-        assert_eq!(route, DecodeRoute::AlgorithmicHtj2k);
+        assert_eq!(route, full_route);
         let options = codestream_component_zero();
         for options in [
             options.clone(),
@@ -775,7 +775,7 @@ mod htj2k_codestream_component_zero_tests {
                 .with_resolution(ResolutionLevel::Reduced { discard_levels: 0 }),
         ] {
             let (image, route) = decode_partial_with_route(bytes, &options).unwrap();
-            assert_eq!(route, DecodeRoute::ProfileScoped);
+            assert_eq!(route, DecodeRoute::HtCodestreamComponentZero);
             assert_eq!(image, expected);
             assert_eq!(decode_partial_info(bytes, &options).unwrap(), expected.info);
             assert_eq!(
@@ -828,7 +828,10 @@ mod htj2k_codestream_component_zero_tests {
     fn native_mct_grid_serves_codestream_component_zero() {
         let bytes = codestream::encode_htj2k_native_mct_grid_test_fixture((31, 23), (0, 0), (4, 3))
             .unwrap();
-        assert_eq!(assert_served_as_full_component_zero(&bytes), [false, true]);
+        assert_eq!(
+            assert_served_as_full_component_zero(&bytes, DecodeRoute::HtNativeComponentGrid),
+            [false, true]
+        );
         // The native routes refuse the image domain, so the general Part 1
         // path serves it.
         let image_domain =
@@ -898,7 +901,10 @@ mod htj2k_codestream_component_zero_tests {
     #[test]
     fn high_component_route_serves_codestream_component_zero() {
         let bytes = codestream::encode_htj2k_high_component_test_fixture(17, 29, 257).unwrap();
-        assert_eq!(assert_served_as_full_component_zero(&bytes), [false, true]);
+        assert_eq!(
+            assert_served_as_full_component_zero(&bytes, DecodeRoute::HtHighComponent),
+            [false, true]
+        );
         // Components the transformation does not couple coincide in both
         // domains.
         assert!(!component_domains_differ(&bytes, &ComponentSelection::Indices(vec![3])).unwrap());
@@ -1425,6 +1431,95 @@ mod htj2k_reduced_component_tests {
             resolution: ResolutionLevel::Reduced { discard_levels: 2 },
             components: ComponentSelection::Indices(vec![0]),
             ..PartialDecodeOptions::default()
+        }
+    }
+
+    /// Each bounded HTJ2K partial route, and each branch of the reduced
+    /// component route, names itself, and the routed decode returns the
+    /// image that [`decode_partial`] returns.
+    #[test]
+    fn each_bounded_ht_partial_route_names_itself() {
+        let window = |bytes: Vec<u8>| {
+            let request = PartialDecodeOptions {
+                region: Some(Region {
+                    x: 3,
+                    y: 5,
+                    width: 17,
+                    height: 19,
+                }),
+                components: ComponentSelection::Indices(vec![0]),
+                target_layout: ComponentLayout::Planar,
+                ..PartialDecodeOptions::default()
+            };
+            (bytes, request)
+        };
+        let reduced = |bytes: Vec<u8>, discard_levels| {
+            let request = PartialDecodeOptions {
+                resolution: ResolutionLevel::Reduced { discard_levels },
+                ..options()
+            };
+            (bytes, request)
+        };
+        let cases = [
+            (
+                window(codestream::encode_htj2k_tile_window_test_fixture(3, false).unwrap()),
+                DecodeRoute::HtRoiWindow,
+            ),
+            (
+                window(
+                    codestream::encode_htj2k_roi_window_test_fixture(259, 263, 4, true, 7, 4)
+                        .unwrap(),
+                ),
+                DecodeRoute::HtRoiWindow,
+            ),
+            (
+                reduced(
+                    codestream::encode_htj2k_reduced_roi_test_fixture(65, 97).unwrap(),
+                    3,
+                ),
+                DecodeRoute::HtReducedRoi,
+            ),
+            (
+                reduced(
+                    codestream::encode_htj2k_heterogeneous_reduced_component_test_fixture(65, 97)
+                        .unwrap(),
+                    5,
+                ),
+                DecodeRoute::HtReducedHeterogeneousReversible,
+            ),
+            (
+                reduced(
+                    codestream::encode_htj2k_scalar_derived_reduced_component_test_fixture(65, 97)
+                        .unwrap(),
+                    3,
+                ),
+                DecodeRoute::HtReducedScalarDerived,
+            ),
+            (
+                reduced(
+                    codestream::encode_htj2k_six_level_reduced_component_test_fixture(145, 137)
+                        .unwrap(),
+                    3,
+                ),
+                DecodeRoute::HtReducedSixLevelIrreversibleMct,
+            ),
+            (
+                reduced(fixture(), 2),
+                DecodeRoute::HtReducedTwoLevelReversibleMct,
+            ),
+            (
+                reduced(irreversible_fixture(), 2),
+                DecodeRoute::HtReducedTwoLevelIrreversible,
+            ),
+        ];
+        for ((bytes, request), expected) in cases {
+            let (image, route) = decode_partial_with_route(&bytes, &request).unwrap();
+            assert_eq!(route, expected);
+            assert_eq!(
+                image,
+                decode_partial(&bytes, &request).unwrap(),
+                "{expected:?}"
+            );
         }
     }
 
@@ -2689,7 +2784,7 @@ mod htj2k_reduced_component_tests {
         let lossless = lossless_fixture();
         assert_eq!(
             decode_with_route(&lossless, &every_component).unwrap().1,
-            DecodeRoute::AlgorithmicHtj2k
+            DecodeRoute::HtLosslessNative
         );
         let [lossy, _] = lossy_fixtures();
         assert!(codestream::ht_lossy::is_profile(
@@ -2698,7 +2793,7 @@ mod htj2k_reduced_component_tests {
         ));
         assert_eq!(
             decode_with_route(&lossy, &every_component).unwrap().1,
-            DecodeRoute::AlgorithmicHtj2k
+            DecodeRoute::HtLossyFull
         );
         for input in [lossless, lossy, fixture(), irreversible_fixture()] {
             // Neither mirrored branch serves the full decode.
@@ -4106,6 +4201,12 @@ mod jp2_header_validation_tests {
                 SampleFormat::with_byte_order(bits_per_sample, false, Some(SampleEndian::Little))
                     .unwrap();
             assert_eq!(
+                decode_with_route(&jp2, &DecodeOptions::default())
+                    .unwrap()
+                    .1,
+                DecodeRoute::Jp2HighPrecisionGreyscale
+            );
+            assert_eq!(
                 inspect(&jp2, &InspectOptions::default()).unwrap().support,
                 SupportStatus::Supported
             );
@@ -4474,7 +4575,7 @@ mod jp2_header_validation_tests {
             // by those descriptors, through the sYCC wrapper too.
             assert_eq!(
                 decode_with_route(input, &native_options).unwrap(),
-                (native.clone(), DecodeRoute::ProfileScoped)
+                (native.clone(), DecodeRoute::OwnedBaseline)
             );
             assert_caller_planes_match(&native, |target| {
                 decode_into(input, target, &native_options)
@@ -8443,8 +8544,8 @@ fn decode_established_routes(
         return Ok((image, DecodeRoute::Jp2Sycc420));
     }
     #[cfg(feature = "std")]
-    if let Some(image) = decode_algorithmic_htj2k(input, metadata, options, general)? {
-        return Ok((image, DecodeRoute::AlgorithmicHtj2k));
+    if let Some(routed) = decode_algorithmic_htj2k(input, metadata, options, general)? {
+        return Ok(routed);
     }
     if let Some(image) =
         decode_owned_part1_p0_13_high_component_progression(input, metadata, options)?
@@ -8461,7 +8562,7 @@ fn decode_established_routes(
         timings.core_preparation_ns = start.elapsed().as_nanos();
     }
     if let Some(image) = decode_owned_baseline(input, metadata, options, timings)? {
-        return Ok((image, DecodeRoute::ProfileScoped));
+        return Ok((image, DecodeRoute::OwnedBaseline));
     }
     if let Some(image) = decode_general_part1(input, metadata, options, general)? {
         return Ok((image, DecodeRoute::GeneralPart1));
@@ -8805,6 +8906,7 @@ pub fn decode_htj2k_with_workspace(
     validate_max_quality_layer_profile(input, &metadata, options)?;
     reject_unsupported_rendered_projection(input, &metadata, options)?;
     decode_algorithmic_htj2k_with_workspace(input, &metadata, options, &general, workspace)
+        .map(|routed| routed.map(|(image, _)| image))
 }
 
 /// Run the real HTJ2K cleanup-output prefix parser for an admitted algorithmic
@@ -11394,9 +11496,7 @@ fn general_part1_refuses_decode_data(input: &[u8], options: &DecodeOptions) -> b
         && matches!(decode(input, options), Err(J2kError::InvalidInput { .. }))
 }
 
-/// [`decode_partial`] that also names the route that produced the image:
-/// [`DecodeRoute::GeneralPart1`] for the general Part 1 path and
-/// [`DecodeRoute::ProfileScoped`] for every other partial route.
+/// [`decode_partial`] that also names the route that produced the image.
 fn decode_partial_routed(
     input: &[u8],
     options: &PartialDecodeOptions,
@@ -11418,7 +11518,7 @@ fn decode_partial_routed(
 
     #[cfg(feature = "std")]
     let ht_refusal = match ht_partial_route(input, decode_partial_ht_routes(input, options))? {
-        HtPartialRoute::Served(image) => return Ok((image, DecodeRoute::ProfileScoped)),
+        HtPartialRoute::Served(routed) => return Ok(routed),
         HtPartialRoute::Declined => None,
         HtPartialRoute::Refused(refusal) => Some(refusal),
     };
@@ -11482,19 +11582,23 @@ fn is_raw_htj2k_codestream(input: &[u8]) -> bool {
 
 /// The HTJ2K partial routes that [`decode_partial`] tries first, in order,
 /// then the refusal of a lossy HT spatial region that none of them serves.
+/// A served request names its route.
 #[cfg(feature = "std")]
-fn decode_partial_ht_routes(input: &[u8], options: &PartialDecodeOptions) -> Result<Option<Image>> {
+fn decode_partial_ht_routes(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+) -> Result<Option<(Image, DecodeRoute)>> {
     if let Some(image) = ht_roi::decode(input, options)? {
-        return Ok(Some(image));
+        return Ok(Some((image, DecodeRoute::HtRoiWindow)));
     }
     if let Some(image) = decode_owned_lossy_ht_spatial_region(input, options)? {
-        return Ok(Some(image));
+        return Ok(Some((image, DecodeRoute::HtLossyPartial)));
     }
-    if let Some(image) = decode_owned_htj2k_reduced_component(input, options)? {
-        return Ok(Some(image));
+    if let Some(routed) = decode_owned_htj2k_reduced_component(input, options)? {
+        return Ok(Some(routed));
     }
     if let Some(image) = decode_owned_htj2k_codestream_component_zero(input, options)? {
-        return Ok(Some(image));
+        return Ok(Some((image, DecodeRoute::HtCodestreamComponentZero)));
     }
     refuse_unrouted_lossy_ht_spatial_region(input, options)?;
     Ok(None)
@@ -11517,7 +11621,8 @@ fn refuse_unrouted_lossy_ht_spatial_region(
 }
 
 /// The Part 1 profile-scoped partial routes, in order, ending with the
-/// full-decode-then-crop compatibility route.
+/// full-decode-then-crop compatibility route. A served request names its
+/// route.
 fn decode_partial_profile_scoped(
     input: &[u8],
     metadata: &Metadata,
@@ -11527,24 +11632,24 @@ fn decode_partial_profile_scoped(
     if let Some(image) =
         decode_owned_part1_p0_08_heterogeneous_reversible(input, metadata, options)?
     {
-        return Ok((image, DecodeRoute::ProfileScoped));
+        return Ok((image, DecodeRoute::Part1P0_08HeterogeneousReversible));
     }
     if let Some(image) = decode_owned_part1_p0_07_progression_change(input, metadata, options)? {
-        return Ok((image, DecodeRoute::ProfileScoped));
+        return Ok((image, DecodeRoute::Part1P0_07ProgressionChange));
     }
     if let Some(image) = decode_owned_part1_reduced_reversible_mct(input, metadata, options)? {
-        return Ok((image, DecodeRoute::ProfileScoped));
+        return Ok((image, DecodeRoute::Part1ReducedReversibleMct));
     }
     if let Some(image) = decode_owned_part1_reduced_irreversible_mct(input, metadata, options)? {
-        return Ok((image, DecodeRoute::ProfileScoped));
+        return Ok((image, DecodeRoute::Part1ReducedIrreversibleMct));
     }
     if let Some(image) =
         decode_owned_part1_reduced_heterogeneous_irreversible(input, metadata, options)?
     {
-        return Ok((image, DecodeRoute::ProfileScoped));
+        return Ok((image, DecodeRoute::Part1ReducedHeterogeneousIrreversible));
     }
     if let Some(image) = decode_owned_part1_reduced_roi_irreversible(input, metadata, options)? {
-        return Ok((image, DecodeRoute::ProfileScoped));
+        return Ok((image, DecodeRoute::Part1ReducedRoiIrreversible));
     }
     // Every route above reconstructs component zero alone or returns
     // components before the inverse component transformation; the routes below
@@ -11554,16 +11659,16 @@ fn decode_partial_profile_scoped(
         return Err(codestream_domain_refusal());
     }
     if let Some(image) = decode_owned_selective_part1_discard(input, metadata, options)? {
-        return Ok((image, DecodeRoute::ProfileScoped));
+        return Ok((image, DecodeRoute::Part1Selective));
     }
     if let Some(image) = decode_owned_selective_part1_partial(input, metadata, options)? {
-        return Ok((image, DecodeRoute::ProfileScoped));
+        return Ok((image, DecodeRoute::Part1Selective));
     }
     if options.max_quality_layers.is_some() {
         return Err(quality_layer_route_refusal());
     }
     if let Some(image) = decode_owned_multitile_partial_region(input, metadata, options)? {
-        return Ok((image, DecodeRoute::ProfileScoped));
+        return Ok((image, DecodeRoute::Part1MultitileRegion));
     }
     refuse_unrouted_native_subsampled_partial(input, metadata)?;
     let selective_component_profile = options.tile.is_none()
@@ -11587,7 +11692,7 @@ fn decode_partial_profile_scoped(
         &options.components,
         options.target_layout,
     )
-    .map(|image| (image, DecodeRoute::ProfileScoped))
+    .map(|image| (image, DecodeRoute::CompatibilityCrop))
 }
 
 /// The refusal of a quality-layer limit that no profile-scoped partial route
@@ -12741,13 +12846,14 @@ fn prepare_htj2k_reduced_component_target<'a>(
 fn decode_owned_htj2k_reduced_component(
     input: &[u8],
     options: &PartialDecodeOptions,
-) -> Result<Option<Image>> {
+) -> Result<Option<(Image, DecodeRoute)>> {
     let mut workspace = codestream::HtCodestreamDecodeWorkspace::new();
     let Some((prepared, _info, component_info)) =
         prepare_htj2k_reduced_component_target(input, options)?
     else {
         return Ok(None);
     };
+    let route = htj2k_reduced_component_route(prepared.branch());
     let decoded = codestream::decode_prepared_htj2k_reduced_component_owned_with_workspace(
         &prepared,
         &mut workspace,
@@ -12760,7 +12866,25 @@ fn decode_owned_htj2k_reduced_component(
         ..DecodeOptions::default()
     };
     decoded_baseline_to_image_with_component_info(decoded, &decode_options, Some(component_info))
-        .map(Some)
+        .map(|image| Some((image, route)))
+}
+
+/// The route of a reduced HTJ2K component plan: the lossy encoder's reduced
+/// output belongs to the lossy partial route, the high-component plan to its
+/// own route, and each other branch is its own reduced component route.
+#[cfg(feature = "std")]
+fn htj2k_reduced_component_route(branch: codestream::Htj2kReducedComponentBranch) -> DecodeRoute {
+    use codestream::Htj2kReducedComponentBranch as Branch;
+    match branch {
+        Branch::HighComponent => DecodeRoute::HtHighComponent,
+        Branch::LossyReduced => DecodeRoute::HtLossyPartial,
+        Branch::Roi => DecodeRoute::HtReducedRoi,
+        Branch::HeterogeneousReversible => DecodeRoute::HtReducedHeterogeneousReversible,
+        Branch::ScalarDerived => DecodeRoute::HtReducedScalarDerived,
+        Branch::SixLevelIrreversibleMct => DecodeRoute::HtReducedSixLevelIrreversibleMct,
+        Branch::TwoLevelReversibleMct => DecodeRoute::HtReducedTwoLevelReversibleMct,
+        Branch::TwoLevelIrreversible => DecodeRoute::HtReducedTwoLevelIrreversible,
+    }
 }
 
 /// Whether a partial request asks for codestream component zero of the
@@ -14727,7 +14851,7 @@ fn decode_partial_established_route(
 ) -> Result<Option<Image>> {
     #[cfg(feature = "std")]
     match ht_partial_route(input, decode_partial_ht_routes(input, options))? {
-        HtPartialRoute::Served(image) => return Ok(Some(image)),
+        HtPartialRoute::Served((image, _)) => return Ok(Some(image)),
         HtPartialRoute::Declined => {}
         HtPartialRoute::Refused(_) => return Ok(None),
     }
@@ -17641,14 +17765,14 @@ fn decode_algorithmic_htj2k(
     metadata: &Metadata,
     options: &DecodeOptions,
     general: &GeneralPart1Inspection,
-) -> Result<Option<Image>> {
+) -> Result<Option<(Image, DecodeRoute)>> {
     let mut workspace = Htj2kDecodeWorkspace::new();
     decode_algorithmic_htj2k_with_workspace(input, metadata, options, general, &mut workspace)
 }
 
-/// The native HTJ2K routes. A codestream that support classification
-/// handed to the general Part 1 path, because every native route refused
-/// it, is left to that path.
+/// The native HTJ2K routes, and the one that served the request. A
+/// codestream that support classification handed to the general Part 1
+/// path, because every native route refused it, is left to that path.
 #[cfg(feature = "std")]
 fn decode_algorithmic_htj2k_with_workspace(
     input: &[u8],
@@ -17656,9 +17780,9 @@ fn decode_algorithmic_htj2k_with_workspace(
     options: &DecodeOptions,
     general: &GeneralPart1Inspection,
     workspace: &mut Htj2kDecodeWorkspace,
-) -> Result<Option<Image>> {
+) -> Result<Option<(Image, DecodeRoute)>> {
     if let Some(image) = ht_high_component::decode(input, options, workspace)? {
-        return Ok(Some(image));
+        return Ok(Some((image, DecodeRoute::HtHighComponent)));
     }
     if !matches!(metadata.support, SupportStatus::Supported)
         || general_part1_admitted_htj2k(metadata, general)
@@ -17679,7 +17803,7 @@ fn decode_algorithmic_htj2k_with_workspace(
         )
         .map_err(map_codestream_error)?;
         return decoded_baseline_to_image_with_component_info(decoded, options, component_info)
-            .map(Some);
+            .map(|image| Some((image, DecodeRoute::HtNativeComponentGrid)));
     }
     if let Some(decoded) = codestream::ht_lossy::decode_owned_with_workspace(
         codestream_bytes,
@@ -17688,7 +17812,7 @@ fn decode_algorithmic_htj2k_with_workspace(
     .map_err(map_codestream_error)?
     {
         return decoded_baseline_to_image_with_component_info(decoded, options, component_info)
-            .map(Some);
+            .map(|image| Some((image, DecodeRoute::HtLossyFull)));
     }
     let Some(decoded) = codestream::decode_htj2k_lossless_owned_with_workspace(
         codestream_bytes,
@@ -17698,7 +17822,8 @@ fn decode_algorithmic_htj2k_with_workspace(
     else {
         return Ok(None);
     };
-    decoded_baseline_to_image_with_component_info(decoded, options, component_info).map(Some)
+    decoded_baseline_to_image_with_component_info(decoded, options, component_info)
+        .map(|image| Some((image, DecodeRoute::HtLosslessNative)))
 }
 
 #[cfg(feature = "std")]
@@ -21702,7 +21827,7 @@ mod effective_coding_style_tests {
                 ..DecodeOptions::default()
             };
             let (image, route) = decode_with_route(&fixture, &options).unwrap();
-            assert_eq!(route, DecodeRoute::ProfileScoped);
+            assert_eq!(route, DecodeRoute::OwnedBaseline);
             let component_info = decode_component_info(&fixture, &options).unwrap();
             assert_eq!(component_info, image.component_info);
             let ImageData::Planes(planes) = &image.data else {
@@ -21952,7 +22077,7 @@ mod effective_coding_style_tests {
         let decoded = decode_partial(&fixture, &options).unwrap();
         assert_eq!(
             decode_partial_with_route(&fixture, &options).unwrap(),
-            (decoded.clone(), DecodeRoute::ProfileScoped)
+            (decoded.clone(), DecodeRoute::Part1Selective)
         );
         assert_eq!(decoded.info, info);
         assert_eq!(decoded.component_info, descriptors);
@@ -25537,7 +25662,7 @@ mod general_part1_tests {
                     ..PartialDecodeOptions::default()
                 };
                 let (image, route) = decode_partial_routed(&input, &options).unwrap();
-                assert_eq!(route, DecodeRoute::ProfileScoped);
+                assert_eq!(route, DecodeRoute::CompatibilityCrop);
                 assert!(matches!(
                     partial_decode_target(&input, &options),
                     Ok(PartialTarget::CompatibilityCrop(info)) if info == image.info
@@ -26087,7 +26212,10 @@ mod general_part1_tests {
             assert_eq!(route, expected_route, "{component_domain:?}");
             match partial_decode_target(input, &options).unwrap() {
                 PartialTarget::Profile(info) => {
-                    assert_eq!(expected_route, DecodeRoute::ProfileScoped);
+                    assert!(!matches!(
+                        expected_route,
+                        DecodeRoute::GeneralPart1 | DecodeRoute::CompatibilityCrop
+                    ));
                     assert_eq!(info, image.info);
                 }
                 PartialTarget::General(general) => {
@@ -26140,7 +26268,7 @@ mod general_part1_tests {
         assert_partial_descriptions_follow_route(
             &input,
             &p0_08_request(),
-            DecodeRoute::ProfileScoped,
+            DecodeRoute::Part1P0_08HeterogeneousReversible,
         );
     }
 
@@ -26203,7 +26331,7 @@ mod general_part1_tests {
             ..PartialDecodeOptions::default()
         };
         let (image, route) = decode_partial_routed(&input, &options).unwrap();
-        assert_eq!(route, DecodeRoute::ProfileScoped);
+        assert_eq!(route, DecodeRoute::Part1P0_07ProgressionChange);
         // The description comes from the P0.07 route, not the general plan.
         assert!(matches!(
             partial_decode_target(&input, &options),
@@ -27468,11 +27596,12 @@ mod general_part1_tests {
                         components: ComponentSelection::Indices(vec![0]),
                         ..PartialDecodeOptions::default()
                     };
-                    let Ok((expected, DecodeRoute::ProfileScoped)) =
-                        decode_partial_routed(bytes, &native)
-                    else {
+                    let Ok((expected, route)) = decode_partial_routed(bytes, &native) else {
                         continue;
                     };
+                    if route == DecodeRoute::GeneralPart1 {
+                        continue;
+                    }
                     let general = native
                         .clone()
                         .with_max_quality_layers(Some(layers))
@@ -27497,7 +27626,7 @@ mod general_part1_tests {
             ..DecodeOptions::default()
         };
         let (expected, route) = decode_with_route(&bytes, &native).unwrap();
-        assert_eq!(route, DecodeRoute::AlgorithmicHtj2k);
+        assert_eq!(route, DecodeRoute::HtHighComponent);
         let general = PartialDecodeOptions {
             components: ComponentSelection::Indices(vec![0]),
             ..PartialDecodeOptions::default()

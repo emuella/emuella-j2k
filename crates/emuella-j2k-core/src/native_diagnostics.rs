@@ -13,21 +13,84 @@ pub enum NativePackingRoute {
     GenericInterleaved,
 }
 
-/// Route of the established full-decode order that produced an image.
+/// Route of the established decode order that produced an image.
 ///
 /// [`decode`] tries the bounded JP2 and HTJ2K routes, then the named Part 1
-/// component routes, then the profile-scoped cascade, and only then the
-/// general Part 1 path. This names which of them returned the image, for
-/// qualification records; it does not change admission or output.
+/// component routes, then the owned baseline, and only then the general
+/// Part 1 path. [`decode_partial`] tries the bounded HTJ2K partial routes,
+/// then the bounded Part 1 partial routes, ending with the compatibility
+/// crop, and only then the general Part 1 path. Each bounded route, and each
+/// distinguished branch of one, has its own variant and stable name, so that
+/// qualification records name the exact route; reporting it does not change
+/// admission or output.
+///
+/// The rendered sYCC partial route, the direct selective write of
+/// [`decode_into`] and the prepared Part 1 decoder are reached only through
+/// entry points that report no route, so they have no variant here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeRoute {
+    /// The bounded JP2 presentation (palette, component mapping, channel
+    /// definitions, 8-bit output).
     Jp2Presentation,
+    /// The direct high-precision JP2 greyscale rendering.
     Jp2HighPrecisionGreyscale,
+    /// The full sYCC 4:2:0 JP2 rendering.
     Jp2Sycc420,
-    AlgorithmicHtj2k,
+    /// The native HTJ2K high-component route.
+    HtHighComponent,
+    /// The native HTJ2K component grid.
+    HtNativeComponentGrid,
+    /// The native two-level irreversible HTJ2K full decode.
+    HtLossyFull,
+    /// The native lossless HTJ2K decode, including its parallel form.
+    HtLosslessNative,
+    /// The named Part 1 P0.13 high-component progression route.
     Part1P0_13HighComponentProgression,
+    /// The named Part 1 P0.10 subsampled reversible MCT route.
     Part1P0_10SubsampledReversibleMct,
-    ProfileScoped,
+    /// The owned Part 1 and HTJ2K baseline profiles.
+    OwnedBaseline,
+    /// The native HTJ2K ROI and tile windows.
+    HtRoiWindow,
+    /// The native lossy HTJ2K unsigned 16-bit greyscale spatial and reduced
+    /// partial routes.
+    HtLossyPartial,
+    /// The reduced HTJ2K heterogeneous ROI component.
+    HtReducedRoi,
+    /// The reduced HTJ2K heterogeneous reversible component at reduction
+    /// five.
+    HtReducedHeterogeneousReversible,
+    /// The reduced HTJ2K sampled scalar-derived component at reduction three.
+    HtReducedScalarDerived,
+    /// The reduced HTJ2K six-level irreversible transformed component at
+    /// reduction three.
+    HtReducedSixLevelIrreversibleMct,
+    /// The reduced HTJ2K two-level reversible transformed component.
+    HtReducedTwoLevelReversibleMct,
+    /// The reduced HTJ2K two-level irreversible single component.
+    HtReducedTwoLevelIrreversible,
+    /// The HTJ2K codestream-domain component-zero dispatch.
+    HtCodestreamComponentZero,
+    /// The Part 1 P0.08 heterogeneous reversible reduced route.
+    Part1P0_08HeterogeneousReversible,
+    /// The Part 1 P0.07 progression-change window route.
+    Part1P0_07ProgressionChange,
+    /// The reduced Part 1 reversible MCT component shape.
+    Part1ReducedReversibleMct,
+    /// The reduced Part 1 irreversible MCT component shape.
+    Part1ReducedIrreversibleMct,
+    /// The reduced Part 1 heterogeneous irreversible component shape.
+    Part1ReducedHeterogeneousIrreversible,
+    /// The reduced Part 1 ROI irreversible component shape.
+    Part1ReducedRoiIrreversible,
+    /// The selective Part 1 discard and partial routes.
+    Part1Selective,
+    /// The Part 1 multi-tile greyscale region route.
+    Part1MultitileRegion,
+    /// The partial compatibility route, which crops a whole-image decode.
+    CompatibilityCrop,
+    /// The general Part 1 path, or the general presentation of its
+    /// components.
     GeneralPart1,
 }
 
@@ -39,10 +102,33 @@ impl DecodeRoute {
             Self::Jp2Presentation => "jp2-presentation",
             Self::Jp2HighPrecisionGreyscale => "jp2-high-precision-greyscale",
             Self::Jp2Sycc420 => "jp2-sycc-420",
-            Self::AlgorithmicHtj2k => "algorithmic-htj2k",
+            Self::HtHighComponent => "ht-high-component",
+            Self::HtNativeComponentGrid => "ht-native-component-grid",
+            Self::HtLossyFull => "ht-lossy-full",
+            Self::HtLosslessNative => "ht-lossless-native",
             Self::Part1P0_13HighComponentProgression => "part1-p0-13-high-component-progression",
             Self::Part1P0_10SubsampledReversibleMct => "part1-p0-10-subsampled-reversible-mct",
-            Self::ProfileScoped => "profile-scoped",
+            Self::OwnedBaseline => "owned-baseline",
+            Self::HtRoiWindow => "ht-roi-window",
+            Self::HtLossyPartial => "ht-lossy-partial",
+            Self::HtReducedRoi => "ht-reduced-roi",
+            Self::HtReducedHeterogeneousReversible => "ht-reduced-heterogeneous-reversible",
+            Self::HtReducedScalarDerived => "ht-reduced-scalar-derived",
+            Self::HtReducedSixLevelIrreversibleMct => "ht-reduced-six-level-irreversible-mct",
+            Self::HtReducedTwoLevelReversibleMct => "ht-reduced-two-level-reversible-mct",
+            Self::HtReducedTwoLevelIrreversible => "ht-reduced-two-level-irreversible",
+            Self::HtCodestreamComponentZero => "ht-codestream-component-zero",
+            Self::Part1P0_08HeterogeneousReversible => "part1-p0-08-heterogeneous-reversible",
+            Self::Part1P0_07ProgressionChange => "part1-p0-07-progression-change",
+            Self::Part1ReducedReversibleMct => "part1-reduced-reversible-mct",
+            Self::Part1ReducedIrreversibleMct => "part1-reduced-irreversible-mct",
+            Self::Part1ReducedHeterogeneousIrreversible => {
+                "part1-reduced-heterogeneous-irreversible"
+            }
+            Self::Part1ReducedRoiIrreversible => "part1-reduced-roi-irreversible",
+            Self::Part1Selective => "part1-selective",
+            Self::Part1MultitileRegion => "part1-multitile-region",
+            Self::CompatibilityCrop => "compatibility-crop",
             Self::GeneralPart1 => "general-part1",
         }
     }
@@ -59,9 +145,7 @@ pub fn decode_with_route(input: &[u8], options: &DecodeOptions) -> Result<(Image
     decode_impl_routed(input, options, None)
 }
 
-/// [`decode_partial`] that also reports which route produced the image:
-/// [`DecodeRoute::GeneralPart1`] when the general Part 1 path served the
-/// request and [`DecodeRoute::ProfileScoped`] for every other partial route.
+/// [`decode_partial`] that also reports which route produced the image.
 ///
 /// The request is admitted and decoded exactly as [`decode_partial`] would,
 /// and the image is the same.
@@ -191,5 +275,58 @@ mod tests {
         };
         assert_eq!(samples.as_ptr(), pointer);
         assert_eq!(timings.packing_route, NativePackingRoute::SinglePlaneMove);
+    }
+}
+
+#[cfg(test)]
+mod route_name_tests {
+    use super::DecodeRoute;
+
+    /// Route names are distinct lowercase record tokens.
+    #[test]
+    fn route_names_are_distinct_lowercase_tokens() {
+        use DecodeRoute::*;
+        let routes = [
+            Jp2Presentation,
+            Jp2HighPrecisionGreyscale,
+            Jp2Sycc420,
+            HtHighComponent,
+            HtNativeComponentGrid,
+            HtLossyFull,
+            HtLosslessNative,
+            Part1P0_13HighComponentProgression,
+            Part1P0_10SubsampledReversibleMct,
+            OwnedBaseline,
+            HtRoiWindow,
+            HtLossyPartial,
+            HtReducedRoi,
+            HtReducedHeterogeneousReversible,
+            HtReducedScalarDerived,
+            HtReducedSixLevelIrreversibleMct,
+            HtReducedTwoLevelReversibleMct,
+            HtReducedTwoLevelIrreversible,
+            HtCodestreamComponentZero,
+            Part1P0_08HeterogeneousReversible,
+            Part1P0_07ProgressionChange,
+            Part1ReducedReversibleMct,
+            Part1ReducedIrreversibleMct,
+            Part1ReducedHeterogeneousIrreversible,
+            Part1ReducedRoiIrreversible,
+            Part1Selective,
+            Part1MultitileRegion,
+            CompatibilityCrop,
+            GeneralPart1,
+        ];
+        let mut names = routes.map(DecodeRoute::name).to_vec();
+        for name in &names {
+            assert!(
+                name.bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'),
+                "{name}"
+            );
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), routes.len());
     }
 }

@@ -616,7 +616,9 @@ not applicable. Class 1 cases each compare one component and may share one
 input. The runner resolves the selected point to exactly one scalar or choice
 reference contract of the set's class and profile and applies the variant's
 final inclusive error limits. Choice alternatives remain alternatives and
-their catalogue minimum determines qualification.
+their catalogue minimum determines qualification. Each aggregate in a
+record's `aggregate_errors` names the decode route that produced it, as the
+decoded-pixel worker reports it.
 
 The ordinary invocation executes every applicable case of the supported
 coding modes. Every such case must execute within its finite worker timeout
@@ -705,10 +707,15 @@ origins are expressed in the selected output resolution and converted through
 checked arithmetic at the worker boundary. Its output is restricted to the
 compared component, the decode route, dimensions, sample count, peak absolute
 error, mean squared error, limits, and pass/fail state; input, reference, and
-decoded pixel payloads are neither persisted nor printed. For a request the
-partial decoder serves, the route is `general-part1` when the general Part 1
-path served it and `partial-profile-scoped` otherwise; for a full decode it is
-the full-image route that `emuella_j2k_core::decode_with_route` reports.
+decoded pixel payloads are neither persisted nor printed. The route is the
+`DecodeRoute::name` that `emuella_j2k_core::decode_partial_with_route` reports
+for a request the partial decoder serves, or that
+`emuella_j2k_core::decode_with_route` reports for a full decode: one stable
+lowercase name for each bounded route, such as `owned-baseline`,
+`ht-reduced-scalar-derived` or `part1-reduced-irreversible-mct`, and
+`general-part1` for the general Part 1 path. The runner refuses a name the
+decoder does not define, and its self-test requires its list to equal the
+names in `crates/emuella-j2k-core/src/native_diagnostics.rs`.
 
 With `--caller-owned-output` the runner passes the same flag to the worker,
 which serves each comparison that the partial decoder serves through
@@ -1007,7 +1014,10 @@ projected to 8 bits as `round(255 x / (2^B - 1))` with halves upwards, and
 greyscale is repeated into R, G and B, because every Annex G reference is
 8-bit RGB whatever the file's depth or component count. An
 `Unsupported` decode is reported as `refused=unsupported feature=NAME` with
-exit status 2 instead of an aggregate record.
+exit status 2 instead of an aggregate record. Both workers decode through
+`decode_with_route` and name the route that produced the image in each
+record, as `route=NAME`; the runner prints it for every compared case and
+refuses a name the decoder does not define.
 
 The component worker decodes the JP2 or JPH file in component mode, planar,
 selects the named reconstructed component, which must be unsigned 8-bit at

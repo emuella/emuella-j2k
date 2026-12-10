@@ -573,6 +573,7 @@ fn prepare<'a>(
         },
         output_width: tile_rect.width,
         output_height: tile_rect.height,
+        branch: crate::Htj2kReducedComponentBranch::LossyReduced,
     }))
 }
 

@@ -5175,6 +5175,31 @@ enum Htj2kReducedComponentReconstruction {
     IrreversibleRoi(u8),
 }
 
+/// Which bounded admission produced a [`PreparedHtj2kReducedComponentDecode`]
+/// plan, for route records. Each branch admits its own codestream shape; the
+/// plan executes the same way whichever produced it.
+#[cfg(feature = "std")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Htj2kReducedComponentBranch {
+    /// The full-resolution high-component plan.
+    HighComponent,
+    /// The lossy encoder's raw unsigned greyscale output at one or two
+    /// discarded levels.
+    LossyReduced,
+    /// The heterogeneous reduced ROI component at reduction three.
+    Roi,
+    /// The heterogeneous reversible component at reduction five.
+    HeterogeneousReversible,
+    /// The sampled scalar-derived component at reduction three.
+    ScalarDerived,
+    /// The six-level irreversible transformed component at reduction three.
+    SixLevelIrreversibleMct,
+    /// The two-level reversible transformed component of three components.
+    TwoLevelReversibleMct,
+    /// The two-level irreversible single component.
+    TwoLevelIrreversible,
+}
+
 /// Prepared admission and packet plan for the bounded reversible or
 /// irreversible transformed-component HTJ2K decode profiles. The independent
 /// high-component constructor also uses this plan at full resolution.
@@ -5195,6 +5220,7 @@ pub struct PreparedHtj2kReducedComponentDecode<'a> {
     request: Htj2kReducedComponentDecodeRequest,
     output_width: u32,
     output_height: u32,
+    branch: Htj2kReducedComponentBranch,
 }
 
 #[cfg(feature = "std")]
@@ -5222,6 +5248,10 @@ impl PreparedHtj2kReducedComponentDecode<'_> {
     /// Native signedness of the selected plane.
     pub fn signed(&self) -> bool {
         self.codestream.siz.components[usize::from(self.request.component_index)].signed
+    }
+    /// The bounded admission that produced this plan.
+    pub fn branch(&self) -> Htj2kReducedComponentBranch {
+        self.branch
     }
 }
 
@@ -55089,6 +55119,7 @@ fn prepare_ht_heterogeneous_reversible_reduced_component(
         request,
         output_width,
         output_height,
+        branch: Htj2kReducedComponentBranch::HeterogeneousReversible,
     })
 }
 
@@ -55279,6 +55310,7 @@ fn prepare_ht_scalar_derived_reduced_component(
         request,
         output_width,
         output_height,
+        branch: Htj2kReducedComponentBranch::ScalarDerived,
     })
 }
 
@@ -55419,6 +55451,7 @@ fn prepare_ht_six_level_reduced_component(
         request,
         output_width,
         output_height,
+        branch: Htj2kReducedComponentBranch::SixLevelIrreversibleMct,
     })
 }
 
@@ -55646,6 +55679,12 @@ pub fn prepare_htj2k_reduced_component_decode(
             Htj2kReducedComponentReconstruction::Irreversible
         }
     };
+    let branch = match reconstruction {
+        Htj2kReducedComponentReconstruction::Reversible(_) => {
+            Htj2kReducedComponentBranch::TwoLevelReversibleMct
+        }
+        _ => Htj2kReducedComponentBranch::TwoLevelIrreversible,
+    };
     let tile_rects = tile_rects(&codestream)?;
     if tile_rects.len() != 1 {
         return Err(unsupported(
@@ -55688,6 +55727,7 @@ pub fn prepare_htj2k_reduced_component_decode(
         request,
         output_width,
         output_height,
+        branch,
     }))
 }
 

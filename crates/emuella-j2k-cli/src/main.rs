@@ -2,7 +2,7 @@ use emuella_j2k_core::{
     ColorModel, ComponentDomain, ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions,
     DecodeRoute, Image, ImageData, ImageViewMut, InputFormat, InspectOptions, J2kError,
     PartialDecodeOptions, PlaneMut, Region, ResolutionLevel, SampleEndian, SampleFormat,
-    UnsupportedFeature, component_domains_differ, decode, decode_partial_component_info,
+    UnsupportedFeature, component_domains_differ, decode_partial_component_info,
     decode_partial_info, decode_partial_into, decode_partial_with_route, decode_with_route,
     inspect,
 };
@@ -54,6 +54,8 @@ struct RenderedComparisonContract {
 struct RenderedErrorAggregates {
     samples: u64,
     peak_error: u64,
+    /// The decode route that produced the compared samples.
+    route: DecodeRoute,
 }
 
 impl RenderedErrorAggregates {
@@ -440,7 +442,7 @@ fn compare_component_to_pgm(
     if width != contract.width || height != contract.height {
         return Err("PGM metadata disagrees with the comparison contract".to_owned());
     }
-    let decoded = match decode(
+    let (decoded, route) = match decode_with_route(
         input,
         &DecodeOptions::default()
             .with_allow_best_effort_backend_decode(false)
@@ -483,6 +485,7 @@ fn compare_component_to_pgm(
         samples: u64::try_from(samples.len())
             .map_err(|_| "component sample count overflow".to_owned())?,
         peak_error,
+        route,
     }))
 }
 
@@ -1548,18 +1551,6 @@ fn compare_samples(decoded: &[i64], reference: &[i64]) -> Result<ErrorAggregates
     })
 }
 
-/// Decode route that served a comparison: a full-decode route named by the
-/// decoder, the general Part 1 path, or this name for every other
-/// partial-decode route.
-const PARTIAL_DECODE_ROUTE: &str = "partial-profile-scoped";
-
-fn partial_route_name(route: DecodeRoute) -> &'static str {
-    match route {
-        DecodeRoute::GeneralPart1 => route.name(),
-        _ => PARTIAL_DECODE_ROUTE,
-    }
-}
-
 /// Decode `options` into caller-owned planes with `decode_partial_into`, each
 /// plane sized from `decode_partial_component_info`, and return them in
 /// place of `owned`'s planes. The descriptions must equal `owned`'s, and the
@@ -1692,9 +1683,9 @@ fn compare_j2k_to_pgx_reporting_output(
                 Ok(decode_partial_into_caller_owned(
                     codestream, &options, image,
                 )?),
-                partial_route_name(route),
+                route.name(),
             ),
-            Ok((image, route)) => (Ok(image), partial_route_name(route)),
+            Ok((image, route)) => (Ok(image), route.name()),
             Err(error) => (Err(error), ""),
         }
     } else {
@@ -1763,7 +1754,7 @@ fn compare_rendered_to_tiff(
     if reference.width != contract.width || reference.height != contract.height {
         return Err("TIFF metadata disagrees with the comparison contract".to_owned());
     }
-    let decoded = match decode(
+    let (decoded, route) = match decode_with_route(
         input,
         &DecodeOptions::default()
             .with_allow_best_effort_backend_decode(false)
@@ -1792,6 +1783,7 @@ fn compare_rendered_to_tiff(
         samples: u64::try_from(samples.len())
             .map_err(|_| "rendered sample count overflow".to_owned())?,
         peak_error,
+        route,
     }))
 }
 
@@ -1944,8 +1936,9 @@ fn run_rendered_compare(arguments: Vec<OsString>) -> Result<(), String> {
     };
     let passed = aggregates.passes(contract);
     println!(
-        "components={} width={} height={} samples={} peak={} limit={} passed={}",
+        "components={} route={} width={} height={} samples={} peak={} limit={} passed={}",
         contract.components,
+        aggregates.route.name(),
         contract.width,
         contract.height,
         aggregates.samples,
@@ -1970,8 +1963,9 @@ fn run_component_pgm_compare(arguments: Vec<OsString>) -> Result<(), String> {
     };
     let passed = aggregates.peak_error <= contract.peak_error_limit;
     println!(
-        "component={} width={} height={} samples={} peak={} limit={} passed={}",
+        "component={} route={} width={} height={} samples={} peak={} limit={} passed={}",
         contract.component,
+        aggregates.route.name(),
         contract.width,
         contract.height,
         aggregates.samples,
@@ -2550,7 +2544,7 @@ mod tests {
             contract(width, height),
         )
         .expect("synthetic comparison succeeds");
-        assert_eq!(route, "profile-scoped");
+        assert_eq!(route, "owned-baseline");
         assert_eq!(exact.peak_error, 0);
         assert_eq!(exact.mean_squared_error, 0.0);
 
@@ -2703,8 +2697,11 @@ mod tests {
         let samples = rgb_gradient(width, height);
         let tiff = tiff_rgb(width, height, &samples, TiffEndian::Little, height, false);
         let jp2 = generate_rgb(width, height, OutputFormat::Jp2).expect("synthetic JP2 encodes");
-        compare_rendered_jp2_to_tiff(&jp2, &tiff, rendered_contract(width, height, 0))
-            .expect("JP2 rendered route succeeds");
+        let rendered =
+            compare_rendered_jp2_to_tiff(&jp2, &tiff, rendered_contract(width, height, 0))
+                .expect("JP2 rendered route succeeds");
+        // The worker records the route that rendered the samples.
+        assert_eq!(rendered.route, DecodeRoute::OwnedBaseline);
         let j2k = generate_rgb(width, height, OutputFormat::J2kCodestream)
             .expect("synthetic J2K encodes");
         assert!(
@@ -2983,6 +2980,7 @@ mod tests {
                 ComparisonOutcome::Compared(RenderedErrorAggregates {
                     samples: u64::from(width * height),
                     peak_error: 0,
+                    route: DecodeRoute::HtLosslessNative,
                 })
             );
         }
@@ -2993,6 +2991,7 @@ mod tests {
             ComparisonOutcome::Compared(RenderedErrorAggregates {
                 samples: u64::from(width * height),
                 peak_error: 1,
+                route: DecodeRoute::HtLosslessNative,
             })
         );
         assert!(compare_component_to_pgm(&jph, &pgm, contract(3, 0)).is_err());
@@ -3113,7 +3112,7 @@ mod tests {
             },
         )
         .expect("image-domain comparison succeeds");
-        assert_eq!((image.peak_error, route), (0, "profile-scoped"));
+        assert_eq!((image.peak_error, route), (0, "owned-baseline"));
         // A full-resolution codestream-domain comparison goes through the
         // partial decoder, whose component zero precedes the inverse RCT:
         // the forward RCT's Y = floor((R + 2G + B) / 4) (ISO/IEC 15444-1
@@ -3157,7 +3156,7 @@ mod tests {
             },
         )
         .expect("codestream-domain comparison succeeds");
-        assert_ne!(route, PARTIAL_DECODE_ROUTE);
+        assert_eq!(route, "owned-baseline");
         assert_eq!(route, image_route);
         assert_eq!((image.peak_error, codestream_domain.peak_error), (0, 0));
     }
@@ -3187,7 +3186,7 @@ mod tests {
         .expect("all-component comparison succeeds");
         assert_eq!(aggregates.peak_error, 0);
         assert_eq!(aggregates.samples, u64::from(width * height));
-        assert_eq!(route, "profile-scoped");
+        assert_eq!(route, "owned-baseline");
         assert!(
             compare_j2k_to_pgx(
                 &codestream,
@@ -3291,7 +3290,7 @@ mod tests {
             },
         )
         .expect("synthetic output-window comparison succeeds");
-        assert_eq!(route, PARTIAL_DECODE_ROUTE);
+        assert_eq!(route, "part1-selective");
         assert_eq!(aggregates.peak_error, 0);
         assert_eq!(aggregates.mean_squared_error, 0.0);
         // One component and no component transform: the two domains agree.

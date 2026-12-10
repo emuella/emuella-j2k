@@ -42,18 +42,39 @@ COMPLIANCE_CLASSES = ("0", "1", "1HF")
 DECODER_FAMILIES = ("J2K", "HTJ2K")
 ALL_COMPONENT_CLASSES = frozenset({"1", "1HF"})
 MAXIMUM_RESOLUTION_REDUCTION = 5
-# The codec worker names the decoder route that served each comparison.
+# The codec worker names the decoder route that served each comparison, one
+# name per `DecodeRoute` of emuella-j2k-core.
 DECODE_ROUTES = frozenset(
     {
         "jp2-presentation",
         "jp2-high-precision-greyscale",
         "jp2-sycc-420",
-        "algorithmic-htj2k",
+        "ht-high-component",
+        "ht-native-component-grid",
+        "ht-lossy-full",
+        "ht-lossless-native",
         "part1-p0-13-high-component-progression",
         "part1-p0-10-subsampled-reversible-mct",
-        "profile-scoped",
+        "owned-baseline",
+        "ht-roi-window",
+        "ht-lossy-partial",
+        "ht-reduced-roi",
+        "ht-reduced-heterogeneous-reversible",
+        "ht-reduced-scalar-derived",
+        "ht-reduced-six-level-irreversible-mct",
+        "ht-reduced-two-level-reversible-mct",
+        "ht-reduced-two-level-irreversible",
+        "ht-codestream-component-zero",
+        "part1-p0-08-heterogeneous-reversible",
+        "part1-p0-07-progression-change",
+        "part1-reduced-reversible-mct",
+        "part1-reduced-irreversible-mct",
+        "part1-reduced-heterogeneous-irreversible",
+        "part1-reduced-roi-irreversible",
+        "part1-selective",
+        "part1-multitile-region",
+        "compatibility-crop",
         "general-part1",
-        "partial-profile-scoped",
     }
 )
 EXPECTED_RESULT_KEYS = {

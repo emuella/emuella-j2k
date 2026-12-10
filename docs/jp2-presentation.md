@@ -344,9 +344,9 @@ compares rendered output with the locked ISO/IEC 15444-4:2024 Annex G
 references at the Table G.1 limits. The claims are:
 
 - JP2 files 1, 2, 3, 4, 6 and 9 render within their limits. File 3 takes the
-  bounded 4:2:0 route, files 1 and 4 the established profile-scoped route
-  (`DecodeRoute::ProfileScoped`), and files 2, 6 and 9 the general
-  presentation.
+  bounded 4:2:0 route (`jp2-sycc-420`), files 1 and 4 the owned baseline
+  route (`owned-baseline`), and files 2, 6 and 9 the general presentation
+  (`general-part1`).
 - JPH files 1, 2, 3, 4, 6 and 9 render within the limits of the matching JP2
   files through the general presentation, at the variant the codec's lowest
   `M_MAGB` claim (26) selects. Files 1, 2, 3, 4 and 6 also render within those

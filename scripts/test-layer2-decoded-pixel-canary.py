@@ -7,6 +7,7 @@ import contextlib
 import copy
 import importlib.util
 import io
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -395,9 +396,33 @@ class WorkerTests(unittest.TestCase):
                 record.replace("general-part1", "oracle"), comparison_case()
             )
 
+    def test_accepts_exactly_the_decoder_route_names(self) -> None:
+        source = (
+            SCRIPT.parents[1]
+            / "crates"
+            / "emuella-j2k-core"
+            / "src"
+            / "native_diagnostics.rs"
+        ).read_text(encoding="utf-8")
+        # Each `DecodeRoute::name` arm maps a variant to its record name.
+        names = set(re.findall(r'=>\s*\{?\s*"([a-z0-9-]+)"', source))
+        self.assertEqual(len(names), 29)
+        self.assertEqual(runner.DECODE_ROUTES, names)
+        record = (
+            "component=0 route={} width=2 height=2 samples=4 "
+            "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
+            "mean_squared_error_limit=0 passed=true"
+        )
+        for name in sorted(names):
+            result = runner.parse_worker_output(record.format(name), comparison_case())
+            self.assertEqual(result.route, name)
+        for retired in ("profile-scoped", "partial-profile-scoped", "algorithmic-htj2k"):
+            with self.assertRaisesRegex(runner.RunnerError, "unknown decode route"):
+                runner.parse_worker_output(record.format(retired), comparison_case())
+
     def test_caller_owned_output_is_reported_only_when_requested(self) -> None:
         record = (
-            "component=0 route=partial-profile-scoped width=2 height=2 samples=4 "
+            "component=0 route=part1-selective width=2 height=2 samples=4 "
             "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
             "mean_squared_error_limit=0 passed=true"
         )
@@ -441,7 +466,7 @@ class WorkerTests(unittest.TestCase):
                     output = (
                         " output=caller-owned" if "--caller-owned-output" in sys.argv else ""
                     )
-                    print("component=0 route=partial-profile-scoped width=2 height=2 "
+                    print("component=0 route=part1-selective width=2 height=2 "
                           "samples=4 peak_error=0 mean_squared_error=0 peak_error_limit=0 "
                           "mean_squared_error_limit=0 passed=true" + output)
                     """
@@ -482,9 +507,9 @@ class WorkerTests(unittest.TestCase):
                     if "--all-components" in sys.argv:
                         route = "general-part1"
                     elif "--before-component-transform" in sys.argv:
-                        route = "partial-profile-scoped"
+                        route = "part1-selective"
                     else:
-                        route = "profile-scoped"
+                        route = "owned-baseline"
                     print(f"component=0 route={route} width=2 height=2 samples=4 "
                           "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
                           "mean_squared_error_limit=0 passed=true")
@@ -497,7 +522,7 @@ class WorkerTests(unittest.TestCase):
             result = runner.run_case(codec, root, case, 0.5)
             self.assertTrue(result.passed)
             # Class 0 compares the codestream component; Class 1 the image's.
-            self.assertEqual(result.route, "partial-profile-scoped")
+            self.assertEqual(result.route, "part1-selective")
             class1 = runner.dataclasses.replace(case, compliance_class="1")
             self.assertEqual(runner.run_case(codec, root, class1, 0.5).route, "general-part1")
             class1hf = runner.dataclasses.replace(case, compliance_class="1HF")

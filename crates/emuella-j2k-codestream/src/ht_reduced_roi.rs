@@ -224,6 +224,7 @@ pub(super) fn prepare(
         request,
         output_width,
         output_height,
+        branch: crate::Htj2kReducedComponentBranch::Roi,
     })
 }
 

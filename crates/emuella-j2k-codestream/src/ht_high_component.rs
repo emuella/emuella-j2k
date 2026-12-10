@@ -239,6 +239,7 @@ pub fn prepare_htj2k_high_component_decode(
         },
         output_width: c.image_width(),
         output_height: c.image_height(),
+        branch: crate::Htj2kReducedComponentBranch::HighComponent,
         codestream: c,
     }))
 }

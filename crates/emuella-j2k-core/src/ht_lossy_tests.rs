@@ -870,6 +870,44 @@ fn lossy_ht_spatial_calibration_probe_is_public_encoder_output() {
     );
 }
 
+/// The lossy unsigned 16-bit greyscale partial route names itself for a
+/// spatial region and for a reduced whole image, and the lossy full route
+/// for a whole-image decode.
+#[test]
+fn lossy_ht_routes_name_themselves() {
+    let (_, raw) = try_encoded_u16_greyscale(193, 137, 0, 4.0).unwrap();
+    let component_zero = PartialDecodeOptions {
+        components: ComponentSelection::Indices(vec![0]),
+        target_layout: ComponentLayout::Planar,
+        ..PartialDecodeOptions::default()
+    };
+    for request in [
+        component_zero.clone().with_region(Some(Region {
+            x: 0,
+            y: 71,
+            width: 31,
+            height: 1,
+        })),
+        component_zero
+            .clone()
+            .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 }),
+        component_zero.with_resolution(ResolutionLevel::Reduced { discard_levels: 2 }),
+    ] {
+        let (image, route) = decode_partial_with_route(&raw, &request).unwrap();
+        assert_eq!(route, DecodeRoute::HtLossyPartial, "{request:?}");
+        assert_eq!(image, decode_partial(&raw, &request).unwrap());
+    }
+    let full = DecodeOptions {
+        mode: DecodeMode::Components,
+        target_layout: ComponentLayout::Planar,
+        ..DecodeOptions::default()
+    };
+    assert_eq!(
+        decode_with_route(&raw, &full).unwrap().1,
+        DecodeRoute::HtLossyFull
+    );
+}
+
 #[test]
 fn lossy_ht_spatial_public_geometry_routes_and_reuse_match_established_oracles() {
     let (_, raw) = try_encoded_u16_greyscale(193, 137, 0, 4.0).unwrap();
