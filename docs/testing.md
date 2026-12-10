@@ -1418,6 +1418,123 @@ tile parts remain excluded from this profile. These exclusions are exercised
 through owned, information, retained-plan and positioned-source admission
 routes without widening the separate multi-tile spatial predicate.
 
+## Bounded-route equivalence
+
+This section records, for each bounded decode route that the general Part 1
+path or the general presentation could replace, whether the general path
+returns exactly what the route returns. Comparisons are made in the route's
+own component domain. A route whose request asks for an image-domain
+component but receives codestream component zero, before the inverse
+component transform (CS0 below), is compared with the general path's
+codestream domain. Evidence comes from two sources:
+
+- Synthetic parity: `crates/emuella-j2k-core/src/route_parity_tests.rs`
+  reaches each route on project-authored fixtures and compares samples,
+  `ImageInfo`, component descriptors, the shape or partial description, the
+  component descriptor query, caller-owned output and one neighbouring
+  request. Where the two paths differ, the test asserts the exact difference.
+- Corpus equivalence: every Part 4 point that one of these routes serves,
+  decoded by default and with `--general-only` (see the
+  [decoded-pixel canary](#decoded-pixel-canary)). The runs used codec
+  `7f223d02a62e7766a3fdaa744c3d0e96bc8a5b83`, catalogue `58011c9`, suite
+  revision 25 and pack `jpeg-2000/conformance@15444-4-2024-ed4`. They covered
+  the J2K Class 0 Profile 0 canary, DS0 Classes 0 and 1, and the rendered
+  comparison. Both modes pass every record. The runners compare P0.10 and
+  P0.13 in the codestream domain, which the general path serves, so the
+  classic P0.10 and P0.13 routes were reached by the same comparison
+  requested as a full component decode.
+
+"Bit-identical" means that the two decoded images agree in every sample, in
+`ImageInfo` and in every component descriptor. A local diagnostic build of
+the comparison worker, not part of this repository, wrote each decoded image
+for that check. Resource figures come from a release build of the same
+revision, run five times per path on one host. They are the median wall time
+and the largest peak resident set size of the whole worker process, which
+also reads the reference and compares. The general path is accepted when it
+needs no more than 1 s and 256 MiB per point, or twice the bounded route's
+figures if those are larger. These figures support retiring routes that serve
+only fixed conformance points. They are not throughput evidence for the
+production decode routes.
+
+### Equivalence by route
+
+"CS0 adapter" marks an image-domain request that the route answers with CS0.
+The general path gives the same samples when the request is made in the
+codestream domain, so a thin adapter that keeps the route's admission and
+asks the general path for the codestream domain preserves the output.
+
+| Route | Part 4 points | Equality with the general path | Resources | Difference |
+|---|---|---|---|---|
+| R1 `jp2-presentation` | none | synthetic: equal to the general presentation, including the out-of-table palette refusal | no point | none |
+| R2 `jp2-high-precision-greyscale` | none | synthetic: equal to the general presentation | no point | none |
+| R3 `jp2-sycc-420` | Annex G JP2 file 3 | synthetic and corpus: equal; corpus bit-identical | within | none |
+| R5 `ht-high-component` | DS0 C0 P0.13, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refuses `decode_component_info`, which the general path serves |
+| R6 `ht-native-component-grid` | DS0 C0 P0.02; DS0 C1 P0.02 component 0; DS0 C0 P0.10, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter |
+| R9 `part1-p0-13-high-component-progression` | C0 P0.13, full component request | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refuses `decode_component_info` |
+| R10 `part1-p0-10-subsampled-reversible-mct` | C0 P0.10, full component request | samples and component descriptors equal in the codestream domain | within | `ImageInfo` and the shape describe the 64×64 native plane, where the general path describes the 256×256 reference grid; the adapter must also keep that shape. CS0 adapter; refuses `decode_component_info` |
+| R13 `ht-roi-window` | DS0 C0 P0.03, P0.07, P0.15 | synthetic and corpus: equal; corpus bit-identical | within | none |
+| R15 `ht-reduced-*` (six branches) | DS0 C0 P0.04, P0.05, P0.06, P0.08, P0.09, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the six-level and two-level MCT branches need the CS0 adapter |
+| R16 `ht-codestream-component-zero` | DS0 C0 P0.10 (R6 underneath), P0.13 (R5 underneath) | synthetic and corpus: equal; corpus bit-identical | within | none beyond R5 and R6 |
+| R17 `part1-p0-08-heterogeneous-reversible` | C0 P0.08 | synthetic: equal descriptions, but every fixture sample is zero; corpus: bit-identical, peak 5 and MSE 2.6078 on both paths | within | none |
+| R18 `part1-p0-07-progression-change` | C0 P0.07 | synthetic and corpus: equal; corpus bit-identical | within | none |
+| R19 `part1-reduced-*` (four branches) | C0 P0.04, P0.05, P0.06, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the P0.14 and P0.04 branches need the CS0 adapter |
+| R21 `part1-multitile-region` | none | synthetic, through the route function: equal samples and `ImageInfo` | no point | the component descriptor's `x_origin` is 0 where the general path gives 2. The public dispatch never reaches the route |
+| R22 `compatibility-crop` | none | synthetic: equal on classic Part 1 | no point | on HTJ2K and JPH input the descriptors carry no `source_component`, and `decode_partial_component_info` refuses while the decode succeeds; an output difference that needs an owner decision |
+
+On C0 P0.04 to P0.08 and P0.14, the canary's caller-owned run requires the
+`decode_partial_into` output to equal the routed decode, and it does. The
+caller-owned writes therefore agree with the general path wherever the samples
+do, which is every one of those points except P0.06.
+
+### P0.06 ROI reconstruction
+
+The bounded P0.06 branches of R15 and R19 reconstruct ROI coefficients with
+the reconstruction parameter at zero, and the general path at one half.
+ISO/IEC 15444-1:2024 E.1.1.2 leaves that parameter to the decoder. On both P0.06 points (classic and DS0
+HTONLY) the two decodes differ in 1,095 of 1,105 decoded 12-bit samples, by at
+most 312. At the 8-bit comparison precision, 976 samples differ, by at most
+19. Against the reference, the bounded route gives peak 27 and MSE 50.1348,
+and the general path peak 28 and MSE 46.6543. Both are within the P0.06
+limits of 109 and 743. The synthetic fixtures show the same cause: R19 differs
+in 154 of 1,105 samples, each by 1. R15's reduced-ROI fixture differs in 115
+of 117 samples, by up to 132, but the general path refuses that fixture's
+full-resolution decode, so the fixture itself is in doubt. Retiring either
+branch changes the decoded samples of this point, within its limits.
+
+### Equivalence by point
+
+Peak and MSE are against the Part 4 reference. Times are in milliseconds and
+memory in MiB, each given as bounded / general.
+
+| Point | Route | Size | Bounded peak / MSE | General peak / MSE | Bit-identical | Time | Peak memory |
+|---|---|---|---|---|---|---|---|
+| C0 P0.04 | R19 `part1-reduced-irreversible-mct` | 80×60 | 30 / 48.5702 | 30 / 48.5702 | yes | 2.2 / 2.5 | 12.6 / 12.6 |
+| C0 P0.05 | R19 `part1-reduced-heterogeneous-irreversible` | 128×128 | 3 / 0.3535 | 3 / 0.3535 | yes | 4.7 / 5.1 | 12.6 / 12.6 |
+| C0 P0.06 | R19 `part1-reduced-roi-irreversible` | 65×17 | 27 / 50.1348 | 28 / 46.6543 | samples differ | 0.9 / 1.0 | 12.5 / 12.6 |
+| C0 P0.07 | R18 `part1-p0-07-progression-change` | 128×128 | 0 / 0 | 0 / 0 | yes | 5.5 / 3.7 | 12.6 / 12.5 |
+| C0 P0.08 | R17 `part1-p0-08-heterogeneous-reversible` | 17×96 | 5 / 2.6078 | 5 / 2.6078 | yes | 4.4 / 6.4 | 12.6 / 14.7 |
+| C0 P0.10 | R10 `part1-p0-10-subsampled-reversible-mct` | 64×64 | 3 / 0.4597 | 3 / 0.4597 | samples and descriptors; `ImageInfo` differs | 1.4 / 1.5 | 12.5 / 12.6 |
+| C0 P0.13 | R9 `part1-p0-13-high-component-progression` | 1×1 | 0 / 0 | 0 / 0 | yes | 1.0 / 0.9 | 12.5 / 12.5 |
+| C0 P0.14 | R19 `part1-reduced-reversible-mct` | 13×13 | 0 / 0 | 0 / 0 | yes | 0.6 / 0.6 | 12.6 / 12.6 |
+| DS0 C0 P0.02 | R6 `ht-native-component-grid` | 64×126 | 0 / 0 | 0 / 0 | yes | 1.0 / 1.1 | 12.6 / 12.6 |
+| DS0 C1 P0.02, component 0 | R6 `ht-native-component-grid` | 64×126 | 0 / 0 | 0 / 0 | yes | 0.8 / 1.2 | 12.6 / 12.6 |
+| DS0 C0 P0.03 | R13 `ht-roi-window` | 128×128 | 0 / 0 | 0 / 0 | yes | 1.0 / 1.1 | 12.5 / 12.5 |
+| DS0 C0 P0.04 | R15 `ht-reduced-six-level-irreversible-mct` | 80×60 | 30 / 48.5702 | 30 / 48.5702 | yes | 1.7 / 1.9 | 12.6 / 12.6 |
+| DS0 C0 P0.05 | R15 `ht-reduced-scalar-derived` | 128×128 | 3 / 0.3535 | 3 / 0.3535 | yes | 5.8 / 6.4 | 12.6 / 12.6 |
+| DS0 C0 P0.06 | R15 `ht-reduced-roi` | 65×17 | 27 / 50.1348 | 28 / 46.6543 | samples differ | 1.0 / 1.0 | 12.6 / 12.5 |
+| DS0 C0 P0.07 | R13 `ht-roi-window` | 128×128 | 0 / 0 | 0 / 0 | yes | 17.6 / 9.9 | 12.7 / 12.6 |
+| DS0 C0 P0.08 | R15 `ht-reduced-heterogeneous-reversible` | 17×96 | 5 / 2.6078 | 5 / 2.6078 | yes | 9.2 / 9.8 | 12.6 / 14.6 |
+| DS0 C0 P0.09 | R15 `ht-reduced-two-level-irreversible` | 5×10 | 1 / 0.02 | 1 / 0.02 | yes | 0.8 / 0.7 | 12.6 / 12.0 |
+| DS0 C0 P0.10 | R16 `ht-codestream-component-zero` | 64×64 | 3 / 0.4597 | 3 / 0.4597 | yes | 1.9 / 1.1 | 12.6 / 12.5 |
+| DS0 C0 P0.13 | R16 `ht-codestream-component-zero` | 1×1 | 0 / 0 | 0 / 0 | yes | 1.8 / 1.0 | 12.6 / 12.6 |
+| DS0 C0 P0.14 | R15 `ht-reduced-two-level-reversible-mct` | 13×13 | 0 / 0 | 0 / 0 | yes | 0.8 / 0.6 | 12.6 / 12.5 |
+| DS0 C0 P0.15 | R13 `ht-roi-window` | 128×128 | 0 / 0 | 0 / 0 | yes | 1.1 / 1.2 | 12.6 / 12.6 |
+| Annex G JP2 file 3 | R3 `jp2-sycc-420` | 480×640 | 1 / - | 1 / - | yes | 44.4 / 45.8 | 12.6 / 12.6 |
+
+Every point passes its limits on both paths, and the general path stays within
+the resource acceptance on every point. The rendered comparison has a peak
+limit only, so it has no MSE.
+
 ## Inline packet markers
 
 The native subsampled and unit-sampled component paths consume inline SOP and
