@@ -1644,6 +1644,15 @@ codestream tests held. One of those answers changed: a codestream of the
 P0.04 shape whose image and tile are 131,200 samples square is still refused
 as an `Unsupported` marker segment, but with the general path's bound of
 64 Mi samples per component in place of the route's precinct-state limit.
+On the full local Layer 2 journey at catalogue `58011c9`, suite revision 25,
+every count again equals that of the retirement's base revision, as listed
+above, with an unchanged inspection table. Class 0 P0.04 and P0.14 move to
+`general-part1-domain-adapter` at unchanged peak/MSE of 30/48.5702 and 0/0,
+and P0.05 to `general-part1` at 3/0.3535. Class 0 P0.06 moves to
+`general-part1` and from peak/MSE 27/50.1348 to 28/46.6543, within its limits
+of 109/743. Every other record keeps its route, verdict, peak error and MSE.
+With `--caller-owned-output`, Class 0 Profile 0 qualifies 16 of 16 and DS0
+Class 0 18 of 18.
 
 ### P0.06 ROI reconstruction
 
