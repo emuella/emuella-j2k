@@ -264,6 +264,7 @@ pub fn encode_htj2k_reduced_roi_multiple_set_test_fixture() -> Result<Vec<u8>> {
             discard_levels: 3,
         },
     )?
+    .and_then(crate::Htj2kReducedComponentAdmission::into_native)
     .ok_or(CodestreamError::SizeOverflow)?;
     let first = &p.contributions[0];
     let after = p.codestream.tiles[0]
@@ -541,6 +542,7 @@ mod tests {
                 let input = fixture(width, height, bits, signed, shift, layers, precinct).unwrap();
                 let p = prepare_htj2k_reduced_component_decode(&input, request())
                     .unwrap()
+                    .and_then(crate::Htj2kReducedComponentAdmission::into_native)
                     .unwrap();
                 let (ow, oh) = (width.div_ceil(8), height.div_ceil(8));
                 assert_eq!(

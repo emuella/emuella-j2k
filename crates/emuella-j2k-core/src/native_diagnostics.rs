@@ -55,18 +55,6 @@ pub enum DecodeRoute {
     HtLossyPartial,
     /// The reduced HTJ2K heterogeneous ROI component.
     HtReducedRoi,
-    /// The reduced HTJ2K heterogeneous reversible component at reduction
-    /// five.
-    HtReducedHeterogeneousReversible,
-    /// The reduced HTJ2K sampled scalar-derived component at reduction three.
-    HtReducedScalarDerived,
-    /// The reduced HTJ2K six-level irreversible transformed component at
-    /// reduction three.
-    HtReducedSixLevelIrreversibleMct,
-    /// The reduced HTJ2K two-level reversible transformed component.
-    HtReducedTwoLevelReversibleMct,
-    /// The reduced HTJ2K two-level irreversible single component.
-    HtReducedTwoLevelIrreversible,
     /// The HTJ2K codestream-domain component-zero dispatch.
     HtCodestreamComponentZero,
     /// The Part 1 P0.08 heterogeneous reversible reduced route.
@@ -90,6 +78,11 @@ pub enum DecodeRoute {
     /// The general Part 1 path, or the general presentation of its
     /// components.
     GeneralPart1,
+    /// The domain adapter: a retired route's admission predicate sends the
+    /// request to the general Part 1 path with `before_component_transform`
+    /// set, keeping that route's answer before the inverse component
+    /// transformation.
+    GeneralPart1DomainAdapter,
 }
 
 impl DecodeRoute {
@@ -109,11 +102,6 @@ impl DecodeRoute {
             Self::OwnedBaseline => "owned-baseline",
             Self::HtLossyPartial => "ht-lossy-partial",
             Self::HtReducedRoi => "ht-reduced-roi",
-            Self::HtReducedHeterogeneousReversible => "ht-reduced-heterogeneous-reversible",
-            Self::HtReducedScalarDerived => "ht-reduced-scalar-derived",
-            Self::HtReducedSixLevelIrreversibleMct => "ht-reduced-six-level-irreversible-mct",
-            Self::HtReducedTwoLevelReversibleMct => "ht-reduced-two-level-reversible-mct",
-            Self::HtReducedTwoLevelIrreversible => "ht-reduced-two-level-irreversible",
             Self::HtCodestreamComponentZero => "ht-codestream-component-zero",
             Self::Part1P0_08HeterogeneousReversible => "part1-p0-08-heterogeneous-reversible",
             Self::Part1P0_07ProgressionChange => "part1-p0-07-progression-change",
@@ -127,6 +115,7 @@ impl DecodeRoute {
             Self::Part1MultitileRegion => "part1-multitile-region",
             Self::CompatibilityCrop => "compatibility-crop",
             Self::GeneralPart1 => "general-part1",
+            Self::GeneralPart1DomainAdapter => "general-part1-domain-adapter",
         }
     }
 }
@@ -390,11 +379,6 @@ mod route_name_tests {
             OwnedBaseline,
             HtLossyPartial,
             HtReducedRoi,
-            HtReducedHeterogeneousReversible,
-            HtReducedScalarDerived,
-            HtReducedSixLevelIrreversibleMct,
-            HtReducedTwoLevelReversibleMct,
-            HtReducedTwoLevelIrreversible,
             HtCodestreamComponentZero,
             Part1P0_08HeterogeneousReversible,
             Part1P0_07ProgressionChange,
@@ -406,6 +390,7 @@ mod route_name_tests {
             Part1MultitileRegion,
             CompatibilityCrop,
             GeneralPart1,
+            GeneralPart1DomainAdapter,
         ];
         let mut names = routes.map(DecodeRoute::name).to_vec();
         for name in &names {

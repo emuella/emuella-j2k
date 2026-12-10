@@ -182,42 +182,29 @@ every tile is walked, retaining only the first and latest HT set, so SINGLEHT
 contradictions are reported as invalid. The general Part 1 path decodes their
 windows ([HT ROI and tile-progression windows](decoding-profiles.md#ht-roi-and-tile-progression-windows)).
 
-The native partial API has an HT-owned reduction-two transformed-component
-request with reversible and irreversible reconstruction branches.
-After the same structural and effective-mechanism stages, it admits a raw,
-origin-aligned single tile with one-layer LRCP packets and five decomposition
-levels. The reversible branch requires three matching unsigned 8-bit,
-unit-sampled components, MCT, 5/3 and the established no-quantisation QCD
-contract. The irreversible branch instead requires exactly one unsigned 8-bit,
-unit-sampled component, no MCT, 9/7 and exactly one main-header scalar-expounded
-QCD; QCC and tile-header quantisation state remain excluded. A
-request must select component 0, discard exactly two levels and use planar
-output without a region, tile or layer limit.
-Packet walking reuses the existing single-effective-precinct inline-header
-route, including signalled SOP and EPH; packed headers remain excluded. Packet
-parsing still validates the complete source, while entropy and
-coefficient work is retained only through resolution 3 for component 0. Three
-inverse-DWT levels reconstruct the checked reduced geometry. Reversible HT
-coefficients retain the existing transfer and 5/3 synthesis. Irreversible HT
-coefficients remain raw signed `i32` values. Placement normalises their HT
-bitplane alignment to doubled half-step `f32` values from the resolved subband
-magnitude-bitplane count, applies the resolved subband gain and
-`0.5 × Delta_b`, then uses the existing 9/7 synthesis and finite, ties-to-even,
-level-shift and clamp conversion.
-Publication occurs before inverse colour transformation. Ordinary full HT
-decode retains its existing inverse-DWT and inverse-RCT behaviour. One HT-owned
-prepared plan supplies the checked geometry to the public metadata and
-component-descriptor APIs and retains the same packet contributions for owned
-decode; no geometry is published before complete structural and
-effective-mechanism admission. Full-image support classification remains
-unsupported for the irreversible profile; only the exact partial request owns
-this admission. This mechanism is owned by the HT decomposed path and does not
-reuse the raw Part 1 selective planner.
-Before packet-state construction, checked reduced geometry is limited to 16 Mi
-component samples, matching the native profile component bound. The retained
-`i32` or `f32` plane and transform scratch use fallible reservation, so
-oversized SIZ declarations and allocation failure remain structured decoder
-errors rather than process-aborting allocation attempts.
+The native partial API keeps the admission predicate of a retired HT-owned
+reduction-two transformed-component branch. After the same structural and
+effective-mechanism stages, it admits a raw, origin-aligned single tile with
+one-layer LRCP packets, five decomposition levels and three matching unsigned
+8-bit, unit-sampled components with MCT, 5/3 and the established
+no-quantisation QCD contract. A request must select component 0, discard
+exactly two levels and use planar output without a region, tile or layer
+limit. Packet walking reuses the existing single-effective-precinct
+inline-header route, including signalled SOP and EPH; packed headers remain
+excluded, and every packet is parsed before the request is admitted. Before
+packet-state construction, checked reduced geometry is limited to 16 Mi
+component samples, matching the native profile component bound.
+
+A request the predicate admits goes to the domain adapter, which plans it on
+the general Part 1 path with `before_component_transform` set: the general
+path reconstructs component zero at the reduced geometry and publishes it
+before the inverse colour transformation, in either requested component
+domain, as the retired branch did. Its route is
+`general-part1-domain-adapter`. The predicate refuses the irreversible 9/7
+shape with an `Unsupported` wavelet transform, so that the general path serves
+it in the requested domain; the retired irreversible branch returned the same
+output. Full-image support classification and ordinary full HT decode are
+unchanged.
 
 This boundary follows ISO/IEC 15444-15:2019, clauses 6.1 and 8.3, normative
 Annex A, A.1–A.4, and Annex B, B.3, PDF pages 10, 31 and 35–41, at retrieval
@@ -266,26 +253,25 @@ pixels or standards expression enters the public tree.
 
 ### Six-level irreversible reduced component
 
-The additional reduction-three branch owns its admission independently of the
-Part 1 selective profiles and the five-level HT branch. It requires one
-zero-origin tile/part, three matching unsigned 8-bit unit-sampled components,
-MCT, six 9/7 levels, twenty RLCP layers, 64×64 HTONLY blocks, and explicit
-128×128 precincts at all resolutions. Only main-header scalar-expounded QCD
-and optional QCC are admitted; quantisation resolves for every component,
-including unselected components. COC, tile overrides, ROI, progression changes,
-packet markers/relocation and registration remain excluded.
+The reduction-three admission predicate of a retired branch owns its admission
+independently of the Part 1 selective profiles and the five-level HT
+predicate. It requires one zero-origin tile/part, three matching unsigned 8-bit
+unit-sampled components, MCT, six 9/7 levels, twenty RLCP layers, 64×64 HTONLY
+blocks, and explicit 128×128 precincts at all resolutions. Only main-header
+scalar-expounded QCD and optional QCC are admitted; quantisation resolves for
+every component, including unselected components. COC, tile overrides, ROI,
+progression changes, packet markers/relocation and registration remain
+excluded.
 
 An HT-owned packet permission is independently rechecked by the shared walker;
 it does not grant the classic P0.04 capability or broaden full-image HT support.
-The block coder is precinct-neutral only after that envelope is established.
 All packets are validated, with at most the first and latest HT sets retained
-during admission; actual multiple sets remain unsupported. Reconstruction
-retains only component zero through resolution three and reuses the existing
-half-step dequantisation and three-level 9/7 seam. No inverse ICT is performed.
-Metadata and caller-owned routes share the prepared plan, with owned
-reconstruction completing before caller publication. The full reference plane
-is limited to 16 Mi samples before packet topology; the existing packet-count,
-precinct-state, reduced-plane and fallible-allocation limits also apply.
+during admission; actual multiple sets remain unsupported. The full reference
+plane is limited to 16 Mi samples before packet topology; the existing
+packet-count and precinct-state limits also apply. A request the predicate
+admits goes to the domain adapter: the general Part 1 path reconstructs
+component zero through resolution three with `before_component_transform` set,
+so no inverse ICT is performed, in either requested component domain.
 
 The changed packet and quantisation envelope follows ISO/IEC 15444-1:2024,
 A.6.1/A.6.4/A.6.5 and B.12.1.2 (physical pages 46–47, 52–53 and 96), at
@@ -296,70 +282,33 @@ B.2.5 (pages 25–26), retrieval
 `725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7`. All implementation and synthetic
 fixtures are project-authored; no protected payload or pixels are embedded.
 
-### Heterogeneous reversible reduced component
+### Retired reduced component envelopes
 
-The reduction-five HT-owned plan resolves each component's effective main
-coding and quantisation before packet topology. It admits three unit-sampled
-8–16-bit components with independently signed or unsigned formats, one
-zero-origin tile/part, no MCT, reversible 5/3, six levels for component zero
-and six through eight for the others. The packet boundary is CPRL with one
-through thirty layers, 32/64-sample code-block axes, explicit square 128/256
-precincts and optional inline SOP/EPH. Only main COD/COC/QCD/QCC are functional
-overrides; ROI, POC, packet relocation and tile-header state fail closed.
+Inspection validates the packet signalling of two further bounded HT
+envelopes whose reduced component branches have been retired. The
+reduction-five envelope admits three unit-sampled 8–16-bit components with
+independently signed or unsigned formats, one zero-origin tile/part, no MCT,
+reversible 5/3, six levels for component zero and six through eight for the
+others, CPRL with one through thirty layers, 32/64-sample code-block axes,
+explicit square 128/256 precincts and optional inline SOP/EPH. The sampled
+reduction-three envelope admits four unsigned 8-bit components sampled
+1×1/1×1/2×2/2×2, with effective decomposition counts 6/3/6/6, transforms 9/7,
+9/7, 9/7 and 5/3, no MCT, one through seven PCRL layers, 32×32 blocks and
+explicit square 128/256 precincts. Each grants its own HT-owned multi-precinct
+packet traversal to the shared walker, without granting any classic Profile-0
+permission, and inspection walks every packet. The general Part 1 path decodes
+their reduced component-zero requests and returns the samples, `ImageInfo` and
+component descriptors the retired branches returned
+([retired bounded routes](decoding-profiles.md#retired-bounded-routes)).
 
-An independently rechecked HT permission grants heterogeneous multi-precinct
-packet traversal, without granting any classic Profile-0 permission. Every
-component's quantiser must resolve to no quantisation with positive exponents
-and a magnitude transfer bounded to 31 bits. When all components override QCD,
-the unused default is validated against COD's own decomposition count.
-The full reference plane is bounded to 16 Mi samples before packet preparation;
-existing packet/precinct-state limits and fallible retained-plane allocation
-remain in force. Admission retains at most first/latest HT sets while scanning
-all packets, then rejects effective multiplicity. Only component zero through
-resolution one reaches entropy and reversible synthesis. The block candidate
-describes this selected plane after heterogeneous packet admission, not a
-fictionally homogeneous source image. Public metadata and owned/caller output
-share the prepared plan and preserve the selected native signedness/precision.
-
-This separation follows ISO/IEC 15444-1:2024 A.6.1/A.6.2, A.6.4/A.6.5 and
-B.12.1.5 (physical pages 46, 49–54 and 98), retrieval
-`34e5d1639b9f121807e620c001893ca9d2c8f977`. Part 4:2024 B.2.3/B.2.5
-(pages 25–26), retrieval `725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7`,
-separates native reconstruction from Class-0 signed arithmetic scaling.
-Project-authored fixtures and implementation contain no protected payloads.
-
-### Scalar-derived sampled reduced component
-
-The independent reduction-three sampled-PCRL permission admits four unsigned
-8-bit components with sampling 1×1/1×1/2×2/2×2, effective decomposition counts
-6/3/6/6 and transforms 9/7, 9/7, 9/7 and 5/3. One zero-origin tile/part,
-no MCT, one through seven layers, 32×32 blocks and explicit square 128/256
-precincts bound the packet shape. Only main COD/COC/QCD/QCC overrides are
-functional; inline SOP/EPH, ROI, POC, relocation and tile-header state remain
-excluded. The existing 16 Mi-sample reference-plane cap is checked before
-packet topology; packet/precinct caps and fallible retained allocations remain.
-
-The shared packet walker independently rechecks this HT-owned permission and
-resolves each native component grid, coding style and quantiser. Component zero
-must use scalar-derived steps, components one/two scalar-expounded steps and
-component three reversible exponents. Positive resolved exponents and at most
-30 guard-adjusted magnitude bits bound every effective quantiser, including
-unselected components. Scalar-derived expansion remains relative to the full
-component's subband sequence, not a renumbered reduced image. Each retained
-contribution carries its resolved step and magnitude width into the existing
-HT half-step transfer and 9/7 synthesis. The entropy candidate represents only
-the selected unit-sampled plane after complete packet admission. Only component
-zero through resolution three reaches reconstruction; metadata and caller
-output reuse that prepared plan. This does not grant full-image, resampled or
-container output, other selectors/reductions, ROI or HTMIX support.
-
-The quantisation and sampled-PCRL basis is ISO/IEC 15444-1:2024 A.6.1/A.6.2,
-A.6.4/A.6.5, B.12.1.4 and E.1.1 (physical pages 46, 49–50, 52–54, 97 and
-129–130), retrieval `34e5d1639b9f121807e620c001893ca9d2c8f977`.
-Class-0 component-zero reduced comparison follows Part 4:2024 B.2.3/B.2.5
-(pages 25–26), retrieval `725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7`.
-All implementation and synthetic evidence is project-authored; no standards
-expression, protected payload or decoded pixels enter public artefacts.
+These envelopes follow ISO/IEC 15444-1:2024 A.6.1/A.6.2, A.6.4/A.6.5,
+B.12.1.4, B.12.1.5 and E.1.1 (physical pages 46, 49–54, 97–98 and 129–130),
+retrieval `34e5d1639b9f121807e620c001893ca9d2c8f977`. Part 4:2024
+B.2.3/B.2.5 (pages 25–26), retrieval
+`725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7`, separates native reconstruction
+from Class-0 signed arithmetic scaling. All implementation and synthetic
+evidence is project-authored; no standards expression, protected payload or
+decoded pixels enter public artefacts.
 
 ### Heterogeneous reduced ROI component
 

@@ -58,11 +58,6 @@ DECODE_ROUTES = frozenset(
         "owned-baseline",
         "ht-lossy-partial",
         "ht-reduced-roi",
-        "ht-reduced-heterogeneous-reversible",
-        "ht-reduced-scalar-derived",
-        "ht-reduced-six-level-irreversible-mct",
-        "ht-reduced-two-level-reversible-mct",
-        "ht-reduced-two-level-irreversible",
         "ht-codestream-component-zero",
         "part1-p0-08-heterogeneous-reversible",
         "part1-p0-07-progression-change",
@@ -74,6 +69,7 @@ DECODE_ROUTES = frozenset(
         "part1-multitile-region",
         "compatibility-crop",
         "general-part1",
+        "general-part1-domain-adapter",
     }
 )
 # The route of the general Part 1 path, which `--general-only` requires.
