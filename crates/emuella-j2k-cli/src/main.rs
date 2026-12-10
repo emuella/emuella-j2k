@@ -3190,8 +3190,8 @@ mod tests {
         assert_eq!((image.peak_error, route), (0, "owned-baseline"));
         // A full-resolution codestream-domain comparison goes through the
         // partial decoder, whose component zero precedes the inverse RCT:
-        // the forward RCT's Y = floor((R + 2G + B) / 4) (ISO/IEC 15444-1
-        // G.2), which DC level shifting leaves unchanged.
+        // the first output of the forward RCT (ISO/IEC 15444-1:2024 G.2.1,
+        // page 154), which DC level shifting (G.1) leaves unchanged.
         let luma = samples
             .chunks(3)
             .map(|rgb| {

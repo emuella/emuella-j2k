@@ -126,9 +126,8 @@ mod tests {
                 crate::decode_partial_with_route(&bytes, &codestream_domain_request()).unwrap();
             assert_eq!(route, crate::DecodeRoute::GeneralPart1, "{case:?}");
             assert_eq!(general.data, native.data, "{case:?}");
-            // The forward RCT of ISO/IEC 15444-1 G.2, Y = floor((R + 2G +
-            // B) / 4), of the general image-domain components 0 to 2
-            // reproduces it.
+            // The forward RCT (ISO/IEC 15444-1:2024 G.2.1, page 154) of the
+            // general image-domain components 0 to 2 reproduces it.
             let image = crate::decode_partial_general_part1(
                 &bytes,
                 &PartialDecodeOptions {
