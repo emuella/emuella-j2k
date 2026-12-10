@@ -47,8 +47,6 @@ MAXIMUM_RESOLUTION_REDUCTION = 5
 DECODE_ROUTES = frozenset(
     {
         "jp2-presentation",
-        "jp2-high-precision-greyscale",
-        "jp2-sycc-420",
         "ht-lossy-full",
         "ht-lossless-native",
         "owned-baseline",

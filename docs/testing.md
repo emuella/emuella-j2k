@@ -682,7 +682,7 @@ decoded pixel payloads are neither persisted nor printed. The route is the
 for a request the partial decoder serves, or that
 `emuella_j2k_core::decode_with_route` reports for a full decode: one stable
 lowercase name for each bounded route, such as `owned-baseline`,
-`ht-lossy-partial` or `jp2-sycc-420`, `general-part1` for
+`ht-lossy-partial` or `jp2-presentation`, `general-part1` for
 the general Part 1 path, and `general-part1-domain-adapter` for the domain
 adapter. The runner refuses a name the
 decoder does not define, and its self-test requires its list to equal the
@@ -884,12 +884,14 @@ including a literal-packet fixture without an encoder. Both scalar and parallel
 runs cover shape, rendered descriptors, native separation, planar/interleaved
 owned output, padded caller adapters and rejection atomicity. Output-size
 preflight, malformed metadata, valid unsupported neighbours, out-of-table
-indices and late entropy failure have distinct tests. Existing direct
-greyscale/sYCC and JPH contracts below are not widened by those results.
+indices and late entropy failure have distinct tests. Existing high-precision
+greyscale, rendered partial sYCC and JPH contracts below are not widened by
+those results.
 
 ### Direct high-precision greyscale
 
-The direct high-precision JP2 greyscale projection is qualified in Layer 1 by
+Rendered direct high-precision JP2 greyscale, which the general presentation
+serves since the bounded route was retired, is qualified in Layer 1 by
 one project-authored in-memory 7 × 3 fixture parameterised over 9, 12 and 16
 bits. Its odd plane includes `0`, `1`, the values immediately below, at and
 above the unsigned midpoint, and the two greatest values at each precision.
@@ -899,14 +901,17 @@ greyscale presentation, unused high bits and rendered component provenance,
 and exercises owned decode, shape discovery, planar and one-channel
 interleaved layouts, and caller-owned decode.
 
-The companion fail-closed matrix covers JP2/SIZ precision and sign mismatch,
-missing or contradictory varying-precision metadata, signed greyscale,
-precision above 16 bits, wrong or mixed component shapes, unequal sampling,
-CRG, MCT, non-zero origins, multiple tiles, decomposition, palette, component
-mapping, channel definition, ICC, unrecognised or additional colour
-specifications and multiple codestreams. Raw J2K and JPH rendered requests also
-remain rejected. Caller-owned sentinels prove that every negative case fails
-before mutation. No protected corpus or external codec participates in these
+The companion matrix covers JP2/SIZ precision and sign mismatch, missing or
+contradictory varying-precision metadata, signed greyscale, wrong or mixed
+component shapes, unequal sampling, nonzero CRG, MCT, multiple tiles, palette,
+component mapping, channel definition, ICC, unrecognised colour
+specifications, multiple codestreams and JPH; caller-owned sentinels prove
+that each of these fails before mutation. The general presentation renders the
+neighbours whose codestream the general Part 1 path admits as greyscale at
+their own precision: precision 17, an all-zero CRG, a non-zero origin, one
+decomposition, the raw J2K codestream and an additional colour
+specification after the first. No protected corpus or external codec
+participates in these
 tests.
 
 ### Rendered partial sYCC
@@ -1456,8 +1461,8 @@ admission predicate sends the request to the general path with
 | Route | Part 4 points | Equality with the general path | Resources | Difference |
 |---|---|---|---|---|
 | R1 `jp2-presentation` | none | synthetic: equal to the general presentation, including the out-of-table palette refusal | no point | none |
-| R2 `jp2-high-precision-greyscale` | none | synthetic: equal to the general presentation | no point | none |
-| R3 `jp2-sycc-420` | Annex G JP2 file 3 | synthetic and corpus: equal; corpus bit-identical | within | none |
+| R2 `jp2-high-precision-greyscale` (retired) | none | synthetic: equal to the general presentation | no point | none |
+| R3 `jp2-sycc-420` (retired) | Annex G JP2 file 3 | synthetic and corpus: equal; corpus bit-identical | within | none |
 | R5 `ht-high-component` (retired) | DS0 C0 P0.13, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refused `decode_component_info`, which the general path serves, and the adapter keeps that refusal |
 | R6 `ht-native-component-grid` (retired) | DS0 C0 P0.02; DS0 C1 P0.02 component 0; DS0 C0 P0.10, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter |
 | R9 `part1-p0-13-high-component-progression` (retired) | C0 P0.13, image-domain request | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refused `decode_component_info`, and the adapter keeps that refusal |
@@ -1654,6 +1659,28 @@ of 109/743. Every other record keeps its route, verdict, peak error and MSE.
 With `--caller-owned-output`, Class 0 Profile 0 qualifies 16 of 16 and DS0
 Class 0 18 of 18.
 
+R2 `jp2-high-precision-greyscale` and R3 `jp2-sycc-420` are retired, and the
+general presentation renders every file they rendered.
+`retired_high_precision_greyscale_and_sycc_420_outputs_are_reproduced` in
+`route_parity_tests.rs` pins the digests that the routes returned on their
+fixtures in both layouts: 9-, 12- and 16-bit greyscale, two 5 by 3 sYCC 4:2:0
+files, one of whose conversions clips, and a 129 by 65 sYCC 4:2:0 file of two
+reversible decomposition levels. Their descriptions, caller-owned output and
+component-descriptor refusal are equal.
+`retired_high_precision_greyscale_and_sycc_420_mutations_keep_their_answers`
+pins the answers to the subsampled-greyscale and component-registration
+neighbours that the deleted parity tests held, and to truncation, byte-flip,
+bits-per-component and zero-registration mutations. It also pins the one
+changed answer: irreversible sYCC 4:2:0 files larger than one sample, which
+R3 admitted but failed with an internal invariant, now render. On the full
+local Layer 2 journey at catalogue `58011c9`, suite revision 25, every count
+again equals that of the retirement's base revision, as listed above, with an
+unchanged inspection table. Annex G JP2 file 3 moves to `general-part1` in
+every rendered run and stays bit-identical, at peak error 1 within its limit of 4,
+and every other record keeps its route, verdict, peak error and MSE. With
+`--caller-owned-output`, Class 0 Profile 0 qualifies 16 of 16 and DS0 Class 0
+18 of 18.
+
 ### P0.06 ROI reconstruction
 
 The retired P0.06 branches of R15 and R19 reconstructed ROI coefficients with
@@ -1806,8 +1833,10 @@ component-pair syntax as informational metadata. ISO/IEC 15444-1:2024, Annex
 A, A.9–A.9.1 and Table A.42, PDF pages 61–62, states that CRG has no effect on
 codestream decoding. The selected raw component samples therefore remain
 unchanged. Rendered registration, component placement and resampling remain
-unsupported except for the separately bounded full-frame sYCC policy in
-[`architecture.md`](architecture.md#bounded-full-frame-and-partial-sycc-projection).
+unsupported except for sYCC, whose subsampled channels the
+[general presentation](jp2-presentation.md#subsampled-sycc) and the
+[bounded rendered partial](architecture.md#bounded-sycc-rendered-partial-projection)
+hold on the image grid.
 
 Synthetic POC-plus-SOP regressions cover signed coefficient realignment,
 windowed and full selected output, unaffected tiles, exact reconstruction, and

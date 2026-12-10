@@ -3214,7 +3214,7 @@ mod jp2_header_validation_tests {
         .unwrap()
     }
 
-    fn rendered_partial_fixture() -> (Vec<u8>, Vec<Vec<u8>>) {
+    pub(super) fn rendered_partial_fixture() -> (Vec<u8>, Vec<Vec<u8>>) {
         let width = 129_u32;
         let height = 65_u32;
         let chroma_width = width.div_ceil(2);
@@ -4182,11 +4182,12 @@ mod jp2_header_validation_tests {
             let sample_format =
                 SampleFormat::with_byte_order(bits_per_sample, false, Some(SampleEndian::Little))
                     .unwrap();
+            // The general presentation renders the one native plane.
             assert_eq!(
                 decode_with_route(&jp2, &DecodeOptions::default())
                     .unwrap()
                     .1,
-                DecodeRoute::Jp2HighPrecisionGreyscale
+                DecodeRoute::GeneralPart1
             );
             assert_eq!(
                 inspect(&jp2, &InspectOptions::default()).unwrap().support,
@@ -4447,45 +4448,10 @@ mod jp2_header_validation_tests {
     }
 
     #[test]
-    fn bounded_sycc_projection_is_exact_for_ramps_edges_conversion_and_clipping() {
+    fn sycc_conversion_rounds_to_nearest_and_clips_to_unsigned_8_bit() {
         assert_eq!(
             [-1.0, -0.5, -0.49, 0.0, 0.49, 0.5, 1.5, 254.49, 254.5, 300.0,].map(round_and_clip_u8),
             [0, 0, 0, 0, 0, 1, 2, 254, 255, 255]
-        );
-        let luma = vec![
-            0, 32, 64, 96, 128, 160, 192, 224, 255, 1, 127, 200, 250, 80, 40,
-        ];
-        let decoded = codestream::DecodedImage {
-            width: 5,
-            height: 3,
-            bits_per_sample: 8,
-            signed: false,
-            components: [
-                luma,
-                vec![128, 0, 255, 64, 192, 128],
-                vec![128, 255, 0, 192, 64, 128],
-            ]
-            .into_iter()
-            .map(|samples| codestream::DecodedComponent { samples })
-            .collect(),
-        };
-        let rendered = render_bounded_sycc_420(decoded).unwrap();
-        assert_eq!((rendered.width, rendered.height), (5, 3));
-        assert_eq!(
-            rendered
-                .components
-                .iter()
-                .map(|component| component.samples.as_slice())
-                .collect::<Vec<_>>(),
-            vec![
-                &[
-                    0, 32, 242, 255, 0, 160, 192, 255, 255, 0, 217, 255, 160, 0, 40
-                ][..],
-                &[
-                    0, 32, 17, 49, 176, 160, 192, 177, 208, 49, 103, 176, 255, 104, 40
-                ][..],
-                &[0, 32, 0, 0, 255, 160, 192, 0, 28, 226, 14, 87, 255, 193, 40][..],
-            ]
         );
     }
 
@@ -4626,7 +4592,7 @@ mod jp2_header_validation_tests {
             decode_with_route(&zero_crg, &DecodeOptions::default())
                 .unwrap()
                 .1,
-            DecodeRoute::Jp2Sycc420
+            DecodeRoute::GeneralPart1
         );
 
         let mut nonzero_crg = raw.clone();
@@ -4684,17 +4650,16 @@ mod jp2_header_validation_tests {
             container::boxes::CHANNEL_DEFINITION,
         );
 
-        // The bounded route declines other chroma sampling; the general
-        // presentation holds each chroma sample over its grid area
-        // (ISO/IEC 15444-4 G.3), so neutral chroma renders neutral grey.
+        // The general presentation holds each chroma sample over its grid
+        // area (ISO/IEC 15444-4 G.3) whatever the chroma sampling, so neutral
+        // chroma renders neutral grey.
         let (image, route) = decode_with_route(&wrong_sampling, &DecodeOptions::default()).unwrap();
         assert_eq!(route, DecodeRoute::GeneralPart1);
         assert_eq!(image.info.color_model, ColorModel::Rgb);
         assert_eq!(planar_bytes(&image), [[128_u8; 15]; 3]);
 
         // The first colour specification governs (ISO/IEC 15444-1 I.5.3.3),
-        // so a later one leaves the file to the general presentation, whose
-        // sample and hold renders as the bounded route does.
+        // so a later one leaves the rendering unchanged.
         let varied_luma = core::array::from_fn::<u8, 15, _>(|i| (i * 17) as u8);
         let varied_cb = [10_u8, 60, 110, 160, 210, 250];
         let varied_cr = [250_u8, 200, 150, 100, 50, 0];
@@ -4706,7 +4671,7 @@ mod jp2_header_validation_tests {
             colour_box(container::ColorSpecificationMethod::Enumerated, Some(16)),
         );
         let (expected, route) = decode_with_route(&bounded, &DecodeOptions::default()).unwrap();
-        assert_eq!(route, DecodeRoute::Jp2Sycc420);
+        assert_eq!(route, DecodeRoute::GeneralPart1);
         let (image, route) = decode_with_route(&later_colour, &DecodeOptions::default()).unwrap();
         assert_eq!(route, DecodeRoute::GeneralPart1);
         assert_eq!(image, expected);
@@ -4751,9 +4716,9 @@ mod jp2_header_validation_tests {
                     )),
                     Err(error) => panic!("{error:?}"),
                 }
-                // The bounded route declines the permutation. The general
-                // presentation renders it where it admits the codestream,
-                // holding the chroma as for any subsampled sYCC file.
+                // The general presentation renders the permutation where it
+                // admits the codestream, holding the chroma as for any
+                // subsampled sYCC file.
                 let rendered = decode_with_route(&permutation, &DecodeOptions::default());
                 match &support {
                     SupportStatus::Supported => {
@@ -4932,12 +4897,7 @@ mod jp2_header_validation_tests {
             }),
             ..PartialDecodeOptions::default()
         };
-        let narrow_plan = prepare_bounded_jp2_sycc_partial(
-            &jp2,
-            &narrow_options,
-            BoundedSyccMetadataPolicy::DirectPartial,
-        )
-        .unwrap();
+        let narrow_plan = prepare_bounded_jp2_sycc_partial(&jp2, &narrow_options).unwrap();
         assert_eq!(
             narrow_plan.route,
             BoundedSyccPartialRoute::PreparedSelective
@@ -4953,12 +4913,7 @@ mod jp2_header_validation_tests {
         );
         let (_, narrow_work) =
             execute_bounded_sycc_partial(&narrow_plan, ComponentLayout::Planar).unwrap();
-        let full_plan = prepare_bounded_jp2_sycc_partial(
-            &jp2,
-            &full_options,
-            BoundedSyccMetadataPolicy::DirectPartial,
-        )
-        .unwrap();
+        let full_plan = prepare_bounded_jp2_sycc_partial(&jp2, &full_options).unwrap();
         let (_, full_work) =
             execute_bounded_sycc_partial(&full_plan, ComponentLayout::Planar).unwrap();
         assert!(narrow_work.packet_body_bytes_skipped > 0);
@@ -8519,12 +8474,6 @@ fn decode_established_routes(
     }
     reject_unsupported_rendered_projection(input, metadata, options)?;
     reject_unsupported_part1_rendered_sampling(input, metadata, options)?;
-    if let Some(image) = decode_bounded_jp2_high_precision_greyscale(input, metadata, options)? {
-        return Ok((image, DecodeRoute::Jp2HighPrecisionGreyscale));
-    }
-    if let Some(image) = decode_bounded_jp2_sycc_420(input, metadata, options)? {
-        return Ok((image, DecodeRoute::Jp2Sycc420));
-    }
     #[cfg(feature = "std")]
     if let Some(routed) = decode_algorithmic_htj2k(input, metadata, options, general)? {
         return Ok(routed);
@@ -9152,28 +9101,6 @@ fn established_decode_shape(
     reject_unsupported_rendered_projection(input, &metadata, options)?;
     reject_unsupported_part1_rendered_sampling(input, &metadata, options)?;
 
-    if options.mode == DecodeMode::Rendered
-        && is_bounded_jp2_high_precision_greyscale_input(input, &metadata)?
-    {
-        return decode_shape_from_metadata(&metadata, options);
-    }
-
-    if options.mode == DecodeMode::Rendered && is_bounded_jp2_sycc_420_input(input, &metadata)? {
-        let image = metadata.image.as_ref().ok_or_else(sample_size_overflow)?;
-        return Ok(DecodeShape {
-            width: image.width,
-            height: image.height,
-            codestream_components: 3,
-            colour_channels: 3,
-            output_components: 3,
-            sample_format: SampleFormat::U8,
-            layout: options.target_layout,
-            byte_order: None,
-            color_model: ColorModel::Rgb,
-            mode: DecodeMode::Rendered,
-        });
-    }
-
     #[cfg(feature = "std")]
     if let Some(shape) = ht_high_component::shape(input, &metadata, options)? {
         return Ok(shape);
@@ -9336,128 +9263,6 @@ fn decode_owned_baseline(
     Ok(Some(image))
 }
 
-fn decode_bounded_jp2_sycc_420(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &DecodeOptions,
-) -> Result<Option<Image>> {
-    if options.mode != DecodeMode::Rendered || !is_bounded_jp2_sycc_420_input(input, metadata)? {
-        return Ok(None);
-    }
-    let codestream_bytes =
-        primary_part1_codestream_bytes(input, metadata)?.ok_or_else(sample_size_overflow)?;
-    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if parsed
-        .uniform_effective_coding_style()
-        .is_some_and(|style| style.transform == codestream::WaveletTransform::Reversible53)
-    {
-        let partial_options = PartialDecodeOptions {
-            target_layout: options.target_layout,
-            ..PartialDecodeOptions::default()
-        };
-        return decode_bounded_jp2_sycc_420_with_policy(
-            input,
-            &partial_options,
-            BoundedSyccMetadataPolicy::ExistingFullFrame,
-        )
-        .map(Some);
-    }
-    let native = codestream::decode_baseline_owned_components(codestream_bytes)
-        .map_err(map_codestream_error)?;
-    let rendered = render_bounded_sycc_420(native)?;
-    decoded_baseline_to_image_with_component_info(rendered, options, None).map(Some)
-}
-
-fn decode_bounded_jp2_high_precision_greyscale(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &DecodeOptions,
-) -> Result<Option<Image>> {
-    if options.mode != DecodeMode::Rendered
-        || !is_bounded_jp2_high_precision_greyscale_input(input, metadata)?
-    {
-        return Ok(None);
-    }
-    let codestream_bytes =
-        primary_part1_codestream_bytes(input, metadata)?.ok_or_else(sample_size_overflow)?;
-    let native = codestream::decode_baseline_owned_components(codestream_bytes)
-        .map_err(map_codestream_error)?;
-    decoded_baseline_to_image_with_component_info(native, options, None).map(Some)
-}
-
-/// Project-selected full-frame sYCC projection for the bounded direct 4:2:0
-/// JP2 profile. SIZ places chroma samples at even reference-grid coordinates;
-/// each sample is held over its following 2 × 2 output block, with the final
-/// sample extended to an odd right or bottom edge. Conversion uses binary64,
-/// rounds each sRGB channel to the nearest integer, then clips to unsigned u8.
-///
-/// ISO/IEC 15444-1:2024, Annex B, B.1–B.2 (PDF pages 79–80), Annex I,
-/// I.5.3.3 and Table I.10 (PDF pages 171–173), and J.14 (PDF page 216) define
-/// the component locations and sYCC interpretation but do not select the
-/// interpolation policy. ISO/IEC 15444-4:2024, Annex G, G.1–G.4 and Table G.1
-/// (PDF pages 47–49) supplies the full-resolution sRGB comparison boundary.
-/// The reviewed retrieval revisions were `34e5d1639b9f121807e620c001893ca9d2c8f977`
-/// and `725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7` respectively.
-fn render_bounded_sycc_420(decoded: codestream::DecodedImage) -> Result<codestream::DecodedImage> {
-    if decoded.bits_per_sample != 8
-        || decoded.signed
-        || decoded.width == 0
-        || decoded.height == 0
-        || decoded.components.len() != 3
-    {
-        return Err(J2kError::InternalInvariant {
-            message: "bounded sYCC projection received incompatible native components".into(),
-        });
-    }
-    let width = usize::try_from(decoded.width).map_err(|_| sample_size_overflow())?;
-    let height = usize::try_from(decoded.height).map_err(|_| sample_size_overflow())?;
-    let chroma_width =
-        usize::try_from(decoded.width.div_ceil(2)).map_err(|_| sample_size_overflow())?;
-    let chroma_height =
-        usize::try_from(decoded.height.div_ceil(2)).map_err(|_| sample_size_overflow())?;
-    let luma_samples = width.checked_mul(height).ok_or_else(sample_size_overflow)?;
-    let chroma_samples = chroma_width
-        .checked_mul(chroma_height)
-        .ok_or_else(sample_size_overflow)?;
-    let [luma, cb, cr] = decoded.components.as_slice() else {
-        unreachable!("component count was checked")
-    };
-    if luma.samples.len() != luma_samples
-        || cb.samples.len() != chroma_samples
-        || cr.samples.len() != chroma_samples
-    {
-        return Err(J2kError::InternalInvariant {
-            message: "bounded sYCC native plane lengths disagree with SIZ geometry".into(),
-        });
-    }
-
-    let mut red = Vec::with_capacity(luma_samples);
-    let mut green = Vec::with_capacity(luma_samples);
-    let mut blue = Vec::with_capacity(luma_samples);
-    for y in 0..height {
-        for x in 0..width {
-            let luma = f64::from(luma.samples[y * width + x]);
-            let chroma_offset = (y / 2) * chroma_width + x / 2;
-            let cb = f64::from(cb.samples[chroma_offset]) - 128.0;
-            let cr = f64::from(cr.samples[chroma_offset]) - 128.0;
-            red.push(round_and_clip_u8(luma + 1.402 * cr));
-            green.push(round_and_clip_u8(luma - 0.344_13 * cb - 0.714_14 * cr));
-            blue.push(round_and_clip_u8(luma + 1.772 * cb));
-        }
-    }
-
-    Ok(codestream::DecodedImage {
-        width: decoded.width,
-        height: decoded.height,
-        bits_per_sample: 8,
-        signed: false,
-        components: [red, green, blue]
-            .into_iter()
-            .map(|samples| codestream::DecodedComponent { samples })
-            .collect(),
-    })
-}
-
 fn round_and_clip_u8(value: f64) -> u8 {
     if value < 0.5 {
         0
@@ -9478,12 +9283,6 @@ struct BoundedSyccPartialPlan<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BoundedSyccPartialRoute {
     PreparedSelective,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BoundedSyccMetadataPolicy {
-    ExistingFullFrame,
-    DirectPartial,
 }
 
 fn bounded_sycc_output_info(region: Region, layout: ComponentLayout) -> Result<ImageInfo> {
@@ -9618,7 +9417,6 @@ fn bounded_sycc_partial_metadata_is_direct(container: &container::Container) -> 
 fn prepare_bounded_jp2_sycc_partial<'a>(
     input: &'a [u8],
     options: &PartialDecodeOptions,
-    metadata_policy: BoundedSyccMetadataPolicy,
 ) -> Result<BoundedSyccPartialPlan<'a>> {
     if input.is_empty() {
         return Err(J2kError::TruncatedInput {
@@ -9645,11 +9443,9 @@ fn prepare_bounded_jp2_sycc_partial<'a>(
             )
         })?;
     let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    let direct_partial_metadata = metadata_policy == BoundedSyccMetadataPolicy::DirectPartial;
     if !is_bounded_jp2_sycc_420_profile(&container, codestream_bytes, &parsed)
-        || (direct_partial_metadata && !bounded_sycc_partial_metadata_is_direct(&container))
-        || (direct_partial_metadata
-            && !codestream_bytes.ends_with(&codestream::Marker::Eoc.code().to_be_bytes()))
+        || !bounded_sycc_partial_metadata_is_direct(&container)
+        || !codestream_bytes.ends_with(&codestream::Marker::Eoc.code().to_be_bytes())
     {
         return Err(unsupported(
             UnsupportedFeature::ColorModel,
@@ -9833,15 +9629,6 @@ fn execute_bounded_sycc_partial(
     Ok((image, timings))
 }
 
-fn decode_bounded_jp2_sycc_420_with_policy(
-    input: &[u8],
-    options: &PartialDecodeOptions,
-    metadata_policy: BoundedSyccMetadataPolicy,
-) -> Result<Image> {
-    let plan = prepare_bounded_jp2_sycc_partial(input, options, metadata_policy)?;
-    execute_bounded_sycc_partial(&plan, options.target_layout).map(|(image, _)| image)
-}
-
 /// Rendered output is formed after the inverse component transformation, so
 /// it has no codestream-domain form.
 fn refuse_rendered_codestream_domain(options: &PartialDecodeOptions) -> Result<()> {
@@ -9859,11 +9646,8 @@ fn refuse_rendered_codestream_domain(options: &PartialDecodeOptions) -> Result<(
 pub fn decode_rendered_partial(input: &[u8], options: &PartialDecodeOptions) -> Result<Image> {
     refuse_rendered_codestream_domain(options)?;
     enforce_partial_decode_limits(input, options, DecodeMode::Rendered)?;
-    decode_bounded_jp2_sycc_420_with_policy(
-        input,
-        options,
-        BoundedSyccMetadataPolicy::DirectPartial,
-    )
+    let plan = prepare_bounded_jp2_sycc_partial(input, options)?;
+    execute_bounded_sycc_partial(&plan, options.target_layout).map(|(image, _)| image)
 }
 
 /// Resolve the exact rendered RGB output description for a bounded partial
@@ -9874,8 +9658,7 @@ pub fn decode_rendered_partial_info(
 ) -> Result<ImageInfo> {
     refuse_rendered_codestream_domain(options)?;
     enforce_partial_decode_limits(input, options, DecodeMode::Rendered)?;
-    let plan =
-        prepare_bounded_jp2_sycc_partial(input, options, BoundedSyccMetadataPolicy::DirectPartial)?;
+    let plan = prepare_bounded_jp2_sycc_partial(input, options)?;
     bounded_sycc_output_info(plan.requested_region, options.target_layout)
 }
 
@@ -10005,7 +9788,6 @@ fn reject_unsupported_rendered_projection(
         return Ok(());
     }
 
-    let mut bounded_high_precision_greyscale = false;
     if metadata.format == InputFormat::Jp2 {
         let container = container::parse(input).map_err(map_container_error)?;
         let primary = container
@@ -10020,19 +9802,12 @@ fn reject_unsupported_rendered_projection(
         {
             return Err(unsupported(feature, detail));
         }
-        bounded_high_precision_greyscale =
-            primary
-                .zip(parsed.as_ref())
-                .is_some_and(|(bytes, codestream)| {
-                    is_bounded_jp2_high_precision_greyscale_profile(&container, bytes, codestream)
-                });
     }
 
     if metadata
         .image
         .as_ref()
         .is_some_and(|image| image.sample_format.bits_per_sample > 8 || image.sample_format.signed)
-        && !bounded_high_precision_greyscale
     {
         return Err(unsupported(
             UnsupportedFeature::ColorModel,
@@ -10043,37 +9818,12 @@ fn reject_unsupported_rendered_projection(
     Ok(())
 }
 
-fn is_bounded_jp2_high_precision_greyscale_input(
-    input: &[u8],
-    metadata: &Metadata,
-) -> Result<bool> {
-    if metadata.format != InputFormat::Jp2 {
-        return Ok(false);
-    }
-    let container = container::parse(input).map_err(map_container_error)?;
-    let Some(codestream_bytes) = container
-        .primary_codestream(input)
-        .map_err(map_container_error)?
-    else {
-        return Ok(false);
-    };
-    let codestream = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    Ok(is_bounded_jp2_high_precision_greyscale_profile(
-        &container,
-        codestream_bytes,
-        &codestream,
-    ))
-}
-
 fn reject_unsupported_part1_rendered_sampling(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
 ) -> Result<()> {
     if options.mode != DecodeMode::Rendered {
-        return Ok(());
-    }
-    if is_bounded_jp2_sycc_420_input(input, metadata)? {
         return Ok(());
     }
     if let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? {
@@ -10091,25 +9841,6 @@ fn reject_unsupported_part1_rendered_sampling(
         }
     }
     Ok(())
-}
-
-fn is_bounded_jp2_sycc_420_input(input: &[u8], metadata: &Metadata) -> Result<bool> {
-    if metadata.format != InputFormat::Jp2 {
-        return Ok(false);
-    }
-    let container = container::parse(input).map_err(map_container_error)?;
-    let Some(codestream_bytes) = container
-        .primary_codestream(input)
-        .map_err(map_container_error)?
-    else {
-        return Ok(false);
-    };
-    let codestream = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    Ok(is_bounded_jp2_sycc_420_profile(
-        &container,
-        codestream_bytes,
-        &codestream,
-    ))
 }
 
 fn jp2_default_image_geometry(
@@ -17060,105 +16791,6 @@ fn is_bounded_jp2_sycc_420_profile(
     codestream_bytes
         .get(segment.data_offset..end)
         .is_some_and(|registration| registration.iter().all(|byte| *byte == 0))
-}
-
-/// Admit direct high-precision greyscale only when rendered output is the
-/// native reconstructed plane with presentation ownership removed. No sample
-/// shift, scaling, clipping, rounding or narrowing occurs at this boundary.
-///
-/// ISO/IEC 15444-1:2024, Annex A, A.5.1 and Tables A.9 and A.11, Annex B,
-/// B.1–B.2, Annex G, G.1–G.1.2, and Annex I, I.3.5 and I.5.3.1–I.5.3.3,
-/// I.5.3.5–I.5.3.6 provide the structural and presentation authority. The
-/// reviewed retrieval revision was `34e5d1639b9f121807e620c001893ca9d2c8f977`
-/// (reviewed bundle `1a7a03799078b476bf38e91786b979059b4c533d`).
-fn is_bounded_jp2_high_precision_greyscale_profile(
-    container: &container::Container,
-    codestream_bytes: &[u8],
-    codestream: &codestream::Codestream,
-) -> bool {
-    if container.kind != container::ContainerKind::Jp2
-        || container.codestreams.len() != 1
-        || container.image_header.is_none_or(|header| {
-            header.components != 1
-                || header.width == 0
-                || header.height == 0
-                || header.width != codestream.image_width()
-                || header.height != codestream.image_height()
-        })
-        || container.color_specification.is_none_or(|colour| {
-            colour.method != container::ColorSpecificationMethod::Enumerated
-                || colour.enumerated_color_space != Some(container::EnumeratedColorSpace::Greyscale)
-        })
-        || container
-            .component_sample_formats()
-            .is_none_or(|components| {
-                components.as_slice().first().is_none_or(|component| {
-                    components.len() != 1
-                        || !(9..=16).contains(&component.bits_per_sample)
-                        || component.signed
-                })
-            })
-        || codestream
-            .siz
-            .components
-            .as_slice()
-            .first()
-            .is_none_or(|component| {
-                codestream.siz.components.len() != 1
-                    || !(9..=16).contains(&component.bits_per_sample)
-                    || component.signed
-                    || component.horizontal_separation != 1
-                    || component.vertical_separation != 1
-            })
-        || codestream.siz.image_origin_x != 0
-        || codestream.siz.image_origin_y != 0
-        || codestream.siz.tile_origin_x != 0
-        || codestream.siz.tile_origin_y != 0
-        || codestream.siz.tile_count_x().ok() != Some(1)
-        || codestream.siz.tile_count_y().ok() != Some(1)
-        || codestream
-            .uniform_effective_coding_style()
-            .is_none_or(|style| {
-                style.multiple_component_transform
-                    || style.decomposition_levels != 0
-                    || style.transform != codestream::WaveletTransform::Reversible53
-            })
-        || !codestream::is_supported_part1_high_bit_depth_component_profile(codestream)
-        || codestream
-            .markers
-            .iter()
-            .any(|segment| segment.marker == codestream::Marker::Crg)
-    {
-        return false;
-    }
-
-    let Some(header) = container
-        .boxes
-        .iter()
-        .find(|record| record.box_type == container::boxes::JP2_HEADER)
-    else {
-        return false;
-    };
-    let Some(header_end) = header.data_offset.checked_add(header.data_len) else {
-        return false;
-    };
-    let mut colour_count = 0_u8;
-    for record in container.boxes.iter().filter(|record| {
-        record.header_offset >= header.data_offset && record.header_offset < header_end
-    }) {
-        if record.box_type == container::boxes::COLOR_SPECIFICATION {
-            colour_count = colour_count.saturating_add(1);
-        }
-        if matches!(
-            record.box_type,
-            container::boxes::PALETTE
-                | container::boxes::COMPONENT_MAPPING
-                | container::boxes::CHANNEL_DEFINITION
-        ) {
-            return false;
-        }
-    }
-    colour_count == 1 && codestream_bytes.starts_with(&[0xff, 0x4f])
 }
 
 fn validate_container_header_against_siz(

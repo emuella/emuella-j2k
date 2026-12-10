@@ -101,9 +101,9 @@ precision, resampling, registration, rendered partial/reduced output,
 JPH/HT presentation and multiple codestreams remain outside this route.
 Additional colour descriptions are conservatively unsupported; the first
 `colr` is never replaced by a later supported description. Unused palette
-columns also remain subject to the U8 table restriction. Existing direct
-high-precision greyscale, direct sYCC, JPH/HT and native-grid routes retain their
-separate boundaries. This is not general JP2 conformance or encoder expansion.
+columns also remain subject to the U8 table restriction. The JPH/HT and
+native-grid routes retain their separate boundaries. This is not general JP2
+conformance or encoder expansion.
 The general presentation below serves some of these inputs once every
 established route has declined them.
 
@@ -151,14 +151,16 @@ definitions (Table I.18). Each value of `B` bits is first scaled to the
 colourspace's range, `Lmin` 0 to `Lmax` 255 (Table I.10, PDF page 173), so
 8-bit channels are used as stored. Chroma is centred on 128, and R, G and B
 follow with the coefficients of the inverse irreversible component transform
-(G.3, Equations G-12 to G-14, PDF page 155), as on the bounded 4:2:0 route
-above. The colours share the precision of the widest of the three channels:
+(G.3, Equations G-12 to G-14, PDF page 155), as in the
+[bounded sYCC rendered partial](architecture.md#bounded-sycc-rendered-partial-projection).
+The colours share the precision of the widest of the three channels:
 each is scaled to it, rounded to nearest with halves upwards, and clipped. At
-8 bits the result equals the bounded route's sample for sample. Opacity keeps
+8 bits the result equals the bounded partial's sample for sample. Opacity keeps
 its stored format. Premultiplied opacity returns `Unsupported`
 (`ContainerBox`), since its colours would need resolving before conversion.
 The corpus holds neither IEC 61966-2-1 nor its amendment, so this projection
-generalises the bounded route rather than reproducing the amendment's text.
+generalises the bounded projection rather than reproducing the amendment's
+text.
 Above 8 bits it keeps that literal map: values are scaled to 0 to 255 before
 chroma is centred on 128. No locked comparison exercises sYCC above 8 bits, so
 that precision is covered by the synthetic vectors only.
@@ -168,7 +170,8 @@ that precision is covered by the synthetic vectors only.
 The sYCC conversion needs Y, Cb and Cr at every image sample, so subsampled
 components (A.5.1) are upsampled onto the image grid first. ISO/IEC 15444-4:2024
 G.3 (PDF page 47) calls for this upsampling but leaves the method outside its
-scope. This presentation uses sample and hold, as the bounded 4:2:0 route does:
+scope. This presentation uses sample and hold, as the bounded rendered partial
+does:
 the image sample at reference grid point `x` takes the component sample at
 `floor(x / XRsiz)`, and likewise vertically. When the image origin falls
 between component samples, the leading grid points precede every component
@@ -343,10 +346,9 @@ The rendered-pixel Layer 2 journey ([testing](testing.md#rendered-annex-g-compar
 compares rendered output with the locked ISO/IEC 15444-4:2024 Annex G
 references at the Table G.1 limits. The claims are:
 
-- JP2 files 1, 2, 3, 4, 6 and 9 render within their limits. File 3 takes the
-  bounded 4:2:0 route (`jp2-sycc-420`), files 1 and 4 the owned baseline
-  route (`owned-baseline`), and files 2, 6 and 9 the general presentation
-  (`general-part1`).
+- JP2 files 1, 2, 3, 4, 6 and 9 render within their limits. Files 1 and 4
+  take the owned baseline route (`owned-baseline`), and files 2, 3, 6 and 9
+  the general presentation (`general-part1`).
 - JPH files 1, 2, 3, 4, 6 and 9 render within the limits of the matching JP2
   files through the general presentation, at the variant the codec's lowest
   `M_MAGB` claim (26) selects. Files 1, 2, 3, 4 and 6 also render within those
