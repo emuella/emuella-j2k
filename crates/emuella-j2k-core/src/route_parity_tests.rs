@@ -324,9 +324,8 @@ fn assert_partial_descriptions(input: &[u8], request: &PartialDecodeOptions, ima
     );
 }
 
-/// The refusal of component descriptors that the retired R5 gave and the
-/// domain adapter keeps for its shapes, and that the named whole-image routes
-/// R9 and R10 give, which serve the decode itself.
+/// The refusal of component descriptors that the retired R5, R9 and R10 gave
+/// and the domain adapter keeps for their shapes.
 fn is_native_component_descriptor_refusal(refusal: &Result<Vec<ComponentInfo>>) -> bool {
     matches!(
         refusal,
@@ -1292,95 +1291,229 @@ fn retired_ht_native_component_grid_outputs_are_reproduced() {
     );
 }
 
-/// R9, reached directly: the classic P0.13 route decodes component zero of
-/// its 1 by 1 by 257 shape in the codestream domain, as the general path
-/// does there. Named differences: its samples are codestream component zero,
-/// before the inverse component transform, and it refuses component
-/// descriptors.
-#[test]
-fn part1_p0_13_matches_the_general_path_in_the_codestream_domain() {
-    let input = p0_13_fixture();
-    let options = component_zero();
-    let image = routed(
-        &input,
-        &options,
-        DecodeRoute::Part1P0_13HighComponentProgression,
+/// The P0.13 fixture in a JP2 file whose channel definition the 257
+/// components need: three colour channels and 254 of unspecified type.
+fn p0_13_jp2() -> Vec<u8> {
+    let mut file = jp2::wrap_jp2(&p0_13_fixture(), 1, 1, 257, 7, None);
+    let mut cdef = 257_u16.to_be_bytes().to_vec();
+    for channel in 0..257_u16 {
+        let (kind, association) = if channel < 3 {
+            (0, channel + 1)
+        } else {
+            (u16::MAX, u16::MAX)
+        };
+        for value in [channel, kind, association] {
+            cdef.extend_from_slice(&value.to_be_bytes());
+        }
+    }
+    jp2::append_jp2_header_child(
+        &mut file,
+        jp2::presentation_box(container::boxes::CHANNEL_DEFINITION, &cdef),
     );
-    assert_eq!(
-        full_domains(&input, &options, &image),
-        [SAMPLES_DIFFER, EQUAL]
-    );
-    assert_eq!(
-        decode_shape(&input, &options).map(|shape| (
-            shape.width,
-            shape.height,
-            shape.codestream_components,
-            shape.output_components
-        )),
-        Ok((1, 1, 257, 1))
-    );
-    assert_full_shape_and_caller_output(&input, &options, &image);
-    assert!(is_native_component_descriptor_refusal(
-        &decode_component_info(&input, &options)
-    ));
-
-    // Neighbour: another component.
-    assert_full_neighbour_on_general_path(
-        &input,
-        &options.with_requested_components(ComponentSelection::Indices(vec![1])),
-    );
+    file
 }
 
-/// R10, reached directly: the classic P0.10 route decodes component zero
-/// with the general path's codestream-domain samples. Named differences: its
-/// `ImageInfo` and shape describe the 64 by 64 native component plane, not
-/// the 256 by 256 reference grid; its samples are codestream component zero,
-/// before the inverse component transform; and it refuses component
-/// descriptors.
+/// R9 and R10, retired: the domain adapter reproduces the outputs that the
+/// classic P0.13 high-component progression and P0.10 subsampled reversible
+/// MCT routes returned for component zero of their fixtures, raw or in a JP2
+/// file, pinned by the SHA-256 digests of samples, `ImageInfo` and component
+/// descriptors recorded from those routes before they were deleted. The
+/// samples and descriptors are the general path's in the codestream domain,
+/// before the inverse RCT. The shape adapter keeps the description of
+/// component zero's grid: for P0.10, the 64 by 64 native plane rather than
+/// the 256 by 256 reference grid that the general path describes. The shape
+/// and caller-owned output follow the decode, and component descriptors keep
+/// the routes' refusal.
 #[test]
-fn part1_p0_10_matches_the_general_path_samples_in_the_codestream_domain() {
-    let input = p0_10_fixture();
+fn retired_classic_component_zero_outputs_are_reproduced() {
+    let p0_13 = [
+        "9e8e8c37a53bac77a653d590b783b2508e8ed2fed040a278bf4f4703bbd5d82d",
+        "5e92d958c6d17e538043043a04cc7a905383a4333df84ae27c7cedb990736044",
+        "8ff4698b79fd6c8045c9aaf3c825f09af68cacd00a06d5361d55de5bd523e289",
+    ];
+    let p0_10 = [
+        "688e1673ab913ecc9f83355a81ca4dbbedd8768d02fe6dc6c713e1f736cedfe3",
+        "14d4222228b062caf48d07c2f12d82f7946596a5353164fd54fdbbc98693288a",
+        "bfc2c5b233c9d59b58f56289448cb856080c55240338ebdc4ae9ac9d16506083",
+    ];
     let options = component_zero();
-    let image = routed(
-        &input,
-        &options,
-        DecodeRoute::Part1P0_10SubsampledReversibleMct,
-    );
-    let native_plane = Agreement {
-        info: false,
-        ..EQUAL
-    };
-    assert_eq!(
-        full_domains(&input, &options, &image),
-        [
-            Agreement {
-                samples: false,
-                ..native_plane
+    for (input, digests, grid, reference_grid, context) in [
+        (p0_13_fixture(), p0_13, (1, 1), (1, 1), "P0.13"),
+        (p0_13_jp2(), p0_13, (1, 1), (1, 1), "P0.13 in JP2"),
+        (p0_10_fixture(), p0_10, (64, 64), (256, 256), "P0.10"),
+        (
+            jp2::wrap_jp2(&p0_10_fixture(), 256, 256, 3, 7, None),
+            p0_10,
+            (64, 64),
+            (256, 256),
+            "P0.10 in JP2",
+        ),
+    ] {
+        let image = routed(&input, &options, DecodeRoute::GeneralPart1DomainAdapter);
+        assert_eq!(output_digests(&image), digests, "{context}");
+        assert_eq!((image.info.width, image.info.height), grid, "{context}");
+        let codestream = general_components(&input, &options, ComponentDomain::Codestream).unwrap();
+        assert_eq!(image.data, codestream.data, "{context}");
+        assert_eq!(image.component_info, codestream.component_info, "{context}");
+        assert_eq!(
+            ImageInfo {
+                width: reference_grid.0,
+                height: reference_grid.1,
+                ..image.info.clone()
             },
-            native_plane
-        ]
-    );
-    let general = general_components(&input, &options, ComponentDomain::Codestream).unwrap();
-    assert_eq!((image.info.width, image.info.height), (64, 64));
-    assert_eq!((general.info.width, general.info.height), (256, 256));
-    assert_eq!(
-        ImageInfo {
-            width: 256,
-            height: 256,
-            ..image.info.clone()
-        },
-        general.info
-    );
-    assert_full_shape_and_caller_output(&input, &options, &image);
-    assert!(is_native_component_descriptor_refusal(
-        &decode_component_info(&input, &options)
-    ));
+            codestream.info,
+            "{context}"
+        );
+        assert!(
+            !agreement(
+                &image,
+                &general_components(&input, &options, ComponentDomain::Image).unwrap()
+            )
+            .samples,
+            "{context}"
+        );
+        assert_full_shape_and_caller_output(&input, &options, &image);
+        assert!(
+            is_native_component_descriptor_refusal(&decode_component_info(&input, &options)),
+            "{context}"
+        );
+    }
+}
 
-    // Neighbour: another component.
-    assert_full_neighbour_on_general_path(
-        &input,
-        &options.with_requested_components(ComponentSelection::Indices(vec![1])),
-    );
+/// Inputs and requests just outside the kept P0.13 and P0.10 admission
+/// predicates keep their present answer: the general path in the image
+/// domain, with descriptions and caller-owned output that follow. The
+/// predicates admit only an explicit planar request for component zero
+/// alone, without a quality-layer limit or best-effort decode, and no CRG
+/// segment. Interleaved component zero of the subsampled P0.10 fixture keeps
+/// its refusal.
+#[test]
+fn inputs_just_outside_the_classic_component_zero_admissions_keep_their_answer() {
+    let zero = component_zero();
+    for input in [p0_13_fixture(), p0_10_fixture()] {
+        let mut requests = vec![
+            zero.clone()
+                .with_requested_components(ComponentSelection::Indices(vec![1])),
+            zero.clone()
+                .with_requested_components(ComponentSelection::Indices(vec![0, 1])),
+            zero.clone().with_max_quality_layers(Some(1)),
+            zero.clone().with_allow_best_effort_backend_decode(true),
+        ];
+        if input == p0_13_fixture() {
+            requests.push(
+                zero.clone()
+                    .with_target_layout(ComponentLayout::Interleaved),
+            );
+        } else {
+            let interleaved = zero
+                .clone()
+                .with_target_layout(ComponentLayout::Interleaved);
+            assert_eq!(
+                decode_with_route(&input, &interleaved).map(|(_, route)| route),
+                Err(unsupported(
+                    UnsupportedFeature::ComponentLayout,
+                    "interleaved component output requires identical dimensions and sample formats; use planar output for heterogeneous components",
+                ))
+            );
+        }
+        for request in requests {
+            assert_full_neighbour_on_general_path(&input, &request);
+        }
+        let registered = with_component_registration(&input);
+        assert_full_neighbour_on_general_path(&registered, &zero);
+        assert!(
+            !agreement(
+                &routed(&registered, &zero, DecodeRoute::GeneralPart1),
+                &general_components(&registered, &zero, ComponentDomain::Codestream).unwrap()
+            )
+            .samples
+        );
+    }
+}
+
+/// The input mutations of the deleted codestream tests of R9 and R10 keep
+/// their answers to the component-zero request: a P0.10 codestream
+/// truncated by one or two bytes, with the first tile-part's Psot one
+/// longer, with its TNsot declaring two tile-parts, or with its first packet
+/// header byte removed and Psot one shorter, and a P0.13 codestream whose
+/// RGN shift is ten rather than eleven. Each answer is the route and the
+/// first output digest, or the refusal, recorded before the routes were
+/// deleted.
+#[test]
+fn retired_classic_component_zero_mutations_keep_their_answers() {
+    let answer = |input: &[u8]| match decode_with_route(input, &component_zero()) {
+        Ok((image, route)) => format!("{} {}", route.name(), output_digests(&image)[0]),
+        Err(error) => format!("{error:?}"),
+    };
+    let p0_10 = p0_10_fixture();
+    let (_, sot) = main_header(&p0_10);
+    let sod = sot
+        + p0_10[sot..]
+            .windows(2)
+            .position(|bytes| bytes == [0xff, 0x93])
+            .unwrap();
+    let psot = u32::from_be_bytes(p0_10[sot + 6..sot + 10].try_into().unwrap());
+    let with_psot = |input: &[u8], psot: u32| {
+        let mut output = input.to_vec();
+        output[sot + 6..sot + 10].copy_from_slice(&psot.to_be_bytes());
+        output
+    };
+    let mut two_tile_parts = p0_10.clone();
+    two_tile_parts[sot + 11] = 2;
+    let mut missing_packet_header = with_psot(&p0_10, psot - 1);
+    missing_packet_header.remove(sod + 2);
+
+    let mut p0_13 = p0_13_fixture();
+    let (header, _) = main_header(&p0_13);
+    let rgn = find(&header, 0xff5e);
+    let shift = p0_13
+        .windows(rgn.len())
+        .position(|bytes| bytes == rgn.as_slice())
+        .unwrap()
+        + rgn.len()
+        - 1;
+    assert_eq!(p0_13[shift], 11);
+    p0_13[shift] = 10;
+
+    let mut mismatches = Vec::new();
+    for (name, input, expected) in [
+        (
+            "P0.10 truncated by one byte",
+            p0_10[..p0_10.len() - 1].to_vec(),
+            "TruncatedInput { needed: 1, remaining: 1 }",
+        ),
+        (
+            "P0.10 truncated by two bytes",
+            p0_10[..p0_10.len() - 2].to_vec(),
+            "general-part1 d76e2ff802e1fd728c8889689348fea650f765a7d45f088488dc865fca2c56be",
+        ),
+        (
+            "P0.10 Psot one longer",
+            with_psot(&p0_10, psot + 1),
+            "InvalidInput { offset: Some(2920), message: \"expected a marker prefix byte\" }",
+        ),
+        (
+            "P0.10 TNsot of two",
+            two_tile_parts,
+            "general-part1 d76e2ff802e1fd728c8889689348fea650f765a7d45f088488dc865fca2c56be",
+        ),
+        (
+            "P0.10 missing packet header byte",
+            missing_packet_header,
+            "InvalidInput { offset: None, message: \"default-precinct LRCP packets did not consume the tile-part payload\" }",
+        ),
+        (
+            "P0.13 RGN shift of ten",
+            p0_13,
+            "general-part1 88aa3e3b1f22c616b1817981215e7d1e75fa32b22233ebb8477f64600a5ace1f",
+        ),
+    ] {
+        let actual = answer(&input);
+        if actual != expected {
+            mismatches.push(format!("{name}: {actual}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
 /// The SHA-256 digests, in lowercase hexadecimal, of a decode's samples

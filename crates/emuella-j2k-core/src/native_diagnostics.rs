@@ -15,9 +15,9 @@ pub enum NativePackingRoute {
 
 /// Route of the established decode order that produced an image.
 ///
-/// [`decode`] tries the bounded JP2 and HTJ2K routes, then the named Part 1
-/// component routes, then the owned baseline, and only then the general
-/// Part 1 path. [`decode_partial`] tries the bounded HTJ2K partial routes,
+/// [`decode`] tries the bounded JP2 and HTJ2K routes, then the domain
+/// adapter for the classic Part 1 component-zero admissions, then the owned
+/// baseline, and only then the general Part 1 path. [`decode_partial`] tries the bounded HTJ2K partial routes,
 /// then the bounded Part 1 partial routes, ending with the compatibility
 /// crop, and only then the general Part 1 path. Each bounded route, and each
 /// distinguished branch of one, has its own variant and stable name, so that
@@ -40,10 +40,6 @@ pub enum DecodeRoute {
     HtLossyFull,
     /// The native lossless HTJ2K decode, including its parallel form.
     HtLosslessNative,
-    /// The named Part 1 P0.13 high-component progression route.
-    Part1P0_13HighComponentProgression,
-    /// The named Part 1 P0.10 subsampled reversible MCT route.
-    Part1P0_10SubsampledReversibleMct,
     /// The owned Part 1 and HTJ2K baseline profiles.
     OwnedBaseline,
     /// The native lossy HTJ2K unsigned 16-bit greyscale spatial and reduced
@@ -87,8 +83,6 @@ impl DecodeRoute {
             Self::Jp2Sycc420 => "jp2-sycc-420",
             Self::HtLossyFull => "ht-lossy-full",
             Self::HtLosslessNative => "ht-lossless-native",
-            Self::Part1P0_13HighComponentProgression => "part1-p0-13-high-component-progression",
-            Self::Part1P0_10SubsampledReversibleMct => "part1-p0-10-subsampled-reversible-mct",
             Self::OwnedBaseline => "owned-baseline",
             Self::HtLossyPartial => "ht-lossy-partial",
             Self::Part1P0_08HeterogeneousReversible => "part1-p0-08-heterogeneous-reversible",
@@ -360,8 +354,6 @@ mod route_name_tests {
             Jp2Sycc420,
             HtLossyFull,
             HtLosslessNative,
-            Part1P0_13HighComponentProgression,
-            Part1P0_10SubsampledReversibleMct,
             OwnedBaseline,
             HtLossyPartial,
             Part1P0_08HeterogeneousReversible,

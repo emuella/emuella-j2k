@@ -5,7 +5,9 @@ use super::*;
 
 /// Whether the high-component admission admits a full-decode request.
 pub(super) fn admits(input: &[u8], options: &DecodeOptions) -> Result<bool> {
-    if !input.starts_with(&[0xff, 0x4f]) || !is_p0_13_decode_request(options) {
+    if !input.starts_with(&[0xff, 0x4f])
+        || !part1_component_zero::is_component_zero_request(options)
+    {
         return Ok(false);
     }
     codestream::admit_htj2k_high_component_decode(input).map_err(map_codestream_error)

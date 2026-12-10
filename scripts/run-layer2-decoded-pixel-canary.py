@@ -51,8 +51,6 @@ DECODE_ROUTES = frozenset(
         "jp2-sycc-420",
         "ht-lossy-full",
         "ht-lossless-native",
-        "part1-p0-13-high-component-progression",
-        "part1-p0-10-subsampled-reversible-mct",
         "owned-baseline",
         "ht-lossy-partial",
         "part1-p0-08-heterogeneous-reversible",

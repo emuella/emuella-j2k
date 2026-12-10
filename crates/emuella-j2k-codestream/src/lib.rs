@@ -24139,34 +24139,6 @@ fn parse_p0_13_main_maxshift(input: &[u8], codestream: &Codestream) -> Result<Bo
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ValidatedP013MainMaxshift(BoundedTileMaxshift);
-
-fn recheck_validator_granted_p0_13_main_maxshift(
-    input: &[u8],
-    codestream: &Codestream,
-    tile_index: u16,
-    granted: Option<ValidatedP013MainMaxshift>,
-) -> Result<Option<BoundedTileMaxshift>> {
-    let Some(ValidatedP013MainMaxshift(granted)) = granted else {
-        return Ok(None);
-    };
-    let exact = BoundedTileMaxshift {
-        tile_index: 0,
-        component_index: 3,
-        shift: 11,
-    };
-    if granted != exact || parse_p0_13_main_maxshift(input, codestream)? != granted {
-        return Err(unsupported(
-            None,
-            Some(Marker::Rgn),
-            UnsupportedConstruct::PacketDecode,
-            "the validator-granted main-header Maxshift must match the exact P0.13 tile-zero/component-three shift-eleven assignment",
-        ));
-    }
-    Ok((granted.tile_index == tile_index).then_some(granted))
-}
-
 fn p0_13_effective_style_matches(style: CodingStyleMarker, component_index: u16) -> bool {
     style.entropy_coder == EntropyCoder::ClassicTier1
         && !style.sop_markers
@@ -24182,16 +24154,10 @@ fn p0_13_effective_style_matches(style: CodingStyleMarker, component_index: u16)
         && !style.precincts_declared
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ValidatedP013PacketRoute {
-    coding_style: CodingStyleMarker,
-    main_maxshift: ValidatedP013MainMaxshift,
-}
-
 fn validate_part1_p0_13_high_component_progression_profile(
     input: &[u8],
     codestream: &Codestream,
-) -> Result<ValidatedP013PacketRoute> {
+) -> Result<CodingStyleMarker> {
     if codestream.kind != CodestreamKind::J2k
         || codestream.siz.capabilities != 1
         || codestream.siz.reference_grid_width != 1
@@ -24298,7 +24264,7 @@ fn validate_part1_p0_13_high_component_progression_profile(
             "the qualified Profile-0 P0.13 path requires its exact COD, COC, QCD, QCC, POC and COM field lengths",
         ));
     }
-    let main_maxshift = ValidatedP013MainMaxshift(parse_p0_13_main_maxshift(input, codestream)?);
+    parse_p0_13_main_maxshift(input, codestream)?;
 
     let coding_style = codestream.coding_style.ok_or_else(|| {
         invalid(
@@ -24381,10 +24347,7 @@ fn validate_part1_p0_13_high_component_progression_profile(
             ));
         }
     }
-    Ok(ValidatedP013PacketRoute {
-        coding_style,
-        main_maxshift,
-    })
+    Ok(coding_style)
 }
 
 /// True when the codestream matches the exact 257-component progression and
@@ -26239,124 +26202,6 @@ pub fn decode_part1_p0_08_heterogeneous_reversible_component_zero(
         bits_per_sample: 12,
         signed: true,
         components,
-    })
-}
-
-/// Decode transformed component zero from the exact multi-tile subsampled
-/// reversible-MCT profile qualified by Profile-0 P0.10.
-///
-/// Component-mode output remains before inverse RCT, matching the Part 4
-/// component oracle. Other components and rendered output remain excluded.
-pub fn decode_part1_p0_10_subsampled_reversible_mct_component_zero(
-    input: &[u8],
-) -> Result<DecodedImage> {
-    let codestream = parse(input)?;
-    let coding_style =
-        validate_part1_p0_10_subsampled_reversible_mct_component_profile(input, &codestream)?;
-    let component_index = 0_u16;
-    let component_indices = [component_index];
-    let component = codestream
-        .siz
-        .components
-        .get(usize::from(component_index))
-        .ok_or(CodestreamError::SizeOverflow)?;
-    let width = ceil_div(
-        codestream.siz.reference_grid_width,
-        u32::from(component.horizontal_separation),
-    )?;
-    let height = ceil_div(
-        codestream.siz.reference_grid_height,
-        u32::from(component.vertical_separation),
-    )?;
-    let plane_len = usize::try_from(width)
-        .ok()
-        .and_then(|width| {
-            usize::try_from(height)
-                .ok()
-                .and_then(|height| width.checked_mul(height))
-        })
-        .ok_or(CodestreamError::SizeOverflow)?;
-    if plane_len == 0 || plane_len > MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES as usize {
-        return Err(unsupported(
-            None,
-            Some(Marker::Siz),
-            UnsupportedConstruct::PacketDecode,
-            "the qualified Profile-0 P0.10 output exceeds the component sample bound",
-        ));
-    }
-    let mut output = alloc::vec![0_u8; plane_len];
-    let mut workspace = Part1ComponentDecodeWorkspace::new();
-    let mut timings = None;
-    let scope = CodestreamPacketScope::new(input, &codestream, None);
-    for tile_rect in tile_rects(&codestream)? {
-        let mut decoded = decode_multitile_tile_component_samples_selected(
-            &scope,
-            coding_style,
-            tile_rect,
-            &component_indices,
-            &mut timings,
-            &mut workspace,
-            None,
-            0,
-            PacketOrganisationConfig::VALIDATED_UNIFORM_SINGLE_PRECINCT_LRCP_24,
-        )?;
-        let tile_samples = decoded.pop().ok_or(CodestreamError::SizeOverflow)?;
-        if !decoded.is_empty() {
-            return Err(CodestreamError::SizeOverflow);
-        }
-        let component_rect = component_tile_rect(&codestream, tile_rect, component)?;
-        stitch_tile_sample_plane(
-            &mut output,
-            usize::try_from(width).map_err(|_| CodestreamError::SizeOverflow)?,
-            1,
-            component_rect,
-            &tile_samples,
-        )?;
-    }
-    Ok(DecodedImage {
-        width,
-        height,
-        bits_per_sample: 8,
-        signed: false,
-        components: alloc::vec![DecodedComponent { samples: output }],
-    })
-}
-
-/// Decode transformed component zero from the exact 257-component
-/// progression and ROI profile qualified by Profile-0 P0.13.
-pub fn decode_part1_p0_13_high_component_progression_component_zero(
-    input: &[u8],
-) -> Result<DecodedImage> {
-    let codestream = parse(input)?;
-    let validated = validate_part1_p0_13_high_component_progression_profile(input, &codestream)?;
-    let coding_style = validated.coding_style;
-    let tile_rect = tile_rects(&codestream)?
-        .into_iter()
-        .next()
-        .ok_or(CodestreamError::SizeOverflow)?;
-    let mut workspace = Part1ComponentDecodeWorkspace::new();
-    let mut timings = None;
-    let mut components = decode_multitile_tile_component_samples_selected(
-        &CodestreamPacketScope::new(input, &codestream, None),
-        coding_style,
-        tile_rect,
-        &[0],
-        &mut timings,
-        &mut workspace,
-        None,
-        0,
-        PacketOrganisationConfig::validated_two_volume_514(validated.main_maxshift),
-    )?;
-    let samples = components.pop().ok_or(CodestreamError::SizeOverflow)?;
-    if !components.is_empty() || samples.len() != 1 {
-        return Err(CodestreamError::SizeOverflow);
-    }
-    Ok(DecodedImage {
-        width: 1,
-        height: 1,
-        bits_per_sample: 8,
-        signed: false,
-        components: alloc::vec![DecodedComponent { samples }],
     })
 }
 
@@ -31894,24 +31739,10 @@ enum HeterogeneousSinglePrecinctPermission {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UniformSinglePrecinctPermission {
-    None,
-    ValidatedLrcp24Packets,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TwoVolumeSinglePrecinctPermission {
-    None,
-    ValidatedRlcpCprl257Components514Packets(ValidatedP013MainMaxshift),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PacketOrganisationConfig {
     component_profile: ComponentPacketProfile,
     explicit_precinct_permission: ExplicitPrecinctPermission,
     heterogeneous_single_precinct_permission: HeterogeneousSinglePrecinctPermission,
-    uniform_single_precinct_permission: UniformSinglePrecinctPermission,
-    two_volume_single_precinct_permission: TwoVolumeSinglePrecinctPermission,
     validator_granted_effective_maxshift: Option<BoundedTileMaxshift>,
 }
 
@@ -31957,8 +31788,6 @@ impl PacketOrganisationConfig {
         component_profile: ComponentPacketProfile::Default,
         explicit_precinct_permission: ExplicitPrecinctPermission::ValidatedProfile0P004,
         heterogeneous_single_precinct_permission: HeterogeneousSinglePrecinctPermission::None,
-        uniform_single_precinct_permission: UniformSinglePrecinctPermission::None,
-        two_volume_single_precinct_permission: TwoVolumeSinglePrecinctPermission::None,
         validator_granted_effective_maxshift: None,
     };
     // The exact heterogeneous-component validator is the only production
@@ -31970,8 +31799,6 @@ impl PacketOrganisationConfig {
         explicit_precinct_permission: ExplicitPrecinctPermission::None,
         heterogeneous_single_precinct_permission:
             HeterogeneousSinglePrecinctPermission::ValidatedPcrl175Packets,
-        uniform_single_precinct_permission: UniformSinglePrecinctPermission::None,
-        two_volume_single_precinct_permission: TwoVolumeSinglePrecinctPermission::None,
         validator_granted_effective_maxshift: None,
     };
 
@@ -31984,21 +31811,6 @@ impl PacketOrganisationConfig {
         explicit_precinct_permission: ExplicitPrecinctPermission::None,
         heterogeneous_single_precinct_permission:
             HeterogeneousSinglePrecinctPermission::ValidatedCprl720Packets,
-        uniform_single_precinct_permission: UniformSinglePrecinctPermission::None,
-        two_volume_single_precinct_permission: TwoVolumeSinglePrecinctPermission::None,
-        validator_granted_effective_maxshift: None,
-    };
-
-    // The exact public-route validator is the only production caller that
-    // grants this capability. The shared planner independently re-resolves
-    // uniform styles and rechecks the single-precinct LRCP-24 schedule for
-    // every tile before consuming packet bytes.
-    const VALIDATED_UNIFORM_SINGLE_PRECINCT_LRCP_24: Self = Self {
-        component_profile: ComponentPacketProfile::Default,
-        explicit_precinct_permission: ExplicitPrecinctPermission::None,
-        heterogeneous_single_precinct_permission: HeterogeneousSinglePrecinctPermission::None,
-        uniform_single_precinct_permission: UniformSinglePrecinctPermission::ValidatedLrcp24Packets,
-        two_volume_single_precinct_permission: TwoVolumeSinglePrecinctPermission::None,
         validator_granted_effective_maxshift: None,
     };
 
@@ -32013,36 +31825,7 @@ impl PacketOrganisationConfig {
             explicit_precinct_permission: ExplicitPrecinctPermission::None,
             heterogeneous_single_precinct_permission:
                 HeterogeneousSinglePrecinctPermission::ValidatedRpcl112Packets,
-            uniform_single_precinct_permission: UniformSinglePrecinctPermission::None,
-            two_volume_single_precinct_permission: TwoVolumeSinglePrecinctPermission::None,
             validator_granted_effective_maxshift: Some(effective_maxshift),
-        }
-    }
-
-    // Constructed only from the exact public P0.13 admission result. Shared
-    // packet planning rechecks the 257-component selector domain, effective
-    // styles, topology and both progression volumes before packet use. The
-    // separately typed Maxshift proof does not grant general RGN handling.
-    const fn validated_two_volume_514(main_maxshift: ValidatedP013MainMaxshift) -> Self {
-        Self {
-            component_profile: ComponentPacketProfile::Default,
-            explicit_precinct_permission: ExplicitPrecinctPermission::None,
-            heterogeneous_single_precinct_permission: HeterogeneousSinglePrecinctPermission::None,
-            uniform_single_precinct_permission: UniformSinglePrecinctPermission::None,
-            two_volume_single_precinct_permission:
-                TwoVolumeSinglePrecinctPermission::ValidatedRlcpCprl257Components514Packets(
-                    main_maxshift,
-                ),
-            validator_granted_effective_maxshift: None,
-        }
-    }
-
-    const fn p0_13_main_maxshift_grant(self) -> Option<ValidatedP013MainMaxshift> {
-        match self.two_volume_single_precinct_permission {
-            TwoVolumeSinglePrecinctPermission::ValidatedRlcpCprl257Components514Packets(grant) => {
-                Some(grant)
-            }
-            TwoVolumeSinglePrecinctPermission::None => None,
         }
     }
 
@@ -32051,8 +31834,6 @@ impl PacketOrganisationConfig {
             component_profile,
             explicit_precinct_permission: ExplicitPrecinctPermission::None,
             heterogeneous_single_precinct_permission: HeterogeneousSinglePrecinctPermission::None,
-            uniform_single_precinct_permission: UniformSinglePrecinctPermission::None,
-            two_volume_single_precinct_permission: TwoVolumeSinglePrecinctPermission::None,
             validator_granted_effective_maxshift: None,
         }
     }
@@ -32306,7 +32087,6 @@ fn decode_multitile_tile_component_planes_selected(
     discard_levels: u8,
     packet_organisation: PacketOrganisationConfig,
 ) -> Result<Vec<Vec<i32>>> {
-    let input = scope.input;
     let codestream = scope.codestream;
     let max_resolution = coding_style
         .decomposition_levels
@@ -32369,19 +32149,9 @@ fn decode_multitile_tile_component_planes_selected(
     );
 
     let detailed_profile = timings.is_some();
-    let p0_13_main_maxshift_grant = packet_organisation.p0_13_main_maxshift_grant();
-    let maxshift = if p0_13_main_maxshift_grant.is_some() {
-        recheck_validator_granted_p0_13_main_maxshift(
-            input,
-            codestream,
-            tile_rect.tile_index,
-            p0_13_main_maxshift_grant,
-        )?
-    } else {
-        scope
-            .bounded_tile_maxshift()?
-            .filter(|maxshift| maxshift.tile_index == tile_rect.tile_index)
-    };
+    let maxshift = scope
+        .bounded_tile_maxshift()?
+        .filter(|maxshift| maxshift.tile_index == tile_rect.tile_index);
     reconstruct_default_precinct_component_planes_selected(
         &payload,
         codestream,
@@ -34961,8 +34731,6 @@ fn packet_component_styles(
     let component_count = usize::from(codestream.siz.component_count());
     let heterogeneous_styles_granted = packet_organisation.heterogeneous_single_precinct_permission
         != HeterogeneousSinglePrecinctPermission::None
-        || packet_organisation.two_volume_single_precinct_permission
-            != TwoVolumeSinglePrecinctPermission::None
         || (packet_organisation.explicit_precinct_permission
             == ExplicitPrecinctPermission::HtHeterogeneousReversibleReduced
             && ht_heterogeneous_reversible_reduced_envelope(codestream))
@@ -35031,144 +34799,6 @@ fn validate_heterogeneous_single_precinct_schedule(
     Ok(())
 }
 
-fn recheck_validator_granted_uniform_single_precinct_schedule(
-    permission: UniformSinglePrecinctPermission,
-    codestream: &Codestream,
-    component_styles: &[CodingStyleMarker],
-    component_topologies: &[Part1PrecinctTopology],
-    expected_packet_count: usize,
-) -> Result<()> {
-    if permission != UniformSinglePrecinctPermission::ValidatedLrcp24Packets {
-        return Err(unsupported(
-            None,
-            Some(Marker::Cod),
-            UnsupportedConstruct::PacketDecode,
-            "the uniform single-precinct LRCP-24 schedule requires an exact-validator grant",
-        ));
-    }
-
-    let coding_style = uniform_effective_coding_style(codestream)?;
-    let component_count = usize::from(codestream.siz.component_count());
-    let uniform_styles = component_styles.len() == component_count
-        && component_styles.iter().all(|style| *style == coding_style);
-    let single_precinct_topologies = component_topologies.len() == component_count
-        && component_topologies.iter().all(|topology| {
-            topology.resolutions.len() == usize::from(coding_style.decomposition_levels) + 1
-                && topology
-                    .resolutions
-                    .iter()
-                    .all(|resolution| resolution.precinct_count == 1)
-        });
-    if !uniform_styles
-        || !single_precinct_topologies
-        || coding_style.progression_order != ProgressionOrder::Lrcp
-        || expected_packet_count != 24
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Cod),
-            UnsupportedConstruct::PacketDecode,
-            "the validator-granted packet path requires uniform effective styles and exactly 24 single-precinct LRCP packets per tile",
-        ));
-    }
-    Ok(())
-}
-
-fn recheck_validator_granted_two_volume_single_precinct_schedule(
-    permission: TwoVolumeSinglePrecinctPermission,
-    codestream: &Codestream,
-    component_styles: &[CodingStyleMarker],
-    component_topologies: &[Part1PrecinctTopology],
-    progression_volumes: &[ProgressionVolume],
-    expected_packet_count: usize,
-) -> Result<()> {
-    if !matches!(
-        permission,
-        TwoVolumeSinglePrecinctPermission::ValidatedRlcpCprl257Components514Packets(_)
-    ) {
-        return Err(unsupported(
-            None,
-            Some(Marker::Poc),
-            UnsupportedConstruct::PacketDecode,
-            "the heterogeneous two-volume packet schedule requires an exact-validator grant",
-        ));
-    }
-
-    let component_count = usize::from(codestream.siz.component_count());
-    let selector_domain_is_two_bytes = component_selector_len(&codestream.siz) == 2;
-    let styles_match_effective_state = component_styles.len() == component_count
-        && (0..codestream.siz.component_count()).all(|component_index| {
-            codestream.effective_coding_style(component_index)
-                == component_styles.get(usize::from(component_index)).copied()
-        });
-    let heterogeneous_style_shape = component_styles.first().is_some_and(|default| {
-        component_styles
-            .iter()
-            .enumerate()
-            .all(|(component, style)| {
-                style.layers == 1
-                    && style.decomposition_levels == 1
-                    && if component == 2 {
-                        *style != *default
-                    } else {
-                        *style == *default
-                    }
-            })
-    });
-    let single_precinct_topologies = component_topologies.len() == component_count
-        && component_topologies
-            .iter()
-            .enumerate()
-            .all(|(component, topology)| {
-                topology.component_index == u16::try_from(component).unwrap_or(u16::MAX)
-                    && topology.resolutions.len()
-                        == component_styles
-                            .get(component)
-                            .map_or(0, |style| usize::from(style.decomposition_levels) + 1)
-                    && topology
-                        .resolutions
-                        .iter()
-                        .all(|resolution| resolution.precinct_count == 1)
-            });
-    let exact_volumes = matches!(
-        progression_volumes,
-        [first, second]
-            if first.resolution_start == 0
-                && first.component_start == 0
-                && first.layer_end == 1
-                && first.resolution_end == 33
-                && first.component_end == 128
-                && first.progression_order == ProgressionOrder::Rlcp
-                && first.declared_tile_part == 0
-                && first.marker_offset.is_some()
-                && second.resolution_start == 0
-                && second.component_start == 128
-                && second.layer_end == 1
-                && second.resolution_end == 33
-                && second.component_end == 257
-                && second.progression_order == ProgressionOrder::Cprl
-                && second.declared_tile_part == 0
-                && second.marker_offset == first.marker_offset
-    );
-    if component_count != 257
-        || !selector_domain_is_two_bytes
-        || !styles_match_effective_state
-        || !heterogeneous_style_shape
-        || !single_precinct_topologies
-        || !exact_volumes
-        || expected_packet_count != 514
-        || expected_packet_count > MAX_PACKETS_PER_TILE
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Poc),
-            UnsupportedConstruct::PacketDecode,
-            "the validator-granted packet path requires 257 two-byte-selector components, heterogeneous effective styles, one precinct per resolution and its exact RLCP/CPRL 514-packet schedule",
-        ));
-    }
-    Ok(())
-}
-
 fn ht_native_components_single_precinct_grid(
     codestream: &Codestream,
     tile_rect: TileRect,
@@ -35229,11 +34859,9 @@ fn packet_precinct_grid_supported(
     {
         return ht_six_level_reduced_envelope(codestream);
     }
-    let bounded_heterogeneous_single_precincts = (packet_organisation
+    let bounded_heterogeneous_single_precincts = packet_organisation
         .heterogeneous_single_precinct_permission
         != HeterogeneousSinglePrecinctPermission::None
-        || packet_organisation.two_volume_single_precinct_permission
-            != TwoVolumeSinglePrecinctPermission::None)
         && component_styles
             .iter()
             .zip(&codestream.siz.components)
@@ -35248,8 +34876,6 @@ fn packet_precinct_grid_supported(
             });
     if packet_organisation.heterogeneous_single_precinct_permission
         != HeterogeneousSinglePrecinctPermission::None
-        || packet_organisation.two_volume_single_precinct_permission
-            != TwoVolumeSinglePrecinctPermission::None
     {
         return bounded_heterogeneous_single_precincts;
     }
@@ -35475,17 +35101,6 @@ fn parse_default_precinct_packets_in_scope(
         coding_style,
         expected_packet_count,
     )?;
-    if packet_organisation.uniform_single_precinct_permission
-        != UniformSinglePrecinctPermission::None
-    {
-        recheck_validator_granted_uniform_single_precinct_schedule(
-            packet_organisation.uniform_single_precinct_permission,
-            codestream,
-            &component_styles,
-            &component_topologies,
-            expected_packet_count,
-        )?;
-    }
     if packet_profile == ComponentPacketProfile::Profile0P007 && expected_packet_count != 96 {
         return Err(unsupported(
             None,
@@ -35510,18 +35125,6 @@ fn parse_default_precinct_packets_in_scope(
         == ExplicitPrecinctPermission::HtHighComponent
     {
         ht_high_component::validate_schedule(codestream, &progression_volumes)?;
-    }
-    if packet_organisation.two_volume_single_precinct_permission
-        != TwoVolumeSinglePrecinctPermission::None
-    {
-        recheck_validator_granted_two_volume_single_precinct_schedule(
-            packet_organisation.two_volume_single_precinct_permission,
-            codestream,
-            &component_styles,
-            &component_topologies,
-            &progression_volumes,
-            expected_packet_count,
-        )?;
     }
 
     let packet_header_source = scope.packet_header_source(tile_rect.tile_index)?;
@@ -35601,13 +35204,6 @@ fn parse_default_precinct_packets_in_scope(
             codestream,
             tile_rect.tile_index,
             packet_organisation.validator_granted_effective_maxshift,
-        )?
-    } else if packet_organisation.p0_13_main_maxshift_grant().is_some() {
-        recheck_validator_granted_p0_13_main_maxshift(
-            input,
-            codestream,
-            tile_rect.tile_index,
-            packet_organisation.p0_13_main_maxshift_grant(),
         )?
     } else if general_part1 {
         None
@@ -41182,98 +40778,6 @@ mod heterogeneous_packet_order_tests {
     }
 
     #[test]
-    fn validated_uniform_single_precinct_lrcp_24_grant_is_private_and_rechecked() {
-        let input = p0_10_exact_synthetic_fixture();
-        let codestream = parse(&input).unwrap();
-        let tile = tile_rects(&codestream).unwrap()[0];
-        let granted = PacketOrganisationConfig::VALIDATED_UNIFORM_SINGLE_PRECINCT_LRCP_24;
-        let styles = packet_component_styles(&codestream, granted).unwrap();
-        let topologies = styles
-            .iter()
-            .enumerate()
-            .map(|(component, style)| {
-                Part1PrecinctTopology::new(&codestream.siz, tile, component as u16, *style).unwrap()
-            })
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            PacketOrganisationConfig::DEFAULT.uniform_single_precinct_permission,
-            UniformSinglePrecinctPermission::None,
-        );
-        assert!(
-            recheck_validator_granted_uniform_single_precinct_schedule(
-                PacketOrganisationConfig::DEFAULT.uniform_single_precinct_permission,
-                &codestream,
-                &styles,
-                &topologies,
-                24,
-            )
-            .is_err()
-        );
-        recheck_validator_granted_uniform_single_precinct_schedule(
-            granted.uniform_single_precinct_permission,
-            &codestream,
-            &styles,
-            &topologies,
-            24,
-        )
-        .unwrap();
-
-        for count in [0, 23, 25, MAX_PACKETS_PER_TILE.saturating_add(1)] {
-            assert!(
-                recheck_validator_granted_uniform_single_precinct_schedule(
-                    granted.uniform_single_precinct_permission,
-                    &codestream,
-                    &styles,
-                    &topologies,
-                    count,
-                )
-                .is_err()
-            );
-        }
-
-        let mut non_uniform_styles = styles.clone();
-        non_uniform_styles[1].decomposition_levels = 2;
-        assert!(
-            recheck_validator_granted_uniform_single_precinct_schedule(
-                granted.uniform_single_precinct_permission,
-                &codestream,
-                &non_uniform_styles,
-                &topologies,
-                24,
-            )
-            .is_err()
-        );
-
-        let mut multiple_precincts = topologies.clone();
-        multiple_precincts[2].resolutions[3].precinct_count = 2;
-        assert!(
-            recheck_validator_granted_uniform_single_precinct_schedule(
-                granted.uniform_single_precinct_permission,
-                &codestream,
-                &styles,
-                &multiple_precincts,
-                24,
-            )
-            .is_err()
-        );
-
-        let mut wrong_order = codestream.clone();
-        wrong_order.coding_style.as_mut().unwrap().progression_order = ProgressionOrder::Rlcp;
-        let wrong_styles = packet_component_styles(&wrong_order, granted).unwrap();
-        assert!(
-            recheck_validator_granted_uniform_single_precinct_schedule(
-                granted.uniform_single_precinct_permission,
-                &wrong_order,
-                &wrong_styles,
-                &topologies,
-                24,
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
     fn shared_planner_derives_the_exact_24_packet_lrcp_order_for_every_tile() {
         let input = p0_10_exact_synthetic_fixture();
         let codestream = parse(&input).unwrap();
@@ -41331,6 +40835,24 @@ mod heterogeneous_packet_order_tests {
         }
     }
 
+    /// Component zero before the inverse RCT from the general Part 1 path,
+    /// which serves the requests that the retired P0.13 and P0.10
+    /// component-zero routes answered.
+    fn general_component_zero(input: &[u8]) -> Result<DecodedImage> {
+        let codestream = parse(input)?;
+        let admission = plan_general_part1_codestream(input, &codestream)?;
+        decode_general_part1_request(
+            input,
+            &codestream,
+            &admission,
+            GeneralPart1Request {
+                components: Some(&[0]),
+                before_component_transform: true,
+                ..GeneralPart1Request::default()
+            },
+        )
+    }
+
     #[test]
     fn p0_13_marker_payloads_require_exact_two_byte_selectors_and_fields() {
         let cod = [0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x03, 0x03, 0x10, 0x01];
@@ -41361,16 +40883,15 @@ mod heterogeneous_packet_order_tests {
     fn p0_13_exact_synthetic_route_preserves_packet_order_and_component_zero_output() {
         let input = p0_13_exact_synthetic_fixture();
         let codestream = parse(&input).unwrap();
-        let validated =
-            validate_part1_p0_13_high_component_progression_profile(&input, &codestream).unwrap();
-        let granted = PacketOrganisationConfig::validated_two_volume_514(validated.main_maxshift);
         assert!(is_supported_part1_p0_13_high_component_progression_profile(
             &input,
             &codestream,
         ));
         assert!(packet_component_styles(&codestream, PacketOrganisationConfig::DEFAULT).is_err());
 
-        let styles = packet_component_styles(&codestream, granted).unwrap();
+        let styles = (0..codestream.siz.component_count())
+            .map(|component| codestream.effective_coding_style(component).unwrap())
+            .collect::<Vec<_>>();
         assert_eq!(styles.len(), 257);
         assert_ne!(styles[2], styles[0]);
         assert!(
@@ -41395,15 +40916,6 @@ mod heterogeneous_packet_order_tests {
                     .all(|resolution| resolution.precinct_count == 1)
         }));
         let volumes = effective_progression_volumes(&input, &codestream, 0, 1, 2).unwrap();
-        recheck_validator_granted_two_volume_single_precinct_schedule(
-            granted.two_volume_single_precinct_permission,
-            &codestream,
-            &styles,
-            &topologies,
-            &volumes,
-            514,
-        )
-        .unwrap();
 
         let mut packets = Vec::new();
         let count = visit_progression_volumes(
@@ -41437,7 +40949,7 @@ mod heterogeneous_packet_order_tests {
             );
         }
 
-        let decoded = decode_part1_p0_13_high_component_progression_component_zero(&input).unwrap();
+        let decoded = general_component_zero(&input).unwrap();
         assert_eq!((decoded.width, decoded.height), (1, 1));
         assert_eq!((decoded.bits_per_sample, decoded.signed), (8, false));
         assert_eq!(decoded.components.len(), 1);
@@ -41502,158 +41014,6 @@ mod heterogeneous_packet_order_tests {
     }
 
     #[test]
-    fn p0_13_packet_grant_rechecks_style_topology_volumes_count_and_selector_domain() {
-        let input = p0_13_exact_synthetic_fixture();
-        let codestream = parse(&input).unwrap();
-        let validated =
-            validate_part1_p0_13_high_component_progression_profile(&input, &codestream).unwrap();
-        let granted = PacketOrganisationConfig::validated_two_volume_514(validated.main_maxshift);
-        let styles = packet_component_styles(&codestream, granted).unwrap();
-        let tile = tile_rects(&codestream).unwrap()[0];
-        let topologies = styles
-            .iter()
-            .enumerate()
-            .map(|(component, style)| {
-                Part1PrecinctTopology::new(&codestream.siz, tile, component as u16, *style).unwrap()
-            })
-            .collect::<Vec<_>>();
-        let volumes = effective_progression_volumes(&input, &codestream, 0, 1, 2).unwrap();
-        let recheck = |codestream: &Codestream,
-                       styles: &[CodingStyleMarker],
-                       topologies: &[Part1PrecinctTopology],
-                       volumes: &[ProgressionVolume],
-                       packet_count| {
-            recheck_validator_granted_two_volume_single_precinct_schedule(
-                granted.two_volume_single_precinct_permission,
-                codestream,
-                styles,
-                topologies,
-                volumes,
-                packet_count,
-            )
-        };
-        recheck(&codestream, &styles, &topologies, &volumes, 514).unwrap();
-
-        for packet_count in [0, 513, 515, MAX_PACKETS_PER_TILE.saturating_add(1)] {
-            assert!(recheck(&codestream, &styles, &topologies, &volumes, packet_count).is_err());
-        }
-        assert!(
-            recheck_validator_granted_two_volume_single_precinct_schedule(
-                TwoVolumeSinglePrecinctPermission::None,
-                &codestream,
-                &styles,
-                &topologies,
-                &volumes,
-                514,
-            )
-            .is_err()
-        );
-
-        let mut uniform_styles = styles.clone();
-        uniform_styles[2] = uniform_styles[0];
-        assert!(recheck(&codestream, &uniform_styles, &topologies, &volumes, 514).is_err());
-        let mut changed_style = styles.clone();
-        changed_style[256].decomposition_levels = 2;
-        assert!(recheck(&codestream, &changed_style, &topologies, &volumes, 514).is_err());
-
-        let mut multiple_precincts = topologies.clone();
-        multiple_precincts[256].resolutions[1].precinct_count = 2;
-        assert!(recheck(&codestream, &styles, &multiple_precincts, &volumes, 514).is_err());
-
-        let mut overlap = volumes.clone();
-        overlap[1].component_start = 127;
-        assert!(recheck(&codestream, &styles, &topologies, &overlap, 514).is_err());
-        let mut gap = volumes.clone();
-        gap[1].component_start = 129;
-        assert!(recheck(&codestream, &styles, &topologies, &gap, 514).is_err());
-        let mut wrong_order = volumes.clone();
-        wrong_order[1].progression_order = ProgressionOrder::Rlcp;
-        assert!(recheck(&codestream, &styles, &topologies, &wrong_order, 514).is_err());
-        let mut wrong_bounds = volumes.clone();
-        wrong_bounds[0].resolution_end = 2;
-        assert!(recheck(&codestream, &styles, &topologies, &wrong_bounds, 514).is_err());
-
-        let mut narrow_domain = codestream.clone();
-        narrow_domain.siz.components.pop();
-        assert!(
-            recheck(
-                &narrow_domain,
-                &styles[..256],
-                &topologies[..256],
-                &volumes,
-                512
-            )
-            .is_err()
-        );
-
-        let pcrl_grant = PacketOrganisationConfig::VALIDATED_HETEROGENEOUS_SINGLE_PRECINCT_PCRL_175;
-        assert!(
-            validate_heterogeneous_single_precinct_schedule(
-                pcrl_grant.heterogeneous_single_precinct_permission,
-                styles[0],
-                514,
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn p0_13_maxshift_proof_is_exact_route_only_and_rechecked_at_each_use() {
-        let input = p0_13_exact_synthetic_fixture();
-        let codestream = parse(&input).unwrap();
-        let validated =
-            validate_part1_p0_13_high_component_progression_profile(&input, &codestream).unwrap();
-        let granted = PacketOrganisationConfig::validated_two_volume_514(validated.main_maxshift);
-        let expected = BoundedTileMaxshift {
-            tile_index: 0,
-            component_index: 3,
-            shift: 11,
-        };
-        for _use_site in 0..2 {
-            assert_eq!(
-                recheck_validator_granted_p0_13_main_maxshift(
-                    &input,
-                    &codestream,
-                    0,
-                    granted.p0_13_main_maxshift_grant(),
-                )
-                .unwrap(),
-                Some(expected),
-            );
-        }
-        assert_eq!(
-            recheck_validator_granted_p0_13_main_maxshift(&input, &codestream, 0, None).unwrap(),
-            None,
-        );
-        assert!(
-            recheck_validator_granted_p0_13_main_maxshift(
-                &input,
-                &codestream,
-                0,
-                Some(ValidatedP013MainMaxshift(BoundedTileMaxshift {
-                    shift: 10,
-                    ..expected
-                })),
-            )
-            .is_err()
-        );
-
-        let mut changed_input = input;
-        let rgn = find_marker(&changed_input, 0, Marker::Rgn).unwrap();
-        changed_input[rgn + 7] = 10;
-        let changed_codestream = parse(&changed_input).unwrap();
-        assert!(
-            recheck_validator_granted_p0_13_main_maxshift(
-                &changed_input,
-                &changed_codestream,
-                0,
-                granted.p0_13_main_maxshift_grant(),
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
     fn p0_10_coding_and_quantization_payloads_are_exact() {
         let cod = [0x00, 0x00, 0x00, 0x02, 0x01, 0x03, 0x04, 0x04, 0x00, 0x01];
         assert!(p0_10_cod_payload_matches(&cod));
@@ -41687,8 +41047,10 @@ mod heterogeneous_packet_order_tests {
             )
         );
 
-        let decoded = decode_part1_p0_10_subsampled_reversible_mct_component_zero(&input).unwrap();
-        assert_eq!((decoded.width, decoded.height), (64, 64));
+        // The general path reports the 256 by 256 reference grid; component
+        // zero's own plane is its 64 by 64 subsampled grid.
+        let decoded = general_component_zero(&input).unwrap();
+        assert_eq!((decoded.width, decoded.height), (256, 256));
         assert_eq!((decoded.bits_per_sample, decoded.signed), (8, false));
         assert_eq!(decoded.components.len(), 1);
         assert_eq!(decoded.components[0].samples, vec![128; 64 * 64]);
@@ -41743,10 +41105,7 @@ mod heterogeneous_packet_order_tests {
                 &parsed,
             )
         );
-        assert!(
-            decode_part1_p0_10_subsampled_reversible_mct_component_zero(&missing_packet_header)
-                .is_err()
-        );
+        assert!(general_component_zero(&missing_packet_header).is_err());
     }
 
     fn p0_10_test_payload<'a>(bytes: &'a [u8], boundaries: &[usize]) -> TilePartPayload<'a> {

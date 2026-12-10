@@ -1196,14 +1196,15 @@ three components at a one-level reduction uses that path.
 
 ### Profile-0 P0.10 subsampled reversible MCT component
 
-P0.10 has a named full-resolution component-zero route. It admits one exact
-256-by-256 reference grid split into four 128-by-128 tiles, with three unsigned
+P0.10 has a full-resolution component-zero admission, whose request the domain
+adapter, route `general-part1-domain-adapter`, serves on the general Part 1
+path. It admits one exact 256-by-256 reference grid split into four 128-by-128 tiles, with three unsigned
 8-bit components sampled 4 by 4. The main header contains only the exact COD
 and QCD defaults: two-layer LRCP, reversible 5/3, three decompositions, MCT
 signalling, default precincts and no inline packet markers. Nine empty-header
 tile parts form dense logical payloads for the four tiles, and each logical
 tile contains exactly 24 packets. The public output is only the transformed
-component-zero plane before inverse RCT, stitched on its native 64-by-64
+component-zero plane before inverse RCT, described on its native 64-by-64
 component grid. Rendered output, other component selections, quality-layer
 limits, regions, reductions, tile selection, marker overrides and other
 tile-part topologies remain excluded.
@@ -1222,8 +1223,9 @@ embedding protected conformance bytes.
 
 ### Profile-0 P0.13 high-component progression and ROI component
 
-P0.13 has a named full-resolution component-zero route. It admits one exact
-1-by-1 raw codestream with 257 unsigned 8-bit unit-sampled components, thereby
+P0.13 has a full-resolution component-zero admission, whose request the domain
+adapter, route `general-part1-domain-adapter`, serves on the general Part 1
+path. It admits one exact 1-by-1 raw codestream with 257 unsigned 8-bit unit-sampled components, thereby
 requiring the two-byte component-selector forms of COC, QCC, RGN and POC. The
 main header contains the exact component-two coding-style override,
 component-one and component-two quantisation overrides, component-three
@@ -1416,8 +1418,8 @@ codestream domain. Evidence comes from two sources:
   the J2K Class 0 Profile 0 canary, DS0 Classes 0 and 1, and the rendered
   comparison. Both modes pass every record. The runners compare P0.10 and
   P0.13 in the codestream domain, which the general path serves, so the
-  classic P0.10 and P0.13 routes were reached by the same comparison
-  requested as a full component decode.
+  classic P0.10 and P0.13 routes were reached only by the same comparison
+  requested in the image domain.
 
 "Bit-identical" means that the two decoded images agree in every sample, in
 `ImageInfo` and in every component descriptor. A local diagnostic build of
@@ -1448,8 +1450,8 @@ admission predicate sends the request to the general path with
 | R3 `jp2-sycc-420` | Annex G JP2 file 3 | synthetic and corpus: equal; corpus bit-identical | within | none |
 | R5 `ht-high-component` (retired) | DS0 C0 P0.13, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refused `decode_component_info`, which the general path serves, and the adapter keeps that refusal |
 | R6 `ht-native-component-grid` (retired) | DS0 C0 P0.02; DS0 C1 P0.02 component 0; DS0 C0 P0.10, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter |
-| R9 `part1-p0-13-high-component-progression` | C0 P0.13, full component request | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refuses `decode_component_info` |
-| R10 `part1-p0-10-subsampled-reversible-mct` | C0 P0.10, full component request | samples and component descriptors equal in the codestream domain | within | `ImageInfo` and the shape describe the 64×64 native plane, where the general path describes the 256×256 reference grid; the adapter must also keep that shape. CS0 adapter; refuses `decode_component_info` |
+| R9 `part1-p0-13-high-component-progression` (retired) | C0 P0.13, image-domain request | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refused `decode_component_info`, and the adapter keeps that refusal |
+| R10 `part1-p0-10-subsampled-reversible-mct` (retired) | C0 P0.10, image-domain request | samples and component descriptors equal in the codestream domain | within | `ImageInfo` and the shape describe the 64×64 native plane, where the general path describes the 256×256 reference grid, and a shape adapter keeps that description. CS0 adapter; the route refused `decode_component_info`, and the adapter keeps that refusal |
 | R13 `ht-roi-window` (retired) | DS0 C0 P0.03, P0.07, P0.15 | synthetic and corpus: equal; corpus bit-identical | within | none |
 | R15 `ht-reduced-*` (six branches, retired) | DS0 C0 P0.04, P0.05, P0.06, P0.08, P0.09, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the six-level and two-level MCT branches are served by the domain adapter |
 | R16 `ht-codestream-component-zero` (retired) | DS0 C0 P0.10 (R6 underneath), P0.13 (R5 underneath) | synthetic and corpus: equal; corpus bit-identical | within | none beyond R5 and R6 |
@@ -1566,6 +1568,30 @@ unchanged inspection table. Only DS0 Class 0 P0.06 changes, from
 28/46.6543, within its limits of 109/743; every other record keeps its
 route, verdict, peak error and MSE. With `--caller-owned-output`, DS0 Class 0
 qualifies 18 of 18.
+
+R9 `part1-p0-13-high-component-progression` and R10
+`part1-p0-10-subsampled-reversible-mct` are retired. Their admission
+predicates are kept, and the domain adapter serves the image-domain
+component-zero requests they admit, raw or from a JP2 file; for P0.10 a
+shape adapter keeps the 64-by-64 native description, and
+`decode_component_info` keeps both routes' refusal.
+`retired_classic_component_zero_outputs_are_reproduced` in
+`route_parity_tests.rs` pins the digests the routes returned on their
+fixtures, raw and wrapped, with equal descriptions and caller-owned output.
+`inputs_just_outside_the_classic_component_zero_admissions_keep_their_answer`
+shows that another component selection, a quality-layer limit, best-effort
+decoding, interleaved output or a component registration still receives the
+general path's image-domain answer or its existing refusal, and
+`retired_classic_component_zero_mutations_keep_their_answers` pins the answers
+to the truncation, tile-part and packet-header mutations and the second ROI
+shift that the deleted codestream tests held. No Part 4 record reaches either
+route, because the runners compare Class 0 P0.10 and P0.13 in the codestream
+domain. On the full local Layer 2 journey at catalogue `58011c9`, suite
+revision 25, every count again equals that of the retirement's base revision,
+as listed above, with an unchanged inspection table, and every record keeps
+its route, verdict, peak error and MSE: Class 0 P0.10 stays on
+`general-part1` at peak/MSE 3/0.4597 and P0.13 at 0/0. With
+`--caller-owned-output`, DS0 Class 0 qualifies 18 of 18.
 
 ### P0.06 ROI reconstruction
 

@@ -110,9 +110,10 @@ Constructs outside that envelope return `Unsupported` naming the construct.
 A selected component is the reconstructed image component after any inverse
 RCT or ICT (ISO/IEC 15444-1:2024 G.2 and G.3, pages 154–155), so selecting a
 transformed component alone returns the plane that decoding every component
-returns. Several named routes below instead return the transformed codestream
-component zero, before the inverse transform, for an explicit selection of
-component zero; those outputs are unchanged. Those routes refuse a
+returns. Several admissions below, each served by a named route or by the
+domain adapter, instead return the transformed codestream component zero,
+before the inverse transform, for an explicit selection of component zero;
+those outputs are unchanged. Those admissions refuse a
 quality-layer limit, so the general path serves the same selection with a
 limit and returns the reconstructed image component zero, which can differ
 from the unlimited request's output. A limit at or above the codestream's
@@ -156,6 +157,21 @@ JPEG 2000 or HTJ2K codestream.
 For the Part 4 conformance points this path serves, including the
 full-resolution windowed alternatives, see the
 [Part 1 J2K class results](testing.md#part-1-j2k-class-results).
+
+Two classic Part 1 shapes, raw or as a JP2 file's codestream, keep a
+component-zero admission: the 257-component 1 by 1 progression and ROI shape
+of Profile-0 P0.13, and the 256 by 256 shape of Profile-0 P0.10 with three
+components sampled 4 by 4 and reversible MCT
+([testing](testing.md#profile-0-p010-subsampled-reversible-mct-component)).
+A whole-image planar component-mode request for component zero alone, without
+a quality-layer limit or best-effort decode, of an input either admits goes
+to the domain adapter, route `general-part1-domain-adapter`, which returns
+codestream component zero before the inverse RCT. `ImageInfo` and
+`decode_shape` describe component zero's own grid, 64 by 64 for P0.10, where
+a codestream-domain partial request of the same input describes the
+reference grid. `decode_component_info` refuses the request with
+`ComponentLayout`. Every other full-decode request of these shapes goes to
+the general Part 1 path in the image domain.
 
 ## Classic Part 1 regional output with reversible MCT
 
@@ -406,3 +422,4 @@ whose point the general path passes within its limits.
 | `ht-reduced-six-level-irreversible-mct` and `ht-reduced-two-level-reversible-mct` (R15 transformed component branches) | DS0 Class 0 P0.04 and P0.14 | None. Their admission predicates are kept, and the domain adapter, route `general-part1-domain-adapter`, returns the same output in both component domains. |
 | `ht-reduced-roi` (R15 reduced ROI branch) | DS0 Class 0 P0.06 | Its request returns different samples with the same `ImageInfo` and component descriptors. The branch reconstructed ROI coefficients with the reconstruction parameter zero and the general path uses one half, both permitted (ISO/IEC 15444-1:2024 E.1.1.2, equation E-6, PDF page 130, retrieval `34e5d1639b9f121807e620c001893ca9d2c8f977`). Against the Part 4 reference, P0.06 now compares at peak error 28 and MSE 46.6543, where the branch gave 27 and 50.1348; the limits are 109 and 743. A codestream inside the envelope whose headers are valid but whose packet data is damaged now has its description returned by `decode_partial_info` and `decode_partial_component_info`; decoding it still fails without touching caller storage. |
 | `ht-high-component`, `ht-native-component-grid` and `ht-codestream-component-zero` (R5, R6 and R16) | DS0 Class 0 P0.02, P0.10 and P0.13; DS0 Class 1 P0.02 component 0 | No request changes between success and refusal. The admission predicates of R5 and of R6's three-component shape are kept, and the domain adapter, route `general-part1-domain-adapter`, returns the same output for the full and partial requests that R5, R6 and R16 answered; the general Part 1 path serves R6's single-component shape. `decode_component_info` keeps R5's refusal. A request of an admitted shape whose HT cleanup data is damaged so that its suffix length is out of bounds, which these routes refused as an `Unsupported` code-block segment layout, is now refused as `InvalidInput`; through `decode_htj2k_with_workspace` the single-component grid had given the `Unsupported` refusal where `decode` already gave `InvalidInput`. Caller storage stays unwritten. |
+| `part1-p0-13-high-component-progression` and `part1-p0-10-subsampled-reversible-mct` (R9 and R10) | Classic Part 1 Profile-0 P0.13 and P0.10 component zero; no Part 4 record reaches them, because the runners ask the general path for the codestream domain | None. Their admission predicates are kept, and the domain adapter, route `general-part1-domain-adapter`, returns the same samples, `ImageInfo`, component descriptors and caller-owned output, with a shape adapter that keeps P0.10's 64 by 64 description. `decode_component_info` keeps their refusal. A probe of every public API on both fixtures, raw and in JP2, and on their truncated, damaged and malformed-marker neighbours gave the same answer before and after, apart from the route name. |

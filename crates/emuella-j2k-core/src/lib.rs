@@ -31,6 +31,7 @@ mod general_presentation;
 mod ht_high_component;
 mod jp2_presentation;
 mod native_planes;
+mod part1_component_zero;
 mod restricted_icc;
 
 #[cfg(test)]
@@ -8528,15 +8529,8 @@ fn decode_established_routes(
     if let Some(routed) = decode_algorithmic_htj2k(input, metadata, options, general)? {
         return Ok(routed);
     }
-    if let Some(image) =
-        decode_owned_part1_p0_13_high_component_progression(input, metadata, options)?
-    {
-        return Ok((image, DecodeRoute::Part1P0_13HighComponentProgression));
-    }
-    if let Some(image) =
-        decode_owned_part1_p0_10_subsampled_reversible_mct(input, metadata, options)?
-    {
-        return Ok((image, DecodeRoute::Part1P0_10SubsampledReversibleMct));
+    if let Some(image) = part1_component_zero::decode(input, metadata, options)? {
+        return Ok((image, DecodeRoute::GeneralPart1DomainAdapter));
     }
     #[cfg(feature = "std")]
     if let (Some(timings), Some(start)) = (timings.as_deref_mut(), start) {
@@ -8631,9 +8625,7 @@ fn general_part1_serves_full_decode(
     if ht_high_component::shape(input, metadata, options)?.is_some() {
         return Ok(false);
     }
-    if p0_13_high_component_progression_decode_shape(input, metadata, options)?.is_some()
-        || p0_10_subsampled_reversible_mct_decode_shape(input, metadata, options)?.is_some()
-    {
+    if part1_component_zero::admits(input, metadata, options)? {
         return Ok(false);
     }
     // The native HTJ2K routes decline a wrapped codestream that
@@ -9098,9 +9090,7 @@ fn native_subsampled_component_info(
     if ht_high_component::shape(input, metadata, options)?.is_some() {
         return Ok(None);
     }
-    if p0_13_high_component_progression_decode_shape(input, metadata, options)?.is_some()
-        || p0_10_subsampled_reversible_mct_decode_shape(input, metadata, options)?.is_some()
-    {
+    if part1_component_zero::admits(input, metadata, options)? {
         return Ok(None);
     }
     let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
@@ -9186,10 +9176,7 @@ fn established_decode_shape(
     if let Some(shape) = ht_high_component::shape(input, &metadata, options)? {
         return Ok(shape);
     }
-    if let Some(shape) = p0_13_high_component_progression_decode_shape(input, &metadata, options)? {
-        return Ok(shape);
-    }
-    if let Some(shape) = p0_10_subsampled_reversible_mct_decode_shape(input, &metadata, options)? {
+    if let Some(shape) = part1_component_zero::shape(input, &metadata, options)? {
         return Ok(shape);
     }
 
@@ -9908,148 +9895,6 @@ pub fn decode_rendered_partial_into(
     validate_decode_target(&expected, target)?;
     let decoded = decode_rendered_partial(input, &owned_options)?;
     copy_image_into_target(&decoded, target)
-}
-
-fn is_p0_10_decode_request(options: &DecodeOptions) -> bool {
-    !options.allow_best_effort_backend_decode
-        && options.mode == DecodeMode::Components
-        && matches!(&options.requested_components, ComponentSelection::Indices(indices) if indices.as_slice() == [0_u16])
-        && options.max_quality_layers.is_none()
-        && options.target_layout == ComponentLayout::Planar
-}
-
-fn decode_owned_part1_p0_10_subsampled_reversible_mct(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &DecodeOptions,
-) -> Result<Option<Image>> {
-    if !is_p0_10_decode_request(options) {
-        return Ok(None);
-    }
-    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
-        return Ok(None);
-    };
-    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if !codestream::is_supported_part1_p0_10_subsampled_reversible_mct_component_profile(
-        codestream_bytes,
-        &parsed,
-    ) {
-        return Ok(None);
-    }
-    let decoded =
-        codestream::decode_part1_p0_10_subsampled_reversible_mct_component_zero(codestream_bytes)
-            .map_err(map_codestream_error)?;
-    let component_info =
-        part1_component_info(codestream_bytes, &options.requested_components, None)?;
-    decoded_baseline_to_image_with_component_info(decoded, options, Some(component_info)).map(Some)
-}
-
-fn p0_10_subsampled_reversible_mct_decode_shape(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &DecodeOptions,
-) -> Result<Option<DecodeShape>> {
-    if !is_p0_10_decode_request(options) {
-        return Ok(None);
-    }
-    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
-        return Ok(None);
-    };
-    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if !codestream::is_supported_part1_p0_10_subsampled_reversible_mct_component_profile(
-        codestream_bytes,
-        &parsed,
-    ) {
-        return Ok(None);
-    }
-    let sample_format = metadata
-        .image
-        .as_ref()
-        .map(|image| image.sample_format)
-        .ok_or_else(sample_size_overflow)?;
-    Ok(Some(DecodeShape {
-        width: 64,
-        height: 64,
-        codestream_components: 3,
-        colour_channels: 3,
-        output_components: 1,
-        sample_format,
-        layout: ComponentLayout::Planar,
-        byte_order: sample_format.byte_order,
-        color_model: ColorModel::Unknown,
-        mode: DecodeMode::Components,
-    }))
-}
-
-fn is_p0_13_decode_request(options: &DecodeOptions) -> bool {
-    !options.allow_best_effort_backend_decode
-        && options.mode == DecodeMode::Components
-        && matches!(&options.requested_components, ComponentSelection::Indices(indices) if indices.as_slice() == [0_u16])
-        && options.max_quality_layers.is_none()
-        && options.target_layout == ComponentLayout::Planar
-}
-
-fn decode_owned_part1_p0_13_high_component_progression(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &DecodeOptions,
-) -> Result<Option<Image>> {
-    if !is_p0_13_decode_request(options) {
-        return Ok(None);
-    }
-    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
-        return Ok(None);
-    };
-    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if !codestream::is_supported_part1_p0_13_high_component_progression_profile(
-        codestream_bytes,
-        &parsed,
-    ) {
-        return Ok(None);
-    }
-    let decoded =
-        codestream::decode_part1_p0_13_high_component_progression_component_zero(codestream_bytes)
-            .map_err(map_codestream_error)?;
-    let component_info =
-        part1_component_info(codestream_bytes, &options.requested_components, None)?;
-    decoded_baseline_to_image_with_component_info(decoded, options, Some(component_info)).map(Some)
-}
-
-fn p0_13_high_component_progression_decode_shape(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &DecodeOptions,
-) -> Result<Option<DecodeShape>> {
-    if !is_p0_13_decode_request(options) {
-        return Ok(None);
-    }
-    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
-        return Ok(None);
-    };
-    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if !codestream::is_supported_part1_p0_13_high_component_progression_profile(
-        codestream_bytes,
-        &parsed,
-    ) {
-        return Ok(None);
-    }
-    let sample_format = metadata
-        .image
-        .as_ref()
-        .map(|image| image.sample_format)
-        .ok_or_else(sample_size_overflow)?;
-    Ok(Some(DecodeShape {
-        width: 1,
-        height: 1,
-        codestream_components: 257,
-        colour_channels: 257,
-        output_components: 1,
-        sample_format,
-        layout: ComponentLayout::Planar,
-        byte_order: sample_format.byte_order,
-        color_model: ColorModel::Unknown,
-        mode: DecodeMode::Components,
-    }))
 }
 
 fn primary_part1_codestream_bytes<'a>(
@@ -12872,7 +12717,6 @@ impl HtReducedComponentTarget<'_> {
 /// Part 1 path with `before_component_transform` set, so that it keeps the
 /// route's samples and descriptions in either requested domain. Returns the
 /// codestream-domain request and its plan.
-#[cfg(feature = "std")]
 fn general_part1_domain_adapter(
     input: &[u8],
     options: &PartialDecodeOptions,
@@ -13143,7 +12987,6 @@ fn decode_owned_htj2k_codestream_component_zero(
 /// Component zero before the inverse component transformation, from the
 /// domain adapter, for a full-decode request that a retired route's
 /// admission predicate admits.
-#[cfg(feature = "std")]
 fn decode_component_zero_through_domain_adapter(
     input: &[u8],
     options: &DecodeOptions,
@@ -13167,13 +13010,12 @@ std::thread_local! {
 }
 
 /// Decode the domain adapter's general Part 1 plan.
-#[cfg(feature = "std")]
 fn decode_domain_adapter_plan(
     input: &[u8],
     options: &PartialDecodeOptions,
     general: Box<GeneralPartialTarget>,
 ) -> Result<Image> {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     if DOMAIN_ADAPTER_DECODE_REFUSES.with(core::cell::Cell::get) {
         return Err(unsupported(
             UnsupportedFeature::PartialDecodeMode,
@@ -24428,60 +24270,16 @@ mod effective_coding_style_tests {
         );
     }
 
+    /// The request form that the kept P0.13 and P0.10 admissions, and the
+    /// HT high-component admission, take.
     #[test]
-    fn p0_10_route_admits_only_component_zero_planar_full_decode() {
+    fn component_zero_admissions_take_only_component_zero_planar_full_decode() {
         let admitted = DecodeOptions {
             mode: DecodeMode::Components,
             requested_components: ComponentSelection::Indices(vec![0]),
             ..DecodeOptions::default()
         };
-        assert!(is_p0_10_decode_request(&admitted));
-
-        let mutations = [
-            DecodeOptions {
-                allow_best_effort_backend_decode: true,
-                ..admitted.clone()
-            },
-            DecodeOptions {
-                mode: DecodeMode::Rendered,
-                ..admitted.clone()
-            },
-            DecodeOptions {
-                requested_components: ComponentSelection::All,
-                ..admitted.clone()
-            },
-            DecodeOptions {
-                requested_components: ComponentSelection::Indices(vec![1]),
-                ..admitted.clone()
-            },
-            DecodeOptions {
-                requested_components: ComponentSelection::Indices(vec![0, 1]),
-                ..admitted.clone()
-            },
-            DecodeOptions {
-                max_quality_layers: Some(2),
-                ..admitted.clone()
-            },
-            DecodeOptions {
-                target_layout: ComponentLayout::Interleaved,
-                ..admitted.clone()
-            },
-        ];
-        assert!(
-            mutations
-                .iter()
-                .all(|request| !is_p0_10_decode_request(request))
-        );
-    }
-
-    #[test]
-    fn p0_13_route_admits_only_component_zero_planar_full_decode() {
-        let admitted = DecodeOptions {
-            mode: DecodeMode::Components,
-            requested_components: ComponentSelection::Indices(vec![0]),
-            ..DecodeOptions::default()
-        };
-        assert!(is_p0_13_decode_request(&admitted));
+        assert!(part1_component_zero::is_component_zero_request(&admitted));
 
         let mutations = [
             DecodeOptions {
@@ -24509,6 +24307,10 @@ mod effective_coding_style_tests {
                 ..admitted.clone()
             },
             DecodeOptions {
+                max_quality_layers: Some(2),
+                ..admitted.clone()
+            },
+            DecodeOptions {
                 target_layout: ComponentLayout::Interleaved,
                 ..admitted.clone()
             },
@@ -24516,7 +24318,7 @@ mod effective_coding_style_tests {
         assert!(
             mutations
                 .iter()
-                .all(|request| !is_p0_13_decode_request(request))
+                .all(|request| !part1_component_zero::is_component_zero_request(request))
         );
     }
 }
