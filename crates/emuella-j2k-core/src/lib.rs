@@ -8875,6 +8875,15 @@ fn general_part1_fallback_decode_shape(
 /// Returns `Ok(None)` for non-HTJ2K input or HTJ2K outside the admitted
 /// lossless profiles or the bounded two-level irreversible native profile.
 /// The latter requires all components in component mode, for raw HT and JPH.
+///
+/// A [`DecodeMode::Components`] request for a raw HTJ2K codestream or a JPH
+/// file that these native routes refuse as [`J2kError::Unsupported`], such as
+/// a component subset or a quality-layer limit, falls back to the general
+/// Part 1 path when [`decode`] serves the same request there. The image is then the one `decode` returns, and the
+/// workspace is not used. A request that a native route serves keeps its
+/// route and output. Every other refusal, including a request that `decode`
+/// serves on another route or refuses, and every error for invalid
+/// parameters or damaged data, is returned unchanged.
 #[cfg(feature = "std")]
 pub fn decode_htj2k_with_workspace(
     input: &[u8],
@@ -8889,8 +8898,25 @@ pub fn decode_htj2k_with_workspace(
     }
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     enforce_decode_limits(input, &metadata, options)?;
+    match decode_native_htj2k_with_workspace(input, &metadata, options, &general, workspace) {
+        Err(refusal) => {
+            htj2k_workspace_general_fallback(input, &metadata, options, refusal).map(Some)
+        }
+        served => served,
+    }
+}
+
+/// The native HTJ2K routes of [`decode_htj2k_with_workspace`], in order.
+#[cfg(feature = "std")]
+fn decode_native_htj2k_with_workspace(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: &GeneralPart1Inspection,
+    workspace: &mut Htj2kDecodeWorkspace,
+) -> Result<Option<Image>> {
     let native_component_grid =
-        validate_htj2k_native_component_grid_request(input, &metadata, options)?;
+        validate_htj2k_native_component_grid_request(input, metadata, options)?;
     if let Some(image) = ht_high_component::decode(input, options, workspace)? {
         return Ok(Some(image));
     }
@@ -8903,10 +8929,43 @@ pub fn decode_htj2k_with_workspace(
         ));
     }
     validate_max_quality_layers(options.mode, options.max_quality_layers)?;
-    validate_max_quality_layer_profile(input, &metadata, options)?;
-    reject_unsupported_rendered_projection(input, &metadata, options)?;
-    decode_algorithmic_htj2k_with_workspace(input, &metadata, options, &general, workspace)
+    validate_max_quality_layer_profile(input, metadata, options)?;
+    reject_unsupported_rendered_projection(input, metadata, options)?;
+    decode_algorithmic_htj2k_with_workspace(input, metadata, options, general, workspace)
         .map(|routed| routed.map(|(image, _)| image))
+}
+
+/// The image of a component request for a raw HTJ2K codestream or a JPH
+/// file that the native routes of [`decode_htj2k_with_workspace`] refused as
+/// unsupported, when [`decode`] serves the same request on the general
+/// Part 1 path; otherwise that refusal, unchanged.
+///
+/// Only typed unsupported-request refusals give way, as in `decode`
+/// ([`general_part1_fallback`]): invalid parameters and damaged data keep
+/// their own errors. The request is decoded as `decode` decodes it, so its
+/// admission, route order and output are `decode`'s. A request that `decode`
+/// serves on another route, or refuses, keeps the native refusal, and so does
+/// every request for other input, such as a classic J2K codestream or a JP2
+/// file, which this HTJ2K entry point does not decode.
+#[cfg(feature = "std")]
+fn htj2k_workspace_general_fallback(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    refusal: J2kError,
+) -> Result<Image> {
+    if !matches!(
+        metadata.format,
+        InputFormat::Htj2kCodestream | InputFormat::Jph
+    ) || options.mode != DecodeMode::Components
+        || !general_part1_fallback(&refusal)
+    {
+        return Err(refusal);
+    }
+    match decode_impl_routed(input, options, None) {
+        Ok((image, DecodeRoute::GeneralPart1)) => Ok(image),
+        _ => Err(refusal),
+    }
 }
 
 /// Run the real HTJ2K cleanup-output prefix parser for an admitted algorithmic
@@ -24489,6 +24548,8 @@ mod decode_limit_tests;
 mod ht_lossy_public_tests;
 #[cfg(all(test, feature = "std"))]
 mod ht_lossy_tests;
+#[cfg(all(test, feature = "std"))]
+mod htj2k_workspace_fallback_tests;
 
 #[cfg(test)]
 mod general_part1_tests {

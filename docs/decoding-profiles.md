@@ -184,7 +184,16 @@ state, HTMIX and cleanup magnitude bounds above 18 remain unsupported in
 that full-image path; when every native route refuses a raw codestream, or a
 native route refuses one of its component requests as `Unsupported`, the
 [general Part 1 path](general-part1-decode.md) decodes it instead
-([general Part 1 component decode](#general-part-1-component-decode)). A
+([general Part 1 component decode](#general-part-1-component-decode)).
+`decode_htj2k_with_workspace` follows `decode`: a `DecodeMode::Components`
+request for a raw HTJ2K codestream or JPH file that its native routes refuse
+as `Unsupported`, such as a component
+subset or a quality-layer limit, is decoded on the general path, without the
+workspace, exactly when `decode` serves the same request there, and the image
+is the one `decode` returns. Requests that its native routes serve keep their
+route and output. It keeps every other refusal and error unchanged, including
+those for rendered requests, and still returns `Ok(None)` for an
+all-component request that no native route admits. A
 separate [irreversible HT foundation](ht-lossy-foundations.md) admits the
 selected two-level, no-MCT, unsigned grey/RGB U8/U16_LE profile for full native component output from raw HT and JPH, including the additive
 lossy encoder outputs. Use `DecodeMode::Components`, all components, full
