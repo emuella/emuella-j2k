@@ -1184,6 +1184,72 @@ fn retired_high_precision_greyscale_and_sycc_420_mutations_keep_their_answers() 
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
+/// The HTJ2K workspace entry points declined a rendered request for a file of
+/// the retired direct high-precision greyscale profile with `Ok(None)`, as for
+/// any input without an HTJ2K codestream, and still do. A neighbour outside
+/// that profile keeps the rendered-projection refusal that it had.
+#[test]
+fn htj2k_workspace_entry_points_still_decline_retired_high_precision_greyscale() {
+    let options = DecodeOptions::default();
+    let fixtures = retired_presentation_fixtures();
+    let mutations = retired_presentation_mutations();
+    let declined = fixtures
+        .iter()
+        .map(|(name, input)| ((*name).to_string(), input))
+        .chain(
+            mutations
+                .iter()
+                .filter(|(name, _)| {
+                    name == "12-bit greyscale with agreeing BPCC"
+                        || name == "12-bit greyscale with its third-last byte flipped"
+                })
+                .map(|(name, input)| (name.clone(), input)),
+        );
+    for (name, input) in declined {
+        assert!(
+            matches!(
+                decode_htj2k_with_workspace(input, &options, &mut Htj2kDecodeWorkspace::new()),
+                Ok(None)
+            ),
+            "{name}"
+        );
+        assert!(
+            matches!(
+                decode_htj2k_cleanup_vlc_output_probe_with_workspace(
+                    input,
+                    &options,
+                    &mut Htj2kDecodeWorkspace::new()
+                ),
+                Ok(None)
+            ),
+            "{name}"
+        );
+    }
+
+    let (_, subsampled) = mutations
+        .iter()
+        .find(|(name, _)| name == "12-bit greyscale subsampled horizontally")
+        .unwrap();
+    for refusal in [
+        decode_htj2k_with_workspace(subsampled, &options, &mut Htj2kDecodeWorkspace::new())
+            .map(|_| ()),
+        decode_htj2k_cleanup_vlc_output_probe_with_workspace(
+            subsampled,
+            &options,
+            &mut Htj2kDecodeWorkspace::new(),
+        )
+        .map(|_| ()),
+    ] {
+        assert!(matches!(
+            refusal,
+            Err(J2kError::Unsupported {
+                feature: UnsupportedFeature::ColorModel,
+                ref detail,
+            }) if detail.contains("high-bit-depth or signed")
+        ));
+    }
+}
+
 /// The planar codestream-domain component-zero request that the retired HT
 /// codestream-component-zero dispatch (R16) answered.
 fn codestream_component_zero() -> PartialDecodeOptions {

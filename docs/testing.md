@@ -1672,7 +1672,10 @@ pins the answers to the subsampled-greyscale and component-registration
 neighbours that the deleted parity tests held, and to truncation, byte-flip,
 bits-per-component and zero-registration mutations. It also pins the one
 changed answer: irreversible sYCC 4:2:0 files larger than one sample, which
-R3 admitted but failed with an internal invariant, now render. On the full
+R3 admitted but failed with an internal invariant, now render.
+`htj2k_workspace_entry_points_still_decline_retired_high_precision_greyscale`
+pins that `decode_htj2k_with_workspace` still declines the greyscale files
+with `Ok(None)` and refuses their subsampled neighbour as before. On the full
 local Layer 2 journey at catalogue `58011c9`, suite revision 25, every count
 again equals that of the retirement's base revision, as listed above, with an
 unchanged inspection table. Annex G JP2 file 3 moves to `general-part1` in

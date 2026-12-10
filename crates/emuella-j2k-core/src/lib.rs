@@ -8861,7 +8861,7 @@ fn decode_native_htj2k_with_workspace(
     }
     validate_max_quality_layers(options.mode, options.max_quality_layers)?;
     validate_max_quality_layer_profile(input, metadata, options)?;
-    reject_unsupported_rendered_projection(input, metadata, options)?;
+    reject_unsupported_htj2k_entry_rendered_projection(input, metadata, options)?;
     decode_algorithmic_htj2k_with_workspace(input, metadata, options, general, workspace)
         .map(|routed| routed.map(|(image, _)| image))
 }
@@ -8933,7 +8933,7 @@ pub fn decode_htj2k_cleanup_vlc_output_probe_with_workspace(
         validate_native_best_effort_decode_request(&metadata)?;
     }
     enforce_decode_limits(input, &metadata, options)?;
-    reject_unsupported_rendered_projection(input, &metadata, options)?;
+    reject_unsupported_htj2k_entry_rendered_projection(input, &metadata, options)?;
     decode_htj2k_cleanup_vlc_output_probe_from_metadata(input, &metadata, workspace)
 }
 
@@ -9784,10 +9784,33 @@ fn reject_unsupported_rendered_projection(
     metadata: &Metadata,
     options: &DecodeOptions,
 ) -> Result<()> {
+    reject_unsupported_rendered_projection_except(input, metadata, options, false)
+}
+
+/// The rendered-projection gate of the HTJ2K workspace entry points, which
+/// decline a JP2 file of the retired direct high-precision greyscale profile
+/// with `Ok(None)`, as they did while that route existed, instead of refusing
+/// its rendered projection.
+#[cfg(feature = "std")]
+fn reject_unsupported_htj2k_entry_rendered_projection(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+) -> Result<()> {
+    reject_unsupported_rendered_projection_except(input, metadata, options, true)
+}
+
+fn reject_unsupported_rendered_projection_except(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    retired_high_precision_greyscale_passes: bool,
+) -> Result<()> {
     if options.mode != DecodeMode::Rendered {
         return Ok(());
     }
 
+    let mut retired_high_precision_greyscale = false;
     if metadata.format == InputFormat::Jp2 {
         let container = container::parse(input).map_err(map_container_error)?;
         let primary = container
@@ -9802,12 +9825,19 @@ fn reject_unsupported_rendered_projection(
         {
             return Err(unsupported(feature, detail));
         }
+        retired_high_precision_greyscale = retired_high_precision_greyscale_passes
+            && primary
+                .zip(parsed.as_ref())
+                .is_some_and(|(bytes, codestream)| {
+                    is_retired_high_precision_greyscale_profile(&container, bytes, codestream)
+                });
     }
 
     if metadata
         .image
         .as_ref()
         .is_some_and(|image| image.sample_format.bits_per_sample > 8 || image.sample_format.signed)
+        && !retired_high_precision_greyscale
     {
         return Err(unsupported(
             UnsupportedFeature::ColorModel,
@@ -9816,6 +9846,99 @@ fn reject_unsupported_rendered_projection(
     }
 
     Ok(())
+}
+
+/// The direct unsigned 9- to 16-bit JP2 greyscale profile that the retired
+/// `jp2-high-precision-greyscale` route admitted. The general presentation
+/// renders it; only the HTJ2K workspace entry points still consult it.
+fn is_retired_high_precision_greyscale_profile(
+    container: &container::Container,
+    codestream_bytes: &[u8],
+    codestream: &codestream::Codestream,
+) -> bool {
+    if container.kind != container::ContainerKind::Jp2
+        || container.codestreams.len() != 1
+        || container.image_header.is_none_or(|header| {
+            header.components != 1
+                || header.width == 0
+                || header.height == 0
+                || header.width != codestream.image_width()
+                || header.height != codestream.image_height()
+        })
+        || container.color_specification.is_none_or(|colour| {
+            colour.method != container::ColorSpecificationMethod::Enumerated
+                || colour.enumerated_color_space != Some(container::EnumeratedColorSpace::Greyscale)
+        })
+        || container
+            .component_sample_formats()
+            .is_none_or(|components| {
+                components.as_slice().first().is_none_or(|component| {
+                    components.len() != 1
+                        || !(9..=16).contains(&component.bits_per_sample)
+                        || component.signed
+                })
+            })
+        || codestream
+            .siz
+            .components
+            .as_slice()
+            .first()
+            .is_none_or(|component| {
+                codestream.siz.components.len() != 1
+                    || !(9..=16).contains(&component.bits_per_sample)
+                    || component.signed
+                    || component.horizontal_separation != 1
+                    || component.vertical_separation != 1
+            })
+        || codestream.siz.image_origin_x != 0
+        || codestream.siz.image_origin_y != 0
+        || codestream.siz.tile_origin_x != 0
+        || codestream.siz.tile_origin_y != 0
+        || codestream.siz.tile_count_x().ok() != Some(1)
+        || codestream.siz.tile_count_y().ok() != Some(1)
+        || codestream
+            .uniform_effective_coding_style()
+            .is_none_or(|style| {
+                style.multiple_component_transform
+                    || style.decomposition_levels != 0
+                    || style.transform != codestream::WaveletTransform::Reversible53
+            })
+        || !codestream::is_supported_part1_high_bit_depth_component_profile(codestream)
+        || codestream
+            .markers
+            .iter()
+            .any(|segment| segment.marker == codestream::Marker::Crg)
+    {
+        return false;
+    }
+
+    let Some(header) = container
+        .boxes
+        .iter()
+        .find(|record| record.box_type == container::boxes::JP2_HEADER)
+    else {
+        return false;
+    };
+    let Some(header_end) = header.data_offset.checked_add(header.data_len) else {
+        return false;
+    };
+    let mut colour_count = 0_u8;
+    for record in container.boxes.iter().filter(|record| {
+        record.header_offset >= header.data_offset && record.header_offset < header_end
+    }) {
+        if record.box_type == container::boxes::COLOR_SPECIFICATION {
+            colour_count = colour_count.saturating_add(1);
+        }
+        if matches!(
+            record.box_type,
+            container::boxes::PALETTE
+                | container::boxes::COMPONENT_MAPPING
+                | container::boxes::CHANNEL_DEFINITION
+        ) {
+            return false;
+        }
+    }
+    colour_count == 1 && codestream_bytes.starts_with(&[0xff, 0x4f])
 }
 
 fn reject_unsupported_part1_rendered_sampling(
