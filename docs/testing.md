@@ -1610,7 +1610,13 @@ to the marker, quantisation and truncation mutations that the deleted
 codestream and admission tests held. The public dispatch never reached R21:
 `retired_multitile_region_public_answer_is_unchanged` pins the digests of
 the general path's answer on its fixture, raw and in a JP2 file, with the
-component descriptor's `x_origin` of 2. LAYER2_RESULT
+component descriptor's `x_origin` of 2. On the full local Layer 2 journey at
+catalogue `58011c9`, suite revision 25, every count again equals that of the
+retirement's base revision, as listed above, with an unchanged inspection
+table. Class 0 P0.07 and P0.08 move to `general-part1` with unchanged
+peak/MSE of 0/0 and 5/2.6078, and every other record keeps its route,
+verdict, peak error and MSE. With `--caller-owned-output`, DS0 Class 0
+qualifies 18 of 18.
 
 ### P0.06 ROI reconstruction
 
