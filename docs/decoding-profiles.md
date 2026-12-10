@@ -186,7 +186,8 @@ native route refuses one of its component requests as `Unsupported`, the
 [general Part 1 path](general-part1-decode.md) decodes it instead
 ([general Part 1 component decode](#general-part-1-component-decode)).
 `decode_htj2k_with_workspace` follows `decode`: a `DecodeMode::Components`
-request that its native routes refuse as `Unsupported`, such as a component
+request for a raw HTJ2K codestream or JPH file that its native routes refuse
+as `Unsupported`, such as a component
 subset or a quality-layer limit, is decoded on the general path, without the
 workspace, exactly when `decode` serves the same request there, and the image
 is the one `decode` returns. Requests that its native routes serve keep their

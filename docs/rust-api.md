@@ -190,8 +190,8 @@ supported profiles, and ordinary applications do not need them.
 | Prepared Part 1 requests and positioned sources | `SourceDecoder`, `prepare_part1_decode`, `prepare_part1_decode_from_source`, `PreparedPart1Decode`, `execute_prepared_part1_decode`, `Part1ExecutionOptions`, `Part1DecodeWork`, `Part1ComponentDecodeRequest`, `TileRegionRequest`, `inspect_part1_source`, `Part1SourceInspection`, `Part1SourceIndex`, `Part1SourceIndexLimits`, `CodestreamSource`, `SliceSource`, `SourceError`, `SourceErrorKind`, `SourceMetrics` |
 
 `decode_htj2k_with_workspace` reuses the workspace on the native HTJ2K
-routes. A component request that those routes refuse as unsupported falls
-back to the general Part 1 path when `decode` serves it there, with
+routes. A component request for a raw HTJ2K codestream or JPH file that
+those routes refuse as unsupported falls back to the general Part 1 path when `decode` serves it there, with
 `decode`'s output ([HTJ2K decoding](decoding-profiles.md#htj2k-decoding-and-support-admission)).
 
 The facade does not export the `codestream` or `container` modules, the

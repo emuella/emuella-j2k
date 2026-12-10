@@ -8876,10 +8876,10 @@ fn general_part1_fallback_decode_shape(
 /// lossless profiles or the bounded two-level irreversible native profile.
 /// The latter requires all components in component mode, for raw HT and JPH.
 ///
-/// A [`DecodeMode::Components`] request that these native routes refuse as
-/// [`J2kError::Unsupported`], such as a component subset or a quality-layer
-/// limit, falls back to the general Part 1 path when [`decode`] serves the
-/// same request there. The image is then the one `decode` returns, and the
+/// A [`DecodeMode::Components`] request for a raw HTJ2K codestream or a JPH
+/// file that these native routes refuse as [`J2kError::Unsupported`], such as
+/// a component subset or a quality-layer limit, falls back to the general
+/// Part 1 path when [`decode`] serves the same request there. The image is then the one `decode` returns, and the
 /// workspace is not used. A request that a native route serves keeps its
 /// route and output. Every other refusal, including a request that `decode`
 /// serves on another route or refuses, and every error for invalid
@@ -8899,7 +8899,9 @@ pub fn decode_htj2k_with_workspace(
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     enforce_decode_limits(input, &metadata, options)?;
     match decode_native_htj2k_with_workspace(input, &metadata, options, &general, workspace) {
-        Err(refusal) => htj2k_workspace_general_fallback(input, options, refusal).map(Some),
+        Err(refusal) => {
+            htj2k_workspace_general_fallback(input, &metadata, options, refusal).map(Some)
+        }
         served => served,
     }
 }
@@ -8933,23 +8935,31 @@ fn decode_native_htj2k_with_workspace(
         .map(|routed| routed.map(|(image, _)| image))
 }
 
-/// The image of a component request that the native routes of
-/// [`decode_htj2k_with_workspace`] refused as unsupported, when [`decode`]
-/// serves the same request on the general Part 1 path; otherwise that
-/// refusal, unchanged.
+/// The image of a component request for a raw HTJ2K codestream or a JPH
+/// file that the native routes of [`decode_htj2k_with_workspace`] refused as
+/// unsupported, when [`decode`] serves the same request on the general
+/// Part 1 path; otherwise that refusal, unchanged.
 ///
 /// Only typed unsupported-request refusals give way, as in `decode`
 /// ([`general_part1_fallback`]): invalid parameters and damaged data keep
 /// their own errors. The request is decoded as `decode` decodes it, so its
 /// admission, route order and output are `decode`'s. A request that `decode`
-/// serves on another route, or refuses, keeps the native refusal.
+/// serves on another route, or refuses, keeps the native refusal, and so does
+/// every request for other input, such as a classic J2K codestream or a JP2
+/// file, which this HTJ2K entry point does not decode.
 #[cfg(feature = "std")]
 fn htj2k_workspace_general_fallback(
     input: &[u8],
+    metadata: &Metadata,
     options: &DecodeOptions,
     refusal: J2kError,
 ) -> Result<Image> {
-    if options.mode != DecodeMode::Components || !general_part1_fallback(&refusal) {
+    if !matches!(
+        metadata.format,
+        InputFormat::Htj2kCodestream | InputFormat::Jph
+    ) || options.mode != DecodeMode::Components
+        || !general_part1_fallback(&refusal)
+    {
         return Err(refusal);
     }
     match decode_impl_routed(input, options, None) {

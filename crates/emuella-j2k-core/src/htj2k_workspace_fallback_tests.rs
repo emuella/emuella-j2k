@@ -330,3 +330,86 @@ fn damaged_input_keeps_its_error() {
         Ok(Some(image))
     );
 }
+
+#[test]
+fn classic_input_keeps_the_native_refusal() {
+    let (width, height) = (40, 24);
+    let planes = (0..3_u32)
+        .map(|c| {
+            (0..width * height)
+                .map(|i| ((i * (c + 3)) % 251) as u8)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let info = ImageInfo::new(
+        width,
+        height,
+        3,
+        SampleFormat::U8,
+        ColorModel::Rgb,
+        ComponentLayout::Planar,
+    )
+    .unwrap();
+    let views = planes
+        .iter()
+        .map(|p| Plane::new(p, width, height, width as usize, SampleFormat::U8).unwrap())
+        .collect::<Vec<_>>();
+    let samples = (0..32 * 32_u32)
+        .map(|i| ((i * 7 + i / 32 * 3) % 251) as u8)
+        .collect::<Vec<_>>();
+    let two_layer = codestream::encode_grayscale_u8_two_decomp_quality_layer_test_fixture(
+        codestream::GrayscaleU8Encode {
+            width: 32,
+            height: 32,
+            samples: &samples,
+            stride_bytes: 32,
+        },
+    )
+    .unwrap()
+    .two_layer_codestream;
+    let mut cases = vec![(
+        InputFormat::J2kCodestream,
+        two_layer,
+        DecodeOptions {
+            max_quality_layers: Some(1),
+            ..components(&[], ComponentLayout::Interleaved)
+        },
+    )];
+    for format in [OutputFormat::J2kCodestream, OutputFormat::Jp2] {
+        let bytes = encode(
+            ImageView::Planar {
+                info: &info,
+                planes: &views,
+            },
+            &EncodeOptions::default().with_format(format),
+        )
+        .unwrap();
+        let expected = inspect(&bytes, &InspectOptions::default()).unwrap().format;
+        cases.push((expected, bytes.clone(), planar(&[1])));
+        cases.push((
+            expected,
+            bytes,
+            components(&[2, 0], ComponentLayout::Interleaved),
+        ));
+    }
+    for (format, input, options) in cases {
+        assert_eq!(
+            inspect(&input, &InspectOptions::default()).unwrap().format,
+            format
+        );
+        // `decode` serves these requests on the general path, but this
+        // HTJ2K entry point does not decode classic input.
+        let (_, route) = decode_with_route(&input, &options).unwrap();
+        assert_eq!(route, DecodeRoute::GeneralPart1, "{format:?} {options:?}");
+        let refusal = native_only(&input, &options).unwrap_err();
+        assert!(
+            matches!(refusal, J2kError::Unsupported { .. }),
+            "{format:?} {options:?}"
+        );
+        assert_eq!(
+            decode_htj2k_with_workspace(&input, &options, &mut Htj2kDecodeWorkspace::new()),
+            Err(refusal),
+            "{format:?} {options:?}"
+        );
+    }
+}
