@@ -1685,6 +1685,25 @@ and every other record keeps its route, verdict, peak error and MSE. With
 `--caller-owned-output`, Class 0 Profile 0 qualifies 16 of 16 and DS0 Class 0
 18 of 18.
 
+R1 `jp2-presentation` is retired, and the general presentation renders every
+file it rendered. `retired_jp2_presentation_outputs_are_reproduced` in
+`route_parity_tests.rs` pins the digests that the route returned on its
+palette and straight-alpha fixtures in both layouts, with equal descriptions,
+caller-owned output and component-descriptor refusal, and keeps the deleted
+test's premultiplied-opacity neighbour.
+`retired_jp2_presentation_mutations_keep_their_answers` pins the answers to
+the deleted test's 100-entry and one-entry palettes, whose indices fall
+outside the table, and to truncation, byte-flip, palette, component mapping
+and channel definition mutations. The vectors in
+`crates/emuella-j2k-test-support/tests/jp2_presentation.rs` now expect route
+`general-part1`. No Part 4 point reached the route. On the full local Layer 2
+journey at catalogue `58011c9`, suite revision 25, every count again equals
+that of the retirement's base revision, as listed above, every record keeps
+its route, verdict, peak error and MSE, and Annex G JP2 file 3 stays
+bit-identical, at peak error 1 within its limit of 4. With
+`--caller-owned-output`, Class 0 Profile 0 qualifies 16 of 16 and DS0 Class 0
+18 of 18.
+
 ### P0.06 ROI reconstruction
 
 The retired P0.06 branches of R15 and R19 reconstructed ROI coefficients with
