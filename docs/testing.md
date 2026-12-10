@@ -302,11 +302,11 @@ conformance.
 |---|---|
 | P0.01, P0.11, P0.12, P0.16 | Existing bounded lossless component output |
 | P0.02 | Single subsampled component grid |
-| P0.03, P0.15 | Full-resolution component-zero ROI window; the required choice alternative, not both alternatives |
+| P0.03, P0.15 | Full-resolution component-zero ROI window, on the general Part 1 path; the required choice alternative, not both alternatives |
 | P0.04 | Irreversible RLCP component zero, reduction three |
 | P0.05 | Sampled scalar-derived PCRL component zero, reduction three |
 | P0.06 | Heterogeneous sampled-RPCL ROI component zero, reduction three |
-| P0.07 | Tile-zero/component-zero native window with effective tile progression |
+| P0.07 | Tile-zero/component-zero window with effective tile progression, on the general Part 1 path |
 | P0.08 | Heterogeneous reversible CPRL component zero, reduction five |
 | P0.09 | Irreversible component zero, reduction two |
 | P0.10 | Subsampled multi-tile component zero before inverse RCT |
@@ -552,35 +552,32 @@ shape, owned/workspace decode and padded caller output agree; bad packets,
 selected entropy failures, excluded requests and JPH preserve caller storage.
 The locked P0.13 full native component-zero comparison remains exact at 0/0.
 
-HT ROI window tests construct coefficients and native packet schedules without
-external imagery. Signed/unsigned 1/4/8/12/16-bit outputs and shifts 1/3/7/15
-exercise background and ROI coefficients, signs, threshold neighbours, guard
-alignment, clipping and cropped native output. Odd grids, 32/64 blocks,
-one/eight layers, inline SOP/EPH, QCC precedence and empty trailing parts with
-TLM exercise complete packet traversal. A maximum 64-tile grid counts exactly
-1,024 packets with bounded HT-set retention. Malformed RGN/POC/CRG, quantisation,
-oversized grids, late unselected packets, SINGLEHT contradictions and actual
-permitted multiplicity fail closed. Public metadata, descriptors, owned and
-padded caller output agree; entropy failures leave caller storage unchanged.
-JPH, full decode, reduced output and neighbouring requests remain unsupported.
-The locked P0.03 and P0.15 full-resolution windows each compare 16,384 samples
-at peak/MSE 0/0 within unchanged 0/0 bounds. Their alternative reduced outputs
-are not claimed by this route.
+HT ROI window tests construct coefficients and packet schedules without
+external imagery and compare the general Part 1 path's component-zero window
+with a window synthesised directly from the authored coefficients.
+Signed/unsigned 1/4/8/12/16-bit outputs and shifts 1/3/7/15 exercise
+background and ROI coefficients, signs, threshold neighbours, guard alignment,
+clipping and small tile axes. Odd grids, 32/64 blocks, one/eight layers,
+inline SOP/EPH, QCC precedence and empty trailing parts with TLM exercise the
+packet walk; inspection of a maximum 64-tile grid visits each of its 1,024
+packets once, and SINGLEHT contradictions stay invalid. Public tests compare
+metadata, descriptors, owned and padded caller output on the general path;
+entropy failures leave caller storage unchanged. The locked P0.03 and P0.15
+full-resolution windows each compare 16,384 samples at peak/MSE 0/0 within
+unchanged 0/0 bounds. Their alternative reduced outputs are not claimed.
 
-The independent tile-progression window route qualifies the locked P0.07
-HTONLY native component-zero window: 16,384 samples at peak/MSE 0/0 within
-the unchanged 10/0.34 limits. Project-authored coefficient planes cover
+The tile-progression window tests cover the locked P0.07 HTONLY component-zero
+window: 16,384 samples at peak/MSE 0/0 within the unchanged 10/0.34 limits, on
+the general Part 1 path. Project-authored coefficient planes cover
 8/12/16-bit signed/unsigned formats, 32/64/128-sample tiles, one/two/eight
-layers, all three resolution-prefix splits and optional SOP/EPH. The expected
-window is synthesised directly from authored coefficients, without external
-pixels. A 256-tile probe checks exact packet counts and bounded tile-local
-marker work; excessive grids stop before packets. Unselected multiple sets,
-late malformed packets, premature POC use and neighbouring coding/quantiser,
-ROI/MCT and main POC headers fail closed. SINGLEHT contradictions precede
-native cleanup/window declines. Public tests compare metadata, native
-descriptors, owned output and padded caller output, including entropy-failure
-atomicity and unsupported JPH/request shapes. This is neither HTMIX support
-nor a general conformance claim.
+layers, all three resolution-prefix splits and optional SOP/EPH, and the
+expected window is synthesised directly from authored coefficients, without
+external pixels. A 256-tile probe checks the exact packet count and bounded
+tile-local marker work of the inspection walk; excessive grids stop before
+packets. Late malformed packets and premature POC use fail that walk,
+neighbouring coding, quantisation, ROI, MCT and POC headers fall outside the
+envelope, and SINGLEHT contradictions are invalid at inspection. This is
+neither HTMIX support nor a general conformance claim.
 
 The codec-owned derived-set runner consumes the pinned catalogue derived-set
 contracts and the capability claim in `testdata.lock.toml`:
@@ -726,7 +723,9 @@ to equal its output byte for byte, then compares those planes. The record
 gains `output=caller-owned`, or `output=owned` for a full-resolution
 whole-component comparison that the full decoder serves; the runner refuses
 `owned` for an output-window or reduced record. Without the flag the record
-is unchanged. The derived-set runner does not pass it.
+is unchanged. The derived-set runner accepts the same flag and passes it
+through; each aggregate in its `aggregate_errors` then gains the same
+`output` field.
 
 With `--general-only` the runner passes the same flag to the worker, which
 then decodes every comparison through the general Part 1 path alone, with
@@ -764,7 +763,8 @@ of passing alternatives, so their one-level-reduced alternatives, which
 qualified them before P4 increment 2, are no longer attempted. This is
 separate from their derived
 HTONLY DS0 counterparts: both HTONLY points qualify through full-resolution
-native ROI windows, as documented in the HTJ2K DS0 section above. Neither
+ROI windows on the general Part 1 path, as documented in the HTJ2K DS0 section
+above. Neither
 result transfers admission to the other coding mode or promises both choice
 alternatives, general full-image decode or rendered output.
 
@@ -1472,7 +1472,7 @@ asks the general path for the codestream domain preserves the output.
 | R6 `ht-native-component-grid` | DS0 C0 P0.02; DS0 C1 P0.02 component 0; DS0 C0 P0.10, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter |
 | R9 `part1-p0-13-high-component-progression` | C0 P0.13, full component request | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refuses `decode_component_info` |
 | R10 `part1-p0-10-subsampled-reversible-mct` | C0 P0.10, full component request | samples and component descriptors equal in the codestream domain | within | `ImageInfo` and the shape describe the 64×64 native plane, where the general path describes the 256×256 reference grid; the adapter must also keep that shape. CS0 adapter; refuses `decode_component_info` |
-| R13 `ht-roi-window` | DS0 C0 P0.03, P0.07, P0.15 | synthetic and corpus: equal; corpus bit-identical | within | none |
+| R13 `ht-roi-window` (retired) | DS0 C0 P0.03, P0.07, P0.15 | synthetic and corpus: equal; corpus bit-identical | within | none |
 | R15 `ht-reduced-*` (six branches) | DS0 C0 P0.04, P0.05, P0.06, P0.08, P0.09, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the six-level and two-level MCT branches need the CS0 adapter |
 | R16 `ht-codestream-component-zero` | DS0 C0 P0.10 (R6 underneath), P0.13 (R5 underneath) | synthetic and corpus: equal; corpus bit-identical | within | none beyond R5 and R6 |
 | R17 `part1-p0-08-heterogeneous-reversible` | C0 P0.08 | synthetic: equal descriptions, but every fixture sample is zero; corpus: bit-identical, peak 5 and MSE 2.6078 on both paths | within | none |
@@ -1485,6 +1485,33 @@ On C0 P0.04 to P0.08 and P0.14, the canary's caller-owned run requires the
 `decode_partial_into` output to equal the routed decode, and it does. The
 caller-owned writes therefore agree with the general path wherever the samples
 do, which is every one of those points except P0.06.
+
+### Retired routes
+
+Retiring a route replaces its parity comparison with a regression test. Before
+the route's code is deleted, the SHA-256 digests of the samples, of
+`ImageInfo` and of the component descriptors that it returns on its
+synthetic fixtures are recorded; the test then requires the general path to
+reproduce those digests, with equal descriptions and caller-owned output. The
+Part 4 points the route served are rerun on the full local Layer 2 journey.
+
+R13 `ht-roi-window` is retired. `retired_ht_roi_window_outputs_are_reproduced`
+in `route_parity_tests.rs` pins four windows: an interior window and the whole
+of tile zero, on the tile-progression fixture and on the Maxshift ROI fixture.
+A window that crosses the edge of tile zero, which R13 refused, was already
+served by the general path and still is. On the full local Layer 2 journey at
+catalogue `58011c9`, suite revision 25, every count equals that of the
+retirement's base revision: J2K Class 0 Profile 0 16 of 16, Class 0 Profile 1
+7 of 7, Class 1 Profile 0 35 of 35, Class 1 Profile 1 17 of 17, Class 1HF
+Profile 1 J2K and HTJ2K 3 of 3 each; DS0 Class 0 18 of 18 and Class 1 40 of
+40; DS1 Class 0 7 of 7 and Class 1 17 of 17; rendered 23 of 23 at the default
+`M_MAGB` and 15, 22 at 12 and 16 at 11; and an unchanged inspection table,
+whose three Annex H Part 2 rejections lie outside these claims. Every
+record keeps its verdict, peak error and MSE. Only DS0 Class 0 P0.03, P0.07
+and P0.15 change route, from `ht-roi-window` to `general-part1`, each at
+peak/MSE 0/0. With `--caller-owned-output`, DS0 Class 0 qualifies 18 of 18,
+and those three points decode into caller-owned planes equal to the owned
+decode.
 
 ### P0.06 ROI reconstruction
 

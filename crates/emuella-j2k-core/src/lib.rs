@@ -29,8 +29,6 @@ use emuella_j2k_container as container;
 mod general_presentation;
 #[cfg(feature = "std")]
 mod ht_high_component;
-#[cfg(feature = "std")]
-mod ht_roi;
 mod jp2_presentation;
 mod native_planes;
 mod restricted_icc;
@@ -1439,20 +1437,6 @@ mod htj2k_reduced_component_tests {
     /// image that [`decode_partial`] returns.
     #[test]
     fn each_bounded_ht_partial_route_names_itself() {
-        let window = |bytes: Vec<u8>| {
-            let request = PartialDecodeOptions {
-                region: Some(Region {
-                    x: 3,
-                    y: 5,
-                    width: 17,
-                    height: 19,
-                }),
-                components: ComponentSelection::Indices(vec![0]),
-                target_layout: ComponentLayout::Planar,
-                ..PartialDecodeOptions::default()
-            };
-            (bytes, request)
-        };
         let reduced = |bytes: Vec<u8>, discard_levels| {
             let request = PartialDecodeOptions {
                 resolution: ResolutionLevel::Reduced { discard_levels },
@@ -1461,17 +1445,6 @@ mod htj2k_reduced_component_tests {
             (bytes, request)
         };
         let cases = [
-            (
-                window(codestream::encode_htj2k_tile_window_test_fixture(3, false).unwrap()),
-                DecodeRoute::HtRoiWindow,
-            ),
-            (
-                window(
-                    codestream::encode_htj2k_roi_window_test_fixture(259, 263, 4, true, 7, 4)
-                        .unwrap(),
-                ),
-                DecodeRoute::HtRoiWindow,
-            ),
             (
                 reduced(
                     codestream::encode_htj2k_reduced_roi_test_fixture(65, 97).unwrap(),
@@ -2884,7 +2857,7 @@ mod htj2k_reduced_component_tests {
         ];
         // Requests each HT partial route describes, in the order
         // htj2k_partial_target_info tries them.
-        let mut described = [0_usize; 4];
+        let mut described = [0_usize; 3];
         let mut failures = Vec::new();
         for (name, input) in &inputs {
             for region in [
@@ -2914,7 +2887,6 @@ mod htj2k_reduced_component_tests {
                             };
                             options.component_domain = domain;
                             let routes = [
-                                ht_roi::prepare(input, &options).is_ok_and(|route| route.is_some()),
                                 prepare_lossy_ht_spatial_region_target(input, &options)
                                     .is_ok_and(|route| route.is_some()),
                                 prepare_htj2k_reduced_component_target(input, &options)
@@ -11655,9 +11627,6 @@ fn decode_partial_ht_routes(
     input: &[u8],
     options: &PartialDecodeOptions,
 ) -> Result<Option<(Image, DecodeRoute)>> {
-    if let Some(image) = ht_roi::decode(input, options)? {
-        return Ok(Some((image, DecodeRoute::HtRoiWindow)));
-    }
     if let Some(image) = decode_owned_lossy_ht_spatial_region(input, options)? {
         return Ok(Some((image, DecodeRoute::HtLossyPartial)));
     }
@@ -12583,9 +12552,6 @@ fn htj2k_partial_component_info(
     input: &[u8],
     options: &PartialDecodeOptions,
 ) -> Result<Option<Vec<ComponentInfo>>> {
-    if let Some((_, _, component_info)) = ht_roi::prepare(input, options)? {
-        return Ok(Some(component_info));
-    }
     if let Some((_, _, component_info)) = prepare_lossy_ht_spatial_region_target(input, options)? {
         return Ok(Some(component_info));
     }
@@ -18668,9 +18634,6 @@ fn htj2k_partial_target_info(
     input: &[u8],
     options: &PartialDecodeOptions,
 ) -> Result<Option<ImageInfo>> {
-    if let Some((_, info, _)) = ht_roi::prepare(input, options)? {
-        return Ok(Some(info));
-    }
     if let Some((_, info, _)) = prepare_lossy_ht_spatial_region_target(input, options)? {
         return Ok(Some(info));
     }
@@ -24557,6 +24520,8 @@ mod ht_lossy_public_tests;
 #[cfg(all(test, feature = "std"))]
 mod ht_lossy_tests;
 #[cfg(all(test, feature = "std"))]
+mod ht_window_tests;
+#[cfg(all(test, feature = "std"))]
 mod htj2k_workspace_fallback_tests;
 #[cfg(all(test, feature = "std"))]
 mod route_parity_tests;
@@ -27628,7 +27593,6 @@ mod general_part1_tests {
     #[test]
     fn general_ht_decode_matches_native_ht_routes() {
         let fixtures = [
-            codestream::encode_htj2k_tile_window_test_fixture(3, false).unwrap(),
             codestream::encode_htj2k_six_level_reduced_component_test_fixture(65, 97).unwrap(),
             codestream::encode_htj2k_scalar_derived_reduced_component_test_fixture(65, 97).unwrap(),
             codestream::encode_htj2k_heterogeneous_reduced_component_test_fixture(65, 97).unwrap(),

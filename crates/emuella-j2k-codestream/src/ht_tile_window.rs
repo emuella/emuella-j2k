@@ -1,4 +1,6 @@
-//! Bounded HT tile-scoped progression and native component-zero windows.
+//! Packet validation of the bounded HT tile-progression envelope, which
+//! reports SINGLEHT contradictions in its packets as invalid signalling.
+//! Windows of these codestreams decode on the general Part 1 path.
 //!
 //! Project-authored from ISO/IEC 15444-1:2024 A.6.6 and B.12.3, physical
 //! pages 54–55 and 99, retrieval 34e5d1639b9f121807e620c001893ca9d2c8f977.
@@ -157,23 +159,18 @@ fn schedule(input: &[u8], c: &Codestream, tile: TileRect) -> Result<()> {
     Ok(())
 }
 
-struct Selected {
-    codestream: Codestream,
-    contributions: Vec<PacketCodeBlockContribution>,
-    tile: TileRect,
-}
-
-/// Validate every tile, retaining only selected packet state. Native-only
-/// declines cannot conceal a later SINGLEHT contradiction or malformed packet.
-fn walk(input: &[u8], c: &Codestream) -> Result<Selected> {
+/// Validate every tile's packets. A tile outside the progression schedule or
+/// the native packet mechanisms is reported only after every other tile has
+/// been walked, so it cannot conceal a later SINGLEHT contradiction or
+/// malformed packet.
+fn walk(input: &[u8], c: &Codestream) -> Result<()> {
     if input.len() > 64 * 1024 * 1024 || !envelope(c) {
         return Err(outside(
-            "HT tile window exceeds its bounded header/resource envelope",
+            "HT tile progression exceeds its bounded header/resource envelope",
         ));
     }
     let scopes = tile_scopes(c)?;
     let rects = tile_rects(c)?;
-    let mut selected = None;
     let mut decline = None;
     for (scope, tile) in scopes.into_iter().zip(rects) {
         if let Err(e) = schedule(input, &scope, tile) {
@@ -207,24 +204,12 @@ fn walk(input: &[u8], c: &Codestream) -> Result<Selected> {
         if let Err(d) = classify_htonly_native_packet_mechanisms(&packets.contributions) {
             decline.get_or_insert_with(|| outside(d.detail));
         }
-        if tile.tile_index == 0 {
-            selected = Some(Selected {
-                codestream: scope,
-                tile,
-                contributions: packets
-                    .contributions
-                    .into_iter()
-                    .filter(|p| p.component_index == 0)
-                    .collect(),
-            });
-        }
     }
-    if let Some(e) = decline {
-        return Err(e);
-    }
-    selected.ok_or(CodestreamError::SizeOverflow)
+    decline.map_or(Ok(()), Err)
 }
 
+/// Report a SINGLEHT contradiction in the packets of a codestream within the
+/// tile-progression envelope as invalid CAP signalling.
 pub(super) fn validate_signalling(input: &[u8], c: &Codestream) -> Result<()> {
     if c.capability
         .as_ref()
@@ -245,151 +230,6 @@ pub(super) fn validate_signalling(input: &[u8], c: &Codestream) -> Result<()> {
         return Err(e);
     }
     Ok(())
-}
-
-/// Prepared raw native window. All tiles are packet-validated; only component
-/// zero of tile zero is reconstructed, without inverse colour transformation.
-#[cfg(feature = "std")]
-pub struct PreparedHtj2kTileWindowDecode<'a> {
-    input: &'a [u8],
-    selected: Selected,
-    region: TileRegionRequest,
-    candidate: HtCodestreamDecodeCandidate,
-    transfer: HtReversibleCodeBlockTransfer,
-}
-
-#[cfg(feature = "std")]
-impl PreparedHtj2kTileWindowDecode<'_> {
-    pub fn bits_per_sample(&self) -> u8 {
-        self.selected.codestream.siz.components[0].bits_per_sample
-    }
-    pub fn signed(&self) -> bool {
-        self.selected.codestream.siz.components[0].signed
-    }
-}
-
-#[cfg(feature = "std")]
-pub fn prepare_htj2k_tile_window_decode(
-    input: &[u8],
-    region: TileRegionRequest,
-) -> Result<Option<PreparedHtj2kTileWindowDecode<'_>>> {
-    let c = parse(input)?;
-    if !envelope(&c) {
-        return Ok(None);
-    }
-    let cap = c
-        .capability
-        .as_ref()
-        .and_then(|p| p.part15)
-        .ok_or(CodestreamError::SizeOverflow)?;
-    if cap.code_block_mode != Part15CodeBlockMode::HtOnly {
-        return Err(outside("HT tile windows require HTONLY packet grammar"));
-    }
-    let selected = walk(input, &c)?;
-    if cap.code_block_mode != Part15CodeBlockMode::HtOnly || cap.cleanup_magnitude_bound > 18 {
-        return Err(outside(
-            "HT tile windows require HTONLY and cleanup magnitude at most eighteen",
-        ));
-    }
-    if region.width == 0
-        || region.height == 0
-        || region
-            .x
-            .checked_add(region.width)
-            .is_none_or(|n| n > selected.tile.width)
-        || region
-            .y
-            .checked_add(region.height)
-            .is_none_or(|n| n > selected.tile.height)
-    {
-        return Err(outside("HT native window must lie inside tile zero"));
-    }
-    let q = parse_component_quantization(input, &selected.codestream, 10)?;
-    if q.iter().any(|q| {
-        q.style != transform::QuantizationStyle::NoQuantization
-            || q.steps.iter().any(|s| {
-                s.exponent == 0
-                    || s.exponent
-                        .checked_add(q.guard_bits)
-                        .and_then(|n| n.checked_sub(1))
-                        .is_none_or(|n| n > 30)
-            })
-    }) {
-        return Err(outside(
-            "HT tile windows require bounded reversible quantisers",
-        ));
-    }
-    let q = &q[0];
-    let k_max = q.steps[0].exponent + q.guard_bits - 1;
-    let transfer = HtReversibleCodeBlockTransfer {
-        qcd_guard_bits: q.guard_bits,
-        qcd_exponent: q.steps[0].exponent,
-        k_max,
-        shift: 31 - k_max,
-    };
-    let mut state = ht_marker_state(&selected.codestream).ok_or(CodestreamError::SizeOverflow)?;
-    state.components = 1;
-    state.all_components_same_sample_format = true;
-    state.single_tile = true;
-    let marker_candidate =
-        ht::plan_decode_candidate(state).map_err(|d| outside(d.reason.message()))?;
-    let candidate = HtCodestreamDecodeCandidate {
-        marker_candidate,
-        tile_part: selected.codestream.tiles[0],
-    };
-    Ok(Some(PreparedHtj2kTileWindowDecode {
-        input,
-        selected,
-        region,
-        candidate,
-        transfer,
-    }))
-}
-
-#[cfg(feature = "std")]
-pub fn decode_prepared_htj2k_tile_window_owned(
-    p: &PreparedHtj2kTileWindowDecode<'_>,
-) -> Result<DecodedImage> {
-    let s = &p.selected;
-    // A small selected tile is materialised in memory for the existing HT
-    // numerical seam. Unselected tile bodies are never copied or decoded.
-    let payload = tile_payload_for_rect(p.input, &s.codestream, s.tile)?;
-    let (_, _, components) = decode_htj2k_lossless_decomp_components(
-        p.candidate,
-        &payload,
-        &s.contributions,
-        p.transfer,
-        &s.codestream,
-        s.codestream
-            .coding_style
-            .ok_or(CodestreamError::SizeOverflow)?,
-        s.tile,
-        Some(Htj2kReducedComponentDecodeRequest {
-            component_index: 0,
-            discard_levels: 0,
-        }),
-        None,
-        &mut HtCodestreamDecodeWorkspace::new(),
-    )?;
-    let bytes = usize::from(p.bits_per_sample().div_ceil(8));
-    let stride = p.region.width as usize * bytes;
-    let mut samples = alloc::vec![0; stride * p.region.height as usize];
-    copy_tile_intersection_to_region(
-        &mut samples,
-        stride,
-        bytes,
-        p.region,
-        s.tile,
-        p.region,
-        &components[0].samples,
-    )?;
-    Ok(DecodedImage {
-        width: p.region.width,
-        height: p.region.height,
-        bits_per_sample: p.bits_per_sample(),
-        signed: p.signed(),
-        components: alloc::vec![DecodedComponent { samples }],
-    })
 }
 
 /// Project-authored tile progression test support, not an application encoder.
@@ -568,6 +408,8 @@ fn fixture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ht_roi::tests::general_window;
+
     fn region() -> TileRegionRequest {
         TileRegionRequest {
             x: 3,
@@ -577,6 +419,8 @@ mod tests {
         }
     }
 
+    /// The general path reconstructs component zero of tile zero from the
+    /// authored coefficients, at each native format.
     #[test]
     fn tile_windows_reconstruct_authored_coefficients_across_native_formats() {
         for (side, bits, signed, layers, split, sop, eph) in [
@@ -586,10 +430,7 @@ mod tests {
             (128, 8, true, 8, 1, true, true),
         ] {
             let bytes = fixture(3, side, bits, signed, layers, split, sop, eph, false).unwrap();
-            let prepared = prepare_htj2k_tile_window_decode(&bytes, region())
-                .unwrap()
-                .unwrap();
-            let decoded = decode_prepared_htj2k_tile_window_owned(&prepared).unwrap();
+            let decoded = general_window(&bytes, region()).unwrap();
             let mut oracle = (0..side * side)
                 .map(|i| ((i * 7 + i / side) % 13) as i32 - 6)
                 .collect::<Vec<_>>();
@@ -621,26 +462,17 @@ mod tests {
             }
             assert_eq!(decoded.components[0].samples, expected);
             assert_eq!((decoded.bits_per_sample, decoded.signed), (bits, signed));
-            assert!(
-                prepared
-                    .selected
-                    .contributions
-                    .iter()
-                    .all(|p| p.component_index == 0)
-            );
         }
     }
 
     #[test]
-    fn tile_windows_bound_global_work_and_reject_large_grids_before_packets() {
+    fn tile_progression_validation_bounds_global_work_and_rejects_large_grids_before_packets() {
         for tiles in [1, 16, 256] {
             let layers = if tiles == 256 { 8 } else { 2 };
             let bytes = fixture(tiles, 32, 12, true, layers, 2, true, true, false).unwrap();
             PACKETS.with(|n| n.set(0));
             MARKERS.with(|n| n.set(0));
-            prepare_htj2k_tile_window_decode(&bytes, region())
-                .unwrap()
-                .unwrap();
+            walk(&bytes, &parse(&bytes).unwrap()).unwrap();
             PACKETS.with(|n| assert_eq!(n.get(), u64::from(tiles) * 12 * u64::from(layers)));
             MARKERS.with(|n| assert!(n.get() <= usize::from(tiles) * 10 + 10));
             let mut c = parse(&bytes).unwrap();
@@ -653,34 +485,27 @@ mod tests {
     }
 
     #[test]
-    fn tile_windows_validate_unselected_sets_before_native_declines() {
+    fn tile_progression_validation_reports_singleht_contradictions() {
         let bytes = encode_htj2k_tile_window_test_fixture(3, true).unwrap();
         for bound in [10, 11] {
             let mut bytes = bytes.clone();
             let cap = find_marker(&bytes, 0, Marker::Cap).unwrap();
             bytes[cap + 9] = bound;
-            for window in [region(), TileRegionRequest { x: 31, ..region() }] {
-                assert!(matches!(
-                    prepare_htj2k_tile_window_decode(&bytes, window),
-                    Err(CodestreamError::InvalidMarker {
-                        marker: Some(Marker::Cap),
-                        ..
-                    })
-                ));
-            }
-            validate_part15_packet_signalling(&bytes, &parse(&bytes).unwrap()).unwrap_err();
+            assert!(matches!(
+                validate_part15_packet_signalling(&bytes, &parse(&bytes).unwrap()),
+                Err(CodestreamError::InvalidMarker {
+                    marker: Some(Marker::Cap),
+                    ..
+                })
+            ));
             bytes[cap + 8] |= 0x20;
             validate_part15_packet_signalling(&bytes, &parse(&bytes).unwrap()).unwrap();
-            assert!(matches!(
-                prepare_htj2k_tile_window_decode(&bytes, region()),
-                Err(CodestreamError::Unsupported { .. })
-            ));
         }
         for sets in [false, true] {
             let mut input = encode_htj2k_tile_window_test_fixture(3, sets).unwrap();
             let q = find_marker(&input, 0, Marker::Qcd).unwrap();
             input[q + 5..q + 15].fill(30 << 3); // Thirty-one structural magnitude bits.
-            let result = prepare_htj2k_tile_window_decode(&input, region());
+            let result = validate_part15_packet_signalling(&input, &parse(&input).unwrap());
             if sets {
                 assert!(matches!(
                     result,
@@ -690,30 +515,31 @@ mod tests {
                     })
                 ));
             } else {
-                assert!(matches!(result, Err(CodestreamError::Unsupported { .. })));
+                assert!(result.is_ok());
             }
         }
     }
 
     #[test]
-    fn tile_windows_reject_late_packets_premature_volumes_and_neighbouring_headers() {
+    fn tile_progression_validation_rejects_late_packets_premature_volumes_and_neighbouring_headers()
+    {
         let bytes = encode_htj2k_tile_window_test_fixture(3, false).unwrap();
         let c = parse(&bytes).unwrap();
         let last = c.tiles.iter().find(|t| t.tile_index == 2).unwrap();
         let mut malformed = bytes.clone();
         malformed[last.payload_offset.unwrap() + last.payload_len.unwrap() - 1] = 0xff;
         assert!(matches!(
-            prepare_htj2k_tile_window_decode(&malformed, region()),
+            walk(&malformed, &parse(&malformed).unwrap()),
             Err(CodestreamError::InvalidMarker { .. })
         ));
         let first_poc = c.markers.iter().find(|m| m.marker == Marker::Poc).unwrap();
         let mut premature = bytes.clone();
         premature[first_poc.data_offset + 4] = 3;
-        assert!(prepare_htj2k_tile_window_decode(&premature, region()).is_err());
+        assert!(walk(&premature, &parse(&premature).unwrap()).is_err());
         let cap = c.markers.iter().find(|m| m.marker == Marker::Cap).unwrap();
         malformed[cap.data_offset + 5] = 11;
         assert!(matches!(
-            prepare_htj2k_tile_window_decode(&malformed, region()),
+            walk(&malformed, &parse(&malformed).unwrap()),
             Err(CodestreamError::InvalidMarker { .. })
         ));
 
@@ -735,20 +561,11 @@ mod tests {
             altered[cap.data_offset + 4] |= 0x10;
             altered.splice(first..first, marker);
             assert!(!envelope(&parse(&altered).unwrap()));
-            assert!(
-                prepare_htj2k_tile_window_decode(&altered, region())
-                    .unwrap()
-                    .is_none()
-            );
         }
         let cod = c.markers.iter().find(|m| m.marker == Marker::Cod).unwrap();
         let mut mct = bytes.clone();
         mct[cod.data_offset + 4] = 1;
-        assert!(
-            prepare_htj2k_tile_window_decode(&mct, region())
-                .unwrap()
-                .is_none()
-        );
+        assert!(!envelope(&parse(&mct).unwrap()));
         // Scope membership, not marker bytes alone, controls override admission.
         for marker in [Marker::Cod, Marker::Qcd] {
             let m = c.markers.iter().find(|m| m.marker == marker).unwrap();

@@ -126,6 +126,14 @@ def parse_args() -> argparse.Namespace:
         help="report deliberately unsupported coding modes without executing them",
     )
     parser.add_argument(
+        "--caller-owned-output",
+        action="store_true",
+        help=(
+            "decode output-window and reduced comparisons into caller-owned planes "
+            "with decode_partial_into, requiring them to equal decode_partial"
+        ),
+    )
+    parser.add_argument(
         "--general-only",
         action="store_true",
         help=(
@@ -142,6 +150,8 @@ def parse_args() -> argparse.Namespace:
     arguments = parser.parse_args()
     if arguments.testdata is None:
         parser.error("--testdata or EMUELLA_TESTDATA_ROOT is required")
+    if arguments.general_only and arguments.caller_owned_output:
+        parser.error("--general-only cannot be combined with --caller-owned-output")
     selectors = (arguments.derived_set, arguments.profile, arguments.compliance_class)
     if all(selector is None for selector in selectors):
         selectors = DEFAULT_SELECTION
@@ -453,7 +463,8 @@ def selected_cases(
 
 def run_derived_case(
     codec: Path, pack_root: Path, case: DerivedCase, capability: Capability,
-    timeout_seconds: float, *, general_only: bool = False
+    timeout_seconds: float, *, caller_owned_output: bool = False,
+    general_only: bool = False
 ) -> CaseOutcome:
     if case.coding_mode in capability.unsupported_coding_modes:
         return CaseOutcome(case, "not-applicable", "deliberately unsupported coding mode")
@@ -469,7 +480,12 @@ def run_derived_case(
     for comparison in case.comparison.alternatives:
         try:
             result = canary.run_case(
-                codec, pack_root, comparison, timeout_seconds, general_only=general_only
+                codec,
+                pack_root,
+                comparison,
+                timeout_seconds,
+                caller_owned_output=caller_owned_output,
+                general_only=general_only,
             )
         except canary.RunnerError as error:
             failures.append(f"{comparison.id}: {error}")
@@ -486,6 +502,8 @@ def run_derived_case(
 
 
 def print_outcome(result: CaseOutcome) -> None:
+    # The output location appears only when the run asked for caller-owned
+    # output, as in the canary's report.
     aggregates = [
         {
             "alternative": alternative,
@@ -496,6 +514,7 @@ def print_outcome(result: CaseOutcome) -> None:
             "peak_error_limit": aggregate.peak_error_limit,
             "mean_squared_error_limit": aggregate.mean_squared_error_limit,
             "passed": aggregate.passed,
+            **({"output": aggregate.output} if aggregate.output is not None else {}),
         }
         for alternative, aggregate in result.aggregates
     ]
@@ -551,6 +570,7 @@ def execute(arguments: argparse.Namespace) -> int:
                 case,
                 capability,
                 arguments.timeout_seconds,
+                caller_owned_output=arguments.caller_owned_output,
                 general_only=arguments.general_only,
             )
             for case in cases
