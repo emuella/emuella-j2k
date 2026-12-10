@@ -2974,7 +2974,7 @@ mod htj2k_reduced_component_tests {
 mod jp2_header_validation_tests {
     use super::*;
 
-    fn codestream(components: usize) -> Vec<u8> {
+    pub(super) fn codestream(components: usize) -> Vec<u8> {
         let samples = (0..15)
             .map(|index| u8::try_from(index * 13 + 7).unwrap())
             .collect::<Vec<_>>();
@@ -3033,7 +3033,7 @@ mod jp2_header_validation_tests {
         output
     }
 
-    fn wrap_jp2(
+    pub(super) fn wrap_jp2(
         codestream: &[u8],
         width: u32,
         height: u32,
@@ -3083,7 +3083,7 @@ mod jp2_header_validation_tests {
             - 4
     }
 
-    fn append_jp2_header_child(input: &mut Vec<u8>, child: Vec<u8>) {
+    pub(super) fn append_jp2_header_child(input: &mut Vec<u8>, child: Vec<u8>) {
         let jp2c = box_offset(input, container::boxes::CONTIGUOUS_CODESTREAM);
         let jp2h = box_offset(input, container::boxes::JP2_HEADER);
         let old_len = u32::from_be_bytes(input[jp2h..jp2h + 4].try_into().unwrap());
@@ -3092,7 +3092,7 @@ mod jp2_header_validation_tests {
         input.splice(jp2c..jp2c, child);
     }
 
-    fn set_first_colour(input: &mut [u8], method: u8, enumerated: Option<u32>) {
+    pub(super) fn set_first_colour(input: &mut [u8], method: u8, enumerated: Option<u32>) {
         let colr = box_offset(input, container::boxes::COLOR_SPECIFICATION);
         input[colr + 8] = method;
         if let Some(value) = enumerated {
@@ -3115,7 +3115,7 @@ mod jp2_header_validation_tests {
         output
     }
 
-    fn presentation_box(box_type: container::FourCc, contents: &[u8]) -> Vec<u8> {
+    pub(super) fn presentation_box(box_type: container::FourCc, contents: &[u8]) -> Vec<u8> {
         let mut output = Vec::new();
         container::write_box(&mut output, box_type, contents).unwrap();
         output
@@ -3178,7 +3178,13 @@ mod jp2_header_validation_tests {
         planes
     }
 
-    fn sycc_codestream(width: u32, height: u32, luma: &[u8], cb: &[u8], cr: &[u8]) -> Vec<u8> {
+    pub(super) fn sycc_codestream(
+        width: u32,
+        height: u32,
+        luma: &[u8],
+        cb: &[u8],
+        cr: &[u8],
+    ) -> Vec<u8> {
         codestream::encode_planar_u8_subsampled_no_decomp_test_fixture(
             width,
             height,
@@ -3331,7 +3337,9 @@ mod jp2_header_validation_tests {
         (info, buffers)
     }
 
-    fn high_precision_greyscale_codestream(bits_per_sample: u8) -> (Vec<u8>, Vec<u8>, Vec<u16>) {
+    pub(super) fn high_precision_greyscale_codestream(
+        bits_per_sample: u8,
+    ) -> (Vec<u8>, Vec<u8>, Vec<u16>) {
         assert!((9..=16).contains(&bits_per_sample));
         let midpoint = 1_u16 << (bits_per_sample - 1);
         let maximum = if bits_per_sample == 16 {
@@ -3380,13 +3388,13 @@ mod jp2_header_validation_tests {
         (codestream, expected, values)
     }
 
-    fn wrap_sycc_jp2(codestream: &[u8], width: u32, height: u32) -> Vec<u8> {
+    pub(super) fn wrap_sycc_jp2(codestream: &[u8], width: u32, height: u32) -> Vec<u8> {
         let mut jp2 = wrap_jp2(codestream, width, height, 3, 7, None);
         set_first_colour(&mut jp2, 1, Some(18));
         jp2
     }
 
-    fn insert_crg(codestream: &mut Vec<u8>, values: [u16; 6]) {
+    pub(super) fn insert_crg(codestream: &mut Vec<u8>, values: [u16; 6]) {
         let sot = marker_offset(codestream, codestream::Marker::Sot.code().to_be_bytes());
         let mut segment = codestream::Marker::Crg.code().to_be_bytes().to_vec();
         segment.extend_from_slice(&14_u16.to_be_bytes());
@@ -24550,6 +24558,8 @@ mod ht_lossy_public_tests;
 mod ht_lossy_tests;
 #[cfg(all(test, feature = "std"))]
 mod htj2k_workspace_fallback_tests;
+#[cfg(all(test, feature = "std"))]
+mod route_parity_tests;
 
 #[cfg(test)]
 mod general_part1_tests {
@@ -26103,7 +26113,7 @@ mod general_part1_tests {
     /// and tile zero split by tile POCs into resolutions 0 to 2 and 3, its
     /// second tile-part after every other tile. Only its structure follows
     /// the route; the samples are synthetic.
-    fn p0_07_shaped_fixture() -> Vec<u8> {
+    pub(super) fn p0_07_shaped_fixture() -> Vec<u8> {
         p0_07_shaped_fixture_with_transform(false)
     }
 
@@ -26186,7 +26196,7 @@ mod general_part1_tests {
     /// code-block is excluded, so every sample is zero. With
     /// `component_transform`, COD declares the reversible component
     /// transform, which the route does not admit.
-    fn p0_08_shaped_fixture(component_transform: bool) -> Vec<u8> {
+    pub(super) fn p0_08_shaped_fixture(component_transform: bool) -> Vec<u8> {
         fn segment(bytes: &mut Vec<u8>, marker: u16, payload: &[u8]) {
             bytes.extend_from_slice(&marker.to_be_bytes());
             bytes.extend_from_slice(&u16::try_from(payload.len() + 2).unwrap().to_be_bytes());
@@ -26302,7 +26312,7 @@ mod general_part1_tests {
     }
 
     /// The P0.08 route's request: component zero at five discarded levels.
-    fn p0_08_request() -> PartialDecodeOptions {
+    pub(super) fn p0_08_request() -> PartialDecodeOptions {
         PartialDecodeOptions {
             resolution: ResolutionLevel::Reduced { discard_levels: 5 },
             components: ComponentSelection::Indices(vec![0]),
