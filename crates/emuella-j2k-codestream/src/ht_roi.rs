@@ -1,4 +1,7 @@
-//! HT-owned native ROI admission and coefficient restoration.
+//! The bounded HT ROI packet envelope and its Maxshift resolution, under
+//! which packet validation reports SINGLEHT contradictions as invalid
+//! signalling. Windows of these codestreams decode on the general Part 1
+//! path.
 //!
 //! Project-authored from ISO/IEC 15444-1:2024 A.6.3, A.6.6, B.12.3 and H.1
 //! (physical pages 51–52, 54–55, 99 and 156), retrieval
@@ -7,11 +10,6 @@
 //! implementation material are used. This module does not grant Part 1 routes.
 
 use super::*;
-
-#[cfg(test)]
-std::thread_local! {
-    static STRUCTURAL_VALIDATION_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
 
 pub(super) fn envelope(c: &Codestream) -> bool {
     c.kind == CodestreamKind::Htj2k
@@ -164,208 +162,6 @@ pub(super) fn resolve_maxshift(input: &[u8], c: &Codestream) -> Result<BoundedTi
     }
     validate_bounded_informational_crg(input, c)?;
     Ok(assignment)
-}
-
-/// An independently admitted full-resolution window inside native tile zero.
-/// All tiles' packets have been validated; only tile zero is reconstructed.
-#[cfg(feature = "std")]
-pub struct PreparedHtj2kRoiWindowDecode<'a> {
-    codestream: Codestream,
-    candidate: HtCodestreamDecodeCandidate,
-    payload: &'a [u8],
-    contributions: Vec<PacketCodeBlockContribution>,
-    tile: TileRect,
-    region: TileRegionRequest,
-    transfer: HtReversibleCodeBlockTransfer,
-    maxshift: u8,
-}
-
-#[cfg(feature = "std")]
-impl PreparedHtj2kRoiWindowDecode<'_> {
-    pub fn bits_per_sample(&self) -> u8 {
-        self.codestream.siz.components[0].bits_per_sample
-    }
-    pub fn signed(&self) -> bool {
-        self.codestream.siz.components[0].signed
-    }
-    pub fn region(&self) -> TileRegionRequest {
-        self.region
-    }
-}
-
-/// Prepare planar component-zero output at full resolution, confined to the
-/// first tile of the bounded one-level HT ROI profile. Non-HT inputs return
-/// `None`; incompatible HT profiles remain unsupported. No pixels are exposed.
-#[cfg(feature = "std")]
-pub fn prepare_htj2k_roi_window_decode(
-    input: &[u8],
-    region: TileRegionRequest,
-) -> Result<Option<PreparedHtj2kRoiWindowDecode<'_>>> {
-    let codestream = parse(input)?;
-    if codestream.kind != CodestreamKind::Htj2k
-        || !codestream.markers.iter().any(|m| m.marker == Marker::Rgn)
-    {
-        return Ok(None);
-    }
-    // Resolve the bounded tile/component/style resource envelope before any
-    // structural packet walk. It must not enumerate unsupported large grids.
-    let roi = resolve_maxshift(input, &codestream)?;
-    // Within that envelope, contradictory SINGLEHT signalling is invalid even
-    // when the requested window or native coefficient bounds are unsupported.
-    #[cfg(test)]
-    STRUCTURAL_VALIDATION_CALLS.with(|calls| calls.set(calls.get() + 1));
-    validate_part15_packet_signalling(input, &codestream)?;
-    let part15 = codestream
-        .capability
-        .as_ref()
-        .and_then(|cap| cap.part15)
-        .ok_or(CodestreamError::SizeOverflow)?;
-    if part15.code_block_mode != Part15CodeBlockMode::HtOnly || part15.cleanup_magnitude_bound > 18
-    {
-        return Err(outside(
-            Marker::Cap,
-            "HT ROI requires HTONLY and cleanup magnitude bound at most eighteen",
-        ));
-    }
-    let tiles = tile_rects(&codestream)?;
-    let tile = *tiles.first().ok_or(CodestreamError::SizeOverflow)?;
-    if region.width == 0
-        || region.height == 0
-        || region
-            .x
-            .checked_add(region.width)
-            .is_none_or(|end| end > tile.width)
-        || region
-            .y
-            .checked_add(region.height)
-            .is_none_or(|end| end > tile.height)
-    {
-        return Err(outside(
-            Marker::Siz,
-            "HT ROI window must lie inside native tile zero",
-        ));
-    }
-    let quantization = parse_component_quantization(input, &codestream, 4)?;
-    let q = &quantization[0];
-    if q.style != transform::QuantizationStyle::NoQuantization
-        || q.steps.iter().any(|step| {
-            step.exponent == 0
-                || step.exponent.checked_add(roi.shift).is_none_or(|e| e > 29)
-                || step
-                    .exponent
-                    .checked_add(q.guard_bits)
-                    .and_then(|v| v.checked_sub(1))
-                    .and_then(|v| v.checked_add(roi.shift))
-                    .is_none_or(|bits| bits > 30)
-        })
-    {
-        return Err(outside(
-            Marker::Qcc,
-            "HT ROI quantisation and shift exceed the bounded coefficient store",
-        ));
-    }
-    let exponent = q.steps[0].exponent;
-    let k_max = exponent + q.guard_bits - 1;
-    let transfer = HtReversibleCodeBlockTransfer {
-        qcd_guard_bits: q.guard_bits,
-        qcd_exponent: exponent,
-        k_max,
-        shift: 31 - k_max,
-    };
-    let mut selected = None;
-    for rect in tiles {
-        let part = codestream
-            .tiles
-            .iter()
-            .find(|part| part.tile_index == rect.tile_index)
-            .ok_or(CodestreamError::SizeOverflow)?;
-        let payload = tile_payload(input, part)?;
-        let contributions = parse_default_precinct_packets_from_source_with_ht_retention(
-            input,
-            &codestream,
-            rect,
-            &ContiguousPacketSource { bytes: payload },
-            None,
-            None,
-            None,
-            PacketOrganisationConfig::HT_ROI_WINDOW,
-            None,
-            HtCodingSetRetention::NativeAdmission,
-        )?
-        .contributions;
-        classify_htonly_native_packet_mechanisms(&contributions)
-            .map_err(|d| unsupported(None, None, d.construct, d.detail))?;
-        if rect.tile_index == 0 {
-            selected = Some((payload, contributions));
-        }
-    }
-    let mut state = ht_marker_state(&codestream).ok_or(CodestreamError::SizeOverflow)?;
-    // Packet topology, progression and native output are independently owned
-    // here; the block candidate receives only the admitted coefficient layout.
-    state.precincts_declared = false;
-    let marker_candidate = ht::plan_decode_candidate_for_native_roi(state)
-        .map_err(|c| outside(Marker::Cod, c.reason.message()))?;
-    let candidate = HtCodestreamDecodeCandidate {
-        marker_candidate,
-        tile_part: codestream.tiles[0],
-    };
-    let (payload, contributions) = selected.ok_or(CodestreamError::SizeOverflow)?;
-    Ok(Some(PreparedHtj2kRoiWindowDecode {
-        codestream,
-        candidate,
-        payload,
-        contributions,
-        tile,
-        region,
-        transfer,
-        maxshift: roi.shift,
-    }))
-}
-
-/// Execute a prepared native window privately before any caller publication.
-#[cfg(feature = "std")]
-pub fn decode_prepared_htj2k_roi_window_owned(
-    prepared: &PreparedHtj2kRoiWindowDecode<'_>,
-) -> Result<DecodedImage> {
-    let mut workspace = HtCodestreamDecodeWorkspace::new();
-    let (_, _, components) = decode_htj2k_lossless_decomp_components(
-        prepared.candidate,
-        prepared.payload,
-        &prepared.contributions,
-        prepared.transfer,
-        &prepared.codestream,
-        prepared
-            .codestream
-            .coding_style
-            .ok_or(CodestreamError::SizeOverflow)?,
-        prepared.tile,
-        None,
-        Some(prepared.maxshift),
-        &mut workspace,
-    )?;
-    let bytes_per_sample = usize::from(prepared.bits_per_sample().div_ceil(8));
-    let stride = prepared.region.width as usize * bytes_per_sample;
-    let mut samples = Vec::new();
-    samples
-        .try_reserve_exact(stride * prepared.region.height as usize)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
-    samples.resize(stride * prepared.region.height as usize, 0);
-    copy_tile_intersection_to_region(
-        &mut samples,
-        stride,
-        bytes_per_sample,
-        prepared.region,
-        prepared.tile,
-        prepared.region,
-        &components[0].samples,
-    )?;
-    Ok(DecodedImage {
-        width: prepared.region.width,
-        height: prepared.region.height,
-        bits_per_sample: prepared.bits_per_sample(),
-        signed: prepared.signed(),
-        components: alloc::vec![DecodedComponent { samples }],
-    })
 }
 
 /// Generate coefficient-domain ROI evidence without external source samples.
@@ -571,8 +367,28 @@ fn fixture(
 }
 
 #[cfg(all(test, feature = "std"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The general Part 1 decode of the component-zero window `r` at full
+    /// resolution, in the codestream domain.
+    pub(crate) fn general_window(input: &[u8], r: TileRegionRequest) -> Result<DecodedImage> {
+        let c = parse(input)?;
+        let admission = plan_general_part1_codestream(input, &c)?;
+        decode_general_part1_request(
+            input,
+            &c,
+            &admission,
+            GeneralPart1Request {
+                components: Some(&[0]),
+                before_component_transform: true,
+                region: Some(ReferenceGridRect::from_origin_and_size(
+                    r.x, r.y, r.width, r.height,
+                )?),
+                ..GeneralPart1Request::default()
+            },
+        )
+    }
 
     fn region(w: u32, h: u32) -> TileRegionRequest {
         TileRegionRequest {
@@ -583,6 +399,9 @@ mod tests {
         }
     }
 
+    /// The general path restores the authored ROI coefficients of tile zero
+    /// for each Maxshift, precision and signedness, in whole-tile and
+    /// cropped windows.
     #[test]
     fn ht_roi_restores_signed_thresholds_and_native_windows() {
         for shift in [1, 3, 7, 15] {
@@ -595,24 +414,14 @@ mod tests {
                         let (bytes, mut expected) =
                             fixture(w, h, bits, signed, shift, parts, layers, block, sop, eph)
                                 .unwrap_or_else(|error| panic!("fixture {w}x{h} bits={bits} signed={signed} shift={shift}: {error:?}"));
+                        assert_eq!(
+                            resolve_maxshift(&bytes, &parse(&bytes).unwrap())
+                                .unwrap()
+                                .shift,
+                            shift
+                        );
                         let tw = w.min(128);
                         let th = h.min(128);
-                        let prepared = prepare_htj2k_roi_window_decode(&bytes, region(tw, th))
-                            .unwrap()
-                            .unwrap();
-                        assert_eq!(prepared.maxshift, shift);
-                        if bits < 8 {
-                            let mut state = ht_marker_state(&prepared.codestream).unwrap();
-                            state.precincts_declared = false;
-                            assert_eq!(
-                                ht::plan_decode_candidate(state).unwrap_err().reason,
-                                ht::HtUnsupportedReason::SamplePrecision
-                            );
-                        }
-                        assert_eq!(
-                            prepared.candidate.marker_candidate.sample_precision_bits(),
-                            bits
-                        );
                         inverse_reversible_5_3_levels_with_scratch(
                             &mut expected,
                             tw as usize,
@@ -624,12 +433,13 @@ mod tests {
                         .unwrap();
                         let expected =
                             component_sample_slice_to_bytes(bits, signed, &expected).unwrap();
-                        let decoded = decode_prepared_htj2k_roi_window_owned(&prepared).unwrap();
+                        let decoded = general_window(&bytes, region(tw, th)).unwrap();
                         assert_eq!(
                             decoded.components[0].samples, expected,
                             "shift={shift} bits={bits} signed={signed}"
                         );
-                        let cropped = prepare_htj2k_roi_window_decode(
+                        assert_eq!((decoded.bits_per_sample, decoded.signed), (bits, signed));
+                        let decoded = general_window(
                             &bytes,
                             TileRegionRequest {
                                 x: 3,
@@ -638,9 +448,7 @@ mod tests {
                                 height: 9,
                             },
                         )
-                        .unwrap()
                         .unwrap();
-                        let decoded = decode_prepared_htj2k_roi_window_owned(&cropped).unwrap();
                         let b = usize::from(bits.div_ceil(8));
                         let oracle = (5..14)
                             .flat_map(|y| {
@@ -680,15 +488,12 @@ mod tests {
         }
     }
 
+    /// The general path's tile-zero window is unchanged by the guard bits
+    /// and by the native tile axes.
     #[test]
     fn ht_roi_resolves_guard_alignment_and_small_native_tile_axes() {
         let (bytes, _) = fixture(17, 29, 12, true, 7, 1, 3, 32, true, false).unwrap();
-        let original = decode_prepared_htj2k_roi_window_owned(
-            &prepare_htj2k_roi_window_decode(&bytes, region(17, 29))
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
+        let original = general_window(&bytes, region(17, 29)).unwrap();
         let qcc = find_marker(&bytes, 0, Marker::Qcc).unwrap();
         let siz = find_marker(&bytes, 0, Marker::Siz).unwrap();
         for guard in [1, 2, 3] {
@@ -698,19 +503,13 @@ mod tests {
                 changed[qcc + 6..qcc + 10].fill((6 - guard) << 3);
                 changed[siz + 22..siz + 26].copy_from_slice(&width.to_be_bytes());
                 changed[siz + 26..siz + 30].copy_from_slice(&height.to_be_bytes());
-                let prepared = prepare_htj2k_roi_window_decode(&changed, region(17, 29))
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(
-                    decode_prepared_htj2k_roi_window_owned(&prepared).unwrap(),
-                    original
-                );
+                assert_eq!(general_window(&changed, region(17, 29)).unwrap(), original);
             }
         }
     }
 
     #[test]
-    fn ht_roi_singleht_contradictions_remain_invalid_before_admission() {
+    fn ht_roi_singleht_contradictions_remain_invalid() {
         let mut bytes = encode_htj2k_one_decomp_two_layer_multiple_set_test_fixture().unwrap();
         let siz = find_marker(&bytes, 0, Marker::Siz).unwrap();
         bytes[siz + 22..siz + 26].copy_from_slice(&128_u32.to_be_bytes());
@@ -748,137 +547,17 @@ mod tests {
                 ..
             })
         ));
-        assert!(matches!(
-            prepare_htj2k_roi_window_decode(&bytes, region(8, 8)),
-            Err(CodestreamError::InvalidMarker {
-                marker: Some(Marker::Cap),
-                ..
-            })
-        ));
         bytes[cap + 8] = 0x38;
         assert!(validate_part15_packet_signalling(&bytes, &parse(&bytes).unwrap()).is_ok());
-        assert!(matches!(
-            prepare_htj2k_roi_window_decode(&bytes, region(8, 8)),
-            Err(CodestreamError::Unsupported {
-                construct: UnsupportedConstruct::HtBlockDecode,
-                ..
-            })
-        ));
     }
 
+    /// The largest admitted grid is still one visit per packet, with at most
+    /// one retained HT set per code-block.
     #[test]
-    fn ht_roi_resource_preflight_precedes_structural_packet_walking() {
-        let (bytes, _) = fixture(8, 8, 4, true, 7, 1, 8, 64, false, false).unwrap();
-        STRUCTURAL_VALIDATION_CALLS.with(|calls| calls.set(0));
-        prepare_htj2k_roi_window_decode(&bytes, region(8, 8)).unwrap();
-        STRUCTURAL_VALIDATION_CALLS.with(|calls| assert_eq!(calls.get(), 1));
-
-        // Structurally legal, tiny empty tile parts make a large unsupported
-        // grid without a large image allocation. Reject before packet walking,
-        // not after the shared walk's per-tile source lookup work.
-        let sot = find_marker(&bytes, 0, Marker::Sot).unwrap();
-        for count in [65_u16, 256, 1024] {
-            let mut oversized = bytes[..sot].to_vec();
-            let siz = find_marker(&oversized, 0, Marker::Siz).unwrap();
-            oversized[siz + 6..siz + 10].copy_from_slice(&(128 * u32::from(count)).to_be_bytes());
-            for index in 0..count {
-                oversized.extend_from_slice(&[0xff, 0x90, 0, 10]);
-                oversized.extend_from_slice(&index.to_be_bytes());
-                oversized.extend_from_slice(&(if index == 0 { 21_u32 } else { 14 }).to_be_bytes());
-                oversized.extend_from_slice(&[0, 1]);
-                if index == 0 {
-                    oversized.extend_from_slice(&[0xff, 0x5e, 0, 5, 0, 0, 7]);
-                }
-                oversized.extend_from_slice(&[0xff, 0x93]);
-            }
-            oversized.extend_from_slice(&[0xff, 0xd9]);
-            assert_eq!(parse(&oversized).unwrap().tiles.len(), usize::from(count));
-            STRUCTURAL_VALIDATION_CALLS.with(|calls| calls.set(0));
-            assert!(matches!(
-                prepare_htj2k_roi_window_decode(&oversized, region(8, 8)),
-                Err(CodestreamError::Unsupported {
-                    construct: UnsupportedConstruct::HtBlockDecode,
-                    ..
-                })
-            ));
-            STRUCTURAL_VALIDATION_CALLS.with(|calls| assert_eq!(calls.get(), 0));
-        }
-    }
-
-    #[test]
-    fn ht_roi_validates_all_packets_headers_and_resource_boundaries() {
-        let (bytes, _) = fixture(259, 263, 4, true, 7, 4, 8, 32, true, true).unwrap();
-        let c = parse(&bytes).unwrap();
-        let at = |kind| c.markers.iter().find(|m| m.marker == kind).unwrap().offset;
-        let mut rejected = Vec::new();
-        for (offset, value) in [
-            (at(Marker::Rgn) + 4, 1),
-            (at(Marker::Rgn) + 5, 1),
-            (at(Marker::Rgn) + 6, 0),
-            (at(Marker::Rgn) + 6, 16),
-            (at(Marker::Rgn) + 6, 38),
-            (at(Marker::Cod) + 5, 4),
-            (at(Marker::Cod) + 9, 2),
-            (at(Marker::Cod) + 13, 0),
-            (at(Marker::Cod) + 14, 0x66),
-            (at(Marker::Poc) + 10, 1),
-            (at(Marker::Poc) + 8, 1),
-            (at(Marker::Qcc) + 6, 31 << 3),
-            (at(Marker::Cap) + 8, 0x08),
-            (at(Marker::Cap) + 9, 11),
-            (at(Marker::Siz) + 41, 2),
-            (at(Marker::Crg) + 3, 5),
-        ] {
-            let mut changed = bytes.clone();
-            changed[offset] = value;
-            rejected.push(changed);
-        }
-        // Late unselected packet syntax must be validated before output geometry.
-        let last = c
-            .tiles
-            .iter()
-            .rfind(|part| part.tile_part_index == 0)
-            .unwrap();
-        let mut late = bytes.clone();
-        let end = last.payload_offset.unwrap() + last.payload_len.unwrap();
-        late[end - 1] = 0xff;
-        rejected.push(late);
-        // Non-empty trailing payload does not silently become a supported part.
-        let trailing = c.tiles[1];
-        let start = trailing.payload_offset.unwrap();
-        let sot = c
-            .markers
-            .iter()
-            .filter(|m| m.marker == Marker::Sot)
-            .nth(1)
-            .unwrap()
-            .offset;
-        let mut part = bytes.clone();
-        part.splice(start..start, [0]);
-        part[sot + 6..sot + 10].copy_from_slice(&15_u32.to_be_bytes());
-        rejected.push(part);
-        let mut oversized = bytes.clone();
-        oversized[at(Marker::Siz) + 6..at(Marker::Siz) + 10]
-            .copy_from_slice(&u32::MAX.to_be_bytes());
-        rejected.push(oversized);
-        for input in rejected {
-            assert!(prepare_htj2k_roi_window_decode(&input, region(128, 128)).is_err());
-        }
-        for r in [
-            region(0, 1),
-            region(129, 1),
-            TileRegionRequest {
-                x: u32::MAX,
-                y: 0,
-                width: 2,
-                height: 1,
-            },
-        ] {
-            assert!(prepare_htj2k_roi_window_decode(&bytes, r).is_err());
-        }
-        // The entire largest admitted grid is still one visit per packet.
+    fn ht_roi_packet_walk_visits_each_packet_of_the_largest_grid_once() {
         let (many, _) = fixture(1024, 1024, 4, true, 7, 4, 8, 64, true, true).unwrap();
         let c = parse(&many).unwrap();
+        assert!(envelope(&c));
         let mut packets = 0;
         for rect in tile_rects(&c).unwrap() {
             let p = c
@@ -909,6 +588,5 @@ mod tests {
             );
         }
         assert_eq!(packets, 64 * 2 * 8);
-        assert!(prepare_htj2k_roi_window_decode(&many, region(128, 128)).is_ok());
     }
 }

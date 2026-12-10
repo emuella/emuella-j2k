@@ -79,19 +79,9 @@ pub use ht_reduced_roi::encode_htj2k_reduced_roi_test_fixture;
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
 pub use ht_roi::encode_htj2k_roi_window_test_fixture;
-#[cfg(feature = "std")]
-pub use ht_roi::{
-    PreparedHtj2kRoiWindowDecode, decode_prepared_htj2k_roi_window_owned,
-    prepare_htj2k_roi_window_decode,
-};
 #[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
 #[doc(hidden)]
 pub use ht_tile_window::encode_htj2k_tile_window_test_fixture;
-#[cfg(feature = "std")]
-pub use ht_tile_window::{
-    PreparedHtj2kTileWindowDecode, decode_prepared_htj2k_tile_window_owned,
-    prepare_htj2k_tile_window_decode,
-};
 #[cfg(feature = "std")]
 mod openjph_transfer;
 pub mod source;
@@ -54208,7 +54198,6 @@ pub fn decode_htj2k_lossless_owned_with_workspace(
             coding_style,
             tile_rect,
             None,
-            None,
             workspace,
         )?;
         let first_component = codestream
@@ -54478,7 +54467,6 @@ pub fn decode_prepared_htj2k_native_component_grid_owned_with_workspace(
                 component_index: 0,
                 discard_levels: 0,
             }),
-            None,
             workspace,
         )?;
         stitch_tile_sample_plane(
@@ -55756,7 +55744,6 @@ pub fn decode_prepared_htj2k_reduced_component_owned_with_workspace(
                 prepared.coding_style,
                 prepared.tile_rect,
                 Some(prepared.request),
-                None,
                 workspace,
             )?
         }
@@ -57639,7 +57626,6 @@ fn decode_htj2k_lossless_decomp_components(
     coding_style: CodingStyleMarker,
     tile_rect: TileRect,
     reduced_request: Option<Htj2kReducedComponentDecodeRequest>,
-    maxshift: Option<u8>,
     workspace: &mut HtCodestreamDecodeWorkspace,
 ) -> Result<(u32, u32, Vec<DecodedComponent>)> {
     let (retained_resolution, output_width, output_height, plane_len) =
@@ -57828,12 +57814,6 @@ fn decode_htj2k_lossless_decomp_components(
         })?;
     transform_scratch.resize(transform_scratch_len, 0_i32);
     for plane in planes.iter_mut() {
-        if let Some(shift) = maxshift {
-            // HT placement has restored the ROI-extended integer magnitude
-            // domain. Realign ROI magnitudes before inverse wavelet synthesis;
-            // background magnitudes and coefficient signs remain unchanged.
-            realign_bounded_maxshift_coefficients(plane, shift)?;
-        }
         inverse_reversible_5_3_levels_with_scratch(
             plane,
             stride,

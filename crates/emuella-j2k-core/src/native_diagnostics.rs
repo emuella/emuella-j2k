@@ -50,8 +50,6 @@ pub enum DecodeRoute {
     Part1P0_10SubsampledReversibleMct,
     /// The owned Part 1 and HTJ2K baseline profiles.
     OwnedBaseline,
-    /// The native HTJ2K ROI and tile windows.
-    HtRoiWindow,
     /// The native lossy HTJ2K unsigned 16-bit greyscale spatial and reduced
     /// partial routes.
     HtLossyPartial,
@@ -109,7 +107,6 @@ impl DecodeRoute {
             Self::Part1P0_13HighComponentProgression => "part1-p0-13-high-component-progression",
             Self::Part1P0_10SubsampledReversibleMct => "part1-p0-10-subsampled-reversible-mct",
             Self::OwnedBaseline => "owned-baseline",
-            Self::HtRoiWindow => "ht-roi-window",
             Self::HtLossyPartial => "ht-lossy-partial",
             Self::HtReducedRoi => "ht-reduced-roi",
             Self::HtReducedHeterogeneousReversible => "ht-reduced-heterogeneous-reversible",
@@ -391,7 +388,6 @@ mod route_name_tests {
             Part1P0_13HighComponentProgression,
             Part1P0_10SubsampledReversibleMct,
             OwnedBaseline,
-            HtRoiWindow,
             HtLossyPartial,
             HtReducedRoi,
             HtReducedHeterogeneousReversible,

@@ -9,6 +9,10 @@
 //! serve. Where the route differs from the general path, the test asserts the
 //! exact difference and names it, rather than skipping the route. Only the
 //! structure of a fixture follows its route; every sample is synthetic.
+//!
+//! When a route is retired, its comparison is replaced by a regression test
+//! that the general path, or the domain adapter, reproduces the SHA-256
+//! digests of the outputs the route returned on its fixtures.
 use super::general_part1_tests as part1;
 use super::jp2_header_validation_tests as jp2;
 use super::*;
@@ -1163,40 +1167,70 @@ fn component_zero_window(x: u32, y: u32, width: u32, height: u32) -> PartialDeco
         .with_components(ComponentSelection::Indices(vec![0]))
 }
 
-/// R13: the HT ROI and tile window route serves a component-zero window of
-/// both its fixtures as the general path does, in both domains.
+/// R13, retired: the general path reproduces the outputs that the HT ROI and
+/// tile window route returned for component-zero windows inside tile zero of
+/// its fixtures, pinned by the digests of samples, `ImageInfo` and component
+/// descriptors recorded from that route before it was deleted. Descriptions
+/// and caller-owned output follow the decode.
 #[test]
-fn ht_roi_window_matches_the_general_path() {
-    for (input, tile) in retired_ht_window_fixtures() {
-        for window in [
+fn retired_ht_roi_window_outputs_are_reproduced() {
+    let [tile_progression, roi] = retired_ht_window_fixtures();
+    for ((input, _), window, digests) in [
+        (
+            &tile_progression,
             component_zero_window(3, 5, 17, 19),
-            component_zero_window(0, 0, tile, tile),
-        ] {
-            let image = routed_partial(&input, &window, DecodeRoute::HtRoiWindow);
-            assert_eq!(partial_domains(&input, &window, &image), [EQUAL, EQUAL]);
-            assert_partial_descriptions(&input, &window, &image);
-        }
-
-        // Neighbour: every component.
-        assert_partial_neighbour_on_general_path(
-            &input,
-            &component_zero_window(3, 5, 17, 19).with_components(ComponentSelection::All),
-        );
+            [
+                "dc770de9de33c7c85325b5be34612988aeb5bd7326e914ad0cdf892cc904ddbe",
+                "2578256dc75979e086aaaa637b21add9e5c99f4236788be6ac6df3ff560949cc",
+                "949b22a270f293210d8ab0bd67ce71504477c288f98b1c1d3ae873f4f570236f",
+            ],
+        ),
+        (
+            &tile_progression,
+            component_zero_window(0, 0, 32, 32),
+            [
+                "33f0459f555472f415e3f2edcdd74bc675b7e6c6b90f5d0edfc2a422cb03a6f3",
+                "f18ad402d9419a069797b8bc2bbeb8138b4d6e42a2e1329b503cf06c3b40b861",
+                "f29fe2315d51296f8622b5110d592cd8f20bc336d85b5d05bf59c45326af1b16",
+            ],
+        ),
+        (
+            &roi,
+            component_zero_window(3, 5, 17, 19),
+            [
+                "777123047805cb0949abecda38a76234c8182fb6e103b41cb1b38647b3d17da7",
+                "d0129dc128af5617072c6d177eea9ad755bbbbb753ba1bd9c33ed0ff92300355",
+                "dff983af2b232f1c91fc862d991d61691865a03878ef1a44a7447d02c8360b65",
+            ],
+        ),
+        (
+            &roi,
+            component_zero_window(0, 0, 128, 128),
+            [
+                "739f5692961f841c94d30caa84afc9aa8beddc982e4d04e18150445517cee0e8",
+                "9c024d7db9388a14155c2b7a8cce6656844ec4e6a0501f9916d932d0f405c739",
+                "dfc2b8ba9f508ebb6403f120bac213847e8b49dc86b6817eda2ecb2987efd237",
+            ],
+        ),
+    ] {
+        let image = routed_partial(input, &window, DecodeRoute::GeneralPart1);
+        assert_eq!(output_digests(&image), digests, "{window:?}");
+        assert_eq!(partial_domains(input, &window, &image), [EQUAL, EQUAL]);
+        assert_partial_descriptions(input, &window, &image);
     }
 }
 
-/// A component-zero window that crosses the right edge of tile zero lies
-/// outside R13, which refused it as unsupported; the general path serves
-/// it, on both of that route's fixtures.
+/// A component-zero window that crosses the right edge of tile zero lay
+/// outside the retired R13, which refused it as unsupported before the
+/// general path served it; the general path serves it, on both of that
+/// route's fixtures.
 #[test]
 fn window_crossing_tile_zero_is_served_by_the_general_path() {
     for (input, tile) in retired_ht_window_fixtures() {
-        let window = component_zero_window(tile - 1, 5, 17, 19);
-        assert!(matches!(
-            ht_roi::prepare(&input, &window),
-            Err(J2kError::Unsupported { .. })
-        ));
-        assert_partial_neighbour_on_general_path(&input, &window);
+        assert_partial_neighbour_on_general_path(
+            &input,
+            &component_zero_window(tile - 1, 5, 17, 19),
+        );
     }
 }
 

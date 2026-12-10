@@ -284,23 +284,20 @@ reproduces them ([emuella-j2k#191](https://github.com/emuella/emuella-j2k/issues
 
 ## Native reduced and regional requests
 
-### Maxshift native window
+### HT ROI and tile-progression windows
 
-A separate raw native ROI window route admits one unit-sampled component with
-1–16-bit signed or unsigned precision, zero origins, one reversible 5/3 level,
-32/64-sample block axes, 128×128/256×256 precincts and one through eight layers.
-Main POC must resolve the PCRL COD to one complete LRCP volume. One tile-zero,
-component-zero Maxshift assignment of 1–15 is restored before synthesis;
-effective QCD/QCC must be reversible and the ROI-extended magnitude width must
-fit 30 bits. Tiles have 32/64/128-sample axes, at most 64 tiles, and one payload
-part followed by at most three empty parts. TLM and informational CRG are
-validated; inline SOP/EPH is supported. Explicitly select planar component zero
-with a full-resolution region inside tile zero. All tiles' packets are checked,
-but only tile zero is reconstructed and cropped without resampling. This
-qualifies both locked P0.03 and P0.15 full-resolution window alternatives.
-Full-image decode, reduced alternatives, other ROI assignments, functional
-tile-header overrides, packet relocation, HTMIX and JPH/rendered output remain
-outside this route.
+The general Part 1 path decodes the full-resolution component-zero windows of
+the locked DS0 P0.03 and P0.15 HTONLY points, with their one-level Maxshift ROI
+envelope, and of P0.07 HTONLY, with its tile-progression envelope. It serves
+them as it serves any window: a region anywhere in the image, at any reduction,
+for any component selection, reading the packets of only the tiles the region
+intersects. The bounded native route that once served windows inside tile zero
+of these envelopes, `ht-roi-window`, is retired; the general path returns the
+same samples, `ImageInfo` and component descriptors for every window that
+route served. Inspection still walks every packet of these envelopes and
+reports SINGLEHT contradictions as invalid. The
+[compatibility notes](#retired-bounded-routes) list the requests whose outcome
+changed.
 
 ### Two-level reduced component output
 
@@ -402,21 +399,17 @@ other selections/reductions, region/tile/layer requests, additional tile
 overrides, POC, relocation, HTMIX and JPH/rendered output remain unsupported
 on this native route.
 
-### Tile-progression native window
+## Retired bounded routes
 
-A separate tile-progression native window route qualifies locked P0.07 HTONLY.
-It admits three independently signed or unsigned 8–16-bit unit-sampled
-components, zero origins, three reversible 5/3 levels, one through eight RLCP
-layers, 32/64-sample block axes, explicit 128×128/256×256 precincts and optional
-SOP/EPH. Tiles have 32/64/128-sample axes and the grid has at most 256 tiles.
-Tile zero has two parts with successive LRCP POC volumes: a prefix of the
-resolutions, then a complete volume whose already-seen packets are skipped.
-All other tiles have one part and inherit RLCP. Main QCD supplies bounded
-reversible quantisation; no component or tile coding/quantisation override,
-ROI, MCT, main POC or packet relocation is admitted. The input is bounded to
-64 MiB before packet work. Every tile/component packet is validated, using
-tile-local header scopes; only component zero of tile zero is reconstructed.
-Explicitly select a full-resolution planar component-zero region inside tile
-zero. Native precision and signedness are preserved without resampling.
-Full-image decode, other requests, HTMIX and JPH/rendered output remain outside
-this route. This bounded qualification is not general Part 15 conformance.
+A bounded decode route is retired when the general Part 1 path returns the same
+samples, `ImageInfo`, component descriptors and caller-owned output for every
+point and fixture the route served
+([bounded-route equivalence](testing.md#bounded-route-equivalence)). These
+notes record each retired route and every request whose outcome changed. A
+request that still fails may report a different `Unsupported` feature or
+detail; that is not a breaking change. A request that the retired route
+refused may now succeed on the general path.
+
+| Retired route | Points it served | Changed outcomes |
+|---|---|---|
+| `ht-roi-window` (HT ROI and tile windows) | DS0 Class 0 P0.03, P0.07, P0.15 | A window of these envelopes that crosses the edge of tile zero was already served by the general path. A window inside tile zero of a codestream with a malformed packet in another tile now decodes, because the general path reads the packets of only the tiles a window intersects; the retired route walked every tile and refused it. A request that reads the malformed packet still fails. |

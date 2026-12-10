@@ -171,20 +171,16 @@ complete packet source but retains only the first and latest set once this
 unsupported multiplicity is known. Packet contradictions are
 still validity errors before unsupported-mechanism admission.
 
-The native full-resolution partial API also has an independent tile-progression
-window route. It admits only the bounded three-level, three-component,
-ROI-free reversible [envelope](decoding-profiles.md#tile-progression-native-window), with two tile-zero
-LRCP POC volumes and inherited RLCP elsewhere. Main coding and quantisation
-are uniform; this does not grant heterogeneous COD/COC/QCD/QCC or MCT.
-Resource preflight precedes packet work. One linear partition creates small
-tile-local header scopes, so the existing effective POC resolver and packet
-walker do not repeatedly scan the global marker list. All components and all
-tiles are packet-validated, with unsupported native mechanisms deferred until
-later tile validity is known. Only tile-zero/component-zero contributions are
-retained. Selected payload spans are joined in memory for the existing HT
-coefficient-transfer and three-level 5/3 seam, then cropped privately before
-publication. Metadata, descriptors and owned/caller decode share the prepared
-plan. No raw main-header inference replaces effective POC scope or availability.
+Inspection validates the packet signalling of two bounded HT envelopes whose
+own window route has been retired: the three-level, three-component, ROI-free
+reversible tile-progression envelope, with two tile-zero LRCP POC volumes and
+inherited RLCP elsewhere, and the one-component, one-level Maxshift ROI
+envelope, whose tile-zero Maxshift resolves main QCC over QCD. Resource
+preflight precedes packet work, and small tile-local header scopes keep the
+effective POC resolver from rescanning the global marker list. Every packet of
+every tile is walked, retaining only the first and latest HT set, so SINGLEHT
+contradictions are reported as invalid. The general Part 1 path decodes their
+windows ([HT ROI and tile-progression windows](decoding-profiles.md#ht-roi-and-tile-progression-windows)).
 
 The native partial API has an HT-owned reduction-two transformed-component
 request with reversible and irreversible reconstruction branches.
@@ -267,37 +263,6 @@ Part 15:2019 A.5 (page 38), retrieval
 (pages 25–26), retrieval `725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7`.
 The code and synthetic fixtures are project-authored; no external payload,
 pixels or standards expression enters the public tree.
-
-### Native ROI window
-
-The HT-owned prepared ROI plan is independent of the Part 1 selective planner.
-It validates the one-component, one-level, unit-grid
-[envelope](decoding-profiles.md#maxshift-native-window), resolves main QCC over
-QCD and the tile-zero Maxshift, and checks one
-full-domain main POC LRCP schedule. TLM reconciliation remains structural;
-empty trailing parts do not become new packet sources. Every tile's complete
-packets are validated with first/latest-set retention before output geometry
-is exposed. Actual multiple sets still fail closed, with SINGLEHT
-contradictions remaining invalid. The maximum grid is 64 tiles of at most
-128×128 samples; that bound precedes packet topology and retained allocation.
-
-The block-local ROI candidate admits native precision below eight without
-changing the ordinary HT candidate classifier. HT placement first normalises
-decoded coefficients to the ROI-extended integer magnitude domain using the
-resolved subband exponent and guard bits. Maxshift restores above-threshold
-ROI magnitudes while preserving signs and background values, before the
-existing checked reversible synthesis and native clipping/byte conversion.
-Only tile zero reaches entropy decoding; a region within that tile is cropped
-from private storage. Metadata, descriptors and caller-owned publication use
-the same prepared route. Full-image support classification remains unsupported.
-
-The basis is Part 1:2024 A.6.3/A.6.6, A.7.1, B.12.3 and H.1, physical pages
-51–52, 54–57, 99 and 156, retrieval
-`34e5d1639b9f121807e620c001893ca9d2c8f977`; Part 15:2019 A.5, page 38,
-retrieval `10baf9472429d52f5d6b5f9b7a892dbed395b1db`; and Part 4:2024
-B.2.3/B.2.5, pages 25–26, retrieval
-`725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7`. This independently authored
-mechanism contains no standards expression or protected payload/pixels.
 
 ### Six-level irreversible reduced component
 

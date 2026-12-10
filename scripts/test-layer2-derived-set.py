@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import importlib.util
@@ -569,6 +570,57 @@ class WorkerAndAggregationTests(unittest.TestCase):
             )
             self.assertEqual(fallback.outcome, "rejected")
             self.assertIn("general Part 1 path", fallback.diagnostic)
+
+    def test_caller_owned_output_reaches_the_worker_and_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            codec = root / "fake-codec"
+            codec.write_text(
+                textwrap.dedent(
+                    """\
+                    #!/usr/bin/env python3
+                    import sys
+
+                    output = (
+                        " output=caller-owned" if "--caller-owned-output" in sys.argv else ""
+                    )
+                    print("component=0 route=general-part1 width=2 height=2 samples=4 "
+                          "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
+                          "mean_squared_error_limit=0 passed=true" + output)
+                    """
+                ),
+                encoding="utf-8",
+            )
+            codec.chmod(0o755)
+            established = runner.run_derived_case(
+                codec, root, self.derived_case("pass.j2k"), capability(), 5.0
+            )
+            caller = runner.run_derived_case(
+                codec, root, self.derived_case("pass.j2k"), capability(), 5.0,
+                caller_owned_output=True,
+            )
+            self.assertIsNone(established.aggregates[0][1].output)
+            self.assertEqual(caller.outcome, "qualified")
+            self.assertEqual(caller.aggregates[0][1].output, "caller-owned")
+            for outcome, expected in ((established, False), (caller, True)):
+                printed = io.StringIO()
+                with mock.patch("sys.stdout", printed):
+                    runner.print_outcome(outcome)
+                self.assertEqual('"output":"caller-owned"' in printed.getvalue(), expected)
+
+    def test_general_only_excludes_caller_owned_output(self) -> None:
+        argv = [
+            "runner",
+            "--testdata",
+            "testdata",
+            "--general-only",
+            "--caller-owned-output",
+        ]
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                runner.parse_args()
+        with mock.patch.object(sys, "argv", argv[:-1]):
+            self.assertTrue(runner.parse_args().general_only)
 
     def test_output_has_deterministic_identity_diagnostic_and_aggregates(self) -> None:
         case = self.derived_case("pass.j2k")
