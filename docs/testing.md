@@ -305,7 +305,7 @@ conformance.
 | P0.03, P0.15 | Full-resolution component-zero ROI window, on the general Part 1 path; the required choice alternative, not both alternatives |
 | P0.04 | Irreversible RLCP component zero, reduction three, before inverse ICT through the domain adapter |
 | P0.05 | Sampled scalar-derived PCRL component zero, reduction three, on the general Part 1 path |
-| P0.06 | Heterogeneous sampled-RPCL ROI component zero, reduction three |
+| P0.06 | Heterogeneous sampled-RPCL ROI component zero, reduction three, on the general Part 1 path |
 | P0.07 | Tile-zero/component-zero window with effective tile progression, on the general Part 1 path |
 | P0.08 | Heterogeneous reversible CPRL component zero, reduction five, on the general Part 1 path |
 | P0.09 | Irreversible component zero, reduction two, on the general Part 1 path |
@@ -486,19 +486,20 @@ after the existing arithmetic scale to its signed 8-bit reference, and locked
 P0.05 uses its unchanged component-zero reduction-three contract; no
 protected samples enter ordinary tests.
 
-The heterogeneous reduced ROI branch separately qualifies P0.06. Synthetic
-RPCL fixtures enumerate actual reference-grid precinct origins for all four
-sampled components, with distinct quantiser guards, per-subband exponents and
-mantissas, and main/tile Maxshift precedence. Odd 65×97, 529×401 and 2057×65
-grids, one/three/four layers, 128/256 precincts, native 8/12/16-bit signed and
-unsigned output and effective shifts 1/3/9 are compared with an independently
-assembled coefficient-domain oracle through three 9/7 levels. Threshold
-neighbours, signs and alignment are checked directly; the synthetic 529×145
-grid counts exactly 144 packets with all unselected components present.
-Unselected quantisers and late packets, linear marker visits, pre-structural
-resource rejection, invalid SINGLEHT versus unsupported MULTIHT and public
-metadata/descriptor/owned/padded-caller parity are covered. Entropy failure and
-excluded requests/containers preserve caller sentinels. The locked P0.06
+The general Part 1 path qualifies P0.06, which the retired heterogeneous
+reduced ROI branch once served. Synthetic RPCL fixtures enumerate actual
+reference-grid precinct origins for all four sampled components, with
+distinct quantiser guards, per-subband exponents and mantissas, and main/tile
+Maxshift precedence. Odd 65×97, 529×401 and 2057×65 grids, one/three/four
+layers, 128/256 precincts, native 8/12/16-bit signed and unsigned output and
+effective shifts 1/3/9 are compared with an independently assembled
+coefficient-domain oracle through three 9/7 levels, with the reconstruction
+parameter one half for ROI coefficients. The synthetic 529×145 grid counts
+exactly 144 packets with all unselected components present; the main RGN and
+unselected quantisers leave component zero unchanged, and a SINGLEHT
+contradiction in this shape is invalid while a permitted MULTIHT set is not.
+Public metadata, descriptors, owned and padded caller-owned output agree.
+Entropy failure and a damaged late packet preserve caller sentinels. The locked P0.06
 comparison keeps its unsigned 12-bit native plane until the established
 Class-0 arithmetic scale to the 65×17 unsigned 8-bit reference; limits remain
 109/743. No protected sample enters the ordinary tests.
@@ -681,7 +682,7 @@ decoded pixel payloads are neither persisted nor printed. The route is the
 for a request the partial decoder serves, or that
 `emuella_j2k_core::decode_with_route` reports for a full decode: one stable
 lowercase name for each bounded route, such as `owned-baseline`,
-`ht-reduced-roi` or `part1-reduced-irreversible-mct`, `general-part1` for
+`ht-lossy-partial` or `part1-reduced-irreversible-mct`, `general-part1` for
 the general Part 1 path, and `general-part1-domain-adapter` for the domain
 adapter. The runner refuses a name the
 decoder does not define, and its self-test requires its list to equal the
@@ -782,10 +783,11 @@ the component-specific styles and quantisation across exactly 112 packet
 headers, and component-0 coefficients are realigned before irreversible
 dequantisation. The decoded native 12-bit plane is reduced to the 8-bit PGX
 comparison precision with the simple arithmetic bit-depth scaling required by
-ISO/IEC 15444-4:2024, B.2.3.1.5. Other RGN assignments or precedence, COC/QCC
-patterns, packet shapes, component selections, reductions and quality-layer
-limits remain excluded. Its 65 × 17 oracle uses the inclusive Table C.1 limits:
-peak error 109 and mean-squared error 743.
+ISO/IEC 15444-4:2024, B.2.3.1.5. The general Part 1 path now serves the
+point; the retired bounded branch excluded other RGN assignments or
+precedence, COC/QCC patterns, packet shapes, component selections, reductions
+and quality-layer limits. The point's 65 × 17 oracle uses the inclusive
+Table C.1 limits: peak error 109 and mean-squared error 743.
 
 P0.09 exercises the same two-level scalar boundary with an irreversible 9/7
 codestream. Its unsigned 8-bit component-0 oracle is 5 × 10 samples and uses
@@ -1444,12 +1446,12 @@ admission predicate sends the request to the general path with
 | R1 `jp2-presentation` | none | synthetic: equal to the general presentation, including the out-of-table palette refusal | no point | none |
 | R2 `jp2-high-precision-greyscale` | none | synthetic: equal to the general presentation | no point | none |
 | R3 `jp2-sycc-420` | Annex G JP2 file 3 | synthetic and corpus: equal; corpus bit-identical | within | none |
-| R5 `ht-high-component` (retired) | DS0 C0 P0.13, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refuses `decode_component_info`, which the general path serves |
+| R5 `ht-high-component` (retired) | DS0 C0 P0.13, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refused `decode_component_info`, which the general path serves, and the adapter keeps that refusal |
 | R6 `ht-native-component-grid` (retired) | DS0 C0 P0.02; DS0 C1 P0.02 component 0; DS0 C0 P0.10, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter |
 | R9 `part1-p0-13-high-component-progression` | C0 P0.13, full component request | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refuses `decode_component_info` |
 | R10 `part1-p0-10-subsampled-reversible-mct` | C0 P0.10, full component request | samples and component descriptors equal in the codestream domain | within | `ImageInfo` and the shape describe the 64×64 native plane, where the general path describes the 256×256 reference grid; the adapter must also keep that shape. CS0 adapter; refuses `decode_component_info` |
 | R13 `ht-roi-window` (retired) | DS0 C0 P0.03, P0.07, P0.15 | synthetic and corpus: equal; corpus bit-identical | within | none |
-| R15 `ht-reduced-*` (six branches; all but `ht-reduced-roi` retired) | DS0 C0 P0.04, P0.05, P0.06, P0.08, P0.09, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the six-level and two-level MCT branches are served by the domain adapter |
+| R15 `ht-reduced-*` (six branches, retired) | DS0 C0 P0.04, P0.05, P0.06, P0.08, P0.09, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the six-level and two-level MCT branches are served by the domain adapter |
 | R16 `ht-codestream-component-zero` (retired) | DS0 C0 P0.10 (R6 underneath), P0.13 (R5 underneath) | synthetic and corpus: equal; corpus bit-identical | within | none beyond R5 and R6 |
 | R17 `part1-p0-08-heterogeneous-reversible` | C0 P0.08 | synthetic: equal descriptions, but every fixture sample is zero; corpus: bit-identical, peak 5 and MSE 2.6078 on both paths | within | none |
 | R18 `part1-p0-07-progression-change` | C0 P0.07 | synthetic and corpus: equal; corpus bit-identical | within | none |
@@ -1547,20 +1549,63 @@ records change route: Class 0 P0.10 and P0.13 to
 component 0 to `general-part1`. With `--caller-owned-output`, DS0 Class 0
 qualifies 18 of 18.
 
+R15's last branch, `ht-reduced-roi`, is retired, although its samples differ
+from the general path's ([P0.06 ROI reconstruction](#p006-roi-reconstruction)).
+`retired_ht_reduced_roi_output_differs_only_in_its_samples` in
+`route_parity_tests.rs` pins the general path's output on the branch's
+fixture in both component domains: its `ImageInfo` and component descriptors
+have the digests the branch returned, and its samples have their own digest.
+Its envelope keeps its packet permission, so inspection and packet signalling
+validation still walk every packet. `reduced_roi_public_routes_and_failures_are_atomic`
+now shows a codestream with a damaged late packet described from its headers,
+with its decode refused without writing caller storage. On the full local
+Layer 2 journey at catalogue `58011c9`, suite revision 25, every count again
+equals that of the retirement's base revision, as listed above, with an
+unchanged inspection table. Only DS0 Class 0 P0.06 changes, from
+`ht-reduced-roi` to `general-part1`, and from peak/MSE 27/50.1348 to
+28/46.6543, within its limits of 109/743; every other record keeps its
+route, verdict, peak error and MSE. With `--caller-owned-output`, DS0 Class 0
+qualifies 18 of 18.
+
 ### P0.06 ROI reconstruction
 
 The bounded P0.06 branches of R15 and R19 reconstruct ROI coefficients with
 the reconstruction parameter at zero, and the general path at one half.
-ISO/IEC 15444-1:2024 E.1.1.2 leaves that parameter to the decoder. On both
-P0.06 points (classic and DS0 HTONLY) the two decodes therefore differ in their
-samples. Against the reference, the bounded route gives peak 27 and MSE 50.1348,
-and the general path peak 28 and MSE 46.6543. Both are within the P0.06
-limits of 109 and 743. The project-authored synthetic fixtures show the same
-cause: R19's fixture differs in 154 of its 1,105 samples, each by 1. R15's
-reduced-ROI fixture differs in 115 of its 117 samples, by up to 132, but the
-general path refuses that fixture's
-full-resolution decode, so the fixture itself is in doubt. Retiring either
-branch changes the decoded samples of this point, within its limits.
+ISO/IEC 15444-1:2024 E.1.1.2 (equation E-6, PDF page 130, retrieval
+`34e5d1639b9f121807e620c001893ca9d2c8f977`) leaves that parameter to the decoder.
+On both P0.06 points (classic and DS0 HTONLY) the two decodes therefore
+differ in their samples. Against the reference, the bounded route gives peak
+27 and MSE 50.1348, and the general path peak 28 and MSE 46.6543. Both are
+within the P0.06 limits of 109 and 743. The project-authored synthetic
+fixtures show the same cause: R19's fixture differs in 154 of its 1,105
+samples, each by 1, and R15's reduced-ROI fixture in 115 of its 117
+samples, by up to 132. `reduced_roi_outputs_differ_only_in_the_reconstruction_parameter`
+in the codestream crate's `ht_reduced_roi.rs` shows that the general path
+equals an independent oracle with the parameter one half on every R15
+fixture shape, and that the oracle with zero reproduces the digest of the
+samples R15 returned. R15's P0.06 branch is retired on that evidence; R19's
+remains, and retiring it would change the classic point's samples likewise,
+within its limits.
+
+The general path refuses the full-resolution decode of R15's four-layer
+65×97 reduced-ROI fixture, and rightly: that fixture is not a conformant
+codestream. It places each resolution of each component in one of its four
+layers but codes every code-block inclusion tag tree as if in the first
+layer. The tag tree carries the layer in which a code-block is first
+included and is coded up to the current layer (ISO/IEC 15444-1:2024 B.10.4,
+PDF page 92), so in a later layer's packet a decoder reads beyond a
+not-included code-block's tag tree. In component two this makes an all-zero
+code-block appear included, with a zero bit-plane count that puts its
+cleanup pass below its sub-band's least significant bit-plane
+(ISO/IEC 15444-1:2024 B.10.5 and E.1, equation E-2, PDF pages 92 and 129;
+ISO/IEC 15444-15:2019 7.6 and B.3, PDF pages 30–31 and 41, retrieval
+`10baf9472429d52f5d6b5f9b7a892dbed395b1db`). Every request that reconstructs that
+code-block is refused as invalid. Component zero, which R15 served, has no
+such code-block and decodes on both paths, and the one-layer fixture of the
+same shape decodes at full resolution, as
+`four_layer_reduced_roi_fixture_signals_an_impossible_cleanup_pass` shows.
+No input that R15 served is refused by the general path at the same
+request.
 
 ### Equivalence by point
 

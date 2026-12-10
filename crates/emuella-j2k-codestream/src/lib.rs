@@ -5167,13 +5167,6 @@ pub struct Htj2kReducedComponentDecodeRequest {
     pub discard_levels: u8,
 }
 
-#[cfg(feature = "std")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Htj2kReducedComponentReconstruction {
-    IrreversibleFullImage,
-    IrreversibleRoi(u8),
-}
-
 /// Which bounded admission produced a [`PreparedHtj2kReducedComponentDecode`]
 /// plan, for route records. Each branch admits its own codestream shape; the
 /// plan executes the same way whichever produced it.
@@ -5183,8 +5176,6 @@ pub enum Htj2kReducedComponentBranch {
     /// The lossy encoder's raw unsigned greyscale output at one or two
     /// discarded levels.
     LossyReduced,
-    /// The heterogeneous reduced ROI component at reduction three.
-    Roi,
 }
 
 /// What [`prepare_htj2k_reduced_component_decode`] makes of a request it
@@ -5226,7 +5217,6 @@ pub struct PreparedHtj2kReducedComponentDecode<'a> {
     codestream: Codestream,
     candidate: HtCodestreamDecodeCandidate,
     coding_style: CodingStyleMarker,
-    reconstruction: Htj2kReducedComponentReconstruction,
     tile_rect: TileRect,
     contributions: Vec<PacketCodeBlockContribution>,
     request: Htj2kReducedComponentDecodeRequest,
@@ -45442,7 +45432,6 @@ fn place_ht_irreversible_code_block_coefficients(
     contribution: &PacketCodeBlockContribution,
     aligned_coefficients: &[i32],
     scale: f32,
-    maxshift: Option<u8>,
 ) -> Result<()> {
     let width = usize::from(contribution.width);
     let height = usize::from(contribution.height);
@@ -45465,17 +45454,10 @@ fn place_ht_irreversible_code_block_coefficients(
             .ok_or(CodestreamError::SizeOverflow)?;
         let source = &aligned_coefficients[row * width..(row + 1) * width];
         for (destination, coefficient) in destination.iter_mut().zip(source) {
-            let doubled_half_step = match maxshift {
-                Some(shift) => ht_reduced_roi::doubled_coefficient(
-                    *coefficient,
-                    contribution.available_bitplanes,
-                    shift,
-                )?,
-                None => ht_irreversible_doubled_half_step_coefficient(
-                    *coefficient,
-                    contribution.available_bitplanes,
-                )?,
-            };
+            let doubled_half_step = ht_irreversible_doubled_half_step_coefficient(
+                *coefficient,
+                contribution.available_bitplanes,
+            )?;
             *destination = doubled_half_step * scale;
         }
     }
@@ -55192,11 +55174,9 @@ fn admit_ht_six_level_reduced_component(
     Ok(())
 }
 
-/// Admit component zero at a reduced resolution: the heterogeneous
-/// sampled-RPCL ROI component at reduction three, which this crate
-/// reconstructs, or one of two shapes that retired routes answered before the
-/// inverse component transformation, whose admission predicates stay: the
-/// six-level irreversible RLCP transformed component at reduction three and
+/// Admit component zero at a reduced resolution: one of two shapes that
+/// retired routes answered before the inverse component transformation, whose
+/// admission predicates stay: the six-level irreversible RLCP transformed component at reduction three and
 /// the five-level reversible LRCP transformed component at reduction two. The
 /// caller serves those on the general path in the codestream domain. Every
 /// other request is refused as unsupported.
@@ -55213,10 +55193,6 @@ pub fn prepare_htj2k_reduced_component_decode(
     let codestream = parse(input)?;
     if codestream.kind != CodestreamKind::Htj2k {
         return Ok(None);
-    }
-    if ht_reduced_roi::envelope(&codestream) {
-        return ht_reduced_roi::prepare(input, codestream, request)
-            .map(|prepared| Some(Htj2kReducedComponentAdmission::Native(Box::new(prepared))));
     }
     if request.component_index == 0 && request.discard_levels == 3 {
         admit_ht_six_level_reduced_component(input, &codestream, request)?;
@@ -55557,19 +55533,17 @@ fn decode_htj2k_reduced_irreversible_component(
                 "HT cleanup code-block dispatch did not produce coefficients",
             ));
         }
-        if prepared.reconstruction == Htj2kReducedComponentReconstruction::IrreversibleFullImage {
-            for &coefficient in &workspace.coefficients[..coefficient_count] {
-                let doubled = ht_irreversible_doubled_half_step_coefficient(
-                    coefficient,
-                    contribution.available_bitplanes,
-                )?;
-                if doubled.abs() > 262143.0 {
-                    return Err(invalid(
-                        None,
-                        Some(Marker::Sod),
-                        "full-image irreversible HT coefficient exceeds the selected magnitude bound",
-                    ));
-                }
+        for &coefficient in &workspace.coefficients[..coefficient_count] {
+            let doubled = ht_irreversible_doubled_half_step_coefficient(
+                coefficient,
+                contribution.available_bitplanes,
+            )?;
+            if doubled.abs() > 262143.0 {
+                return Err(invalid(
+                    None,
+                    Some(Marker::Sod),
+                    "full-image irreversible HT coefficient exceeds the selected magnitude bound",
+                ));
             }
         }
         let step = contribution.irreversible_quantization_step.ok_or_else(|| {
@@ -55593,10 +55567,6 @@ fn decode_htj2k_reduced_irreversible_component(
             contribution,
             &workspace.coefficients[..coefficient_count],
             0.5 * delta,
-            match prepared.reconstruction {
-                Htj2kReducedComponentReconstruction::IrreversibleRoi(shift) => Some(shift),
-                _ => None,
-            },
         )?;
     }
 
@@ -55635,10 +55605,10 @@ fn decode_htj2k_reduced_irreversible_component(
 }
 
 /// Decode native component zero through the bounded reduced plan of
-/// [`prepare_htj2k_reduced_component_decode`]: the heterogeneous sampled-RPCL
-/// ROI component at reduction three. Returns `None` for a non-HT codestream
-/// and for a codestream-domain admission, which the caller serves on the
-/// general path.
+/// [`prepare_htj2k_reduced_component_decode`]. Since the reduced ROI branch
+/// retired, every admission is in the codestream domain, which the caller
+/// serves on the general path, so this returns `None` for it and for a non-HT
+/// codestream, and returns the admission's refusals unchanged.
 ///
 /// The selected plane is returned before inverse colour transformation.
 /// Structural Part 15 validity and effective HT mechanism admission inspect the complete

@@ -1,15 +1,11 @@
-//! Independently admitted HTONLY sampled-RPCL reduced ROI reconstruction.
-//! Project-authored from Part 1:2024 A.6.3, B.12.1.3, E.1 and H.1
-//! (pages 51–52, 97, 129–130, 156), retrieval
-//! 34e5d1639b9f121807e620c001893ca9d2c8f977; Part 15:2019 A.5 (page 38),
-//! retrieval 10baf9472429d52f5d6b5f9b7a892dbed395b1db.
+//! Admission envelope of the retired heterogeneous reduced ROI route, kept
+//! so that Part 15 packet signalling validation walks the packets of its
+//! sampled-RPCL shape, and the project-authored fixtures of that shape.
+//! Project-authored from Part 1:2024 A.6.3, B.12.1.3 and H.1 (pages 51–52,
+//! 97, 156), retrieval 34e5d1639b9f121807e620c001893ca9d2c8f977; Part
+//! 15:2019 A.5 (page 38), retrieval 10baf9472429d52f5d6b5f9b7a892dbed395b1db.
 
 use super::*;
-
-#[cfg(test)]
-std::thread_local! {
-    static STRUCTURAL_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
 
 fn outside(detail: &'static str) -> CodestreamError {
     unsupported(None, None, UnsupportedConstruct::HtBlockDecode, detail)
@@ -110,141 +106,6 @@ pub(super) fn resolve_maxshift(input: &[u8], c: &Codestream) -> Result<BoundedTi
     effective.ok_or(CodestreamError::SizeOverflow)
 }
 
-#[cfg(feature = "std")]
-pub(super) fn prepare(
-    input: &[u8],
-    c: Codestream,
-    request: Htj2kReducedComponentDecodeRequest,
-) -> Result<PreparedHtj2kReducedComponentDecode<'_>> {
-    let roi = resolve_maxshift(input, &c)?;
-    // Preflight above bounds geometry, components, levels and packet state.
-    // Inside that envelope, signalling contradictions precede native declines.
-    #[cfg(test)]
-    STRUCTURAL_CALLS.with(|calls| calls.set(calls.get() + 1));
-    validate_part15_packet_signalling(input, &c)?;
-    for marker in c.markers.iter().filter(|m| m.marker == Marker::Rgn) {
-        if !(1..=15).contains(&parse_rgn_declaration(input, marker, &c.siz)?.shift) {
-            return Err(outside(
-                "HT reduced ROI requires main and tile shifts of one through fifteen",
-            ));
-        }
-    }
-    if roi.shift > 9 {
-        return Err(outside(
-            "HT reduced ROI admits effective Maxshift of one through nine",
-        ));
-    }
-    let p = c
-        .capability
-        .as_ref()
-        .and_then(|cap| cap.part15)
-        .ok_or(CodestreamError::SizeOverflow)?;
-    if p.code_block_mode != Part15CodeBlockMode::HtOnly || p.cleanup_magnitude_bound > 18 {
-        return Err(outside(
-            "HT reduced ROI requires HTONLY with cleanup magnitude bound at most eighteen",
-        ));
-    }
-    if request.component_index != 0 || request.discard_levels != 3 {
-        return Err(outside(
-            "HT reduced ROI selects component zero at reduction three",
-        ));
-    }
-    let config = PacketOrganisationConfig::HT_REDUCED_ROI;
-    let styles = packet_component_styles(&c, config)?;
-    let q = parse_component_quantization_for_styles(input, &c, &styles, &[19; 4], 19, None)?;
-    for (i, quantizer) in q.iter().enumerate() {
-        let expected = if i == 3 {
-            transform::QuantizationStyle::NoQuantization
-        } else {
-            transform::QuantizationStyle::ScalarExpounded
-        };
-        if quantizer.style != expected
-            || quantizer.steps.iter().any(|step| {
-                step.exponent == 0
-                    || step
-                        .exponent
-                        .checked_add(quantizer.guard_bits)
-                        .and_then(|n| n.checked_sub(1))
-                        .and_then(|n| n.checked_add(if i == 0 { roi.shift } else { 0 }))
-                        .is_none_or(|n| n > 30)
-            })
-        {
-            return Err(outside(
-                "HT reduced ROI requires bounded effective scalar-expounded and reversible quantisers",
-            ));
-        }
-    }
-    let (tile_rect, payload) = single_part1_profile_tile(input, &c)?;
-    let coding_style = styles[0];
-    let (retained, output_width, output_height, _) =
-        htj2k_reduced_component_output_geometry(tile_rect.width, tile_rect.height, 6, request)?;
-    let contributions = parse_default_precinct_packets_from_source_with_ht_retention(
-        input,
-        &c,
-        tile_rect,
-        &ContiguousPacketSource { bytes: payload },
-        None,
-        None,
-        None,
-        config,
-        None,
-        HtCodingSetRetention::NativeAdmission,
-    )?
-    .contributions;
-    classify_htonly_native_packet_mechanisms(&contributions)
-        .map_err(|d| unsupported(None, None, d.construct, d.detail))?;
-    let mut state = ht_marker_state(&c).ok_or(CodestreamError::SizeOverflow)?;
-    state.components = 1;
-    state.all_components_same_sample_format = true;
-    state.all_components_unit_sampled = true;
-    state.packet_progression_supported = true;
-    state.reversible_transform = true;
-    state.precincts_declared = false;
-    state.code_block_width =
-        ht_code_block_dimension_from_exponent(coding_style.code_block_width_exponent);
-    state.code_block_height =
-        ht_code_block_dimension_from_exponent(coding_style.code_block_height_exponent);
-    let marker_candidate =
-        ht::plan_decode_candidate(state).map_err(|d| outside(d.reason.message()))?;
-    let candidate = HtCodestreamDecodeCandidate {
-        marker_candidate,
-        tile_part: c.tiles[0],
-    };
-    Ok(PreparedHtj2kReducedComponentDecode {
-        input,
-        codestream: c,
-        candidate,
-        coding_style,
-        reconstruction: Htj2kReducedComponentReconstruction::IrreversibleRoi(roi.shift),
-        tile_rect,
-        contributions: contributions
-            .into_iter()
-            .filter(|p| p.component_index == 0 && p.resolution <= retained)
-            .collect(),
-        request,
-        output_width,
-        output_height,
-        branch: crate::Htj2kReducedComponentBranch::Roi,
-    })
-}
-
-#[cfg(feature = "std")]
-pub(super) fn doubled_coefficient(coefficient: i32, available: u8, shift: u8) -> Result<f32> {
-    if !(1..=15).contains(&shift) || !(shift + 1..=30).contains(&available) {
-        return Err(CodestreamError::SizeOverflow);
-    }
-    let alignment = 30 - available;
-    let magnitude = coefficient.unsigned_abs();
-    let threshold = 1_u32 << (alignment + shift + 1);
-    if magnitude < threshold {
-        return ht_irreversible_doubled_half_step_coefficient(coefficient, available);
-    }
-    // Restore the doubled coefficient before floating-point conversion. ROI
-    // uses zero reconstruction bias; background retains the HT half-step.
-    let restored = (magnitude >> (alignment + shift)) as f32;
-    Ok(if coefficient < 0 { -restored } else { restored })
-}
-
 /// Project-authored coefficient-domain fixture, not an application encoder.
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
@@ -257,17 +118,25 @@ pub fn encode_htj2k_reduced_roi_test_fixture(width: u32, height: u32) -> Result<
 #[doc(hidden)]
 pub fn encode_htj2k_reduced_roi_multiple_set_test_fixture() -> Result<Vec<u8>> {
     let input = encode_htj2k_reduced_roi_test_fixture(65, 97)?;
-    let p = prepare_htj2k_reduced_component_decode(
+    let c = parse(&input)?;
+    let (tile, payload) = single_part1_profile_tile(&input, &c)?;
+    let contributions = parse_default_precinct_packets_from_source_with_ht_retention(
         &input,
-        Htj2kReducedComponentDecodeRequest {
-            component_index: 0,
-            discard_levels: 3,
-        },
+        &c,
+        tile,
+        &ContiguousPacketSource { bytes: payload },
+        None,
+        None,
+        None,
+        PacketOrganisationConfig::HT_REDUCED_ROI,
+        None,
+        HtCodingSetRetention::NativeAdmission,
     )?
-    .and_then(crate::Htj2kReducedComponentAdmission::into_native)
-    .ok_or(CodestreamError::SizeOverflow)?;
-    let first = &p.contributions[0];
-    let after = p.codestream.tiles[0]
+    .contributions;
+    // The first code-block of the first packet, component zero's lowest
+    // resolution.
+    let first = contributions.first().ok_or(CodestreamError::SizeOverflow)?;
+    let after = c.tiles[0]
         .payload_offset
         .ok_or(CodestreamError::SizeOverflow)?
         + first.payload_offset
@@ -288,6 +157,8 @@ pub fn encode_htj2k_reduced_roi_multiple_set_test_fixture() -> Result<Vec<u8>> {
     Ok(multiple)
 }
 
+/// Project-authored heterogeneous sampled-RPCL Maxshift ROI codestream with
+/// `layers` quality layers.
 #[cfg(any(test, feature = "test-fixtures"))]
 fn fixture(
     width: u32,
@@ -483,157 +354,229 @@ fn fixture(
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
+    use core::fmt::Write as _;
+    use sha2::{Digest, Sha256};
 
-    fn request() -> Htj2kReducedComponentDecodeRequest {
-        Htj2kReducedComponentDecodeRequest {
-            component_index: 0,
+    /// The grids, layer counts and precinct sizes of the fixtures, and the
+    /// precision, signedness and effective shift of their components.
+    const SHAPES: [(u32, u32, u16, u8); 4] = [
+        (65, 97, 4, 0x88),
+        (65, 97, 1, 0x77),
+        (529, 401, 4, 0x88),
+        (2057, 65, 3, 0x88),
+    ];
+    const FORMATS: [(u8, bool, u8); 4] =
+        [(8, false, 1), (12, false, 9), (12, true, 3), (16, true, 9)];
+
+    /// The SHA-256 digest of the samples that the retired `ht-reduced-roi`
+    /// branch returned for component zero of
+    /// [`encode_htj2k_reduced_roi_test_fixture`]`(65, 97)` at reduction
+    /// three, recorded from the branch before it was deleted.
+    const RETIRED_BRANCH_SAMPLES: &str =
+        "ea536c40dae1e976b11659a9256ef935de1c590614fa22e120b8b343e2e0b42a";
+
+    fn hex_digest(bytes: &[u8]) -> String {
+        let mut encoded = String::with_capacity(64);
+        for byte in Sha256::digest(bytes) {
+            write!(encoded, "{byte:02x}").unwrap();
+        }
+        encoded
+    }
+
+    fn general(input: &[u8], request: GeneralPart1Request<'_>) -> Result<DecodedImage> {
+        let c = parse(input)?;
+        let admission = plan_general_part1_codestream(input, &c)?;
+        decode_general_part1_request(input, &c, &admission, request)
+    }
+
+    fn component_zero_at_reduction_three() -> GeneralPart1Request<'static> {
+        GeneralPart1Request {
+            components: Some(&[0]),
             discard_levels: 3,
+            ..GeneralPart1Request::default()
         }
     }
 
-    #[test]
-    fn reduced_roi_signed_thresholds_preserve_subband_alignment() {
-        for shift in [1, 3, 9, 15] {
-            for base in [1, 7, 15] {
-                let available = base + shift;
-                let alignment = 30 - available;
-                let threshold = 1_i32 << (shift + 1);
-                for doubled in [
-                    0,
-                    1,
-                    2,
-                    3,
-                    threshold - 1,
-                    threshold,
-                    threshold + 1,
-                    threshold * 3 + 1,
-                ] {
-                    for sign in [-1, 1] {
-                        let raw = i64::from(doubled * sign) << alignment;
-                        let Ok(raw) = i32::try_from(raw) else {
-                            continue;
-                        };
-                        let expected = if doubled < threshold {
-                            doubled as f32
-                        } else {
-                            (doubled >> shift) as f32
-                        };
-                        assert_eq!(
-                            doubled_coefficient(raw, available, shift).unwrap(),
-                            expected * sign as f32
-                        );
-                    }
+    /// Component zero of a fixture at reduction three, reconstructed from the
+    /// fixture's coefficient pattern independently of the decoder. Every
+    /// coefficient is decoded to its last bit-plane, so a nonzero quantisation
+    /// index q is reconstructed as q + r with the reconstruction parameter r
+    /// for its sign (ISO/IEC 15444-1:2024 E.1.1.2, equation E-6, PDF page
+    /// 130). The fixture places ROI coefficients, scaled by the Maxshift, at
+    /// every third position, and background coefficients of magnitude one
+    /// elsewhere; `roi_reconstruction` is r for the ROI coefficients, and the
+    /// background keeps r = ½. Three levels of 9/7 synthesis follow, then
+    /// rounding, the DC level shift and clamping to the native precision.
+    fn oracle(width: u32, height: u32, bits: u8, signed: bool, roi_reconstruction: f32) -> Vec<u8> {
+        let (ow, oh) = (width.div_ceil(8), height.div_ceil(8));
+        let mut plane = vec![0.0_f32; (ow * oh) as usize];
+        for spec in decomp_subband_specs(ow, oh, 3).unwrap() {
+            let gain = match spec.kind {
+                PacketSubbandKind::LowLow => 1.0,
+                PacketSubbandKind::HighHigh => 4.0,
+                _ => 2.0,
+            };
+            let exponent = 6 + spec.index % 3;
+            let delta = (2.0_f32).powi(i32::from(bits) - i32::from(exponent))
+                * (1.0 + (256 + 16 * u32::from(spec.index)) as f32 / 2048.0)
+                * gain;
+            for y in 0..spec.height {
+                for x in 0..spec.width {
+                    let n = x + 3 * y + 5 * u32::from(spec.index);
+                    let v = (n % 15) as i32 - 7;
+                    let q = if n % 3 == 0 {
+                        v as f32 + roi_reconstruction * v.signum() as f32
+                    } else {
+                        v.signum() as f32 * 1.5
+                    };
+                    plane[((spec.y + y) * ow + spec.x + x) as usize] = q * delta;
                 }
             }
         }
-        for (available, shift) in [(31, 9), (9, 9), (0, 1), (18, 0), (30, 16)] {
-            assert!(doubled_coefficient(1, available, shift).is_err());
+        inverse_irreversible_9_7_levels_with_scratch(
+            &mut plane,
+            ow as usize,
+            ow,
+            oh,
+            3,
+            &mut vec![0.0; ow.max(oh) as usize * 2],
+        )
+        .unwrap();
+        let level = if signed { 0 } else { 1_i32 << (bits - 1) };
+        let low = if signed { -(1_i32 << (bits - 1)) } else { 0 };
+        let high = (1_i32 << (bits - u8::from(signed))) - 1;
+        let mut samples = Vec::new();
+        for v in plane {
+            let value = (v.round_ties_even() as i32 + level).clamp(low, high);
+            if bits <= 8 {
+                samples.push(value as u8);
+            } else {
+                samples.extend_from_slice(&(value as i16).to_le_bytes());
+            }
         }
+        samples
     }
 
+    /// The general Part 1 path reconstructs every fixture's component zero at
+    /// reduction three with r = ½ for the ROI coefficients, as the oracle
+    /// does. The retired `ht-reduced-roi` branch returned the oracle's
+    /// samples with r = 0, as its recorded digest shows, so the two paths
+    /// differ only in the reconstruction parameter, which the decoder may
+    /// choose (E.1.1.2). On the parity fixture that difference reaches 115 of
+    /// the 117 samples, by at most 132.
     #[test]
-    fn reduced_roi_rpcl_matches_independent_coefficient_and_geometry_oracles() {
-        for (width, height, layers, precinct) in
-            [(65, 97, 1, 0x77), (529, 401, 4, 0x88), (2057, 65, 3, 0x88)]
-        {
-            for (bits, signed, shift) in
-                [(8, false, 1), (12, false, 9), (12, true, 3), (16, true, 9)]
-            {
+    fn reduced_roi_outputs_differ_only_in_the_reconstruction_parameter() {
+        for (width, height, layers, precinct) in SHAPES {
+            for (bits, signed, shift) in FORMATS {
+                let context = format!(
+                    "{width}x{height} layers={layers} bits={bits} signed={signed} shift={shift}"
+                );
                 let input = fixture(width, height, bits, signed, shift, layers, precinct).unwrap();
-                let p = prepare_htj2k_reduced_component_decode(&input, request())
-                    .unwrap()
-                    .and_then(crate::Htj2kReducedComponentAdmission::into_native)
-                    .unwrap();
-                let (ow, oh) = (width.div_ceil(8), height.div_ceil(8));
+                let decoded = general(&input, component_zero_at_reduction_three())
+                    .unwrap_or_else(|error| panic!("{context}: {error:?}"));
                 assert_eq!(
                     (
-                        p.output_width(),
-                        p.output_height(),
-                        p.bits_per_sample(),
-                        p.signed()
+                        decoded.width,
+                        decoded.height,
+                        decoded.bits_per_sample,
+                        decoded.signed
                     ),
-                    (ow, oh, bits, signed)
+                    (width.div_ceil(8), height.div_ceil(8), bits, signed),
+                    "{context}"
                 );
-                assert!(
-                    p.contributions
-                        .iter()
-                        .all(|b| b.component_index == 0 && b.resolution <= 3)
-                );
-                for b in &p.contributions {
-                    let index = match b.subband {
-                        PacketSubbandKind::LowLow => 0,
-                        PacketSubbandKind::HighLow => 3 * b.resolution - 2,
-                        PacketSubbandKind::LowHigh => 3 * b.resolution - 1,
-                        PacketSubbandKind::HighHigh => 3 * b.resolution,
-                    };
-                    assert_eq!(b.available_bitplanes, 7 + index % 3 + shift);
-                    assert_eq!(
-                        b.irreversible_quantization_step.unwrap().exponent,
-                        6 + index % 3
-                    );
-                }
-                let mut oracle = vec![0.0_f32; (ow * oh) as usize];
-                for spec in decomp_subband_specs(ow, oh, 3).unwrap() {
-                    let gain = match spec.kind {
-                        PacketSubbandKind::LowLow => 1.0,
-                        PacketSubbandKind::HighHigh => 4.0,
-                        _ => 2.0,
-                    };
-                    let exponent = 6 + spec.index % 3;
-                    let delta = (2.0_f32).powi(i32::from(bits) - i32::from(exponent))
-                        * (1.0 + (256 + 16 * u32::from(spec.index)) as f32 / 2048.0)
-                        * gain;
-                    for y in 0..spec.height {
-                        for x in 0..spec.width {
-                            let n = x + 3 * y + 5 * u32::from(spec.index);
-                            let v = (n % 15) as i32 - 7;
-                            let q = if n % 3 == 0 {
-                                v as f32
-                            } else {
-                                v.signum() as f32 * 1.5
-                            };
-                            oracle[((spec.y + y) * ow + spec.x + x) as usize] = q * delta;
-                        }
-                    }
-                }
-                inverse_irreversible_9_7_levels_with_scratch(
-                    &mut oracle,
-                    ow as usize,
-                    ow,
-                    oh,
-                    3,
-                    &mut vec![0.0; ow.max(oh) as usize * 2],
-                )
-                .unwrap();
-                let mut expected = Vec::new();
-                let level = if signed { 0 } else { 1_i32 << (bits - 1) };
-                let low = if signed { -(1_i32 << (bits - 1)) } else { 0 };
-                let high = (1_i32 << (bits - u8::from(signed))) - 1;
-                for v in oracle {
-                    let value = (v.round_ties_even() as i32 + level).clamp(low, high);
-                    if bits <= 8 {
-                        expected.push(value as u8);
-                    } else {
-                        expected.extend_from_slice(&(value as i16).to_le_bytes());
-                    }
-                }
-                let decoded = decode_htj2k_reduced_component_owned(&input, request())
-                    .unwrap_or_else(|error| {
-                        panic!(
-                            "{width}x{height} bits={bits} signed={signed} shift={shift}: {error:?}"
-                        )
-                    })
-                    .unwrap();
                 assert_eq!(
-                    decoded.components[0].samples, expected,
-                    "{width}x{height} bits={bits} signed={signed} shift={shift}"
+                    decoded.components[0].samples,
+                    oracle(width, height, bits, signed, 0.5),
+                    "{context}"
+                );
+                assert_ne!(
+                    oracle(width, height, bits, signed, 0.0),
+                    oracle(width, height, bits, signed, 0.5),
+                    "{context}"
                 );
             }
         }
+        let input = encode_htj2k_reduced_roi_test_fixture(65, 97).unwrap();
+        let general_samples = general(&input, component_zero_at_reduction_three())
+            .unwrap()
+            .components
+            .remove(0)
+            .samples;
+        let retired = oracle(65, 97, 12, false, 0.0);
+        assert_eq!(hex_digest(&retired), RETIRED_BRANCH_SAMPLES);
+        let differences: Vec<i32> = general_samples
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(retired.as_chunks::<2>().0)
+            .map(|(general, retired)| {
+                (i32::from(i16::from_le_bytes(*general)) - i32::from(i16::from_le_bytes(*retired)))
+                    .abs()
+            })
+            .filter(|&difference| difference != 0)
+            .collect();
+        assert_eq!(
+            (differences.len(), differences.iter().max().copied()),
+            (115, Some(132))
+        );
+    }
+
+    /// The four-layer 65×97 parity fixture places resolution r of component
+    /// c in layer (c + r) mod 4, but its packet headers code each code-block
+    /// inclusion tag tree as in the first layer: to the first layer's
+    /// threshold, with value zero for an included block. A tag tree carries
+    /// the layer of first inclusion and is coded up to the current layer
+    /// (ISO/IEC 15444-1:2024 B.10.4, PDF page 92), so in a later layer's
+    /// packet a decoder reads the bits after a not-included block's leaf as
+    /// more of its tag tree. Component two's first-resolution HL code-block,
+    /// all zero and never included, is misread so: the decoder takes it as
+    /// included, with a zero bit-plane count that puts its cleanup pass below
+    /// the sub-band's least significant bit-plane (B.10.5 and E.1, equation
+    /// E-2, PDF pages 92 and 129; ISO/IEC 15444-15:2019 7.6 and B.3, PDF
+    /// pages 30–31 and 41). The codestream is not conformant, and the general
+    /// path refuses every request that reconstructs that block. Components
+    /// zero, one and three have no never-included block and decode; the
+    /// one-layer fixture of the same shape decodes at full resolution.
+    #[test]
+    fn four_layer_reduced_roi_fixture_signals_an_impossible_cleanup_pass() {
+        let below_lsb = |result: Result<DecodedImage>| {
+            matches!(
+                result,
+                Err(CodestreamError::InvalidMarker { message, .. })
+                    if message.contains("below the sub-band's least significant bit-plane")
+            )
+        };
+        let input = encode_htj2k_reduced_roi_test_fixture(65, 97).unwrap();
+        assert!(below_lsb(general(&input, GeneralPart1Request::default())));
+        for discard_levels in 0..=6 {
+            for component in [0_u16, 1, 2, 3] {
+                let decoded = general(
+                    &input,
+                    GeneralPart1Request {
+                        components: Some(&[component]),
+                        discard_levels,
+                        ..GeneralPart1Request::default()
+                    },
+                );
+                if component == 2 && discard_levels < 6 {
+                    assert!(below_lsb(decoded), "{component} {discard_levels}");
+                } else {
+                    assert!(decoded.is_ok(), "{component} {discard_levels}: {decoded:?}");
+                }
+            }
+        }
+        let one_layer = fixture(65, 97, 12, false, 9, 1, 0x88).unwrap();
+        assert_eq!(
+            general(&one_layer, GeneralPart1Request::default())
+                .unwrap()
+                .components
+                .len(),
+            4
+        );
     }
 
     #[test]
-    fn reduced_roi_quantiser_precedence_packet_counts_and_bounded_work() {
+    fn reduced_roi_quantiser_precedence_packet_counts_and_marker_scan() {
         let input = fixture(529, 145, 12, false, 9, 4, 0x88).unwrap();
         let c = parse(&input).unwrap();
         assert!(envelope(&c));
@@ -654,18 +597,16 @@ mod tests {
         .unwrap();
         assert_eq!(packets.packet_count, 144);
         assert!((0..4).all(|i| packets.contributions.iter().any(|b| b.component_index == i)));
-        let baseline = decode_htj2k_reduced_component_owned(&input, request())
-            .unwrap()
-            .unwrap();
+        // The tile RGN overrides the main one, and an unselected component's
+        // quantiser does not reach component zero; component zero's does.
+        let baseline = general(&input, component_zero_at_reduction_three()).unwrap();
         let rgn = c.markers.iter().find(|m| m.marker == Marker::Rgn).unwrap();
         let qcc = c.markers.iter().find(|m| m.marker == Marker::Qcc).unwrap();
         for offset in [rgn.offset + 6, qcc.offset + 7] {
             let mut changed = input.clone();
             changed[offset] ^= 1;
             assert_eq!(
-                decode_htj2k_reduced_component_owned(&changed, request())
-                    .unwrap()
-                    .unwrap(),
+                general(&changed, component_zero_at_reduction_three()).unwrap(),
                 baseline
             );
         }
@@ -673,26 +614,9 @@ mod tests {
         let mut changed = input.clone();
         changed[qcd.offset + 6] ^= 127;
         assert_ne!(
-            decode_htj2k_reduced_component_owned(&changed, request())
-                .unwrap()
-                .unwrap(),
+            general(&changed, component_zero_at_reduction_three()).unwrap(),
             baseline
         );
-        let siz = c.markers.iter().find(|m| m.marker == Marker::Siz).unwrap();
-        for dimension in [4097_u32, 32768, u32::MAX] {
-            let mut huge = input.clone();
-            for offset in [
-                siz.offset + 6,
-                siz.offset + 10,
-                siz.offset + 22,
-                siz.offset + 26,
-            ] {
-                huge[offset..offset + 4].copy_from_slice(&dimension.to_be_bytes());
-            }
-            STRUCTURAL_CALLS.with(|calls| calls.set(0));
-            assert!(prepare_htj2k_reduced_component_decode(&huge, request()).is_err());
-            STRUCTURAL_CALLS.with(|calls| assert_eq!(calls.get(), 0));
-        }
         for copies in [1, 64, 1024] {
             let mut extended = c.markers.clone();
             let com = MarkerSegment {
@@ -710,105 +634,35 @@ mod tests {
         }
     }
 
+    /// Packet signalling validation walks the packets of this shape, so a
+    /// later HT set that SINGLEHT forbids is invalid whatever the unused main
+    /// shift, and permitted once CAP allows multiple sets.
     #[test]
-    fn reduced_roi_rejects_neighbouring_headers_and_late_unselected_packets() {
-        let input = fixture(65, 97, 12, false, 9, 4, 0x88).unwrap();
-        let c = parse(&input).unwrap();
-        let at = |kind| c.markers.iter().find(|m| m.marker == kind).unwrap().offset;
-        for (offset, value) in [
-            (at(Marker::Rgn) + 4, 1),
-            (at(Marker::Rgn) + 5, 1),
-            (at(Marker::Rgn) + 6, 16),
-            (at(Marker::Qcc) + 5, 0x63),
-            (at(Marker::Qcc) + 6, 0),
-            (at(Marker::Cod) + 5, 3),
-            (at(Marker::Cod) + 9, 5),
-            (at(Marker::Coc) + 7, 3),
-            (at(Marker::Cod) + 4, 3),
-            (at(Marker::Cap) + 8, 0x08),
-            (at(Marker::Cap) + 9, 11),
-            (at(Marker::Siz) + 44, 3),
-        ] {
-            let mut changed = input.clone();
-            changed[offset] = value;
-            assert!(
-                prepare_htj2k_reduced_component_decode(&changed, request()).is_err(),
-                "offset={offset} value={value}"
-            );
-        }
-        let mut late = input.clone();
-        let end = late.len() - 3;
-        late[end] = 0xff;
-        assert!(prepare_htj2k_reduced_component_decode(&late, request()).is_err());
-        for component_index in [0, 1] {
-            for discard_levels in [0, 2, 3, 4, 5] {
-                if component_index == 0 && discard_levels == 3 {
-                    continue;
-                }
-                assert!(
-                    prepare_htj2k_reduced_component_decode(
-                        &input,
-                        Htj2kReducedComponentDecodeRequest {
-                            component_index,
-                            discard_levels
-                        }
-                    )
-                    .is_err()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn reduced_roi_singleht_invalidity_precedes_native_declines() {
+    fn reduced_roi_singleht_contradiction_is_invalid() {
         let multiple = encode_htj2k_reduced_roi_multiple_set_test_fixture().unwrap();
         let cap = find_marker(&multiple, 0, Marker::Cap).unwrap();
+        let main = find_marker(&multiple, 0, Marker::Rgn).unwrap();
         for bound in [0x2a, 0x2b] {
-            for discard_levels in [2, 3, 5] {
+            for main_shift in [None, Some(0), Some(16), Some(37)] {
                 let mut input = multiple.clone();
                 input[cap + 9] = bound;
-                let c = parse(&input).unwrap();
-                assert!(matches!(
-                    validate_part15_packet_signalling(&input, &c),
-                    Err(CodestreamError::InvalidMarker {
-                        marker: Some(Marker::Cap),
-                        ..
-                    })
-                ));
-                assert!(matches!(
-                    prepare_htj2k_reduced_component_decode(
-                        &input,
-                        Htj2kReducedComponentDecodeRequest {
-                            component_index: 0,
-                            discard_levels
-                        }
+                if let Some(main_shift) = main_shift {
+                    input[main + 6] = main_shift;
+                }
+                assert!(
+                    matches!(
+                        validate_part15_packet_signalling(&input, &parse(&input).unwrap()),
+                        Err(CodestreamError::InvalidMarker {
+                            marker: Some(Marker::Cap),
+                            ..
+                        })
                     ),
-                    Err(CodestreamError::InvalidMarker {
-                        marker: Some(Marker::Cap),
-                        ..
-                    })
-                ));
+                    "{bound:#x} {main_shift:?}"
+                );
             }
-        }
-        // An unused main shift is a native scope decline, not permission to
-        // hide contradictory packets whose effective tile shift is unchanged.
-        for main_shift in [0, 16, 37] {
-            let mut input = multiple.clone();
-            let main = find_marker(&input, 0, Marker::Rgn).unwrap();
-            input[main + 6] = main_shift;
-            assert!(matches!(
-                prepare_htj2k_reduced_component_decode(&input, request()),
-                Err(CodestreamError::InvalidMarker {
-                    marker: Some(Marker::Cap),
-                    ..
-                })
-            ));
         }
         let mut permitted = multiple;
         permitted[cap + 8] |= 0x20;
         assert!(validate_part15_packet_signalling(&permitted, &parse(&permitted).unwrap()).is_ok());
-        assert!(
-            matches!(prepare_htj2k_reduced_component_decode(&permitted,request()),Err(CodestreamError::Unsupported{message,..}) if message.contains("multiple effective HT coding sets"))
-        );
     }
 }

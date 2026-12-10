@@ -492,7 +492,6 @@ fn decode(raw: &[u8], ht: bool, discard: u8) -> Observation {
                 &c,
                 &output,
                 0.5 * delta,
-                None,
             )
             .unwrap();
         } else {

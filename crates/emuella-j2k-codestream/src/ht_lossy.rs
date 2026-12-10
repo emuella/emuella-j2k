@@ -564,7 +564,6 @@ fn prepare<'a>(
         codestream: parsed,
         candidate,
         coding_style: style,
-        reconstruction: Htj2kReducedComponentReconstruction::IrreversibleFullImage,
         tile_rect,
         contributions,
         request: Htj2kReducedComponentDecodeRequest {
