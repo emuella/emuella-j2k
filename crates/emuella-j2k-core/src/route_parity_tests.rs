@@ -1254,65 +1254,371 @@ fn rgb_u8_reversible_mct(levels: u8) -> Vec<u8> {
     .unwrap()
 }
 
-/// R15: each HT reduced-component branch serves a reduced component-zero
-/// request. Named differences: the six-level and two-level reversible MCT
-/// branches give codestream component zero for an image-domain request; the
-/// reduced ROI branch reconstructs region-of-interest coefficients with a
-/// zero reconstruction parameter where the general path uses one half, both
-/// values the decoder may choose (ISO/IEC 15444-1:2024 E.1.1.2, PDF page
-/// 130), so its samples differ in both domains.
-#[test]
-fn ht_reduced_component_branches_match_the_general_path_in_their_domain() {
-    let image_domain = [EQUAL, EQUAL];
-    let codestream_zero = [SAMPLES_DIFFER, EQUAL];
-    for (input, discard_levels, route, expected, neighbour) in [
+/// A retired R15 fixture: the input, the discarded levels of the request its
+/// branch served, the neighbouring reduction that it did not serve, whether
+/// it served the request before the inverse component transformation, and
+/// the digests of its output.
+type RetiredReducedFixture = (Vec<u8>, u8, u8, bool, [&'static str; 3]);
+
+/// The fixtures of the retired R15 branches other than the reduced ROI
+/// branch, with the discarded levels of the request each served, the
+/// neighbouring reduction that it did not serve, whether it served the
+/// request before the inverse component transformation (the six-level and
+/// two-level reversible MCT branches, now behind the domain adapter), and the
+/// SHA-256 digests of its output, recorded from the branch before it was
+/// deleted. Each branch gave the same output in both component domains.
+fn retired_ht_reduced_component_fixtures() -> [RetiredReducedFixture; 5] {
+    [
         (
             codestream::encode_htj2k_heterogeneous_reduced_component_test_fixture(65, 97).unwrap(),
             5,
-            DecodeRoute::HtReducedHeterogeneousReversible,
-            image_domain,
             4,
+            false,
+            [
+                "b1ac98eecad6d558b64e076149c3deffa99bd11e782c14fc4ffd6cde2404575f",
+                "ac10770c168baae70c6cdf9458ef9d46a6f4c586400a14688fcb9120f507dd5d",
+                "72f817cdc6a93c6c86d08bb66ce1524ba58790e0afd5beea6007ed3621a2fbe6",
+            ],
         ),
         (
             codestream::encode_htj2k_scalar_derived_reduced_component_test_fixture(65, 97).unwrap(),
             3,
-            DecodeRoute::HtReducedScalarDerived,
-            image_domain,
             2,
+            false,
+            [
+                "930c10327630d48c8fe617cd1a52c5535c5d6701c334612b83cbe25d03a851a0",
+                "9189f420e838492e9640b354678dcc0797d2b29fa56ccf57c447d0f22208bc61",
+                "f69fc5e59f42dc39a347f7b43aac23e6f5702f7384f8ba84788e6c2fc8b30dc4",
+            ],
         ),
         (
             codestream::encode_htj2k_six_level_reduced_component_test_fixture(145, 137).unwrap(),
             3,
-            DecodeRoute::HtReducedSixLevelIrreversibleMct,
-            codestream_zero,
             2,
+            true,
+            [
+                "72c0a91ea5c1369ae55ebbd58e94342748f4e882437abe9c76801b4cacabc16b",
+                "85e1fcf1b8aa50c0fecd15ddb2945bd1f3c1fd9534a872c6304446125f6a2ac7",
+                "ae7868cff67b2f885b898036a8d4fd11b790f59cf1c516893284ecbbe1702600",
+            ],
         ),
         (
             rgb_u8_reversible_mct(5),
             2,
-            DecodeRoute::HtReducedTwoLevelReversibleMct,
-            codestream_zero,
             1,
+            true,
+            [
+                "9efc6ce863bfa78be8b356b27407cbb489113734353847b0932442279a43964c",
+                "333f30d7d28da3ef3bbc8f20b3a6dc4c51759c6e690e32ec7cb784915dc1a813",
+                "5c70d6126547b2699941108579da92ca30d7181402f734e19805a3930c93f6f6",
+            ],
         ),
         (
             codestream::encode_htj2k_irreversible_reduced_component_test_fixture().unwrap(),
             2,
-            DecodeRoute::HtReducedTwoLevelIrreversible,
-            image_domain,
             1,
+            false,
+            [
+                "9e0cda7b8a91118bf8991c13eaa1b3fa0df3129ad987098787280f67cec83d90",
+                "82cef83bc54a1ab534d8ed2ea7ca291e87886956fa5f12ef553bbc212967da50",
+                "58dd774ce3dd192e5d927ea298f827902e0a2599d1a6e15f0df2d100cdb6032e",
+            ],
         ),
-    ] {
-        let request = reduced(discard_levels);
-        let image = routed_partial(&input, &request, route);
-        assert_eq!(
-            partial_domains(&input, &request, &image),
-            expected,
-            "{route:?}"
-        );
-        assert_partial_descriptions(&input, &request, &image);
+    ]
+}
+
+/// R15 apart from its reduced ROI branch, retired: in both component domains
+/// the general path reproduces the outputs of the branches that equalled it,
+/// and the domain adapter those of the two MCT branches, which answered an
+/// image-domain request in the codestream domain. Each output is pinned by
+/// the digests recorded from its branch; descriptions and caller-owned output
+/// follow the decode. A neighbouring reduction stays on the general path in
+/// the image domain.
+#[test]
+fn retired_ht_reduced_component_outputs_are_reproduced() {
+    for (input, discard_levels, neighbour, codestream_domain, digests) in
+        retired_ht_reduced_component_fixtures()
+    {
+        let (route, expected) = if codestream_domain {
+            (
+                DecodeRoute::GeneralPart1DomainAdapter,
+                [SAMPLES_DIFFER, EQUAL],
+            )
+        } else {
+            (DecodeRoute::GeneralPart1, [EQUAL, EQUAL])
+        };
+        for domain in [ComponentDomain::Image, ComponentDomain::Codestream] {
+            let request = reduced(discard_levels).with_component_domain(domain);
+            let image = routed_partial(&input, &request, route);
+            assert_eq!(output_digests(&image), digests, "{request:?}");
+            assert_eq!(
+                partial_domains(&input, &request, &image),
+                expected,
+                "{request:?}"
+            );
+            assert_partial_descriptions(&input, &request, &image);
+        }
         assert_partial_neighbour_on_general_path(&input, &reduced(neighbour));
     }
+}
 
+/// The fixture shapes on which the retired R15 branches were checked against
+/// independent coefficient oracles before they were deleted: larger and odd
+/// grids, and every precision and signedness of the heterogeneous component
+/// zero. The general path, or the domain adapter for the six-level branch,
+/// reproduces the SHA-256 digests recorded from each branch in both component
+/// domains.
+#[test]
+fn retired_ht_reduced_component_oracle_shapes_are_reproduced() {
+    let heterogeneous =
+        codestream::encode_htj2k_heterogeneous_reduced_component_test_fixture(65, 97).unwrap();
+    let siz = codestream::parse(&heterogeneous)
+        .unwrap()
+        .markers
+        .iter()
+        .find(|segment| segment.marker == codestream::Marker::Siz)
+        .unwrap()
+        .offset;
+    let with_component_zero_format = |bits: u8, signed: bool| {
+        let mut input = heterogeneous.clone();
+        input[siz + 40] = (bits - 1) | if signed { 0x80 } else { 0 };
+        input
+    };
+    let cases: [(Vec<u8>, u8, DecodeRoute, [&str; 3]); 14] = [
+        (
+            codestream::encode_htj2k_heterogeneous_reduced_component_test_fixture(513, 257)
+                .unwrap(),
+            5,
+            DecodeRoute::GeneralPart1,
+            [
+                "8e59498e387bbc1044d6890bf23a303ae3a57479746f4ecf6bdda3f98fcfc33a",
+                "3602551ef0c0c594007b78651976467d088a9ea9fbf964d00a0a81fc1ae6dde2",
+                "0aaacefc9a0c067062497d97ac8cbc9df7093b2a95c0f290a5826869d05fcf8a",
+            ],
+        ),
+        (
+            codestream::encode_htj2k_heterogeneous_reduced_component_test_fixture(4129, 65)
+                .unwrap(),
+            5,
+            DecodeRoute::GeneralPart1,
+            [
+                "d0a54afcd6ac113ff7c1d5d62fd7133f5b7f36a86e7b5be8ed6cc66e23af6b33",
+                "b11d0865e561c3956aa784432601173860d368529174396469f7abfa66afc95b",
+                "8d0b82840d3b126d573cd45800833da3764a456c86e7129bf51eff69d0e2ca6f",
+            ],
+        ),
+        (
+            with_component_zero_format(8, false),
+            5,
+            DecodeRoute::GeneralPart1,
+            [
+                "823fb0210a975af4830ef40000fd3a339ef0d448e3221e0b2d16d5242aa19a76",
+                "fc223e4b24562133a7bbbb4b1717ab2674e14dfc3ed862d322356d820cd54255",
+                "46b3a7d2ba728b87214a323885acb199a408dcc0b6c018bd054020159c35ba2d",
+            ],
+        ),
+        (
+            with_component_zero_format(8, true),
+            5,
+            DecodeRoute::GeneralPart1,
+            [
+                "10a7c987a6429b01d9a877b3264250c20102f830877f67d8f81018eeef3f465f",
+                "ef173c96cec607c12a9986b940f44d8bddb35b78d9b8c2ad3194d41a2b627dfa",
+                "8e3e2dd91b95bf962f26829e2d41ec3e4207dcbe6c542a749348a9d8fbaa3e1d",
+            ],
+        ),
+        (
+            with_component_zero_format(12, false),
+            5,
+            DecodeRoute::GeneralPart1,
+            [
+                "9d4aa12d960f06a481fde79b96737c143053a3450e7879831645526711a922d7",
+                "fc1c5738f1cd27847550d1980091581754ad6cd23fe4f552d7c449db8c025afe",
+                "4eb2ccf7e69f340f8fa8405c300bf1cb0412af941dcb5a7f11d3a6db9923619a",
+            ],
+        ),
+        (
+            with_component_zero_format(12, true),
+            5,
+            DecodeRoute::GeneralPart1,
+            [
+                "b1ac98eecad6d558b64e076149c3deffa99bd11e782c14fc4ffd6cde2404575f",
+                "ac10770c168baae70c6cdf9458ef9d46a6f4c586400a14688fcb9120f507dd5d",
+                "72f817cdc6a93c6c86d08bb66ce1524ba58790e0afd5beea6007ed3621a2fbe6",
+            ],
+        ),
+        (
+            with_component_zero_format(16, false),
+            5,
+            DecodeRoute::GeneralPart1,
+            [
+                "1bdbdffd7b085eba004f00ef4b2d7535d31bda53431bd285e6bfc01f82d53480",
+                "f2cf88b1abf6c49fb7a70a34587d62ef8fc11f63aeff3c8f73d79a4fdeded479",
+                "de1c53a56439e5da4b3112c355b2ba062b93ec27a1c26643dd07eb7e942bd29e",
+            ],
+        ),
+        (
+            with_component_zero_format(16, true),
+            5,
+            DecodeRoute::GeneralPart1,
+            [
+                "b1ac98eecad6d558b64e076149c3deffa99bd11e782c14fc4ffd6cde2404575f",
+                "f555a95e48a93baa0a8e9df0de71f89fd2cdf8e17bdfd2a0a38ebc917715ef60",
+                "12ccca3151ff163cd97575fc5b3e9932f6f184a7cdb21dcbf50284743037b2b9",
+            ],
+        ),
+        (
+            codestream::encode_htj2k_scalar_derived_reduced_component_test_fixture(529, 401)
+                .unwrap(),
+            3,
+            DecodeRoute::GeneralPart1,
+            [
+                "9c5d68da8fa5e520c8072a7210e48b4a2f7a84dc226bb9a756ccacd19027bf55",
+                "ee3705ac935b5b2a64b58753d1eddbf24c639d041aec51a3ef61055eb3a6b96d",
+                "ef8e0c968d230cf96bf02f1343378267d74c436425f5b4fde512f173240c4581",
+            ],
+        ),
+        (
+            codestream::encode_htj2k_scalar_derived_reduced_component_test_fixture(2057, 65)
+                .unwrap(),
+            3,
+            DecodeRoute::GeneralPart1,
+            [
+                "e96dc2842e582a146dab837c3104d77efb96645fe706dcf82bfbbd106e0318eb",
+                "f40f4a06eda1876c72fd516fba52d3121122387b3dcc37370e7e1d5c466e9be1",
+                "1e57769c9629603a629c843cb5223ae81e8f6e8eb03a027117fe6e5dcd3af7fb",
+            ],
+        ),
+        (
+            codestream::encode_htj2k_scalar_derived_reduced_component_test_fixture(1033, 65)
+                .unwrap(),
+            3,
+            DecodeRoute::GeneralPart1,
+            [
+                "253eadd71fefa1d65f4c72c9d550cf59c22b53744afd969beecd792e5ef188f9",
+                "0b7cc552a8c7323fe08a536b5acbcb2760d26f0b28ad87a9548184767e882913",
+                "2681174ac43a6578bd48c1ab2b4b7815a6b808be9b243cb82b8c038cbaac7f0b",
+            ],
+        ),
+        (
+            codestream::encode_htj2k_six_level_reduced_component_test_fixture(17, 37).unwrap(),
+            3,
+            DecodeRoute::GeneralPart1DomainAdapter,
+            [
+                "e0e072425cf7838642099c1cfb8ff39a00fecb5d9b78f18b0da09694a7b49a78",
+                "537b0e12c4b56457000b9b82d2bced165efea278578fd21b2a19286d05a2e0ab",
+                "2805debe65301c3158be1ba06f1798b28c0aedc66b12540a7aba272001bbd55c",
+            ],
+        ),
+        (
+            codestream::encode_htj2k_six_level_reduced_component_test_fixture(529, 401).unwrap(),
+            3,
+            DecodeRoute::GeneralPart1DomainAdapter,
+            [
+                "dc578c32210cea84bc1fc1e90f2ec5d4fb46c033dd034c2d2164cdde4891d18b",
+                "ee3705ac935b5b2a64b58753d1eddbf24c639d041aec51a3ef61055eb3a6b96d",
+                "ef8e0c968d230cf96bf02f1343378267d74c436425f5b4fde512f173240c4581",
+            ],
+        ),
+        (
+            codestream::encode_htj2k_six_level_reduced_component_test_fixture(1025, 769).unwrap(),
+            3,
+            DecodeRoute::GeneralPart1DomainAdapter,
+            [
+                "7e9c652d653a18e66ae120fddc302aece96fc967209824a0cb0c4a17b86604a1",
+                "7a456e7efff9919b20cb9e74bf32959247242db84f1f18ce91205daa8704de10",
+                "b5745d6a647c4503c2d798f3009ad693c7f0839dcc52fce75b0470e27b7ef35a",
+            ],
+        ),
+    ];
+    for (input, discard_levels, route, digests) in cases {
+        for domain in [ComponentDomain::Image, ComponentDomain::Codestream] {
+            let request = reduced(discard_levels).with_component_domain(domain);
+            let image = routed_partial(&input, &request, route);
+            assert_eq!(output_digests(&image), digests, "{request:?}");
+        }
+    }
+}
+
+/// A damaged final byte in the packet data of a retired branch's fixture: the
+/// general path describes the request from its headers, where the retired
+/// branch walked every packet first and refused the description, and its
+/// decode fails as the retired branch's did, leaving caller storage unchanged.
+#[test]
+fn retired_ht_reduced_component_damage_is_refused_by_the_decode() {
+    for (input, discard_levels, _, codestream_domain, _) in retired_ht_reduced_component_fixtures()
+    {
+        if codestream_domain {
+            continue;
+        }
+        let parsed = codestream::parse(&input).unwrap();
+        let tile = parsed.tiles[0];
+        let mut damaged = input.clone();
+        damaged[tile.payload_offset.unwrap() + tile.payload_len.unwrap() - 1] = 0xff;
+        let request = reduced(discard_levels);
+        assert_eq!(
+            decode_partial_info(&damaged, &request).unwrap(),
+            decode_partial_info(&input, &request).unwrap(),
+        );
+        assert!(general_part1_refuses_partial_data_atomically(
+            &damaged, &request
+        ));
+    }
+}
+
+/// The codestream with a component registration (CRG) segment of zero
+/// offsets added to its main header: a valid input outside the admission
+/// predicates of the domain adapter, which admit no CRG segment.
+fn with_component_registration(input: &[u8]) -> Vec<u8> {
+    let (mut header, _) = main_header(input);
+    let components = usize::from(u16::from_be_bytes(
+        find(&header, 0xff51)[34..36].try_into().unwrap(),
+    ));
+    header.push((0xff63, vec![0; 4 * components]));
+    with_main_header(input, &header)
+}
+
+/// Inputs and requests just outside each admission predicate of the domain
+/// adapter keep their present answer: the general path in the image domain,
+/// with descriptions and caller-owned output that follow. The six-level
+/// predicate refuses a CRG segment and any quality-layer limit; the two-level
+/// reversible predicate refuses four decomposition levels, a CRG segment and
+/// any quality-layer limit.
+#[test]
+fn inputs_just_outside_the_domain_adapter_keep_their_image_domain_answer() {
+    let six_level =
+        codestream::encode_htj2k_six_level_reduced_component_test_fixture(145, 137).unwrap();
+    let two_level = rgb_u8_reversible_mct(5);
+    let limited = |discard_levels, layers| PartialDecodeOptions {
+        max_quality_layers: Some(layers),
+        ..reduced(discard_levels)
+    };
+    for (input, request) in [
+        (with_component_registration(&six_level), reduced(3)),
+        (six_level.clone(), limited(3, 20)),
+        (rgb_u8_reversible_mct(4), reduced(2)),
+        (with_component_registration(&two_level), reduced(2)),
+        (two_level.clone(), limited(2, 1)),
+    ] {
+        assert_partial_neighbour_on_general_path(&input, &request);
+        let image = general_partial(&input, &request, ComponentDomain::Image).unwrap();
+        assert_eq!(
+            agreement(
+                &image,
+                &general_partial(&input, &request, ComponentDomain::Codestream).unwrap()
+            ),
+            SAMPLES_DIFFER,
+            "{request:?}"
+        );
+    }
+}
+
+/// R15's reduced ROI branch reconstructs region-of-interest coefficients
+/// with a zero reconstruction parameter where the general path uses one
+/// half, both values the decoder may choose (ISO/IEC 15444-1:2024 E.1.1.2,
+/// PDF page 130), so its samples differ in both domains.
+#[test]
+fn ht_reduced_roi_branch_differs_from_the_general_path_in_reconstruction() {
     let input = codestream::encode_htj2k_reduced_roi_test_fixture(65, 97).unwrap();
     let request = reduced(3);
     let image = routed_partial(&input, &request, DecodeRoute::HtReducedRoi);

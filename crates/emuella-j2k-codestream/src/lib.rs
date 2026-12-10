@@ -5163,7 +5163,6 @@ pub struct Htj2kReducedComponentDecodeRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Htj2kReducedComponentReconstruction {
     Reversible(HtReversibleCodeBlockTransfer),
-    Irreversible,
     IrreversibleFullImage,
     IrreversibleRoi(u8),
 }
@@ -5181,16 +5180,32 @@ pub enum Htj2kReducedComponentBranch {
     LossyReduced,
     /// The heterogeneous reduced ROI component at reduction three.
     Roi,
-    /// The heterogeneous reversible component at reduction five.
-    HeterogeneousReversible,
-    /// The sampled scalar-derived component at reduction three.
-    ScalarDerived,
-    /// The six-level irreversible transformed component at reduction three.
-    SixLevelIrreversibleMct,
-    /// The two-level reversible transformed component of three components.
-    TwoLevelReversibleMct,
-    /// The two-level irreversible single component.
-    TwoLevelIrreversible,
+}
+
+/// What [`prepare_htj2k_reduced_component_decode`] makes of a request it
+/// admits.
+#[cfg(feature = "std")]
+pub enum Htj2kReducedComponentAdmission<'a> {
+    /// This crate reconstructs the component from the plan.
+    Native(Box<PreparedHtj2kReducedComponentDecode<'a>>),
+    /// The admission predicate of a retired route that returned component
+    /// zero before the inverse component transformation admits the request:
+    /// the six-level irreversible transformed component at reduction three or
+    /// the five-level reversible transformed component at reduction two. The
+    /// caller serves it on the general path in the codestream domain, which
+    /// keeps that route's answer.
+    CodestreamDomain,
+}
+
+#[cfg(feature = "std")]
+impl<'a> Htj2kReducedComponentAdmission<'a> {
+    /// The plan of a request that this crate reconstructs.
+    pub fn into_native(self) -> Option<PreparedHtj2kReducedComponentDecode<'a>> {
+        match self {
+            Self::Native(prepared) => Some(*prepared),
+            Self::CodestreamDomain => None,
+        }
+    }
 }
 
 /// Prepared admission and packet plan for the bounded reversible or
@@ -54972,148 +54987,6 @@ fn ht_heterogeneous_reduced_markers<'a>(markers: impl Iterator<Item = &'a Marker
     in_tile && qcd_count == 1
 }
 
-#[cfg(feature = "std")]
-fn prepare_ht_heterogeneous_reversible_reduced_component(
-    input: &[u8],
-    codestream: Codestream,
-    request: Htj2kReducedComponentDecodeRequest,
-) -> Result<PreparedHtj2kReducedComponentDecode<'_>> {
-    if !ht_heterogeneous_reversible_reduced_envelope(&codestream) {
-        return Err(unsupported(
-            None,
-            Some(Marker::Cod),
-            UnsupportedConstruct::WaveletTransform,
-            "HT reduction five requires the bounded heterogeneous reversible CPRL envelope",
-        ));
-    }
-    let part15 = codestream
-        .capability
-        .as_ref()
-        .and_then(|capability| capability.part15)
-        .ok_or(CodestreamError::SizeOverflow)?;
-    if part15.code_block_mode != Part15CodeBlockMode::HtOnly || part15.cleanup_magnitude_bound > 18
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Cap),
-            UnsupportedConstruct::HtBlockDecode,
-            "heterogeneous reduced reconstruction requires HTONLY with magnitude bound at most 18",
-        ));
-    }
-    let config = PacketOrganisationConfig::HT_HETEROGENEOUS_REVERSIBLE_REDUCED;
-    let styles = packet_component_styles(&codestream, config)?;
-    let coding_style = styles[0];
-    let counts = styles
-        .iter()
-        .map(|style| 1 + usize::from(style.decomposition_levels) * 3)
-        .collect::<Vec<_>>();
-    let quantization = parse_component_quantization_for_styles(
-        input,
-        &codestream,
-        &styles,
-        &counts,
-        1 + usize::from(
-            codestream
-                .coding_style
-                .ok_or(CodestreamError::SizeOverflow)?
-                .decomposition_levels,
-        ) * 3,
-        None,
-    )?;
-    if quantization.iter().any(|quantizer| {
-        quantizer.style != transform::QuantizationStyle::NoQuantization
-            || quantizer.steps.iter().any(|step| {
-                step.exponent == 0
-                    || step
-                        .exponent
-                        .checked_add(quantizer.guard_bits)
-                        .and_then(|bits| bits.checked_sub(1))
-                        .is_none_or(|bits| bits > 31)
-            })
-    }) {
-        return Err(unsupported(
-            None,
-            Some(Marker::Qcd),
-            UnsupportedConstruct::MarkerSegment,
-            "heterogeneous reversible reduction requires bounded effective no-quantisation exponents",
-        ));
-    }
-    let (tile_rect, payload) = single_part1_profile_tile(input, &codestream)?;
-    let (retained, output_width, output_height, _) = htj2k_reduced_component_output_geometry(
-        tile_rect.width,
-        tile_rect.height,
-        coding_style.decomposition_levels,
-        request,
-    )?;
-    let contributions = parse_default_precinct_packets_from_source_with_ht_retention(
-        input,
-        &codestream,
-        tile_rect,
-        &ContiguousPacketSource { bytes: payload },
-        None,
-        None,
-        None,
-        config,
-        None,
-        HtCodingSetRetention::NativeAdmission,
-    )?
-    .contributions;
-    classify_htonly_native_packet_mechanisms(&contributions)
-        .map_err(|diagnostic| unsupported(None, None, diagnostic.construct, diagnostic.detail))?;
-    // All component packet grids and quantisers were independently admitted.
-    // The entropy candidate describes only selected-component block work;
-    // it does not claim homogeneous source state or full-image support.
-    let mut marker_state = ht_marker_state(&codestream).ok_or(CodestreamError::SizeOverflow)?;
-    marker_state.components = 1;
-    marker_state.all_components_same_sample_format = true;
-    marker_state.packet_progression_supported = true;
-    marker_state.reversible_transform = true;
-    marker_state.precincts_declared = false;
-    marker_state.code_block_width =
-        ht_code_block_dimension_from_exponent(coding_style.code_block_width_exponent);
-    marker_state.code_block_height =
-        ht_code_block_dimension_from_exponent(coding_style.code_block_height_exponent);
-    let marker_candidate = ht::plan_decode_candidate(marker_state).map_err(|classification| {
-        unsupported(
-            None,
-            None,
-            ht_construct_from_reason(classification.reason),
-            classification.reason.message(),
-        )
-    })?;
-    let candidate = HtCodestreamDecodeCandidate {
-        marker_candidate,
-        tile_part: codestream.tiles[0],
-    };
-    let quantizer = &quantization[0];
-    let exponent = quantizer.steps[0].exponent;
-    let k_max = exponent + quantizer.guard_bits - 1;
-    let transfer = HtReversibleCodeBlockTransfer {
-        qcd_guard_bits: quantizer.guard_bits,
-        qcd_exponent: exponent,
-        k_max,
-        shift: 31 - k_max,
-    };
-    Ok(PreparedHtj2kReducedComponentDecode {
-        input,
-        codestream,
-        candidate,
-        coding_style,
-        reconstruction: Htj2kReducedComponentReconstruction::Reversible(transfer),
-        tile_rect,
-        contributions: contributions
-            .into_iter()
-            .filter(|contribution| {
-                contribution.component_index == 0 && contribution.resolution <= retained
-            })
-            .collect(),
-        request,
-        output_width,
-        output_height,
-        branch: Htj2kReducedComponentBranch::HeterogeneousReversible,
-    })
-}
-
 fn ht_scalar_derived_reduced_envelope(codestream: &Codestream) -> bool {
     codestream.kind == CodestreamKind::Htj2k
         && codestream.siz.components.len() == 4
@@ -55165,144 +55038,6 @@ fn ht_scalar_derived_reduced_envelope(codestream: &Codestream) -> bool {
                 })
         })
         && ht_heterogeneous_reduced_markers(codestream.markers.iter())
-}
-
-#[cfg(feature = "std")]
-fn prepare_ht_scalar_derived_reduced_component(
-    input: &[u8],
-    codestream: Codestream,
-    request: Htj2kReducedComponentDecodeRequest,
-) -> Result<PreparedHtj2kReducedComponentDecode<'_>> {
-    if !ht_scalar_derived_reduced_envelope(&codestream) {
-        return Err(unsupported(
-            None,
-            Some(Marker::Cod),
-            UnsupportedConstruct::WaveletTransform,
-            "HT scalar-derived reduction requires the bounded mixed-transform sampled PCRL envelope",
-        ));
-    }
-    let part15 = codestream
-        .capability
-        .as_ref()
-        .and_then(|capability| capability.part15)
-        .ok_or(CodestreamError::SizeOverflow)?;
-    if part15.code_block_mode != Part15CodeBlockMode::HtOnly || part15.cleanup_magnitude_bound > 18
-    {
-        return Err(unsupported(
-            None,
-            Some(Marker::Cap),
-            UnsupportedConstruct::HtBlockDecode,
-            "scalar-derived reduced reconstruction requires HTONLY with magnitude bound at most 18",
-        ));
-    }
-    let config = PacketOrganisationConfig::HT_SCALAR_DERIVED_REDUCED;
-    let styles = packet_component_styles(&codestream, config)?;
-    let coding_style = styles[0];
-    let counts = styles
-        .iter()
-        .map(|style| 1 + usize::from(style.decomposition_levels) * 3)
-        .collect::<Vec<_>>();
-    let quantization = parse_component_quantization_for_styles(
-        input,
-        &codestream,
-        &styles,
-        &counts,
-        1 + usize::from(
-            codestream
-                .coding_style
-                .ok_or(CodestreamError::SizeOverflow)?
-                .decomposition_levels,
-        ) * 3,
-        None,
-    )?;
-    for (component, quantizer) in quantization.iter().enumerate() {
-        let expected = match component {
-            0 => transform::QuantizationStyle::ScalarDerived,
-            3 => transform::QuantizationStyle::NoQuantization,
-            _ => transform::QuantizationStyle::ScalarExpounded,
-        };
-        if quantizer.style != expected
-            || quantizer.steps.iter().any(|step| {
-                step.exponent == 0
-                    || step
-                        .exponent
-                        .checked_add(quantizer.guard_bits)
-                        .and_then(|bits| bits.checked_sub(1))
-                        .is_none_or(|bits| bits > 30)
-            })
-        {
-            return Err(unsupported(
-                None,
-                Some(Marker::Qcd),
-                UnsupportedConstruct::MarkerSegment,
-                "scalar-derived reduction requires bounded effective derived, expounded and reversible quantisers",
-            ));
-        }
-    }
-    let (tile_rect, payload) = single_part1_profile_tile(input, &codestream)?;
-    let (retained, output_width, output_height, _) = htj2k_reduced_component_output_geometry(
-        tile_rect.width,
-        tile_rect.height,
-        coding_style.decomposition_levels,
-        request,
-    )?;
-    let contributions = parse_default_precinct_packets_from_source_with_ht_retention(
-        input,
-        &codestream,
-        tile_rect,
-        &ContiguousPacketSource { bytes: payload },
-        None,
-        None,
-        None,
-        config,
-        None,
-        HtCodingSetRetention::NativeAdmission,
-    )?
-    .contributions;
-    classify_htonly_native_packet_mechanisms(&contributions)
-        .map_err(|diagnostic| unsupported(None, None, diagnostic.construct, diagnostic.detail))?;
-    // Packet admission owns every native grid. The block coder receives only
-    // selected unit-sampled component zero; transform and precinct placement
-    // are handled by this prepared reconstruction, not the entropy decoder.
-    let mut state = ht_marker_state(&codestream).ok_or(CodestreamError::SizeOverflow)?;
-    state.components = 1;
-    state.all_components_same_sample_format = true;
-    state.all_components_unit_sampled = true;
-    state.packet_progression_supported = true;
-    state.reversible_transform = true;
-    state.precincts_declared = false;
-    state.code_block_width =
-        ht_code_block_dimension_from_exponent(coding_style.code_block_width_exponent);
-    state.code_block_height =
-        ht_code_block_dimension_from_exponent(coding_style.code_block_height_exponent);
-    let marker_candidate = ht::plan_decode_candidate(state).map_err(|classification| {
-        unsupported(
-            None,
-            None,
-            ht_construct_from_reason(classification.reason),
-            classification.reason.message(),
-        )
-    })?;
-    let candidate = HtCodestreamDecodeCandidate {
-        marker_candidate,
-        tile_part: codestream.tiles[0],
-    };
-    Ok(PreparedHtj2kReducedComponentDecode {
-        input,
-        codestream,
-        candidate,
-        coding_style,
-        reconstruction: Htj2kReducedComponentReconstruction::Irreversible,
-        tile_rect,
-        contributions: contributions
-            .into_iter()
-            .filter(|part| part.component_index == 0 && part.resolution <= retained)
-            .collect(),
-        request,
-        output_width,
-        output_height,
-        branch: Htj2kReducedComponentBranch::ScalarDerived,
-    })
 }
 
 fn ht_six_level_reduced_envelope(codestream: &Codestream) -> bool {
@@ -55368,13 +55103,18 @@ fn ht_six_level_reduced_markers<'a>(markers: impl Iterator<Item = &'a MarkerSegm
     in_tile && qcd_count == 1
 }
 
+/// The admission predicate of the retired six-level irreversible transformed
+/// component route at reduction three, kept exactly: the complete structural,
+/// quantisation and packet validation of the six-level envelope. A request it
+/// admits is served before the inverse component transformation on the
+/// general path.
 #[cfg(feature = "std")]
-fn prepare_ht_six_level_reduced_component(
+fn admit_ht_six_level_reduced_component(
     input: &[u8],
-    codestream: Codestream,
+    codestream: &Codestream,
     request: Htj2kReducedComponentDecodeRequest,
-) -> Result<PreparedHtj2kReducedComponentDecode<'_>> {
-    if !ht_six_level_reduced_envelope(&codestream) {
+) -> Result<()> {
+    if !ht_six_level_reduced_envelope(codestream) {
         return Err(unsupported(
             None,
             Some(Marker::Cod),
@@ -55382,11 +55122,11 @@ fn prepare_ht_six_level_reduced_component(
             "HT reduction three requires the bounded six-level, twenty-layer RLCP irreversible MCT envelope",
         ));
     }
-    validate_part15_packet_signalling(input, &codestream)?;
-    classify_htj2k_reduced_component_profile_markers(&codestream)
+    validate_part15_packet_signalling(input, codestream)?;
+    classify_htj2k_reduced_component_profile_markers(codestream)
         .map_err(|diagnostic| unsupported(None, None, diagnostic.construct, diagnostic.detail))?;
-    let coding_style = uniform_effective_coding_style(&codestream)?;
-    let quantization = parse_component_quantization(input, &codestream, 19)?;
+    uniform_effective_coding_style(codestream)?;
+    let quantization = parse_component_quantization(input, codestream, 19)?;
     if quantization
         .iter()
         .any(|component| component.style != transform::QuantizationStyle::ScalarExpounded)
@@ -55398,12 +55138,11 @@ fn prepare_ht_six_level_reduced_component(
             "HT reduction three requires effective scalar-expounded quantisation for every component",
         ));
     }
-    let (tile_rect, payload) = single_part1_profile_tile(input, &codestream)?;
-    let (_, output_width, output_height, _) =
-        htj2k_reduced_component_output_geometry(tile_rect.width, tile_rect.height, 6, request)?;
+    let (tile_rect, payload) = single_part1_profile_tile(input, codestream)?;
+    htj2k_reduced_component_output_geometry(tile_rect.width, tile_rect.height, 6, request)?;
     let contributions = parse_default_precinct_packets_from_source_with_ht_retention(
         input,
-        &codestream,
+        codestream,
         tile_rect,
         &ContiguousPacketSource { bytes: payload },
         None,
@@ -55416,7 +55155,7 @@ fn prepare_ht_six_level_reduced_component(
     .contributions;
     classify_htonly_native_packet_mechanisms(&contributions)
         .map_err(|diagnostic| unsupported(None, None, diagnostic.construct, diagnostic.detail))?;
-    let candidate = ht_decode_candidate_with_transform_permission(&codestream, true)
+    ht_decode_candidate_with_transform_permission(codestream, true)
         .ok_or(CodestreamError::SizeOverflow)?
         .map_err(|classification| {
             unsupported(
@@ -55426,66 +55165,45 @@ fn prepare_ht_six_level_reduced_component(
                 classification.reason.message(),
             )
         })?;
-    Ok(PreparedHtj2kReducedComponentDecode {
-        input,
-        codestream,
-        candidate,
-        coding_style,
-        reconstruction: Htj2kReducedComponentReconstruction::Irreversible,
-        tile_rect,
-        contributions: contributions
-            .into_iter()
-            .filter(|contribution| {
-                contribution.component_index == 0 && contribution.resolution <= 3
-            })
-            .collect(),
-        request,
-        output_width,
-        output_height,
-        branch: Htj2kReducedComponentBranch::SixLevelIrreversibleMct,
-    })
+    Ok(())
 }
 
-/// Prepare component zero from the bounded five-level profiles at reduction
-/// two; six-level irreversible RLCP, sampled scalar-derived PCRL or
-/// heterogeneous sampled-RPCL ROI at reduction three; or heterogeneous
-/// reversible CPRL at reduction five. Each route has independent admission.
-/// No request performs an inverse colour transform; output retains the selected
-/// component's precision and signedness.
+/// Admit component zero at a reduced resolution: the heterogeneous
+/// sampled-RPCL ROI component at reduction three, which this crate
+/// reconstructs, or one of two shapes that retired routes answered before the
+/// inverse component transformation, whose admission predicates stay: the
+/// six-level irreversible RLCP transformed component at reduction three and
+/// the five-level reversible LRCP transformed component at reduction two. The
+/// caller serves those on the general path in the codestream domain. Every
+/// other request is refused as unsupported.
 ///
-/// Preparation validates structural Part 15 signalling, effective packet
-/// mechanisms and all profile declarations, then retains the admitted packet
+/// Admission validates structural Part 15 signalling, effective packet
+/// mechanisms and all profile declarations. A plan retains the admitted packet
 /// contributions and checked reduced output geometry. Non-HT codestreams
 /// return `None`.
 #[cfg(feature = "std")]
 pub fn prepare_htj2k_reduced_component_decode(
     input: &[u8],
     request: Htj2kReducedComponentDecodeRequest,
-) -> Result<Option<PreparedHtj2kReducedComponentDecode<'_>>> {
+) -> Result<Option<Htj2kReducedComponentAdmission<'_>>> {
     let codestream = parse(input)?;
     if codestream.kind != CodestreamKind::Htj2k {
         return Ok(None);
     }
     if ht_reduced_roi::envelope(&codestream) {
-        return ht_reduced_roi::prepare(input, codestream, request).map(Some);
-    }
-    if request.component_index == 0 && request.discard_levels == 5 {
-        return prepare_ht_heterogeneous_reversible_reduced_component(input, codestream, request)
-            .map(Some);
+        return ht_reduced_roi::prepare(input, codestream, request)
+            .map(|prepared| Some(Htj2kReducedComponentAdmission::Native(Box::new(prepared))));
     }
     if request.component_index == 0 && request.discard_levels == 3 {
-        if ht_scalar_derived_reduced_envelope(&codestream) {
-            return prepare_ht_scalar_derived_reduced_component(input, codestream, request)
-                .map(Some);
-        }
-        return prepare_ht_six_level_reduced_component(input, codestream, request).map(Some);
+        admit_ht_six_level_reduced_component(input, &codestream, request)?;
+        return Ok(Some(Htj2kReducedComponentAdmission::CodestreamDomain));
     }
     if request.component_index != 0 || request.discard_levels != 2 {
         return Err(unsupported(
             None,
             Some(Marker::Cod),
             UnsupportedConstruct::ComponentCount,
-            "bounded reduced HTJ2K component decode selects transformed component zero at exactly two discarded resolution levels",
+            "bounded reduced HTJ2K component admission selects component zero at two or three discarded resolution levels",
         ));
     }
     let (_, preflight_width, preflight_height, _) = htj2k_reduced_component_output_geometry(
@@ -55570,8 +55288,8 @@ pub fn prepare_htj2k_reduced_component_decode(
             "component overrides, progression changes, packet relocation, ROI, registration and unknown markers are outside bounded reduced HTJ2K component decode",
         ));
     }
-    let candidate = match ht_decode_candidate_with_transform_permission(&codestream, true) {
-        Some(Ok(candidate)) => candidate,
+    match ht_decode_candidate_with_transform_permission(&codestream, true) {
+        Some(Ok(_)) => {}
         Some(Err(classification)) => {
             return Err(unsupported(
                 None,
@@ -55588,94 +55306,46 @@ pub fn prepare_htj2k_reduced_component_decode(
                 "HTJ2K decode requires complete marker and tile-part state",
             ));
         }
-    };
-    let reconstruction = match coding_style.transform {
-        WaveletTransform::Reversible53 => {
-            if codestream.siz.component_count() != 3
-                || codestream.siz.components.iter().any(|component| {
-                    component.bits_per_sample != 8
-                        || component.signed
-                        || component.horizontal_separation != 1
-                        || component.vertical_separation != 1
-                })
-            {
-                return Err(unsupported(
-                    None,
-                    Some(Marker::Siz),
-                    UnsupportedConstruct::ComponentSampling,
-                    "bounded reduced reversible HTJ2K component decode requires three matching unsigned 8-bit unit-sampled components",
-                ));
-            }
-            if !coding_style.multiple_component_transform {
-                return Err(unsupported(
-                    None,
-                    Some(Marker::Cod),
-                    UnsupportedConstruct::Transform,
-                    "bounded reduced reversible HTJ2K component decode requires multiple-component transform signalling",
-                ));
-            }
-            let transfer = ht_reversible_code_block_transfer(input, &codestream)?.ok_or_else(|| {
-                unsupported(
-                    None,
-                    Some(Marker::Qcd),
-                    UnsupportedConstruct::MarkerSegment,
-                    "bounded reduced HTJ2K component decode requires one reversible scalar QCD value",
-                )
-            })?;
-            Htj2kReducedComponentReconstruction::Reversible(transfer)
-        }
-        WaveletTransform::Irreversible97 => {
-            if codestream.siz.component_count() != 1
-                || codestream.siz.components.first().is_none_or(|component| {
-                    component.bits_per_sample != 8
-                        || component.signed
-                        || component.horizontal_separation != 1
-                        || component.vertical_separation != 1
-                })
-            {
-                return Err(unsupported(
-                    None,
-                    Some(Marker::Siz),
-                    UnsupportedConstruct::ComponentSampling,
-                    "bounded reduced irreversible HTJ2K component decode requires one unsigned 8-bit unit-sampled component",
-                ));
-            }
-            if coding_style.multiple_component_transform {
-                return Err(unsupported(
-                    None,
-                    Some(Marker::Cod),
-                    UnsupportedConstruct::Transform,
-                    "bounded reduced irreversible HTJ2K component decode does not accept multiple-component transform signalling",
-                ));
-            }
-            let expected_subbands = 1usize
-                .checked_add(
-                    usize::from(coding_style.decomposition_levels)
-                        .checked_mul(3)
-                        .ok_or(CodestreamError::SizeOverflow)?,
-                )
-                .ok_or(CodestreamError::SizeOverflow)?;
-            let quantization = parse_component_quantization(input, &codestream, expected_subbands)?;
-            if quantization
-                .iter()
-                .any(|component| component.style != transform::QuantizationStyle::ScalarExpounded)
-            {
-                return Err(unsupported(
-                    None,
-                    Some(Marker::Qcd),
-                    UnsupportedConstruct::MarkerSegment,
-                    "bounded reduced irreversible HTJ2K component decode requires one main-header scalar-expounded QCD value",
-                ));
-            }
-            Htj2kReducedComponentReconstruction::Irreversible
-        }
-    };
-    let branch = match reconstruction {
-        Htj2kReducedComponentReconstruction::Reversible(_) => {
-            Htj2kReducedComponentBranch::TwoLevelReversibleMct
-        }
-        _ => Htj2kReducedComponentBranch::TwoLevelIrreversible,
-    };
+    }
+    if coding_style.transform != WaveletTransform::Reversible53 {
+        return Err(unsupported(
+            None,
+            Some(Marker::Cod),
+            UnsupportedConstruct::WaveletTransform,
+            "bounded reduced HTJ2K component admission at two discarded levels requires the reversible 5-3 transform",
+        ));
+    }
+    if codestream.siz.component_count() != 3
+        || codestream.siz.components.iter().any(|component| {
+            component.bits_per_sample != 8
+                || component.signed
+                || component.horizontal_separation != 1
+                || component.vertical_separation != 1
+        })
+    {
+        return Err(unsupported(
+            None,
+            Some(Marker::Siz),
+            UnsupportedConstruct::ComponentSampling,
+            "bounded reduced reversible HTJ2K component decode requires three matching unsigned 8-bit unit-sampled components",
+        ));
+    }
+    if !coding_style.multiple_component_transform {
+        return Err(unsupported(
+            None,
+            Some(Marker::Cod),
+            UnsupportedConstruct::Transform,
+            "bounded reduced reversible HTJ2K component decode requires multiple-component transform signalling",
+        ));
+    }
+    ht_reversible_code_block_transfer(input, &codestream)?.ok_or_else(|| {
+        unsupported(
+            None,
+            Some(Marker::Qcd),
+            UnsupportedConstruct::MarkerSegment,
+            "bounded reduced HTJ2K component decode requires one reversible scalar QCD value",
+        )
+    })?;
     let tile_rects = tile_rects(&codestream)?;
     if tile_rects.len() != 1 {
         return Err(unsupported(
@@ -55686,13 +55356,12 @@ pub fn prepare_htj2k_reduced_component_decode(
         ));
     }
     let (tile_rect, payload) = single_part1_profile_tile(input, &codestream)?;
-    let (retained_resolution, output_width, output_height, _) =
-        htj2k_reduced_component_output_geometry(
-            tile_rect.width,
-            tile_rect.height,
-            coding_style.decomposition_levels,
-            request,
-        )?;
+    let (_, output_width, output_height, _) = htj2k_reduced_component_output_geometry(
+        tile_rect.width,
+        tile_rect.height,
+        coding_style.decomposition_levels,
+        request,
+    )?;
     if (output_width, output_height) != (preflight_width, preflight_height) {
         return Err(CodestreamError::SizeOverflow);
     }
@@ -55700,26 +55369,7 @@ pub fn prepare_htj2k_reduced_component_decode(
         parse_default_precinct_lrcp_packets(input, &codestream, tile_rect, payload)?;
     classify_htonly_native_packet_mechanisms(&contributions)
         .map_err(|diagnostic| unsupported(None, None, diagnostic.construct, diagnostic.detail))?;
-    let contributions = contributions
-        .into_iter()
-        .filter(|contribution| {
-            contribution.component_index == request.component_index
-                && contribution.resolution <= retained_resolution
-        })
-        .collect();
-    Ok(Some(PreparedHtj2kReducedComponentDecode {
-        input,
-        codestream,
-        candidate,
-        coding_style,
-        reconstruction,
-        tile_rect,
-        contributions,
-        request,
-        output_width,
-        output_height,
-        branch,
-    }))
+    Ok(Some(Htj2kReducedComponentAdmission::CodestreamDomain))
 }
 
 /// Execute an admitted bounded reduced transformed-component HTJ2K plan.
@@ -55747,8 +55397,7 @@ pub fn decode_prepared_htj2k_reduced_component_owned_with_workspace(
                 workspace,
             )?
         }
-        Htj2kReducedComponentReconstruction::Irreversible
-        | Htj2kReducedComponentReconstruction::IrreversibleFullImage
+        Htj2kReducedComponentReconstruction::IrreversibleFullImage
         | Htj2kReducedComponentReconstruction::IrreversibleRoi(_) => {
             decode_htj2k_reduced_irreversible_component(prepared, payload, workspace)?
         }
@@ -55978,9 +55627,11 @@ fn decode_htj2k_reduced_irreversible_component(
     ))
 }
 
-/// Decode native component zero through the independently bounded reduced
-/// routes documented by [`prepare_htj2k_reduced_component_decode`], including
-/// heterogeneous sampled-RPCL ROI at reduction three.
+/// Decode native component zero through the bounded reduced plan of
+/// [`prepare_htj2k_reduced_component_decode`]: the heterogeneous sampled-RPCL
+/// ROI component at reduction three. Returns `None` for a non-HT codestream
+/// and for a codestream-domain admission, which the caller serves on the
+/// general path.
 ///
 /// The selected plane is returned before inverse colour transformation.
 /// Structural Part 15 validity and effective HT mechanism admission inspect the complete
@@ -55991,7 +55642,9 @@ pub fn decode_htj2k_reduced_component_owned_with_workspace(
     request: Htj2kReducedComponentDecodeRequest,
     workspace: &mut HtCodestreamDecodeWorkspace,
 ) -> Result<Option<DecodedImage>> {
-    let Some(prepared) = prepare_htj2k_reduced_component_decode(input, request)? else {
+    let Some(prepared) = prepare_htj2k_reduced_component_decode(input, request)?
+        .and_then(Htj2kReducedComponentAdmission::into_native)
+    else {
         return Ok(None);
     };
     decode_prepared_htj2k_reduced_component_owned_with_workspace(&prepared, workspace).map(Some)
@@ -56036,57 +55689,31 @@ mod htj2k_reduced_component_tests {
         (codestream, samples, width, height)
     }
 
-    #[test]
-    fn five_level_reduced_component_matches_project_authored_transform_oracle() {
-        let (codestream, samples, width, height) = fixture(5);
-        let input = RgbU8Encode {
-            width,
-            height,
-            samples: &samples,
-            stride_bytes: width as usize * 3,
-        };
-        let [mut y, mut db, mut dr] = forward_rct_rgb_components(input)
-            .unwrap()
-            .map(|component| component.coefficients);
-        forward_reversible_5_3_rgb_components(
-            width,
-            height,
-            &mut y,
-            &mut db,
-            &mut dr,
-            5,
-            "project-authored reduced HT fixture transform failed",
+    fn admits_codestream_domain(input: &[u8], request: Htj2kReducedComponentDecodeRequest) -> bool {
+        matches!(
+            prepare_htj2k_reduced_component_decode(input, request),
+            Ok(Some(Htj2kReducedComponentAdmission::CodestreamDomain))
         )
-        .unwrap();
-        let (reduced_width, reduced_height) = resolution_dimensions(width, height, 5, 3).unwrap();
-        let mut expected_coefficients = Vec::new();
-        for row in y.chunks_exact(width as usize).take(reduced_height as usize) {
-            expected_coefficients.extend_from_slice(&row[..reduced_width as usize]);
-        }
-        let mut scratch = vec![0_i32; reduced_width.max(reduced_height) as usize * 3];
-        inverse_reversible_5_3_levels_with_scratch(
-            &mut expected_coefficients,
-            reduced_width as usize,
-            reduced_width,
-            reduced_height,
-            3,
-            &mut scratch,
-        )
-        .unwrap();
-        let expected = component_sample_slice_to_bytes(8, false, &expected_coefficients).unwrap();
+    }
 
-        let decoded = decode_htj2k_reduced_component_owned(
-            &codestream,
-            Htj2kReducedComponentDecodeRequest {
+    /// The retired transformed-component routes keep only their admission
+    /// predicates: the reduced request is admitted for the general path in
+    /// the codestream domain, and this crate reconstructs nothing for it.
+    #[test]
+    fn transformed_component_shapes_are_admitted_for_the_codestream_domain() {
+        let (five_levels, _, _, _) = fixture(5);
+        let six_levels = encode_htj2k_six_level_reduced_component_test_fixture(145, 137).unwrap();
+        for (input, discard_levels) in [(&five_levels, 2), (&six_levels, 3)] {
+            let request = Htj2kReducedComponentDecodeRequest {
                 component_index: 0,
-                discard_levels: 2,
-            },
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!((decoded.width, decoded.height), (13, 13));
-        assert_eq!(decoded.components.len(), 1);
-        assert_eq!(decoded.components[0].samples, expected);
+                discard_levels,
+            };
+            assert!(admits_codestream_domain(input, request));
+            assert!(matches!(
+                decode_htj2k_reduced_component_owned(input, request),
+                Ok(None)
+            ));
+        }
     }
 
     #[test]
@@ -56116,362 +55743,16 @@ mod htj2k_reduced_component_tests {
         assert!(ht_irreversible_doubled_half_step_coefficient(0, 31).is_err());
     }
 
+    /// The heterogeneous and scalar-derived envelopes still organise packets
+    /// at inspection after their reduced routes retired; their marker
+    /// inventory stays linear in the marker count, and an oversized grid
+    /// leaves the scalar-derived envelope.
     #[test]
-    fn five_level_irreversible_reduced_component_matches_exact_project_fixture() {
-        let codestream = encode_htj2k_irreversible_reduced_component_test_fixture().unwrap();
-        let parsed = parse(&codestream).unwrap();
-        let style = uniform_effective_coding_style(&parsed).unwrap();
-        assert_eq!(parsed.siz.component_count(), 1);
-        assert_eq!(style.transform, WaveletTransform::Irreversible97);
-        assert_eq!(style.decomposition_levels, 5);
-        assert!(!style.multiple_component_transform);
-        let quantization = parse_component_quantization(&codestream, &parsed, 16).unwrap();
-        assert!(
-            quantization.iter().all(|component| {
-                component.style == transform::QuantizationStyle::ScalarExpounded
-            })
-        );
-        assert_eq!(quantization[0].steps.len(), 16);
-        assert!(
-            quantization[0]
-                .steps
-                .windows(2)
-                .all(|steps| steps[0] != steps[1])
-        );
-        let request = Htj2kReducedComponentDecodeRequest {
-            component_index: 0,
-            discard_levels: 2,
-        };
-        let prepared = prepare_htj2k_reduced_component_decode(&codestream, request)
-            .unwrap()
-            .unwrap();
-        for contribution in &prepared.contributions {
-            assert_eq!(
-                contribution.irreversible_quantization_step,
-                Some(quantization[0].steps[usize::from(contribution.subband_index)])
-            );
-        }
-        for subband in [
-            PacketSubbandKind::LowLow,
-            PacketSubbandKind::HighLow,
-            PacketSubbandKind::LowHigh,
-            PacketSubbandKind::HighHigh,
-        ] {
-            assert!(
-                prepared
-                    .contributions
-                    .iter()
-                    .any(|contribution| contribution.subband == subband)
-            );
-        }
-
-        let decoded = decode_htj2k_reduced_component_owned(&codestream, request)
-            .unwrap()
-            .unwrap();
-        assert_eq!((decoded.width, decoded.height), (5, 10));
-        assert_eq!(decoded.components.len(), 1);
-        assert_eq!(
-            decoded.components[0].samples,
-            [
-                79, 139, 152, 149, 84, 196, 74, 119, 142, 105, 115, 119, 156, 134, 134, 139, 110,
-                168, 150, 53, 141, 143, 120, 113, 129, 230, 96, 92, 186, 111, 123, 100, 107, 148,
-                158, 95, 98, 159, 155, 56, 97, 124, 133, 113, 112, 143, 88, 111, 158, 91,
-            ]
-        );
-    }
-
-    #[test]
-    fn heterogeneous_reduced_cprl_matches_coefficient_oracle() {
-        for (width, height) in [(65, 97), (513, 257), (4129, 65)] {
-            let input =
-                encode_htj2k_heterogeneous_reduced_component_test_fixture(width, height).unwrap();
-            let request = Htj2kReducedComponentDecodeRequest {
-                component_index: 0,
-                discard_levels: 5,
-            };
-            let prepared = prepare_htj2k_reduced_component_decode(&input, request)
-                .unwrap()
-                .unwrap();
-            assert_eq!(prepared.bits_per_sample(), 12);
-            assert!(prepared.signed());
-            assert!(
-                prepared
-                    .contributions
-                    .iter()
-                    .all(|part| part.component_index == 0 && part.resolution <= 1)
-            );
-            let rw = width.div_ceil(32);
-            let rh = height.div_ceil(32);
-            let mut oracle = vec![0_i32; (rw * rh) as usize];
-            for spec in decomp_subband_specs(rw, rh, 1).unwrap() {
-                for y in 0..spec.height {
-                    for x in 0..spec.width {
-                        oracle[((spec.y + y) * rw + spec.x + x) as usize] =
-                            ((x + y * 3 + u32::from(spec.index) * 5) % 31) as i32 - 15;
-                    }
-                }
-            }
-            let mut scratch = vec![0_i32; rw.max(rh) as usize * 3];
-            inverse_reversible_5_3_levels_with_scratch(
-                &mut oracle,
-                rw as usize,
-                rw,
-                rh,
-                1,
-                &mut scratch,
-            )
-            .unwrap();
-            let expected = oracle
-                .iter()
-                .flat_map(|&value| (value.clamp(-2048, 2047) as i16).to_le_bytes())
-                .collect::<Vec<_>>();
-            let decoded = decode_htj2k_reduced_component_owned(&input, request)
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                (
-                    decoded.width,
-                    decoded.height,
-                    decoded.bits_per_sample,
-                    decoded.signed
-                ),
-                (rw, rh, 12, true)
-            );
-            assert_eq!(decoded.components[0].samples, expected);
-        }
-    }
-
-    #[test]
-    fn scalar_derived_reduced_pcrl_matches_subband_and_coefficient_oracles() {
-        for (width, height, layers, precinct) in [
-            (65, 97, 1, 0x77),
-            (529, 401, 4, 0x88),
-            (2057, 65, 7, 0x88),
-            (1033, 65, 7, 0x77),
-        ] {
-            let input =
-                encode_ht_scalar_derived_reduced_fixture(width, height, layers, precinct).unwrap();
-            let request = Htj2kReducedComponentDecodeRequest {
-                component_index: 0,
-                discard_levels: 3,
-            };
-            let parsed = parse(&input).unwrap();
-            let config = PacketOrganisationConfig::HT_SCALAR_DERIVED_REDUCED;
-            let styles = packet_component_styles(&parsed, config).unwrap();
-            let quantizers = parse_component_quantization_for_styles(
-                &input,
-                &parsed,
-                &styles,
-                &[19, 10, 19, 19],
-                19,
-                None,
-            )
-            .unwrap();
-            assert_eq!(
-                quantizers[0]
-                    .steps
-                    .iter()
-                    .map(|step| step.exponent)
-                    .collect::<Vec<_>>(),
-                [9, 9, 9, 9, 8, 8, 8, 7, 7, 7, 6, 6, 6, 5, 5, 5, 4, 4, 4]
-            );
-            assert!(quantizers[0].steps.iter().all(|step| step.mantissa == 512));
-            assert_eq!(
-                quantizers.iter().map(|q| q.style).collect::<Vec<_>>(),
-                [
-                    transform::QuantizationStyle::ScalarDerived,
-                    transform::QuantizationStyle::ScalarExpounded,
-                    transform::QuantizationStyle::ScalarExpounded,
-                    transform::QuantizationStyle::NoQuantization
-                ]
-            );
-            let (tile, payload) = single_part1_profile_tile(&input, &parsed).unwrap();
-            let all = parse_default_precinct_packets_from_source_with_ht_retention(
-                &input,
-                &parsed,
-                tile,
-                &ContiguousPacketSource { bytes: payload },
-                None,
-                None,
-                None,
-                config,
-                None,
-                HtCodingSetRetention::NativeAdmission,
-            )
-            .unwrap()
-            .contributions;
-            assert!(
-                (0..4).all(|component| all.iter().any(|part| part.component_index == component))
-            );
-            assert!(
-                all.iter()
-                    .any(|part| part.component_index == 0 && part.resolution == 6)
-            );
-            let prepared = prepare_htj2k_reduced_component_decode(&input, request)
-                .unwrap()
-                .unwrap();
-            assert!(
-                prepared
-                    .contributions
-                    .iter()
-                    .all(|part| part.component_index == 0 && part.resolution <= 3)
-            );
-            for block in &prepared.contributions {
-                let expected_exponent = [9, 9, 8, 7][usize::from(block.resolution)];
-                assert_eq!(
-                    block.irreversible_quantization_step,
-                    Some(
-                        transform::IrreversibleQuantizationStep::new(expected_exponent, 512)
-                            .unwrap()
-                    )
-                );
-                assert_eq!(block.available_bitplanes, expected_exponent + 2);
-            }
-            let (ow, oh) = (width.div_ceil(8), height.div_ceil(8));
-            assert_eq!(
-                (prepared.output_width(), prepared.output_height()),
-                (ow, oh)
-            );
-            let mut oracle = vec![0.0_f32; (ow * oh) as usize];
-            // The oracle starts from authored quantised coefficients and
-            // explicit per-resolution scales, not parsed quantiser values or
-            // entropy output. Only synthesis is shared with execution.
-            for spec in decomp_subband_specs(ow, oh, 3).unwrap() {
-                let gain = match spec.kind {
-                    PacketSubbandKind::LowLow => 1.0,
-                    PacketSubbandKind::HighHigh => 4.0,
-                    _ => 2.0,
-                };
-                let scale = [0.625, 0.625, 1.25, 2.5][usize::from(spec.resolution)] * gain;
-                for y in 0..spec.height {
-                    for x in 0..spec.width {
-                        let quantised = ((x + 3 * y + 5 * u32::from(spec.index)) % 15) as i32 - 7;
-                        let coefficient = if quantised == 0 {
-                            0.0
-                        } else {
-                            quantised as f32 + 0.5 * quantised.signum() as f32
-                        };
-                        oracle[((spec.y + y) * ow + spec.x + x) as usize] = coefficient * scale;
-                    }
-                }
-            }
-            let mut scratch = vec![0.0; ow.max(oh) as usize * 2];
-            inverse_irreversible_9_7_levels_with_scratch(
-                &mut oracle,
-                ow as usize,
-                ow,
-                oh,
-                3,
-                &mut scratch,
-            )
-            .unwrap();
-            let expected = oracle
-                .iter()
-                .map(|value| (value.round_ties_even() as i32 + 128).clamp(0, 255) as u8)
-                .collect::<Vec<_>>();
-            let decoded = decode_htj2k_reduced_component_owned(&input, request)
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                decoded.components[0].samples, expected,
-                "{width}x{height}, {layers}, {precinct}"
-            );
-            assert!(expected.windows(2).any(|pair| pair[0] != pair[1]));
-        }
-    }
-
-    #[test]
-    fn heterogeneous_reduced_precision_signedness_and_layer_matrix() {
-        let request = Htj2kReducedComponentDecodeRequest {
-            component_index: 0,
-            discard_levels: 5,
-        };
-        let baseline = encode_ht_heterogeneous_reduced_fixture(65, 97, 30).unwrap();
-        let signed = decode_htj2k_reduced_component_owned(&baseline, request)
-            .unwrap()
-            .unwrap();
-        let coefficients = signed.components[0]
-            .samples
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| i32::from(i16::from_le_bytes([pair[0], pair[1]])))
-            .collect::<Vec<_>>();
-        for layers in [1, 7, 30] {
-            for bits in [8, 12, 16] {
-                for is_signed in [false, true] {
-                    let mut input =
-                        encode_ht_heterogeneous_reduced_fixture(65, 97, layers).unwrap();
-                    let siz = find_marker(&input, 0, Marker::Siz).unwrap();
-                    input[siz + 40] = (bits - 1) | if is_signed { 0x80 } else { 0 };
-                    let decoded = decode_htj2k_reduced_component_owned(&input, request)
-                        .unwrap()
-                        .unwrap();
-                    assert_eq!((decoded.bits_per_sample, decoded.signed), (bits, is_signed));
-                    let expected = coefficients
-                        .iter()
-                        .flat_map(|&value| {
-                            let shifted = value + if is_signed { 0 } else { 1 << (bits - 1) };
-                            if bits == 8 {
-                                vec![shifted as u8]
-                            } else {
-                                (shifted as u16).to_le_bytes().to_vec()
-                            }
-                        })
-                        .collect::<Vec<_>>();
-                    assert_eq!(decoded.components[0].samples, expected);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn scalar_derived_reduced_validation_precedence_and_work_are_bounded() {
+    fn retired_reduced_envelopes_keep_linear_marker_work() {
         let input = encode_htj2k_scalar_derived_reduced_component_test_fixture(65, 97).unwrap();
-        let request = Htj2kReducedComponentDecodeRequest {
-            component_index: 0,
-            discard_levels: 3,
-        };
         let parsed = parse(&input).unwrap();
+        assert!(ht_scalar_derived_reduced_envelope(&parsed));
         let marker = |kind| parsed.markers.iter().find(|m| m.marker == kind).unwrap();
-        let qcc = |component| {
-            parsed
-                .markers
-                .iter()
-                .find(|m| m.marker == Marker::Qcc && input[m.data_offset] == component)
-                .unwrap()
-        };
-        let expected = decode_htj2k_reduced_component_owned(&input, request).unwrap();
-        for offset in [marker(Marker::Qcd).data_offset + 2, qcc(1).data_offset + 3] {
-            let mut changed = input.clone();
-            changed[offset] ^= 1;
-            assert_eq!(
-                decode_htj2k_reduced_component_owned(&changed, request).unwrap(),
-                expected
-            );
-        }
-        let mut changed = input.clone();
-        changed[qcc(0).data_offset + 2] ^= 4; // Change only selected mantissa.
-        assert_ne!(
-            decode_htj2k_reduced_component_owned(&changed, request).unwrap(),
-            expected
-        );
-        for (offset, value) in [
-            (qcc(0).data_offset + 2, 0), // Derived high-resolution exponents collapse.
-            (qcc(1).data_offset + 1, 0x63),
-            (qcc(3).data_offset + 2, 31 << 3),
-            (marker(Marker::Qcd).data_offset, 0x63),
-        ] {
-            let mut changed = input.clone();
-            changed[offset] = value;
-            assert!(prepare_htj2k_reduced_component_decode(&changed, request).is_err());
-        }
-        // A malformed late, unselected packet remains a preparation failure.
-        let tile = parsed.tiles[0];
-        let end = tile.payload_offset.unwrap() + tile.payload_len.unwrap();
-        let mut late = input.clone();
-        late[end - 1] = 0xff;
-        assert!(prepare_htj2k_reduced_component_decode(&late, request).is_err());
         for count in [1000, 2000, 4000, 8000] {
             let mut markers = parsed.markers.clone();
             let index = markers
@@ -56502,256 +55783,28 @@ mod htj2k_reduced_component_tests {
         assert!(!ht_scalar_derived_reduced_envelope(
             &parse(&oversized).unwrap()
         ));
-        assert!(prepare_htj2k_reduced_component_decode(&oversized, request).is_err());
-        // Use the first retained single-block LL packet to announce a later
-        // empty HT set. SINGLEHT is invalid; MULTIHT is valid but unsupported.
-        let prepared = prepare_htj2k_reduced_component_decode(&input, request)
-            .unwrap()
-            .unwrap();
-        let first = &prepared.contributions[0];
-        let after = tile.payload_offset.unwrap() + first.payload_offset + first.codeword_len;
-        assert_eq!(input[after], 0);
-        let mut writer = PacketBitWriter::new();
-        writer.write_bit(1).unwrap();
-        writer.write_bit(1).unwrap();
-        write_coding_pass_count(&mut writer, 3).unwrap();
-        writer.write_bit(0).unwrap();
-        let lblock = (usize::BITS - first.codeword_len.leading_zeros()).max(3) as u8;
-        writer.write_bits(0, lblock + 1).unwrap();
-        writer.align();
-        let mut multiple = input.clone();
-        multiple.splice(after..after + 1, writer.bytes().iter().copied());
-        let sot = marker(Marker::Sot).offset;
-        let length = read_u32(&input, sot + 6).unwrap() + writer.bytes().len() as u32 - 1;
-        multiple[sot + 6..sot + 10].copy_from_slice(&length.to_be_bytes());
-        assert!(matches!(
-            validate_part15_packet_signalling(&multiple, &parse(&multiple).unwrap()),
-            Err(CodestreamError::InvalidMarker {
-                marker: Some(Marker::Cap),
-                ..
-            })
+        let heterogeneous =
+            encode_htj2k_heterogeneous_reduced_component_test_fixture(65, 97).unwrap();
+        assert!(ht_heterogeneous_reversible_reduced_envelope(
+            &parse(&heterogeneous).unwrap()
         ));
-        multiple[marker(Marker::Cap).offset + 8] |= 0x20;
-        assert!(validate_part15_packet_signalling(&multiple, &parse(&multiple).unwrap()).is_ok());
-        assert!(
-            matches!(prepare_htj2k_reduced_component_decode(&multiple, request),
-            Err(CodestreamError::Unsupported { message, .. }) if message.contains("multiple effective HT coding sets"))
-        );
     }
 
     #[test]
-    fn heterogeneous_reduced_quantisers_and_marker_work_are_bounded() {
-        let input = encode_htj2k_heterogeneous_reduced_component_test_fixture(65, 97).unwrap();
-        let request = Htj2kReducedComponentDecodeRequest {
-            component_index: 0,
-            discard_levels: 5,
-        };
-        let parsed = parse(&input).unwrap();
-        let expected = decode_htj2k_reduced_component_owned(&input, request)
-            .unwrap()
-            .unwrap();
-        let qcd = parsed
-            .markers
-            .iter()
-            .find(|marker| marker.marker == Marker::Qcd)
-            .unwrap();
-        let mut overridden = input.clone();
-        overridden[qcd.data_offset + 1] = 10 << 3;
-        assert_eq!(
-            decode_htj2k_reduced_component_owned(&overridden, request)
-                .unwrap()
-                .unwrap(),
-            expected
-        );
-        let qccs = parsed
-            .markers
-            .iter()
-            .filter(|marker| marker.marker == Marker::Qcc)
-            .collect::<Vec<_>>();
-        let mut unselected = input.clone();
-        unselected[qccs[1].data_offset + 2] = 10 << 3;
-        assert_eq!(
-            decode_htj2k_reduced_component_owned(&unselected, request)
-                .unwrap()
-                .unwrap(),
-            expected
-        );
-        let mut selected = input.clone();
-        selected[qccs[0].data_offset + 1] = 3 << 5;
-        assert_ne!(
-            decode_htj2k_reduced_component_owned(&selected, request)
-                .unwrap()
-                .unwrap(),
-            expected
-        );
-        for (offset, value) in [
-            (qccs[2].data_offset + 1, 0x43),
-            (qccs[2].data_offset + 2, 31 << 3),
-        ] {
-            let mut invalid = input.clone();
-            invalid[offset] = value;
-            assert!(prepare_htj2k_reduced_component_decode(&invalid, request).is_err());
-        }
-        for count in [1000, 2000, 4000, 8000] {
-            let mut markers = parsed.markers.clone();
-            let comment = *markers
-                .iter()
-                .find(|marker| marker.marker == Marker::Siz)
-                .unwrap();
-            let index = markers
-                .iter()
-                .position(|marker| marker.marker == Marker::Sot)
-                .unwrap();
-            markers.splice(
-                index..index,
-                core::iter::repeat_n(
-                    MarkerSegment {
-                        marker: Marker::Com,
-                        ..comment
-                    },
-                    count,
-                ),
-            );
-            let mut visited = 0;
-            assert!(ht_heterogeneous_reduced_markers(
-                markers.iter().inspect(|_| visited += 1)
-            ));
-            assert_eq!(visited, markers.len());
-        }
-        let mut oversized = input;
-        let siz = parsed
-            .markers
-            .iter()
-            .find(|marker| marker.marker == Marker::Siz)
-            .unwrap()
-            .offset;
-        for offset in [siz + 6, siz + 10, siz + 22, siz + 26] {
-            oversized[offset..offset + 4].copy_from_slice(&32768_u32.to_be_bytes());
-        }
-        assert!(prepare_htj2k_reduced_component_decode(&oversized, request).is_err());
-    }
-
-    #[test]
-    fn six_level_reduced_rlcp_precincts_match_independent_coefficient_oracle() {
-        for (width, height) in [(17, 37), (529, 401), (1025, 769)] {
-            let input =
-                encode_htj2k_six_level_reduced_component_test_fixture(width, height).unwrap();
-            let request = Htj2kReducedComponentDecodeRequest {
-                component_index: 0,
-                discard_levels: 3,
-            };
-            let prepared = prepare_htj2k_reduced_component_decode(&input, request)
-                .unwrap()
-                .unwrap();
-            let quantization =
-                parse_component_quantization(&input, &prepared.codestream, 19).unwrap();
-            assert!(
-                prepared
-                    .contributions
-                    .iter()
-                    .all(|block| block.component_index == 0 && block.resolution <= 3)
-            );
-            let (ow, oh) = (width.div_ceil(8), height.div_ceil(8));
-            assert_eq!(
-                (prepared.output_width(), prepared.output_height()),
-                (ow, oh)
-            );
-            let mut oracle = vec![0.0_f32; (ow * oh) as usize];
-            // Independent coefficient-domain oracle: no entropy decoder,
-            // parsed contribution placement or HT normalisation helper.
-            for spec in decomp_subband_specs(width, height, 6)
-                .unwrap()
-                .iter()
-                .filter(|spec| spec.resolution <= 3)
-            {
-                let gain = match spec.kind {
-                    PacketSubbandKind::LowLow => 0,
-                    PacketSubbandKind::HighHigh => 2,
-                    _ => 1,
-                };
-                let step = quantization[0].steps[usize::from(spec.index)];
-                let delta = step.delta(8, gain).unwrap();
-                for y in 0..spec.height {
-                    for x in 0..spec.width {
-                        let ordinal = (y * spec.width + x) as usize + usize::from(spec.index);
-                        let sign = if ordinal.is_multiple_of(2) { 1.0 } else { -1.0 };
-                        oracle[((spec.y + y) * ow + spec.x + x) as usize] =
-                            sign * ((ordinal % 5 + 1) as f32 + 0.5) * delta;
-                    }
-                }
-            }
-            let mut scratch = vec![0.0; ow.max(oh) as usize * 2];
-            inverse_irreversible_9_7_levels_with_scratch(
-                &mut oracle,
-                ow as usize,
-                ow,
-                oh,
-                3,
-                &mut scratch,
-            )
-            .unwrap();
-            let expected = irreversible_component_samples_to_bytes(
-                &prepared.codestream.siz.components[0],
-                &oracle,
-            )
-            .unwrap();
-            let decoded = decode_htj2k_reduced_component_owned(&input, request)
-                .unwrap()
-                .unwrap();
-            assert_eq!(decoded.components[0].samples, expected, "{width}x{height}");
-            assert!(
-                decoded.components[0]
-                    .samples
-                    .windows(2)
-                    .any(|pair| pair[0] != pair[1])
-            );
-        }
-    }
-
-    #[test]
-    fn six_level_reduced_quantisation_precedence_and_unselected_components() {
+    fn six_level_reduced_admission_validates_unselected_components_and_late_packets() {
         let input = encode_htj2k_six_level_reduced_component_test_fixture(145, 137).unwrap();
         let request = Htj2kReducedComponentDecodeRequest {
             component_index: 0,
             discard_levels: 3,
         };
-        let decode = |bytes: &[u8]| {
-            decode_htj2k_reduced_component_owned(bytes, request)
-                .unwrap()
-                .unwrap()
-        };
-        let original = decode(&input);
+        assert!(admits_codestream_domain(&input, request));
         let parsed = parse(&input).unwrap();
-        let qcd = parsed
-            .markers
-            .iter()
-            .find(|marker| marker.marker == Marker::Qcd)
-            .unwrap()
-            .offset;
         let qccs = parsed
             .markers
             .iter()
             .filter(|marker| marker.marker == Marker::Qcc)
             .map(|marker| marker.offset)
             .collect::<Vec<_>>();
-        let mut unused = input.clone();
-        unused[qcd + 6] ^= 0x7f;
-        unused[qccs[1] + 7] ^= 0x7f;
-        unused[qccs[2] + 7] ^= 0x7f;
-        assert_eq!(
-            decode(&unused),
-            original,
-            "neither unused default nor chroma changes component zero"
-        );
-        let mut selected = input.clone();
-        for offset in (qccs[0] + 7..qccs[0] + 43).step_by(2) {
-            selected[offset] ^= 0xff;
-        }
-        assert_ne!(
-            decode(&selected),
-            original,
-            "selected effective QCC affects the numerical seam"
-        );
         let mut malformed_unselected = input.clone();
         malformed_unselected[qccs[2] + 5] |= 3;
         assert!(prepare_htj2k_reduced_component_decode(&malformed_unselected, request).is_err());
@@ -56768,7 +55821,7 @@ mod htj2k_reduced_component_tests {
             component_index: 0,
             discard_levels: 3,
         };
-        let expected = decode_htj2k_reduced_component_owned(&original, request).unwrap();
+        assert!(admits_codestream_domain(&original, request));
         for comments in [1_000, 2_000, 4_000, 8_000] {
             let mut input = original.clone();
             let sot = find_marker(&input, 0, Marker::Sot).unwrap();
@@ -56779,10 +55832,7 @@ mod htj2k_reduced_component_tests {
                 parsed.markers.iter().inspect(|_| visited += 1)
             ));
             assert_eq!(visited, parsed.markers.len());
-            assert_eq!(
-                decode_htj2k_reduced_component_owned(&input, request).unwrap(),
-                expected
-            );
+            assert!(admits_codestream_domain(&input, request));
         }
     }
 
@@ -56820,32 +55870,23 @@ mod htj2k_reduced_component_tests {
             })
         ));
 
-        let irreversible_with_mct =
-            encode_htj2k_irreversible_reduced_component_test_fixture_with_envelope(1, true)
-                .unwrap();
-        assert!(parse(&irreversible_with_mct).is_ok());
-        assert!(matches!(
-            decode_htj2k_reduced_component_owned(&irreversible_with_mct, request),
-            Err(CodestreamError::Unsupported {
-                marker: Some(Marker::Cod),
-                construct: UnsupportedConstruct::Transform,
-                ..
-            })
-        ));
-
-        for multiple_component_transform in [false, true] {
-            let old_three_component_envelope =
+        // The two-level irreversible branch retired, so every irreversible
+        // envelope is refused at the transform, for the general path.
+        for (components, multiple_component_transform) in
+            [(1, false), (1, true), (3, false), (3, true)]
+        {
+            let irreversible =
                 encode_htj2k_irreversible_reduced_component_test_fixture_with_envelope(
-                    3,
+                    components,
                     multiple_component_transform,
                 )
                 .unwrap();
-            assert!(parse(&old_three_component_envelope).is_ok());
+            assert!(parse(&irreversible).is_ok());
             assert!(matches!(
-                decode_htj2k_reduced_component_owned(&old_three_component_envelope, request),
+                decode_htj2k_reduced_component_owned(&irreversible, request),
                 Err(CodestreamError::Unsupported {
-                    marker: Some(Marker::Siz),
-                    construct: UnsupportedConstruct::ComponentSampling,
+                    marker: Some(Marker::Cod),
+                    construct: UnsupportedConstruct::WaveletTransform,
                     ..
                 })
             ));
@@ -56876,6 +55917,10 @@ mod htj2k_reduced_component_tests {
         }
     }
 
+    /// The two-level irreversible branch retired, so its fixture and a
+    /// scalar-derived variant are refused at the transform for the general
+    /// path. Damaged capability and quantisation markers fail closed in the
+    /// shared admission checks that precede the transform.
     #[test]
     fn irreversible_reduced_quantization_and_capability_neighbours_fail_closed() {
         let input = encode_htj2k_irreversible_reduced_component_test_fixture().unwrap();
@@ -56920,7 +55965,8 @@ mod htj2k_reduced_component_tests {
         assert!(matches!(
             decode_htj2k_reduced_component_owned(&derived, request),
             Err(CodestreamError::Unsupported {
-                marker: Some(Marker::Qcd),
+                marker: Some(Marker::Cod),
+                construct: UnsupportedConstruct::WaveletTransform,
                 ..
             })
         ));

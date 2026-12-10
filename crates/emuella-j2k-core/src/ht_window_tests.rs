@@ -433,3 +433,178 @@ fn ht_roi_public_metadata_executor_container_and_atomicity_agree() {
     };
     assert!(decode_partial(&late, &whole).is_err());
 }
+
+/// What the general Part 1 path makes of a malformed neighbour of the HT ROI
+/// window fixture.
+#[derive(Clone, Copy, Debug)]
+enum WindowNeighbour {
+    /// Its header is refused: inspection and every partial request fail as
+    /// invalid input.
+    Header,
+    /// Its header is admitted and the descriptions are returned, but the
+    /// decode refuses its data as invalid input, leaving caller storage
+    /// unchanged.
+    Data,
+    /// Every partial request is refused as unsupported.
+    Unsupported,
+    /// It is a valid codestream that the general path decodes.
+    Served,
+}
+
+/// The malformed RGN, COD, POC, QCC, CAP, SIZ and CRG markers, damaged late
+/// packets, trailing tile parts, oversized SIZ and out-of-range windows that
+/// the retired HT ROI window route refused. The general Part 1 path that now
+/// serves these windows refuses each malformed header and each damaged
+/// packet its request reads; the neighbours that remain valid codestreams,
+/// and the wider window, it decodes.
+#[test]
+fn ht_roi_window_neighbours_keep_the_general_path_refusals() {
+    use WindowNeighbour::{Data, Header, Served, Unsupported};
+    let bytes = codestream::encode_htj2k_roi_window_test_fixture(259, 263, 4, true, 7, 4).unwrap();
+    let parsed = codestream::parse(&bytes).unwrap();
+    let at = |kind| {
+        parsed
+            .markers
+            .iter()
+            .find(|m| m.marker == kind)
+            .unwrap()
+            .offset
+    };
+    use codestream::Marker::{Cap, Cod, Crg, Poc, Qcc, Rgn, Siz, Sot};
+    let mut cases = Vec::new();
+    for (offset, value, expected) in [
+        (at(Rgn) + 4, 1, Header),
+        (at(Rgn) + 5, 1, Header),
+        (at(Rgn) + 6, 0, Data),
+        (at(Rgn) + 6, 16, Served),
+        (at(Rgn) + 6, 38, Header),
+        (at(Cod) + 5, 4, Served),
+        (at(Cod) + 9, 2, Header),
+        (at(Cod) + 13, 0, Header),
+        (at(Cod) + 14, 0x66, Served),
+        (at(Poc) + 10, 1, Data),
+        (at(Poc) + 8, 1, Data),
+        (at(Qcc) + 6, 31 << 3, Unsupported),
+        (at(Cap) + 8, 0x08, Header),
+        (at(Cap) + 9, 11, Served),
+        (at(Siz) + 41, 2, Data),
+        (at(Crg) + 3, 5, Header),
+    ] {
+        let mut changed = bytes.clone();
+        changed[offset] = value;
+        cases.push((changed, expected));
+    }
+    // A damaged late packet of a tile the window does not read.
+    let last = parsed
+        .tiles
+        .iter()
+        .rfind(|part| part.tile_part_index == 0)
+        .unwrap();
+    let mut late = bytes.clone();
+    late[last.payload_offset.unwrap() + last.payload_len.unwrap() - 1] = 0xff;
+    cases.push((late, Served));
+    // A non-empty trailing payload spliced into a tile part.
+    let start = parsed.tiles[1].payload_offset.unwrap();
+    let sot = parsed
+        .markers
+        .iter()
+        .filter(|m| m.marker == Sot)
+        .nth(1)
+        .unwrap()
+        .offset;
+    let mut trailing = bytes.clone();
+    trailing.splice(start..start, [0]);
+    trailing[sot + 6..sot + 10].copy_from_slice(&15_u32.to_be_bytes());
+    cases.push((trailing, Header));
+    let mut oversized = bytes.clone();
+    oversized[at(Siz) + 6..at(Siz) + 10].copy_from_slice(&u32::MAX.to_be_bytes());
+    cases.push((oversized, Header));
+
+    let window = |x, width| PartialDecodeOptions {
+        region: Some(Region {
+            x,
+            y: 0,
+            width,
+            height: if width == 0 { 1 } else { 128 },
+        }),
+        components: ComponentSelection::Indices(vec![0]),
+        target_layout: ComponentLayout::Planar,
+        ..PartialDecodeOptions::default()
+    };
+    let request = window(0, 128);
+    let info = decode_partial_info(&bytes, &request).unwrap();
+    let (_, route) = decode_partial_routed(&bytes, &request).unwrap();
+    assert_eq!(route, DecodeRoute::GeneralPart1);
+    fn invalid<T>(result: &Result<T>) -> bool {
+        matches!(result, Err(J2kError::InvalidInput { .. }))
+    }
+    fn unsupported<T>(result: &Result<T>) -> bool {
+        matches!(result, Err(J2kError::Unsupported { .. }))
+    }
+    for (index, (input, expected)) in cases.iter().enumerate() {
+        let message = format!("neighbour {index}: {expected:?}");
+        let inspected = inspect(input, &InspectOptions::default()).map(|_| ());
+        let described = decode_partial_info(input, &request);
+        let components = decode_partial_component_info(input, &request).map(|_| ());
+        let decoded = decode_partial(input, &request);
+        match expected {
+            Header => {
+                assert!(invalid(&inspected), "{message}");
+                assert!(invalid(&described), "{message}");
+                assert!(invalid(&components), "{message}");
+                assert!(invalid(&decoded), "{message}");
+            }
+            Data => {
+                assert!(inspected.is_ok(), "{message}");
+                assert_eq!(described.as_ref().unwrap(), &info, "{message}");
+                assert!(components.is_ok(), "{message}");
+                assert!(invalid(&decoded), "{message}");
+            }
+            Unsupported => {
+                assert!(unsupported(&described), "{message}");
+                assert!(unsupported(&components), "{message}");
+                assert!(unsupported(&decoded), "{message}");
+            }
+            Served => {
+                assert_eq!(decoded.unwrap().info, described.unwrap(), "{message}");
+                continue;
+            }
+        }
+        let mut caller = vec![0xa6; 128 * 128 * 2];
+        {
+            let mut planes =
+                [PlaneMut::new(&mut caller, 128, 128, 256, info.sample_format).unwrap()];
+            let mut target = ImageViewMut::Planar {
+                info: &info,
+                planes: &mut planes,
+            };
+            assert!(
+                decode_partial_into(input, &mut target, &request).is_err(),
+                "{message}"
+            );
+        }
+        assert!(caller.iter().all(|&byte| byte == 0xa6), "{message}");
+    }
+    // An empty window is a parameter error; a window wider than the first
+    // tile is decoded; a window whose origin overflows the image is refused.
+    assert!(matches!(
+        decode_partial(&bytes, &window(0, 0)),
+        Err(J2kError::InvalidParameter { .. })
+    ));
+    let wider = window(0, 129);
+    assert_eq!(
+        decode_partial(&bytes, &wider).unwrap().info,
+        decode_partial_info(&bytes, &wider).unwrap()
+    );
+    let overflowing = PartialDecodeOptions {
+        region: Some(Region {
+            x: u32::MAX,
+            y: 0,
+            width: 2,
+            height: 1,
+        }),
+        ..request.clone()
+    };
+    assert!(invalid(&decode_partial(&bytes, &overflowing)));
+    assert!(invalid(&decode_partial_info(&bytes, &overflowing)));
+}

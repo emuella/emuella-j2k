@@ -303,15 +303,15 @@ conformance.
 | P0.01, P0.11, P0.12, P0.16 | Existing bounded lossless component output |
 | P0.02 | Single subsampled component grid |
 | P0.03, P0.15 | Full-resolution component-zero ROI window, on the general Part 1 path; the required choice alternative, not both alternatives |
-| P0.04 | Irreversible RLCP component zero, reduction three |
-| P0.05 | Sampled scalar-derived PCRL component zero, reduction three |
+| P0.04 | Irreversible RLCP component zero, reduction three, before inverse ICT through the domain adapter |
+| P0.05 | Sampled scalar-derived PCRL component zero, reduction three, on the general Part 1 path |
 | P0.06 | Heterogeneous sampled-RPCL ROI component zero, reduction three |
 | P0.07 | Tile-zero/component-zero window with effective tile progression, on the general Part 1 path |
-| P0.08 | Heterogeneous reversible CPRL component zero, reduction five |
-| P0.09 | Irreversible component zero, reduction two |
+| P0.08 | Heterogeneous reversible CPRL component zero, reduction five, on the general Part 1 path |
+| P0.09 | Irreversible component zero, reduction two, on the general Part 1 path |
 | P0.10 | Subsampled multi-tile component zero before inverse RCT |
 | P0.13 | High-component native component zero before inverse RCT |
-| P0.14 | Reversible component zero, reduction two, before inverse RCT |
+| P0.14 | Reversible component zero, reduction two, before inverse RCT through the domain adapter |
 
 Each row retains the independently documented admission, resource, selection,
 precision and presentation limits below and in the
@@ -426,41 +426,33 @@ A 3,600-case synthetic placeholder-length matrix varies the first pass and
 announced pass count, then checks the next header bit exactly. No protected
 input or reference sample participates in these ordinary tests.
 
-Project-authored Layer 1 coverage also qualifies the bounded reduced HT
-component route independently of protected DS0 material. A 49 × 49 RGB fixture
-uses reversible RCT and five reversible 5/3 levels; the component-0 request at
-two discarded levels must produce the independently reconstructed 13 × 13
-transformed plane. A separate odd 17 × 37 fixture uses five irreversible 9/7
-levels in exactly one unsigned 8-bit unit-sampled component without MCT, one
-main-header scalar-expounded QCD with independently varied legal per-subband
-steps, and varied retained LL/HL/LH/HH coefficient signs and magnitudes. The
-same request must produce its exact 5 × 10 component-zero bytes. The
-irreversible branch retains raw signed HT
-coefficients, normalises their HT bitplane alignment to doubled half-step
-`f32` values from each resolved subband magnitude-bitplane count, applies the
-resolved subband gain and `0.5 × Delta_b`, performs three 9/7 synthesis levels,
-and uses the established finite, ties-to-even, level-shift and clamp
-conversion. Metadata, component descriptors, owned planar output and
-caller-owned planar output must agree for both branches. Full-image
-support classification remains unsupported for the irreversible fixture, and
-the full one-level reversible HT MCT regression still reconstructs RGB after
-inverse RCT.
+Project-authored Layer 1 coverage also qualifies the reduced HT component
+requests independently of protected DS0 material. A 49 × 49 RGB fixture uses
+reversible RCT and five reversible 5/3 levels; the component-0 request at two
+discarded levels meets the kept admission predicate and the domain adapter
+returns the 13 × 13 transformed plane in both component domains. A separate
+odd 17 × 37 fixture uses five irreversible 9/7 levels in exactly one unsigned
+8-bit unit-sampled component without MCT and one main-header scalar-expounded
+QCD with varied per-subband steps; the predicate refuses it as an unsupported
+wavelet transform and the general path decodes it. Both outputs are pinned by
+the digests of the retired branches (see [retired routes](#retired-routes)).
+Metadata, component descriptors, owned planar output and caller-owned planar
+output agree, and the full one-level reversible HT MCT regression still
+reconstructs RGB after inverse RCT.
 
-Negative cases cover all-components and other-component requests, full and
-nearby reduced resolutions, regions, tiles, layer limits, interleaved output,
-scalar-derived, reserved or short-step quantisation, missing irreversible
+Negative cases of the predicate cover all-components and other-component
+requests, full and nearby reduced resolutions, regions, tiles, layer limits,
+interleaved output, reserved or short-step quantisation, missing irreversible
 permission, cross-branch component/MCT envelopes, ROI, HTMIX and other
-irreversible shapes. Metadata and component-descriptor
-queries reject a packet-header or QCD contradiction even when other header
-declarations match the bounded shape. Caller sentinels remain unchanged after
-target validation failure, malformed irreversible QCD and entropy
-reconstruction failure. Numerical boundary cases cover non-finite rejection,
-ties-to-even rounding, unsigned level shift and clamp.
-An otherwise matching project-authored empty-packet codestream declares
-32,768 × 32,768 SIZ geometry and proves that the 16 Mi reduced-sample limit is
-enforced before metadata packet state or output allocation. Arithmetic tests
-cover the exact limit, the first over-limit row, maximum `u32` dimensions and
-discard-level underflow.
+irreversible shapes. Metadata and component-descriptor queries reject a
+packet-header or QCD contradiction even when other header declarations match
+the bounded shape, and caller sentinels remain unchanged after target
+validation and entropy failures. An otherwise matching empty-packet
+codestream declares 32,768 × 32,768 SIZ geometry and proves that the 16 Mi
+reduced-sample limit is enforced before packet state or output allocation.
+Inputs and requests just outside each predicate, a CRG segment, a
+quality-layer limit or four decomposition levels, keep their image-domain
+answer from the general path.
 
 The standards route is ISO/IEC 15444-15:2019, clauses 6.1 and 8.3, Annex A,
 A.1–A.4, and Annex B, B.3, PDF pages 10, 31 and 35–41, at retrieval revision
@@ -469,50 +461,30 @@ A, A.6.1 and Table A.15, PDF pages 46–48, at retrieval revision
 `34e5d1639b9f121807e620c001893ca9d2c8f977`. All mutations, samples and
 assertions are project-authored.
 
-The six-level irreversible HT branch has independent synthetic probes at
-17×37, 529×401 and 1025×769, including clipped precinct edges and a retained
-output wider than one precinct. Varied signed LL/HL/LH/HH coefficients are
-compared with an independently assembled coefficient-domain oracle through
-three 9/7 synthesis levels. Twenty-layer RLCP packets delay first non-empty
-contributions by resolution; other components carry non-zero coefficients.
-Main QCC overrides component zero as well as the two unselected components.
-Changing overridden QCD or unselected QCC mantissas must not change the selected
-output; changing component-zero QCC must change it. Malformed unselected
-quantisation and a malformed final packet fail before metadata publication.
-Public tests cover exact geometry, descriptors, padded caller rows, full-image
-classifier separation, JPH, neighbouring requests/styles, and oversized SIZ
-rejection without caller mutation. The five-level numerical and atomicity
-regressions remain unchanged.
+The six-level irreversible HT admission predicate is checked on synthetic
+fixtures at 17×37 and 145×137, with twenty-layer RLCP packets that delay
+first contributions by resolution and main QCC overriding component zero and
+the unselected components. Malformed unselected quantisation and a malformed
+final packet fail admission before any description is published, and marker
+work is counted linear. In both component domains the domain adapter
+reproduces the digests that the retired branch returned at 17×37, 145×137,
+529×401 and 1025×769, grids with clipped precinct edges on which that
+branch's output had been compared with an independently assembled
+coefficient-domain oracle through three 9/7 synthesis levels.
 
-The heterogeneous reversible HT reduction-five tests generate three distinct
-effective coding and sample-format states (signed 12-bit, unsigned 8-bit and
-signed 16-bit), six/seven/eight levels, 64/32/64 blocks and distinct QCC guard
-bits. Independent CPRL lattice enumeration writes thirty-layer SOP/EPH packets
-with delayed contributions and non-zero unselected/discarded subbands. Odd
-65×97, 513×257 and 4129×65 grids cover clipping and retained/discarded
-multi-precinct topology. An independently assembled one-level coefficient
-oracle verifies exact signed output. QCD/QCC precedence, malformed unselected
-quantisation, oversized SIZ and counted linear marker traversal are checked.
-Public tests cover metadata/descriptor/executor agreement, signed padded caller
-rows, late packet and entropy failure atomicity, full-image separation, JPH and
-neighbouring requests. Locked P0.08 compares native signed 12-bit component zero
-at reduction five after the existing arithmetic scale to its signed 8-bit
-reference; no protected samples enter ordinary tests.
-
-Scalar-derived reduction-three tests independently enumerate actual sampled
-PCRL precinct origins for four mixed-transform components. Generated odd grids
-65×97, 529×401, 2057×65 and 1033×65 exercise one/four/seven layers, both
-128/256 precinct sizes, and retained/discarded precinct crossings. Explicit
-subband exponent/mantissa expectations and a coefficient-domain oracle with
-independent scales check step expansion, HT half-step transfer and three-level
-9/7 synthesis. Every component contributes non-zero packets. Tests check
-selected/unselected quantiser behaviour, malformed late packets, linear marker
-visits, pre-topology size rejection, and invalid SINGLEHT versus unsupported
-MULTIHT. Public metadata, descriptors, owned and padded caller routes agree;
-neighbouring requests, JPH, ROI, tile overrides, malformed quantisers and
-selected entropy failures preserve caller storage. Locked P0.05 uses its
-unchanged component-zero reduction-three and error-bound contract. Other ROI
-shapes, tile-header heterogeneity and HTMIX need separate admission evidence.
+The heterogeneous reversible reduction-five and scalar-derived sampled
+reduction-three envelopes no longer have bounded branches. The general path
+reproduces the digests that the retired branches returned on their oracle
+fixtures, 65×97, 513×257 and 4129×65 for the first, with every 8, 12 and
+16-bit signed and unsigned format of component zero, and 65×97, 529×401,
+2057×65 and 1033×65 for the second. Public tests cover metadata, descriptor
+and executor agreement, signed padded caller rows, entropy failure atomicity,
+full-image separation, JPH and neighbouring requests; a damaged late packet is
+described from the headers and refused by the decode without touching caller
+storage. Locked P0.08 compares signed 12-bit component zero at reduction five
+after the existing arithmetic scale to its signed 8-bit reference, and locked
+P0.05 uses its unchanged component-zero reduction-three contract; no
+protected samples enter ordinary tests.
 
 The heterogeneous reduced ROI branch separately qualifies P0.06. Synthetic
 RPCL fixtures enumerate actual reference-grid precinct origins for all four
@@ -709,8 +681,9 @@ decoded pixel payloads are neither persisted nor printed. The route is the
 for a request the partial decoder serves, or that
 `emuella_j2k_core::decode_with_route` reports for a full decode: one stable
 lowercase name for each bounded route, such as `owned-baseline`,
-`ht-reduced-scalar-derived` or `part1-reduced-irreversible-mct`, and
-`general-part1` for the general Part 1 path. The runner refuses a name the
+`ht-reduced-roi` or `part1-reduced-irreversible-mct`, `general-part1` for
+the general Part 1 path, and `general-part1-domain-adapter` for the domain
+adapter. The runner refuses a name the
 decoder does not define, and its self-test requires its list to equal the
 names in `crates/emuella-j2k-core/src/native_diagnostics.rs`.
 
@@ -1461,7 +1434,10 @@ production decode routes.
 "CS0 adapter" marks an image-domain request that the route answers with CS0.
 The general path gives the same samples when the request is made in the
 codestream domain, so a thin adapter that keeps the route's admission and
-asks the general path for the codestream domain preserves the output.
+asks the general path for the codestream domain preserves the output. That
+adapter is the domain adapter, route `general-part1-domain-adapter`: a kept
+admission predicate sends the request to the general path with
+`before_component_transform` set.
 
 | Route | Part 4 points | Equality with the general path | Resources | Difference |
 |---|---|---|---|---|
@@ -1473,7 +1449,7 @@ asks the general path for the codestream domain preserves the output.
 | R9 `part1-p0-13-high-component-progression` | C0 P0.13, full component request | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refuses `decode_component_info` |
 | R10 `part1-p0-10-subsampled-reversible-mct` | C0 P0.10, full component request | samples and component descriptors equal in the codestream domain | within | `ImageInfo` and the shape describe the 64×64 native plane, where the general path describes the 256×256 reference grid; the adapter must also keep that shape. CS0 adapter; refuses `decode_component_info` |
 | R13 `ht-roi-window` (retired) | DS0 C0 P0.03, P0.07, P0.15 | synthetic and corpus: equal; corpus bit-identical | within | none |
-| R15 `ht-reduced-*` (six branches) | DS0 C0 P0.04, P0.05, P0.06, P0.08, P0.09, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the six-level and two-level MCT branches need the CS0 adapter |
+| R15 `ht-reduced-*` (six branches; all but `ht-reduced-roi` retired) | DS0 C0 P0.04, P0.05, P0.06, P0.08, P0.09, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the six-level and two-level MCT branches are served by the domain adapter |
 | R16 `ht-codestream-component-zero` | DS0 C0 P0.10 (R6 underneath), P0.13 (R5 underneath) | synthetic and corpus: equal; corpus bit-identical | within | none beyond R5 and R6 |
 | R17 `part1-p0-08-heterogeneous-reversible` | C0 P0.08 | synthetic: equal descriptions, but every fixture sample is zero; corpus: bit-identical, peak 5 and MSE 2.6078 on both paths | within | none |
 | R18 `part1-p0-07-progression-change` | C0 P0.07 | synthetic and corpus: equal; corpus bit-identical | within | none |
@@ -1512,6 +1488,30 @@ and P0.15 change route, from `ht-roi-window` to `general-part1`, each at
 peak/MSE 0/0. With `--caller-owned-output`, DS0 Class 0 qualifies 18 of 18,
 and those three points decode into caller-owned planes equal to the owned
 decode.
+
+R15's branches other than `ht-reduced-roi` are retired. The six-level
+irreversible and two-level reversible MCT branches keep their admission
+predicates, and the domain adapter, route `general-part1-domain-adapter`,
+serves the requests they admit on the general path with
+`before_component_transform` set. The heterogeneous reversible,
+scalar-derived and two-level irreversible branches equalled the general path
+and are gone. `retired_ht_reduced_component_outputs_are_reproduced` and
+`retired_ht_reduced_component_oracle_shapes_are_reproduced` in
+`route_parity_tests.rs` pin the digests the five branches returned on their
+fixtures and oracle shapes, in both requested domains for the adapter.
+`inputs_just_outside_the_domain_adapter_keep_their_image_domain_answer` shows
+that an input just outside each kept predicate (a component registration, a
+quality-layer limit, a different decomposition count) still receives the
+general path's image-domain answer. The refusal tests that the deleted R13
+codestream test held for malformed markers, trailing parts and an oversized
+SIZ now assert the general path's answers in `ht_window_tests.rs`. On the full
+local Layer 2 journey at catalogue `58011c9`, suite revision 25, every count
+again equals that of the retirement's base revision, as listed above, with an
+unchanged inspection table. Every record keeps its verdict, peak error and
+MSE. Only five DS0 Class 0 points change route: P0.04 and P0.14 to
+`general-part1-domain-adapter`, and P0.05, P0.08 and P0.09 to
+`general-part1`. With `--caller-owned-output`, DS0 Class 0 qualifies 18 of
+18.
 
 ### P0.06 ROI reconstruction
 

@@ -299,22 +299,25 @@ reports SINGLEHT contradictions as invalid. The
 [compatibility notes](#retired-bounded-routes) list the requests whose outcome
 changed.
 
-### Two-level reduced component output
+### Transformed component zero at reduction two
 
-Native partial component output adds bounded HTONLY reconstruction branches
-behind one request shape. A raw origin-aligned single-tile codestream with five
-decomposition levels and one-layer LRCP packets on the existing
-single-effective-precinct inline-header route may select transformed component
-0 at two discarded resolution levels. The reversible 5/3 branch requires three
-matching unsigned 8-bit unit-sampled components, MCT and the existing
-no-quantisation QCD contract. The irreversible 9/7 branch instead requires
-exactly one unsigned 8-bit unit-sampled component, no MCT, exactly one
-main-header scalar-expounded QCD and no component or tile overrides. The
-planar output is reconstructed at its exact reduced geometry before inverse
-colour transformation. JPH, rendered output, other selections or reductions,
-regions, tile requests, quality-layer limits, heterogeneous coding or
-quantisation, ROI, HTMIX and other irreversible HT shapes remain unsupported by
-this route.
+A raw origin-aligned single-tile codestream with five decomposition levels,
+one-layer LRCP packets on the existing single-effective-precinct
+inline-header route, and three matching unsigned 8-bit unit-sampled components
+with MCT and the existing no-quantisation 5/3 QCD contract may select
+transformed component 0 at two discarded resolution levels, as planar output
+without a region, tile or quality-layer limit. This admission predicate is
+kept from the retired `ht-reduced-two-level-reversible-mct` branch. A request
+it admits is served by the domain adapter: the general Part 1 path decodes it
+with `before_component_transform` set, so it returns component 0 at its exact
+reduced geometry before the inverse colour transformation, in either requested
+component domain, as the retired branch did. Its route is
+`general-part1-domain-adapter`. Any other request, including the same input
+with a quality-layer limit or with four decomposition levels, is served by
+the general path in its requested domain. The retired
+`ht-reduced-two-level-irreversible` branch, for one unsigned 8-bit 9/7
+component without MCT, returned what the general path returns; the general
+path now serves it.
 
 ### Raw lossy U16 greyscale partial output
 
@@ -335,49 +338,32 @@ layer limits and discard above two remain unsupported on this native route.
 
 ### Irreversible transformed component at reduction three
 
-A separate reduction-three request selects transformed component zero from a
-raw zero-origin single tile/part with three matching unsigned 8-bit unit-sampled
+A reduction-three request may select transformed component zero from a raw
+zero-origin single tile/part with three matching unsigned 8-bit unit-sampled
 components, MCT, six 9/7 levels, twenty RLCP layers, 64×64 HTONLY blocks and
 explicit 128×128 precincts at every resolution. Main QCD and optional QCC
-resolve to scalar-expounded quantisation for every component. The shared packet
-walker validates all layers, components and precincts; reconstruction retains
-component zero through resolution three, before inverse ICT. The reference
-image is bounded to 16 Mi samples per component before packet preparation.
-Only planar component-zero output without a region, tile or layer limit is
-admitted. JPH, rendered output, other reductions, COC, tile-header overrides,
-ROI, packed/inline packet markers and HTMIX remain outside this branch.
+must resolve to scalar-expounded quantisation for every component, the shared
+packet walker validates all layers, components and precincts, and the
+reference image is bounded to 16 Mi samples per component before packet
+preparation. Only planar component-zero output without a region, tile or
+quality-layer limit is admitted; COC, tile-header overrides, registration,
+ROI, packed/inline packet markers and HTMIX remain outside. This admission
+predicate is kept from the retired `ht-reduced-six-level-irreversible-mct`
+branch. A request it admits is served by the domain adapter, which returns
+component zero through resolution three before inverse ICT, in either
+requested component domain; any other request is served by the general path
+in its requested domain.
 
-### Heterogeneous reversible component at reduction five
+### Heterogeneous and sampled reduced component zero
 
-A heterogeneous reversible reduction-five route selects raw component zero
-from one zero-origin tile/part with three unit-sampled components. Each may
-have its own signedness, 8–16-bit precision, effective main COD/COC coding and
-QCD/QCC no-quantisation exponents. Component zero has six decomposition levels;
-the others have six through eight. CPRL uses one through thirty layers,
-32/64-sample block axes and explicit 128×128 or 256×256 precincts. Inline
-SOP/EPH is supported. All packets and quantisers are validated; only component
-zero through resolution one is reconstructed, retaining its native precision
-and signedness. The 16 Mi-sample reference-plane bound applies before packet
-preparation. Only planar component-zero output without region, tile or layer
-limits is admitted; MCT, sampling, tile overrides, ROI, HTMIX, JPH and rendered
-output remain outside this route. This qualifies the locked P0.08 HTONLY point.
-
-### Sampled scalar-derived component at reduction three
-
-A separate scalar-derived reduction-three route selects raw component zero
-from one zero-origin tile/part with four unsigned 8-bit components sampled
-1×1, 1×1, 2×2 and 2×2. Effective main COD/COC resolves 6/3/6/6 levels,
-9/7 for the first three components and 5/3 for the fourth, no MCT, one through
-seven PCRL layers, 32×32 blocks and explicit square 128/256 precincts.
-QCD/QCC resolves scalar-derived component zero, scalar-expounded components
-one/two and reversible component three; every resolved exponent is positive
-and its guard-adjusted magnitude width is at most 30 bits. All components and
-packets are validated, but only component zero through resolution three is
-reconstructed. The 16 Mi-sample reference-plane limit applies before packet
-preparation. This qualifies the locked P0.05 HTONLY point with planar
-component-zero output; other selections, reductions, regions, tile/layer
-requests, inline packet markers, tile overrides, ROI, HTMIX, JPH and rendered
-resampling remain outside this route.
+The general Part 1 path decodes the reduced component-zero requests of the
+locked P0.08 HTONLY point, with its heterogeneous reversible CPRL envelope at
+reduction five, and of P0.05 HTONLY, with its sampled scalar-derived PCRL
+envelope at reduction three, as it decodes any reduced request. The bounded
+branches that once served them, `ht-reduced-heterogeneous-reversible` and
+`ht-reduced-scalar-derived`, are retired; the general path returns the same
+samples, `ImageInfo` and component descriptors in both component domains.
+Inspection still walks every packet of these envelopes.
 
 ### Heterogeneous reduced ROI component
 
@@ -413,3 +399,5 @@ refused may now succeed on the general path.
 | Retired route | Points it served | Changed outcomes |
 |---|---|---|
 | `ht-roi-window` (HT ROI and tile windows) | DS0 Class 0 P0.03, P0.07, P0.15 | A window of these envelopes that crosses the edge of tile zero was already served by the general path. A window inside tile zero of a codestream with a malformed packet in another tile now decodes, because the general path reads the packets of only the tiles a window intersects; the retired route walked every tile and refused it. A request that reads the malformed packet still fails. |
+| `ht-reduced-heterogeneous-reversible`, `ht-reduced-scalar-derived` and `ht-reduced-two-level-irreversible` (R15 reduced component branches) | DS0 Class 0 P0.08, P0.05 and P0.09 | A codestream inside these envelopes whose headers are valid but whose packet data is damaged now has its description returned by `decode_partial_info` and `decode_partial_component_info`, because the general path describes a request from its headers; the retired branches walked every packet first and refused it. Decoding it still fails without touching caller storage. A request outside the envelopes that the retired branches refused as unsupported may report a different `Unsupported` feature or detail. |
+| `ht-reduced-six-level-irreversible-mct` and `ht-reduced-two-level-reversible-mct` (R15 transformed component branches) | DS0 Class 0 P0.04 and P0.14 | None. Their admission predicates are kept, and the domain adapter, route `general-part1-domain-adapter`, returns the same output in both component domains. |
