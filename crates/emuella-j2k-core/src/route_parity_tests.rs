@@ -2458,30 +2458,10 @@ fn retired_ht_reduced_roi_output_differs_only_in_its_samples() {
     assert_partial_neighbour_on_general_path(&input, &reduced(2));
 }
 
-/// R17: the classic P0.08 reduced route serves its request as the general
-/// path does, in both domains.
-#[test]
-fn part1_p0_08_matches_the_general_path() {
-    let input = part1::p0_08_shaped_fixture(false);
-    let request = part1::p0_08_request();
-    let image = routed_partial(
-        &input,
-        &request,
-        DecodeRoute::Part1P0_08HeterogeneousReversible,
-    );
-    assert_eq!(partial_domains(&input, &request, &image), [EQUAL, EQUAL]);
-    assert_partial_descriptions(&input, &request, &image);
-
-    // Neighbour: one fewer discarded level.
-    assert_partial_neighbour_on_general_path(&input, &reduced(4));
-}
-
-/// R18: the classic P0.07 window route serves its window as the general
-/// path does, in both domains.
-#[test]
-fn part1_p0_07_matches_the_general_path() {
-    let input = part1::p0_07_shaped_fixture();
-    let window = |height| PartialDecodeOptions {
+/// The P0.07 window request: component zero of the upper-left 128 by 128
+/// tile, or a window of it `height` rows high.
+fn p0_07_window(height: u32) -> PartialDecodeOptions {
+    PartialDecodeOptions {
         region: Some(Region {
             x: 0,
             y: 0,
@@ -2490,14 +2470,215 @@ fn part1_p0_07_matches_the_general_path() {
         }),
         components: ComponentSelection::Indices(vec![0]),
         ..PartialDecodeOptions::default()
-    };
-    let request = window(128);
-    let image = routed_partial(&input, &request, DecodeRoute::Part1P0_07ProgressionChange);
-    assert_eq!(partial_domains(&input, &request, &image), [EQUAL, EQUAL]);
-    assert_partial_descriptions(&input, &request, &image);
+    }
+}
 
-    // Neighbour: a shorter window.
-    assert_partial_neighbour_on_general_path(&input, &window(64));
+/// The P0.08 fixture in a JP2 file: three signed 12-bit components.
+fn p0_08_jp2() -> Vec<u8> {
+    jp2::wrap_jp2(
+        &part1::p0_08_shaped_fixture(false),
+        513,
+        3072,
+        3,
+        0x8b,
+        None,
+    )
+}
+
+/// The P0.07 fixture in a JP2 file: three signed 12-bit components.
+fn p0_07_jp2() -> Vec<u8> {
+    jp2::wrap_jp2(&part1::p0_07_shaped_fixture(), 2048, 2048, 3, 0x8b, None)
+}
+
+/// R17 and R18, retired: the general path reproduces the outputs that the
+/// classic P0.08 heterogeneous reversible route and the P0.07
+/// progression-change window route returned for their requests, raw or in a
+/// JP2 file and in both component domains, pinned by the SHA-256 digests of
+/// samples, `ImageInfo` and component descriptors recorded from those routes
+/// before they were deleted. The P0.08 fixture's samples are non-zero, so
+/// its digest pins decoded data. Descriptions and caller-owned output follow
+/// the decode, and the neighbouring requests stay on the general path.
+#[test]
+fn retired_part1_p0_08_and_p0_07_outputs_are_reproduced() {
+    let p0_08 = [
+        "c95846aca1d765d124f5f6cc40b8d6a3d143371144c2cf029c92cea58eaeb1f3",
+        "b4da4e1b59eb1e5be0247e7f2101f83398786440347e0abd4e3b7d8dc24c0092",
+        "537b96acc9f4146242d25ef85c2c7713da7fb9418ebf4ba4aa4cd445b6089a46",
+    ];
+    let p0_07 = [
+        "8fb7e567d500863444cad78e32e7ac4192c20c6b0bca120f6fbe4fe4f479a9de",
+        "26753acbbddbaaa161e9c2fac578b8ec63d3ef03fdb4beb41437307390ee12fd",
+        "a6cb2dec1db7c9c9eda099f0565805cb62adf3bab89a0fc2cb795dcd456c0671",
+    ];
+    for (input, request, digests, context) in [
+        (
+            part1::p0_08_shaped_fixture(false),
+            part1::p0_08_request(),
+            p0_08,
+            "P0.08",
+        ),
+        (p0_08_jp2(), part1::p0_08_request(), p0_08, "P0.08 in JP2"),
+        (
+            part1::p0_07_shaped_fixture(),
+            p0_07_window(128),
+            p0_07,
+            "P0.07",
+        ),
+        (p0_07_jp2(), p0_07_window(128), p0_07, "P0.07 in JP2"),
+    ] {
+        for domain in [ComponentDomain::Image, ComponentDomain::Codestream] {
+            let request = request.clone().with_component_domain(domain);
+            let image = routed_partial(&input, &request, DecodeRoute::GeneralPart1);
+            assert_eq!(output_digests(&image), digests, "{context} {domain:?}");
+            assert_eq!(
+                partial_domains(&input, &request, &image),
+                [EQUAL, EQUAL],
+                "{context} {domain:?}"
+            );
+            assert_partial_descriptions(&input, &request, &image);
+        }
+    }
+    let image = routed_partial(
+        &part1::p0_08_shaped_fixture(false),
+        &part1::p0_08_request(),
+        DecodeRoute::GeneralPart1,
+    );
+    let ImageData::Planes(planes) = &image.data else {
+        panic!("planar output expected");
+    };
+    let distinct = planes[0]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(distinct.len() > 100, "{}", distinct.len());
+
+    // Neighbours: one fewer discarded level, and a shorter window.
+    assert_partial_neighbour_on_general_path(&part1::p0_08_shaped_fixture(false), &reduced(4));
+    assert_partial_neighbour_on_general_path(&part1::p0_07_shaped_fixture(), &p0_07_window(64));
+}
+
+/// The input mutations of the deleted codestream and admission tests of R17
+/// and R18 keep their answers to the routes' requests: marker payloads with
+/// a reserved coding-style bit or a trailing byte, a reserved quantisation
+/// bit, a QCC for another component, a missing COM segment and truncated
+/// codestreams. Each answer is the route and the first output digest, or
+/// the refusal; the answers before the routes were deleted were the same,
+/// apart from the route name.
+#[test]
+fn retired_part1_p0_08_and_p0_07_mutations_keep_their_answers() {
+    let answer = |input: &[u8], request: &PartialDecodeOptions| match decode_partial_with_route(
+        input, request,
+    ) {
+        Ok((image, route)) => format!("{} {}", route.name(), output_digests(&image)[0]),
+        Err(error) => format!("{error:?}"),
+    };
+    let edited = |input: &[u8], marker: u16, edit: &dyn Fn(&mut Vec<u8>)| {
+        let (mut segments, _) = main_header(input);
+        let payload = &mut segments.iter_mut().find(|(m, _)| *m == marker).unwrap().1;
+        edit(payload);
+        with_main_header(input, &segments)
+    };
+    let without_comment = |input: &[u8]| {
+        let (segments, _) = main_header(input);
+        let kept = segments
+            .into_iter()
+            .filter(|(marker, _)| *marker != 0xff64)
+            .collect::<Vec<_>>();
+        with_main_header(input, &kept)
+    };
+    let p0_08 = part1::p0_08_shaped_fixture(false);
+    let p0_07 = part1::p0_07_shaped_fixture();
+    let p0_08_request = part1::p0_08_request();
+    let p0_07_request = p0_07_window(128);
+
+    let mut mismatches = Vec::new();
+    for (name, input, request, expected) in [
+        (
+            "P0.08 reserved Scod bit",
+            edited(&p0_08, 0xff52, &|cod| cod[0] |= 0x08),
+            &p0_08_request,
+            "Unsupported { feature: MarkerSegment, detail: \"COD Scod uses reserved coding-style bits\" }",
+        ),
+        (
+            "P0.08 COD trailing byte",
+            edited(&p0_08, 0xff52, &|cod| cod.push(0)),
+            &p0_08_request,
+            "InvalidInput { offset: Some(51), message: \"COD marker length does not match Scod and the decomposition count\" }",
+        ),
+        (
+            "P0.08 COC reserved Scoc bit",
+            edited(&p0_08, 0xff53, &|coc| coc[1] = 1),
+            &p0_08_request,
+            "InvalidInput { offset: Some(65), message: \"COC marker length does not match Scoc and the decomposition count\" }",
+        ),
+        (
+            "P0.08 COC trailing byte",
+            edited(&p0_08, 0xff53, &|coc| coc.push(0)),
+            &p0_08_request,
+            "InvalidInput { offset: Some(65), message: \"COC marker length does not match Scoc and the decomposition count\" }",
+        ),
+        (
+            "P0.08 QCD reserved bit",
+            edited(&p0_08, 0xff5c, &|qcd| qcd[1] |= 1),
+            &p0_08_request,
+            "general-part1 c95846aca1d765d124f5f6cc40b8d6a3d143371144c2cf029c92cea58eaeb1f3",
+        ),
+        (
+            "P0.08 QCD trailing byte",
+            edited(&p0_08, 0xff5c, &|qcd| qcd.push(0)),
+            &p0_08_request,
+            "InvalidInput { offset: Some(98), message: \"no-quantization marker must contain one exponent byte per subband\" }",
+        ),
+        (
+            "P0.08 QCC for component one",
+            edited(&p0_08, 0xff5d, &|qcc| qcc[0] = 1),
+            &p0_08_request,
+            "InvalidInput { offset: Some(125), message: \"no-quantization marker must contain one exponent byte per subband\" }",
+        ),
+        (
+            "P0.08 COM removed",
+            without_comment(&p0_08),
+            &p0_08_request,
+            "general-part1 c95846aca1d765d124f5f6cc40b8d6a3d143371144c2cf029c92cea58eaeb1f3",
+        ),
+        (
+            "P0.08 truncated by one byte",
+            p0_08[..p0_08.len() - 1].to_vec(),
+            &p0_08_request,
+            "TruncatedInput { needed: 1, remaining: 1 }",
+        ),
+        (
+            "P0.07 reserved Scod bit",
+            edited(&p0_07, 0xff52, &|cod| cod[0] |= 0x08),
+            &p0_07_request,
+            "Unsupported { feature: MarkerSegment, detail: \"COD Scod uses reserved coding-style bits\" }",
+        ),
+        (
+            "P0.07 COD trailing byte",
+            edited(&p0_07, 0xff52, &|cod| cod.push(0)),
+            &p0_07_request,
+            "InvalidInput { offset: Some(51), message: \"COD marker length does not match Scod and the decomposition count\" }",
+        ),
+        (
+            "P0.07 truncated by one byte",
+            p0_07[..p0_07.len() - 1].to_vec(),
+            &p0_07_request,
+            "TruncatedInput { needed: 1, remaining: 1 }",
+        ),
+        (
+            "P0.07 truncated by two bytes",
+            p0_07[..p0_07.len() - 2].to_vec(),
+            &p0_07_request,
+            "general-part1 8fb7e567d500863444cad78e32e7ac4192c20c6b0bca120f6fbe4fe4f479a9de",
+        ),
+    ] {
+        let actual = answer(&input, request);
+        if actual != expected {
+            mismatches.push(format!("{name}: {actual}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
 /// R19: each classic reduced route serves its reduced component-zero
@@ -2559,75 +2740,54 @@ fn part1_reduced_routes_match_the_general_path_in_their_domain() {
     }
 }
 
-/// R21, reached directly: the multi-tile greyscale region route decodes the
-/// two-by-two region of its 4 by 2 two-tile profile as the general path
-/// does. The route serves only inputs that inspection classifies as needing
-/// a partial decode mode, so the test reclassifies the synthetic input, as
-/// `two_by_two_region_description_follows_its_decode` does. Named
-/// difference: the public dispatch does not reach the route on this input,
-/// because the selective Part 1 route refuses its spatial request first and
-/// the general path then serves it; caller-owned output therefore follows
-/// the general path.
+/// R21, retired: the multi-tile greyscale region route, which the public
+/// dispatch never reached. On its 4 by 2 two-tile fixture, the selective
+/// Part 1 route refuses the two-by-two region of tile one first and the
+/// general path serves it, so the public answer is unchanged: its samples,
+/// `ImageInfo` and component descriptors, whose `x_origin` is 2, keep the
+/// digests recorded before the route was deleted, raw and in a JP2 file.
+/// The route itself, reached directly, returned the same samples and
+/// `ImageInfo` but an `x_origin` of 0. A one-column region, which the route
+/// declined, stays on the general path.
 #[test]
-fn multitile_grey_region_matches_the_general_path() {
+fn retired_multitile_region_public_answer_is_unchanged() {
     let mut spec = SyntheticSpec::new(4, 2);
     spec.tile_size = Some((2, 2));
     spec.decomposition_levels = 0;
     let input = encode(&spec, &components(&spec, 1, 8, 19));
-    let (mut metadata, _) = inspect_with_general_part1(&input, &InspectOptions::default()).unwrap();
-    metadata.support = SupportStatus::Unsupported {
-        feature: UnsupportedFeature::PartialDecodeMode,
-        detail: "multi-tile region".into(),
-    };
     let request = PartialDecodeOptions::default().with_region(Some(Region {
         x: 2,
         y: 0,
         width: 2,
         height: 2,
     }));
-    let image = decode_owned_multitile_partial_region(&input, &metadata, &request)
-        .unwrap()
-        .unwrap();
-    let positioned = Agreement {
-        component_info: false,
-        ..EQUAL
-    };
-    assert_eq!(
-        partial_domains(&input, &request, &image),
-        [positioned, positioned]
-    );
-    let general = general_partial(&input, &request, ComponentDomain::Image).unwrap();
-    assert_eq!(
-        image.component_info,
-        general
-            .component_info
-            .iter()
-            .map(|component| ComponentInfo {
-                x_origin: 0,
-                ..component.clone()
-            })
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(general.component_info[0].x_origin, 2);
-    assert_eq!(
-        multitile_partial_region_target_info(&input, &metadata, &request),
-        Ok(Some(image.info.clone()))
-    );
-    let public = routed_partial(&input, &request, DecodeRoute::GeneralPart1);
-    assert_eq!(public, general);
-    assert_partial_descriptions(&input, &request, &public);
+    let digests = [
+        "41d75ecedf72687816b7ac82f2405d88e57b7a5ca04359cea8401d650bd8b1fc",
+        "2f08702a7976172c83054b5231a16304df4f537cdbe8992d232d09597c1d542d",
+        "7225e5d2dcfc7bd54decdd7742e0a08ca5a4ee6f3d578b9f995894dff61ea77e",
+    ];
+    for (input, context) in [
+        (input.clone(), "raw"),
+        (jp2::wrap_jp2(&input, 4, 2, 1, 7, None), "JP2"),
+    ] {
+        let image = routed_partial(&input, &request, DecodeRoute::GeneralPart1);
+        assert_eq!(output_digests(&image), digests, "{context}");
+        assert_eq!(image.component_info[0].x_origin, 2, "{context}");
+        assert_eq!(
+            partial_domains(&input, &request, &image),
+            [EQUAL, EQUAL],
+            "{context}"
+        );
+        assert_partial_descriptions(&input, &request, &image);
+    }
 
-    // Neighbour: a one-column region, which the route declines.
+    // Neighbour: a one-column region.
     let narrow = request.with_region(Some(Region {
         x: 2,
         y: 0,
         width: 1,
         height: 2,
     }));
-    assert_eq!(
-        decode_owned_multitile_partial_region(&input, &metadata, &narrow),
-        Ok(None)
-    );
     assert_partial_neighbour_on_general_path(&input, &narrow);
 }
 
