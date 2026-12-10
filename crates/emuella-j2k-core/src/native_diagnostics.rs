@@ -45,14 +45,6 @@ pub enum DecodeRoute {
     /// The native lossy HTJ2K unsigned 16-bit greyscale spatial and reduced
     /// partial routes.
     HtLossyPartial,
-    /// The reduced Part 1 reversible MCT component shape.
-    Part1ReducedReversibleMct,
-    /// The reduced Part 1 irreversible MCT component shape.
-    Part1ReducedIrreversibleMct,
-    /// The reduced Part 1 heterogeneous irreversible component shape.
-    Part1ReducedHeterogeneousIrreversible,
-    /// The reduced Part 1 ROI irreversible component shape.
-    Part1ReducedRoiIrreversible,
     /// The selective Part 1 discard and partial routes.
     Part1Selective,
     /// The partial compatibility route, which crops a whole-image decode.
@@ -79,12 +71,6 @@ impl DecodeRoute {
             Self::HtLosslessNative => "ht-lossless-native",
             Self::OwnedBaseline => "owned-baseline",
             Self::HtLossyPartial => "ht-lossy-partial",
-            Self::Part1ReducedReversibleMct => "part1-reduced-reversible-mct",
-            Self::Part1ReducedIrreversibleMct => "part1-reduced-irreversible-mct",
-            Self::Part1ReducedHeterogeneousIrreversible => {
-                "part1-reduced-heterogeneous-irreversible"
-            }
-            Self::Part1ReducedRoiIrreversible => "part1-reduced-roi-irreversible",
             Self::Part1Selective => "part1-selective",
             Self::CompatibilityCrop => "compatibility-crop",
             Self::GeneralPart1 => "general-part1",
@@ -347,10 +333,6 @@ mod route_name_tests {
             HtLosslessNative,
             OwnedBaseline,
             HtLossyPartial,
-            Part1ReducedReversibleMct,
-            Part1ReducedIrreversibleMct,
-            Part1ReducedHeterogeneousIrreversible,
-            Part1ReducedRoiIrreversible,
             Part1Selective,
             CompatibilityCrop,
             GeneralPart1,
