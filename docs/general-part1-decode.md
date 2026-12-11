@@ -96,6 +96,15 @@ same error whichever line meets it. `decode`, `decode_partial` and their
 caller-output forms honour it on the general path; other routes and builds
 without `std` decode serially.
 
+The transform crate's `full` module has its own parallel whole-plane
+synthesis, which this path does not reuse. It runs on rayon's global pool
+behind the `parallel` feature, so one decode's `max_threads` budget could
+neither bound it nor share it with the tile and code-block workers. Its 5-3
+lines also return no overflow refusal, where the checked 5-3 synthesis of
+components above 16 bits must refuse one, and it has no `f64` form for the
+tiles that reconstruct 9-7 components in `f64`. The line forms named above
+serve both the serial and the shared synthesis instead.
+
 A `SourceDecoder` keeps what its requests learn and allocate, shared by its
 threads and by concurrent requests. The first decode of a tile for a set of
 quality layers and components resolves the tile's coding styles, Maxshift
@@ -282,8 +291,23 @@ then stitched into image-component planes on each component's grid (B.2 and
 B.3, equations B-12 and B-13, pages 79–82): a tile-component lands at its
 offset from the image-component origin, so tiles fill each plane exactly
 once. A tile-component with no samples has no place in the plane and
-contributes nothing. Planar output reports per-component origins and dimensions, and
-interleaved output is refused when they differ from the image.
+contributes nothing. Planar output reports per-component origins and
+dimensions, and interleaved output is refused when they differ from the
+image.
+
+Caller-owned output is written straight into the caller's rows.
+`decode_into`, `decode_partial_into` and `SourceDecoder::decode_into` check
+the target against the request's description before any tile is decoded,
+then keep each needed tile's samples until every tile has decoded and write
+them from there to their offsets in the target, interleaving them in a
+pixel-interleaved target. Such a decode allocates no image-component planes,
+owned image or interleaved copy, and copies each sample once instead of
+twice. Because nothing is written until every tile has decoded, a failed or
+cancelled request still leaves the target unchanged. Where the checks
+before decoding cannot show that the target holds exactly the output that
+the owned image would describe, which validation never admits in practice,
+the request decodes the owned image and copies it as before, so its output
+and any refusal are those of that decode.
 
 Components may also differ in precision and signedness (A.5.1, page 47).
 Inspection then reports no single image sample format, but decode and
@@ -362,13 +386,18 @@ naming `plane.sample_format` when a selected component differs.
   so a tile-component synthesises windowed only when the window's band copy
   and workspace fit within an eighth of that plane, or within the 4096
   samples of one largest code-block where that is more. Otherwise it
-  synthesises whole. Each worker reuses one window's storage for the next
-  windowed tile-component, so windowing adds at most an eighth of the
-  largest plane a worker synthesised windowed, plus one code-block's samples
-  per thread.
+  synthesises whole. Each worker reuses its window storage for the next
+  windowed tile-component. Each buffer of it grows to the most any window
+  has needed of it, so the worker releases the storage after a synthesis
+  that leaves it holding more than the largest window it has synthesised
+  needs. Between windows, windowing therefore keeps at most an eighth of
+  the largest plane a worker synthesised windowed, or one code-block's
+  samples where that is more, per thread, and at most twice that while a
+  window synthesises.
 - A region decode reads and validates every packet of the tiles it needs,
-  as before, and reads no other tile, but entropy decodes only the code-blocks of the retained
-  resolutions that the output's synthesis support reaches. From the output
+  as before, and reads no other tile, but entropy decodes only the
+  code-blocks of the retained resolutions that the output's synthesis
+  support reaches. From the output
   at the retained resolution down to resolution 0, each level widens the
   needed span by the reach of one synthesis level, two interleaved samples
   for 5-3 and four for 9-7 (F.3.8, with the symmetric extension of F.3.7
@@ -452,6 +481,7 @@ naming `plane.sample_format` when a selected component differs.
 | P4.5 | Component-mode partial requests and full-image layer limits for JP2 and JPH files whose codestream this path admits, decoded as the codestream is and ignoring presentation boxes; an empty predictable-termination segment is a legitimate pass (ISO/IEC 15444-1:2024 D.4.2, pages 124–125; C.2.8, page 110), not damage |
 | P3.1 (route consolidation) | Spare threads within `DecodeLimits::max_threads` decode a tile's code-blocks and synthesise its whole-plane levels, bit-identical to one thread at every thread count |
 | P3.2 (route consolidation) | `SourceDecoder` keeps tile plans and decode storage across requests within a bound, reports each request's `Part1DecodeWork`, and is tested to read and validate every packet of the tiles a region reduction needs and no other tile |
+| P3.3 (route consolidation) | Caller-owned output written straight from each tile's samples into the caller's rows once every needed tile has decoded, without an owned image or a second copy; kept window storage bounded by the largest window synthesised |
 
 These stages are the component path. Rendered output, including JP2 and JPH
 presentation of HTJ2K codestreams, comes from the
@@ -549,11 +579,31 @@ never run more threads than its limit, and a test-only counter confirms that
 each single-tile case shared code-blocks and, without a region, synthesis
 levels. Damaged tile data must fail with the serial error, or decode to the
 serial output, at every thread count, and helper threads the operating
-system refuses must leave the output unchanged. Direct tests compare shared
+system refuses must leave the output unchanged. A 512 by 512 single tile
+decoded on three threads at the built-in grain, eight code-blocks per thread
+and 65,536 samples per level, must share both its code-blocks and its levels
+and equal the serial decode. Direct tests compare shared
 5-3 and 9-7 levels with the plane forms at built-in and test-only grain, both
 origin parities and padded strides, including overflow and non-finite
 refusals, and the transform crate's tests compare its line forms with its
-plane forms.
+plane forms. `SourceDecoder` must report the same work for every request on
+one thread and on three.
+
+Caller-owned output tests write the threading images, a 12-bit component
+transform and subsampled components at odd origins across a tile grid, whole,
+reduced and as regions, with reordered and repeated components, into planar
+and interleaved rows padded past each row, at 1, 3 and 8 threads. Every
+written row must equal the owned decode's, no byte between rows may change,
+and the reported work must equal the owned decode's work. A target whose
+description, plane count, dimensions, stride or length does not hold the
+output must be reported before any code-block is decoded, with nothing
+written; a set stop flag, and damaged tile data that fails the owned decode,
+must leave every byte of the target unchanged, the damage giving the owned
+decode's error at every thread count. Core tests repeat the comparison
+through `decode_into`, `decode_partial_into` and `SourceDecoder`, with a
+test-only counter confirming that each request was written directly, and
+check that damaged inputs give each entry point its owned decode's error
+without writing.
 
 Region tests decode, at every reduction, the corners, single rows and
 columns, the whole image and a deterministic spread of regions across tile
@@ -578,7 +628,9 @@ whole-tile requests, odd origins, reversible components above 16 bits and
 whole tile-component, whose window storage exceeds an eighth of its plane,
 synthesises whole while a small region synthesises windowed, and in tests
 every windowed synthesis asserts that the storage it held stays within the
-estimate it was admitted by. A bounds test synthesises whole planes in
+estimate it was admitted by when it started from no storage, and that the
+storage it keeps for the next window stays within the estimate of the
+largest window synthesised with it. A bounds test synthesises whole planes in
 several sign patterns at the largest coefficient magnitudes that the
 overflow and finiteness bounds admit, without refusal. The windowed-synthesis
 cases assert at each reduction that some tile-component synthesises windowed

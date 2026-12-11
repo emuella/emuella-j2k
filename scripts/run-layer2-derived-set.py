@@ -142,6 +142,14 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--max-threads",
+        type=common.positive_thread_count,
+        help=(
+            "let each codec decode use up to this many threads, counting the "
+            "calling thread; output must equal a decode on one thread"
+        ),
+    )
+    parser.add_argument(
         "--lock", type=Path, default=ROOT / "testdata.lock.toml", help=argparse.SUPPRESS
     )
     parser.add_argument(
@@ -464,7 +472,7 @@ def selected_cases(
 def run_derived_case(
     codec: Path, pack_root: Path, case: DerivedCase, capability: Capability,
     timeout_seconds: float, *, caller_owned_output: bool = False,
-    general_only: bool = False
+    general_only: bool = False, max_threads: int | None = None
 ) -> CaseOutcome:
     if case.coding_mode in capability.unsupported_coding_modes:
         return CaseOutcome(case, "not-applicable", "deliberately unsupported coding mode")
@@ -486,6 +494,7 @@ def run_derived_case(
                 timeout_seconds,
                 caller_owned_output=caller_owned_output,
                 general_only=general_only,
+                max_threads=max_threads,
             )
         except canary.RunnerError as error:
             failures.append(f"{comparison.id}: {error}")
@@ -572,6 +581,7 @@ def execute(arguments: argparse.Namespace) -> int:
                 arguments.timeout_seconds,
                 caller_owned_output=arguments.caller_owned_output,
                 general_only=arguments.general_only,
+                max_threads=arguments.max_threads,
             )
             for case in cases
         ]

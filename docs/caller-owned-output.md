@@ -143,8 +143,12 @@ lists them.
 Successful shape discovery can be followed by decode failure. There is no
 general atomic-on-error promise for all `decode_into` profiles: direct Part 1
 component paths may publish rows during reconstruction, while particular
-profiles stage privately. The selected independent U8 full-image profile has
-the maintained [native-plane publication contract](native-planes.md#atomic-full-image-publication-contract).
+profiles stage privately. The general Part 1 path writes into the target only
+after every needed tile has decoded, so a failed or cancelled request that it
+serves leaves the target unchanged; see
+[general Part 1 decode](general-part1-decode.md#reconstruction-and-tile-assembly).
+The selected independent U8 full-image profile has the maintained
+[native-plane publication contract](native-planes.md#atomic-full-image-publication-contract).
 [JP2 mapped presentation](jp2-presentation.md) and
 [eight-component coding](native-eight-components.md) own their distinct
 publication guarantees. Do not extend those guarantees to prepared, partial

@@ -1,7 +1,7 @@
 use emuella_j2k_core::{
-    ColorModel, ComponentDomain, ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions,
-    DecodeRoute, Image, ImageData, ImageViewMut, InputFormat, InspectOptions, J2kError,
-    PartialDecodeOptions, PlaneMut, Region, ResolutionLevel, SampleEndian, SampleFormat,
+    ColorModel, ComponentDomain, ComponentLayout, ComponentSelection, DecodeLimits, DecodeMode,
+    DecodeOptions, DecodeRoute, Image, ImageData, ImageViewMut, InputFormat, InspectOptions,
+    J2kError, PartialDecodeOptions, PlaneMut, Region, ResolutionLevel, SampleEndian, SampleFormat,
     UnsupportedFeature, component_domains_differ, decode_general_presentation,
     decode_partial_component_info, decode_partial_general_part1, decode_partial_info,
     decode_partial_into, decode_partial_with_route, decode_with_route, inspect,
@@ -21,7 +21,7 @@ const RENDERED_LIMIT_EXCEEDED: &str = "rendered samples exceed the comparison li
 const RENDERED_REFUSED: &str = "the codec refused the rendered comparison";
 
 fn usage() -> &'static str {
-    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] [--general-only] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N [--general-only]\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N [--general-only]"
+    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] [--general-only] [--max-threads N] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N [--general-only] [--max-threads N]"
 }
 
 /// The full-image comparison of one reconstructed image component with an
@@ -35,6 +35,10 @@ struct ComponentPgmContract {
     /// Decode through the general Part 1 path alone, failing where it
     /// refuses the request, rather than through the established route order.
     general_only: bool,
+    /// The most threads the decode may use, as
+    /// [`DecodeLimits::max_threads`] takes them; `None` keeps the default
+    /// limits.
+    max_threads: Option<usize>,
 }
 
 /// The outcome of a rendered or component comparison: aggregates, or the
@@ -55,6 +59,10 @@ struct RenderedComparisonContract {
     /// not render the input, rather than through the established route
     /// order.
     general_only: bool,
+    /// The most threads the decode may use, as
+    /// [`DecodeLimits::max_threads`] takes them; `None` keeps the default
+    /// limits.
+    max_threads: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +115,10 @@ struct ComparisonContract {
     /// window, and fail where it refuses the request rather than fall back
     /// to another route. It excludes `caller_owned_output`.
     general_only: bool,
+    /// The most threads the decode may use, as
+    /// [`DecodeLimits::max_threads`] takes them; `None` keeps the default
+    /// limits.
+    max_threads: Option<usize>,
     output_window: bool,
     resolution_reduction: u8,
     output_origin_x: u32,
@@ -151,6 +163,22 @@ where
         .map_err(|_| format!("{label} is not a valid number"))
 }
 
+/// A `--max-threads` value: a thread count of at least one.
+fn parse_max_threads(value: &str) -> Result<usize, String> {
+    match parse_number(value, "maximum threads")? {
+        0 => Err("maximum threads must be at least one".to_owned()),
+        threads => Ok(threads),
+    }
+}
+
+/// The default decode limits, using at most `max_threads` threads where
+/// given.
+fn comparison_limits(max_threads: Option<usize>) -> DecodeLimits {
+    max_threads.map_or_else(DecodeLimits::default, |threads| {
+        DecodeLimits::default().with_max_threads(threads)
+    })
+}
+
 fn take_flag_value(arguments: &[String], index: &mut usize, flag: &str) -> Result<String, String> {
     *index += 1;
     arguments
@@ -181,6 +209,7 @@ fn parse_comparison_arguments(
     let mut before_component_transform = false;
     let mut caller_owned_output = false;
     let mut general_only = false;
+    let mut max_threads = None;
     let mut output_window = None;
     let mut resolution_reduction = None;
     let mut output_origin_x = None;
@@ -204,6 +233,10 @@ fn parse_comparison_arguments(
             }
             "--caller-owned-output" if !caller_owned_output => caller_owned_output = true,
             "--general-only" if !general_only => general_only = true,
+            "--max-threads" if max_threads.is_none() => {
+                let value = take_flag_value(&arguments, &mut index, "--max-threads")?;
+                max_threads = Some(parse_max_threads(&value)?);
+            }
             "--full-component" if output_window.is_none() => output_window = Some(false),
             "--output-window" if output_window.is_none() => output_window = Some(true),
             "--resolution-reduction" if resolution_reduction.is_none() => {
@@ -250,6 +283,7 @@ fn parse_comparison_arguments(
         before_component_transform,
         caller_owned_output,
         general_only,
+        max_threads,
         output_window: output_window.ok_or_else(|| usage().to_owned())?,
         resolution_reduction: resolution_reduction.ok_or_else(|| usage().to_owned())?,
         output_origin_x: output_origin_x.ok_or_else(|| usage().to_owned())?,
@@ -287,6 +321,7 @@ fn parse_rendered_comparison_arguments(
     let mut components = None;
     let mut peak_error_limit = None;
     let mut general_only = false;
+    let mut max_threads = None;
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
@@ -307,6 +342,10 @@ fn parse_rendered_comparison_arguments(
                 peak_error_limit = Some(parse_number(&value, "peak-error limit")?);
             }
             "--general-only" if !general_only => general_only = true,
+            "--max-threads" if max_threads.is_none() => {
+                let value = take_flag_value(&arguments, &mut index, "--max-threads")?;
+                max_threads = Some(parse_max_threads(&value)?);
+            }
             _ => return Err(usage().to_owned()),
         }
         index += 1;
@@ -317,6 +356,7 @@ fn parse_rendered_comparison_arguments(
         components: components.ok_or_else(|| usage().to_owned())?,
         peak_error_limit: peak_error_limit.ok_or_else(|| usage().to_owned())?,
         general_only,
+        max_threads,
     };
     validate_rendered_contract(contract)?;
     Ok((input, reference, contract))
@@ -344,6 +384,7 @@ fn parse_component_pgm_arguments(
     let mut height = None;
     let mut peak_error_limit = None;
     let mut general_only = false;
+    let mut max_threads = None;
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
@@ -364,6 +405,10 @@ fn parse_component_pgm_arguments(
                 peak_error_limit = Some(parse_number(&value, "peak-error limit")?);
             }
             "--general-only" if !general_only => general_only = true,
+            "--max-threads" if max_threads.is_none() => {
+                let value = take_flag_value(&arguments, &mut index, "--max-threads")?;
+                max_threads = Some(parse_max_threads(&value)?);
+            }
             _ => return Err(usage().to_owned()),
         }
         index += 1;
@@ -374,6 +419,7 @@ fn parse_component_pgm_arguments(
         height: height.ok_or_else(|| usage().to_owned())?,
         peak_error_limit: peak_error_limit.ok_or_else(|| usage().to_owned())?,
         general_only,
+        max_threads,
     };
     validate_component_pgm_contract(contract)?;
     Ok((input, reference, contract))
@@ -472,7 +518,8 @@ fn compare_component_to_pgm(
             &PartialDecodeOptions::default()
                 .with_components(ComponentSelection::All)
                 .with_component_domain(ComponentDomain::Image)
-                .with_target_layout(ComponentLayout::Planar),
+                .with_target_layout(ComponentLayout::Planar)
+                .with_limits(comparison_limits(contract.max_threads)),
         )
         .map(|image| (image, DecodeRoute::GeneralPart1))
     } else {
@@ -483,7 +530,8 @@ fn compare_component_to_pgm(
                 .with_mode(DecodeMode::Components)
                 .with_requested_components(ComponentSelection::All)
                 .with_max_quality_layers(None)
-                .with_target_layout(ComponentLayout::Planar),
+                .with_target_layout(ComponentLayout::Planar)
+                .with_limits(comparison_limits(contract.max_threads)),
         )
     };
     let (decoded, route) = match decoded {
@@ -1721,7 +1769,8 @@ fn compare_j2k_to_pgx_reporting_output(
                 ComponentDomain::Codestream
             } else {
                 ComponentDomain::Image
-            });
+            })
+            .with_limits(comparison_limits(contract.max_threads));
         if contract.general_only {
             (
                 decode_partial_general_part1(codestream, &options),
@@ -1743,7 +1792,8 @@ fn compare_j2k_to_pgx_reporting_output(
         let options = DecodeOptions::default()
             .with_mode(DecodeMode::Components)
             .with_requested_components(components)
-            .with_target_layout(ComponentLayout::Planar);
+            .with_target_layout(ComponentLayout::Planar)
+            .with_limits(comparison_limits(contract.max_threads));
         match decode_with_route(codestream, &options) {
             Ok((image, route)) => (Ok(image), route.name()),
             Err(error) => (Err(error), ""),
@@ -1810,7 +1860,8 @@ fn compare_rendered_to_tiff(
         .with_mode(DecodeMode::Rendered)
         .with_requested_components(ComponentSelection::All)
         .with_max_quality_layers(None)
-        .with_target_layout(ComponentLayout::Interleaved);
+        .with_target_layout(ComponentLayout::Interleaved)
+        .with_limits(comparison_limits(contract.max_threads));
     let decoded = if contract.general_only {
         decode_general_presentation(input, &options).map(|image| (image, DecodeRoute::GeneralPart1))
     } else {
@@ -2519,6 +2570,7 @@ mod tests {
             components: 3,
             peak_error_limit: limit,
             general_only: false,
+            max_threads: None,
         }
     }
 
@@ -2535,6 +2587,7 @@ mod tests {
             before_component_transform: false,
             caller_owned_output: false,
             general_only: false,
+            max_threads: None,
             output_window: false,
             resolution_reduction: 0,
             output_origin_x: 0,
@@ -3022,6 +3075,7 @@ mod tests {
             height,
             peak_error_limit: limit,
             general_only: false,
+            max_threads: None,
         };
         for component in 0..3_u16 {
             let mut pgm = format!("P5 {width} {height} 255\n").into_bytes();
@@ -3048,6 +3102,7 @@ mod tests {
                     &pgm,
                     ComponentPgmContract {
                         general_only: true,
+                        max_threads: None,
                         ..contract(component, 0)
                     }
                 )
@@ -3356,6 +3411,17 @@ mod tests {
                 .is_err(),
             "a general-only comparison does not decode into caller-owned planes"
         );
+        assert_eq!(parsed.max_threads, None);
+        let (_, _, parsed) = parse_comparison_arguments(arguments(&["--max-threads", "8"]))
+            .expect("thread limit parses");
+        assert_eq!(parsed.max_threads, Some(8));
+        for refused in [
+            &["--max-threads", "0"][..],
+            &["--max-threads"],
+            &["--max-threads", "2", "--max-threads", "2"],
+        ] {
+            assert!(parse_comparison_arguments(arguments(refused)).is_err());
+        }
     }
 
     #[test]
@@ -3366,6 +3432,7 @@ mod tests {
         let codestream = generate_grayscale_j2k(width, height).expect("synthetic J2K encodes");
         let general = |contract: ComparisonContract| ComparisonContract {
             general_only: true,
+            max_threads: None,
             ..contract
         };
         // A full-component comparison that the owned baseline serves.
@@ -3391,6 +3458,17 @@ mod tests {
             compare_j2k_to_pgx(&codestream, &pgx(2, 2, &expected), general(window))
                 .expect("general-only window succeeds");
         assert_eq!((forced.peak_error, route), (0, "general-part1"));
+        // The thread limit reaches the decode: eight threads compare as one,
+        // and a limit of zero, which the parser refuses, fails the decode.
+        let threaded = |threads| ComparisonContract {
+            max_threads: Some(threads),
+            ..general(window)
+        };
+        assert_eq!(
+            compare_j2k_to_pgx(&codestream, &pgx(2, 2, &expected), threaded(8)),
+            Ok((forced, "general-part1"))
+        );
+        assert!(compare_j2k_to_pgx(&codestream, &pgx(2, 2, &expected), threaded(0)).is_err());
         let larger_samples = grayscale_gradient(16, 12);
         let larger_info = ImageInfo::new(
             16,
@@ -3487,6 +3565,7 @@ mod tests {
         let jp2 = generate_rgb(width, height, OutputFormat::Jp2).expect("synthetic JP2 encodes");
         let general = RenderedComparisonContract {
             general_only: true,
+            max_threads: None,
             ..rendered_contract(width, height, 0)
         };
         let established =
@@ -3540,6 +3619,14 @@ mod tests {
             parse_rendered_comparison_arguments(arguments(&["--general-only", "--general-only"]))
                 .is_err()
         );
+        assert_eq!(
+            parse_rendered_comparison_arguments(arguments(&["--max-threads", "8"]))
+                .unwrap()
+                .2
+                .max_threads,
+            Some(8)
+        );
+        assert!(parse_rendered_comparison_arguments(arguments(&["--max-threads", "0"])).is_err());
         let arguments = |extra: &[&str]| {
             [
                 "in.jph",
@@ -3573,6 +3660,14 @@ mod tests {
             parse_component_pgm_arguments(arguments(&["--general-only", "--general-only"]))
                 .is_err()
         );
+        assert_eq!(
+            parse_component_pgm_arguments(arguments(&["--max-threads", "8"]))
+                .unwrap()
+                .2
+                .max_threads,
+            Some(8)
+        );
+        assert!(parse_component_pgm_arguments(arguments(&["--max-threads", "0"])).is_err());
     }
 
     #[test]

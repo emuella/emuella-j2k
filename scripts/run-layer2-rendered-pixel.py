@@ -162,6 +162,14 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--max-threads",
+        type=common.positive_thread_count,
+        help=(
+            "let each codec decode use up to this many threads, counting the "
+            "calling thread; output must equal a decode on one thread"
+        ),
+    )
+    parser.add_argument(
         "--lock", type=Path, default=ROOT / "testdata.lock.toml", help=argparse.SUPPRESS
     )
     parser.add_argument(
@@ -506,6 +514,7 @@ def run_case(
     blocked: bool = False,
     *,
     general_only: bool = False,
+    max_threads: int | None = None,
 ) -> RenderedResult | None:
     """Runs one case; returns None for a blocked case the codec refused."""
 
@@ -538,6 +547,8 @@ def run_case(
     command += ["--peak-error-limit", str(case.peak_error_limit)]
     if general_only:
         command.append("--general-only")
+    if max_threads is not None:
+        command += ["--max-threads", str(max_threads)]
     try:
         completed = subprocess.run(
             command, capture_output=True, text=True, timeout=timeout_seconds
@@ -627,6 +638,7 @@ def execute(arguments: argparse.Namespace) -> int:
                         arguments.timeout_seconds,
                         case.id in claim.blocked,
                         general_only=arguments.general_only,
+                        max_threads=arguments.max_threads,
                     ),
                 )
             )

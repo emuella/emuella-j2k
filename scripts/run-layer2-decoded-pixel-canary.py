@@ -241,6 +241,14 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--max-threads",
+        type=common.positive_thread_count,
+        help=(
+            "let each codec decode use up to this many threads, counting the "
+            "calling thread; output must equal a decode on one thread"
+        ),
+    )
+    parser.add_argument(
         "--lock", type=Path, default=ROOT / "testdata.lock.toml", help=argparse.SUPPRESS
     )
     parser.add_argument(
@@ -740,6 +748,7 @@ def run_case(
     *,
     caller_owned_output: bool = False,
     general_only: bool = False,
+    max_threads: int | None = None,
 ) -> ComparisonResult:
     command = [
         str(codec),
@@ -752,6 +761,7 @@ def run_case(
         *(["--before-component-transform"] if case.before_component_transform else []),
         *(["--caller-owned-output"] if caller_owned_output else []),
         *(["--general-only"] if general_only else []),
+        *(["--max-threads", str(max_threads)] if max_threads is not None else []),
         "--output-window" if case.output_window else "--full-component",
         "--resolution-reduction",
         str(case.resolution_reduction),
@@ -813,6 +823,7 @@ def run_selection(
     *,
     caller_owned_output: bool = False,
     general_only: bool = False,
+    max_threads: int | None = None,
 ) -> SelectionOutcome:
     """Run alternatives in catalogue order until the selection's minimum pass."""
     attempted: list[tuple[ComparisonCase, ComparisonResult]] = []
@@ -827,6 +838,7 @@ def run_selection(
                 timeout_seconds,
                 caller_owned_output=caller_owned_output,
                 general_only=general_only,
+                max_threads=max_threads,
             )
         except RunnerError as error:
             failures.append((case, str(error)))
@@ -920,6 +932,7 @@ def execute(arguments: argparse.Namespace) -> int:
                 arguments.timeout_seconds,
                 caller_owned_output=arguments.caller_owned_output,
                 general_only=arguments.general_only,
+                max_threads=arguments.max_threads,
             )
             for selection in selections
         ]

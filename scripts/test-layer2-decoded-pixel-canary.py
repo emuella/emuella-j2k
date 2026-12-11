@@ -555,6 +555,46 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual([result.route for _, result in outcome.attempted], ["general-part1"])
             self.assertIn("general path refusal", outcome.failures[0][1])
 
+    def test_max_threads_reaches_the_worker(self) -> None:
+        case = comparison_case()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            codec = root / "fake-codec"
+            codec.write_text(
+                textwrap.dedent(
+                    """\
+                    #!/usr/bin/env python3
+                    import pathlib
+                    import sys
+
+                    pathlib.Path(sys.argv[0] + ".argv").write_text("\\n".join(sys.argv[1:]))
+                    print("component=0 route=general-part1 width=2 height=2 samples=4 "
+                          "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
+                          "mean_squared_error_limit=0 passed=true")
+                    """
+                ),
+                encoding="utf-8",
+            )
+            codec.chmod(0o755)
+            selection = runner.ComparisonSelection("threads", 1, (case,), False)
+            outcome = runner.run_selection(codec, root, selection, 5.0, max_threads=8)
+            self.assertEqual(outcome.verdict, "pass")
+            argv = (root / "fake-codec.argv").read_text().split("\n")
+            self.assertEqual(argv[argv.index("--max-threads") + 1], "8")
+            runner.run_case(codec, root, case, 5.0)
+            self.assertNotIn("--max-threads", (root / "fake-codec.argv").read_text())
+        argv = ["runner", "--testdata", "testdata", "--max-threads"]
+        with mock.patch.object(sys, "argv", [*argv, "8"]):
+            self.assertEqual(runner.parse_args().max_threads, 8)
+        with mock.patch.object(sys, "argv", argv[:-1]):
+            self.assertIsNone(runner.parse_args().max_threads)
+        for refused in ("0", "-1", "two"):
+            with mock.patch.object(sys, "argv", [*argv, refused]), contextlib.redirect_stderr(
+                io.StringIO()
+            ):
+                with self.assertRaises(SystemExit):
+                    runner.parse_args()
+
     def test_general_only_excludes_caller_owned_output(self) -> None:
         argv = [
             "runner",
