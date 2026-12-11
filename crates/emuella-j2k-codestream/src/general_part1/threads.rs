@@ -1,0 +1,796 @@
+//! The threads one general Part 1 decode shares among its tiles, its
+//! code-blocks and its wavelet synthesis.
+//!
+//! A decode may use [`GeneralPart1Control::threads`] threads, counting the
+//! calling thread. [`Threads`] holds the ones not yet in use. Tile workers
+//! take them first; a tile decoded while some are free decodes its
+//! code-blocks, and synthesises each large level of its planes, on them as
+//! well. Every thread returns its place as soon as its work ends, so the
+//! threads working at once never exceed the limit. Work is split into items
+//! that every thread takes in order, and each item's result is independent
+//! of the thread and of the order in which items finish, so the output
+//! equals the serial output bit for bit, and a failing decode reports the
+//! error of its earliest failing item, which is the one the serial decode
+//! reports.
+
+use super::*;
+#[cfg(feature = "std")]
+use core::sync::atomic::AtomicUsize;
+#[cfg(feature = "std")]
+use std::sync::{Mutex, PoisonError};
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// Split work into items however little there is, so that small test
+    /// images take every parallel path.
+    pub(super) static FINE_GRAIN: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// Threads granted before every further one is refused, as an operating
+    /// system may refuse them.
+    pub(super) static GRANTED_THREADS: core::cell::Cell<usize> =
+        const { core::cell::Cell::new(usize::MAX) };
+    /// Threads refused by the last decode on this thread.
+    pub(super) static REFUSED_THREADS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// The most threads that worked at once in the last decode on this
+    /// thread, counting the calling thread.
+    pub(super) static PEAK_THREADS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// Code-block passes of one transform in a tile, and whole-plane
+    /// synthesis levels, that this thread shared with other threads.
+    pub(super) static SHARED_CODE_BLOCK_PASSES: core::cell::Cell<usize> =
+        const { core::cell::Cell::new(0) };
+    pub(super) static SHARED_LEVELS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Fewest code-blocks worth a thread of their own.
+const MIN_CODE_BLOCKS_PER_THREAD: usize = 8;
+
+/// Fewest samples of one synthesis level worth a thread of their own.
+const MIN_SAMPLES_PER_THREAD: usize = 1 << 16;
+
+/// Fewest columns each thread of a parallel column pass takes. The pass
+/// holds one reference, of two words, to each thread's part of each row,
+/// so its references come to at most two words per 64 samples: a sixteenth
+/// of the level's samples in bytes when they are four bytes wide, and a
+/// thirty-second when they are eight.
+const MIN_COLUMNS_PER_THREAD: usize = 64;
+
+/// How finely work is split among threads.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
+struct Grain {
+    code_blocks: usize,
+    samples: usize,
+    columns: usize,
+}
+
+impl Grain {
+    fn new() -> Self {
+        #[cfg(all(test, feature = "std"))]
+        if FINE_GRAIN.with(core::cell::Cell::get) {
+            return Self {
+                code_blocks: 1,
+                samples: 1,
+                columns: 1,
+            };
+        }
+        Self {
+            code_blocks: MIN_CODE_BLOCKS_PER_THREAD,
+            samples: MIN_SAMPLES_PER_THREAD,
+            columns: MIN_COLUMNS_PER_THREAD,
+        }
+    }
+}
+
+/// The threads of one decode not yet in use, beyond the calling thread.
+pub(super) struct Threads {
+    #[cfg(feature = "std")]
+    spare: AtomicUsize,
+    /// Set once the operating system refuses a thread; no further thread is
+    /// then requested.
+    #[cfg(feature = "std")]
+    refused: AtomicBool,
+    grain: Grain,
+    #[cfg(all(test, feature = "std"))]
+    test: TestThreads,
+}
+
+/// What tests observe of a decode's threads.
+#[cfg(all(test, feature = "std"))]
+struct TestThreads {
+    granted: AtomicUsize,
+    refused: AtomicUsize,
+    working: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+impl Threads {
+    /// The threads of a decode that may use `threads` threads, counting the
+    /// calling thread. Zero and one use the calling thread alone, as does
+    /// every decode without the `std` feature.
+    pub(super) fn new(threads: usize) -> Self {
+        #[cfg(not(feature = "std"))]
+        let _ = threads;
+        Self {
+            #[cfg(feature = "std")]
+            spare: AtomicUsize::new(threads.saturating_sub(1)),
+            #[cfg(feature = "std")]
+            refused: AtomicBool::new(false),
+            grain: Grain::new(),
+            #[cfg(all(test, feature = "std"))]
+            test: TestThreads {
+                granted: AtomicUsize::new(GRANTED_THREADS.with(core::cell::Cell::get)),
+                refused: AtomicUsize::new(0),
+                working: AtomicUsize::new(1),
+                peak: AtomicUsize::new(1),
+            },
+        }
+    }
+
+    /// Record what tests observe of this decode on the calling thread.
+    pub(super) fn finish(&self) {
+        #[cfg(all(test, feature = "std"))]
+        {
+            REFUSED_THREADS.with(|refused| refused.set(self.test.refused.load(Ordering::SeqCst)));
+            PEAK_THREADS.with(|peak| peak.set(self.test.peak.load(Ordering::SeqCst)));
+        }
+    }
+
+    /// Take up to `wanted` spare threads, returning how many were taken.
+    #[cfg(feature = "std")]
+    pub(super) fn acquire(&self, wanted: usize) -> usize {
+        if wanted == 0 || self.refused.load(Ordering::SeqCst) {
+            return 0;
+        }
+        take(&self.spare, wanted)
+    }
+
+    /// Return `count` threads taken by [`Self::acquire`].
+    #[cfg(feature = "std")]
+    pub(super) fn release(&self, count: usize) {
+        if count > 0 {
+            self.spare.fetch_add(count, Ordering::SeqCst);
+        }
+    }
+
+    /// Start `work` on a new thread of `scope`, for one thread taken by
+    /// [`Self::acquire`], or return `false` when the operating system
+    /// refuses the thread. After a refusal no further thread is requested,
+    /// so a refusal lowers the parallelism rather than failing the decode.
+    #[cfg(feature = "std")]
+    pub(super) fn spawn<'scope>(
+        &'scope self,
+        scope: &'scope std::thread::Scope<'scope, '_>,
+        work: impl FnOnce() + Send + 'scope,
+    ) -> bool {
+        #[cfg(test)]
+        if take(&self.test.granted, 1) == 0 {
+            self.test.refused.fetch_add(1, Ordering::SeqCst);
+            self.refused.store(true, Ordering::SeqCst);
+            return false;
+        }
+        let spawned = std::thread::Builder::new().spawn_scoped(scope, move || {
+            #[cfg(test)]
+            {
+                let working = self.test.working.fetch_add(1, Ordering::SeqCst) + 1;
+                self.test.peak.fetch_max(working, Ordering::SeqCst);
+            }
+            work();
+            #[cfg(test)]
+            self.test.working.fetch_sub(1, Ordering::SeqCst);
+        });
+        if spawned.is_err() {
+            self.refused.store(true, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    /// The threads worth giving `code_blocks` code-blocks, counting the
+    /// calling thread.
+    pub(super) fn for_code_blocks(&self, code_blocks: usize) -> usize {
+        (code_blocks / self.grain.code_blocks).max(1)
+    }
+
+    /// Run `work` on every item of `items` in order, with its index, on the
+    /// calling thread and on up to `wanted - 1` spare threads, each holding
+    /// the state `state` makes. Threads take items in order, and after a
+    /// failure none takes an item beyond the earliest failing one, while
+    /// every item before it still runs; the error returned is that of the
+    /// earliest failing item, as the serial loop returns.
+    #[cfg(feature = "std")]
+    pub(super) fn for_each<C: Send, S, E: Send>(
+        &self,
+        wanted: usize,
+        items: impl ExactSizeIterator<Item = C> + Send,
+        state: impl Fn() -> S + Sync,
+        work: impl Fn(&mut S, usize, C) -> core::result::Result<(), E> + Sync,
+    ) -> core::result::Result<(), E> {
+        let helpers = self.acquire(wanted.min(items.len()).saturating_sub(1));
+        #[cfg(test)]
+        if helpers > 0 {
+            SHARED_CODE_BLOCK_PASSES.with(|passes| passes.set(passes.get() + 1));
+        }
+        let result = self.run(helpers, items, state, work);
+        self.release(helpers);
+        result
+    }
+
+    /// [`Self::for_each`] without threads.
+    #[cfg(not(feature = "std"))]
+    pub(super) fn for_each<C, S, E>(
+        &self,
+        _wanted: usize,
+        items: impl ExactSizeIterator<Item = C>,
+        state: impl Fn() -> S,
+        work: impl Fn(&mut S, usize, C) -> core::result::Result<(), E>,
+    ) -> core::result::Result<(), E> {
+        serial(items, state, work)
+    }
+
+    /// Run `work` as [`Self::for_each`] does, on `helpers` threads already
+    /// taken.
+    #[cfg(feature = "std")]
+    fn run<C: Send, S, E: Send>(
+        &self,
+        helpers: usize,
+        items: impl ExactSizeIterator<Item = C> + Send,
+        state: impl Fn() -> S + Sync,
+        work: impl Fn(&mut S, usize, C) -> core::result::Result<(), E> + Sync,
+    ) -> core::result::Result<(), E> {
+        let helpers = helpers.min(items.len().saturating_sub(1));
+        if helpers == 0 {
+            return serial(items, state, work);
+        }
+        let queue = Mutex::new(items.enumerate());
+        let earliest_failure = AtomicUsize::new(usize::MAX);
+        let failure = Mutex::new(None::<(usize, E)>);
+        let worker = || {
+            let mut state = state();
+            loop {
+                let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+                let Some((index, item)) = next else {
+                    break;
+                };
+                if index > earliest_failure.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Err(error) = work(&mut state, index, item) {
+                    let mut failure = failure.lock().unwrap_or_else(PoisonError::into_inner);
+                    if failure
+                        .as_ref()
+                        .is_none_or(|(earliest, _)| index < *earliest)
+                    {
+                        *failure = Some((index, error));
+                    }
+                    earliest_failure.fetch_min(index, Ordering::SeqCst);
+                }
+            }
+        };
+        #[cfg(test)]
+        let counts = Mutex::new(TestCounts::default());
+        std::thread::scope(|scope| {
+            for _ in 0..helpers {
+                let started = self.spawn(scope, || {
+                    worker();
+                    #[cfg(test)]
+                    counts
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .add(TestCounts::take());
+                });
+                if !started {
+                    break;
+                }
+            }
+            worker();
+        });
+        #[cfg(test)]
+        counts
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .give();
+        match failure.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            Some((_, error)) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// Apply one level of whole-plane synthesis to `plane` on the calling
+    /// thread and spare threads, as the transform crate's plane forms
+    /// apply it, or return `None`, leaving `plane` unchanged, when the level
+    /// is too small to share or no thread is spare. `line` synthesises one
+    /// line exactly as the plane form synthesises each row and column; rows
+    /// go first, shared among threads in bands, and then columns, shared in
+    /// groups. Each line's result depends on that line alone, so the samples
+    /// equal the plane form's whatever thread synthesises each line. With
+    /// `finite`, every sample must satisfy it before and after the
+    /// synthesis, as the 9-7 plane forms require. Any failure returns an
+    /// error; the caller reports every failure of one level alike.
+    #[cfg(feature = "std")]
+    pub(super) fn synthesise_level<T: Copy + Default + Send + Sync>(
+        &self,
+        plane: &mut [T],
+        level: Level,
+        line: impl Fn(
+            &mut [T],
+            usize,
+            transform::TransformBand,
+            &mut [T],
+        ) -> core::result::Result<(), transform::TransformError>
+        + Sync,
+        finite: Option<fn(&T) -> bool>,
+    ) -> Option<core::result::Result<(), transform::TransformError>> {
+        let Level {
+            width,
+            height,
+            stride,
+            ..
+        } = level;
+        let wanted = width
+            .checked_mul(height)?
+            .checked_div(self.grain.samples)?
+            .min(width / self.grain.columns)
+            .min(height);
+        if wanted < 2 || stride < width {
+            return None;
+        }
+        let end = height
+            .checked_sub(1)?
+            .checked_mul(stride)?
+            .checked_add(width)?;
+        let plane = plane.get_mut(..end)?;
+        let helpers = self.acquire(wanted - 1);
+        if helpers == 0 {
+            return None;
+        }
+        #[cfg(test)]
+        SHARED_LEVELS.with(|levels| levels.set(levels.get() + 1));
+        let result = synthesise_shared(self, plane, level, helpers + 1, &line, finite);
+        self.release(helpers);
+        result
+    }
+
+    /// [`Self::synthesise_level`] without threads: the caller synthesises
+    /// every level serially.
+    #[cfg(not(feature = "std"))]
+    pub(super) fn synthesise_level<T>(
+        &self,
+        _plane: &mut [T],
+        _level: Level,
+        _line: impl Fn(
+            &mut [T],
+            usize,
+            transform::TransformBand,
+            &mut [T],
+        ) -> core::result::Result<(), transform::TransformError>,
+        _finite: Option<fn(&T) -> bool>,
+    ) -> Option<core::result::Result<(), transform::TransformError>> {
+        None
+    }
+}
+
+/// [`Threads::synthesise_level`] on `threads` threads, counting the calling
+/// thread, of which all but the calling thread are taken.
+#[cfg(feature = "std")]
+fn synthesise_shared<T, L>(
+    threads_of: &Threads,
+    plane: &mut [T],
+    level: Level,
+    threads: usize,
+    line: &L,
+    finite: Option<fn(&T) -> bool>,
+) -> Option<core::result::Result<(), transform::TransformError>>
+where
+    T: Copy + Default + Send + Sync,
+    L: Fn(
+            &mut [T],
+            usize,
+            transform::TransformBand,
+            &mut [T],
+        ) -> core::result::Result<(), transform::TransformError>
+        + Sync,
+{
+    let Level {
+        width,
+        height,
+        stride,
+        horizontal,
+        vertical,
+    } = level;
+    let non_finite = transform::TransformError::NonFiniteSample { index: 0 };
+    let helpers = threads - 1;
+    // The column groups' row references are reserved before any sample
+    // changes, so that a failed reservation leaves the plane to the
+    // serial synthesis.
+    let columns = width.div_ceil(threads);
+    let mut groups: Vec<Vec<&mut [T]>> = Vec::new();
+    groups.try_reserve_exact(width.div_ceil(columns)).ok()?;
+    for _ in 0..width.div_ceil(columns) {
+        let mut group = Vec::new();
+        group.try_reserve_exact(height).ok()?;
+        groups.push(group);
+    }
+
+    let rows = threads_of.run(
+        helpers,
+        plane.chunks_mut(height.div_ceil(threads) * stride),
+        || vec![T::default(); width],
+        |read, _, band| {
+            for row in band.chunks_mut(stride) {
+                let row = &mut row[..width];
+                if finite.is_some_and(|finite| !row.iter().all(finite)) {
+                    return Err(non_finite);
+                }
+                line(row, horizontal.0, horizontal.1, read)?;
+            }
+            Ok(())
+        },
+    );
+    if let Err(error) = rows {
+        return Some(Err(error));
+    }
+
+    for row in plane.chunks_mut(stride) {
+        let mut rest = &mut row[..width];
+        for group in &mut groups {
+            let split = columns.min(rest.len());
+            let (part, tail) = core::mem::take(&mut rest).split_at_mut(split);
+            group.push(part);
+            rest = tail;
+        }
+    }
+    let columns = threads_of.run(
+        helpers,
+        groups.into_iter(),
+        || (vec![T::default(); height], vec![T::default(); height]),
+        |(column, work), _, mut group| {
+            for x in 0..group.first().map_or(0, |part| part.len()) {
+                for (sample, part) in column.iter_mut().zip(&group) {
+                    *sample = part[x];
+                }
+                line(column, vertical.0, vertical.1, work)?;
+                if finite.is_some_and(|finite| !column.iter().all(finite)) {
+                    return Err(non_finite);
+                }
+                for (sample, part) in column.iter().zip(&mut group) {
+                    part[x] = *sample;
+                }
+            }
+            Ok(())
+        },
+    );
+    Some(columns)
+}
+
+/// One level of whole-plane synthesis: the plane's leading `width` by
+/// `height` samples at row stride `stride`, with each row's and each
+/// column's low-pass sample count and first band.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
+pub(super) struct Level {
+    pub(super) width: usize,
+    pub(super) height: usize,
+    pub(super) stride: usize,
+    pub(super) horizontal: (usize, transform::TransformBand),
+    pub(super) vertical: (usize, transform::TransformBand),
+}
+
+/// Take up to `wanted` from `count`, returning how many were taken.
+#[cfg(feature = "std")]
+fn take(count: &AtomicUsize, wanted: usize) -> usize {
+    let mut current = count.load(Ordering::SeqCst);
+    loop {
+        let taken = current.min(wanted);
+        if taken == 0 {
+            return 0;
+        }
+        match count.compare_exchange_weak(
+            current,
+            current - taken,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => return taken,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+/// Run `work` on every item of `items` in order on the calling thread,
+/// stopping at the first failure.
+fn serial<C, S, E>(
+    items: impl Iterator<Item = C>,
+    state: impl Fn() -> S,
+    work: impl Fn(&mut S, usize, C) -> core::result::Result<(), E>,
+) -> core::result::Result<(), E> {
+    let mut state = state();
+    for (index, item) in items.enumerate() {
+        work(&mut state, index, item)?;
+    }
+    Ok(())
+}
+
+/// A decode's shared state, which every thread of the decode may update.
+pub(super) struct Shared<D>(
+    #[cfg(feature = "std")] Mutex<D>,
+    #[cfg(not(feature = "std"))] core::cell::RefCell<D>,
+);
+
+impl<D> Shared<D> {
+    pub(super) fn new(data: D) -> Self {
+        #[cfg(feature = "std")]
+        return Self(Mutex::new(data));
+        #[cfg(not(feature = "std"))]
+        return Self(core::cell::RefCell::new(data));
+    }
+
+    /// Run `update` on the state while no other thread does.
+    pub(super) fn with<R>(&self, update: impl FnOnce(&mut D) -> R) -> R {
+        #[cfg(feature = "std")]
+        return update(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        #[cfg(not(feature = "std"))]
+        return update(&mut self.0.borrow_mut());
+    }
+}
+
+/// The per-thread test counters of [`super`] that a thread sharing a tile's
+/// work adds to, handed back to the thread that shared it.
+#[cfg(all(test, feature = "std"))]
+#[derive(Default)]
+struct TestCounts {
+    code_blocks: usize,
+    ht_code_blocks: usize,
+    empty_segment_code_blocks: usize,
+}
+
+#[cfg(all(test, feature = "std"))]
+impl TestCounts {
+    /// Take this thread's counts.
+    fn take() -> Self {
+        Self {
+            code_blocks: DECODED_CODE_BLOCKS.with(|count| count.replace(0)),
+            ht_code_blocks: DECODED_HT_CODE_BLOCKS.with(|count| count.replace(0)),
+            empty_segment_code_blocks: EMPTY_SEGMENT_CODE_BLOCKS.with(|count| count.replace(0)),
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.code_blocks += other.code_blocks;
+        self.ht_code_blocks += other.ht_code_blocks;
+        self.empty_segment_code_blocks += other.empty_segment_code_blocks;
+    }
+
+    /// Add these counts to this thread's.
+    fn give(self) {
+        DECODED_CODE_BLOCKS.with(|count| count.set(count.get() + self.code_blocks));
+        DECODED_HT_CODE_BLOCKS.with(|count| count.set(count.get() + self.ht_code_blocks));
+        EMPTY_SEGMENT_CODE_BLOCKS
+            .with(|count| count.set(count.get() + self.empty_segment_code_blocks));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small deterministic generator, so failures reproduce.
+    struct Samples(u64);
+
+    impl Samples {
+        fn next(&mut self, magnitude: i64) -> i64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let span = u64::try_from(2 * magnitude + 1).unwrap();
+            i64::try_from((self.0 >> 33) % span).unwrap() - magnitude
+        }
+    }
+
+    fn level(width: usize, height: usize, stride: usize, x0: usize, y0: usize) -> Level {
+        let edges = transform::Reversible53Edges::from_tile_origin(x0, y0, width, height);
+        Level {
+            width,
+            height,
+            stride,
+            horizontal: (edges.horizontal_low_samples, edges.horizontal_first),
+            vertical: (edges.vertical_low_samples, edges.vertical_first),
+        }
+    }
+
+    /// Levels large enough to share at the built-in grain, with several
+    /// column groups, and small ones shared at the finest grain, at both
+    /// origin parities and with padded strides.
+    fn shapes() -> Vec<(usize, usize, usize, bool)> {
+        let mut shapes = vec![(515, 301, 515, false), (300, 513, 307, false)];
+        for width in 1..=9 {
+            for height in 1..=9 {
+                shapes.push((width, height, width + height % 2, true));
+            }
+        }
+        shapes
+    }
+
+    fn shared<T: Copy + Default + Send + Sync>(
+        threads: usize,
+        fine: bool,
+        plane: &mut [T],
+        level: Level,
+        line: impl Fn(
+            &mut [T],
+            usize,
+            transform::TransformBand,
+            &mut [T],
+        ) -> core::result::Result<(), transform::TransformError>
+        + Sync,
+        finite: Option<fn(&T) -> bool>,
+    ) -> Option<core::result::Result<(), transform::TransformError>> {
+        FINE_GRAIN.with(|grain| grain.set(fine));
+        let threads = Threads::new(threads);
+        FINE_GRAIN.with(|grain| grain.set(false));
+        let result = threads.synthesise_level(plane, level, line, finite);
+        assert_eq!(take(&threads.spare, usize::MAX) + 1, 4, "threads returned");
+        result
+    }
+
+    /// A shared level of 5-3 synthesis equals the plane form, and fails
+    /// where it fails; levels too small to share are left to the caller.
+    #[test]
+    fn shared_reversible_levels_equal_the_plane_form() {
+        let mut samples = Samples(3);
+        let mut refusals = 0;
+        for (width, height, stride, fine) in shapes() {
+            for (x0, y0) in [(0, 0), (1, 1), (0, 1)] {
+                for magnitude in [1 << 20, i64::from(i32::MAX)] {
+                    let level = level(width, height, stride, x0, y0);
+                    let plane: Vec<i32> = (0..stride * height)
+                        .map(|_| i32::try_from(samples.next(magnitude)).unwrap())
+                        .collect();
+                    let config = transform::Reversible53Config {
+                        width,
+                        height,
+                        stride,
+                        edges: transform::Reversible53Edges::from_tile_origin(
+                            x0, y0, width, height,
+                        ),
+                        sample_range: transform::ComponentSampleRange::signed(32),
+                    };
+                    let mut whole = plane.clone();
+                    let mut scratch = vec![0; config.scratch_len()];
+                    let expected =
+                        transform::inverse_reversible_5_3(&mut whole, config, &mut scratch);
+                    let mut lines = plane;
+                    let context = (width, height, stride, x0, y0, magnitude);
+                    let Some(actual) = shared(
+                        4,
+                        fine,
+                        &mut lines,
+                        level,
+                        transform::inverse_reversible_5_3_line,
+                        None,
+                    ) else {
+                        assert!(width < 2 || height < 2, "{context:?}");
+                        continue;
+                    };
+                    assert_eq!(actual.is_ok(), expected.is_ok(), "{context:?}");
+                    if expected.is_ok() {
+                        assert_eq!(lines, whole, "{context:?}");
+                    } else {
+                        refusals += 1;
+                    }
+                }
+            }
+        }
+        assert!(refusals > 0);
+    }
+
+    /// A shared level of 9-7 synthesis equals the plane forms bit for bit
+    /// in `f32` and `f64`, and fails where they fail on a non-finite sample.
+    #[test]
+    fn shared_irreversible_levels_equal_the_plane_forms() {
+        let mut samples = Samples(4);
+        let mut refusals = 0;
+        for (width, height, stride, fine) in shapes() {
+            for (x0, y0) in [(0, 0), (1, 1), (1, 0)] {
+                for poison in [None, Some(f32::NAN), Some(f32::INFINITY)] {
+                    let level = level(width, height, stride, x0, y0);
+                    let config = transform::Irreversible97Config {
+                        width,
+                        height,
+                        stride,
+                        edges: transform::Irreversible97Edges::from_tile_origin(
+                            x0, y0, width, height,
+                        ),
+                    };
+                    #[allow(clippy::cast_precision_loss)]
+                    let mut narrow: Vec<f32> = (0..stride * height)
+                        .map(|_| samples.next(1 << 20) as f32 / 7.0)
+                        .collect();
+                    if let Some(poison) = poison {
+                        let last = (height - 1) * stride + width - 1;
+                        narrow[last / 2] = poison;
+                    }
+                    let wide: Vec<f64> = narrow.iter().map(|sample| f64::from(*sample)).collect();
+                    let context = (width, height, stride, x0, y0, poison);
+
+                    let mut whole = narrow.clone();
+                    let mut scratch = vec![0.0; config.scratch_len()];
+                    let expected =
+                        transform::inverse_irreversible_9_7(&mut whole, config, &mut scratch);
+                    let mut lines = narrow;
+                    if let Some(actual) = shared(
+                        4,
+                        fine,
+                        &mut lines,
+                        level,
+                        transform::inverse_irreversible_9_7_f32_line,
+                        Some(<f32 as IrreversibleSample>::is_finite),
+                    ) {
+                        assert_eq!(actual.is_ok(), expected.is_ok(), "{context:?}");
+                        refusals += usize::from(expected.is_err());
+                        if expected.is_ok() {
+                            let bits = |plane: &[f32]| {
+                                plane
+                                    .iter()
+                                    .map(|sample| sample.to_bits())
+                                    .collect::<Vec<_>>()
+                            };
+                            assert_eq!(bits(&lines), bits(&whole), "{context:?}");
+                        }
+                    } else {
+                        assert!(width < 2 || height < 2, "{context:?}");
+                    }
+
+                    let mut whole = wide.clone();
+                    let mut scratch = vec![0.0; config.scratch_len()];
+                    let expected =
+                        transform::inverse_irreversible_9_7_f64(&mut whole, config, &mut scratch);
+                    let mut lines = wide;
+                    if let Some(actual) = shared(
+                        4,
+                        fine,
+                        &mut lines,
+                        level,
+                        transform::inverse_irreversible_9_7_f64_line,
+                        Some(<f64 as IrreversibleSample>::is_finite),
+                    ) {
+                        assert_eq!(actual.is_ok(), expected.is_ok(), "{context:?}");
+                        refusals += usize::from(expected.is_err());
+                        if expected.is_ok() {
+                            let bits = |plane: &[f64]| {
+                                plane
+                                    .iter()
+                                    .map(|sample| sample.to_bits())
+                                    .collect::<Vec<_>>()
+                            };
+                            assert_eq!(bits(&lines), bits(&whole), "{context:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(refusals > 0);
+    }
+
+    /// Spare threads are shared out but never exceeded, and a refusal ends
+    /// the requests.
+    #[test]
+    fn threads_are_never_granted_beyond_the_limit() {
+        let threads = Threads::new(5);
+        assert_eq!(threads.acquire(3), 3);
+        assert_eq!(threads.acquire(3), 1);
+        assert_eq!(threads.acquire(1), 0);
+        threads.release(2);
+        assert_eq!(threads.acquire(usize::MAX), 2);
+        threads.release(4);
+        assert_eq!(Threads::new(0).acquire(1), 0);
+        assert_eq!(Threads::new(1).acquire(1), 0);
+        GRANTED_THREADS.with(|granted| granted.set(0));
+        let refusing = Threads::new(3);
+        GRANTED_THREADS.with(|granted| granted.set(usize::MAX));
+        std::thread::scope(|scope| {
+            assert_eq!(refusing.acquire(1), 1);
+            assert!(!refusing.spawn(scope, || {}));
+        });
+        assert_eq!(refusing.acquire(1), 0);
+    }
+}

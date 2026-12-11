@@ -36,6 +36,10 @@
 use super::*;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+mod threads;
+
+use threads::{Level, Shared, Threads};
+
 #[cfg(test)]
 std::thread_local! {
     /// Tiles and code-blocks decoded on this thread, so tests can check
@@ -52,11 +56,6 @@ std::thread_local! {
     static SUPPORT_CHECKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     /// Classic code-blocks whose included coding passes carried no bytes.
     static EMPTY_SEGMENT_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-    /// Tile-worker threads granted before every further one is refused, as
-    /// an operating system may refuse them.
-    static GRANTED_TILE_WORKERS: core::cell::Cell<usize> = const { core::cell::Cell::new(usize::MAX) };
-    /// Tile-worker threads refused.
-    static REFUSED_TILE_WORKERS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     /// Reconstruct realigned region-of-interest coefficients with r = 0 in
     /// place of r = 1/2, so a test can show what that choice alone changes.
     static ROI_RECONSTRUCTION_AT_ZERO: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
@@ -342,14 +341,19 @@ pub struct GeneralPart1Control<'a> {
     /// Once it reads `true` the decode stops and returns `Ok(None)`; nothing
     /// it had reconstructed is returned.
     pub stop: Option<&'a AtomicBool>,
-    /// The most threads that decode tiles at once, counting the calling
-    /// thread. Zero and one decode on the calling thread; without the `std`
-    /// feature every decode does. Tiles are independent (B.3), so the output
-    /// does not depend on this value. A thread the operating system refuses
-    /// lowers the parallelism rather than failing the decode. Concurrent
-    /// threads hold the working sets of distinct needed tiles, whose sum
-    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`] bounds for every
-    /// request, so threads do not raise the decode's memory bound.
+    /// The most threads that decode at once, counting the calling thread.
+    /// Zero and one decode on the calling thread; without the `std` feature
+    /// every decode does. Threads take needed tiles first; threads left
+    /// spare also decode a tile's code-blocks and synthesise its whole-plane
+    /// decomposition levels. Tiles (B.3), code-blocks and synthesis lines are
+    /// independent and each is computed exactly as on one thread, so the
+    /// output does not depend on this value. A thread the operating system
+    /// refuses lowers the parallelism rather than failing the decode.
+    /// Concurrent tile threads hold the working sets of distinct needed
+    /// tiles, whose sum [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`] bounds
+    /// for every request; a thread sharing a tile's work adds only one
+    /// code-block's scratch or two synthesis lines, so threads do not raise
+    /// the decode's memory bound.
     pub threads: usize,
 }
 
@@ -1910,44 +1914,65 @@ struct TileDecode<'a> {
 
 impl TileDecode<'_> {
     /// Decode `tiles` and hand each tile's samples to `stitch`, on up to
-    /// `threads` threads. Each tile's samples are independent of the other
-    /// tiles (B.3) and every stitch writes its own tile's samples, so the
-    /// output does not depend on the thread count. The error returned is the
-    /// one the serial decode would return: that of the first failing tile in
-    /// `tiles` order.
+    /// `threads` threads. Tile workers take the threads first; a tile
+    /// decoded while some are free shares its code-blocks and its large
+    /// synthesis levels among them (see [`threads`]). Each tile's samples
+    /// are independent of the other tiles (B.3) and every stitch writes its
+    /// own tile's samples, so the output does not depend on the thread
+    /// count. The error returned is the one the serial decode would return:
+    /// that of the first failing tile in `tiles` order.
     ///
     /// Each worker holds one tile's working set at a time, and no two
     /// workers hold the same tile, so the working sets held at once sum to
     /// at most those of all `tiles`, which the caller has bounded by
-    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]. Beyond that a worker
-    /// adds only its packet scope, its code-block scratch and the storage of
-    /// at most one windowed synthesis, which [`window_storage_allowance`]
-    /// bounds by its tile's planes.
+    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]. Beyond that a tile
+    /// worker adds only its packet scope, its code-block scratch and the
+    /// storage of at most one windowed synthesis, which
+    /// [`window_storage_allowance`] bounds by its tile's planes; a thread
+    /// sharing a tile's work adds only its code-block scratch or a few lines
+    /// of synthesis scratch, and a shared column pass adds references to
+    /// its level's rows of at most a sixteenth of that level's bytes.
     fn run(
         self,
         tiles: &[GeneralPart1Tile],
         threads: usize,
+        stitch: impl FnMut(GeneralPart1Tile, Vec<(u16, Vec<u8>)>) -> Result<()> + Send,
+    ) -> Result<()> {
+        let threads = Threads::new(threads);
+        let result = self.run_on(tiles, &threads, stitch);
+        threads.finish();
+        result
+    }
+
+    fn run_on(
+        self,
+        tiles: &[GeneralPart1Tile],
+        threads: &Threads,
         mut stitch: impl FnMut(GeneralPart1Tile, Vec<(u16, Vec<u8>)>) -> Result<()> + Send,
     ) -> Result<()> {
         #[cfg(feature = "std")]
-        if threads > 1 && tiles.len() > 1 {
-            return self.run_threaded(tiles, threads, stitch);
+        if tiles.len() > 1 {
+            let workers = threads.acquire(tiles.len() - 1);
+            if workers > 0 {
+                return self.run_threaded(tiles, threads, workers, stitch);
+            }
         }
-        #[cfg(not(feature = "std"))]
-        let _ = threads;
         let scope = CodestreamPacketScope::new(self.input, self.codestream, None);
         for tile in tiles {
             self.stop.check()?;
-            stitch(*tile, self.tile(&scope, *tile)?)?;
+            stitch(*tile, self.tile(&scope, threads, *tile)?)?;
         }
         Ok(())
     }
 
+    /// Decode `tiles` on the calling thread and `workers` tile workers,
+    /// already taken from `threads`.
     #[cfg(feature = "std")]
     fn run_threaded(
         self,
         tiles: &[GeneralPart1Tile],
-        threads: usize,
+        threads: &Threads,
+        workers: usize,
         stitch: impl FnMut(GeneralPart1Tile, Vec<(u16, Vec<u8>)>) -> Result<()> + Send,
     ) -> Result<()> {
         use core::sync::atomic::AtomicUsize;
@@ -1971,7 +1996,7 @@ impl TileDecode<'_> {
                 let result = self
                     .stop
                     .check()
-                    .and_then(|()| self.tile(&scope, tile))
+                    .and_then(|()| self.tile(&scope, threads, tile))
                     .and_then(|samples| {
                         (stitch.lock().unwrap_or_else(PoisonError::into_inner))(tile, samples)
                     });
@@ -1987,13 +2012,19 @@ impl TileDecode<'_> {
                 }
             }
         };
-        std::thread::scope(|workers| {
+        std::thread::scope(|scope| {
             // The calling thread is one of the workers. A thread the
             // operating system refuses only lowers the parallelism: no
             // further thread is requested and the workers already running,
-            // with the calling thread, take every tile.
-            for _ in 1..threads.min(tiles.len()) {
-                if spawn_tile_worker(workers, &work).is_err() {
+            // with the calling thread, take every tile. A worker that finds
+            // no tile left returns its thread at once, so that the workers
+            // still decoding may share their tiles' work on it.
+            for started in 0..workers {
+                if !threads.spawn(scope, || {
+                    work();
+                    threads.release(1);
+                }) {
+                    threads.release(workers - started);
                     break;
                 }
             }
@@ -2008,39 +2039,20 @@ impl TileDecode<'_> {
     fn tile(
         &self,
         scope: &CodestreamPacketScope<'_>,
+        threads: &Threads,
         tile: GeneralPart1Tile,
     ) -> Result<Vec<(u16, Vec<u8>)>> {
         decode_tile(
             scope,
             self.payloads,
             self.stop,
+            threads,
             tile,
             self.selected,
             self.request,
             self.region,
         )
     }
-}
-
-/// Start one tile worker in `workers`, or report that the operating system
-/// refused the thread.
-#[cfg(feature = "std")]
-fn spawn_tile_worker<'scope>(
-    workers: &'scope std::thread::Scope<'scope, '_>,
-    work: &'scope (impl Fn() + Sync),
-) -> std::io::Result<()> {
-    #[cfg(test)]
-    if GRANTED_TILE_WORKERS.with(|granted| {
-        let remaining = granted.get();
-        granted.set(remaining.saturating_sub(1));
-        remaining == 0
-    }) {
-        REFUSED_TILE_WORKERS.with(|refused| refused.set(refused.get() + 1));
-        return Err(std::io::Error::other("tile worker refused by a test"));
-    }
-    std::thread::Builder::new()
-        .spawn_scoped(workers, work)
-        .map(drop)
 }
 
 /// One tile's tile-part payloads read from a positioned source, joined in
@@ -2119,6 +2131,7 @@ fn decode_tile(
     scope: &CodestreamPacketScope<'_>,
     payloads: TilePayloads<'_>,
     stop: &Stop<'_>,
+    threads: &Threads,
     tile: GeneralPart1Tile,
     selected: &[u16],
     request: GeneralPart1Request<'_>,
@@ -2226,7 +2239,8 @@ fn decode_tile(
         stop,
         undecided_mixed: &parsed.undecided_mixed,
     };
-    let mut reversible = reconstruct_reversible(&payload, siz, geometry, &parsed.contributions)?;
+    let mut reversible =
+        reconstruct_reversible(&payload, siz, geometry, threads, &parsed.contributions)?;
     // A tile whose irreversible components include one above 16 bits
     // reconstructs all of them in `f64`, so that a component transform
     // combines one sample type; `f32` cannot hold their magnitudes exactly.
@@ -2246,11 +2260,23 @@ fn decode_tile(
     let (mut irreversible, mut wide) = if wide_irreversible {
         (
             empty_planes(decode_set.len())?,
-            reconstruct_irreversible::<f64>(&payload, siz, geometry, &parsed.contributions)?,
+            reconstruct_irreversible::<f64>(
+                &payload,
+                siz,
+                geometry,
+                threads,
+                &parsed.contributions,
+            )?,
         )
     } else {
         (
-            reconstruct_irreversible::<f32>(&payload, siz, geometry, &parsed.contributions)?,
+            reconstruct_irreversible::<f32>(
+                &payload,
+                siz,
+                geometry,
+                threads,
+                &parsed.contributions,
+            )?,
             empty_planes(decode_set.len())?,
         )
     };
@@ -2625,6 +2651,20 @@ impl ComponentGeometry<'_> {
             return None;
         }
         Some((slot, self.slot_stride(slot)?))
+    }
+
+    /// How many of `contributions` belong to a component whose wavelet
+    /// transform is `transform`: those that may be decoded, which sizes how
+    /// many threads share them.
+    fn code_blocks(
+        &self,
+        contributions: &[PacketCodeBlockContribution],
+        transform: WaveletTransform,
+    ) -> usize {
+        contributions
+            .iter()
+            .filter(|contribution| self.slot(contribution, transform).is_some())
+            .count()
     }
 
     fn style(&self, slot: usize) -> Result<CodingStyleMarker> {
@@ -3008,10 +3048,18 @@ fn decode_ht_code_block(
 }
 
 /// Decode and synthesise the slots coded with the reversible 5-3 transform.
+///
+/// Code-blocks are decoded on the calling thread and any of `threads`
+/// spare, each into its own scratch, and placed one at a time. Each
+/// code-block's coefficients depend on its own bytes alone, the
+/// code-blocks of one tile-component occupy distinct places in its plane,
+/// and each band's peak is a maximum, so neither depends on the order in
+/// which code-blocks are placed.
 fn reconstruct_reversible(
-    payload: &dyn PacketByteSource,
+    payload: &TilePartPayload<'_>,
     siz: &SizMarker,
     geometry: ComponentGeometry<'_>,
+    threads: &Threads,
     contributions: &[PacketCodeBlockContribution],
 ) -> Result<Vec<Vec<i32>>> {
     let transform = WaveletTransform::Reversible53;
@@ -3021,39 +3069,47 @@ fn reconstruct_reversible(
     // report.
     let plans = geometry.window_plans(transform, |slot| Ok(!geometry.wide(siz, slot)?))?;
     let mut peaks = band_peaks(&plans)?;
-    let mut workspace = Part1ComponentDecodeWorkspace::new();
-    for (index, contribution) in contributions.iter().enumerate() {
-        let Some((slot, stride)) = geometry.slot(contribution, transform) else {
-            continue;
-        };
-        if !geometry.retains(slot, contribution)? {
-            continue;
-        }
-        geometry.stop.check()?;
-        geometry.check_decided(index)?;
-        decode_code_block(
-            payload,
-            geometry.style(slot)?,
-            contribution,
-            false,
-            &mut workspace,
-        )?;
-        if let Some(shift) = geometry.shift(slot)? {
-            realign_bounded_maxshift_coefficients(&mut workspace.coefficient_scratch, shift)?;
-        }
-        place_code_block_coefficients(
-            &mut planes[slot],
-            stride,
-            contribution,
-            &workspace.coefficient_scratch,
-        )?;
-        record_peak(
-            &mut peaks[slot],
-            contribution,
-            &workspace.coefficient_scratch,
-            1.0,
-        );
-    }
+    let placed = Shared::new((&mut planes, &mut peaks));
+    threads.for_each(
+        threads.for_code_blocks(geometry.code_blocks(contributions, transform)),
+        contributions.iter(),
+        Part1ComponentDecodeWorkspace::new,
+        |workspace, index, contribution| -> Result<()> {
+            let Some((slot, stride)) = geometry.slot(contribution, transform) else {
+                return Ok(());
+            };
+            if !geometry.retains(slot, contribution)? {
+                return Ok(());
+            }
+            geometry.stop.check()?;
+            geometry.check_decided(index)?;
+            decode_code_block(
+                payload,
+                geometry.style(slot)?,
+                contribution,
+                false,
+                workspace,
+            )?;
+            if let Some(shift) = geometry.shift(slot)? {
+                realign_bounded_maxshift_coefficients(&mut workspace.coefficient_scratch, shift)?;
+            }
+            placed.with(|(planes, peaks)| {
+                place_code_block_coefficients(
+                    &mut planes[slot],
+                    stride,
+                    contribution,
+                    &workspace.coefficient_scratch,
+                )?;
+                record_peak(
+                    &mut peaks[slot],
+                    contribution,
+                    &workspace.coefficient_scratch,
+                    1.0,
+                );
+                Ok(())
+            })
+        },
+    )?;
 
     let mut scratch = Vec::new();
     for (slot, plane) in planes.iter_mut().enumerate() {
@@ -3103,19 +3159,37 @@ fn reconstruct_reversible(
                 ),
                 sample_range: transform::ComponentSampleRange::signed(32),
             };
-            scratch.clear();
-            scratch.resize(config.scratch_len(), 0);
-            transform::inverse_reversible_5_3(plane, config, &mut scratch).map_err(|_| {
-                if wide {
-                    wide_reconstruction_unsupported()
-                } else {
-                    invalid(
-                        None,
-                        Some(Marker::Cod),
-                        "inverse reversible 5-3 synthesis overflowed",
-                    )
-                }
-            })?;
+            let level = Level {
+                width,
+                height,
+                stride,
+                horizontal: (
+                    config.edges.horizontal_low_samples,
+                    config.edges.horizontal_first,
+                ),
+                vertical: (
+                    config.edges.vertical_low_samples,
+                    config.edges.vertical_first,
+                ),
+            };
+            threads
+                .synthesise_level(plane, level, transform::inverse_reversible_5_3_line, None)
+                .unwrap_or_else(|| {
+                    scratch.clear();
+                    scratch.resize(config.scratch_len(), 0);
+                    transform::inverse_reversible_5_3(plane, config, &mut scratch)
+                })
+                .map_err(|_| {
+                    if wide {
+                        wide_reconstruction_unsupported()
+                    } else {
+                        invalid(
+                            None,
+                            Some(Marker::Cod),
+                            "inverse reversible 5-3 synthesis overflowed",
+                        )
+                    }
+                })?;
             if height == 1 && odd_y {
                 for sample in &mut plane[..width] {
                     *sample >>= 1;
@@ -3128,11 +3202,13 @@ fn reconstruct_reversible(
 }
 
 /// Decode, dequantise and synthesise the slots coded with the irreversible
-/// 9-7 transform.
+/// 9-7 transform, sharing the work among threads as
+/// [`reconstruct_reversible`] does.
 fn reconstruct_irreversible<T: IrreversibleSample>(
-    payload: &dyn PacketByteSource,
+    payload: &TilePartPayload<'_>,
     siz: &SizMarker,
     geometry: ComponentGeometry<'_>,
+    threads: &Threads,
     contributions: &[PacketCodeBlockContribution],
 ) -> Result<Vec<Vec<T>>> {
     let transform = WaveletTransform::Irreversible97;
@@ -3140,61 +3216,74 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
     // The transform crate has bounded 9-7 synthesis in `f32` alone.
     let plans = geometry.window_plans(transform, |_| Ok(T::WINDOWED))?;
     let mut peaks = band_peaks(&plans)?;
-    let mut workspace = Part1ComponentDecodeWorkspace::new();
-    for (index, contribution) in contributions.iter().enumerate() {
-        let Some((slot, stride)) = geometry.slot(contribution, transform) else {
-            continue;
-        };
-        if !geometry.retains(slot, contribution)? {
-            continue;
-        }
-        let component = siz
-            .components
-            .get(usize::from(contribution.component_index))
-            .ok_or(CodestreamError::SizeOverflow)?;
-        let step = contribution.irreversible_quantization_step.ok_or_else(|| {
-            invalid(
-                None,
-                Some(Marker::Qcd),
-                "the irreversible transform requires a scalar quantisation step for every sub-band",
-            )
-        })?;
-        let gain = match contribution.subband {
-            PacketSubbandKind::LowLow => 0,
-            PacketSubbandKind::HighLow | PacketSubbandKind::LowHigh => 1,
-            PacketSubbandKind::HighHigh => 2,
-        };
-        let delta = T::delta(step, component.bits_per_sample, gain)
-            .map_err(|_| invalid(None, Some(Marker::Qcd), "quantisation step is out of range"))?;
-        geometry.stop.check()?;
-        geometry.check_decided(index)?;
-        decode_code_block(
-            payload,
-            geometry.style(slot)?,
-            contribution,
-            true,
-            &mut workspace,
-        )?;
-        if let Some(shift) = geometry.shift(slot)? {
-            realign_irreversible_maxshift_coefficients(&mut workspace.coefficient_scratch, shift)?;
-        }
-        // The irreversible Tier-1 decoder returns coefficients in half-step
-        // units with the E.1.1.2 reconstruction offset r = 1/2 applied.
-        let scale = T::HALF * delta;
-        T::place(
-            &mut planes[slot],
-            stride,
-            contribution,
-            &workspace.coefficient_scratch,
-            scale,
-        )?;
-        record_peak(
-            &mut peaks[slot],
-            contribution,
-            &workspace.coefficient_scratch,
-            scale.magnitude(),
-        );
-    }
+    let placed = Shared::new((&mut planes, &mut peaks));
+    threads.for_each(
+        threads.for_code_blocks(geometry.code_blocks(contributions, transform)),
+        contributions.iter(),
+        Part1ComponentDecodeWorkspace::new,
+        |workspace, index, contribution| -> Result<()> {
+            let Some((slot, stride)) = geometry.slot(contribution, transform) else {
+                return Ok(());
+            };
+            if !geometry.retains(slot, contribution)? {
+                return Ok(());
+            }
+            let component = siz
+                .components
+                .get(usize::from(contribution.component_index))
+                .ok_or(CodestreamError::SizeOverflow)?;
+            let step = contribution.irreversible_quantization_step.ok_or_else(|| {
+                invalid(
+                    None,
+                    Some(Marker::Qcd),
+                    "the irreversible transform requires a scalar quantisation step for every sub-band",
+                )
+            })?;
+            let gain = match contribution.subband {
+                PacketSubbandKind::LowLow => 0,
+                PacketSubbandKind::HighLow | PacketSubbandKind::LowHigh => 1,
+                PacketSubbandKind::HighHigh => 2,
+            };
+            let delta = T::delta(step, component.bits_per_sample, gain).map_err(|_| {
+                invalid(None, Some(Marker::Qcd), "quantisation step is out of range")
+            })?;
+            geometry.stop.check()?;
+            geometry.check_decided(index)?;
+            decode_code_block(
+                payload,
+                geometry.style(slot)?,
+                contribution,
+                true,
+                workspace,
+            )?;
+            if let Some(shift) = geometry.shift(slot)? {
+                realign_irreversible_maxshift_coefficients(
+                    &mut workspace.coefficient_scratch,
+                    shift,
+                )?;
+            }
+            // The irreversible Tier-1 decoder returns coefficients in
+            // half-step units with the E.1.1.2 reconstruction offset r = 1/2
+            // applied.
+            let scale = T::HALF * delta;
+            placed.with(|(planes, peaks)| {
+                T::place(
+                    &mut planes[slot],
+                    stride,
+                    contribution,
+                    &workspace.coefficient_scratch,
+                    scale,
+                )?;
+                record_peak(
+                    &mut peaks[slot],
+                    contribution,
+                    &workspace.coefficient_scratch,
+                    scale.magnitude(),
+                );
+                Ok(())
+            })
+        },
+    )?;
 
     let mut scratch = Vec::new();
     for (slot, plane) in planes.iter_mut().enumerate() {
@@ -3235,15 +3324,33 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                     height,
                 ),
             };
-            scratch.clear();
-            scratch.resize(config.scratch_len(), T::ZERO);
-            T::synthesise(plane, config, &mut scratch).map_err(|_| {
-                invalid(
-                    None,
-                    Some(Marker::Cod),
-                    "inverse irreversible 9-7 synthesis produced a non-finite sample",
-                )
-            })?;
+            let level = Level {
+                width,
+                height,
+                stride,
+                horizontal: (
+                    config.edges.horizontal_low_samples,
+                    config.edges.horizontal_first,
+                ),
+                vertical: (
+                    config.edges.vertical_low_samples,
+                    config.edges.vertical_first,
+                ),
+            };
+            threads
+                .synthesise_level(plane, level, T::synthesise_line, Some(T::is_finite))
+                .unwrap_or_else(|| {
+                    scratch.clear();
+                    scratch.resize(config.scratch_len(), T::ZERO);
+                    T::synthesise(plane, config, &mut scratch)
+                })
+                .map_err(|_| {
+                    invalid(
+                        None,
+                        Some(Marker::Cod),
+                        "inverse irreversible 9-7 synthesis produced a non-finite sample",
+                    )
+                })?;
             if height == 1 && odd_y {
                 for sample in &mut plane[..width] {
                     *sample *= T::HALF;
@@ -3530,7 +3637,7 @@ fn copy_band<T: Copy>(
 /// routes use, for components up to 16 bits, and `f64` above, where `f32`
 /// cannot hold the dequantised magnitudes exactly.
 trait IrreversibleSample:
-    Copy + Default + core::ops::Mul<Output = Self> + core::ops::MulAssign
+    Copy + Default + Send + Sync + core::ops::Mul<Output = Self> + core::ops::MulAssign
 {
     const ZERO: Self;
     const HALF: Self;
@@ -3570,6 +3677,18 @@ trait IrreversibleSample:
         config: transform::Irreversible97Config,
         scratch: &mut [Self],
     ) -> core::result::Result<(), transform::TransformError>;
+
+    /// One line of [`Self::synthesise`], for each row and then each column.
+    fn synthesise_line(
+        line: &mut [Self],
+        low_samples: usize,
+        first: transform::TransformBand,
+        work: &mut [Self],
+    ) -> core::result::Result<(), transform::TransformError>;
+
+    /// Whether a sample is finite, as [`Self::synthesise`] requires of every
+    /// sample before and after it.
+    fn is_finite(sample: &Self) -> bool;
 
     /// The inverse irreversible component transform (G.3).
     fn inverse_component_transform(
@@ -3632,6 +3751,19 @@ impl IrreversibleSample for f32 {
         scratch: &mut [Self],
     ) -> core::result::Result<(), transform::TransformError> {
         transform::inverse_irreversible_9_7(plane, config, scratch)
+    }
+
+    fn synthesise_line(
+        line: &mut [Self],
+        low_samples: usize,
+        first: transform::TransformBand,
+        work: &mut [Self],
+    ) -> core::result::Result<(), transform::TransformError> {
+        transform::inverse_irreversible_9_7_f32_line(line, low_samples, first, work)
+    }
+
+    fn is_finite(sample: &Self) -> bool {
+        sample.is_finite()
     }
 
     fn inverse_component_transform(
@@ -3708,6 +3840,19 @@ impl IrreversibleSample for f64 {
         scratch: &mut [Self],
     ) -> core::result::Result<(), transform::TransformError> {
         transform::inverse_irreversible_9_7_f64(plane, config, scratch)
+    }
+
+    fn synthesise_line(
+        line: &mut [Self],
+        low_samples: usize,
+        first: transform::TransformBand,
+        work: &mut [Self],
+    ) -> core::result::Result<(), transform::TransformError> {
+        transform::inverse_irreversible_9_7_f64_line(line, low_samples, first, work)
+    }
+
+    fn is_finite(sample: &Self) -> bool {
+        sample.is_finite()
     }
 
     fn inverse_component_transform(
@@ -7590,8 +7735,7 @@ mod tests {
         assert!(admission.tiles.len() > 4);
         let serial = decode_request(&bytes, GeneralPart1Request::default()).unwrap();
         for (threads, granted) in [(4, 0), (4, 1), (4, 2), (2, 0)] {
-            GRANTED_TILE_WORKERS.with(|workers| workers.set(granted));
-            REFUSED_TILE_WORKERS.with(|workers| workers.set(0));
+            threads::GRANTED_THREADS.with(|workers| workers.set(granted));
             let threaded = decode_general_part1_controlled(
                 &bytes,
                 &parsed,
@@ -7599,12 +7743,200 @@ mod tests {
                 GeneralPart1Request::default(),
                 GeneralPart1Control::default().with_threads(threads),
             );
-            GRANTED_TILE_WORKERS.with(|workers| workers.set(usize::MAX));
+            threads::GRANTED_THREADS.with(|workers| workers.set(usize::MAX));
             // The first refusal ends the spawning; the calling thread and
             // the workers already granted decode every tile.
-            let refused = REFUSED_TILE_WORKERS.with(core::cell::Cell::get);
+            let refused = threads::REFUSED_THREADS.with(core::cell::Cell::get);
             assert_eq!(refused, 1, "{threads} threads, {granted} granted");
             assert_eq!(threaded.unwrap().unwrap(), serial, "{threads} threads");
+        }
+    }
+
+    /// What one controlled decode returned and how it used its threads.
+    struct ThreadedDecode {
+        result: Result<Option<DecodedImage>>,
+        peak: usize,
+        code_blocks: usize,
+        shared_code_block_passes: usize,
+        shared_levels: usize,
+    }
+
+    /// Decode `request` of `bytes` on `threads` threads, splitting the work
+    /// of each tile among spare threads however little there is when `fine`
+    /// is true.
+    fn decode_on_threads(
+        bytes: &[u8],
+        request: GeneralPart1Request<'_>,
+        threads: usize,
+        fine: bool,
+    ) -> ThreadedDecode {
+        let parsed = parse(bytes).unwrap();
+        let admission = plan_general_part1_codestream(bytes, &parsed).unwrap();
+        DECODED_CODE_BLOCKS.with(|blocks| blocks.set(0));
+        threads::SHARED_CODE_BLOCK_PASSES.with(|passes| passes.set(0));
+        threads::SHARED_LEVELS.with(|levels| levels.set(0));
+        threads::FINE_GRAIN.with(|grain| grain.set(fine));
+        let result = decode_general_part1_controlled(
+            bytes,
+            &parsed,
+            &admission,
+            request,
+            GeneralPart1Control::default().with_threads(threads),
+        );
+        threads::FINE_GRAIN.with(|grain| grain.set(false));
+        ThreadedDecode {
+            result,
+            peak: threads::PEAK_THREADS.with(core::cell::Cell::get),
+            code_blocks: DECODED_CODE_BLOCKS.with(core::cell::Cell::get),
+            shared_code_block_passes: threads::SHARED_CODE_BLOCK_PASSES.with(core::cell::Cell::get),
+            shared_levels: threads::SHARED_LEVELS.with(core::cell::Cell::get),
+        }
+    }
+
+    /// Thread counts compared with the serial decode: fewer and more than
+    /// the tiles of the tiled images, and the built-in cap.
+    const THREAD_COUNTS: [usize; 6] = [2, 3, 4, 5, 8, 64];
+
+    /// One tile or many, with or without a component transform, at sizes
+    /// that give every level several code-blocks, rows and columns.
+    fn threading_specs(irreversible: bool, style: u8) -> Vec<(SyntheticSpec, Vec<(u8, bool)>)> {
+        let mut single = base();
+        single.width = 61;
+        single.height = 47;
+        single.code_block_exponents = (2, 2);
+        single.irreversible = irreversible;
+        let mut tiled = single.clone();
+        tiled.image_origin = (3, 2);
+        tiled.tile_size = Some((24, 17));
+        let mut transformed = single.clone();
+        transformed.image_origin = (1, 1);
+        transformed.component_transform = true;
+        [
+            (single.clone(), vec![(8, false), (12, true)]),
+            // Above 16 bits: checked `i32` 5-3 and `f64` 9-7 synthesis.
+            (single, vec![(20, true)]),
+            (tiled, vec![(8, false), (10, true)]),
+            (transformed, vec![(8, false), (8, false), (8, false)]),
+        ]
+        .into_iter()
+        .map(|(spec, formats)| (with_style(&spec, style), formats))
+        .collect()
+    }
+
+    /// Decodes that share tiles, code-blocks and synthesis levels among
+    /// threads equal the serial decode bit for bit at every thread count,
+    /// for classic and HT code-blocks, both wavelet transforms, samples
+    /// above 16 bits, tiled images, a component transform, regions and
+    /// reductions; they decode every code-block the serial decode decodes,
+    /// and never use more threads than the limit. A one-tile image shares
+    /// its code-blocks and its synthesis levels whenever threads are spare.
+    #[test]
+    fn threaded_decodes_equal_serial_decodes_bit_for_bit() {
+        let mut shared = 0;
+        for style in [0, HT] {
+            for irreversible in [false, true] {
+                for (spec, formats) in threading_specs(irreversible, style) {
+                    let bytes = encode(&spec, &components(&spec, &formats));
+                    let single_tile = spec.tile_size.is_none();
+                    let image = parse(&bytes).unwrap().siz.image_reference_rect().unwrap();
+                    let region = ReferenceGridRect::new(
+                        image.x0() + 5,
+                        image.y0() + 3,
+                        image.x1() - 9,
+                        image.y1() - 4,
+                    )
+                    .unwrap();
+                    for (discard_levels, region) in
+                        [(0, None), (1, None), (0, Some(region)), (2, Some(region))]
+                    {
+                        let request = GeneralPart1Request {
+                            discard_levels,
+                            region,
+                            ..GeneralPart1Request::default()
+                        };
+                        let serial = decode_on_threads(&bytes, request, 1, false);
+                        let expected = serial.result.as_ref().unwrap().as_ref().unwrap();
+                        assert_eq!(serial.peak, 1);
+                        for threads in THREAD_COUNTS {
+                            let context =
+                                alloc::format!("{threads} threads, {request:?}, {spec:?}");
+                            let threaded = decode_on_threads(&bytes, request, threads, true);
+                            assert_eq!(
+                                threaded.result.as_ref().unwrap().as_ref(),
+                                Some(expected),
+                                "{context}"
+                            );
+                            assert!(threaded.peak <= threads, "{context}");
+                            if single_tile {
+                                assert_eq!(threaded.code_blocks, serial.code_blocks, "{context}");
+                                assert!(threaded.peak > 1, "{context}");
+                                assert!(threaded.shared_code_block_passes > 0, "{context}");
+                                if region.is_none() {
+                                    assert!(threaded.shared_levels > 0, "{context}");
+                                }
+                                shared += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(shared > 0);
+    }
+
+    /// A decode that shares its work among threads fails exactly as the
+    /// serial decode fails: damaged tile data anywhere gives the serial
+    /// decode's error, or its output, at every thread count.
+    #[test]
+    fn threaded_decodes_fail_as_serial_decodes_fail() {
+        let mut failures = 0;
+        for style in [0, HT] {
+            for irreversible in [false, true] {
+                let (spec, formats) = threading_specs(irreversible, style).swap_remove(0);
+                let bytes = encode(&spec, &components(&spec, &formats));
+                let start = bytes
+                    .windows(2)
+                    .position(|marker| marker == [0xff, 0x93])
+                    .unwrap()
+                    + 2;
+                for position in (start..bytes.len() - 2).step_by(13) {
+                    let mut damaged = bytes.clone();
+                    damaged[position] ^= 0x5a;
+                    let request = GeneralPart1Request::default();
+                    let serial = decode_on_threads(&damaged, request, 1, false).result;
+                    failures += usize::from(serial.is_err());
+                    for threads in [2, 3, 8] {
+                        let threaded = decode_on_threads(&damaged, request, threads, true).result;
+                        assert_eq!(
+                            threaded, serial,
+                            "byte {position}, {threads} threads, {spec:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(failures > 0);
+    }
+
+    /// Threads the operating system refuses to a tile's shared work lower
+    /// the parallelism without failing or changing the output, and the
+    /// first refusal ends the requests.
+    #[test]
+    fn refused_threads_for_shared_work_lower_parallelism_without_failing() {
+        for irreversible in [false, true] {
+            let (spec, formats) = threading_specs(irreversible, 0).swap_remove(0);
+            let bytes = encode(&spec, &components(&spec, &formats));
+            let request = GeneralPart1Request::default();
+            let serial = decode_on_threads(&bytes, request, 1, false).result.unwrap();
+            for granted in [0, 1, 2] {
+                threads::GRANTED_THREADS.with(|threads| threads.set(granted));
+                let threaded = decode_on_threads(&bytes, request, 4, true);
+                threads::GRANTED_THREADS.with(|threads| threads.set(usize::MAX));
+                let refused = threads::REFUSED_THREADS.with(core::cell::Cell::get);
+                assert_eq!(refused, 1, "{granted} granted");
+                assert!(threaded.peak <= granted + 1, "{granted} granted");
+                assert_eq!(threaded.result.unwrap(), serial, "{granted} granted");
+            }
         }
     }
 

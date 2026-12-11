@@ -65,16 +65,36 @@ them unchanged. Only `SourceDecoder`'s `_with_stop` methods take a flag.
 
 `DecodeLimits::max_threads` (default one, zero invalid, capped at
 `DecodeLimits::BUILT_IN_MAX_THREADS`) lets one general decode use that many
-threads, the calling thread and scoped threads, never more than its needed
-tiles. A thread the operating system refuses only lowers the parallelism:
-no further thread is requested, and the calling thread with the threads
-already running decodes every tile. Workers take tiles in
-order, each with its own packet scope and workspace, and output is stitched
-per tile, so threaded output equals serial output bit for bit. After a
-failure no worker starts a tile beyond the earliest failing one, so a
-threaded decode reports the error a serial decode reports. `decode`,
-`decode_partial` and their caller-output forms honour it on the general path;
-other routes and builds without `std` decode serially.
+threads, the calling thread and scoped threads, counted by one budget that
+every level of the decode shares. Needed tiles take threads first, at most
+one each. Workers take tiles in order, each with its own packet scope and
+workspace, and output is stitched per tile. Threads still spare when a tile
+reconstructs a component join it in two places:
+
+- Code-blocks. A thread takes code-blocks in contribution order, each into
+  its own decode workspace, and places each into the subband planes, which
+  no two code-blocks share, recording the band's peak magnitude as a
+  maximum. A tile shares its code-blocks only when it has at least eight per
+  thread.
+- Whole-plane synthesis. Each decomposition level's horizontal pass splits
+  among threads by rows and the vertical pass by columns, each line run by
+  the same public line form of the transform crate that the plane form runs
+  (`inverse_reversible_5_3_line`, `inverse_irreversible_9_7_f32_line` and
+  `inverse_irreversible_9_7_f64_line`), whose equality with the plane forms
+  the transform crate's tests prove. A level shares only with at least
+  65,536 samples and 64 columns per thread. Windowed synthesis stays on one
+  thread.
+
+Every code-block, line and tile is therefore computed exactly as on one
+thread, so threaded output equals serial output bit for bit. A thread the
+operating system refuses only lowers the parallelism: no further thread is
+requested, and the threads already running finish the work. After a failure
+no thread starts a tile or code-block beyond the earliest failing one, so a
+threaded decode reports the error a serial decode reports; a 9-7 level
+refuses a non-finite sample, and a checked 5-3 level an overflow, with the
+same error whichever line meets it. `decode`, `decode_partial` and their
+caller-output forms honour it on the general path; other routes and builds
+without `std` decode serially.
 
 ## Admission
 
@@ -354,9 +374,14 @@ naming `plane.sample_format` when a selected component differs.
   holds one needed tile's working set at a time and no two hold the same
   tile, so the working sets held at once never exceed the sum over the
   needed tiles that the aggregate bound above already limits for every
-  request. Threads add only each worker's packet scope, code-block scratch
-  and the storage of at most one windowed synthesis, bounded as above, so
-  no separate threaded memory bound is needed.
+  request. Threads add only each tile worker's packet scope, code-block
+  scratch and the storage of at most one windowed synthesis, bounded as
+  above. A thread sharing a tile's code-blocks adds one code-block's decode
+  workspace, the scratch one code-block already needs on one thread. A
+  thread sharing a synthesis level adds two lines of scratch, and the level
+  holds one reference per row for each column group, at least 64 samples
+  wide, so at most one sixteenth of the level's bytes. No separate threaded
+  memory bound is needed.
 - A packet may include coding passes whose bytes all arrive in later packets
   (ISO/IEC 15444-1:2024 B.10.7, PDF page 93), so a quality-layer limit can
   leave a classic code-block with included passes but no codeword bytes. Such
@@ -395,6 +420,7 @@ naming `plane.sample_format` when a selected component differs.
 | P4.4b | Included coding passes without bytes decoded through the end-of-data fill (ISO/IEC 15444-1:2024 B.10.7, page 93; C.3.4, page 117); undecided mixed code-blocks refused at decode time; full-image layer limits on raw codestreams; threads that count the calling thread and survive a refused worker |
 | P4.4c | Empty raw bypass and predictable-termination segments decoded through the fill, and byteless segmentation-symbol cleanup passes refused as damage where the fill does not decode the 0xA symbol; undecided mixed code-blocks refused end to end only where a request needs them; layer-limited full decodes record their preparation time; a limit at or above the layer count still takes this path |
 | P4.5 | Component-mode partial requests and full-image layer limits for JP2 and JPH files whose codestream this path admits, decoded as the codestream is and ignoring presentation boxes; an empty predictable-termination segment is a legitimate pass (ISO/IEC 15444-1:2024 D.4.2, pages 124–125; C.2.8, page 110), not damage |
+| P3.1 (route consolidation) | Spare threads within `DecodeLimits::max_threads` decode a tile's code-blocks and synthesise its whole-plane levels, bit-identical to one thread at every thread count |
 
 These stages are the component path. Rendered output, including JP2 and JPH
 presentation of HTJ2K codestreams, comes from the
@@ -482,6 +508,21 @@ arbitrary input. Core tests count admissions to confirm that decode and
 component equals the same component of a full decode, and confirm that
 caller-owned output of components of mixed format is refused without
 writing a sample.
+
+Threading tests decode, at 1, 2, 3, 4, 5, 8 and 64 threads, single tiles
+and tile grids with classic and HT code-blocks, both wavelets, samples
+above 16 bits, a component transform, reductions and a region, with test-only
+grain that shares the smallest tile's code-blocks and levels. Every decode
+must equal the serial decode bit for bit, decode the same code-blocks and
+never run more threads than its limit, and a test-only counter confirms that
+each single-tile case shared code-blocks and, without a region, synthesis
+levels. Damaged tile data must fail with the serial error, or decode to the
+serial output, at every thread count, and helper threads the operating
+system refuses must leave the output unchanged. Direct tests compare shared
+5-3 and 9-7 levels with the plane forms at built-in and test-only grain, both
+origin parities and padded strides, including overflow and non-finite
+refusals, and the transform crate's tests compare its line forms with its
+plane forms.
 
 Region tests decode, at every reduction, the corners, single rows and
 columns, the whole image and a deterministic spread of regions across tile

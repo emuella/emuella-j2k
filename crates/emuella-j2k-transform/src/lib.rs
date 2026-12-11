@@ -835,6 +835,80 @@ pub fn inverse_irreversible_9_7_f64(
     validate_finite_irreversible_samples(plane, config)
 }
 
+/// Apply one line of [`inverse_reversible_5_3`] in place.
+///
+/// `line` holds one row or column of a level in the layout that function
+/// reads, its `low_samples` low-pass coefficients first, and its first
+/// sample lies in band `first`; `read` is scratch of at least `line.len()`
+/// samples. That function applies exactly this to every row, with its
+/// horizontal edges, and then to every column, with its vertical edges, and
+/// each line's result depends on that line alone. Doing the same in any
+/// order of rows, and then of columns, therefore gives the same samples and
+/// fails exactly where it fails, so callers may share one level's lines
+/// among threads. The arithmetic is checked: a line whose synthesis leaves
+/// `i32` returns the error that function returns. That function's final
+/// sample-range check is the caller's to make.
+pub fn inverse_reversible_5_3_line(
+    line: &mut [i32],
+    low_samples: usize,
+    first: TransformBand,
+    read: &mut [i32],
+) -> Result<(), TransformError> {
+    validate_line(line.len(), low_samples, first, read.len())?;
+    transform_line_inverse(line, low_samples, first, read)
+}
+
+/// Apply one line of [`inverse_irreversible_9_7`] in place.
+///
+/// As [`inverse_reversible_5_3_line`] is to [`inverse_reversible_5_3`],
+/// with `work` as the scratch. That function also requires every sample of
+/// the level to be finite before and after its synthesis; those checks are
+/// the caller's to make.
+pub fn inverse_irreversible_9_7_f32_line(
+    line: &mut [f32],
+    low_samples: usize,
+    first: TransformBand,
+    work: &mut [f32],
+) -> Result<(), TransformError> {
+    validate_line(line.len(), low_samples, first, work.len())?;
+    inverse_irreversible_9_7_line(line, low_samples, first, work);
+    Ok(())
+}
+
+/// Apply one line of [`inverse_irreversible_9_7_f64`] in place, as
+/// [`inverse_irreversible_9_7_f32_line`] does for the `f32` form.
+pub fn inverse_irreversible_9_7_f64_line(
+    line: &mut [f64],
+    low_samples: usize,
+    first: TransformBand,
+    work: &mut [f64],
+) -> Result<(), TransformError> {
+    validate_line(line.len(), low_samples, first, work.len())?;
+    inverse_irreversible_9_7_line(line, low_samples, first, work);
+    Ok(())
+}
+
+/// Check one line's length, edges and scratch as the plane forms check
+/// those of every row and column.
+fn validate_line(
+    len: usize,
+    low_samples: usize,
+    first: TransformBand,
+    scratch_len: usize,
+) -> Result<(), TransformError> {
+    if len == 0 {
+        return Err(TransformError::EmptyPlane);
+    }
+    validate_axis_edges(len, low_samples, first)?;
+    if scratch_len < len {
+        return Err(TransformError::ScratchTooSmall {
+            required: len,
+            actual: scratch_len,
+        });
+    }
+    Ok(())
+}
+
 /// Apply the inverse irreversible component transform of
 /// [`inverse_irreversible_color_transform`] to `f64` planes.
 pub fn inverse_irreversible_color_transform_f64(
