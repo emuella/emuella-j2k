@@ -550,6 +550,35 @@ class WorkerTests(unittest.TestCase):
             argv = (root / "fake-codec.argv").read_text().split("\n")
             self.assertEqual((argv[0], argv[-1]), ("compare-component-pgm", "--general-only"))
 
+    def test_max_threads_reaches_both_workers(self) -> None:
+        rendered = "components=3 route=general-part1 width=3 height=5 samples=45 peak=0 limit=4 passed=true"
+        component = "component=2 route=general-part1 width=3 height=5 samples=15 peak=0 limit=0 passed=true"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            codec = self.fake_codec(root, rendered, 0, diagnostic=False)
+            arguments = (root / "input.jp2", root / "reference.tif", rendered_case(), 5.0)
+            runner.run_case(codec, *arguments, general_only=True, max_threads=8)
+            argv = (root / "fake-codec.argv").read_text().split("\n")
+            self.assertEqual(argv[0], "compare-rendered-tiff-rgb")
+            self.assertEqual(argv[-3:], ["--general-only", "--max-threads", "8"])
+            runner.run_case(codec, *arguments)
+            self.assertNotIn("--max-threads", (root / "fake-codec.argv").read_text())
+            codec = self.fake_codec(root, component, 0, diagnostic=False)
+            runner.run_case(
+                codec, root / "input.jph", root / "ref.pgm", self.component_case(), 5.0,
+                max_threads=3,
+            )
+            argv = (root / "fake-codec.argv").read_text().split("\n")
+            self.assertEqual((argv[0], argv[-2:]), ("compare-component-pgm", ["--max-threads", "3"]))
+        argv = ["runner", "--testdata", "testdata", "--max-threads"]
+        with mock.patch.object(sys, "argv", [*argv, "8"]):
+            self.assertEqual(runner.parse_args().max_threads, 8)
+        with mock.patch.object(sys, "argv", [*argv, "0"]), contextlib.redirect_stderr(
+            io.StringIO()
+        ):
+            with self.assertRaises(SystemExit):
+                runner.parse_args()
+
     def test_reports_a_typed_colour_refusal_only_for_a_blocked_case(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -674,6 +703,7 @@ class ResolutionAndExecutionTests(unittest.TestCase):
                 case=None,
                 m_magb=None,
                 general_only=False,
+                max_threads=None,
             )
             events: list[str] = []
 
@@ -822,6 +852,7 @@ class ResolutionAndExecutionTests(unittest.TestCase):
                 case=None,
                 m_magb=None,
                 general_only=False,
+                max_threads=None,
             )
             lock = runner.common.Lock(
                 "0" * 40, "suite", 1, "pack", "1", "1" * 64, "2" * 64

@@ -161,6 +161,28 @@ impl Threads {
         scope: &'scope std::thread::Scope<'scope, '_>,
         work: impl FnOnce() + Send + 'scope,
     ) -> bool {
+        self.spawn_releasing(scope, work, false)
+    }
+
+    /// [`Self::spawn`] for a thread that returns its place with
+    /// [`Self::release`] as soon as `work` ends, so that threads still
+    /// working may take it.
+    #[cfg(feature = "std")]
+    pub(super) fn spawn_returning<'scope>(
+        &'scope self,
+        scope: &'scope std::thread::Scope<'scope, '_>,
+        work: impl FnOnce() + Send + 'scope,
+    ) -> bool {
+        self.spawn_releasing(scope, work, true)
+    }
+
+    #[cfg(feature = "std")]
+    fn spawn_releasing<'scope>(
+        &'scope self,
+        scope: &'scope std::thread::Scope<'scope, '_>,
+        work: impl FnOnce() + Send + 'scope,
+        release: bool,
+    ) -> bool {
         #[cfg(test)]
         if take(&self.test.granted, 1) == 0 {
             self.test.refused.fetch_add(1, Ordering::SeqCst);
@@ -174,8 +196,14 @@ impl Threads {
                 self.test.peak.fetch_max(working, Ordering::SeqCst);
             }
             work();
+            // The thread stops counting as working before it returns its
+            // place, so a thread started on that place never counts beside
+            // it.
             #[cfg(test)]
             self.test.working.fetch_sub(1, Ordering::SeqCst);
+            if release {
+                self.release(1);
+            }
         });
         if spawned.is_err() {
             self.refused.store(true, Ordering::SeqCst);

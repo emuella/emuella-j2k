@@ -386,19 +386,23 @@ impl<T: Copy + Default> WindowCoefficientPlane<T> {
         }
     }
 
+    /// Coefficient values the bands' storage holds room for, kept or in
+    /// use, excluding the level records.
+    pub fn retained_values(&self) -> u64 {
+        self.lowest_low_low
+            .values
+            .capacity()
+            .saturating_add(self.levels.iter().fold(0_usize, |total, level| {
+                total
+                    .saturating_add(level.high_low.values.capacity())
+                    .saturating_add(level.low_high.values.capacity())
+                    .saturating_add(level.high_high.values.capacity())
+            })) as u64
+    }
+
     /// Capacity-based retained bytes, excluding allocator metadata.
     pub fn retained_heap_bytes(&self) -> u64 {
-        let coefficient_values =
-            self.lowest_low_low
-                .values
-                .capacity()
-                .saturating_add(self.levels.iter().fold(0_usize, |total, level| {
-                    total
-                        .saturating_add(level.high_low.values.capacity())
-                        .saturating_add(level.low_high.values.capacity())
-                        .saturating_add(level.high_high.values.capacity())
-                }));
-        (coefficient_values as u64)
+        self.retained_values()
             .saturating_mul(size_of::<T>() as u64)
             .saturating_add(
                 (self.levels.capacity() as u64)

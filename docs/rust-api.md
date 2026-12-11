@@ -122,12 +122,11 @@ one decodes on the calling thread, and
 Part 1 path use up to `n` threads, counting the calling thread, at most
 `DecodeLimits::BUILT_IN_MAX_THREADS`. Threads take needed tiles first, one
 per tile, and threads left spare share a tile's code-blocks and synthesis.
-Output is
-identical to a serial decode. A thread the operating system refuses lowers
-the parallelism instead of failing the decode, and threads do not raise the
-decode's memory bound. Zero is `InvalidParameter`. Other routes ignore
-it. `SourceDecoder` checks `max_output_samples` against every request, as a
-lowered budget is checked elsewhere, before any payload read.
+Output is identical to a serial decode. A thread the operating system
+refuses lowers the parallelism instead of failing the decode, and threads do
+not raise the decode's memory bound. Zero is `InvalidParameter`. Other
+routes ignore it. `SourceDecoder` checks `max_output_samples` against every
+request, as a lowered budget is checked elsewhere, before any payload read.
 
 ## Encoding choices
 

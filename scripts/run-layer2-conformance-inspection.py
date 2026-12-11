@@ -37,6 +37,16 @@ class RunnerError(Exception):
     """A preflight, integrity, contract, or invocation failure."""
 
 
+def positive_thread_count(value: str) -> int:
+    try:
+        threads = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be a whole number") from error
+    if threads <= 0:
+        raise argparse.ArgumentTypeError("must be at least one")
+    return threads
+
+
 def positive_finite_seconds(value: str) -> float:
     try:
         seconds = float(value)

@@ -571,6 +571,42 @@ class WorkerAndAggregationTests(unittest.TestCase):
             self.assertEqual(fallback.outcome, "rejected")
             self.assertIn("general Part 1 path", fallback.diagnostic)
 
+    def test_max_threads_reaches_the_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            codec = root / "fake-codec"
+            codec.write_text(
+                textwrap.dedent(
+                    """\
+                    #!/usr/bin/env python3
+                    import pathlib
+                    import sys
+
+                    pathlib.Path(sys.argv[0] + ".argv").write_text("\\n".join(sys.argv[1:]))
+                    print("component=0 route=general-part1 width=2 height=2 samples=4 "
+                          "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
+                          "mean_squared_error_limit=0 passed=true")
+                    """
+                ),
+                encoding="utf-8",
+            )
+            codec.chmod(0o755)
+            threaded = runner.run_derived_case(
+                codec, root, self.derived_case("pass.j2k"), capability(), 5.0,
+                general_only=True, max_threads=8,
+            )
+            self.assertEqual(threaded.outcome, "qualified")
+            argv = (root / "fake-codec.argv").read_text().split("\n")
+            self.assertEqual(argv[argv.index("--max-threads") + 1], "8")
+        argv = ["runner", "--testdata", "testdata", "--max-threads"]
+        with mock.patch.object(sys, "argv", [*argv, "8"]):
+            self.assertEqual(runner.parse_args().max_threads, 8)
+        with mock.patch.object(sys, "argv", [*argv, "0"]), contextlib.redirect_stderr(
+            io.StringIO()
+        ):
+            with self.assertRaises(SystemExit):
+                runner.parse_args()
+
     def test_caller_owned_output_reaches_the_worker_and_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

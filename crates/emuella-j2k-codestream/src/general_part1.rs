@@ -601,6 +601,140 @@ pub(crate) fn decode_admitted_controlled(
     }
 }
 
+/// Caller-owned rows of one plane of a [`GeneralPart1Target`]: `height` rows
+/// of `width` packed samples or pixels, each row starting `stride_bytes`
+/// after the one before. Bytes between rows are never written.
+#[derive(Debug)]
+pub struct GeneralPart1PlaneMut<'a> {
+    pub samples: &'a mut [u8],
+    pub stride_bytes: usize,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The rows a decode into a [`GeneralPart1Target`] writes.
+#[derive(Debug)]
+pub enum GeneralPart1Rows<'a, 'b> {
+    /// One plane per selected component, in request order, each holding
+    /// that component's samples as the matching [`DecodedComponent`] packs
+    /// them.
+    Planes(&'a mut [GeneralPart1PlaneMut<'b>]),
+    /// One plane of pixels, each holding a sample of every selected
+    /// component in request order. Every selected component must have the
+    /// same dimensions and packed sample size.
+    Interleaved(GeneralPart1PlaneMut<'b>),
+}
+
+/// Caller-owned storage for a general Part 1 decode, with the image
+/// description that the caller expects [`DecodedImage`] to report for the
+/// same request.
+#[derive(Debug)]
+pub struct GeneralPart1Target<'a, 'b> {
+    /// The image width and height at the requested resolution and region.
+    pub width: u32,
+    pub height: u32,
+    /// The precision and signedness of the first selected component.
+    pub bits_per_sample: u8,
+    pub signed: bool,
+    pub rows: GeneralPart1Rows<'a, 'b>,
+}
+
+/// What a decode into a [`GeneralPart1Target`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeneralPart1Written {
+    /// Every needed tile decoded and every selected sample was written, with
+    /// the decode's work.
+    Written(GeneralPart1Work),
+    /// The stop flag was found set. Nothing was written.
+    Stopped,
+    /// The target does not hold the request's output exactly as the owned
+    /// decode describes it: its description, its plane count or dimensions,
+    /// a packed sample size, or the room its rows need. Nothing was decoded
+    /// or written.
+    Mismatched,
+}
+
+/// Decode a codestream admitted by [`plan_general_part1_codestream`] from the
+/// same `input` and `codestream`, as [`decode_general_part1_controlled`]
+/// does, and write the samples straight into `target`.
+///
+/// The request and the target are checked before any tile is decoded, so a
+/// request the owned decode refuses before its first tile is refused here
+/// with the same error, and a target that does not match the output is
+/// reported as [`GeneralPart1Written::Mismatched`]. The target is written
+/// only after every needed tile has decoded: a failed or stopped decode
+/// leaves it unchanged. Each tile's samples are kept until then and written
+/// straight into the target's rows, so the decode allocates no output
+/// planes of its own. The written samples equal the owned decode's,
+/// byte for byte, and the work equals its work.
+pub fn decode_general_part1_controlled_into(
+    input: &[u8],
+    codestream: &Codestream,
+    admission: &GeneralPart1Admission,
+    request: GeneralPart1Request<'_>,
+    control: GeneralPart1Control<'_>,
+    target: GeneralPart1Target<'_, '_>,
+) -> Result<GeneralPart1Written> {
+    check_admission_owner(input, codestream, admission)?;
+    decode_admitted_controlled_into(
+        input,
+        codestream,
+        &admission.tiles,
+        request,
+        TilePayloads::Input,
+        control,
+        None,
+        target,
+    )
+}
+
+/// [`decode_admitted_controlled`] writing into `target`, as
+/// [`decode_general_part1_controlled_into`] describes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_admitted_controlled_into(
+    input: &[u8],
+    codestream: &Codestream,
+    tiles: &[GeneralPart1Tile],
+    request: GeneralPart1Request<'_>,
+    payloads: TilePayloads<'_>,
+    control: GeneralPart1Control<'_>,
+    reuse: Option<&SourceReuse>,
+    target: GeneralPart1Target<'_, '_>,
+) -> Result<GeneralPart1Written> {
+    let stop = Stop::new(control.stop);
+    let resolved = resolve_bounded_request(codestream, tiles, request)?;
+    let Some(rows) = TargetRows::new(&codestream.siz, &resolved, target)? else {
+        return Ok(GeneralPart1Written::Mismatched);
+    };
+    let mut decoded = Vec::new();
+    decoded
+        .try_reserve_exact(resolved.needed.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    let mut work = GeneralPart1Work::default();
+    let keep = |tile: GeneralPart1Tile, (samples, tile_work): TileSamples| -> Result<()> {
+        work.add(&tile_work);
+        decoded.push((tile, samples));
+        Ok(())
+    };
+    let tile_decode = TileDecode {
+        input,
+        codestream,
+        payloads,
+        stop: &stop,
+        selected: &resolved.selected,
+        request,
+        region: resolved.region,
+        reuse,
+    };
+    match tile_decode.run(&resolved.needed, control.threads, keep) {
+        Ok(()) => {}
+        Err(_) if stop.observed() => return Ok(GeneralPart1Written::Stopped),
+        Err(error) => return Err(error),
+    }
+    rows.write(&codestream.siz, &resolved, request.discard_levels, &decoded)?;
+    Ok(GeneralPart1Written::Written(work))
+}
+
 impl GeneralPart1Admission {
     /// The admitted tiles, for decodes of an admitted source.
     pub(crate) fn admitted_tiles(&self) -> &[GeneralPart1Tile] {
@@ -1691,6 +1825,43 @@ fn tile_meets_region(
     Ok(meets)
 }
 
+/// [`resolve_request`], refusing a request whose decode would exceed
+/// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`] before any tile is read.
+fn resolve_bounded_request(
+    codestream: &Codestream,
+    tiles: &[GeneralPart1Tile],
+    request: GeneralPart1Request<'_>,
+) -> Result<ResolvedRequest> {
+    let siz = &codestream.siz;
+    let resolved = resolve_request(codestream, tiles, request)?;
+    let any_component_transform = !request.before_component_transform
+        && resolved.needed.iter().any(|tile| tile.component_transform);
+    let aggregate = weighted_decode_samples(
+        siz,
+        &decode_set(&resolved.selected, any_component_transform),
+        |component| {
+            resolved.needed.iter().try_fold(0_u64, |samples, tile| {
+                let Some(placement) =
+                    tile_component_placement(codestream, tile.rect, component, 0)?
+                else {
+                    return Ok(samples);
+                };
+                samples
+                    .checked_add(u64::from(placement.width) * u64::from(placement.height))
+                    .ok_or(CodestreamError::SizeOverflow)
+            })
+        },
+    )?;
+    if aggregate > MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES {
+        return Err(general_unsupported(
+            Some(Marker::Siz),
+            UnsupportedConstruct::PacketDecode,
+            "the general Part 1 path is bounded to 256 Mi decoded samples per request",
+        ));
+    }
+    Ok(resolved)
+}
+
 fn decode_admitted(
     input: &[u8],
     codestream: &Codestream,
@@ -1727,33 +1898,7 @@ fn decode_admitted_with_work(
         outputs,
         windows,
         needed,
-    } = resolve_request(codestream, tiles, request)?;
-
-    let any_component_transform =
-        !request.before_component_transform && needed.iter().any(|tile| tile.component_transform);
-    let aggregate = weighted_decode_samples(
-        siz,
-        &decode_set(&selected, any_component_transform),
-        |component| {
-            needed.iter().try_fold(0_u64, |samples, tile| {
-                let Some(placement) =
-                    tile_component_placement(codestream, tile.rect, component, 0)?
-                else {
-                    return Ok(samples);
-                };
-                samples
-                    .checked_add(u64::from(placement.width) * u64::from(placement.height))
-                    .ok_or(CodestreamError::SizeOverflow)
-            })
-        },
-    )?;
-    if aggregate > MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES {
-        return Err(general_unsupported(
-            Some(Marker::Siz),
-            UnsupportedConstruct::PacketDecode,
-            "the general Part 1 path is bounded to 256 Mi decoded samples per request",
-        ));
-    }
+    } = resolve_bounded_request(codestream, tiles, request)?;
 
     let mut planes = Vec::new();
     planes
@@ -1859,6 +2004,252 @@ fn decode_admitted_with_work(
         },
         work,
     ))
+}
+
+/// The rows of a [`GeneralPart1Target`], checked against a resolved request
+/// before any tile is decoded.
+enum TargetRows<'a, 'b> {
+    Planes(&'a mut [GeneralPart1PlaneMut<'b>]),
+    Interleaved {
+        plane: GeneralPart1PlaneMut<'b>,
+        /// Bytes per pixel: one packed sample of each selected component.
+        pixel_bytes: usize,
+    },
+}
+
+/// One tile-component's samples and where they go in its window.
+struct TileRows<'s> {
+    /// The distinct selected component, as its slot in the request's
+    /// outputs.
+    slot: usize,
+    placement: TileRect,
+    samples: &'s [u8],
+}
+
+impl<'a, 'b> TargetRows<'a, 'b> {
+    /// `target`'s rows when they hold exactly the output the owned decode of
+    /// `resolved` describes, or `None`.
+    fn new(
+        siz: &SizMarker,
+        resolved: &ResolvedRequest,
+        target: GeneralPart1Target<'a, 'b>,
+    ) -> Result<Option<Self>> {
+        let first = resolved
+            .selected
+            .first()
+            .and_then(|index| siz.components.get(usize::from(*index)))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        if u64::from(target.width) != resolved.width
+            || u64::from(target.height) != resolved.height
+            || target.bits_per_sample != first.bits_per_sample
+            || target.signed != first.signed
+        {
+            return Ok(None);
+        }
+        // Each selected position's window dimensions and packed sample size.
+        let mut layout = Vec::new();
+        layout
+            .try_reserve_exact(resolved.selected.len())
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        for index in &resolved.selected {
+            let slot = resolved
+                .outputs
+                .binary_search(index)
+                .map_err(|_| CodestreamError::SizeOverflow)?;
+            let window = resolved
+                .windows
+                .get(slot)
+                .ok_or(CodestreamError::SizeOverflow)?;
+            let component = siz
+                .components
+                .get(usize::from(*index))
+                .ok_or(CodestreamError::SizeOverflow)?;
+            let (width, height) = window.dimensions()?;
+            layout.push((width, height, sample_bytes(component)));
+        }
+        let fits = |plane: &GeneralPart1PlaneMut<'_>, (width, height, unit): (u64, u64, usize)| {
+            u64::from(plane.width) == width
+                && u64::from(plane.height) == height
+                && plane_holds(plane, unit)
+        };
+        match target.rows {
+            GeneralPart1Rows::Planes(planes) => {
+                let matches = planes.len() == layout.len()
+                    && planes
+                        .iter()
+                        .zip(&layout)
+                        .all(|(plane, shape)| fits(plane, *shape));
+                Ok(matches.then_some(Self::Planes(planes)))
+            }
+            GeneralPart1Rows::Interleaved(plane) => {
+                let (_, _, sample) = layout[0];
+                let Some(pixel_bytes) = sample.checked_mul(layout.len()) else {
+                    return Ok(None);
+                };
+                let matches = layout.iter().all(|(width, height, unit)| {
+                    *unit == sample && fits(&plane, (*width, *height, sample))
+                }) && plane_holds(&plane, pixel_bytes);
+                Ok(matches.then_some(Self::Interleaved { plane, pixel_bytes }))
+            }
+        }
+    }
+
+    /// Write every tile's samples of `decoded`, which holds each needed tile
+    /// of `resolved` once. Every tile's samples are checked against their
+    /// placement before the first write, so a sample that does not fit its
+    /// window fails the decode without writing.
+    fn write(
+        self,
+        siz: &SizMarker,
+        resolved: &ResolvedRequest,
+        discard_levels: u8,
+        decoded: &[(GeneralPart1Tile, Vec<(u16, Vec<u8>)>)],
+    ) -> Result<()> {
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(decoded.len().saturating_mul(resolved.outputs.len()))
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        for (tile, tile_samples) in decoded {
+            for (slot, (index, window)) in
+                resolved.outputs.iter().zip(&resolved.windows).enumerate()
+            {
+                let component = siz
+                    .components
+                    .get(usize::from(*index))
+                    .ok_or(CodestreamError::SizeOverflow)?;
+                let samples = tile_samples
+                    .iter()
+                    .find(|(decoded, _)| decoded == index)
+                    .map(|(_, samples)| samples.as_slice())
+                    .ok_or(CodestreamError::SizeOverflow)?;
+                let Some(placement) =
+                    window.placement(siz, tile.rect, component, discard_levels)?
+                else {
+                    if !samples.is_empty() {
+                        return Err(CodestreamError::SizeOverflow);
+                    }
+                    continue;
+                };
+                let (width, height) = window.dimensions()?;
+                let expected = u64::from(placement.width)
+                    .checked_mul(u64::from(placement.height))
+                    .and_then(|count| count.checked_mul(sample_bytes(component) as u64));
+                if u64::from(placement.x) + u64::from(placement.width) > width
+                    || u64::from(placement.y) + u64::from(placement.height) > height
+                    || expected != Some(samples.len() as u64)
+                {
+                    return Err(CodestreamError::SizeOverflow);
+                }
+                rows.push(TileRows {
+                    slot,
+                    placement,
+                    samples,
+                });
+            }
+        }
+        let mut target = self;
+        for tile_rows in &rows {
+            let index = resolved.outputs[tile_rows.slot];
+            let component = siz
+                .components
+                .get(usize::from(index))
+                .ok_or(CodestreamError::SizeOverflow)?;
+            let sample = sample_bytes(component);
+            for (position, selected) in resolved.selected.iter().enumerate() {
+                if *selected != index {
+                    continue;
+                }
+                match &mut target {
+                    Self::Planes(planes) => {
+                        let plane = planes
+                            .get_mut(position)
+                            .ok_or(CodestreamError::SizeOverflow)?;
+                        write_tile_rows(plane, sample, 0, sample, tile_rows)?;
+                    }
+                    Self::Interleaved { plane, pixel_bytes } => {
+                        let offset = position
+                            .checked_mul(sample)
+                            .ok_or(CodestreamError::SizeOverflow)?;
+                        write_tile_rows(plane, *pixel_bytes, offset, sample, tile_rows)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether `plane` has room for `plane.height` rows of `plane.width` units
+/// of `unit` bytes at its stride.
+fn plane_holds(plane: &GeneralPart1PlaneMut<'_>, unit: usize) -> bool {
+    let (Ok(width), Ok(height)) = (usize::try_from(plane.width), usize::try_from(plane.height))
+    else {
+        return false;
+    };
+    let Some(row) = width.checked_mul(unit) else {
+        return false;
+    };
+    plane.stride_bytes >= row
+        && height
+            .checked_sub(1)
+            .map_or(Some(0), |rows| {
+                rows.checked_mul(plane.stride_bytes)
+                    .and_then(|start| start.checked_add(row))
+            })
+            .is_some_and(|needed| needed <= plane.samples.len())
+}
+
+/// Write one tile-component's rows into `plane`, whose pixels are
+/// `pixel_bytes` wide, at byte `offset` within each pixel; `sample` is the
+/// packed sample size. Planar rows copy whole; interleaved rows scatter
+/// sample by sample.
+fn write_tile_rows(
+    plane: &mut GeneralPart1PlaneMut<'_>,
+    pixel_bytes: usize,
+    offset: usize,
+    sample: usize,
+    rows: &TileRows<'_>,
+) -> Result<()> {
+    let to_usize = |value: u32| usize::try_from(value).map_err(|_| CodestreamError::SizeOverflow);
+    let x = to_usize(rows.placement.x)?;
+    let y = to_usize(rows.placement.y)?;
+    let width = to_usize(rows.placement.width)?;
+    let row_bytes = width
+        .checked_mul(sample)
+        .ok_or(CodestreamError::SizeOverflow)?;
+    if row_bytes == 0 {
+        return Ok(());
+    }
+    let span = width
+        .checked_sub(1)
+        .and_then(|pixels| pixels.checked_mul(pixel_bytes))
+        .and_then(|start| start.checked_add(sample))
+        .ok_or(CodestreamError::SizeOverflow)?;
+    for (row, source) in rows.samples.chunks_exact(row_bytes).enumerate() {
+        let start = y
+            .checked_add(row)
+            .and_then(|line| line.checked_mul(plane.stride_bytes))
+            .and_then(|line| {
+                x.checked_mul(pixel_bytes)
+                    .and_then(|column| line.checked_add(column))
+            })
+            .and_then(|start| start.checked_add(offset))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let target = start
+            .checked_add(span)
+            .and_then(|end| plane.samples.get_mut(start..end))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        if pixel_bytes == sample {
+            target.copy_from_slice(source);
+        } else {
+            for (pixel, value) in target
+                .chunks_mut(pixel_bytes)
+                .zip(source.chunks_exact(sample))
+            {
+                pixel[..sample].copy_from_slice(value);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Decomposition levels Part 1 allows in COD and COC (A.6.1, Table A.15).
@@ -2185,10 +2576,7 @@ impl TileDecode<'_> {
             // no tile left returns its thread at once, so that the workers
             // still decoding may share their tiles' work on it.
             for started in 0..workers {
-                if !threads.spawn(scope, || {
-                    work();
-                    threads.release(1);
-                }) {
+                if !threads.spawn_returning(scope, work) {
                     threads.release(workers - started);
                     break;
                 }
@@ -3809,8 +4197,13 @@ type WindowSynthesis<T> =
 /// its storage would exceed [`window_storage_allowance`] of `plane`, or
 /// cannot be reserved. The caller then synthesises the whole plane. The
 /// storage lives in `storage`, the tile thread's workspace, which the next
-/// windowed tile-component reuses, so a decode holds at most one window's
-/// storage per tile thread, that of the largest window it has synthesised.
+/// windowed tile-component reuses. Each buffer of that storage grows to the
+/// largest that any window has needed of it, so windows of different shapes
+/// could together keep more than any one of them needs; storage that a
+/// synthesis leaves beyond the estimate of the largest window synthesised
+/// with the workspace is released. A tile thread therefore keeps at most
+/// that largest window's storage between windows, and holds at most twice it
+/// while synthesising one.
 fn synthesise_window<T: Pooled>(
     plane: &mut Vec<T>,
     stride: usize,
@@ -3822,16 +4215,18 @@ fn synthesise_window<T: Pooled>(
     if samples > window_storage_allowance(plane.len()) {
         return None;
     }
-    let (coefficients, workspace) = T::window(storage)?;
+    storage.largest_window_storage = storage.largest_window_storage.max(samples);
+    let largest = storage.largest_window_storage;
+    let (kept_coefficients, workspace) = T::window(storage)?;
     #[cfg(test)]
-    let fresh = coefficients.is_none() && workspace.retained_heap_bytes() == 0;
+    let fresh = kept_coefficients.is_none() && workspace.retained_heap_bytes() == 0;
     // Resetting zeroes every band, as a new plane starts.
-    if let Some(coefficients) = coefficients.as_mut() {
+    if let Some(coefficients) = kept_coefficients.as_mut() {
         coefficients.reset_for_plan(plan).ok()?;
     } else {
-        *coefficients = Some(transform::WindowCoefficientPlane::new(plan).ok()?);
+        *kept_coefficients = Some(transform::WindowCoefficientPlane::new(plan).ok()?);
     }
-    let coefficients = coefficients.as_mut()?;
+    let coefficients = kept_coefficients.as_mut()?;
     let bands = core::iter::once((0, transform::WindowSubband::LowLow)).chain(
         plan.levels.iter().flat_map(|level| {
             [
@@ -3853,17 +4248,37 @@ fn synthesise_window<T: Pooled>(
         return None;
     }
     // The storage a first synthesis holds is within the bound it was
-    // admitted by; kept storage may hold more, from a larger window.
+    // admitted by.
+    let unit = core::mem::size_of::<T>().max(1) as u64;
     #[cfg(test)]
     assert!(
         !fresh
-            || coefficients.sample_count().saturating_add(
-                workspace.retained_heap_bytes() / core::mem::size_of::<T>().max(1) as u64
-            ) <= samples,
+            || coefficients
+                .sample_count()
+                .saturating_add(workspace.retained_heap_bytes() / unit)
+                <= samples,
         "window storage exceeds its estimate"
     );
     plane.clear();
     plane.extend_from_slice(workspace.output());
+    let kept = coefficients
+        .retained_values()
+        .saturating_add(workspace.retained_heap_bytes() / unit);
+    if kept > largest {
+        *kept_coefficients = None;
+        *workspace = transform::WindowSynthesisWorkspace::default();
+    }
+    // Kept storage may hold more than this window needs, from a larger
+    // window, but no more than the largest window synthesised with it.
+    #[cfg(test)]
+    assert!(
+        kept_coefficients
+            .as_ref()
+            .map_or(0, transform::WindowCoefficientPlane::retained_values)
+            + workspace.retained_heap_bytes() / unit
+            <= largest,
+        "kept window storage exceeds the largest window's estimate"
+    );
     #[cfg(test)]
     WINDOWED_SYNTHESES.with(|count| count.set(count.get() + 1));
     Some(report)
@@ -8194,6 +8609,541 @@ mod tests {
             }
         }
         assert!(shared > 0);
+    }
+
+    /// At the built-in grain, without the test-only fine grain, a one-tile
+    /// image large enough to give each thread eight code-blocks and a level
+    /// 65,536 samples shares its code-blocks and synthesis levels among
+    /// threads, decodes every code-block the serial decode decodes, and
+    /// equals the serial decode.
+    #[test]
+    fn decodes_share_work_among_threads_at_the_built_in_grain() {
+        for irreversible in [false, true] {
+            let mut spec = base();
+            spec.width = 512;
+            spec.height = 512;
+            spec.irreversible = irreversible;
+            let bytes = encode(&spec, &components(&spec, &[(8, false)]));
+            let request = GeneralPart1Request::default();
+            let serial = decode_on_threads(&bytes, request, 1, false);
+            let threaded = decode_on_threads(&bytes, request, 3, false);
+            assert!(serial.result.as_ref().unwrap().is_some());
+            assert_eq!(threaded.result, serial.result);
+            assert_eq!(threaded.code_blocks, serial.code_blocks);
+            assert!(threaded.peak > 1 && threaded.peak <= 3);
+            assert!(threaded.shared_code_block_passes > 0);
+            assert!(threaded.shared_levels > 0);
+        }
+    }
+
+    /// Bytes after each row of a caller-owned test target.
+    const ROW_PADDING: usize = 3;
+
+    /// Every byte of a caller-owned test target before a decode.
+    const SENTINEL: u8 = 0x5a;
+
+    /// One plane of a caller-owned test target: width, height, row stride
+    /// and length in bytes.
+    type PlaneShape = (u32, u32, usize, usize);
+
+    /// Each selected position's window width, height and packed sample
+    /// bytes for `request` of `bytes`, in request order.
+    fn output_layout(bytes: &[u8], request: GeneralPart1Request<'_>) -> Vec<(u32, u32, usize)> {
+        let parsed = parse(bytes).unwrap();
+        let admission = plan_general_part1_codestream(bytes, &parsed).unwrap();
+        let resolved = resolve_request(&parsed, &admission.tiles, request).unwrap();
+        resolved
+            .selected
+            .iter()
+            .map(|index| {
+                let slot = resolved.outputs.binary_search(index).unwrap();
+                let (width, height) = resolved.windows[slot].dimensions().unwrap();
+                let component = &parsed.siz.components[usize::from(*index)];
+                (
+                    u32::try_from(width).unwrap(),
+                    u32::try_from(height).unwrap(),
+                    sample_bytes(component),
+                )
+            })
+            .collect()
+    }
+
+    /// Padded planes for `layout`, one per position, or one interleaved
+    /// plane of every position's samples when `interleaved` is true.
+    fn padded_shapes(layout: &[(u32, u32, usize)], interleaved: bool) -> Vec<PlaneShape> {
+        let shape = |width: u32, height: u32, unit: usize| {
+            let stride = width as usize * unit + ROW_PADDING;
+            (width, height, stride, stride * height as usize)
+        };
+        if interleaved {
+            let (width, height, unit) = layout[0];
+            vec![shape(width, height, unit * layout.len())]
+        } else {
+            layout
+                .iter()
+                .map(|(width, height, unit)| shape(*width, *height, *unit))
+                .collect()
+        }
+    }
+
+    /// Decode `request` of `bytes` into planes of `shapes`, filled with
+    /// [`SENTINEL`] first, under a target that describes the image as
+    /// `description` (width, height, precision, signedness); return the
+    /// result and the planes' bytes.
+    fn write_into(
+        bytes: &[u8],
+        request: GeneralPart1Request<'_>,
+        control: GeneralPart1Control<'_>,
+        description: (u32, u32, u8, bool),
+        shapes: &[PlaneShape],
+        interleaved: bool,
+    ) -> (Result<GeneralPart1Written>, Vec<Vec<u8>>) {
+        let parsed = parse(bytes).unwrap();
+        let admission = plan_general_part1_codestream(bytes, &parsed).unwrap();
+        let mut buffers = shapes
+            .iter()
+            .map(|(_, _, _, len)| vec![SENTINEL; *len])
+            .collect::<Vec<_>>();
+        let mut planes = buffers
+            .iter_mut()
+            .zip(shapes)
+            .map(
+                |(samples, (width, height, stride_bytes, _))| GeneralPart1PlaneMut {
+                    samples,
+                    stride_bytes: *stride_bytes,
+                    width: *width,
+                    height: *height,
+                },
+            )
+            .collect::<Vec<_>>();
+        let rows = if interleaved {
+            GeneralPart1Rows::Interleaved(planes.remove(0))
+        } else {
+            GeneralPart1Rows::Planes(&mut planes)
+        };
+        let (width, height, bits_per_sample, signed) = description;
+        let target = GeneralPart1Target {
+            width,
+            height,
+            bits_per_sample,
+            signed,
+            rows,
+        };
+        let result = decode_general_part1_controlled_into(
+            bytes, &parsed, &admission, request, control, target,
+        );
+        drop(planes);
+        (result, buffers)
+    }
+
+    /// The image description of `image`, as a target gives it.
+    fn description(image: &DecodedImage) -> (u32, u32, u8, bool) {
+        (
+            image.width,
+            image.height,
+            image.bits_per_sample,
+            image.signed,
+        )
+    }
+
+    /// Assert that `buffers`, written through planes of `shapes`, hold
+    /// `image`'s samples in their rows, interleaved into one plane when
+    /// `interleaved` is true, and that no byte between rows was written.
+    fn assert_rows(
+        buffers: &[Vec<u8>],
+        shapes: &[PlaneShape],
+        layout: &[(u32, u32, usize)],
+        image: &DecodedImage,
+        interleaved: bool,
+        context: &str,
+    ) {
+        for (plane, (buffer, (width, height, stride, _))) in buffers.iter().zip(shapes).enumerate()
+        {
+            for (row, bytes) in buffer.chunks(*stride).take(*height as usize).enumerate() {
+                let (written, padding) = bytes.split_at(*stride - ROW_PADDING);
+                assert!(padding.iter().all(|byte| *byte == SENTINEL), "{context}");
+                let expected = if interleaved {
+                    let mut pixels = Vec::new();
+                    for x in 0..*width as usize {
+                        for (component, (_, _, unit)) in image.components.iter().zip(layout) {
+                            let start = (row * *width as usize + x) * unit;
+                            pixels.extend_from_slice(&component.samples[start..start + unit]);
+                        }
+                    }
+                    pixels
+                } else {
+                    let length = written.len();
+                    image.components[plane].samples[row * length..(row + 1) * length].to_vec()
+                };
+                assert_eq!(written, expected, "{context} plane {plane} row {row}");
+            }
+        }
+    }
+
+    /// Images whose direct writes are compared with the owned decode: the
+    /// threading images, a component transform of 12-bit samples, and
+    /// subsampled components at odd origins across a tile grid.
+    fn direct_write_specs(style: u8) -> Vec<(SyntheticSpec, Vec<(u8, bool)>)> {
+        let mut specs = threading_specs(false, style);
+        specs.extend(threading_specs(true, style));
+        let mut subsampled = base();
+        subsampled.width = 45;
+        subsampled.height = 31;
+        subsampled.image_origin = (3, 5);
+        subsampled.tile_origin = (1, 2);
+        subsampled.tile_size = Some((16, 12));
+        subsampled.sampling = vec![(1, 1), (2, 1), (1, 3)];
+        specs.push((
+            with_style(&subsampled, style),
+            vec![(8, false), (12, true), (8, false)],
+        ));
+        specs
+    }
+
+    /// Requests compared for an image: whole,
+    /// reduced, a region, a reduced region, and reordered and repeated
+    /// components.
+    fn direct_write_requests(
+        image: ReferenceGridRect,
+        selections: &[Vec<u16>],
+    ) -> Vec<GeneralPart1Request<'_>> {
+        let region = ReferenceGridRect::new(
+            image.x0() + 5,
+            image.y0() + 3,
+            image.x1() - 9,
+            image.y1() - 4,
+        )
+        .unwrap();
+        let mut requests = Vec::new();
+        for (discard_levels, region) in [(0, None), (1, None), (0, Some(region)), (2, Some(region))]
+        {
+            for components in core::iter::once(None).chain(
+                selections
+                    .iter()
+                    .map(|selection| Some(selection.as_slice())),
+            ) {
+                requests.push(GeneralPart1Request {
+                    components,
+                    discard_levels,
+                    region,
+                    ..GeneralPart1Request::default()
+                });
+            }
+        }
+        requests
+    }
+
+    /// A decode into caller-owned rows writes, planar or interleaved, the
+    /// owned decode's samples byte for byte, at every thread count, for
+    /// classic and HT code-blocks, both wavelets, samples above 16 bits,
+    /// tiled and subsampled images, regions, reductions and reordered or
+    /// repeated components; it reports the owned decode's work, writes no
+    /// byte between rows, and refuses what the owned decode refuses
+    /// without writing.
+    #[test]
+    fn direct_writes_equal_owned_decodes() {
+        let (mut planar, mut interleaved_writes) = (0, 0);
+        for style in [0, HT] {
+            for (spec, formats) in direct_write_specs(style) {
+                let bytes = encode(&spec, &components(&spec, &formats));
+                let parsed = parse(&bytes).unwrap();
+                let admission = plan_general_part1_codestream(&bytes, &parsed).unwrap();
+                let image = parsed.siz.image_reference_rect().unwrap();
+                let count = u16::try_from(formats.len()).unwrap();
+                let selections = if count > 1 {
+                    vec![vec![count - 1, 0], vec![0, count - 1, 0]]
+                } else {
+                    vec![vec![0, 0]]
+                };
+                for request in direct_write_requests(image, &selections) {
+                    let owned = decode_admitted_controlled(
+                        &bytes,
+                        &parsed,
+                        &admission.tiles,
+                        request,
+                        TilePayloads::Input,
+                        GeneralPart1Control::default(),
+                        None,
+                    );
+                    let Ok(Some((expected, work))) = owned else {
+                        // A refused request writes nothing and refuses alike.
+                        let layout = output_layout(&bytes, request);
+                        let shapes = padded_shapes(&layout, false);
+                        let (result, buffers) = write_into(
+                            &bytes,
+                            request,
+                            GeneralPart1Control::default(),
+                            (0, 0, 0, false),
+                            &shapes,
+                            false,
+                        );
+                        assert_eq!(result.err(), owned.err(), "{request:?}");
+                        assert!(buffers.iter().flatten().all(|byte| *byte == SENTINEL));
+                        continue;
+                    };
+                    let layout = output_layout(&bytes, request);
+                    let uniform = layout.iter().all(|shape| *shape == layout[0]);
+                    for threads in [1, 3, 8] {
+                        let control = GeneralPart1Control::default().with_threads(threads);
+                        for interleaved in [false, true] {
+                            if interleaved && !uniform {
+                                continue;
+                            }
+                            let context =
+                                alloc::format!("{threads} {interleaved} {request:?} {spec:?}");
+                            let shapes = padded_shapes(&layout, interleaved);
+                            let (result, buffers) = write_into(
+                                &bytes,
+                                request,
+                                control,
+                                description(&expected),
+                                &shapes,
+                                interleaved,
+                            );
+                            assert_eq!(result, Ok(GeneralPart1Written::Written(work)), "{context}");
+                            assert_rows(
+                                &buffers,
+                                &shapes,
+                                &layout,
+                                &expected,
+                                interleaved,
+                                &context,
+                            );
+                            if interleaved {
+                                interleaved_writes += 1;
+                            } else {
+                                planar += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            planar > 100 && interleaved_writes > 50,
+            "{planar} {interleaved_writes}"
+        );
+    }
+
+    /// A target that does not hold the output exactly as the owned decode
+    /// describes it is reported before any code-block is decoded, and
+    /// nothing is written to it.
+    #[test]
+    fn mismatched_targets_are_reported_before_decoding() {
+        let (spec, formats) = direct_write_specs(0).pop().unwrap();
+        let bytes = encode(&spec, &components(&spec, &formats));
+        let request = GeneralPart1Request::default();
+        let expected = decode_on_threads(&bytes, request, 1, false)
+            .result
+            .unwrap()
+            .unwrap();
+        let layout = output_layout(&bytes, request);
+        let (width, height, bits, signed) = description(&expected);
+        let planes = padded_shapes(&layout, false);
+        let mut cases: Vec<(&str, (u32, u32, u8, bool), Vec<PlaneShape>, bool)> = vec![
+            (
+                "width",
+                (width + 1, height, bits, signed),
+                planes.clone(),
+                false,
+            ),
+            (
+                "height",
+                (width, height - 1, bits, signed),
+                planes.clone(),
+                false,
+            ),
+            (
+                "precision",
+                (width, height, bits + 1, signed),
+                planes.clone(),
+                false,
+            ),
+            (
+                "signedness",
+                (width, height, bits, !signed),
+                planes.clone(),
+                false,
+            ),
+            (
+                "plane count",
+                (width, height, bits, signed),
+                planes[..2].to_vec(),
+                false,
+            ),
+            // Subsampled components of different sizes cannot interleave.
+            (
+                "interleaved",
+                (width, height, bits, signed),
+                padded_shapes(&layout, true),
+                true,
+            ),
+        ];
+        for plane in 0..planes.len() {
+            let (plane_width, plane_height, stride, len) = planes[plane];
+            let unit = layout[plane].2;
+            for (what, shape) in [
+                ("plane width", (plane_width - 1, plane_height, stride, len)),
+                (
+                    "plane height",
+                    (plane_width, plane_height + 1, stride, len + stride),
+                ),
+                (
+                    "short",
+                    (plane_width, plane_height, stride, len - ROW_PADDING - 1),
+                ),
+                (
+                    "stride",
+                    (
+                        plane_width,
+                        plane_height,
+                        plane_width as usize * unit - 1,
+                        len,
+                    ),
+                ),
+            ] {
+                let mut shapes = planes.clone();
+                shapes[plane] = shape;
+                cases.push((what, (width, height, bits, signed), shapes, false));
+            }
+        }
+        for (what, description, shapes, interleaved) in cases {
+            DECODED_CODE_BLOCKS.with(|blocks| blocks.set(0));
+            let (result, buffers) = write_into(
+                &bytes,
+                request,
+                GeneralPart1Control::default(),
+                description,
+                &shapes,
+                interleaved,
+            );
+            assert_eq!(result, Ok(GeneralPart1Written::Mismatched), "{what}");
+            assert_eq!(DECODED_CODE_BLOCKS.with(core::cell::Cell::get), 0, "{what}");
+            assert!(
+                buffers.iter().flatten().all(|byte| *byte == SENTINEL),
+                "{what}"
+            );
+        }
+        // The exact target with its final padding left off still holds
+        // every row.
+        let mut shapes = planes;
+        for shape in &mut shapes {
+            shape.3 -= ROW_PADDING;
+        }
+        let (result, buffers) = write_into(
+            &bytes,
+            request,
+            GeneralPart1Control::default(),
+            description(&expected),
+            &shapes,
+            false,
+        );
+        assert!(matches!(result, Ok(GeneralPart1Written::Written(_))));
+        let mut padded = buffers.clone();
+        for buffer in &mut padded {
+            buffer.extend_from_slice(&[SENTINEL; ROW_PADDING]);
+        }
+        let padded_shapes = shapes
+            .iter()
+            .map(|(width, height, stride, len)| (*width, *height, *stride, len + ROW_PADDING))
+            .collect::<Vec<_>>();
+        assert_rows(
+            &padded,
+            &padded_shapes,
+            &layout,
+            &expected,
+            false,
+            "unpadded end",
+        );
+    }
+
+    /// A decode into caller-owned rows that stops or fails writes nothing:
+    /// a set stop flag reports the stop, and damaged tile data gives the
+    /// owned decode's error at every thread count, or its samples where the
+    /// owned decode succeeds.
+    #[test]
+    fn stopped_and_failed_direct_writes_leave_the_target_unchanged() {
+        let mut failures = 0;
+        for style in [0, HT] {
+            for (spec, formats) in [
+                threading_specs(false, style).swap_remove(2),
+                threading_specs(true, style).swap_remove(0),
+            ] {
+                let bytes = encode(&spec, &components(&spec, &formats));
+                let request = GeneralPart1Request::default();
+                let expected = decode_on_threads(&bytes, request, 1, false)
+                    .result
+                    .unwrap()
+                    .unwrap();
+                let layout = output_layout(&bytes, request);
+                let shapes = padded_shapes(&layout, false);
+                let stop = AtomicBool::new(true);
+                for threads in [1, 3] {
+                    let control = GeneralPart1Control {
+                        stop: Some(&stop),
+                        ..GeneralPart1Control::default().with_threads(threads)
+                    };
+                    let (result, buffers) = write_into(
+                        &bytes,
+                        request,
+                        control,
+                        description(&expected),
+                        &shapes,
+                        false,
+                    );
+                    assert_eq!(result, Ok(GeneralPart1Written::Stopped));
+                    assert!(buffers.iter().flatten().all(|byte| *byte == SENTINEL));
+                }
+                let start = bytes
+                    .windows(2)
+                    .position(|marker| marker == [0xff, 0x93])
+                    .unwrap()
+                    + 2;
+                for position in (start..bytes.len() - 2).step_by(37) {
+                    let mut damaged = bytes.clone();
+                    damaged[position] ^= 0x5a;
+                    // Damage to a later tile-part header refuses admission.
+                    let admitted = parse(&damaged).is_ok_and(|parsed| {
+                        plan_general_part1_codestream(&damaged, &parsed).is_ok()
+                    });
+                    if !admitted {
+                        continue;
+                    }
+                    let serial = decode_on_threads(&damaged, request, 1, false).result;
+                    for threads in [1, 3, 8] {
+                        let context = alloc::format!("byte {position}, {threads} threads");
+                        let control = GeneralPart1Control::default().with_threads(threads);
+                        let (result, buffers) = write_into(
+                            &damaged,
+                            request,
+                            control,
+                            description(&expected),
+                            &shapes,
+                            false,
+                        );
+                        match &serial {
+                            Err(error) => {
+                                assert_eq!(result.as_ref().err(), Some(error), "{context}");
+                                assert!(
+                                    buffers.iter().flatten().all(|byte| *byte == SENTINEL),
+                                    "{context}"
+                                );
+                                failures += 1;
+                            }
+                            Ok(Some(image)) => {
+                                assert!(
+                                    matches!(result, Ok(GeneralPart1Written::Written(_))),
+                                    "{context}"
+                                );
+                                assert_rows(&buffers, &shapes, &layout, image, false, &context);
+                            }
+                            Ok(None) => unreachable!(),
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures > 0);
     }
 
     /// A decode that shares its work among threads fails exactly as the

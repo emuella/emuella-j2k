@@ -9,7 +9,7 @@
 use super::*;
 use general_part1::{
     GeneralPart1Control, SourceReuse, TilePayloads, decode_admitted_controlled,
-    general_part1_request_tiles,
+    decode_admitted_controlled_into, general_part1_request_tiles,
 };
 
 /// A raw codestream behind a positioned source, opened once for the general
@@ -146,6 +146,32 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
             },
             control,
             Some(&self.reuse),
+        )
+    }
+
+    /// Decode `request` as [`Self::decode_with_work`] does and write its
+    /// samples straight into `target`, as
+    /// [`crate::decode_general_part1_controlled_into`] describes: the target
+    /// is checked before any tile is decoded and written only after every
+    /// needed tile has decoded.
+    pub fn decode_into_with_work(
+        &self,
+        request: GeneralPart1Request<'_>,
+        control: GeneralPart1Control<'_>,
+        target: GeneralPart1Target<'_, '_>,
+    ) -> Result<GeneralPart1Written> {
+        decode_admitted_controlled_into(
+            &self.header_bytes,
+            &self.codestream,
+            self.admission.admitted_tiles(),
+            request,
+            TilePayloads::Source {
+                source: &self.source,
+                spans: &self.payload_spans,
+            },
+            control,
+            Some(&self.reuse),
+            target,
         )
     }
 

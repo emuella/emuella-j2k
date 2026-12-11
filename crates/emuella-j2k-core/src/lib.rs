@@ -6974,7 +6974,9 @@ pub struct DecodeLimits {
     /// working sets of distinct needed tiles, whose sum the general path
     /// bounds for every request before decoding, and a thread sharing a
     /// tile's work adds only one code-block's scratch or two synthesis lines.
-    /// Other routes, and builds without the `std` feature, decode serially.
+    /// A column pass shared among threads adds references to its level's
+    /// rows, at most a sixteenth of that level's bytes. Other routes, and
+    /// builds without the `std` feature, decode serially.
     pub max_threads: usize,
 }
 
@@ -8591,36 +8593,68 @@ type DecodeStart = ();
 
 /// The established full-decode routes, in order, ending with the general
 /// Part 1 component path.
-#[cfg_attr(not(feature = "std"), allow(unused_mut, unused_variables))]
 fn decode_established_routes(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: &mut GeneralPart1Inspection,
+    timings: Option<&mut NativeDecodeTimings>,
+    start: DecodeStart,
+) -> Result<(Image, DecodeRoute)> {
+    match decode_profile_routes(input, metadata, options, general, timings, start)? {
+        Some(routed) => Ok(routed),
+        None => decode_general_route(input, metadata, options, general),
+    }
+}
+
+/// The established full-decode routes before the general Part 1 component
+/// path, or `None` when every one of them declines the request.
+#[cfg_attr(not(feature = "std"), allow(unused_mut, unused_variables))]
+fn decode_profile_routes(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
     general: &mut GeneralPart1Inspection,
     mut timings: Option<&mut NativeDecodeTimings>,
     start: DecodeStart,
-) -> Result<(Image, DecodeRoute)> {
+) -> Result<Option<(Image, DecodeRoute)>> {
     jp2_presentation::hand_off_to_general_presentation(input, metadata, options)?;
     reject_unsupported_rendered_projection(input, metadata, options)?;
     reject_unsupported_part1_rendered_sampling(input, metadata, options)?;
     #[cfg(feature = "std")]
     if let Some(routed) = decode_algorithmic_htj2k(input, metadata, options, general)? {
-        return Ok(routed);
+        return Ok(Some(routed));
     }
     if let Some(image) = part1_component_zero::decode(input, metadata, options)? {
-        return Ok((image, DecodeRoute::GeneralPart1DomainAdapter));
+        return Ok(Some((image, DecodeRoute::GeneralPart1DomainAdapter)));
     }
     #[cfg(feature = "std")]
     if let (Some(timings), Some(start)) = (timings.as_deref_mut(), start) {
         timings.core_preparation_ns = start.elapsed().as_nanos();
     }
     if let Some(image) = decode_owned_baseline(input, metadata, options, timings)? {
-        return Ok((image, DecodeRoute::OwnedBaseline));
+        return Ok(Some((image, DecodeRoute::OwnedBaseline)));
     }
+    Ok(None)
+}
+
+/// The last established full-decode route: the general Part 1 component
+/// path, or the refusal that ends the routes.
+fn decode_general_route(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: &mut GeneralPart1Inspection,
+) -> Result<(Image, DecodeRoute)> {
     if let Some(image) = decode_general_part1(input, metadata, options, general)? {
         return Ok((image, DecodeRoute::GeneralPart1));
     }
+    general_route_refusal(metadata, options)
+}
 
+/// The refusal that ends the established routes when the general Part 1
+/// path does not serve a request either.
+fn general_route_refusal<T>(metadata: &Metadata, options: &DecodeOptions) -> Result<T> {
     require_supported_metadata(metadata)?;
     Err(native_decode_unsupported(metadata, options))
 }
@@ -8638,37 +8672,251 @@ fn decode_general_part1(
     options: &DecodeOptions,
     general: &mut GeneralPart1Inspection,
 ) -> Result<Option<Image>> {
-    if options.mode != DecodeMode::Components {
+    let Some(full) = GeneralPart1Full::resolve(input, metadata, options, general)? else {
         return Ok(None);
+    };
+    full.decode(options).map(Some)
+}
+
+/// [`decode_general_part1`] into a caller-owned `target` that the caller has
+/// validated against the request's description. The samples go straight
+/// into the target's rows (see [`decode_general_part1_rows`]); a request
+/// whose output the target does not hold exactly as the owned image would
+/// describe it decodes through that image and is copied as before, keeping
+/// that decode's outcome. Returns `false`, having decoded and written
+/// nothing, when the general path does not serve the request.
+fn decode_general_part1_into(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: &mut GeneralPart1Inspection,
+    target: &mut ImageViewMut<'_>,
+) -> Result<bool> {
+    let Some(full) = GeneralPart1Full::resolve(input, metadata, options, general)? else {
+        return Ok(false);
+    };
+    // The owned decode describes its components after decoding; a
+    // description that fails here leaves the request to that decode, so
+    // that its errors keep their order.
+    if let Ok(component_info) =
+        part1_component_info(full.codestream_bytes, &options.requested_components, None)
+        && decode_general_part1_rows(
+            target,
+            &component_info,
+            &options.requested_components,
+            |rows| {
+                codestream::decode_general_part1_controlled_into(
+                    full.codestream_bytes,
+                    &full.parsed,
+                    &full.admission,
+                    full.request(options),
+                    general_part1_control(&options.limits, None),
+                    rows,
+                )
+            },
+        )?
+        .is_some()
+    {
+        return Ok(true);
     }
-    let Some(codestream_bytes) = general_part1_codestream(input, metadata, general)? else {
-        return Ok(None);
-    };
-    // Inspection, which every decode runs first, usually resolved the
-    // admission already; the decode then reuses its parse and admission.
-    let general = core::mem::replace(general, GeneralPart1Inspection::NotAttempted);
-    let Some((parsed, admission)) = general.into_admitted(codestream_bytes)? else {
-        return Ok(None);
-    };
-    let indices =
-        requested_codestream_component_indices(input, metadata, &options.requested_components)?;
-    let decoded = codestream::decode_general_part1_controlled(
-        codestream_bytes,
-        &parsed,
-        &admission,
+    let decoded = full.decode(options)?;
+    if matches!(target, ImageViewMut::Planar { .. }) {
+        copy_native_component_image_into_target(&decoded, target)?;
+    } else {
+        copy_image_into_target(&decoded, target)?;
+    }
+    Ok(true)
+}
+
+/// A full-image general Part 1 component request: its codestream, the parse
+/// and admission inspection resolved, and the selected component indices.
+struct GeneralPart1Full<'a> {
+    codestream_bytes: &'a [u8],
+    parsed: codestream::Codestream,
+    admission: codestream::GeneralPart1Admission,
+    indices: Vec<u16>,
+}
+
+impl<'a> GeneralPart1Full<'a> {
+    /// The request of `options`, or `None` when the general path does not
+    /// serve it.
+    fn resolve(
+        input: &'a [u8],
+        metadata: &Metadata,
+        options: &DecodeOptions,
+        general: &mut GeneralPart1Inspection,
+    ) -> Result<Option<Self>> {
+        if options.mode != DecodeMode::Components {
+            return Ok(None);
+        }
+        let Some(codestream_bytes) = general_part1_codestream(input, metadata, general)? else {
+            return Ok(None);
+        };
+        // Inspection, which every decode runs first, usually resolved the
+        // admission already; the decode then reuses its parse and admission.
+        let general = core::mem::replace(general, GeneralPart1Inspection::NotAttempted);
+        let Some((parsed, admission)) = general.into_admitted(codestream_bytes)? else {
+            return Ok(None);
+        };
+        let indices =
+            requested_codestream_component_indices(input, metadata, &options.requested_components)?;
+        Ok(Some(Self {
+            codestream_bytes,
+            parsed,
+            admission,
+            indices,
+        }))
+    }
+
+    fn request(&self, options: &DecodeOptions) -> codestream::GeneralPart1Request<'_> {
         codestream::GeneralPart1Request {
-            components: Some(&indices),
+            components: Some(&self.indices),
             max_layers: options.max_quality_layers,
             ..codestream::GeneralPart1Request::default()
-        },
-        codestream::GeneralPart1Control::default().with_threads(options.limits.decode_threads()),
-    )
-    .map_err(map_codestream_error)?
-    .ok_or(J2kError::Cancelled)?;
-    let component_info =
-        part1_component_info(codestream_bytes, &options.requested_components, None)?;
-    decoded_baseline_to_image_with_component_info_impl(decoded, options, Some(component_info), None)
-        .map(Some)
+        }
+    }
+
+    /// The owned image of the request.
+    fn decode(&self, options: &DecodeOptions) -> Result<Image> {
+        let decoded = codestream::decode_general_part1_controlled(
+            self.codestream_bytes,
+            &self.parsed,
+            &self.admission,
+            self.request(options),
+            general_part1_control(&options.limits, None),
+        )
+        .map_err(map_codestream_error)?
+        .ok_or(J2kError::Cancelled)?;
+        let component_info =
+            part1_component_info(self.codestream_bytes, &options.requested_components, None)?;
+        decoded_baseline_to_image_with_component_info_impl(
+            decoded,
+            options,
+            Some(component_info),
+            None,
+        )
+    }
+}
+
+/// The control of a general Part 1 decode under `limits`, stopped by `stop`.
+fn general_part1_control<'a>(
+    limits: &DecodeLimits,
+    stop: Option<&'a AtomicBool>,
+) -> codestream::GeneralPart1Control<'a> {
+    let control = codestream::GeneralPart1Control::default().with_threads(limits.decode_threads());
+    match stop {
+        Some(stop) => control.with_stop(stop),
+        None => control,
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// Requests that [`decode_general_part1_rows`] wrote straight into a
+    /// caller's rows, so that tests confirm the direct path served them.
+    static DIRECT_GENERAL_PART1_WRITES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Decode a general Part 1 request with `decode` straight into the rows of
+/// `target`, as [`codestream::decode_general_part1_controlled_into`]
+/// describes, when the owned decode would describe its output as `target`'s
+/// own description and `component_info`, which the caller has validated
+/// `target` against. The target is written only after every needed tile has
+/// decoded, so a failed or cancelled request leaves it unchanged.
+///
+/// Returns `None`, having decoded and written nothing, when the owned decode
+/// would describe the output otherwise, or would refuse it after decoding:
+/// the caller then decodes through the owned image as before, which keeps
+/// that decode's output or refusal. `requested` is the selection whose color
+/// model the owned image reports.
+fn decode_general_part1_rows(
+    target: &mut ImageViewMut<'_>,
+    component_info: &[ComponentInfo],
+    requested: &ComponentSelection,
+    decode: impl FnOnce(
+        codestream::GeneralPart1Target<'_, '_>,
+    ) -> codestream::Result<codestream::GeneralPart1Written>,
+) -> Result<Option<codestream::GeneralPart1Work>> {
+    let info = match target {
+        ImageViewMut::Planar { info, .. } | ImageViewMut::Interleaved { info, .. } => *info,
+    };
+    // What the owned image would report: one descriptor per output
+    // component and the color model of the selection.
+    if component_info.len() != usize::from(info.components)
+        || component_decode_color_model(requested, info.components) != info.color_model
+    {
+        return Ok(None);
+    }
+    let mut planes = Vec::new();
+    let rows = match target {
+        ImageViewMut::Planar {
+            planes: target_planes,
+            ..
+        } => {
+            if target_planes.len() != component_info.len()
+                || target_planes
+                    .iter()
+                    .zip(component_info)
+                    .any(|(plane, component)| {
+                        plane.width != component.width
+                            || plane.height != component.height
+                            || plane.sample_format != component.sample_format
+                    })
+            {
+                return Ok(None);
+            }
+            planes
+                .try_reserve_exact(target_planes.len())
+                .map_err(|_| sample_size_overflow())?;
+            for plane in target_planes.iter_mut() {
+                planes.push(codestream::GeneralPart1PlaneMut {
+                    samples: &mut *plane.samples,
+                    stride_bytes: plane.stride_bytes,
+                    width: plane.width,
+                    height: plane.height,
+                });
+            }
+            codestream::GeneralPart1Rows::Planes(&mut planes)
+        }
+        ImageViewMut::Interleaved {
+            samples,
+            stride_bytes,
+            ..
+        } => {
+            // The owned image refuses interleaved components that differ
+            // from its description.
+            if component_info.iter().any(|component| {
+                component.width != info.width
+                    || component.height != info.height
+                    || component.sample_format != info.sample_format
+            }) {
+                return Ok(None);
+            }
+            codestream::GeneralPart1Rows::Interleaved(codestream::GeneralPart1PlaneMut {
+                samples,
+                stride_bytes: *stride_bytes,
+                width: info.width,
+                height: info.height,
+            })
+        }
+    };
+    let written = decode(codestream::GeneralPart1Target {
+        width: info.width,
+        height: info.height,
+        bits_per_sample: info.sample_format.bits_per_sample,
+        signed: info.sample_format.signed,
+        rows,
+    })
+    .map_err(map_codestream_error)?;
+    match written {
+        codestream::GeneralPart1Written::Written(work) => {
+            #[cfg(all(test, feature = "std"))]
+            DIRECT_GENERAL_PART1_WRITES.with(|writes| writes.set(writes.get() + 1));
+            Ok(Some(work))
+        }
+        codestream::GeneralPart1Written::Stopped => Err(J2kError::Cancelled),
+        codestream::GeneralPart1Written::Mismatched => Ok(None),
+    }
 }
 
 fn general_part1_component_decode_is_available(
@@ -10798,8 +11046,12 @@ fn decoded_sample_format(decoded: &codestream::DecodedImage) -> Result<SampleFor
 ///
 /// Supported non-MCT Part 1 component requests write selected planar samples
 /// directly into the provided rows, including padded strides, without first
-/// allocating a second full output image. Other profiles remain conservative
-/// caller-owned-buffer adapters over [`decode`].
+/// allocating a second full output image. Component requests that the
+/// general Part 1 path serves keep each tile's samples until every needed
+/// tile has decoded and then write them straight into the provided rows,
+/// planar or interleaved, so a failed request leaves the target unchanged.
+/// Other profiles remain conservative caller-owned-buffer adapters over
+/// [`decode`].
 /// The bounded independent U8 plane profile described in `docs/native-planes.md`
 /// and eight-component full decode always finish in private storage before
 /// publishing any caller samples. See `docs/native-eight-components.md`.
@@ -10940,14 +11192,13 @@ pub fn decode_into_with_workspace(
         validate_decode_target(&expected_info, target)?;
     }
     if general_fallback {
-        let decoded = decode_general_part1(input, &metadata, &owned_options, &mut general)?
-            .ok_or_else(|| J2kError::InternalInvariant {
-                message: "the general Part 1 path refused an admitted request".into(),
-            })?;
-        return if general_planes {
-            copy_native_component_image_into_target(&decoded, target)
+        return if decode_general_part1_into(input, &metadata, &owned_options, &mut general, target)?
+        {
+            Ok(())
         } else {
-            copy_image_into_target(&decoded, target)
+            Err(J2kError::InternalInvariant {
+                message: "the general Part 1 path refused an admitted request".into(),
+            })
         };
     }
     if decode_part1_components_into_direct(input, &metadata, target, &owned_options, workspace)? {
@@ -10958,14 +11209,34 @@ pub fn decode_into_with_workspace(
     #[cfg(not(feature = "std"))]
     let start = ();
     let native_htj2k = htj2k_kept_on_native_routes(&metadata, &general);
-    let (decoded, route) = match decode_established_routes(
-        input,
-        &metadata,
-        &owned_options,
-        &mut general,
-        None,
-        start,
-    ) {
+    let routed =
+        match decode_profile_routes(input, &metadata, &owned_options, &mut general, None, start) {
+            Ok(Some(routed)) => Ok(routed),
+            // The general Part 1 path writes straight into the target where the
+            // request reaches it: a planar target that it was predicted to
+            // serve, whose planes follow its descriptors, or an interleaved
+            // one. A raw HTJ2K request kept on the native routes keeps its
+            // fallback below.
+            Ok(None)
+                if !native_htj2k
+                    && (general_planes || matches!(target, ImageViewMut::Interleaved { .. })) =>
+            {
+                return if decode_general_part1_into(
+                    input,
+                    &metadata,
+                    &owned_options,
+                    &mut general,
+                    target,
+                )? {
+                    Ok(())
+                } else {
+                    general_route_refusal(&metadata, &owned_options)
+                };
+            }
+            Ok(None) => decode_general_route(input, &metadata, &owned_options, &mut general),
+            Err(refusal) => Err(refusal),
+        };
+    let (decoded, route) = match routed {
         // A native HTJ2K route that described the request but refused
         // its decode leaves it to the general path, as the full decode
         // does; the copy checks the target against the general image.
@@ -10980,12 +11251,16 @@ pub fn decode_into_with_workspace(
             else {
                 return Err(refusal);
             };
-            let decoded = decode_general_part1(input, &metadata, &owned_options, &mut admitted)?
-                .ok_or(refusal)?;
-            return if matches!(target, ImageViewMut::Planar { .. }) {
-                copy_native_component_image_into_target(&decoded, target)
+            return if decode_general_part1_into(
+                input,
+                &metadata,
+                &owned_options,
+                &mut admitted,
+                target,
+            )? {
+                Ok(())
             } else {
-                copy_image_into_target(&decoded, target)
+                Err(refusal)
             };
         }
         result => result?,
@@ -11978,7 +12253,7 @@ fn decode_general_part1_plan(
         &plan.codestream,
         &plan.admission,
         plan.request(),
-        codestream::GeneralPart1Control::default().with_threads(options.limits.decode_threads()),
+        general_part1_control(&options.limits, None),
     )
     .map_err(map_codestream_error)?
     .ok_or(J2kError::Cancelled)?;
@@ -13934,9 +14209,9 @@ impl<S: codestream::source::CodestreamSource> Part1SourceIndex<S> {
 /// serves a raw codestream through the general path, the two agree.
 ///
 /// The decoder is `Send` and `Sync` when its source is, so requests may run
-/// concurrently. [`DecodeLimits::max_threads`] lets one request decode tiles,
-/// code-blocks and synthesis in parallel, and the `_with_stop` methods take a stop flag that cancels a
-/// request with [`J2kError::Cancelled`].
+/// concurrently. [`DecodeLimits::max_threads`] lets one request decode
+/// tiles, code-blocks and synthesis in parallel, and the `_with_stop` methods
+/// take a stop flag that cancels a request with [`J2kError::Cancelled`].
 ///
 /// Requests share what the decoder learns and allocates. A decoded tile's
 /// coding styles, precinct topology and code-block ranges are kept as its
@@ -14041,7 +14316,10 @@ impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
     }
 
     /// Decode `options` into a caller-owned target, which must match
-    /// [`Self::info`] or, when planar, [`Self::component_info`].
+    /// [`Self::info`] or, when planar, [`Self::component_info`]. Each tile's
+    /// samples are kept until every needed tile has decoded and then written
+    /// straight into the target's rows, so a failed request leaves the
+    /// target unchanged.
     pub fn decode_into(
         &self,
         options: &PartialDecodeOptions,
@@ -14131,14 +14409,9 @@ impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
         options: &PartialDecodeOptions,
         stop: Option<&AtomicBool>,
     ) -> Result<(Image, Part1DecodeWork)> {
-        let mut control = codestream::GeneralPart1Control::default()
-            .with_threads(options.limits.decode_threads());
-        if let Some(stop) = stop {
-            control = control.with_stop(stop);
-        }
         let (decoded, work) = self
             .0
-            .decode_with_work(plan.request(), control)
+            .decode_with_work(plan.request(), general_part1_control(&options.limits, stop))
             .map_err(map_codestream_error)?
             .ok_or(J2kError::Cancelled)?;
         Ok((
@@ -14159,6 +14432,17 @@ impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
             validate_decode_target_components(&plan.info, &plan.component_info, target)?;
         } else {
             validate_decode_target(&plan.info, target)?;
+        }
+        if let Some(work) =
+            decode_general_part1_rows(target, &plan.component_info, &options.components, |rows| {
+                self.0.decode_into_with_work(
+                    plan.request(),
+                    general_part1_control(&options.limits, stop),
+                    rows,
+                )
+            })?
+        {
+            return Ok(Part1DecodeWork::from_general_part1(&work));
         }
         let (image, work) = self.decode_plan(plan, options, stop)?;
         if planar {
@@ -14528,6 +14812,21 @@ fn decode_general_part1_partial_into(
     }
     if let Some(image) = decode_partial_established_route(input, &metadata, options)? {
         return copy_image_into_target(&image, target);
+    }
+    let codestream_bytes = planned_general_part1_codestream(input, &metadata)?;
+    if decode_general_part1_rows(target, &plan.component_info, &options.components, |rows| {
+        codestream::decode_general_part1_controlled_into(
+            codestream_bytes,
+            &plan.codestream,
+            &plan.admission,
+            plan.request(),
+            general_part1_control(&options.limits, None),
+            rows,
+        )
+    })?
+    .is_some()
+    {
+        return Ok(());
     }
     let decoded = decode_general_part1_plan(input, &metadata, plan, options)?;
     if planar {
@@ -27328,6 +27627,260 @@ mod source_decoder_tests {
                 assert_eq!(decode(&bytes, &threaded), serial);
             }
         }
+    }
+
+    /// A source decoder reports the same work for a request on one thread
+    /// and on three.
+    #[test]
+    fn source_request_work_is_equal_at_one_and_three_threads() {
+        let mut compared = 0;
+        for (bytes, count) in inputs() {
+            let decoder = opened(&bytes);
+            for options in requests(count) {
+                let serial = decoder.decode_with_work(&options, None);
+                let threaded = decoder.decode_with_work(&threaded(&options, 3), None);
+                assert_eq!(threaded, serial, "{options:?}");
+                compared += usize::from(serial.is_ok());
+            }
+        }
+        assert!(compared >= 30, "{compared}");
+    }
+
+    /// Bytes after each row of a caller-owned test target.
+    const ROW_PADDING: usize = 3;
+
+    /// Every byte of a caller-owned test target before a decode.
+    const SENTINEL: u8 = 0x5a;
+
+    /// A decode's result, each target plane's bytes, and each plane's row
+    /// bytes and stride.
+    type PaddedDecode = (Result<()>, Vec<Vec<u8>>, Vec<(usize, usize)>);
+
+    /// A caller-owned decode entry point under test.
+    type IntoTarget<'a> = &'a dyn Fn(&mut ImageViewMut<'_>) -> Result<()>;
+
+    /// Decode with `decode` into a target shaped as `shape`'s output, with
+    /// [`ROW_PADDING`] bytes after each row and every byte first set to
+    /// [`SENTINEL`]. Returns the result, each plane's bytes, and each plane's
+    /// row bytes and stride.
+    fn padded_decode(
+        shape: &Image,
+        decode: impl FnOnce(&mut ImageViewMut<'_>) -> Result<()>,
+    ) -> PaddedDecode {
+        let rows = match &shape.data {
+            ImageData::Planes(_) => shape
+                .component_info
+                .iter()
+                .map(|component| {
+                    (
+                        component.width as usize * component.sample_format.bytes_per_sample(),
+                        component.height as usize,
+                    )
+                })
+                .collect::<Vec<_>>(),
+            ImageData::Interleaved(_) => vec![(
+                shape.info.width as usize
+                    * usize::from(shape.info.components)
+                    * shape.info.sample_format.bytes_per_sample(),
+                shape.info.height as usize,
+            )],
+        };
+        let mut buffers = rows
+            .iter()
+            .map(|(row, height)| vec![SENTINEL; (row + ROW_PADDING) * height])
+            .collect::<Vec<_>>();
+        let result = match &shape.data {
+            ImageData::Planes(_) => {
+                let mut planes = buffers
+                    .iter_mut()
+                    .zip(&shape.component_info)
+                    .zip(&rows)
+                    .map(|((buffer, component), (row, _))| {
+                        PlaneMut::new(
+                            buffer,
+                            component.width,
+                            component.height,
+                            row + ROW_PADDING,
+                            component.sample_format,
+                        )
+                        .unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                let mut target = ImageViewMut::Planar {
+                    info: &shape.info,
+                    planes: &mut planes,
+                };
+                decode(&mut target)
+            }
+            ImageData::Interleaved(_) => {
+                let mut target = ImageViewMut::Interleaved {
+                    info: &shape.info,
+                    samples: &mut buffers[0],
+                    stride_bytes: rows[0].0 + ROW_PADDING,
+                };
+                decode(&mut target)
+            }
+        };
+        let strides = rows
+            .iter()
+            .map(|(row, _)| (*row, row + ROW_PADDING))
+            .collect();
+        (result, buffers, strides)
+    }
+
+    /// Assert that `buffers` hold `expected`'s samples in rows of `strides`
+    /// and that no byte between rows was written.
+    fn assert_padded_rows(
+        buffers: &[Vec<u8>],
+        strides: &[(usize, usize)],
+        expected: &Image,
+        context: &str,
+    ) {
+        let planes = match &expected.data {
+            ImageData::Planes(planes) => planes.clone(),
+            ImageData::Interleaved(samples) => vec![samples.clone()],
+        };
+        for ((buffer, (row, stride)), plane) in buffers.iter().zip(strides).zip(&planes) {
+            let mut written = Vec::new();
+            for bytes in buffer.chunks(*stride) {
+                written.extend_from_slice(&bytes[..*row]);
+                assert!(
+                    bytes[*row..].iter().all(|byte| *byte == SENTINEL),
+                    "{context}"
+                );
+            }
+            assert_eq!(&written, plane, "{context}");
+        }
+    }
+
+    /// The general path's caller-owned entry points write the owned
+    /// decode's samples, planar or interleaved, straight into padded rows at
+    /// one thread and three, and write no byte between rows.
+    #[test]
+    fn caller_owned_general_decodes_write_the_owned_decode_into_padded_rows() {
+        let (mut planar, mut interleaved) = (0, 0);
+        for (bytes, count) in inputs() {
+            let decoder = opened(&bytes);
+            for options in requests(count) {
+                for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
+                    for threads in [1, 3] {
+                        let mut options = threaded(&options, threads);
+                        options.target_layout = layout;
+                        let context = alloc::format!("{options:?}");
+                        let Ok((expected, DecodeRoute::GeneralPart1)) =
+                            decode_partial_routed(&bytes, &options)
+                        else {
+                            continue;
+                        };
+                        let entry_points: [IntoTarget<'_>; 3] = [
+                            &|target| decode_partial_into(&bytes, target, &options),
+                            &|target| decoder.decode_into(&options, target),
+                            &|target| {
+                                decoder
+                                    .decode_into_with_work(&options, target, None)
+                                    .map(|_| ())
+                            },
+                        ];
+                        for decode in entry_points {
+                            let before = DIRECT_GENERAL_PART1_WRITES.with(core::cell::Cell::get);
+                            let (result, buffers, strides) = padded_decode(&expected, decode);
+                            assert_eq!(result, Ok(()), "{context}");
+                            assert_padded_rows(&buffers, &strides, &expected, &context);
+                            let after = DIRECT_GENERAL_PART1_WRITES.with(core::cell::Cell::get);
+                            assert_eq!(after, before + 1, "{context}");
+                        }
+                        if layout == ComponentLayout::Planar {
+                            planar += 1;
+                        } else {
+                            interleaved += 1;
+                        }
+                    }
+                }
+            }
+            for mode in [DecodeMode::Components, DecodeMode::Rendered] {
+                for threads in [1, 3] {
+                    let options = DecodeOptions::default()
+                        .with_mode(mode)
+                        .with_limits(DecodeLimits::default().with_max_threads(threads));
+                    // Four components do not render.
+                    let Ok(expected) = decode(&bytes, &options) else {
+                        continue;
+                    };
+                    let before = DIRECT_GENERAL_PART1_WRITES.with(core::cell::Cell::get);
+                    let (result, buffers, strides) =
+                        padded_decode(&expected, |target| decode_into(&bytes, target, &options));
+                    assert_eq!(result, Ok(()), "{mode:?}");
+                    assert_padded_rows(&buffers, &strides, &expected, "full decode");
+                    // The general path serves component decodes only.
+                    let after = DIRECT_GENERAL_PART1_WRITES.with(core::cell::Cell::get);
+                    let direct = usize::from(mode == DecodeMode::Components);
+                    assert_eq!(after, before + direct, "{mode:?}");
+                }
+            }
+        }
+        assert!(planar >= 30 && interleaved > 0, "{planar} {interleaved}");
+    }
+
+    /// A caller-owned decode on the general path that fails writes nothing:
+    /// damaged tile data gives each entry point the error of its owned
+    /// decode, at one thread and three, and leaves every target byte as it
+    /// was.
+    #[test]
+    fn failed_caller_owned_general_decodes_write_nothing() {
+        let mut failures = 0;
+        for (bytes, _) in inputs() {
+            let partial = PartialDecodeOptions::default();
+            let full = DecodeOptions::default().with_mode(DecodeMode::Components);
+            let expected_partial = decode_partial(&bytes, &partial).unwrap();
+            let expected_full = decode(&bytes, &full).unwrap();
+            let start = bytes
+                .windows(2)
+                .position(|marker| marker == [0xff, 0x93])
+                .unwrap()
+                + 2;
+            for position in (start..bytes.len() - 2).step_by(29) {
+                let mut damaged = bytes.clone();
+                damaged[position] ^= 0x5a;
+                for threads in [1, 3] {
+                    let context = alloc::format!("byte {position}, {threads} threads");
+                    let partial = threaded(&partial, threads);
+                    let full = full
+                        .clone()
+                        .with_limits(DecodeLimits::default().with_max_threads(threads));
+                    let mut cases: Vec<(Result<()>, Vec<Vec<u8>>)> = Vec::new();
+                    let owned = decode_partial(&damaged, &partial).map(|_| ());
+                    let (result, buffers, _) = padded_decode(&expected_partial, |target| {
+                        decode_partial_into(&damaged, target, &partial)
+                    });
+                    assert_eq!(result, owned, "{context}");
+                    cases.push((result, buffers));
+                    let owned = decode(&damaged, &full).map(|_| ());
+                    let (result, buffers, _) = padded_decode(&expected_full, |target| {
+                        decode_into(&damaged, target, &full)
+                    });
+                    assert_eq!(result, owned, "{context}");
+                    cases.push((result, buffers));
+                    if let Ok(decoder) = SourceDecoder::open(SliceSource::new(&damaged)) {
+                        let owned = decoder.decode(&partial).map(|_| ());
+                        let (result, buffers, _) = padded_decode(&expected_partial, |target| {
+                            decoder.decode_into(&partial, target)
+                        });
+                        assert_eq!(result, owned, "{context}");
+                        cases.push((result, buffers));
+                    }
+                    for (result, buffers) in cases {
+                        if result.is_err() {
+                            failures += 1;
+                            assert!(
+                                buffers.iter().flatten().all(|byte| *byte == SENTINEL),
+                                "{context}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures > 0);
     }
 
     #[test]

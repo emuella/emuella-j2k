@@ -716,6 +716,15 @@ flag and passes it through. A forced run is evidence about the general path
 for route retirement, not a qualification of the codec: the default run's
 routes and verdicts are unchanged.
 
+With `--max-threads N`, N at least one, the runner passes the same option to
+the worker, which then sets `DecodeLimits::max_threads` to N for every
+decode it makes. The general Part 1 path then decodes tiles, code-blocks and
+synthesis on up to N threads; other routes ignore the limit. Threaded output
+equals serial output, so a threaded run's record lines must equal those of
+the same run without the option, which is how the threaded general path is
+checked against the conformance data. The derived-set runner accepts the same
+option and passes it through.
+
 ISO/IEC 15444-4:2024, published conformance-testing authority, Annex B, B.2,
 PDF pages 23–28, defines the logical-output preparation and the inclusive peak
 and mean-squared-error comparison. Annex C, C.2.1.1–C.2.1.3 and Table C.1, PDF
@@ -1027,6 +1036,8 @@ component worker decodes all components through the general Part 1 path
 alone, in the image domain. Neither falls back to a bounded route where the
 general path refuses: an `Unsupported` refusal is reported as for any other
 case, and the runner refuses a record whose route is not `general-part1`.
+With `--max-threads N` the rendered runner passes that option to both
+workers, which use it as the decoded-pixel worker does.
 
 The component worker decodes the JP2 or JPH file in component mode, planar,
 selects the named reconstructed component, which must be unsigned 8-bit at
