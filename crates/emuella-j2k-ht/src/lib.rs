@@ -34,6 +34,9 @@ pub use code_block::{
     HT_SET_MAX_MAGNITUDE_BITPLANES, HtSetDecodeError, HtSetDecodeErrorKind, HtSetDecodeRequest,
     HtSetScratch, decode_ht_set, validate_ht_refinement_segment,
 };
+#[cfg(feature = "std")]
+#[doc(hidden)]
+pub use code_block::{HtCleanupAudit, audit_ht_cleanup};
 
 pub use ht_vlc_tables::{
     HT_VLC_TABLE_PROVENANCE, HtVlcStandardTableKind, HtVlcTableProvenance,
@@ -24175,6 +24178,54 @@ impl HtBlockLayout {
         )>,
         HtLayoutError,
     > {
+        self.try_decode_vlc_cleanup_segment_groups_direct_scalar_with::<false>(
+            prepared,
+            missing_most_significant_bitplanes,
+            output,
+        )
+    }
+
+    /// As [`Self::try_decode_vlc_cleanup_segment_groups_direct_scalar`], but
+    /// a full octet whose explicit magnitude bits could carry a cleanup
+    /// magnitude past the `i32` coefficient store is an error instead of
+    /// being reconstructed. The full-octet materialisers wrap such a
+    /// magnitude rather than refuse it; the per-quad path already refuses
+    /// it. A magnitude of exactly one more than the store holds can still
+    /// wrap, to a coefficient of `1 << (cleanup_bitplane - 1)`, which no
+    /// significant sample has, so a caller that needs every overflow refused
+    /// also refuses that value.
+    pub(crate) fn try_decode_vlc_cleanup_segment_groups_direct_scalar_checked(
+        self,
+        prepared: &mut fast_cleanup::PreparedHtCleanupBlock<'_>,
+        missing_most_significant_bitplanes: u8,
+        output: &mut [i32],
+    ) -> Result<
+        Option<(
+            HtVlcBlockCleanupSegmentProgress,
+            HtVlcCleanupOutputMaterializationProgress,
+        )>,
+        HtLayoutError,
+    > {
+        self.try_decode_vlc_cleanup_segment_groups_direct_scalar_with::<true>(
+            prepared,
+            missing_most_significant_bitplanes,
+            output,
+        )
+    }
+
+    #[inline(always)]
+    fn try_decode_vlc_cleanup_segment_groups_direct_scalar_with<const CHECKED: bool>(
+        self,
+        prepared: &mut fast_cleanup::PreparedHtCleanupBlock<'_>,
+        missing_most_significant_bitplanes: u8,
+        output: &mut [i32],
+    ) -> Result<
+        Option<(
+            HtVlcBlockCleanupSegmentProgress,
+            HtVlcCleanupOutputMaterializationProgress,
+        )>,
+        HtLayoutError,
+    > {
         let required = self.dimensions().coefficient_count();
         if output.len() < required {
             return Err(HtLayoutError::BufferTooSmall {
@@ -24196,6 +24247,7 @@ impl HtBlockLayout {
             return self
                 .try_decode_vlc_cleanup_segment_groups_direct_scalar_with_predictor_capacity::<
                     HT_DIRECT_SCALAR_64_WIDE_SOUTH_PREDICTOR_CAPACITY,
+                    CHECKED,
                 >(
                     prepared,
                     missing_most_significant_bitplanes,
@@ -24207,6 +24259,7 @@ impl HtBlockLayout {
         }
         self.try_decode_vlc_cleanup_segment_groups_direct_scalar_with_predictor_capacity::<
             HT_DIRECT_SCALAR_SOUTH_PREDICTOR_CAPACITY,
+            CHECKED,
         >(
             prepared,
             missing_most_significant_bitplanes,
@@ -24220,6 +24273,7 @@ impl HtBlockLayout {
     #[inline(never)]
     fn try_decode_vlc_cleanup_segment_groups_direct_scalar_with_predictor_capacity<
         const PREDICTOR_CAPACITY: usize,
+        const CHECKED: bool,
     >(
         self,
         prepared: &mut fast_cleanup::PreparedHtCleanupBlock<'_>,
@@ -24255,7 +24309,7 @@ impl HtBlockLayout {
         };
 
         if full_octets {
-            summary = decode_vlc_cleanup_full_octets_direct_scalar(
+            summary = decode_vlc_cleanup_full_octets_direct_scalar::<CHECKED>(
                 self,
                 prepared,
                 cleanup_bitplane,
@@ -24453,10 +24507,38 @@ impl HtBlockLayout {
     }
 }
 
+/// Whether every significant sample of a full octet's two quads has at most
+/// `31 - cleanup_shift` magnitude bits, its explicit MagSgn bits and any
+/// embedded one included. A sample's magnitude code then has at most that
+/// many bits, and the coefficient `(code + 2) << cleanup_shift` exceeds
+/// `i32` only when every one of those bits is set.
+#[cfg(feature = "std")]
+#[inline(always)]
+fn full_octet_magnitudes_fit(
+    codewords: [HtVlcQuadCodeword; 2],
+    u_values: [u16; 2],
+    cleanup_shift: u32,
+) -> bool {
+    codewords
+        .into_iter()
+        .zip(u_values)
+        .all(|(codeword, u_value)| {
+            (0..4).all(|slot| {
+                let mask = 1_u8 << slot;
+                codeword.significance_bits() & mask == 0 || {
+                    let reduction =
+                        u32::from(codeword.magnitude_exponent_reduction_bits() & mask != 0);
+                    let embedded = u32::from(codeword.embedded_magnitude_bits() & mask != 0);
+                    (u32::from(u_value) + embedded).saturating_sub(reduction) + cleanup_shift <= 31
+                }
+            })
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "std")]
 #[inline(always)]
-fn decode_vlc_cleanup_full_octet_line_pair<const INITIAL: bool>(
+fn decode_vlc_cleanup_full_octet_line_pair<const INITIAL: bool, const CHECKED: bool>(
     prepared: &mut fast_cleanup::PreparedHtCleanupBlock<'_>,
     cleanup_bitplane: u8,
     top_row: &mut [i32],
@@ -24569,6 +24651,17 @@ fn decode_vlc_cleanup_full_octet_line_pair<const INITIAL: bool>(
             .checked_add(u16::from(second_kappa - 1))
             .ok_or(HtLayoutError::SizeOverflow)?;
 
+        if CHECKED
+            && !full_octet_magnitudes_fit(
+                [first_codeword, second_codeword],
+                [uvlc_pair.first, uvlc_pair.second],
+                u32::from(cleanup_bitplane - 1),
+            )
+        {
+            return Err(HtLayoutError::InvalidVlcCleanupOutput {
+                reason: "cleanup magnitude may exceed the coefficient store",
+            });
+        }
         let predictors: &mut [u32; 3] = next_south_predictors
             .get_mut(quad_column..predictor_end)
             .ok_or(HtLayoutError::SizeOverflow)?
@@ -24592,14 +24685,14 @@ fn decode_vlc_cleanup_full_octet_line_pair<const INITIAL: bool>(
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "std")]
 #[inline(never)]
-fn decode_vlc_cleanup_initial_full_octet_line_pair(
+fn decode_vlc_cleanup_initial_full_octet_line_pair<const CHECKED: bool>(
     prepared: &mut fast_cleanup::PreparedHtCleanupBlock<'_>,
     cleanup_bitplane: u8,
     top_row: &mut [i32],
     bottom_row: &mut [i32],
     next_south_predictors: &mut [u32],
 ) -> Result<(), HtLayoutError> {
-    decode_vlc_cleanup_full_octet_line_pair::<true>(
+    decode_vlc_cleanup_full_octet_line_pair::<true, CHECKED>(
         prepared,
         cleanup_bitplane,
         top_row,
@@ -24612,7 +24705,7 @@ fn decode_vlc_cleanup_initial_full_octet_line_pair(
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "std")]
 #[inline(never)]
-fn decode_vlc_cleanup_full_octets_direct_scalar<'a>(
+fn decode_vlc_cleanup_full_octets_direct_scalar<'a, const CHECKED: bool>(
     block: HtBlockLayout,
     prepared: &mut fast_cleanup::PreparedHtCleanupBlock<'_>,
     cleanup_bitplane: u8,
@@ -24632,7 +24725,7 @@ fn decode_vlc_cleanup_full_octets_direct_scalar<'a>(
             .get_mut(..2 * width)
             .ok_or(HtLayoutError::SizeOverflow)?;
         let (top_row, bottom_row) = rows.split_at_mut(width);
-        decode_vlc_cleanup_initial_full_octet_line_pair(
+        decode_vlc_cleanup_initial_full_octet_line_pair::<CHECKED>(
             prepared,
             cleanup_bitplane,
             top_row,
@@ -24650,7 +24743,7 @@ fn decode_vlc_cleanup_full_octets_direct_scalar<'a>(
             .get_mut(row_start..row_end)
             .ok_or(HtLayoutError::SizeOverflow)?;
         let (top_row, bottom_row) = rows.split_at_mut(width);
-        decode_vlc_cleanup_full_octet_line_pair::<false>(
+        decode_vlc_cleanup_full_octet_line_pair::<false, CHECKED>(
             prepared,
             cleanup_bitplane,
             top_row,

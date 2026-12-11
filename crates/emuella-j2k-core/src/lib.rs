@@ -23907,6 +23907,8 @@ mod many_tile_tests {
 #[cfg(test)]
 mod decode_limit_tests;
 #[cfg(all(test, feature = "std"))]
+mod ht_cleanup_identity_tests;
+#[cfg(all(test, feature = "std"))]
 mod ht_lossy_public_tests;
 #[cfg(all(test, feature = "std"))]
 mod ht_lossy_tests;

@@ -237,7 +237,19 @@ and any SigProp and MagRef passes, and an empty last set falls back to the
 set before it; a code-block with no such set decodes as zero. A set whose
 cleanup pass would lie below the sub-band's least significant bit-plane
 (ISO/IEC 15444-1:2024 E.1, equations E-7 and E-8, PDF pages 129–131) is
-refused as invalid input. The decoded magnitudes then follow the same
+refused as invalid input. With `std`, a set's cleanup pass is first decoded
+by the crate's native cleanup kernel, the one R7, R8 and R14 use with their
+scalar, AVX2 and NEON backends, on a copy of the MagSgn prefix with the one
+`0xFF` byte that clause 7.1.2 lets a decoder read past it. Its result is
+kept only where it is certainly that of the project-authored cleanup pass
+in `code_block.rs`: the segment passes that pass's length, `Scup` and
+prefix checks, no MagSgn byte after `0xFF` has its stuffing bit set, the
+MagSgn reads end before the appended byte is used up, and no magnitude
+reaches the `i32` coefficient store's bound. Anywhere else, including every
+refusal by the kernel, the project-authored pass decodes the set, so each
+output and refusal is that pass's. The SigProp and MagRef passes are always
+project-authored, and builds without `std` decode the cleanup pass with the
+project-authored pass alone. The decoded magnitudes then follow the same
 Maxshift realignment, dequantisation and synthesis as classic code-blocks.
 For 9-7, each coefficient is dequantised from the sub-band step size
 of equation E-3 with the reconstruction parameter one half (E.1.1, pages
@@ -387,13 +399,17 @@ naming `plane.sample_format` when a selected component differs.
   and workspace fit within an eighth of that plane, or within the 4096
   samples of one largest code-block where that is more. Otherwise it
   synthesises whole. Each worker reuses its window storage for the next
-  windowed tile-component. Each buffer of it grows to the most any window
-  has needed of it, so the worker releases the storage after a synthesis
-  that leaves it holding more than the largest window it has synthesised
-  needs. Between windows, windowing therefore keeps at most an eighth of
-  the largest plane a worker synthesised windowed, or one code-block's
-  samples where that is more, per thread, and at most twice that while a
-  window synthesises.
+  windowed tile-component of the same sample type; reversible (`i32`) and
+  irreversible (`f32`) windows keep separate storage. Each buffer of it
+  grows to the most any window has needed of it, so the worker releases a
+  sample type's storage after a synthesis that leaves it holding more than
+  the largest window it has synthesised, of either type, needs. Between
+  windows, windowing therefore keeps, for each sample type, at most an
+  eighth of the largest plane a worker synthesised windowed, or one
+  code-block's samples where that is more, per thread: at most twice that
+  for a thread that has synthesised windows of both types, as a decode of
+  reversible and irreversible components can. A synthesis holds at most one
+  more such bound while it runs.
 - A region decode reads and validates every packet of the tiles it needs,
   as before, and reads no other tile, but entropy decodes only the
   code-blocks of the retained resolutions that the output's synthesis
@@ -481,7 +497,8 @@ naming `plane.sample_format` when a selected component differs.
 | P4.5 | Component-mode partial requests and full-image layer limits for JP2 and JPH files whose codestream this path admits, decoded as the codestream is and ignoring presentation boxes; an empty predictable-termination segment is a legitimate pass (ISO/IEC 15444-1:2024 D.4.2, pages 124–125; C.2.8, page 110), not damage |
 | P3.1 (route consolidation) | Spare threads within `DecodeLimits::max_threads` decode a tile's code-blocks and synthesise its whole-plane levels, bit-identical to one thread at every thread count |
 | P3.2 (route consolidation) | `SourceDecoder` keeps tile plans and decode storage across requests within a bound, reports each request's `Part1DecodeWork`, and is tested to read and validate every packet of the tiles a region reduction needs and no other tile |
-| P3.3 (route consolidation) | Caller-owned output written straight from each tile's samples into the caller's rows once every needed tile has decoded, without an owned image or a second copy; kept window storage bounded by the largest window synthesised |
+| P3.4 (route consolidation) | HT cleanup passes decoded by the native cleanup kernel where its result is certainly the project-authored pass's, which decodes the rest; outputs and refusals unchanged |
+| P3.3 (route consolidation) | Caller-owned output written straight from each tile's samples into the caller's rows once every needed tile has decoded, without an owned image or a second copy; kept window storage bounded, for each sample type, by the largest window synthesised |
 
 These stages are the component path. Rendered output, including JP2 and JPH
 presentation of HTJ2K codestreams, comes from the
@@ -629,8 +646,8 @@ whole tile-component, whose window storage exceeds an eighth of its plane,
 synthesises whole while a small region synthesises windowed, and in tests
 every windowed synthesis asserts that the storage it held stays within the
 estimate it was admitted by when it started from no storage, and that the
-storage it keeps for the next window stays within the estimate of the
-largest window synthesised with it. A bounds test synthesises whole planes in
+storage it keeps for the next window of its sample type stays within the
+estimate of the largest window synthesised with it. A bounds test synthesises whole planes in
 several sign patterns at the largest coefficient magnitudes that the
 overflow and finiteness bounds admit, without refusal. The windowed-synthesis
 cases assert at each reduction that some tile-component synthesises windowed

@@ -14,6 +14,14 @@
 //! sample with no decoded magnitude. Magnitudes are bounded by the classic
 //! coefficient store, at most 30 bit-planes including any region-of-interest
 //! shift.
+//!
+//! With `std`, the cleanup pass of a set is first tried through the crate's
+//! native cleanup kernel (`openjph_fast_cleanup.rs` and the `emuella-j2k-accel`
+//! backends that R7, R8 and R14 use), under the checks that the `native`
+//! module describes. Where that kernel's result is not certainly this
+//! decoder's, the project-authored cleanup pass below decodes the set
+//! instead, so every output and refusal is this decoder's. The SigProp and
+//! MagRef passes are always the project-authored ones.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -105,6 +113,8 @@ pub struct HtSetDecodeRequest<'a> {
 pub struct HtSetScratch {
     magnitudes: Vec<u32>,
     flags: Vec<u8>,
+    #[cfg(feature = "std")]
+    native: native::NativeCleanupScratch,
 }
 
 impl HtSetScratch {
@@ -146,6 +156,58 @@ pub fn decode_ht_set(
     output: &mut [i32],
     scratch: &mut HtSetScratch,
 ) -> Result<(), HtSetDecodeError> {
+    let decoder = CleanupDecoder::for_build();
+    #[cfg(feature = "std")]
+    if audit::active() {
+        return audit::decode(request, output, scratch, decoder);
+    }
+    decode_ht_set_with(request, output, scratch, decoder).map(|_| ())
+}
+
+/// Which decoder [`decode_ht_set_with`] tries first for a cleanup pass.
+#[derive(Debug, Clone, Copy)]
+enum CleanupDecoder {
+    /// The project-authored cleanup pass of this module alone.
+    ProjectAuthored,
+    /// The native cleanup kernel, with this prepared MagSgn backend or, for
+    /// `None`, the kernel's own reader, and the project-authored pass where
+    /// the kernel's result is not accepted.
+    #[cfg(feature = "std")]
+    Native(Option<emuella_j2k_accel::HtCleanupDispatch>),
+}
+
+impl CleanupDecoder {
+    /// The native kernel under `std` with the process's HT cleanup backend,
+    /// which R8 also uses, and otherwise the project-authored pass. An
+    /// `EMUELLA_J2K_HT_BACKEND` value that does not resolve leaves the
+    /// project-authored pass.
+    fn for_build() -> Self {
+        #[cfg(feature = "std")]
+        if let Ok(dispatch) = crate::fast_cleanup::prepared_acceleration_dispatch() {
+            return Self::Native(dispatch);
+        }
+        Self::ProjectAuthored
+    }
+}
+
+/// The decoder that produced a set's cleanup pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CleanupRoute {
+    /// The set has no cleanup pass to decode.
+    Empty,
+    /// The native cleanup kernel.
+    #[cfg(feature = "std")]
+    Native,
+    /// The project-authored cleanup pass.
+    ProjectAuthored,
+}
+
+fn decode_ht_set_with(
+    request: &HtSetDecodeRequest<'_>,
+    output: &mut [i32],
+    scratch: &mut HtSetScratch,
+    decoder: CleanupDecoder,
+) -> Result<CleanupRoute, HtSetDecodeError> {
     let width = usize::from(request.width);
     let height = usize::from(request.height);
     if request.width == 0
@@ -173,7 +235,7 @@ pub fn decode_ht_set(
 
     // Annex B.3: the number of coding passes the decoder processes.
     let passes = match (request.cleanup.len(), request.refinement.len()) {
-        (0, 0) => return Ok(()),
+        (0, 0) => return Ok(CleanupRoute::Empty),
         (0, _) => {
             return Err(HtSetDecodeError::invalid(
                 "an HT refinement segment follows an empty HT cleanup segment",
@@ -217,13 +279,33 @@ pub fn decode_ht_set(
         flags: &mut scratch.flags,
     };
 
-    decode_cleanup(
-        request.cleanup,
-        request.skipped_bitplanes,
-        quad_width,
-        quad_height,
-        state,
-    )?;
+    let prefix_len = cleanup_prefix_len(request.cleanup)?;
+    let route = match decoder {
+        #[cfg(feature = "std")]
+        CleanupDecoder::Native(dispatch)
+            if native::try_decode_cleanup(
+                request,
+                prefix_len,
+                dispatch,
+                output,
+                &mut scratch.native,
+                state,
+            ) =>
+        {
+            CleanupRoute::Native
+        }
+        _ => {
+            decode_cleanup(
+                request.cleanup,
+                prefix_len,
+                request.skipped_bitplanes,
+                quad_width,
+                quad_height,
+                state,
+            )?;
+            CleanupRoute::ProjectAuthored
+        }
+    };
     if passes >= 2 {
         decode_sigprop(request.refinement, request.vertically_causal, state)?;
     }
@@ -261,7 +343,7 @@ pub fn decode_ht_set(
             };
         }
     }
-    Ok(())
+    Ok(route)
 }
 
 #[derive(Clone, Copy)]
@@ -528,14 +610,9 @@ fn quad_sample(quad_x: usize, quad_y: usize, j: usize) -> (usize, usize) {
     (2 * quad_x + j / 2, 2 * quad_y + j % 2)
 }
 
-/// Clause 7.3: the HT cleanup pass, producing `mu`, sign and significance.
-fn decode_cleanup(
-    bytes: &[u8],
-    skipped_bitplanes: u8,
-    quad_width: usize,
-    quad_height: usize,
-    state: &mut SampleState<'_>,
-) -> Result<(), HtSetDecodeError> {
+/// Clause 7.1.1: check the cleanup segment's length, its `Scup` locator and
+/// the end of its MagSgn prefix, and return `Pcup`, the prefix length.
+fn cleanup_prefix_len(bytes: &[u8]) -> Result<usize, HtSetDecodeError> {
     let len = bytes.len();
     if !(2..65535).contains(&len) {
         return Err(HtSetDecodeError::invalid(
@@ -556,6 +633,19 @@ fn decode_cleanup(
             "HT cleanup MagSgn prefix ends in 0xFF",
         ));
     }
+    Ok(prefix_len)
+}
+
+/// Clause 7.3: the HT cleanup pass, producing `mu`, sign and significance,
+/// from a segment that [`cleanup_prefix_len`] has checked.
+fn decode_cleanup(
+    bytes: &[u8],
+    prefix_len: usize,
+    skipped_bitplanes: u8,
+    quad_width: usize,
+    quad_height: usize,
+    state: &mut SampleState<'_>,
+) -> Result<(), HtSetDecodeError> {
     let cleanup = Cleanup { bytes, prefix_len };
     let mut magsgn = MagSgnReader {
         position: 0,
@@ -933,6 +1023,246 @@ fn decode_magref(bytes: &[u8], state: &mut SampleState<'_>) {
         }
     }
 }
+
+/// The native cleanup kernel as a first try at a set's cleanup pass.
+///
+/// The kernel decodes every conforming cleanup pass as [`decode_cleanup`]
+/// does, but it was written for the tuned routes, which accept some damaged
+/// segments that this decoder refuses, so its result is accepted only where
+/// it is certainly the project-authored pass's own:
+///
+/// - the segment has passed [`cleanup_prefix_len`];
+/// - no MagSgn prefix byte after `0xFF` has its stuffing bit set, which the
+///   kernel masks and clause 7.1.2 makes this decoder refuse;
+/// - the MagSgn reads end within the prefix and the one `0xFF` byte that this
+///   decoder reads after it, for the kernel pads the prefix with `0xFF`
+///   without end. The kernel reads a copy of the prefix with that byte
+///   appended, and its result is accepted only when at least one bit of the
+///   appended byte is left unread;
+/// - no cleanup magnitude reaches `2^(S_blk + 1)`, the bound past which this
+///   decoder refuses it: the kernel refuses such a magnitude on its per-quad
+///   path, its checked full-octet path refuses a quad whose bits could carry
+///   one, and the one magnitude that path can still wrap, which a
+///   coefficient of `1 << (29 - S_blk)` shows, is refused here.
+///
+/// Every other difference is a refusal or `None` from the kernel, such as
+/// significance in a padding sample, a MEL byte after `0xFF` above `0x8F` or
+/// more explicit MagSgn bits than its octet kernels take, and the
+/// project-authored pass then decodes the set. The VLC tables are shared,
+/// and the tests check exhaustively that the kernel's single 7-bit lookup
+/// finds each codeword that the bitwise search of [`VlcReader::codeword`]
+/// finds, and that no codeword gives a significant sample no MagSgn bits.
+#[cfg(feature = "std")]
+mod native {
+    use super::{HtSetDecodeRequest, NEGATIVE, SIGNIFICANT, SampleState};
+    use crate::fast_cleanup::{PreparedHtCleanupBlock, PreparedMagSgnStorage};
+    use crate::{HtBlockLayout, HtCleanupPassSegmentViews, HtCodeBlockDimensions};
+    use alloc::vec::Vec;
+    use emuella_j2k_accel::HtCleanupDispatch;
+
+    /// Storage the native kernel reuses from set to set.
+    #[derive(Debug, Default)]
+    pub(super) struct NativeCleanupScratch {
+        /// The MagSgn prefix with one `0xFF` byte appended.
+        magnitude_sign: Vec<u8>,
+        /// The prepared MagSgn backends' de-stuffed copy.
+        prepared: PreparedMagSgnStorage,
+    }
+
+    /// Decode `request`'s cleanup pass, whose MagSgn prefix is `prefix_len`
+    /// bytes, with the native kernel into `state`, and return whether its
+    /// result was accepted. `state` is unchanged where it was not, and
+    /// `output`, the kernel's own output, is left zero either way.
+    pub(super) fn try_decode_cleanup(
+        request: &HtSetDecodeRequest<'_>,
+        prefix_len: usize,
+        dispatch: Option<HtCleanupDispatch>,
+        output: &mut [i32],
+        scratch: &mut NativeCleanupScratch,
+        state: &mut SampleState<'_>,
+    ) -> bool {
+        let accepted = decode(request, prefix_len, dispatch, output, scratch).is_some()
+            && store(output, request.skipped_bitplanes, state);
+        output.fill(0);
+        accepted
+    }
+
+    fn decode(
+        request: &HtSetDecodeRequest<'_>,
+        prefix_len: usize,
+        dispatch: Option<HtCleanupDispatch>,
+        output: &mut [i32],
+        scratch: &mut NativeCleanupScratch,
+    ) -> Option<()> {
+        let (prefix, mel_vlc) = request.cleanup.split_at(prefix_len);
+        if prefix
+            .windows(2)
+            .any(|pair| pair[0] == 0xff && pair[1] & 0x80 != 0)
+        {
+            return None;
+        }
+        scratch.magnitude_sign.clear();
+        scratch.magnitude_sign.extend_from_slice(prefix);
+        scratch.magnitude_sign.push(0xff);
+        let views = HtCleanupPassSegmentViews {
+            magnitude_sign: &scratch.magnitude_sign,
+            mel_vlc,
+        };
+        let dimensions = HtCodeBlockDimensions::new(request.width, request.height).ok()?;
+        let layout = HtBlockLayout::new(dimensions);
+        let required = dimensions.coefficient_count();
+        let decoded = if let Some(dispatch) = dispatch {
+            let storage = core::mem::take(&mut scratch.prepared);
+            let mut prepared = match PreparedHtCleanupBlock::new_for_block_with_magsgn_storage(
+                views, required, storage, dispatch,
+            ) {
+                Ok(prepared) => prepared,
+                Err((_, storage)) => {
+                    scratch.prepared = storage;
+                    return None;
+                }
+            };
+            let decoded = layout.try_decode_vlc_cleanup_segment_groups_direct_scalar_checked(
+                &mut prepared,
+                request.skipped_bitplanes,
+                output,
+            );
+            scratch.prepared = prepared.take_prepared_magsgn_storage().unwrap_or_default();
+            decoded
+        } else {
+            let mut prepared = PreparedHtCleanupBlock::new_for_block(views, required).ok()?;
+            layout.try_decode_vlc_cleanup_segment_groups_direct_scalar_checked(
+                &mut prepared,
+                request.skipped_bitplanes,
+                output,
+            )
+        };
+        let (progress, _) = decoded.ok()??;
+        (progress.consumed_bits.magnitude_sign < scratch.magnitude_sign.len() * 8).then_some(())
+    }
+
+    /// Move the kernel's coefficients, `±(2 mu + 1) << (29 - S_blk)`, into
+    /// `state` as `mu`, sign and significance, unless one is the wrapped
+    /// magnitude described above.
+    fn store(output: &[i32], skipped_bitplanes: u8, state: &mut SampleState<'_>) -> bool {
+        let shift = 29 - u32::from(skipped_bitplanes);
+        let (width, height) = (state.grid.width, state.grid.height);
+        let output = &output[..width * height];
+        if output
+            .iter()
+            .any(|coefficient| coefficient.unsigned_abs() == 1 << shift)
+        {
+            return false;
+        }
+        for (y, row) in output.chunks_exact(width).enumerate() {
+            for (x, &coefficient) in row.iter().enumerate() {
+                if coefficient == 0 {
+                    continue;
+                }
+                let odd = coefficient.unsigned_abs() >> shift;
+                debug_assert!(odd & 1 == 1 && odd << shift == coefficient.unsigned_abs());
+                let index = state.grid.index(x, y);
+                state.magnitudes[index] = odd >> 1;
+                state.flags[index] = if coefficient < 0 {
+                    SIGNIFICANT | NEGATIVE
+                } else {
+                    SIGNIFICANT
+                };
+            }
+        }
+        true
+    }
+}
+
+/// A check, for tests, that the native cleanup kernel changes no set's
+/// output or refusal. See [`audit_ht_cleanup`].
+#[cfg(feature = "std")]
+mod audit {
+    use super::{
+        CleanupDecoder, CleanupRoute, HtSetDecodeError, HtSetDecodeRequest, HtSetScratch,
+        decode_ht_set_with,
+    };
+    use alloc::vec;
+    use core::cell::Cell;
+
+    /// What [`audit_ht_cleanup`] observed of the HT sets that
+    /// [`super::decode_ht_set`] decoded on its thread.
+    #[doc(hidden)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct HtCleanupAudit {
+        /// Sets with a cleanup pass.
+        pub sets: usize,
+        /// Sets whose cleanup pass the native kernel decoded.
+        pub native: usize,
+        /// Sets whose cleanup pass the project-authored pass decoded.
+        pub project_authored: usize,
+        /// Sets whose output or refusal differed from the project-authored
+        /// decoder's alone.
+        pub mismatches: usize,
+    }
+
+    std::thread_local! {
+        static AUDIT: Cell<Option<HtCleanupAudit>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn active() -> bool {
+        AUDIT.with(|audit| audit.get().is_some())
+    }
+
+    /// Run `f`, and decode every HT set that [`super::decode_ht_set`]
+    /// decodes on this thread meanwhile a second time with the
+    /// project-authored decoder alone, counting the sets and where the two
+    /// differ. Decoded outputs and refusals are those of an unaudited
+    /// decode. Sets that other threads decode are not seen.
+    #[doc(hidden)]
+    pub fn audit_ht_cleanup<R>(f: impl FnOnce() -> R) -> (R, HtCleanupAudit) {
+        let outer = AUDIT.with(|audit| audit.replace(Some(HtCleanupAudit::default())));
+        let result = f();
+        let audit = AUDIT.with(|audit| audit.replace(outer)).unwrap_or_default();
+        (result, audit)
+    }
+
+    pub(super) fn decode(
+        request: &HtSetDecodeRequest<'_>,
+        output: &mut [i32],
+        scratch: &mut HtSetScratch,
+        decoder: CleanupDecoder,
+    ) -> Result<(), HtSetDecodeError> {
+        let result = decode_ht_set_with(request, output, scratch, decoder);
+        let mut expected = vec![0; output.len()];
+        let reference = decode_ht_set_with(
+            request,
+            &mut expected,
+            &mut HtSetScratch::default(),
+            CleanupDecoder::ProjectAuthored,
+        );
+        let matches = match (&result, &reference) {
+            (Ok(_), Ok(_)) => {
+                let samples = usize::from(request.width) * usize::from(request.height);
+                output[..samples] == expected[..samples]
+            }
+            (Err(error), Err(expected)) => error == expected,
+            _ => false,
+        };
+        AUDIT.with(|audit| {
+            let mut counts = audit.get().unwrap_or_default();
+            match result {
+                Ok(CleanupRoute::Native) => counts.native += 1,
+                Ok(CleanupRoute::ProjectAuthored) | Err(_) => counts.project_authored += 1,
+                Ok(CleanupRoute::Empty) => {}
+            }
+            if !matches!(result, Ok(CleanupRoute::Empty)) {
+                counts.sets += 1;
+            }
+            counts.mismatches += usize::from(!matches);
+            audit.set(Some(counts));
+        });
+        result.map(|_| ())
+    }
+}
+
+#[cfg(feature = "std")]
+pub use audit::{HtCleanupAudit, audit_ht_cleanup};
 
 #[cfg(test)]
 mod tests {
@@ -1402,5 +1732,450 @@ mod tests {
             refusal(&request(cleanup, &[0; 2047])).kind,
             HtSetDecodeErrorKind::Invalid
         );
+    }
+
+    /// The native cleanup kernel against the project-authored cleanup pass.
+    #[cfg(feature = "std")]
+    mod native_kernel {
+        use super::*;
+        use emuella_j2k_accel::{HtCleanupBackend, ht_cleanup_dispatch_for_backend};
+
+        /// The native kernel with its own MagSgn reader and with each
+        /// prepared MagSgn backend this machine runs.
+        fn native_decoders() -> Vec<CleanupDecoder> {
+            let mut decoders = vec![CleanupDecoder::Native(None)];
+            for backend in [
+                HtCleanupBackend::Avx2,
+                HtCleanupBackend::Avx2Bmi2,
+                HtCleanupBackend::Neon,
+            ] {
+                if let Ok(dispatch) = ht_cleanup_dispatch_for_backend(backend) {
+                    decoders.push(CleanupDecoder::Native(Some(dispatch)));
+                }
+            }
+            decoders
+        }
+
+        #[derive(Debug, Default)]
+        struct Tally {
+            decodes: usize,
+            /// Decodes that the project-authored pass completes.
+            decoded: usize,
+            native: usize,
+        }
+
+        impl Tally {
+            fn add(&mut self, other: &Self) {
+                self.decodes += other.decodes;
+                self.decoded += other.decoded;
+                self.native += other.native;
+            }
+        }
+
+        /// Decode `request` with every native decoder and assert that each
+        /// gives the project-authored decoder's output and refusal.
+        fn assert_identical(request: &HtSetDecodeRequest<'_>, scratch: &mut HtSetScratch) -> Tally {
+            let samples = usize::from(request.width) * usize::from(request.height);
+            let mut expected = vec![0x5a5a_5a5a; samples];
+            let reference = decode_ht_set_with(
+                request,
+                &mut expected,
+                &mut HtSetScratch::new(),
+                CleanupDecoder::ProjectAuthored,
+            );
+            let mut tally = Tally::default();
+            for decoder in native_decoders() {
+                let mut output = vec![0x5a5a_5a5a; samples];
+                let result = decode_ht_set_with(request, &mut output, scratch, decoder);
+                let context = || {
+                    std::format!(
+                        "{decoder:?}, {}x{}, S_blk {}, segment {:02x?}",
+                        request.width,
+                        request.height,
+                        request.skipped_bitplanes,
+                        request.cleanup
+                    )
+                };
+                match (&reference, &result) {
+                    (Ok(_), Ok(route)) => {
+                        tally.decoded += 1;
+                        tally.native += usize::from(*route == CleanupRoute::Native);
+                    }
+                    (Err(expected), Err(error)) => assert_eq!(error, expected, "{}", context()),
+                    _ => panic!("{reference:?} became {result:?}: {}", context()),
+                }
+                assert_eq!(output, expected, "{}", context());
+                tally.decodes += 1;
+            }
+            tally
+        }
+
+        /// A random block shape, half of them in whole octets of quads.
+        fn shape(rng: &mut Rng) -> (u16, u16) {
+            match rng.below(8) {
+                0 => [(1024, 4), (4, 1024), (128, 32), (64, 64), (1, 1)][rng.below(5) as usize],
+                1..=4 => (
+                    4 * (1 + rng.below(16) as u16),
+                    2 * (1 + rng.below(32) as u16),
+                ),
+                _ => (1 + rng.below(64) as u16, 1 + rng.below(64) as u16),
+            }
+        }
+
+        /// A cleanup segment of random magnitudes below `2^planes` from the
+        /// crate encoder, or `None` where the encoder codes nothing.
+        fn segment(
+            rng: &mut Rng,
+            width: u16,
+            height: u16,
+            planes: u8,
+        ) -> Option<(Vec<i32>, Vec<u8>)> {
+            let count = usize::from(width) * usize::from(height);
+            let density = [4, 32, 128, 256][rng.below(4) as usize];
+            let mu: Vec<i32> = coefficients(rng, count, planes, density)
+                .into_iter()
+                .map(|value| value as i32)
+                .collect();
+            let encoded =
+                encode_ht_cleanup_block(&mu, width, height, usize::from(width), planes.max(2))
+                    .unwrap()?;
+            Some((mu, encoded.segment))
+        }
+
+        fn cleanup_request(
+            cleanup: &[u8],
+            width: u16,
+            height: u16,
+            skipped: u8,
+        ) -> HtSetDecodeRequest<'_> {
+            HtSetDecodeRequest {
+                width,
+                height,
+                cleanup,
+                refinement: &[],
+                coding_passes: 1,
+                skipped_bitplanes: skipped,
+                magnitude_bitplanes: HT_SET_MAX_MAGNITUDE_BITPLANES,
+                vertically_causal: false,
+            }
+        }
+
+        /// One random change to a conforming segment: a bit, a byte, a
+        /// MagSgn stuffing violation, a removed or added byte, a changed
+        /// `Scup`, or bytes of no structure at all.
+        fn damage(rng: &mut Rng, segment: &[u8]) -> Vec<u8> {
+            let mut damaged = segment.to_vec();
+            let len = damaged.len();
+            let prefix_len = len.saturating_sub(
+                16 * usize::from(segment[len - 1]) + usize::from(segment[len - 2] & 0x0f),
+            );
+            let at = rng.below(len as u64) as usize;
+            match rng.below(7) {
+                0 => damaged[at] ^= 1 << rng.below(8),
+                1 => damaged[at] = 0xff,
+                2 if prefix_len >= 2 => {
+                    let at = rng.below(prefix_len as u64 - 1) as usize;
+                    damaged[at] = 0xff;
+                    damaged[at + 1] |= 0x80;
+                }
+                3 if len > 2 => {
+                    damaged.remove(at.min(len - 3));
+                }
+                4 => damaged.insert(prefix_len, rng.next() as u8),
+                5 => {
+                    damaged[len - 1 - rng.below(2) as usize] = rng.next() as u8;
+                }
+                _ => {
+                    let len = 2 + rng.below(96) as usize;
+                    damaged = (0..len).map(|_| rng.next() as u8).collect();
+                }
+            }
+            damaged
+        }
+
+        #[test]
+        fn cleanup_lookup_finds_the_bitwise_search_codeword() {
+            for table in [
+                ht_vlc_initial_lookup_table(),
+                ht_vlc_noninitial_lookup_table(),
+            ] {
+                for context in 0..=HtVlcContext::MAX {
+                    let context = HtVlcContext::new(context).unwrap();
+                    for prefix in 0..128_u8 {
+                        let entry = table.lookup(context, prefix);
+                        let found = (1..=7_u8).find(|&len| {
+                            table
+                                .lookup(context, prefix & ((1 << len) - 1))
+                                .consumed_bits()
+                                == len
+                        });
+                        assert_eq!(
+                            found,
+                            Some(entry.consumed_bits()),
+                            "{context:?} {prefix:#x}"
+                        );
+                        assert_eq!(
+                            table.lookup(context, prefix & ((1 << entry.consumed_bits()) - 1)),
+                            entry
+                        );
+                        // A sample significant without an exponent offset
+                        // would have no MagSgn bits; no codeword makes one.
+                        if !entry.u_offset() {
+                            assert_eq!(entry.magnitude_exponent_reduction_bits(), 0);
+                        }
+                        let significance = entry.significance_bits();
+                        assert_eq!(entry.embedded_magnitude_bits() & !significance, 0);
+                        assert_eq!(entry.magnitude_exponent_reduction_bits() & !significance, 0);
+                    }
+                }
+            }
+        }
+
+        /// Compare the decoders on `sets` random conforming segments, each
+        /// with several `S_blk` values and damaged copies, and return the
+        /// tally of conforming segments with `S_blk` below 18: deeper
+        /// magnitudes are past the kernel's per-quad bound, and it leaves
+        /// most of them to the project-authored pass.
+        fn differential(seed: u64, sets: usize) -> Tally {
+            let mut rng = Rng(seed);
+            let mut scratch = HtSetScratch::new();
+            let (mut shallow, mut damaged) = (Tally::default(), Tally::default());
+            for _ in 0..sets {
+                let (width, height) = shape(&mut rng);
+                let planes = [1_u8, 2, 5, 9, 14, 17, 19, 24, 30][rng.below(9) as usize];
+                let Some((_, cleanup)) = segment(&mut rng, width, height, planes) else {
+                    continue;
+                };
+                let deeper = planes - 1 + rng.below(u64::from(31 - planes)) as u8;
+                for skipped in [planes - 1, planes.saturating_sub(2), deeper.min(29)] {
+                    let tally = assert_identical(
+                        &cleanup_request(&cleanup, width, height, skipped),
+                        &mut scratch,
+                    );
+                    if skipped < 18 {
+                        shallow.add(&tally);
+                    }
+                }
+                for _ in 0..6 {
+                    let damaged_segment = damage(&mut rng, &cleanup);
+                    let skipped = (planes - 1 + rng.below(3) as u8).min(29);
+                    damaged.add(&assert_identical(
+                        &cleanup_request(&damaged_segment, width, height, skipped),
+                        &mut scratch,
+                    ));
+                }
+            }
+            std::eprintln!("shallow conforming {shallow:?}, damaged {damaged:?}");
+            assert!(
+                damaged.native > 0,
+                "no damaged segment reached the native kernel"
+            );
+            assert!(
+                shallow.native * 10 >= shallow.decoded * 9,
+                "the native kernel decoded too few conforming sets: {shallow:?}"
+            );
+            shallow
+        }
+
+        #[test]
+        fn native_cleanup_matches_the_project_authored_pass() {
+            differential(0x6a09_e667_f3bc_c908, 400);
+        }
+
+        /// The full-octet kernels wrap a magnitude that overflows `i32`; the
+        /// set is refused as the project-authored pass refuses it.
+        #[test]
+        fn cleanup_magnitudes_past_the_coefficient_store_are_refused() {
+            let mut scratch = HtSetScratch::new();
+            for (width, height) in [(8, 4), (64, 64), (5, 3)] {
+                for skipped in [0_u8, 3, 13, 14, 15, 28, 29] {
+                    let count = usize::from(width) * usize::from(height);
+                    for (index, magnitude) in [
+                        1_i64 << (skipped + 1),
+                        (1 << (skipped + 1)) + 1,
+                        (1 << (skipped + 2)) - 1,
+                        (1 << (skipped + 1)) - 1,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let mut mu = vec![0_i32; count];
+                        let Ok(magnitude) = i32::try_from(magnitude) else {
+                            continue;
+                        };
+                        mu[count - 1] = 1;
+                        mu[(7 * index) % count] = if index % 2 == 0 {
+                            magnitude
+                        } else {
+                            -magnitude
+                        };
+                        let planes = (32 - magnitude.leading_zeros()) as u8;
+                        let Some(encoded) = encode_ht_cleanup_block(
+                            &mu,
+                            width,
+                            height,
+                            usize::from(width),
+                            planes.max(2),
+                        )
+                        .unwrap() else {
+                            continue;
+                        };
+                        let request = cleanup_request(&encoded.segment, width, height, skipped);
+                        assert_identical(&request, &mut scratch);
+                        let mut output = vec![0; count];
+                        let result = decode_ht_set(&request, &mut output, &mut scratch);
+                        assert_eq!(
+                            result.is_ok(),
+                            i64::from(magnitude) < 1 << (skipped + 1),
+                            "{width}x{height} S_blk {skipped} mu {magnitude}"
+                        );
+                    }
+                }
+            }
+        }
+
+        /// A MagSgn prefix byte after `0xFF` with its stuffing bit set is
+        /// refused, though the native kernel masks that bit.
+        #[test]
+        fn magsgn_stuffing_violations_are_refused() {
+            let mut scratch = HtSetScratch::new();
+            let mut refused = 0;
+            for (width, height) in [(4, 4), (16, 8), (7, 5)] {
+                let count = usize::from(width) * usize::from(height);
+                let mu: Vec<i32> = (0..count)
+                    .map(|index| (index as i32 * 37 % 255) - 127)
+                    .collect();
+                let encoded = encode_ht_cleanup_block(&mu, width, height, usize::from(width), 8)
+                    .unwrap()
+                    .unwrap();
+                let segment = encoded.segment;
+                let len = segment.len();
+                let prefix_len = len
+                    - (16 * usize::from(segment[len - 1]) + usize::from(segment[len - 2] & 0x0f));
+                for at in 0..prefix_len.saturating_sub(1) {
+                    let mut damaged = segment.clone();
+                    damaged[at] = 0xff;
+                    damaged[at + 1] |= 0x80;
+                    let request = cleanup_request(&damaged, width, height, 7);
+                    assert_identical(&request, &mut scratch);
+                    let mut output = vec![0; count];
+                    if let Err(error) = decode_ht_set(&request, &mut output, &mut scratch) {
+                        refused += usize::from(
+                            error.message == "HT MagSgn byte-stream has a set stuffing bit",
+                        );
+                    }
+                }
+            }
+            assert!(refused > 0);
+        }
+
+        /// The project-authored pass reads one `0xFF` byte past the MagSgn
+        /// prefix and refuses to read further; the native kernel pads
+        /// without end.
+        #[test]
+        fn magsgn_reads_past_the_prefix_are_refused() {
+            let mut scratch = HtSetScratch::new();
+            let mu: Vec<i32> = (0..64)
+                .map(|index| if index % 3 == 0 { 200 + index } else { 0 })
+                .collect();
+            for (width, height) in [(8_u16, 8_u16), (7, 9)] {
+                let count = usize::from(width) * usize::from(height);
+                let encoded =
+                    encode_ht_cleanup_block(&mu[..count], width, height, usize::from(width), 9)
+                        .unwrap()
+                        .unwrap();
+                let segment = encoded.segment;
+                let len = segment.len();
+                let prefix_len = len
+                    - (16 * usize::from(segment[len - 1]) + usize::from(segment[len - 2] & 0x0f));
+                let mut overruns = 0;
+                for kept in 0..prefix_len {
+                    let mut short = segment[..kept].to_vec();
+                    short.extend_from_slice(&segment[prefix_len..]);
+                    // Deep enough that the kernel's `0xFF` padding leaves
+                    // every magnitude in range.
+                    let request = cleanup_request(&short, width, height, 12);
+                    assert_identical(&request, &mut scratch);
+                    let mut output = vec![0; count];
+                    if let Err(error) = decode_ht_set(&request, &mut output, &mut scratch) {
+                        overruns += usize::from(
+                            error.message == "HT MagSgn bits run past the MagSgn byte-stream",
+                        );
+                    }
+                }
+                assert!(overruns > 0);
+            }
+        }
+
+        #[test]
+        fn the_audit_counts_native_sets_and_finds_no_mismatch() {
+            let mu = [3_i32, -9, 0, 1, 0, 0, 12, 0, 0, 5, 0, 0, 0, 0, 0, 15];
+            let encoded = encode_ht_cleanup_block(&mu, 4, 4, 4, 4).unwrap().unwrap();
+            let mut scratch = HtSetScratch::new();
+            let (results, audit) = audit_ht_cleanup(|| {
+                let mut output = vec![0; 16];
+                [
+                    decode_ht_set(
+                        &cleanup_request(&encoded.segment, 4, 4, 3),
+                        &mut output,
+                        &mut scratch,
+                    ),
+                    decode_ht_set(
+                        &cleanup_request(&encoded.segment, 4, 4, 2),
+                        &mut output,
+                        &mut scratch,
+                    ),
+                    decode_ht_set(&cleanup_request(&[], 4, 4, 3), &mut output, &mut scratch),
+                ]
+            });
+            assert!(results[0].is_ok() && results[1].is_err() && results[2].is_ok());
+            assert_eq!(audit.sets, 2);
+            assert_eq!(audit.mismatches, 0);
+            assert_eq!(audit.native + audit.project_authored, 2);
+            assert_eq!(
+                audit.native,
+                usize::from(matches!(
+                    CleanupDecoder::for_build(),
+                    CleanupDecoder::Native(_)
+                ))
+            );
+            assert!(!audit::active());
+        }
+
+        /// The kernel's own MagSgn reader is used for a whole decode only
+        /// when the process's HT backend is not a prepared one, so the
+        /// differential test runs again in child processes with the scalar
+        /// and reference backends.
+        #[test]
+        fn native_cleanup_matches_under_the_scalar_and_reference_backends() {
+            let test = module_path!()
+                .split_once("::")
+                .map(|(_, module)| std::format!("{module}::differential_under_the_process_backend"))
+                .unwrap();
+            for backend in ["scalar", "reference"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([test.as_str(), "--exact", "--ignored", "--test-threads=1"])
+                    .env("EMUELLA_J2K_HT_BACKEND", backend)
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed"),
+                    "{backend}: {}\n{stdout}\n{}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+
+        #[test]
+        #[ignore = "run with a chosen HT backend by the test above"]
+        fn differential_under_the_process_backend() {
+            assert!(matches!(
+                CleanupDecoder::for_build(),
+                CleanupDecoder::Native(None)
+            ));
+            differential(0xbb67_ae85_84ca_a73b, 150);
+        }
     }
 }

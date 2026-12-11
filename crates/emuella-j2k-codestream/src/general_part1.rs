@@ -56,6 +56,8 @@ std::thread_local! {
     pub(crate) static PARSED_PACKETS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     static DECODED_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     static DECODED_HT_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// HT sets whose cleanup pass the native cleanup kernel decoded.
+    static NATIVE_HT_CLEANUPS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     /// Tile-components synthesised only over the window their output needs.
     static WINDOWED_SYNTHESES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     /// Window plans whose required sub-band regions were checked to hold
@@ -3707,12 +3709,14 @@ fn decode_ht_code_block(
         vertically_causal: coding_style.code_block_style & 0x08 != 0,
     };
     let coefficients = &mut workspace.coefficient_scratch;
-    ht::decode_ht_set(&request, coefficients, &mut workspace.ht_scratch).map_err(|error| {
-        match error.kind {
-            ht::HtSetDecodeErrorKind::Invalid => invalid(None, None, error.message),
-            ht::HtSetDecodeErrorKind::Unsupported => {
-                general_unsupported(None, UnsupportedConstruct::HtBlockDecode, error.message)
-            }
+    #[cfg(all(test, feature = "std"))]
+    let decoded = audited_ht_set(&request, coefficients, &mut workspace.ht_scratch);
+    #[cfg(not(all(test, feature = "std")))]
+    let decoded = ht::decode_ht_set(&request, coefficients, &mut workspace.ht_scratch);
+    decoded.map_err(|error| match error.kind {
+        ht::HtSetDecodeErrorKind::Invalid => invalid(None, None, error.message),
+        ht::HtSetDecodeErrorKind::Unsupported => {
+            general_unsupported(None, UnsupportedConstruct::HtBlockDecode, error.message)
         }
     })?;
     if !irreversible {
@@ -3721,6 +3725,26 @@ fn decode_ht_code_block(
         }
     }
     Ok(())
+}
+
+/// In tests, decode each HT set a second time with the project-authored
+/// cleanup pass alone, fail on any difference in output or refusal, and count
+/// the sets whose cleanup pass the native cleanup kernel decoded.
+#[cfg(all(test, feature = "std"))]
+fn audited_ht_set(
+    request: &ht::HtSetDecodeRequest<'_>,
+    coefficients: &mut [i32],
+    scratch: &mut ht::HtSetScratch,
+) -> core::result::Result<(), ht::HtSetDecodeError> {
+    let (decoded, audit) =
+        ht::audit_ht_cleanup(|| ht::decode_ht_set(request, coefficients, scratch));
+    assert_eq!(
+        audit.mismatches, 0,
+        "the native HT cleanup kernel changed a {}x{} set",
+        request.width, request.height
+    );
+    NATIVE_HT_CLEANUPS.with(|sets| sets.set(sets.get() + audit.native));
+    decoded
 }
 
 /// Decode and synthesise the slots coded with the reversible 5-3 transform.
@@ -4197,13 +4221,16 @@ type WindowSynthesis<T> =
 /// its storage would exceed [`window_storage_allowance`] of `plane`, or
 /// cannot be reserved. The caller then synthesises the whole plane. The
 /// storage lives in `storage`, the tile thread's workspace, which the next
-/// windowed tile-component reuses. Each buffer of that storage grows to the
-/// largest that any window has needed of it, so windows of different shapes
-/// could together keep more than any one of them needs; storage that a
-/// synthesis leaves beyond the estimate of the largest window synthesised
-/// with the workspace is released. A tile thread therefore keeps at most
-/// that largest window's storage between windows, and holds at most twice it
-/// while synthesising one.
+/// windowed tile-component of the same sample type reuses: reversible
+/// (`i32`) and irreversible (`f32`) windows keep separate storage. Each
+/// buffer of that storage grows to the largest that any window has needed of
+/// it, so windows of different shapes could together keep more than any one
+/// of them needs; storage of a sample type that a synthesis leaves beyond the
+/// estimate of the largest window synthesised with the workspace, of either
+/// type, is released. A tile thread therefore keeps at most that largest
+/// window's storage for each sample type between windows, so at most twice
+/// it when it has synthesised windows of both, and holds at most one more
+/// such estimate while synthesising one.
 fn synthesise_window<T: Pooled>(
     plane: &mut Vec<T>,
     stride: usize,
@@ -4268,8 +4295,9 @@ fn synthesise_window<T: Pooled>(
         *kept_coefficients = None;
         *workspace = transform::WindowSynthesisWorkspace::default();
     }
-    // Kept storage may hold more than this window needs, from a larger
-    // window, but no more than the largest window synthesised with it.
+    // Kept storage of this sample type may hold more than this window needs,
+    // from a larger window, but no more than the largest window synthesised
+    // with the workspace. The other sample type's storage is bounded alike.
     #[cfg(test)]
     assert!(
         kept_coefficients
@@ -9368,6 +9396,16 @@ mod tests {
         spec.part15_population = MIXED_POPULATION;
         spec.mixed_classic_blocks = true;
         spec
+    }
+
+    #[test]
+    fn the_native_cleanup_kernel_decodes_ht_sets_on_the_general_path() {
+        NATIVE_HT_CLEANUPS.with(|sets| sets.set(0));
+        DECODED_HT_CODE_BLOCKS.with(|blocks| blocks.set(0));
+        assert_ht_round_trip(&base(), &[(8, false), (12, true)], HT);
+        let native = NATIVE_HT_CLEANUPS.with(core::cell::Cell::get);
+        let decoded = DECODED_HT_CODE_BLOCKS.with(core::cell::Cell::get);
+        assert!(native > 0 && native <= decoded, "{native} of {decoded}");
     }
 
     /// The HT and the classic code-blocks one decode reads.
