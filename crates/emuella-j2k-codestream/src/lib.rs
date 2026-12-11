@@ -69,7 +69,8 @@ mod ht_roi;
 #[cfg(feature = "std")]
 mod ht_tile_window;
 pub use general_part1::{
-    GeneralPart1Admission, GeneralPart1Control, GeneralPart1Request,
+    GENERAL_PART1_RETAINED_PLAN_BYTES, GENERAL_PART1_RETAINED_WORKSPACE_BYTES,
+    GeneralPart1Admission, GeneralPart1Control, GeneralPart1Request, GeneralPart1Work,
     MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES, MAX_GENERAL_PART1_TILE_COMPONENTS,
     admit_general_part1, admit_general_part1_codestream, decode_general_part1,
     decode_general_part1_controlled, decode_general_part1_planned, decode_general_part1_request,

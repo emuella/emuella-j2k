@@ -8,7 +8,8 @@
 
 use super::*;
 use general_part1::{
-    GeneralPart1Control, TilePayloads, decode_admitted_controlled, general_part1_request_tiles,
+    GeneralPart1Control, SourceReuse, TilePayloads, decode_admitted_controlled,
+    general_part1_request_tiles,
 };
 
 /// A raw codestream behind a positioned source, opened once for the general
@@ -23,6 +24,16 @@ use general_part1::{
 /// read nor parsed again. Source bytes and length must stay unchanged for
 /// the life of the value.
 ///
+/// With the `std` feature, decodes keep a plan of each tile they decode, and
+/// their coefficient planes and scratch storage, for later requests: a
+/// request for a tile already planned with the same layers and components
+/// reads the tile's payloads as before but neither resolves its coding
+/// styles and precincts nor parses its packet headers again. Kept plans are
+/// bounded by [`GENERAL_PART1_RETAINED_PLAN_BYTES`] and kept storage by
+/// [`GENERAL_PART1_RETAINED_WORKSPACE_BYTES`]; [`Self::release_retained`]
+/// releases both. Every decode returns the samples a decode without them
+/// returns, and reads the same source bytes.
+///
 /// The value is `Send` and `Sync` when the source is: requests may run
 /// concurrently.
 pub struct GeneralPart1Source<S> {
@@ -31,6 +42,7 @@ pub struct GeneralPart1Source<S> {
     codestream: Codestream,
     admission: GeneralPart1Admission,
     payload_spans: BTreeMap<u16, Vec<SourcePayloadSpan>>,
+    reuse: SourceReuse,
 }
 
 impl<S: source::CodestreamSource> GeneralPart1Source<S> {
@@ -64,6 +76,7 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
             codestream: scan.codestream,
             admission,
             payload_spans: scan.payload_spans,
+            reuse: SourceReuse::default(),
         })
     }
 
@@ -111,6 +124,17 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
         request: GeneralPart1Request<'_>,
         control: GeneralPart1Control<'_>,
     ) -> Result<Option<DecodedImage>> {
+        Ok(self
+            .decode_with_work(request, control)?
+            .map(|(image, _)| image))
+    }
+
+    /// [`Self::decode`], with the work the decode did.
+    pub fn decode_with_work(
+        &self,
+        request: GeneralPart1Request<'_>,
+        control: GeneralPart1Control<'_>,
+    ) -> Result<Option<(DecodedImage, GeneralPart1Work)>> {
         decode_admitted_controlled(
             &self.header_bytes,
             &self.codestream,
@@ -121,7 +145,23 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
                 spans: &self.payload_spans,
             },
             control,
+            Some(&self.reuse),
         )
+    }
+
+    /// Capacity-based bytes of the tile plans and of the decode storage
+    /// kept for later requests, at most
+    /// [`GENERAL_PART1_RETAINED_PLAN_BYTES`] and
+    /// [`GENERAL_PART1_RETAINED_WORKSPACE_BYTES`]. Storage a running request
+    /// has taken is not counted.
+    pub fn retained_bytes(&self) -> (u64, u64) {
+        self.reuse.retained_bytes()
+    }
+
+    /// Release every kept tile plan and all kept decode storage. Later
+    /// requests plan and allocate afresh.
+    pub fn release_retained(&self) {
+        self.reuse.release();
     }
 }
 
@@ -582,6 +622,351 @@ mod tests {
                 }
             }
             assert!(refused > 0 && admitted > 0, "{refused} {admitted} {spec:?}");
+        }
+    }
+
+    /// Codestreams for the tests of what a source keeps: those of [`specs`],
+    /// one with HT code-blocks, and components above 16 bits in each
+    /// transform, which reconstruct in `i32` with checked synthesis and in
+    /// `f64`.
+    fn reuse_cases() -> Vec<Vec<u8>> {
+        let mut cases = specs()
+            .into_iter()
+            .map(|(spec, count)| codestream_bytes(&spec, count))
+            .collect::<Vec<_>>();
+        let mut ht = spec(45, 37);
+        // SPcod bit 6: HT code-blocks (ISO/IEC 15444-15 Table A.3).
+        ht.code_block_style = 0x40;
+        cases.push(codestream_bytes(&ht, 2));
+        for irreversible in [false, true] {
+            let mut wide = spec(37, 29);
+            wide.irreversible = irreversible;
+            let components = (0..2)
+                .map(|index| {
+                    let (width, height) = wide.component_dimensions(index);
+                    synthetic_component(20, index == 1, width, height, index as u32 + 1)
+                })
+                .collect::<Vec<_>>();
+            cases.push(encode(&wide, &components));
+        }
+        cases
+    }
+
+    /// Requests that visit a window, revisit it, widen it, narrow it, move
+    /// it across tiles and return to the whole image, for each selection of
+    /// components, reduction and layers in [`requests`].
+    fn window_sequence(
+        codestream: &Codestream,
+    ) -> Vec<(Vec<u16>, u8, Option<u16>, bool, Option<ReferenceGridRect>)> {
+        let image = codestream.siz.image_reference_rect().unwrap();
+        let window = |x, y, width, height| {
+            Some(ReferenceGridRect::from_image_relative(image, x, y, width, height).unwrap())
+        };
+        let windows = [
+            None,
+            window(3, 2, 9, 7),
+            window(3, 2, 9, 7),
+            window(1, 1, 20, 18),
+            window(5, 4, 3, 3),
+            window(14, 12, 20, 15),
+            window(3, 2, 9, 7),
+            None,
+        ];
+        let count = codestream.siz.components.len();
+        let mut sequence = Vec::new();
+        for (components, discard_levels, max_layers, before) in [
+            ((0..count as u16).collect::<Vec<_>>(), 0, None, false),
+            ((0..count as u16).collect(), 1, Some(1), false),
+            (vec![count as u16 - 1], 2, None, false),
+            (vec![0], 1, None, count > 1),
+        ] {
+            for region in windows {
+                sequence.push((
+                    components.clone(),
+                    discard_levels,
+                    max_layers,
+                    before,
+                    region,
+                ));
+            }
+        }
+        sequence
+    }
+
+    /// A source keeps its tile plans and storage across requests that
+    /// revisit, widen and narrow windows, and every request still returns
+    /// the samples, error and work of a fresh decode, on one thread and
+    /// several, and reads the same source bytes. What is kept stays within
+    /// its bounds and is released on request.
+    #[test]
+    fn kept_plans_and_storage_decode_as_fresh_decodes() {
+        let mut windowed = 0;
+        let mut whole = 0;
+        let mut planned = 0;
+        let mut revisits = 0;
+        let parsed_packets =
+            |decode: &dyn Fn() -> Result<Option<(DecodedImage, GeneralPart1Work)>>| {
+                crate::general_part1::PARSED_PACKETS.with(|packets| packets.set(0));
+                let decoded = decode();
+                (
+                    decoded,
+                    crate::general_part1::PARSED_PACKETS.with(core::cell::Cell::get),
+                )
+            };
+        for bytes in reuse_cases() {
+            let parsed = parse(&bytes).unwrap();
+            let admission = plan_general_part1_codestream(&bytes, &parsed).unwrap();
+            for threads in [1, 3] {
+                let control = GeneralPart1Control::default().with_threads(threads);
+                let kept = GeneralPart1Source::open(
+                    RecordingSource::new(&bytes),
+                    Part1SourceIndexLimits::default(),
+                )
+                .unwrap();
+                let fresh = GeneralPart1Source::open(
+                    RecordingSource::new(&bytes),
+                    Part1SourceIndexLimits::default(),
+                )
+                .unwrap();
+                kept.source().take_reads();
+                fresh.source().take_reads();
+                for (position, (components, discard_levels, max_layers, before, region)) in
+                    window_sequence(&parsed).into_iter().enumerate()
+                {
+                    let request = GeneralPart1Request {
+                        components: Some(&components),
+                        max_layers,
+                        discard_levels,
+                        before_component_transform: before,
+                        region,
+                    };
+                    let context = alloc::format!("{:?} {threads} {request:?}", parsed.siz);
+                    fresh.release_retained();
+                    assert_eq!(fresh.retained_bytes(), (0, 0), "{context}");
+                    let (expected, fresh_packets) =
+                        parsed_packets(&|| fresh.decode_with_work(request, control));
+                    let (decoded, kept_packets) =
+                        parsed_packets(&|| kept.decode_with_work(request, control));
+                    assert_eq!(decoded, expected, "{context}");
+                    // Packet headers are parsed on the threads that decode
+                    // tiles, so only a serial decode counts them all here. A
+                    // revisited window decodes from the plans of its tiles.
+                    if threads == 1 && expected.is_ok() {
+                        assert!(fresh_packets > 0, "{context}");
+                        if position % 8 == 2 {
+                            assert_eq!(kept_packets, 0, "{context}");
+                            revisits += 1;
+                        }
+                    }
+                    assert_eq!(
+                        decoded
+                            .clone()
+                            .map(|decoded| decoded.map(|(image, _)| image)),
+                        decode_general_part1_request(&bytes, &parsed, &admission, request)
+                            .map(Some),
+                        "{context}"
+                    );
+                    let mut kept_reads = kept.source().take_reads();
+                    let mut fresh_reads = fresh.source().take_reads();
+                    kept_reads.sort_by_key(|read| read.start);
+                    fresh_reads.sort_by_key(|read| read.start);
+                    assert_eq!(kept_reads, fresh_reads, "{context}");
+                    let (plans, storage) = kept.retained_bytes();
+                    assert!(plans <= GENERAL_PART1_RETAINED_PLAN_BYTES, "{context}");
+                    assert!(
+                        storage <= GENERAL_PART1_RETAINED_WORKSPACE_BYTES,
+                        "{context}"
+                    );
+                    if let Ok(Some((_, work))) = decoded {
+                        assert!(work.code_blocks_decoded > 0, "{context}");
+                        assert!(
+                            work.tier1_coefficients >= work.code_blocks_decoded,
+                            "{context}"
+                        );
+                        assert_eq!(
+                            work.windowed_synthesis_component_tiles > 0
+                                || work.full_synthesis_component_tiles > 0,
+                            work.synthesis_output_samples > 0,
+                            "{context}"
+                        );
+                        windowed += work.windowed_synthesis_component_tiles;
+                        whole += work.full_synthesis_component_tiles;
+                        planned += usize::from(plans > 0 && storage > 0);
+                    }
+                }
+                kept.release_retained();
+                assert_eq!(kept.retained_bytes(), (0, 0));
+            }
+        }
+        assert!(
+            windowed > 0 && whole > 0 && planned > 0 && revisits > 0,
+            "{windowed} {whole} {planned} {revisits}"
+        );
+    }
+
+    /// Decision 13 of the engine-route consolidation (#225): a region
+    /// reduction reads the tiles its region meets and no other, and parses
+    /// and validates every packet of each tile it reads, including those of
+    /// the resolutions it discards. A tile coded at fewer levels than the
+    /// reduction lies outside every region decoded here, as in the region
+    /// reductions the general path admits since #238.
+    #[test]
+    fn region_reductions_read_and_validate_every_packet_of_their_tiles_and_no_other() {
+        let mut uniform = SyntheticSpec::new(32, 32);
+        uniform.tile_size = Some((16, 16));
+        uniform.decomposition_levels = 3;
+        uniform.code_block_exponents = (2, 2);
+        uniform.layers = 2;
+        uniform.sop = true;
+        uniform.eph = true;
+        let mut shallow = uniform.clone();
+        shallow.tile_size = None;
+        shallow.decomposition_levels = 1;
+        // Tile 3 is the lower-right one.
+        let mut entry = crate::general_part1_fixture::SyntheticTileOverride::new(3, shallow);
+        entry.cod = true;
+        let mut mixed = uniform.clone();
+        mixed.tile_overrides = vec![entry];
+        let bytes = codestream_bytes(&mixed, 1);
+        let parsed = parse(&bytes).unwrap();
+        let image = parsed.siz.image_reference_rect().unwrap();
+        let rect = |x, y, width, height| {
+            Some(ReferenceGridRect::from_image_relative(image, x, y, width, height).unwrap())
+        };
+        fn open(bytes: &[u8]) -> GeneralPart1Source<RecordingSource<'_>> {
+            let opened = GeneralPart1Source::open(
+                RecordingSource::new(bytes),
+                Part1SourceIndexLimits::default(),
+            )
+            .unwrap();
+            opened.source().take_reads();
+            opened
+        }
+        let counted = |opened: &GeneralPart1Source<RecordingSource<'_>>,
+                       request: GeneralPart1Request<'_>| {
+            crate::general_part1::PARSED_PACKETS.with(|packets| packets.set(0));
+            crate::general_part1::DECODED_TILE_INDICES.with(|tiles| tiles.borrow_mut().clear());
+            let decoded = opened.decode(request, GeneralPart1Control::default());
+            let mut tiles = crate::general_part1::DECODED_TILE_INDICES
+                .with(|tiles| core::mem::take(&mut *tiles.borrow_mut()));
+            tiles.sort_unstable();
+            let packets = crate::general_part1::PARSED_PACKETS.with(core::cell::Cell::get);
+            let mut reads = opened.source().take_reads();
+            reads.sort_by_key(|read| read.start);
+            (decoded, tiles, packets, reads)
+        };
+        // Every packet of each tile, from a whole decode of that tile alone:
+        // two layers of one precinct per resolution of one component.
+        let tile_rects = [
+            rect(0, 0, 16, 16),
+            rect(16, 0, 16, 16),
+            rect(0, 16, 16, 16),
+            rect(16, 16, 16, 16),
+        ];
+        let mut tile_packets = Vec::new();
+        for (index, region) in tile_rects.iter().enumerate() {
+            let (decoded, tiles, packets, _) = counted(
+                &open(&bytes),
+                GeneralPart1Request {
+                    region: *region,
+                    ..GeneralPart1Request::default()
+                },
+            );
+            assert!(decoded.unwrap().is_some());
+            assert_eq!(tiles, [index as u16]);
+            let levels = if index == 3 { 1 } else { 3 };
+            assert_eq!(packets, 2 * (levels + 1), "{index}");
+            tile_packets.push(packets);
+        }
+
+        // Damage every packet of tile 3, and separately the EPH of tile 0's
+        // last packet, which belongs to its highest resolution and so to a
+        // resolution every reduction here discards.
+        let mut tile_three = bytes.clone();
+        for range in payload_ranges(&parsed, 3) {
+            tile_three[range.start as usize..range.end as usize].fill(0xff);
+        }
+        let mut tile_zero = bytes.clone();
+        let last_eph = payload_ranges(&parsed, 0)
+            .into_iter()
+            .filter_map(|range| {
+                bytes[range.start as usize..range.end as usize]
+                    .windows(2)
+                    .rposition(|pair| pair == [0xff, 0x92])
+                    .map(|position| range.start as usize + position)
+            })
+            .next_back()
+            .unwrap();
+        tile_zero[last_eph..last_eph + 2].fill(0);
+        // The whole image reads both tiles, so each damage fails it.
+        for damaged in [&tile_three, &tile_zero] {
+            assert!(
+                open(damaged)
+                    .decode(
+                        GeneralPart1Request::default(),
+                        GeneralPart1Control::default()
+                    )
+                    .is_err()
+            );
+        }
+
+        for discard_levels in [2, 3] {
+            for region in [
+                rect(1, 2, 14, 13),
+                rect(0, 0, 32, 16),
+                rect(3, 17, 12, 15),
+                rect(20, 4, 9, 9),
+            ] {
+                let request = GeneralPart1Request {
+                    discard_levels,
+                    region,
+                    ..GeneralPart1Request::default()
+                };
+                let context = alloc::format!("{request:?}");
+                let opened = open(&bytes);
+                let expected_tiles = opened
+                    .request_tiles(request)
+                    .unwrap()
+                    .iter()
+                    .map(|tile| tile.tile_index)
+                    .collect::<Vec<_>>();
+                assert!(!expected_tiles.contains(&3), "{context}");
+                let (decoded, tiles, packets, reads) = counted(&opened, request);
+                let decoded = decoded.unwrap().unwrap();
+                // Only the tiles the region meets are decoded and read...
+                assert_eq!(tiles, expected_tiles, "{context}");
+                assert_eq!(
+                    reads,
+                    expected_tiles
+                        .iter()
+                        .flat_map(|tile| payload_ranges(&parsed, *tile))
+                        .collect::<Vec<_>>(),
+                    "{context}"
+                );
+                // ...and every packet of each of them is parsed.
+                assert_eq!(
+                    packets,
+                    expected_tiles
+                        .iter()
+                        .map(|tile| tile_packets[usize::from(*tile)])
+                        .sum::<u64>(),
+                    "{context}"
+                );
+                // Damage to the unread tile 3 changes nothing.
+                assert_eq!(
+                    open(&tile_three).decode(request, GeneralPart1Control::default()),
+                    Ok(Some(decoded.clone())),
+                    "{context}"
+                );
+                // Damage to a discarded resolution's packet fails every
+                // request that reads its tile, and no other.
+                let result = open(&tile_zero).decode(request, GeneralPart1Control::default());
+                if expected_tiles.contains(&0) {
+                    assert!(result.is_err(), "{context}: {result:?}");
+                } else {
+                    assert_eq!(result, Ok(Some(decoded)), "{context}");
+                }
+            }
         }
     }
 }
