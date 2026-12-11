@@ -23915,6 +23915,8 @@ mod ht_window_tests;
 #[cfg(all(test, feature = "std"))]
 mod htj2k_workspace_fallback_tests;
 #[cfg(all(test, feature = "std"))]
+mod owned_baseline_parity_tests;
+#[cfg(all(test, feature = "std"))]
 mod prepared_family_parity_tests;
 #[cfg(all(test, feature = "std"))]
 mod route_parity_tests;
