@@ -2,15 +2,18 @@
 //! (`ht-lossless-native`) and R14 (`ht-lossy-partial`) with the general
 //! path, ahead of their retirement.
 //!
-//! These are the only HTJ2K `DecodeRoute`s still served. Fixtures here reach
-//! every profile that R7 and R8 admit and every request form that the three
-//! routes serve. Each request is answered as the dispatch answers it today
+//! These are the only HTJ2K `DecodeRoute`s still served. Fixtures here
+//! reach every profile R7 admits, and R8's profiles: one and three
+//! components; signed and unsigned samples at 8, 10, 12 and 16 bits; the
+//! reversible component transform; levels 0 to 3; tiles; image and tile
+//! origins; layers; RPCL; square and non-square code-blocks; and SOP and EPH.
+//! Fixtures also reach every request form that the three routes serve. Each request is answered as the dispatch answers it today
 //! and by the general path: the general Part 1 path admitted on the input's
 //! HTJ2K codestream, with the general presentation for rendered output. The
 //! comparisons cover samples, `ImageInfo`, component descriptors,
 //! caller-owned writes, refusals and work counters. Each difference is
-//! asserted exactly with the settled decision that covers it; #219 is
-//! pinned as it is today. No product behaviour changes here.
+//! asserted exactly with the settled decision that covers it, or as
+//! uncovered where none does; #219 is pinned as it is today. No product behaviour changes here.
 
 use super::prepared_family_parity_tests::{
     Difference, detail, info_difference, json_string, outcome_difference, sha256_hex,
@@ -90,13 +93,23 @@ fn encode_pattern(
 /// of 27, which R8 refuses; the samples fit 18 bits, so it is rewritten to
 /// signal 18.
 fn authored(mutate: impl FnOnce(&mut SyntheticSpec), components: u32, bits: u8) -> Vec<u8> {
+    authored_samples(mutate, components, bits, false)
+}
+
+/// As `authored`, with signed samples when `signed` is set.
+fn authored_samples(
+    mutate: impl FnOnce(&mut SyntheticSpec),
+    components: u32,
+    bits: u8,
+    signed: bool,
+) -> Vec<u8> {
     let mut spec = SyntheticSpec::new(70, 50);
     spec.code_block_style = 0x40;
     spec.decomposition_levels = 0;
     spec.code_block_exponents = (4, 4);
     mutate(&mut spec);
     let parts = (0..components)
-        .map(|component| synthetic_component(bits, false, spec.width, spec.height, component + 3))
+        .map(|component| synthetic_component(bits, signed, spec.width, spec.height, component + 3))
         .collect::<Vec<_>>();
     let mut bytes = encode(&spec, &parts);
     let cap = bytes
@@ -287,6 +300,115 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>, DecodeRoute)> {
             "grey12-l1",
             authored(|spec| spec.decomposition_levels = 1, 1, 12),
             R8,
+        ),
+        // Signed samples, the reversible component transform on signed and
+        // 16-bit samples, image and tile origins, a non-square code-block
+        // and a precision other than 8, 12 or 16.
+        ("grey8s-l0", authored_samples(|_| {}, 1, 8, true), R8),
+        (
+            "grey16s-l1",
+            authored_samples(|spec| spec.decomposition_levels = 1, 1, 16, true),
+            R8,
+        ),
+        ("rgb8s-l0", authored_samples(|_| {}, 3, 8, true), R8),
+        (
+            "rgb8s-l1",
+            authored_samples(|spec| spec.decomposition_levels = 1, 3, 8, true),
+            R8,
+        ),
+        (
+            "rct8s-l1",
+            authored_samples(
+                |spec| {
+                    spec.decomposition_levels = 1;
+                    spec.component_transform = true;
+                },
+                3,
+                8,
+                true,
+            ),
+            R8,
+        ),
+        (
+            "rct16-l1",
+            authored(
+                |spec| {
+                    spec.decomposition_levels = 1;
+                    spec.component_transform = true;
+                },
+                3,
+                16,
+            ),
+            R8,
+        ),
+        (
+            "rct16s-l0",
+            authored_samples(|spec| spec.component_transform = true, 3, 16, true),
+            R8,
+        ),
+        (
+            "rct8-l0",
+            authored(|spec| spec.component_transform = true, 3, 8),
+            R8,
+        ),
+        (
+            "grey8-origin",
+            authored(
+                |spec| {
+                    spec.image_origin = (5, 3);
+                    spec.tile_origin = (2, 1);
+                },
+                1,
+                8,
+            ),
+            R8,
+        ),
+        (
+            "rgb8-origin-tiles",
+            authored(
+                |spec| {
+                    spec.image_origin = (5, 3);
+                    spec.tile_origin = (1, 2);
+                    spec.tile_size = Some((32, 32));
+                },
+                3,
+                8,
+            ),
+            R8,
+        ),
+        (
+            "grey8-l1-cb-wide",
+            authored(
+                |spec| {
+                    spec.decomposition_levels = 1;
+                    spec.code_block_exponents = (6, 3);
+                },
+                1,
+                8,
+            ),
+            R8,
+        ),
+        (
+            "grey10-l1",
+            authored(|spec| spec.decomposition_levels = 1, 1, 10),
+            R8,
+        ),
+        (
+            "grey8s-l2",
+            authored_samples(|spec| spec.decomposition_levels = 2, 1, 8, true),
+            GeneralPart1,
+        ),
+        (
+            "grey8-l1-origin",
+            authored(
+                |spec| {
+                    spec.decomposition_levels = 1;
+                    spec.image_origin = (5, 3);
+                },
+                1,
+                8,
+            ),
+            GeneralPart1,
         ),
         // Just outside R8: more than one level on RGB or on more than 8
         // bits, and precinct partitions.
@@ -960,13 +1082,14 @@ fn ht_fixtures_take_their_routes() {
     let options = DecodeOptions::default()
         .with_mode(DecodeMode::Components)
         .with_target_layout(ComponentLayout::Planar);
+    let mut wrong = Vec::new();
     for (name, input, route) in fixtures() {
-        assert_eq!(
-            decode_with_route(&input, &options).map(|(_, route)| route),
-            Ok(route),
-            "{name}"
-        );
+        let taken = decode_with_route(&input, &options).map(|(_, route)| route);
+        if taken != Ok(route) {
+            wrong.push(format!("{name}: {taken:?}"));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Findings grouped by request, layout, endpoint and difference, for a
@@ -1046,6 +1169,10 @@ fn expand(expected: &[Covered]) -> BTreeSet<Finding> {
 /// R8's three-component fixtures.
 const R8_RGB: &[&str] = &[
     "rct-l1",
+    "rct16-l1",
+    "rct16s-l0",
+    "rct8-l0",
+    "rct8s-l1",
     "rgb16-l0",
     "rgb16-l1-jph",
     "rgb8-l0",
@@ -1053,23 +1180,35 @@ const R8_RGB: &[&str] = &[
     "rgb8-l1",
     "rgb8-l1-large",
     "rgb8-l1-layers",
+    "rgb8-origin-tiles",
     "rgb8-sop",
     "rgb8-tiles",
+    "rgb8s-l0",
+    "rgb8s-l1",
 ];
 /// R8's fixtures.
 const R8_ALL: &[&str] = &[
+    "grey10-l1",
     "grey12-l0",
     "grey12-l1",
     "grey16-l1",
+    "grey16s-l1",
     "grey8-l0",
     "grey8-l1",
+    "grey8-l1-cb-wide",
     "grey8-l1-cb32",
     "grey8-l1-jph",
     "grey8-l1-rpcl",
     "grey8-l2",
     "grey8-l3-cb64",
+    "grey8-origin",
     "grey8-tiles",
+    "grey8s-l0",
     "rct-l1",
+    "rct16-l1",
+    "rct16s-l0",
+    "rct8-l0",
+    "rct8s-l1",
     "rgb16-l0",
     "rgb16-l1-jph",
     "rgb8-l0",
@@ -1077,8 +1216,11 @@ const R8_ALL: &[&str] = &[
     "rgb8-l1",
     "rgb8-l1-large",
     "rgb8-l1-layers",
+    "rgb8-origin-tiles",
     "rgb8-sop",
     "rgb8-tiles",
+    "rgb8s-l0",
+    "rgb8s-l1",
 ];
 /// R7's fixtures.
 const R7_ALL: &[&str] = &[
@@ -1127,12 +1269,76 @@ fn cover(difference: &Difference) -> Option<u8> {
     }
 }
 
+/// The 70x50 8-bit descriptors of `components` source components, each
+/// with `origin` on its grid.
+fn origin_descriptors(components: u16, origin: (u32, u32)) -> Vec<ComponentInfo> {
+    (0..components)
+        .map(|component| ComponentInfo {
+            source_component: Some(component),
+            width: 70,
+            height: 50,
+            x_origin: origin.0,
+            y_origin: origin.1,
+            horizontal_separation: 1,
+            vertical_separation: 1,
+            sample_format: SampleFormat::U8,
+        })
+        .collect()
+}
+
+/// R8's descriptors for an image whose origin is (5, 3): every component's
+/// origin is zero, where the general path reports (5, 3).
+fn origin_difference(components: u16) -> Difference {
+    Difference::Other(format!(
+        "descriptors {:?}; general {:?}",
+        origin_descriptors(components, (0, 0)),
+        origin_descriptors(components, (5, 3))
+    ))
+}
+
 /// Every difference between today's full-decode answers and the general
-/// path's, each with its settled decision. Each is #219 or a refusal today
-/// of a request that the general path serves.
+/// path's, each with its settled decision. Each is #219, a refusal today of
+/// a request that the general path serves, or R8's descriptor origins,
+/// which no decision covers.
 fn expected_full() -> Vec<Covered> {
     let refuses = |detail: &str| Difference::Refuses(detail.to_string());
     vec![
+        // Uncovered: for an image origin other than zero, R8's descriptors
+        // place every component at zero; the general path places each at
+        // the image origin on its grid. Samples and `ImageInfo` agree. No
+        // settled decision covers this change, which retiring R8 makes.
+        Covered {
+            decision: None,
+            endpoints: &["decode"],
+            fixtures: &["grey8-origin"],
+            requests: &["whole", "identity", "component"],
+            layouts: BOTH,
+            difference: origin_difference(1),
+        },
+        Covered {
+            decision: None,
+            endpoints: &["decode"],
+            fixtures: &["rgb8-origin-tiles"],
+            requests: &["whole", "identity"],
+            layouts: BOTH,
+            difference: origin_difference(3),
+        },
+        Covered {
+            decision: None,
+            endpoints: &["decode_htj2k_with_workspace"],
+            fixtures: &["grey8-origin"],
+            requests: &["whole"],
+            layouts: BOTH,
+            difference: origin_difference(1),
+        },
+        Covered {
+            decision: None,
+            endpoints: &["decode_htj2k_with_workspace"],
+            fixtures: &["rgb8-origin-tiles"],
+            requests: &["whole"],
+            layouts: BOTH,
+            difference: origin_difference(3),
+        },
         // #219: R8 answers a component subset of a three-component image
         // with the whole image, which a write sized for the subset refuses.
         // Decision 11: retiring R8 corrects it.
@@ -1297,11 +1503,10 @@ fn expected_partial() -> Vec<Covered> {
     ]
 }
 
-/// Every expected difference is covered by a settled decision, and is the
-/// one that `cover` names.
+/// Every expected difference carries the settled decision that `cover`
+/// names, or none where `cover` names none.
 fn assert_covered(expected: &[Covered]) {
     for covered in expected {
-        assert!(covered.decision.is_some());
         assert_eq!(covered.decision, cover(&covered.difference));
     }
 }
@@ -1310,8 +1515,8 @@ fn assert_covered(expected: &[Covered]) {
 /// general path does: samples, `ImageInfo`, descriptors, caller-owned
 /// writes and refusals, through `decode`, `decode_shape`,
 /// `decode_component_info`, `decode_into` and the HTJ2K workspace entry.
-/// Each difference is asserted with its settled decision; #219 is pinned as
-/// it is today.
+/// Each difference is asserted with its settled decision, or as uncovered
+/// where none does; #219 is pinned as it is today.
 #[test]
 fn ht_full_decode_requests_equal_the_general_path() {
     let mut survey = Survey::default();
