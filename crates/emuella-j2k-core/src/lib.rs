@@ -11835,13 +11835,19 @@ fn plan_admitted_general_part1_partial<'a>(
             image.height,
         )
     });
-    // Only the tiles the region reads bound its reduction. A region that
-    // cannot be placed counts every tile, and is refused below as before.
+    let whole_image = image.x == 0
+        && image.y == 0
+        && image.width == parsed.image_width()
+        && image.height == parsed.image_height();
+    // Only the tiles a region reads bound its reduction. The whole image
+    // reads every tile, including those whose selected tile-components hold
+    // no sample, and a region that cannot be placed counts every tile and is
+    // refused below as before.
     let request = codestream::GeneralPart1Request {
         components: Some(&indices),
         discard_levels,
         before_component_transform,
-        region: region.as_ref().ok().copied(),
+        region: region.as_ref().ok().copied().filter(|_| !whole_image),
         ..codestream::GeneralPart1Request::default()
     };
     let levels =
@@ -11911,10 +11917,6 @@ fn plan_admitted_general_part1_partial<'a>(
         ));
     }
     let reduced = reduced_part1_region(&parsed.siz, image, discard_levels)?;
-    let whole_image = image.x == 0
-        && image.y == 0
-        && image.width == parsed.image_width()
-        && image.height == parsed.image_height();
     let count = u16::try_from(indices.len()).map_err(|_| sample_size_overflow())?;
     let info = ImageInfo::new(
         reduced.width,
@@ -26455,6 +26457,68 @@ mod general_part1_tests {
         assert_eq!(
             source.decode(&options).unwrap(),
             decode_partial(&reference, &options).unwrap()
+        );
+    }
+
+    /// The whole image reads every tile, so its reduction stays bounded by
+    /// a tile whose selected tile-components hold no sample, as the decode
+    /// is: one-column tiles leave a component at horizontal separation 2
+    /// with no sample in every other tile (B-12), and the first of those is
+    /// coded at fewer levels. A region beside that tile decodes deeper.
+    #[test]
+    fn general_part1_whole_image_reductions_count_tiles_without_samples() {
+        let mut spec = SyntheticSpec::new(13, 11);
+        spec.image_origin = (1, 1);
+        spec.tile_origin = (1, 0);
+        spec.tile_size = Some((1, 4));
+        spec.decomposition_levels = 2;
+        spec.sampling = vec![(2, 1)];
+        let mut shallow = SyntheticSpec::new(13, 11);
+        shallow.decomposition_levels = 1;
+        // Tile 0 spans column 1 alone, which holds no sample of the
+        // component.
+        let mut entry = SyntheticTileOverride::new(0, shallow);
+        entry.cod = true;
+        spec.tile_overrides = vec![entry];
+        let bytes = encode(&spec, &spec_components(&spec, 1));
+        let parsed = codestream::parse(&bytes).unwrap();
+        let reduced = PartialDecodeOptions::default()
+            .with_resolution(ResolutionLevel::Reduced { discard_levels: 2 });
+        let image = Region {
+            x: 0,
+            y: 0,
+            width: parsed.image_width(),
+            height: parsed.image_height(),
+        };
+        for options in [reduced.clone(), reduced.clone().with_region(Some(image))] {
+            for result in [
+                decode_partial(&bytes, &options).map(drop),
+                decode_partial_info(&bytes, &options).map(drop),
+                decode_partial_component_info(&bytes, &options).map(drop),
+                SourceDecoder::open(SliceSource::new(&bytes))
+                    .unwrap()
+                    .decode(&options)
+                    .map(drop),
+            ] {
+                assert!(
+                    refused_as(result.clone(), UnsupportedFeature::PartialDecodeMode),
+                    "{options:?}: {result:?}"
+                );
+            }
+        }
+        // A region that leaves out tile 0 reads only tiles of two levels.
+        let region = reduced.with_region(Some(Region {
+            x: 1,
+            y: 0,
+            width: 8,
+            height: 6,
+        }));
+        let (decoded, route) = decode_partial_with_route(&bytes, &region).unwrap();
+        assert_eq!(route, DecodeRoute::GeneralPart1);
+        assert_eq!(decode_partial_info(&bytes, &region).unwrap(), decoded.info);
+        assert_eq!(
+            decode_partial_component_info(&bytes, &region).unwrap(),
+            decoded.component_info
         );
     }
 

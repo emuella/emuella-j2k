@@ -74,7 +74,8 @@ d may not exceed the fewest decomposition levels among the selected
 tile-components of the tiles the request reads: every tile for the whole
 image, and for a region or tile selection the tiles that hold a sample of a
 selected component inside it at full resolution. A larger d returns
-`Unsupported` with `PartialDecodeMode`. A region is image-relative at full resolution; each
+`Unsupported` with `PartialDecodeMode`. A region is image-relative at full
+resolution; each
 selected component returns the samples of its grid inside the region's
 projection at the requested resolution, columns ⌈(XOsiz + x) / (XRsiz ·
 2^d)⌉ up to but excluding ⌈(XOsiz + x + width) / (XRsiz · 2^d)⌉, and rows
@@ -455,7 +456,10 @@ target and component information, `decode_partial_into` and
 `SourceDecoder`. This is additive success: no
 request that succeeded changes its output. Such a request that still fails,
 because its projection at that reduction holds no sample of a selected
-component, now returns `InvalidParameter` where it returned `Unsupported`.
+component, now returns `InvalidParameter` where it returned `Unsupported`,
+and the C ABI status and Python exception follow that error. A region equal
+to the whole image, like the whole-image request, is still bounded by every
+tile.
 
 With its last native branch retired, `prepare_htj2k_reduced_component_decode`
 in `emuella-j2k-codestream` admits only codestream-domain shapes, which the
