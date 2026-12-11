@@ -339,14 +339,16 @@ signedness, for which inspection reports no single image description, and
 files whose colour specification the presentation does not render. Inspection
 still reports support for rendering, so such a file can be `Unsupported` while
 its components decode. A full-image request with a quality-layer limit is
-served there too. Partial requests try the established partial routes first;
-the full-decode-then-crop compatibility route does not use this component
-path, so a request that they decline, for a file whose codestream the general
+served there too. Partial requests try the established partial routes first,
+so a request that they decline, for a file whose codestream the general
 path admits, decodes on the general path as the codestream's request does:
 regions, tiles, reductions, component and layer selections, both component
 domains, caller-owned targets, `IncrementalDecoder` and partial work plans
-agree with `decode_partial`. The file's presentation boxes do not apply to
-these component requests, and rendered partial requests stay refused.
+agree with `decode_partial`. A JPH file that the HTJ2K routes render as its
+components, with one codestream, enumerated greyscale or sRGB colour and no
+palette, component mapping or channel definition box, is admitted on the same
+terms. The file's presentation boxes do not apply to these component
+requests, and rendered partial requests stay refused.
 
 ### Annex G qualification
 

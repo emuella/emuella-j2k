@@ -106,9 +106,9 @@ The count comes from inspected headers and the request before any packet
 preparation, decode work or output allocation, on every entry point that takes
 `DecodeOptions` or `PartialDecodeOptions`, including discovery and the `*_into`
 variants. A request over budget fails with `J2kError::LimitExceeded { limit,
-requested, maximum }`; caller-owned output is untouched. A partial request
-served by reconstructing the full image and cropping it also checks that full
-decode, so its budget must cover the full image. `InspectOptions::limits`
+requested, maximum }`; caller-owned output is untouched. No partial route
+reconstructs the full image to crop it, so a partial request's budget covers
+its own output. `InspectOptions::limits`
 (set with `InspectOptions::with_limits`) is a pre-flight check: a lowered
 budget makes `inspect` fail with the same error when the full-resolution,
 all-component native decode would exceed it. Rendered output can need more,

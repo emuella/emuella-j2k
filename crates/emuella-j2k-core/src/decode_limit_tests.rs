@@ -453,7 +453,7 @@ fn planar(image: &Image) -> &[Vec<u8>] {
 
 #[cfg(feature = "std")]
 #[test]
-fn crop_backed_partial_routes_also_bound_their_full_decode() {
+fn retired_crop_region_requests_are_bounded_by_their_own_output() {
     let width = 40_u32;
     let height = 30_u32;
     let samples = (0..width * height)
@@ -477,21 +477,29 @@ fn crop_backed_partial_routes_also_bound_their_full_decode() {
         &Htj2kEncodeOptions::default(),
     )
     .unwrap();
-    // This HTJ2K region request is served by reconstructing the full image and
-    // cropping it, so that internal full decode is what the budget must cover.
+    // The retired compatibility crop served this HTJ2K region request by
+    // reconstructing the full image, so the budget had to cover the whole
+    // image. The general Part 1 path decodes only the region, which is all
+    // the budget must cover.
     let region = PartialDecodeOptions::default().with_region(Some(Region {
         x: 2,
         y: 3,
         width: 10,
         height: 10,
     }));
-    let full_image = u64::from(width * height);
     assert_eq!(
-        decode_partial(&input, &region.clone().with_limits(limits(100))).map(|_| ()),
-        Err(exceeded(full_image, 100))
+        decode_partial(&input, &region.clone().with_limits(limits(99))).map(|_| ()),
+        Err(exceeded(100, 99))
     );
-    let image = decode_partial(&input, &region.with_limits(limits(full_image))).unwrap();
+    let image = decode_partial(&input, &region.clone().with_limits(limits(100))).unwrap();
     assert_eq!(output_samples(&image), 100);
+    assert_eq!(
+        Ok(image),
+        decode_partial(
+            &input,
+            &region.with_limits(limits(u64::from(width * height)))
+        )
+    );
 }
 
 fn inspect_options(max_output_samples: u64) -> InspectOptions {
