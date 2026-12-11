@@ -23911,6 +23911,8 @@ mod ht_lossy_public_tests;
 #[cfg(all(test, feature = "std"))]
 mod ht_lossy_tests;
 #[cfg(all(test, feature = "std"))]
+mod ht_route_parity_tests;
+#[cfg(all(test, feature = "std"))]
 mod ht_window_tests;
 #[cfg(all(test, feature = "std"))]
 mod htj2k_workspace_fallback_tests;
