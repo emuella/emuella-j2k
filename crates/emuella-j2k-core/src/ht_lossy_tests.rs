@@ -785,7 +785,7 @@ fn lossy_ht_neighbour_support_shape_and_caller_admission_agree() {
 }
 
 #[test]
-fn lossy_ht_full_admission_does_not_enable_unqualified_partial_requests() {
+fn lossy_ht_full_admission_serves_partial_requests_on_the_general_path() {
     let (_, raw) = encoded(8, 3, 1.0);
     for input in [&raw, &wrapped(&raw, 8, 3)] {
         let mut requests = vec![PartialDecodeOptions::default()];
@@ -814,18 +814,24 @@ fn lossy_ht_full_admission_does_not_enable_unqualified_partial_requests() {
             max_quality_layers: Some(1),
             ..PartialDecodeOptions::default()
         });
-        let served: &[usize] = if input.starts_with(&[0xff, 0x4f]) {
-            &[0, 1, 2, 3, 4]
-        } else {
-            &[]
-        };
-        for request in
-            crate::partial_requests_refused_by_general_part1(input, requests, served, &[])
-        {
-            assert!(decode_partial_info(input, &request).is_err());
-            assert!(decode_partial(input, &request).is_err());
-            assert!(decode_partial_component_info(input, &request).is_err());
+        // The general Part 1 path serves every one of them, from the JPH file
+        // as from the raw codestream.
+        for request in &requests {
+            assert_eq!(
+                decode_partial(input, request).map(|image| image.data),
+                decode_partial(&raw, request).map(|image| image.data),
+                "{request:?}"
+            );
         }
+        assert!(
+            crate::partial_requests_refused_by_general_part1(
+                input,
+                requests,
+                &[0, 1, 2, 3, 4],
+                &[]
+            )
+            .is_empty()
+        );
     }
 }
 
@@ -1688,9 +1694,13 @@ fn lossy_ht_u16_greyscale_reduced_rejects_neighbours_atomically() {
     .unwrap();
     assert_eq!(expected.data, ImageData::Interleaved(interleaved));
 
+    // The general Part 1 path serves the JPH file as the raw codestream.
     let jph = wrapped_dimensions(&raw, 257, 193, 16, 1);
-    assert!(decode_partial_info(&jph, &admitted).is_err());
-    assert_atomic_rejection(&jph, &admitted, &info);
+    assert!(crate::general_part1_serves_partial(&jph, &admitted));
+    assert_eq!(
+        decode_partial(&jph, &admitted).unwrap().data,
+        decode_partial(&raw, &admitted).unwrap().data
+    );
     let (_, u8_raw) = encoded(8, 1, 2.0);
     let (_, rgb_raw) = encoded(16, 3, 2.0);
     for neighbour in

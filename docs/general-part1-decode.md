@@ -34,8 +34,8 @@ components, with or without a quality-layer limit. A reduction synthesises
 only the retained levels rather than cropping or resampling a full decode. A
 region or tile reads the packets of only the tiles it intersects and decodes,
 in them, only the code-blocks whose coefficients reach it through the
-synthesis filters (ISO/IEC 15444-1:2024 Annex F), so the
-full-decode-then-crop compatibility route is not widened. `decode_shape` and
+synthesis filters (ISO/IEC 15444-1:2024 Annex F); no partial request is
+served by cropping a full decode. `decode_shape` and
 inspection support status use the same admission predicate, so a shape or a
 `Supported` status is only reported for a request the path can decode.
 

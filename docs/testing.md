@@ -1474,7 +1474,7 @@ admission predicate sends the request to the general path with
 | R18 `part1-p0-07-progression-change` (retired) | C0 P0.07 | synthetic and corpus: equal; corpus bit-identical | within | none |
 | R19 `part1-reduced-*` (four branches, retired) | C0 P0.04, P0.05, P0.06, P0.14 | synthetic and corpus: equal, except P0.06; corpus bit-identical except P0.06 | within | P0.06 ROI reconstruction (below); the P0.14 and P0.04 branches are served by the domain adapter |
 | R21 `part1-multitile-region` (retired) | none | synthetic, through the route function: equal samples and `ImageInfo` | no point | the component descriptor's `x_origin` was 0 where the general path gives 2. The public dispatch never reached the route, so its fixture's public answer, the general path's, is unchanged |
-| R22 `compatibility-crop` | none | synthetic: equal on classic Part 1 | no point | on HTJ2K and JPH input the descriptors carry no `source_component`, and `decode_partial_component_info` refuses while the decode succeeds; an output difference that needs an owner decision |
+| R22 `compatibility-crop` (retired) | none | synthetic: equal samples and `ImageInfo`; equal descriptors on classic Part 1 | no point | on HTJ2K and JPH input the crop's descriptors carried no `source_component`, and `decode_partial_component_info` refused while the decode succeeded; the owner accepted the general path's descriptors |
 
 On C0 P0.04 to P0.08 and P0.14, the canary's caller-owned run requires the
 `decode_partial_into` output to equal the routed decode, and it does. The
@@ -1703,6 +1703,35 @@ its route, verdict, peak error and MSE, and Annex G JP2 file 3 stays
 bit-identical, at peak error 1 within its limit of 4. With
 `--caller-owned-output`, Class 0 Profile 0 qualifies 16 of 16 and DS0 Class 0
 18 of 18.
+
+R22 `compatibility-crop` is retired, and the general Part 1 path serves every
+request it served. `retired_compatibility_crop_outputs_are_reproduced` in
+`route_parity_tests.rs` pins the digests that the crop returned on a
+three-component 9/7 codestream with the irreversible component transform,
+for the whole image and for a region of two reordered components, at full
+resolution and at a reduction of zero levels, and on a three-component HTJ2K
+codestream, raw and in JPH, for the whole image and for a window of one
+component. On the HTJ2K and JPH fixtures the descriptor digests are compared
+with `source_component` cleared, and the test requires the general path's
+descriptors to name each selected component, the change the owner accepted.
+It also pins the general path's answers to the deleted test's neighbours: a
+quality-layer limit and a codestream-domain request on the 9/7 fixture, a
+quality-layer limit on the raw HTJ2K fixture, a quality-layer limit and a
+reduction on the JPH fixture, and a tile outside the grid, which keeps its
+`InvalidParameter` refusal. `native_grid_jph_partial_requests_stay_refused`
+in `lib.rs` pins that a JPH file that inspection reports as unsupported,
+wrapping a native component-grid codestream alone, with a palette and
+component mapping or with a second codestream, keeps its partial refusals
+without writing caller storage. `retired_crop_requests_are_described_by_the_general_plan`
+in `lib.rs` requires the general path's partial plan to describe those
+requests, and `retired_crop_region_requests_are_bounded_by_their_own_output`
+in `decode_limit_tests.rs` that a region request is bounded by its own
+output rather than by the full image the crop decoded. No Part 4 point reached
+the crop. On the full local Layer 2 journey at catalogue `58011c9`, suite
+revision 25, every count again equals that of the retirement's base revision,
+as listed above, with an unchanged inspection table, and every record keeps
+its route, verdict, peak error and MSE. With `--caller-owned-output`, Class 0
+Profile 0 qualifies 16 of 16 and DS0 Class 0 18 of 18.
 
 ### P0.06 ROI reconstruction
 

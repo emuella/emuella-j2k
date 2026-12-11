@@ -40,8 +40,6 @@ pub enum DecodeRoute {
     HtLossyPartial,
     /// The selective Part 1 discard and partial routes.
     Part1Selective,
-    /// The partial compatibility route, which crops a whole-image decode.
-    CompatibilityCrop,
     /// The general Part 1 path, or the general presentation of its
     /// components.
     GeneralPart1,
@@ -62,7 +60,6 @@ impl DecodeRoute {
             Self::OwnedBaseline => "owned-baseline",
             Self::HtLossyPartial => "ht-lossy-partial",
             Self::Part1Selective => "part1-selective",
-            Self::CompatibilityCrop => "compatibility-crop",
             Self::GeneralPart1 => "general-part1",
             Self::GeneralPart1DomainAdapter => "general-part1-domain-adapter",
         }
@@ -321,7 +318,6 @@ mod route_name_tests {
             OwnedBaseline,
             HtLossyPartial,
             Part1Selective,
-            CompatibilityCrop,
             GeneralPart1,
             GeneralPart1DomainAdapter,
         ];

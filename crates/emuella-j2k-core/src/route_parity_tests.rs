@@ -3811,13 +3811,25 @@ fn ht_rgb(jph: bool) -> Vec<u8> {
     .unwrap()
 }
 
-/// R22: the compatibility crop serves a whole-image request and a region of
-/// two components as the general path does, for classic Part 1 input.
-/// Named differences for HTJ2K and JPH input, which it crops from a
-/// rendered decode: its component descriptors carry no source component,
-/// and the partial component description is refused.
+/// The digests of the samples, `ImageInfo` and component descriptors that the
+/// retired compatibility crop (R22) returned on one of its fixtures.
+type RetiredCropDigests = [&'static str; 3];
+
+/// R22, the compatibility crop, decoded the whole image and cropped it. Its
+/// outputs on its fixtures, recorded before it was deleted, are reproduced
+/// by the general Part 1 path: a whole-image request and a region of
+/// components two and zero of a classic Part 1 ICT codestream, each at full
+/// resolution and at no discarded level, and a whole-image request and a
+/// component-zero window of a raw HTJ2K codestream and its JPH file. On
+/// HTJ2K and JPH input the crop cut its planes from a rendered decode, so
+/// its descriptors named no source component and
+/// `decode_partial_component_info` refused the request. The general path
+/// names each plane's source component and describes the request; the
+/// descriptors are otherwise those of the crop (settled decision 12). Every
+/// description and the caller-owned output follow the decode, and the
+/// deleted test's neighbours keep their answers.
 #[test]
-fn compatibility_crop_matches_the_general_path() {
+fn retired_compatibility_crop_outputs_are_reproduced() {
     let mut spec = SyntheticSpec::new(64, 64);
     spec.irreversible = true;
     spec.component_transform = true;
@@ -3833,13 +3845,32 @@ fn compatibility_crop_matches_the_general_path() {
         components: ComponentSelection::Indices(vec![2, 0]),
         ..PartialDecodeOptions::default()
     };
-    for request in [PartialDecodeOptions::default(), region.clone()] {
-        let image = routed_partial(&classic, &request, DecodeRoute::CompatibilityCrop);
-        assert_eq!(
-            Ok(&image),
-            general_partial(&classic, &request, ComponentDomain::Image).as_ref()
-        );
-        assert_partial_descriptions(&classic, &request, &image);
+    const CLASSIC_WHOLE: RetiredCropDigests = [
+        "0e450e20abc71940aa1929ad2d345eb29a05fd8b0d6750212faddb9bfee42526",
+        "4d085bb72748e756e8f6ac753279f1e1424e1c8f3294d3ce7550eadd36cbd62a",
+        "ce1f63041a20802727c269a59c6ca21b6774477e5d60aa3d0699360070737496",
+    ];
+    const CLASSIC_REGION: RetiredCropDigests = [
+        "a03644e24fa2c866fd0f2ff62048223c38cfe9cff093c6d0728f85f3d9618dfc",
+        "99796747a18f9e0fa57daea743c06e49e606b772d553d56f201d7b659f098db0",
+        "935392d403d873e9eacfd5c6f2dab4c9e7a5c5a9cf088e43ed2020f0cf507eb0",
+    ];
+    for resolution in [
+        ResolutionLevel::Full,
+        ResolutionLevel::Reduced { discard_levels: 0 },
+    ] {
+        for (request, digests) in [
+            (PartialDecodeOptions::default(), CLASSIC_WHOLE),
+            (region.clone(), CLASSIC_REGION),
+        ] {
+            let request = PartialDecodeOptions {
+                resolution,
+                ..request
+            };
+            let image = routed_partial(&classic, &request, DecodeRoute::GeneralPart1);
+            assert_eq!(output_digests(&image), digests, "{request:?}");
+            assert_partial_descriptions(&classic, &request, &image);
+        }
     }
     // Neighbours: a layer limit, and the codestream domain.
     assert_partial_neighbour_on_general_path(
@@ -3873,74 +3904,89 @@ fn compatibility_crop_matches_the_general_path() {
             height: 19,
         }))
         .with_components(ComponentSelection::Indices(vec![0]));
+    // The crop's descriptors had no source component; the general path's
+    // name components zero to two, and zero.
+    let ht_cases: [(PartialDecodeOptions, &[u16], RetiredCropDigests); 2] = [
+        (
+            PartialDecodeOptions::default(),
+            &[0, 1, 2],
+            [
+                "407b41defb6c3ebf5f7f775c468ba430f95e51b70089e01f08258b5b171588b6",
+                "e5f3530e7b30856eedf6d71d801b162eae41bf2680f67547f19b8f6b03cc40ec",
+                "06c48fc7ed2c5dcb58f7ecf79254d952d38bb4054dfcb275974a2f0061eb8ae2",
+            ],
+        ),
+        (
+            window.clone(),
+            &[0],
+            [
+                "564f8756ad7b676844afc5e15c4f60fc827a224679265c88e75a00532896d538",
+                "8530a327f5c04f23cbc623d1e5fd301ea9e20675dafd87567e6dac34d1a4c3b6",
+                "57a82906b65c5671b4dc4358bea0a23a2410540289877d01ee34864ecee8bf66",
+            ],
+        ),
+    ];
     for jph in [false, true] {
         let input = ht_rgb(jph);
-        for request in [PartialDecodeOptions::default(), window.clone()] {
-            let image = routed_partial(&input, &request, DecodeRoute::CompatibilityCrop);
-            let general = general_partial(&input, &request, ComponentDomain::Image).unwrap();
+        for (request, sources, [samples, info, descriptors]) in &ht_cases {
+            let image = routed_partial(&input, request, DecodeRoute::GeneralPart1);
             assert_eq!(
-                agreement(&image, &general),
-                Agreement {
-                    component_info: false,
-                    ..EQUAL
-                }
-            );
-            assert!(
-                general
+                image
                     .component_info
                     .iter()
-                    .all(|component| component.source_component.is_some())
+                    .map(|component| component.source_component)
+                    .collect::<Vec<_>>(),
+                sources.iter().copied().map(Some).collect::<Vec<_>>()
             );
-            assert_eq!(
-                image.component_info,
-                general
+            let unnamed = Image {
+                component_info: image
                     .component_info
                     .iter()
                     .map(|component| ComponentInfo {
                         source_component: None,
                         ..component.clone()
                     })
-                    .collect::<Vec<_>>()
-            );
+                    .collect(),
+                ..image.clone()
+            };
             assert_eq!(
-                decode_partial_info(&input, &request),
-                Ok(image.info.clone())
+                output_digests(&unnamed),
+                [*samples, *info, *descriptors],
+                "{jph} {request:?}"
             );
-            let refusal = decode_partial_component_info(&input, &request);
-            assert!(
-                matches!(
-                    &refusal,
-                    Err(J2kError::Unsupported {
-                        feature: UnsupportedFeature::PartialDecodeMode,
-                        detail,
-                    }) if detail == "prepared Part 1 decode requires a Part 1 codestream"
-                ),
-                "{refusal:?}"
-            );
-            assert_eq!(
-                caller_owned(&image, |target| decode_partial_into(
-                    &input, target, &request
-                )),
-                Ok(image.data.clone())
-            );
+            assert_partial_descriptions(&input, request, &image);
         }
     }
-    // Neighbour: a layer limit on raw HTJ2K.
-    let input = ht_rgb(false);
-    let image = routed_partial(
-        &input,
-        &window.clone().with_max_quality_layers(Some(1)),
-        DecodeRoute::GeneralPart1,
-    );
-    assert_eq!(
-        Ok(&image),
-        general_partial(
-            &input,
-            &window.with_max_quality_layers(Some(1)),
-            ComponentDomain::Image
-        )
-        .as_ref()
-    );
+    // Neighbours: a layer limit on raw HTJ2K, and on the JPH file a layer
+    // limit and a reduction, which the crop refused and the general path
+    // serves as it does the raw codestream's.
+    for (jph, request) in [
+        (false, window.clone().with_max_quality_layers(Some(1))),
+        (true, window.clone().with_max_quality_layers(Some(1))),
+        (
+            true,
+            window.with_resolution(ResolutionLevel::Reduced { discard_levels: 1 }),
+        ),
+    ] {
+        assert_partial_neighbour_on_general_path(&ht_rgb(jph), &request);
+    }
+    // A tile outside the grid keeps its invalid-parameter refusal.
+    let outside = PartialDecodeOptions::default().with_tile(Some(TileSelection {
+        tile_x: 1,
+        tile_y: 0,
+    }));
+    for input in [classic, ht_rgb(true)] {
+        let refusal = J2kError::InvalidParameter {
+            parameter: "tile",
+            message: "requested tile is outside the codestream tile grid",
+        };
+        assert_eq!(decode_partial(&input, &outside), Err(refusal.clone()));
+        assert_eq!(decode_partial_info(&input, &outside), Err(refusal.clone()));
+        assert_eq!(
+            decode_partial_component_info(&input, &outside),
+            Err(refusal)
+        );
+    }
 }
 
 /// The result of the native HTJ2K routes alone, without the general

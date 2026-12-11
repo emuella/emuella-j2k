@@ -675,8 +675,8 @@ the separate direct greyscale and sYCC profiles above have their own admission
 predicates. Rendered requests outside those profiles fail closed for high-depth
 or signed samples, optional presentation, sYCC, ICC, vendor, reserved or
 unrecognised colour metadata.
-Partial decode requests are native component selections; their Part 1
-full-decode compatibility fallback therefore also uses component mode.
+Partial decode requests are native component selections; a request that
+the partial routes decline goes to the general Part 1 path in component mode.
 
 The authority is ISO/IEC 15444-1:2024, Annex A, A.5.1, PDF pages 41–44, and
 Annex I, I.2.2, I.5.3–I.5.4, PDF pages 160–171 and 181. The reviewed retrieval

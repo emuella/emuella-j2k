@@ -51,7 +51,6 @@ DECODE_ROUTES = frozenset(
         "owned-baseline",
         "ht-lossy-partial",
         "part1-selective",
-        "compatibility-crop",
         "general-part1",
         "general-part1-domain-adapter",
     }
