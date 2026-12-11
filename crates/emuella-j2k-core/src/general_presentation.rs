@@ -477,7 +477,7 @@ fn resolve_jp2(
         None => ColorModel::Rgb,
         Some((channel, premultiplied)) => {
             // Greyscale with opacity repeats grey into R, G and B, as the
-            // bounded presentation route does.
+            // retired bounded presentation route did.
             if order.len() == 1 {
                 order.resize(3, order[0]);
             }

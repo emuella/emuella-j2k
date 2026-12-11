@@ -15,14 +15,14 @@ pub enum NativePackingRoute {
 
 /// Route of the established decode order that produced an image.
 ///
-/// [`decode`] tries the bounded JP2 and HTJ2K routes, then the domain
-/// adapter for the classic Part 1 component-zero admissions, then the owned
-/// baseline, and only then the general Part 1 path. [`decode_partial`] tries the bounded HTJ2K partial routes,
-/// then the bounded Part 1 partial routes, ending with the compatibility
-/// crop, and only then the general Part 1 path. Each bounded route, and each
-/// distinguished branch of one, has its own variant and stable name, so that
-/// qualification records name the exact route; reporting it does not change
-/// admission or output.
+/// [`decode`] tries the HTJ2K routes, then the domain adapter for the classic
+/// Part 1 component-zero admissions, then the owned baseline, and only then
+/// the general Part 1 path. [`decode_partial`] tries the HTJ2K partial routes
+/// and the HT domain adapter, then the Part 1 partial routes and the classic
+/// domain adapter, and only then the general Part 1 path. Each route, and the
+/// domain adapter, has its own variant and stable name, so that qualification
+/// records name the exact route; reporting it does not change admission or
+/// output.
 ///
 /// The rendered sYCC partial route, the direct selective write of
 /// [`decode_into`] and the prepared Part 1 decoder are reached only through
