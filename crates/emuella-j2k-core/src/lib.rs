@@ -13937,9 +13937,27 @@ impl<S: codestream::source::CodestreamSource> Part1SourceIndex<S> {
 /// concurrently. [`DecodeLimits::max_threads`] lets one request decode tiles,
 /// code-blocks and synthesis in parallel, and the `_with_stop` methods take a stop flag that cancels a
 /// request with [`J2kError::Cancelled`].
+///
+/// Requests share what the decoder learns and allocates. A decoded tile's
+/// coding styles, precinct topology and code-block ranges are kept as its
+/// plan, so a later request for the same tile, layers and components reads
+/// the tile's payloads as before but does not parse its packet headers
+/// again. Coefficient planes and code-block and synthesis scratch are kept
+/// for later requests too. What is kept is bounded by
+/// [`Self::MAX_RETAINED_BYTES`], reported by [`Self::retained_bytes`] and
+/// released by [`Self::release_retained`]; it never changes a decoded
+/// sample or the bytes a request reads. The `_with_work` methods also report
+/// each request's [`Part1DecodeWork`].
 pub struct SourceDecoder<S>(codestream::GeneralPart1Source<S>);
 
 impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
+    /// Most bytes, counted by allocation capacity, of tile plans and decode
+    /// storage that the decoder keeps between requests: 16 MiB of plans and
+    /// 64 MiB of storage. A request holds its own working set, as a decoder
+    /// that keeps nothing does, plus at most what was kept.
+    pub const MAX_RETAINED_BYTES: u64 = codestream::GENERAL_PART1_RETAINED_PLAN_BYTES
+        + codestream::GENERAL_PART1_RETAINED_WORKSPACE_BYTES;
+
     /// Open `source` with the default [`Part1SourceIndexLimits`].
     pub fn open(source: S) -> Result<Self> {
         Self::open_with_limits(source, Part1SourceIndexLimits::default())
@@ -13982,6 +14000,33 @@ impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
     /// Decode `options`, reading only the payloads of the tiles it needs.
     pub fn decode(&self, options: &PartialDecodeOptions) -> Result<Image> {
         self.decode_plan(self.plan(options)?, options, None)
+            .map(|(image, _)| image)
+    }
+
+    /// [`Self::decode`], or [`Self::decode_with_stop`] when `stop` is given,
+    /// that also reports the request's work. The counts depend on the
+    /// request alone, not on the thread budget or on what the decoder kept.
+    pub fn decode_with_work(
+        &self,
+        options: &PartialDecodeOptions,
+        stop: Option<&AtomicBool>,
+    ) -> Result<(Image, Part1DecodeWork)> {
+        self.decode_plan(self.plan(options)?, options, stop)
+    }
+
+    /// Bytes of tile plans and decode storage the decoder keeps for later
+    /// requests, counted by allocation capacity; at most
+    /// [`Self::MAX_RETAINED_BYTES`]. Storage a running request has taken is
+    /// not counted.
+    pub fn retained_bytes(&self) -> u64 {
+        let (plans, storage) = self.0.retained_bytes();
+        plans.saturating_add(storage)
+    }
+
+    /// Release every kept tile plan and all kept decode storage. Later
+    /// requests plan and allocate afresh, with the same results.
+    pub fn release_retained(&self) {
+        self.0.release_retained();
     }
 
     /// [`Self::decode`] that stops with [`J2kError::Cancelled`] once `stop` is
@@ -13992,6 +14037,7 @@ impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
         stop: &AtomicBool,
     ) -> Result<Image> {
         self.decode_plan(self.plan(options)?, options, Some(stop))
+            .map(|(image, _)| image)
     }
 
     /// Decode `options` into a caller-owned target, which must match
@@ -14002,6 +14048,7 @@ impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
         target: &mut ImageViewMut<'_>,
     ) -> Result<()> {
         self.decode_into_controlled(options, target, None)
+            .map(|_| ())
     }
 
     /// [`Self::decode_into`] that stops with [`J2kError::Cancelled`] once
@@ -14014,6 +14061,19 @@ impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
         stop: &AtomicBool,
     ) -> Result<()> {
         self.decode_into_controlled(options, target, Some(stop))
+            .map(|_| ())
+    }
+
+    /// [`Self::decode_into`], or [`Self::decode_into_with_stop`] when `stop`
+    /// is given, that also reports the request's work, as
+    /// [`Self::decode_with_work`] counts it.
+    pub fn decode_into_with_work(
+        &self,
+        options: &PartialDecodeOptions,
+        target: &mut ImageViewMut<'_>,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Part1DecodeWork> {
+        self.decode_into_controlled(options, target, stop)
     }
 
     fn plan(&self, options: &PartialDecodeOptions) -> Result<GeneralPart1Partial<'_>> {
@@ -14070,18 +14130,21 @@ impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
         plan: GeneralPart1Partial<'_>,
         options: &PartialDecodeOptions,
         stop: Option<&AtomicBool>,
-    ) -> Result<Image> {
+    ) -> Result<(Image, Part1DecodeWork)> {
         let mut control = codestream::GeneralPart1Control::default()
             .with_threads(options.limits.decode_threads());
         if let Some(stop) = stop {
             control = control.with_stop(stop);
         }
-        let decoded = self
+        let (decoded, work) = self
             .0
-            .decode(plan.request(), control)
+            .decode_with_work(plan.request(), control)
             .map_err(map_codestream_error)?
             .ok_or(J2kError::Cancelled)?;
-        general_part1_plan_image(decoded, plan, options)
+        Ok((
+            general_part1_plan_image(decoded, plan, options)?,
+            Part1DecodeWork::from_general_part1(&work),
+        ))
     }
 
     fn decode_into_controlled(
@@ -14089,7 +14152,7 @@ impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
         options: &PartialDecodeOptions,
         target: &mut ImageViewMut<'_>,
         stop: Option<&AtomicBool>,
-    ) -> Result<()> {
+    ) -> Result<Part1DecodeWork> {
         let plan = self.plan(options)?;
         let planar = matches!(target, ImageViewMut::Planar { .. });
         if planar {
@@ -14097,12 +14160,13 @@ impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
         } else {
             validate_decode_target(&plan.info, target)?;
         }
-        let image = self.decode_plan(plan, options, stop)?;
+        let (image, work) = self.decode_plan(plan, options, stop)?;
         if planar {
-            copy_native_component_image_into_target(&image, target)
+            copy_native_component_image_into_target(&image, target)?;
         } else {
-            copy_image_into_target(&image, target)
+            copy_image_into_target(&image, target)?;
         }
+        Ok(work)
     }
 }
 
@@ -14217,11 +14281,13 @@ impl Part1ExecutionOptions {
     }
 }
 
-/// Reconstruction work performed by one prepared Part 1 execution.
+/// Reconstruction work performed by one prepared Part 1 execution or one
+/// [`SourceDecoder`] request.
 ///
-/// Counters are populated only when
-/// [`Part1ExecutionOptions::collect_work_counters`] is set. They describe work
-/// for the observed execution, not a resource bound or a performance promise.
+/// Prepared executions populate the counters only when
+/// [`Part1ExecutionOptions::collect_work_counters`] is set; the `_with_work`
+/// methods of [`SourceDecoder`] always do. They describe work for the
+/// observed execution, not a resource bound or a performance promise.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Part1DecodeWork {
@@ -14248,6 +14314,21 @@ pub struct Part1DecodeWork {
 }
 
 impl Part1DecodeWork {
+    fn from_general_part1(work: &codestream::GeneralPart1Work) -> Self {
+        Self {
+            code_blocks_decoded: work.code_blocks_decoded,
+            tier1_coefficients: work.tier1_coefficients,
+            dwt_samples: work.dwt_samples,
+            synthesis_coefficients_loaded: work.synthesis_coefficients_loaded,
+            synthesis_horizontal_values: work.synthesis_horizontal_values,
+            synthesis_vertical_values: work.synthesis_vertical_values,
+            synthesis_lifting_updates: work.synthesis_lifting_updates,
+            synthesis_output_samples: work.synthesis_output_samples,
+            windowed_synthesis_component_tiles: work.windowed_synthesis_component_tiles,
+            full_synthesis_component_tiles: work.full_synthesis_component_tiles,
+        }
+    }
+
     fn from_stage_timings(timings: &codestream::DecodeStageTimings) -> Self {
         Self {
             code_blocks_decoded: timings.code_blocks_decoded,
@@ -27014,6 +27095,159 @@ mod source_decoder_tests {
             }
         }
         assert!(compared >= 20, "{compared}");
+    }
+
+    /// A decoder that keeps its tile plans and storage across requests
+    /// returns, for each request, the image, caller-owned write and work of
+    /// a decoder that keeps nothing, and stays within its bound.
+    #[test]
+    fn source_requests_with_kept_plans_equal_fresh_requests_and_report_their_work() {
+        let mut compared = 0;
+        let mut written = 0;
+        for (bytes, count) in inputs() {
+            for threads in [1, 3] {
+                let decoder = opened(&bytes);
+                for options in requests(count) {
+                    let options = threaded(&options, threads);
+                    let context = alloc::format!("{threads} {options:?}");
+                    let fresh = opened(&bytes);
+                    let expected = fresh.decode_with_work(&options, None);
+                    assert_eq!(
+                        expected.clone().map(|(image, _)| image),
+                        fresh.decode(&options),
+                        "{context}"
+                    );
+                    let decoded = decoder.decode_with_work(&options, None);
+                    assert_eq!(decoded, expected, "{context}");
+                    assert!(
+                        decoder.retained_bytes()
+                            <= SourceDecoder::<SliceSource<'_>>::MAX_RETAINED_BYTES,
+                        "{context}"
+                    );
+                    let Ok((image, work)) = expected else {
+                        continue;
+                    };
+                    compared += 1;
+                    assert!(work.code_blocks_decoded > 0, "{context}");
+                    let ImageData::Planes(expected_planes) = &image.data else {
+                        continue;
+                    };
+                    let components = decoder.component_info(&options).unwrap();
+                    let mut buffers = expected_planes
+                        .iter()
+                        .map(|plane| vec![0x5a_u8; plane.len()])
+                        .collect::<Vec<_>>();
+                    let mut planes = buffers
+                        .iter_mut()
+                        .zip(&components)
+                        .map(|(buffer, component)| {
+                            PlaneMut::new(
+                                buffer,
+                                component.width,
+                                component.height,
+                                component.width as usize
+                                    * component.sample_format.bytes_per_sample(),
+                                component.sample_format,
+                            )
+                            .unwrap()
+                        })
+                        .collect::<Vec<_>>();
+                    let mut target = ImageViewMut::Planar {
+                        info: &image.info,
+                        planes: &mut planes,
+                    };
+                    assert_eq!(
+                        decoder.decode_into_with_work(&options, &mut target, None),
+                        Ok(work),
+                        "{context}"
+                    );
+                    assert_eq!(&buffers, expected_planes, "{context}");
+                    written += 1;
+                }
+                assert!(decoder.retained_bytes() > 0);
+                decoder.release_retained();
+                assert_eq!(decoder.retained_bytes(), 0);
+            }
+        }
+        assert!(compared >= 30 && written > 0, "{compared} {written}");
+    }
+
+    /// Where the prepared engine also decodes a request, a source decoder
+    /// reports the same work for it, whole and windowed, for each
+    /// transform, whether or not it kept the request's plans.
+    #[test]
+    fn source_request_work_equals_prepared_work() {
+        let mut compared = 0;
+        let mut windowed = 0;
+        for irreversible in [false, true] {
+            for tile_size in [None, Some((32, 32))] {
+                let mut spec = SyntheticSpec::new(64, 48);
+                spec.irreversible = irreversible;
+                spec.decomposition_levels = 3;
+                spec.tile_size = tile_size;
+                let components = (0..3)
+                    .map(|index| {
+                        let (width, height) = spec.component_dimensions(index);
+                        synthetic_component(8, false, width, height, index as u32 + 1)
+                    })
+                    .collect::<Vec<_>>();
+                let bytes = encode(&spec, &components);
+                let decoder = opened(&bytes);
+                for options in requests(3) {
+                    let options = options.with_target_layout(ComponentLayout::Planar);
+                    let Ok(prepared) = prepare_part1_decode(&bytes, &options) else {
+                        continue;
+                    };
+                    let context = alloc::format!("{spec:?} {options:?}");
+                    let info = decoder.info(&options).unwrap();
+                    let components = decoder.component_info(&options).unwrap();
+                    let mut buffers = components
+                        .iter()
+                        .map(|component| {
+                            vec![
+                                0_u8;
+                                component.width as usize
+                                    * component.height as usize
+                                    * component.sample_format.bytes_per_sample()
+                            ]
+                        })
+                        .collect::<Vec<_>>();
+                    let mut planes = buffers
+                        .iter_mut()
+                        .zip(&components)
+                        .map(|(buffer, component)| {
+                            PlaneMut::new(
+                                buffer,
+                                component.width,
+                                component.height,
+                                component.width as usize
+                                    * component.sample_format.bytes_per_sample(),
+                                component.sample_format,
+                            )
+                            .unwrap()
+                        })
+                        .collect::<Vec<_>>();
+                    let mut target = ImageViewMut::Planar {
+                        info: &info,
+                        planes: &mut planes,
+                    };
+                    let expected = execute_prepared_part1_decode(
+                        &prepared,
+                        &mut target,
+                        &mut Part1DecodeWorkspace::new(),
+                        &Part1ExecutionOptions::default().with_collect_work_counters(true),
+                    )
+                    .unwrap();
+                    for _ in 0..2 {
+                        let (_, work) = decoder.decode_with_work(&options, None).unwrap();
+                        assert_eq!(work, expected, "{context}");
+                    }
+                    compared += 1;
+                    windowed += usize::from(expected.windowed_synthesis_component_tiles > 0);
+                }
+            }
+        }
+        assert!(compared >= 20 && windowed >= 4, "{compared} {windowed}");
     }
 
     #[test]

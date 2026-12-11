@@ -96,6 +96,29 @@ same error whichever line meets it. `decode`, `decode_partial` and their
 caller-output forms honour it on the general path; other routes and builds
 without `std` decode serially.
 
+A `SourceDecoder` keeps what its requests learn and allocate, shared by its
+threads and by concurrent requests. The first decode of a tile for a set of
+quality layers and components resolves the tile's coding styles, Maxshift
+values and precinct topology and parses its packet headers, and keeps them,
+with the tile's code-block contributions as source ranges, as the tile's
+plan. A later request with the same tile, layers and components still reads
+the tile's payloads, the same bytes a fresh decode reads, but takes the plan
+instead of parsing the packet headers again. Coefficient planes and each
+worker's code-block, line and window synthesis storage are kept for later
+requests too. Plans are kept up to 16 MiB and storage up to 64 MiB, counted
+by allocation capacity; past either bound the least recently used plan is
+dropped, and storage that would exceed it is freed. `retained_bytes`
+reports what is kept and `release_retained` frees it. Nothing kept changes a
+decoded sample, an error or the bytes a request reads.
+
+`SourceDecoder`'s `_with_work` methods also return each request's
+`Part1DecodeWork`, counted as the prepared engine counts it: decoded
+code-blocks and their coefficients, and the coefficients, values, lifting
+updates and output samples of each whole or windowed synthesis. Tests
+assert equal counts wherever the prepared engine also decodes a request.
+The counts depend only on the request, not on the thread budget or on what
+was kept.
+
 ## Admission
 
 Admission is a function of the main and tile-part headers. It does not
@@ -339,11 +362,12 @@ naming `plane.sample_format` when a selected component differs.
   so a tile-component synthesises windowed only when the window's band copy
   and workspace fit within an eighth of that plane, or within the 4096
   samples of one largest code-block where that is more. Otherwise it
-  synthesises whole. The window's storage is released before the next
-  tile-component synthesises, so windowing adds at most an eighth to the
-  planes held at once, plus one code-block's samples per thread.
+  synthesises whole. Each worker reuses one window's storage for the next
+  windowed tile-component, so windowing adds at most an eighth of the
+  largest plane a worker synthesised windowed, plus one code-block's samples
+  per thread.
 - A region decode reads and validates every packet of the tiles it needs,
-  as before, but entropy decodes only the code-blocks of the retained
+  as before, and reads no other tile, but entropy decodes only the code-blocks of the retained
   resolutions that the output's synthesis support reaches. From the output
   at the retained resolution down to resolution 0, each level widens the
   needed span by the reach of one synthesis level, two interleaved samples
@@ -362,6 +386,12 @@ naming `plane.sample_format` when a selected component differs.
   their retained resolutions: they synthesise whole, and their checked
   synthesis must not refuse an overflow that a complete decode would not
   raise.
+- A `SourceDecoder` request that takes a kept tile plan reads the tile's
+  payloads but does not validate its packet headers again: the plan was
+  made by a decode that validated every packet of the tile, and a
+  `CodestreamSource` must not change its bytes while the decoder holds it.
+  A request holds its own working set plus at most the 80 MiB of plans and
+  storage that `SourceDecoder::MAX_RETAINED_BYTES` bounds.
 - `general_part1_decomposition_levels` counts, for a request with a region,
   only the tiles that hold a sample of a selected component inside the
   region at full resolution, since no reduction of that region reads another
@@ -421,6 +451,7 @@ naming `plane.sample_format` when a selected component differs.
 | P4.4c | Empty raw bypass and predictable-termination segments decoded through the fill, and byteless segmentation-symbol cleanup passes refused as damage where the fill does not decode the 0xA symbol; undecided mixed code-blocks refused end to end only where a request needs them; layer-limited full decodes record their preparation time; a limit at or above the layer count still takes this path |
 | P4.5 | Component-mode partial requests and full-image layer limits for JP2 and JPH files whose codestream this path admits, decoded as the codestream is and ignoring presentation boxes; an empty predictable-termination segment is a legitimate pass (ISO/IEC 15444-1:2024 D.4.2, pages 124–125; C.2.8, page 110), not damage |
 | P3.1 (route consolidation) | Spare threads within `DecodeLimits::max_threads` decode a tile's code-blocks and synthesise its whole-plane levels, bit-identical to one thread at every thread count |
+| P3.2 (route consolidation) | `SourceDecoder` keeps tile plans and decode storage across requests within a bound, reports each request's `Part1DecodeWork`, and is tested to read and validate every packet of the tiles a region reduction needs and no other tile |
 
 These stages are the component path. Rendered output, including JP2 and JPH
 presentation of HTJ2K codestreams, comes from the

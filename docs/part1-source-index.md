@@ -29,7 +29,9 @@ A prepared plan borrows the index and cannot outlive its source binding.
 [general Part 1 path](general-part1-decode.md#open-once-source-cancellation-and-threading):
 it admits a final tile-part whose Psot is zero when it runs to the EOC that
 ends the source, and omits the strict-native origin checks. The index itself
-keeps its existing checks.
+keeps its existing checks. Unlike a prepared plan, `SourceDecoder` keeps
+bounded tile plans and decode storage between requests, as that section
+describes.
 
 ## Resource and failure contract
 
