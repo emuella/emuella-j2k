@@ -11826,10 +11826,28 @@ fn plan_admitted_general_part1_partial<'a>(
         ResolutionLevel::Reduced { discard_levels } => discard_levels,
     };
     let before_component_transform = options.component_domain == ComponentDomain::Codestream;
+    let region = parsed.siz.image_reference_rect().and_then(|area| {
+        codestream::geometry::ReferenceGridRect::from_image_relative(
+            area,
+            image.x,
+            image.y,
+            image.width,
+            image.height,
+        )
+    });
+    let whole_image = image.x == 0
+        && image.y == 0
+        && image.width == parsed.image_width()
+        && image.height == parsed.image_height();
+    // Only the tiles a region reads bound its reduction. The whole image
+    // reads every tile, including those whose selected tile-components hold
+    // no sample, and a region that cannot be placed counts every tile and is
+    // refused below as before.
     let request = codestream::GeneralPart1Request {
         components: Some(&indices),
         discard_levels,
         before_component_transform,
+        region: region.as_ref().ok().copied().filter(|_| !whole_image),
         ..codestream::GeneralPart1Request::default()
     };
     let levels =
@@ -11850,17 +11868,7 @@ fn plan_admitted_general_part1_partial<'a>(
             "codestream-domain components one and two under a component transform are not provided",
         ));
     }
-    let region = codestream::geometry::ReferenceGridRect::from_image_relative(
-        parsed
-            .siz
-            .image_reference_rect()
-            .map_err(map_codestream_error)?,
-        image.x,
-        image.y,
-        image.width,
-        image.height,
-    )
-    .map_err(map_codestream_error)?;
+    let region = region.map_err(map_codestream_error)?;
     // The region must hold a sample of the unit grid and of every selected
     // component at the requested resolution (B-2, B-14).
     let separations = core::iter::once((1, 1)).chain(indices.iter().filter_map(|index| {
@@ -11909,10 +11917,6 @@ fn plan_admitted_general_part1_partial<'a>(
         ));
     }
     let reduced = reduced_part1_region(&parsed.siz, image, discard_levels)?;
-    let whole_image = image.x == 0
-        && image.y == 0
-        && image.width == parsed.image_width()
-        && image.height == parsed.image_height();
     let count = u16::try_from(indices.len()).map_err(|_| sample_size_overflow())?;
     let info = ImageInfo::new(
         reduced.width,
@@ -26321,6 +26325,201 @@ mod general_part1_tests {
                 ImageData::Interleaved(buffer)
             }
         }
+    }
+
+    /// A region request is bounded only by the decomposition levels of the
+    /// tiles it reads: with one tile of a grid coded at fewer levels, a
+    /// region in the other tiles decodes at a deeper reduction, which was
+    /// refused while every tile counted, and equals the crop of the decode at
+    /// that reduction of the same image with every tile at the deeper
+    /// levels, since the tiles it reads are coded alike in both.
+    #[test]
+    fn general_part1_region_reductions_count_only_the_tiles_the_region_reads() {
+        let mut uniform = SyntheticSpec::new(32, 32);
+        uniform.tile_size = Some((16, 16));
+        uniform.decomposition_levels = 3;
+        uniform.code_block_exponents = (2, 2);
+        let mut shallow = SyntheticSpec::new(32, 32);
+        shallow.decomposition_levels = 1;
+        shallow.code_block_exponents = (2, 2);
+        // Tile 3 is the lower-right one.
+        let mut entry = SyntheticTileOverride::new(3, shallow);
+        entry.cod = true;
+        let mut mixed = uniform.clone();
+        mixed.tile_overrides = vec![entry];
+        let originals = spec_components(&uniform, 1);
+        let bytes = encode(&mixed, &originals);
+        let reference = encode(&uniform, &originals);
+
+        let at = |discard_levels: u8| {
+            PartialDecodeOptions::default()
+                .with_resolution(ResolutionLevel::Reduced { discard_levels })
+        };
+        let region = |x, y, width, height| {
+            Some(Region {
+                x,
+                y,
+                width,
+                height,
+            })
+        };
+        for discard_levels in [2, 3] {
+            let whole = decode_partial(&reference, &at(discard_levels)).unwrap();
+            // The whole image still reads tile 3.
+            assert!(refused_as(
+                decode_partial(&bytes, &at(discard_levels)).map(drop),
+                UnsupportedFeature::PartialDecodeMode
+            ));
+            for (selected, inside) in [
+                (region(1, 2, 14, 13), true),
+                (region(0, 0, 32, 16), true),
+                (region(3, 17, 12, 15), true),
+                (region(10, 10, 12, 12), false),
+            ] {
+                let options = at(discard_levels).with_region(selected);
+                let context = alloc::format!("{options:?}");
+                if !inside {
+                    for result in [
+                        decode_partial(&bytes, &options).map(drop),
+                        decode_partial_info(&bytes, &options).map(drop),
+                        decode_partial_component_info(&bytes, &options).map(drop),
+                    ] {
+                        assert!(
+                            refused_as(result.clone(), UnsupportedFeature::PartialDecodeMode),
+                            "{context}: {result:?}"
+                        );
+                    }
+                    continue;
+                }
+                let (image, route) = decode_partial_with_route(&bytes, &options)
+                    .unwrap_or_else(|error| panic!("{context}: {error}"));
+                assert_eq!(route, DecodeRoute::GeneralPart1, "{context}");
+                let expected = decode_partial(&reference, &options).unwrap();
+                assert_eq!(image, expected, "{context}");
+                assert_eq!(
+                    decode_partial_info(&bytes, &options).unwrap(),
+                    image.info,
+                    "{context}"
+                );
+                assert_eq!(
+                    decode_partial_component_info(&bytes, &options).unwrap(),
+                    image.component_info,
+                    "{context}"
+                );
+                assert_eq!(
+                    decode_partial_into_data(&bytes, &options, &image),
+                    image.data,
+                    "{context}"
+                );
+                // The region is the crop of the reference's image-area
+                // decode at this reduction.
+                let Some(Region {
+                    x,
+                    y,
+                    width,
+                    height,
+                }) = selected
+                else {
+                    unreachable!()
+                };
+                let scale = 1_u32 << discard_levels;
+                let (x0, y0) = (x.div_ceil(scale), y.div_ceil(scale));
+                let (x1, y1) = ((x + width).div_ceil(scale), (y + height).div_ceil(scale));
+                let ImageData::Planes(planes) = &whole.data else {
+                    panic!("planar output");
+                };
+                let stride = whole.info.width as usize;
+                let crop = (y0..y1)
+                    .flat_map(|row| {
+                        let start = row as usize * stride;
+                        planes[0][start + x0 as usize..start + x1 as usize].to_vec()
+                    })
+                    .collect::<Vec<u8>>();
+                assert_eq!(image.data, ImageData::Planes(vec![crop]), "{context}");
+            }
+        }
+        // A tile selection away from tile 3 is a region of the same kind.
+        let tile = at(3).with_tile(Some(TileSelection {
+            tile_x: 1,
+            tile_y: 0,
+        }));
+        assert_eq!(
+            decode_partial(&bytes, &tile).unwrap(),
+            decode_partial(&reference, &tile).unwrap()
+        );
+        // No region reads beyond the tiles' own levels.
+        assert!(refused_as(
+            decode_partial(&bytes, &at(4).with_region(region(0, 0, 16, 16))).map(drop),
+            UnsupportedFeature::PartialDecodeMode
+        ));
+        let source = SourceDecoder::open(SliceSource::new(&bytes)).unwrap();
+        let options = at(3).with_region(region(1, 2, 14, 13));
+        assert_eq!(
+            source.decode(&options).unwrap(),
+            decode_partial(&reference, &options).unwrap()
+        );
+    }
+
+    /// The whole image reads every tile, so its reduction stays bounded by
+    /// a tile whose selected tile-components hold no sample, as the decode
+    /// is: one-column tiles leave a component at horizontal separation 2
+    /// with no sample in every other tile (B-12), and the first of those is
+    /// coded at fewer levels. A region beside that tile decodes deeper.
+    #[test]
+    fn general_part1_whole_image_reductions_count_tiles_without_samples() {
+        let mut spec = SyntheticSpec::new(13, 11);
+        spec.image_origin = (1, 1);
+        spec.tile_origin = (1, 0);
+        spec.tile_size = Some((1, 4));
+        spec.decomposition_levels = 2;
+        spec.sampling = vec![(2, 1)];
+        let mut shallow = SyntheticSpec::new(13, 11);
+        shallow.decomposition_levels = 1;
+        // Tile 0 spans column 1 alone, which holds no sample of the
+        // component.
+        let mut entry = SyntheticTileOverride::new(0, shallow);
+        entry.cod = true;
+        spec.tile_overrides = vec![entry];
+        let bytes = encode(&spec, &spec_components(&spec, 1));
+        let parsed = codestream::parse(&bytes).unwrap();
+        let reduced = PartialDecodeOptions::default()
+            .with_resolution(ResolutionLevel::Reduced { discard_levels: 2 });
+        let image = Region {
+            x: 0,
+            y: 0,
+            width: parsed.image_width(),
+            height: parsed.image_height(),
+        };
+        for options in [reduced.clone(), reduced.clone().with_region(Some(image))] {
+            for result in [
+                decode_partial(&bytes, &options).map(drop),
+                decode_partial_info(&bytes, &options).map(drop),
+                decode_partial_component_info(&bytes, &options).map(drop),
+                SourceDecoder::open(SliceSource::new(&bytes))
+                    .unwrap()
+                    .decode(&options)
+                    .map(drop),
+            ] {
+                assert!(
+                    refused_as(result.clone(), UnsupportedFeature::PartialDecodeMode),
+                    "{options:?}: {result:?}"
+                );
+            }
+        }
+        // A region that leaves out tile 0 reads only tiles of two levels.
+        let region = reduced.with_region(Some(Region {
+            x: 1,
+            y: 0,
+            width: 8,
+            height: 6,
+        }));
+        let (decoded, route) = decode_partial_with_route(&bytes, &region).unwrap();
+        assert_eq!(route, DecodeRoute::GeneralPart1);
+        assert_eq!(decode_partial_info(&bytes, &region).unwrap(), decoded.info);
+        assert_eq!(
+            decode_partial_component_info(&bytes, &region).unwrap(),
+            decoded.component_info
+        );
     }
 
     #[test]
