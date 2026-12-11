@@ -725,34 +725,124 @@ fn alpha_jp2(alpha_type: u16) -> Vec<u8> {
     file
 }
 
-/// A rendered route's decode equals the general presentation, and its shape
-/// description and caller-owned output follow it. Component descriptors of
-/// a rendered request are refused whichever route serves it; `general` is a
-/// rendered request that the general presentation serves.
-fn assert_rendered_parity(
-    input: &[u8],
-    options: &DecodeOptions,
-    route: DecodeRoute,
-    general: (&[u8], &DecodeOptions),
-) -> Image {
-    let image = routed(input, options, route);
-    assert_eq!(
-        Ok(&image),
-        decode_general_presentation(input, options).as_ref(),
-        "{options:?}"
-    );
-    assert_full_shape_and_caller_output(input, options, &image);
-    let refusal = decode_component_info(input, options);
-    assert!(refusal.is_err(), "{refusal:?}");
-    assert_eq!(refusal, decode_component_info(general.0, general.1));
-    image
+/// The project-authored fixtures of the retired bounded JP2 presentation
+/// route (R1): one 8-bit component through a 256-entry RGB palette, and four
+/// 8-bit components whose channel definition makes the fourth a straight
+/// alpha channel.
+fn retired_jp2_presentation_fixtures() -> [(&'static str, Vec<u8>); 2] {
+    [
+        ("palette", palette_jp2(256)),
+        ("straight alpha", alpha_jp2(1)),
+    ]
 }
 
-/// R1: the bounded JP2 presentation route renders a palette and a straight
-/// alpha channel as the general presentation does. The general presentation
-/// serves premultiplied alpha. Both refuse an out-of-table palette index.
+/// `file` with `bytes` written at `at` within the payload of its first box
+/// of type `box_type`.
+fn with_box_bytes(
+    mut file: Vec<u8>,
+    box_type: container::FourCc,
+    at: usize,
+    bytes: &[u8],
+) -> Vec<u8> {
+    let payload = file
+        .windows(4)
+        .position(|window| window == box_type.0)
+        .unwrap()
+        + 4;
+    file[payload + at..payload + at + bytes.len()].copy_from_slice(bytes);
+    file
+}
+
+/// Mutations of R1's fixtures: the out-of-table neighbour that its deleted
+/// test checked, truncated and damaged data, and damaged palette, component
+/// mapping and channel definition boxes.
+fn retired_jp2_presentation_mutations() -> Vec<(&'static str, Vec<u8>)> {
+    let truncated = |input: Vec<u8>| input[..input.len() - 1].to_vec();
+    let flipped = |mut input: Vec<u8>| {
+        let at = input.len() - 3;
+        input[at] ^= 0xff;
+        input
+    };
+    let palette = palette_jp2(256);
+    let alpha = alpha_jp2(1);
+    let pclr = container::boxes::PALETTE;
+    let cmap = container::boxes::COMPONENT_MAPPING;
+    let cdef = container::boxes::CHANNEL_DEFINITION;
+    vec![
+        ("100-entry palette", palette_jp2(100)),
+        ("1-entry palette", palette_jp2(1)),
+        ("palette truncated by one byte", truncated(palette.clone())),
+        (
+            "palette with its third-last byte flipped",
+            flipped(palette.clone()),
+        ),
+        (
+            "straight alpha truncated by one byte",
+            truncated(alpha.clone()),
+        ),
+        (
+            "straight alpha with its third-last byte flipped",
+            flipped(alpha.clone()),
+        ),
+        (
+            "palette with a signed first column",
+            with_box_bytes(palette.clone(), pclr, 3, &[0x87]),
+        ),
+        (
+            "palette with a 9-bit first column",
+            with_box_bytes(palette.clone(), pclr, 3, &[8]),
+        ),
+        (
+            "palette with no entries",
+            with_box_bytes(palette.clone(), pclr, 0, &[0, 0]),
+        ),
+        (
+            "palette mapping to column 3",
+            with_box_bytes(palette.clone(), cmap, 11, &[3]),
+        ),
+        (
+            "palette mapping of component 1",
+            with_box_bytes(palette.clone(), cmap, 0, &[0, 1]),
+        ),
+        (
+            "palette mapping used directly",
+            with_box_bytes(
+                palette.clone(),
+                cmap,
+                0,
+                &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ),
+        ),
+        (
+            "alpha associated with colour 1",
+            with_box_bytes(alpha.clone(), cdef, 24, &[0, 1]),
+        ),
+        (
+            "alpha of unspecified type",
+            with_box_bytes(alpha.clone(), cdef, 22, &[0xff, 0xff]),
+        ),
+        (
+            "definition naming channel 4",
+            with_box_bytes(alpha.clone(), cdef, 20, &[0, 4]),
+        ),
+        (
+            "two definitions of colour 1",
+            with_box_bytes(alpha, cdef, 12, &[0, 1]),
+        ),
+    ]
+}
+
+/// R1, retired: the general presentation reproduces the outputs that the
+/// bounded JP2 presentation route returned for its fixtures, in both
+/// layouts, pinned by the SHA-256 digests of samples, `ImageInfo` and
+/// component descriptors recorded from that route before it was deleted:
+/// U8 RGB from the palette and U8 RGBA with straight alpha. The shape
+/// description and caller-owned output follow the decode, and component
+/// descriptors keep the refusal that every rendered request gives. The
+/// general presentation serves premultiplied alpha, which the route did not
+/// admit, as before.
 #[test]
-fn jp2_presentation_matches_the_general_presentation() {
+fn retired_jp2_presentation_outputs_are_reproduced() {
     let premultiplied = alpha_jp2(2);
     let general = rendered(ComponentLayout::Planar);
     let image = routed(&premultiplied, &general, DecodeRoute::GeneralPart1);
@@ -763,43 +853,165 @@ fn jp2_presentation_matches_the_general_presentation() {
     );
     assert_full_shape_and_caller_output(&premultiplied, &general, &image);
 
-    let palette = palette_jp2(256);
-    for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
-        let image = assert_rendered_parity(
-            &palette,
-            &rendered(layout),
-            DecodeRoute::Jp2Presentation,
-            (&premultiplied, &general),
-        );
-        assert_eq!(image.info.color_model, ColorModel::Rgb);
-    }
-    let straight = alpha_jp2(1);
-    let image = assert_rendered_parity(
-        &straight,
-        &general,
-        DecodeRoute::Jp2Presentation,
-        (&premultiplied, &general),
-    );
-    assert_eq!(image.info.color_model, ColorModel::Rgba);
-
-    // Neighbour: indices of the 8-bit codestream lie outside a 100-entry
-    // table.
-    let short = palette_jp2(100);
-    let refusal = decode_with_route(&short, &general).map(|(_, route)| route);
-    assert!(
-        matches!(
-            &refusal,
-            Err(J2kError::Unsupported {
-                feature: UnsupportedFeature::ContainerBox,
-                detail,
-            }) if detail.starts_with("palette index is outside the table")
+    let fixtures = retired_jp2_presentation_fixtures();
+    let expected = [
+        (
+            "palette",
+            ComponentLayout::Planar,
+            [
+                "776665241583a7950f9418abb634274f1e2ffcb32cc641238b886fd3608a7e9a",
+                "5b45b0cead613c69fcf5f5556ca95feae544ad671343a45048697ee81ab3a9ed",
+                "e876f7f738456b9685612cc0b267ca47b0296e16669cb4dd5d02bf2aeecb2266",
+            ],
         ),
-        "{refusal:?}"
-    );
-    assert_eq!(
-        decode_general_presentation(&short, &general).map(drop),
-        refusal.map(drop)
-    );
+        (
+            "palette",
+            ComponentLayout::Interleaved,
+            [
+                "7a016af3b86b2f38697287b9e41d1de91f8360cc28370317dcebc921e1c86e4c",
+                "3f91a8e5c723a17194fe4c4a1c566dbfb14b71393ae6ce72e49f192d9bb3c0f5",
+                "e876f7f738456b9685612cc0b267ca47b0296e16669cb4dd5d02bf2aeecb2266",
+            ],
+        ),
+        (
+            "straight alpha",
+            ComponentLayout::Planar,
+            [
+                "5b3c90006d26792e9c688df4d80821dfafea4f44c26e5a0cbc52b75bab30b3fb",
+                "6d91a7fd5da49a2c88ba079359f61befb632d8026f8ea6eab364c84c64ae9c4e",
+                "56b0d1ef574e1e96bc6d3697cd70812e19c5fa29ec53ebea92c058648429827a",
+            ],
+        ),
+        (
+            "straight alpha",
+            ComponentLayout::Interleaved,
+            [
+                "e33445a73b33f58a3facc0887dd7d6148444b454e944fcb0790e2e169976f134",
+                "a29dd3508f0ee37d787ab6e8bbe88457106f697e49835d8763166f742438444a",
+                "56b0d1ef574e1e96bc6d3697cd70812e19c5fa29ec53ebea92c058648429827a",
+            ],
+        ),
+    ];
+    assert_eq!(expected.len(), 2 * fixtures.len());
+    let mut mismatches = Vec::new();
+    for (name, layout, digests) in expected {
+        let input = &fixtures
+            .iter()
+            .find(|(fixture, _)| *fixture == name)
+            .unwrap()
+            .1;
+        let options = rendered(layout);
+        let image = routed(input, &options, DecodeRoute::GeneralPart1);
+        if output_digests(&image) != digests.map(String::from) {
+            mismatches.push(format!("{name} {layout:?}: {:?}", output_digests(&image)));
+        }
+        assert_eq!(image.info.sample_format, SampleFormat::U8, "{name}");
+        assert_eq!(
+            Ok(&image),
+            decode_general_presentation(input, &options).as_ref(),
+            "{name} {layout:?}"
+        );
+        assert_full_shape_and_caller_output(input, &options, &image);
+        let refusal = decode_component_info(input, &options);
+        assert!(refusal.is_err(), "{name} {layout:?}: {refusal:?}");
+        assert_eq!(refusal, decode_component_info(&premultiplied, &general));
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+/// The neighbour of the deleted R1 test and further mutations of its
+/// fixtures keep their answers to a rendered request: indices outside a
+/// 100-entry or one-entry table are refused, as the route refused them,
+/// truncated files and damaged palette, component mapping and channel
+/// definition boxes keep their refusals, and a flipped byte and a mapping
+/// that uses the palette's component directly render as the route rendered
+/// them. Each answer is the route and the first output digest, or the
+/// refusal, recorded before the route was deleted, with the route name now
+/// `general-part1`. An opacity channel of unspecified type was already
+/// rendered by the general presentation.
+#[test]
+fn retired_jp2_presentation_mutations_keep_their_answers() {
+    let answer = |input: &[u8]| match decode_with_route(input, &rendered(ComponentLayout::Planar)) {
+        Ok((image, route)) => format!("{} {}", route.name(), output_digests(&image)[0]),
+        Err(error) => format!("{error:?}"),
+    };
+    let expected = [
+        (
+            "100-entry palette",
+            "Unsupported { feature: ContainerBox, detail: \"palette index is outside the table; rendered sample is indeterminate (no clamping or substitution)\" }",
+        ),
+        (
+            "1-entry palette",
+            "Unsupported { feature: ContainerBox, detail: \"palette index is outside the table; rendered sample is indeterminate (no clamping or substitution)\" }",
+        ),
+        (
+            "palette truncated by one byte",
+            "TruncatedInput { needed: 1, remaining: 106 }",
+        ),
+        (
+            "palette with its third-last byte flipped",
+            "general-part1 5c63320e92000bfad250c8d32747f666a6ad7d397eaf484abec08aa25d535673",
+        ),
+        (
+            "straight alpha truncated by one byte",
+            "TruncatedInput { needed: 1, remaining: 169 }",
+        ),
+        (
+            "straight alpha with its third-last byte flipped",
+            "general-part1 991dd7be525d6a4a0d967d7b4d27853750611e5f0a7adfbee75633496800ee1e",
+        ),
+        (
+            "palette with a signed first column",
+            "InvalidInput { offset: Some(32), message: \"mapped greyscale and sRGB colour channels require unsigned samples\" }",
+        ),
+        (
+            "palette with a 9-bit first column",
+            "InvalidInput { offset: Some(77), message: \"palette payload length must be 1030 bytes for its declared table\" }",
+        ),
+        (
+            "palette with no entries",
+            "InvalidInput { offset: Some(85), message: \"palette entry count must be in 1..=1024\" }",
+        ),
+        (
+            "palette mapping to column 3",
+            "InvalidInput { offset: Some(878), message: \"palette-column selector is outside the palette column domain\" }",
+        ),
+        (
+            "palette mapping of component 1",
+            "InvalidInput { offset: Some(867), message: \"component-mapping component selector is outside the image component domain\" }",
+        ),
+        (
+            "palette mapping used directly",
+            "general-part1 4fe185cb4fc4bcd671a1f0343441f2fe3877c67ad76c60b4541a918512933d1d",
+        ),
+        (
+            "alpha associated with colour 1",
+            "Unsupported { feature: ContainerBox, detail: \"mapped JP2 presentation supports colour roles and one whole-image straight opacity channel only\" }",
+        ),
+        (
+            "alpha of unspecified type",
+            "general-part1 4fe185cb4fc4bcd671a1f0343441f2fe3877c67ad76c60b4541a918512933d1d",
+        ),
+        (
+            "definition naming channel 4",
+            "InvalidInput { offset: Some(105), message: \"channel-definition index is outside the channel domain\" }",
+        ),
+        (
+            "two definitions of colour 1",
+            "InvalidInput { offset: Some(95), message: \"different JP2 channels cannot claim the same type and association\" }",
+        ),
+    ];
+    let mutations = retired_jp2_presentation_mutations();
+    assert_eq!(mutations.len(), expected.len());
+    let mut mismatches = Vec::new();
+    for ((name, input), (expected_name, expected)) in mutations.iter().zip(expected) {
+        assert_eq!(*name, expected_name);
+        let actual = answer(input);
+        if actual != expected {
+            mismatches.push(format!("{name}: {actual}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
 /// The project-authored fixtures of the retired direct high-precision JP2
@@ -1226,27 +1438,40 @@ fn htj2k_workspace_entry_points_still_decline_retired_high_precision_greyscale()
         );
     }
 
+    // Neighbours outside the profile keep the rendered-projection refusal. The
+    // irreversible one shares the profile's container, sample format and
+    // component grid, so a check of those alone would decline it instead.
     let (_, subsampled) = mutations
         .iter()
         .find(|(name, _)| name == "12-bit greyscale subsampled horizontally")
         .unwrap();
-    for refusal in [
-        decode_htj2k_with_workspace(subsampled, &options, &mut Htj2kDecodeWorkspace::new())
+    let (raw, _, _) = jp2::high_precision_greyscale_codestream(12);
+    let mut irreversible = jp2::wrap_jp2(&raw, 7, 3, 1, 11, None);
+    let cod = irreversible
+        .windows(2)
+        .position(|marker| marker == [0xff, 0x52])
+        .unwrap();
+    assert_eq!(irreversible[cod + 13], 1);
+    irreversible[cod + 13] = 0;
+    for input in [subsampled, &irreversible] {
+        for refusal in [
+            decode_htj2k_with_workspace(input, &options, &mut Htj2kDecodeWorkspace::new())
+                .map(|_| ()),
+            decode_htj2k_cleanup_vlc_output_probe_with_workspace(
+                input,
+                &options,
+                &mut Htj2kDecodeWorkspace::new(),
+            )
             .map(|_| ()),
-        decode_htj2k_cleanup_vlc_output_probe_with_workspace(
-            subsampled,
-            &options,
-            &mut Htj2kDecodeWorkspace::new(),
-        )
-        .map(|_| ()),
-    ] {
-        assert!(matches!(
-            refusal,
-            Err(J2kError::Unsupported {
-                feature: UnsupportedFeature::ColorModel,
-                ref detail,
-            }) if detail.contains("high-bit-depth or signed")
-        ));
+        ] {
+            assert!(matches!(
+                refusal,
+                Err(J2kError::Unsupported {
+                    feature: UnsupportedFeature::ColorModel,
+                    ref detail,
+                }) if detail.contains("high-bit-depth or signed")
+            ));
+        }
     }
 }
 

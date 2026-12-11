@@ -681,8 +681,8 @@ decoded pixel payloads are neither persisted nor printed. The route is the
 `DecodeRoute::name` that `emuella_j2k_core::decode_partial_with_route` reports
 for a request the partial decoder serves, or that
 `emuella_j2k_core::decode_with_route` reports for a full decode: one stable
-lowercase name for each bounded route, such as `owned-baseline`,
-`ht-lossy-partial` or `jp2-presentation`, `general-part1` for
+lowercase name for each bounded route, such as `owned-baseline` or
+`ht-lossy-partial`, `general-part1` for
 the general Part 1 path, and `general-part1-domain-adapter` for the domain
 adapter. The runner refuses a name the
 decoder does not define, and its self-test requires its list to equal the
@@ -1460,7 +1460,7 @@ admission predicate sends the request to the general path with
 
 | Route | Part 4 points | Equality with the general path | Resources | Difference |
 |---|---|---|---|---|
-| R1 `jp2-presentation` | none | synthetic: equal to the general presentation, including the out-of-table palette refusal | no point | none |
+| R1 `jp2-presentation` (retired) | none | synthetic: equal to the general presentation, including the out-of-table palette refusal | no point | none |
 | R2 `jp2-high-precision-greyscale` (retired) | none | synthetic: equal to the general presentation | no point | none |
 | R3 `jp2-sycc-420` (retired) | Annex G JP2 file 3 | synthetic and corpus: equal; corpus bit-identical | within | none |
 | R5 `ht-high-component` (retired) | DS0 C0 P0.13, through R16 | synthetic and corpus: equal in the codestream domain; corpus bit-identical | within | CS0 adapter; the route refused `decode_component_info`, which the general path serves, and the adapter keeps that refusal |
@@ -1675,12 +1675,32 @@ changed answer: irreversible sYCC 4:2:0 files larger than one sample, which
 R3 admitted but failed with an internal invariant, now render.
 `htj2k_workspace_entry_points_still_decline_retired_high_precision_greyscale`
 pins that `decode_htj2k_with_workspace` still declines the greyscale files
-with `Ok(None)` and refuses their subsampled neighbour as before. On the full
+with `Ok(None)` and refuses their subsampled and irreversible neighbours as
+before. On the full
 local Layer 2 journey at catalogue `58011c9`, suite revision 25, every count
 again equals that of the retirement's base revision, as listed above, with an
 unchanged inspection table. Annex G JP2 file 3 moves to `general-part1` in
 every rendered run and stays bit-identical, at peak error 1 within its limit of 4,
 and every other record keeps its route, verdict, peak error and MSE. With
+`--caller-owned-output`, Class 0 Profile 0 qualifies 16 of 16 and DS0 Class 0
+18 of 18.
+
+R1 `jp2-presentation` is retired, and the general presentation renders every
+file it rendered. `retired_jp2_presentation_outputs_are_reproduced` in
+`route_parity_tests.rs` pins the digests that the route returned on its
+palette and straight-alpha fixtures in both layouts, with equal descriptions,
+caller-owned output and component-descriptor refusal, and keeps the deleted
+test's premultiplied-opacity neighbour.
+`retired_jp2_presentation_mutations_keep_their_answers` pins the answers to
+the deleted test's 100-entry and one-entry palettes, whose indices fall
+outside the table, and to truncation, byte-flip, palette, component mapping
+and channel definition mutations. The vectors in
+`crates/emuella-j2k-test-support/tests/jp2_presentation.rs` now expect route
+`general-part1`. No Part 4 point reached the route. On the full local Layer 2
+journey at catalogue `58011c9`, suite revision 25, every count again equals
+that of the retirement's base revision, as listed above, every record keeps
+its route, verdict, peak error and MSE, and Annex G JP2 file 3 stays
+bit-identical, at peak error 1 within its limit of 4. With
 `--caller-owned-output`, Class 0 Profile 0 qualifies 16 of 16 and DS0 Class 0
 18 of 18.
 

@@ -29,9 +29,6 @@ pub enum NativePackingRoute {
 /// entry points that report no route, so they have no variant here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeRoute {
-    /// The bounded JP2 presentation (palette, component mapping, channel
-    /// definitions, 8-bit output).
-    Jp2Presentation,
     /// The native two-level irreversible HTJ2K full decode.
     HtLossyFull,
     /// The native lossless HTJ2K decode, including its parallel form.
@@ -60,7 +57,6 @@ impl DecodeRoute {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Jp2Presentation => "jp2-presentation",
             Self::HtLossyFull => "ht-lossy-full",
             Self::HtLosslessNative => "ht-lossless-native",
             Self::OwnedBaseline => "owned-baseline",
@@ -320,7 +316,6 @@ mod route_name_tests {
     fn route_names_are_distinct_lowercase_tokens() {
         use DecodeRoute::*;
         let routes = [
-            Jp2Presentation,
             HtLossyFull,
             HtLosslessNative,
             OwnedBaseline,
