@@ -1780,13 +1780,15 @@ fn rendered_sycc_refusals_beside_the_windows() {
         ),
         "rendered output has no codestream-domain form"
     );
-    let reduced = refused(
-        &input,
-        &base
-            .clone()
-            .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 }),
+    assert_eq!(
+        refused(
+            &input,
+            &base
+                .clone()
+                .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 }),
+        ),
+        "rendered partial sYCC decode supports full resolution only"
     );
-    println!("{reduced}");
     let mut spec = SyntheticSpec::new(33, 18);
     spec.sampling = vec![(1, 1), (2, 2), (2, 2)];
     spec.decomposition_levels = 2;

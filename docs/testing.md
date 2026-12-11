@@ -1562,7 +1562,9 @@ requests. The source-backed R23 items' `Unknown` colour model, which the
 parity tests record, is not repeated in the probe's differences. On the revision
 that adds these tests to codec `b1717295caea13275161e3cba1e44182b28fea73`,
 in a release build with default features, every served answer's
-samples, `ImageInfo` and component descriptors equal the general path's.
+samples and component descriptors equal the general path's, and so does its
+`ImageInfo`, apart from that held colour model of the source-backed R23 items
+and the C ABI decoders.
 The same holds with the `parallel` feature, where work counters are not
 compared. Each run took under 6 minutes with a peak resident set under
 600 MiB.
