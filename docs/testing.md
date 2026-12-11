@@ -1492,6 +1492,99 @@ On C0 P0.04 to P0.08 and P0.14, the canary's caller-owned run requires the
 caller-owned writes therefore agree with the general path wherever the samples
 do, which is every one of those points except P0.06.
 
+### Prepared Part 1 family
+
+`crates/emuella-j2k-core/src/prepared_family_parity_tests.rs` compares the
+prepared Part 1 family with the general path on project-authored fixtures:
+R20 `part1-selective` and the facade's partial items around it, R12 the direct
+planar whole-image write behind `decode_into` and `decode_component_info`,
+R23 the prepared items `prepare_part1_decode`,
+`prepare_part1_decode_from_source`, `Part1SourceIndex::prepare` and
+`execute_prepared_part1_decode`, and R4 the rendered sYCC partial.
+`decoder_regions_equal_the_general_path` in the C ABI crate compares the plain
+and indexed C ABI decoders, which execute R23, with `SourceDecoder`. The
+general path is `SourceDecoder` with kept plans for R20 and R23, the general
+direct caller-owned write for R12, and a window of the general presentation
+for R4. The fixtures include the structure of Part 4 point P0.09 with
+synthetic samples, the rendered sYCC fixtures, multi-tile, damaged
+multi-tile, subsampled, offset, layered and reversible-MCT inputs, and the
+requests include whole-image, region, tile, reduced, layer-limited and
+window-sequence requests. Each test asserts every difference exactly.
+
+| Route | Samples | Difference | Cover |
+|---|---|---|---|
+| R20 | equal | one uncovered colour-model difference (below); refusals of layer-limited reversible-MCT regions; offset-origin multi-tile refusals of the partial items | decision 12; decision 10, additive success |
+| R12 | equal | refusals, where the general path serves, of layer-limited reversible-MCT requests, offset-origin multi-tile requests and `decode_component_info` on several fixtures | decision 10, additive success; the MCT refusals are the whole-image counterpart of decision 12 |
+| R23 | equal | uncovered colour-model differences (below); requests the items decline and the general path serves | decision 10, additive success |
+| C ABI decoder | equal | reduced and layer-limited reversible-MCT region requests refused where the general path serves | decision 10, additive success |
+| R4 | equal on all 384 window and layout cases | its codestream-domain, reduced and irreversible refusals, where the general presentation renders the irreversible image | decision 10, additive success |
+
+Two description differences are covered by no settled decision, so their
+routes are held for the owner:
+
+- `prepare_part1_decode_from_source` and `Part1SourceIndex::prepare`, and so
+  the C ABI decoder, describe every image with colour model `Unknown`, where
+  the general path gives `Grayscale` or `RGB`. The C ABI publishes no colour
+  model.
+- On the native multi-tile fixture, a one-component region request is
+  described as `Grayscale` by R20, `decode_partial_info` and
+  `prepare_part1_decode`, and as `Unknown` by the general path.
+
+On damaged multi-tile input, `decode_partial_component_info` refuses with
+`TruncatedInput` where the general path describes the request; the general
+path validates only the packets it reads (decision 13), which is additive
+success under decision 10. Work counters differ in three ways that decision 9
+leaves to the counter rerouting of increment 3 and issue #243: the route
+windows a tile-component that the general path synthesises whole, the reverse,
+or the route decodes more code blocks. The comparison of counters is skipped
+under the `parallel` feature, where the engines count synthesis differently
+(#243).
+
+The realistic-input probe reads the RarePlanes streams and P0.09 from the
+local approved artefact store into memory, writes nothing and prints one JSON
+line per input and endpoint with the input's path, SHA-256 digest or size,
+dimensions, request counts and verdict:
+
+```sh
+EMUELLA_PREPARED_FAMILY_PROBE_ROOT=<emuella-testdata>/artifacts \
+  cargo test --release -p emuella-j2k-core --lib \
+  prepared_family_parity_tests::realistic_input_bit_identity_probe -- --ignored --nocapture
+EMUELLA_PREPARED_FAMILY_PROBE_ROOT=<emuella-testdata>/artifacts \
+  cargo test --release -p emuella-j2k-capi --lib \
+  tests::realistic_input_decoder_probe -- --ignored --nocapture
+```
+
+Each endpoint serves up to 15 requests per input: the whole image, an
+interior, an edge and a one-sample window, a one-component window, reduced
+whole and windowed requests, a layer-limited window and the six windows of a
+3 by 2 grid. R12 serves whole-image, one-component and layer-limited
+requests. The source-backed R23 items' `Unknown` colour model, which the
+parity tests record, is not repeated in the probe's differences. On the revision
+that adds these tests to codec `b1717295caea13275161e3cba1e44182b28fea73`,
+in a release build with default features, every served answer's
+samples and component descriptors equal the general path's, and so does its
+`ImageInfo`, apart from that held colour model of the source-backed R23 items
+and the C ABI decoders.
+The same holds with the `parallel` feature, where work counters are not
+compared. Each run took under 6 minutes with a peak resident set under
+600 MiB.
+
+| Inputs | R20 | R12 | R23, each item | C ABI decoders |
+|---|---|---|---|---|
+| RarePlanes `94_104001000B823500` MS16, styles 0 and 1 (1213×688, 8 components, 16-bit) | 14 bit-identical | not served | 15 bit-identical | 15 bit-identical |
+| PAN16, styles 0 and 1 (4851×2752, 1 component, 16-bit) | 14 bit-identical | 3 bit-identical | 15 bit-identical | 15 bit-identical |
+| RGB16, styles 0 and 1 (1213×688, 3 components, reversible MCT) | 10 bit-identical | 2 bit-identical; layer-limited refused | 11 bit-identical; reduced and layer-limited declined | 11 bit-identical; reduced and layer-limited declined |
+| RGB8, styles 0 and 1 (4851×2752), and `105_104001002F92BB00` RGB8, styles 0 and 1 (10651×1581) | 10 bit-identical | 2 bit-identical; layer-limited refused | 11 bit-identical; reduced and layer-limited declined | 11 bit-identical; reduced and layer-limited declined |
+| Part 4 P0.09 (17×37) | 14 bit-identical | 3 bit-identical | 15 bit-identical | 15 bit-identical |
+
+Every refusal or decline is of a request that the general path serves, so
+replacing the route is additive success under decision 10; the reversible-MCT
+layer-limited refusals are those of decision 12. R23's work counters show the
+route windowing a tile-component that the general path synthesises whole on
+10 of the 15 requests of each MS16 and PAN16 input and 8 of the 11 served
+requests of each RGB input, and on no request of P0.09; their settlement is
+left to increment 3 and #243.
+
 ### Retired routes
 
 Retiring a route replaces its parity comparison with a regression test. Before

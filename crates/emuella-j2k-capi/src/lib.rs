@@ -5740,4 +5740,520 @@ unsafe { decoder(&mut source) };
             unsafe { emuella_j2k_container_decoder_destroy(decoder) };
         }
     }
+
+    /// The C ABI decoder's fixtures for parity with the general path: the
+    /// structure of Part 4 Profile 0 point P0.09, three 8-bit components,
+    /// a reversible component transform region profile and the native
+    /// multi-tile greyscale profile, all with synthetic samples.
+    fn prepared_family_fixtures() -> Vec<(&'static str, Vec<u8>, u32, u32, u16)> {
+        use emuella_j2k_codestream::general_part1_fixture::{
+            SyntheticSpec, encode, synthetic_component,
+        };
+        let synthetic = |spec: &SyntheticSpec, components: u16| {
+            let planes = (0..usize::from(components))
+                .map(|index| {
+                    let (width, height) = spec.component_dimensions(index);
+                    synthetic_component(8, false, width, height, index as u32 + 7)
+                })
+                .collect::<Vec<_>>();
+            encode(spec, &planes)
+        };
+        let mut p0_09 = SyntheticSpec::new(17, 37);
+        p0_09.irreversible = true;
+        p0_09.decomposition_levels = 5;
+        p0_09.code_block_exponents = (6, 6);
+        p0_09.guard_bits = 1;
+        let three = SyntheticSpec::new(61, 47);
+        let samples = (0..131 * 99_u32)
+            .map(|index| ((index * 37 + index / 131 * 19 + 11) % 251) as u8)
+            .collect::<Vec<_>>();
+        let multitile = emuella_j2k_codestream::encode_grayscale_u8_two_decomp_multitile(
+            emuella_j2k_codestream::GrayscaleU8Encode {
+                width: 131,
+                height: 99,
+                samples: &samples,
+                stride_bytes: 131,
+            },
+            emuella_j2k_codestream::TileSize {
+                width: 64,
+                height: 48,
+            },
+        )
+        .unwrap();
+        let rgb = (0..96 * 80 * 3_u32)
+            .map(|index| ((index * 13 + index / 288 * 7) % 251) as u8)
+            .collect::<Vec<_>>();
+        let rct = emuella_j2k_codestream::encode_part1_reversible_mct_region_test_fixture(
+            emuella_j2k_codestream::RgbU8Encode {
+                width: 96,
+                height: 80,
+                samples: &rgb,
+                stride_bytes: 96 * 3,
+            },
+            false,
+        )
+        .unwrap();
+        vec![
+            ("p0-09-shape", synthetic(&p0_09, 1), 17, 37, 1),
+            ("three-u8", synthetic(&three, 3), 61, 47, 3),
+            ("native-multitile", multitile, 131, 99, 1),
+            ("rct-region", rct, 96, 80, 3),
+        ]
+    }
+
+    /// The work fields that the C ABI copies from the prepared execution.
+    fn executed_work(work: &EmuellaJ2kDecodeWorkV0) -> [u64; 10] {
+        [
+            work.code_blocks_decoded,
+            work.tier1_coefficients,
+            work.dwt_samples,
+            work.synthesis_coefficients_loaded,
+            work.synthesis_horizontal_values,
+            work.synthesis_vertical_values,
+            work.synthesis_lifting_updates,
+            work.synthesis_output_samples,
+            work.windowed_synthesis_component_tiles,
+            work.full_synthesis_component_tiles,
+        ]
+    }
+
+    /// The same fields of a `Part1DecodeWork`.
+    fn part1_work(work: &emuella_j2k::Part1DecodeWork) -> [u64; 10] {
+        [
+            work.code_blocks_decoded,
+            work.tier1_coefficients,
+            work.dwt_samples,
+            work.synthesis_coefficients_loaded,
+            work.synthesis_horizontal_values,
+            work.synthesis_vertical_values,
+            work.synthesis_lifting_updates,
+            work.synthesis_output_samples,
+            work.windowed_synthesis_component_tiles,
+            work.full_synthesis_component_tiles,
+        ]
+    }
+
+    /// One C ABI region request: its label, region, components, discarded
+    /// levels and layer limit (0 for all).
+    struct AbiRequest {
+        label: String,
+        region: (u32, u32, u32, u32),
+        components: Vec<u16>,
+        discard_levels: u8,
+        layers: u16,
+    }
+
+    /// What the plain and indexed C ABI decoders returned against the
+    /// general path: the requests each served and declined, and each
+    /// difference by input, request and decoder.
+    #[derive(Default)]
+    struct AbiSurvey {
+        served: [usize; 2],
+        declined: [Vec<String>; 2],
+        findings: Vec<String>,
+    }
+
+    const ABI_DECODERS: [&str; 2] = ["plain", "indexed"];
+
+    /// Decodes each request through the plain and the indexed C ABI decoder
+    /// and compares the outcome, samples, image description (without the
+    /// colour model, which the C ABI does not publish) and component
+    /// descriptors with the general path's `SourceDecoder`, and the work
+    /// counters with the source-backed prepared execution, R23.
+    fn compare_abi_decoders(name: &str, bytes: &[u8], requests: &[AbiRequest]) -> AbiSurvey {
+        let mut survey = AbiSurvey::default();
+        let general = SourceDecoder::open(emuella_j2k::SliceSource::new(bytes)).unwrap();
+        let index = Part1SourceIndex::new(emuella_j2k::SliceSource::new(bytes)).unwrap();
+        let mut source = Box::new(TestSource {
+            bytes: bytes.to_vec(),
+            reads: Mutex::new(Vec::new()),
+            fail_reads: false,
+        });
+        // SAFETY: Source storage and handles remain live until destroyed
+        // below; all destinations are disjoint local storage.
+        unsafe {
+            let descriptor = source_descriptor(&mut source);
+            let index_options = EmuellaJ2kSourceIndexOptionsV0 {
+                struct_size: size_of::<EmuellaJ2kSourceIndexOptionsV0>(),
+                abi_version: EMUELLA_J2K_ABI_VERSION,
+                reserved: 0,
+                max_header_bytes: 1 << 20,
+                max_markers: 65_536,
+                max_tile_parts: 65_536,
+            };
+            let mut indexed = ptr::null_mut();
+            assert_eq!(
+                emuella_j2k_decoder_create_indexed(
+                    &descriptor,
+                    &index_options,
+                    &mut indexed,
+                    ptr::null_mut()
+                ),
+                EMUELLA_J2K_STATUS_OK
+            );
+            let plain = decoder(&mut source);
+            let mut workspace = ptr::null_mut();
+            assert_eq!(
+                emuella_j2k_workspace_create(&mut workspace, ptr::null_mut()),
+                EMUELLA_J2K_STATUS_OK
+            );
+            for request in requests {
+                let (x, y, width, height) = request.region;
+                let mut indices = [0_u16; 4];
+                indices[..request.components.len()].copy_from_slice(&request.components);
+                let abi_request = EmuellaJ2kDecodeComponentsRequestV0 {
+                    struct_size: size_of::<EmuellaJ2kDecodeComponentsRequestV0>(),
+                    component_count: request.components.len() as u16,
+                    components: indices,
+                    x,
+                    y,
+                    width,
+                    height,
+                    discard_levels: request.discard_levels,
+                    max_quality_layers: request.layers,
+                    collect_work: 1,
+                    ..Default::default()
+                };
+                let options = PartialDecodeOptions::default()
+                    .with_region(Some(Region {
+                        x,
+                        y,
+                        width,
+                        height,
+                    }))
+                    .with_components(ComponentSelection::Indices(request.components.clone()))
+                    .with_resolution(if request.discard_levels == 0 {
+                        ResolutionLevel::Full
+                    } else {
+                        ResolutionLevel::Reduced {
+                            discard_levels: request.discard_levels,
+                        }
+                    })
+                    .with_max_quality_layers((request.layers > 0).then_some(request.layers));
+                let expected = general.decode(&options);
+                for (slot, (kind, handle)) in
+                    ABI_DECODERS.into_iter().zip([plain, indexed]).enumerate()
+                {
+                    let place = format!("{name} {} {kind}", request.label);
+                    let mut image = ptr::null_mut();
+                    let status = emuella_j2k_decode_components_region(
+                        handle,
+                        workspace,
+                        &abi_request,
+                        &mut image,
+                        ptr::null_mut(),
+                    );
+                    match (status == EMUELLA_J2K_STATUS_OK, &expected) {
+                        (true, Ok(general_image)) => {
+                            survey.served[slot] += 1;
+                            let state = handle_ref::<EmuellaJ2kImage, ImageState>(image, "image")
+                                .unwrap_or_else(|_| panic!("image handle"));
+                            let mut info = state.image.info.clone();
+                            if info.color_model != ColorModel::Unknown {
+                                survey.findings.push(format!("{place}: colour model"));
+                            }
+                            info.color_model = general_image.info.color_model;
+                            if info != general_image.info {
+                                survey.findings.push(format!("{place}: image description"));
+                            }
+                            if state.image.component_info != general_image.component_info {
+                                survey.findings.push(format!("{place}: descriptors"));
+                            }
+                            if state.image.data != general_image.data {
+                                survey.findings.push(format!("{place}: samples differ"));
+                            }
+                            let prepared = index
+                                .prepare(emuella_j2k::Part1ComponentDecodeRequest {
+                                    component_indices: &request.components,
+                                    region: emuella_j2k::TileRegionRequest {
+                                        x,
+                                        y,
+                                        width,
+                                        height,
+                                    },
+                                    discard_levels: request.discard_levels,
+                                    max_layers: (request.layers > 0).then_some(request.layers),
+                                })
+                                .unwrap();
+                            let mut planes = general_image
+                                .component_info
+                                .iter()
+                                .map(|component| {
+                                    vec![
+                                        0_u8;
+                                        component.width as usize
+                                            * component.height as usize
+                                            * component.sample_format.bytes_per_sample()
+                                    ]
+                                })
+                                .collect::<Vec<_>>();
+                            let mut views = planes
+                                .iter_mut()
+                                .zip(&general_image.component_info)
+                                .map(|(plane, component)| {
+                                    PlaneMut::new(
+                                        plane,
+                                        component.width,
+                                        component.height,
+                                        component.width as usize
+                                            * component.sample_format.bytes_per_sample(),
+                                        component.sample_format,
+                                    )
+                                    .unwrap()
+                                })
+                                .collect::<Vec<_>>();
+                            let executed = execute_prepared_part1_decode(
+                                &prepared,
+                                &mut ImageViewMut::Planar {
+                                    info: prepared.info(),
+                                    planes: &mut views,
+                                },
+                                &mut Part1DecodeWorkspace::new(),
+                                &Part1ExecutionOptions::default().with_collect_work_counters(true),
+                            )
+                            .unwrap();
+                            let work = state.work.unwrap();
+                            if work.preparation_count != 1
+                                || executed_work(&work) != part1_work(&executed)
+                            {
+                                survey
+                                    .findings
+                                    .push(format!("{place}: work differs from R23"));
+                            }
+                            emuella_j2k_image_destroy(image);
+                        }
+                        (false, Err(_)) => assert!(image.is_null()),
+                        (true, Err(error)) => {
+                            survey
+                                .findings
+                                .push(format!("{place}: serves; general {error:?}"));
+                            emuella_j2k_image_destroy(image);
+                        }
+                        (false, Ok(_)) => {
+                            survey.declined[slot].push(request.label.clone());
+                            survey.findings.push(format!("{place}: refuses"));
+                        }
+                    }
+                }
+            }
+            emuella_j2k_workspace_destroy(workspace);
+            emuella_j2k_decoder_destroy(plain);
+            emuella_j2k_decoder_destroy(indexed);
+        }
+        survey
+    }
+
+    /// R23 through the C ABI: the plain and indexed decoders return, for
+    /// whole, region, component, reduced and layer-limited requests, the
+    /// samples, image description and component descriptors that the
+    /// general path's `SourceDecoder` returns, and refuse what it refuses.
+    /// The C ABI publishes no colour model, so the image description is
+    /// compared without it. Its work counters are those of the source-backed
+    /// prepared execution, R23, whose differences from the general path's
+    /// counters the core parity tests list exactly.
+    #[test]
+    fn decoder_regions_equal_the_general_path() {
+        let mut findings = Vec::new();
+        let mut served = 0;
+        for (name, bytes, width, height, components) in prepared_family_fixtures() {
+            let all = (0..components).collect::<Vec<_>>();
+            let whole = (0, 0, width, height);
+            let interior = (width / 5, height / 4, width / 2, height / 3);
+            let requests = [
+                ("whole", whole, all.clone(), 0, 0),
+                ("region", interior, all.clone(), 0, 0),
+                (
+                    "one-sample",
+                    (width / 2, height / 2, 1, 1),
+                    all.clone(),
+                    0,
+                    0,
+                ),
+                ("component-region", interior, vec![components - 1], 0, 0),
+                ("reduced", whole, all.clone(), 1, 0),
+                ("reduced-region", interior, all.clone(), 1, 0),
+                ("layer-limited", whole, all.clone(), 0, 1),
+                ("region-outside", (width - 2, 0, 3, 1), all, 0, 0),
+            ]
+            .map(
+                |(label, region, components, discard_levels, layers)| AbiRequest {
+                    label: label.into(),
+                    region,
+                    components,
+                    discard_levels,
+                    layers,
+                },
+            );
+            let survey = compare_abi_decoders(name, &bytes, &requests);
+            served += survey.served.iter().sum::<usize>();
+            findings.extend(survey.findings);
+        }
+        // Decision 10, additive success: the C ABI decoder refuses reduced
+        // and layer-limited requests of the reversible component transform
+        // region profile, which the general path serves.
+        let expected = ["reduced", "reduced-region", "layer-limited"]
+            .into_iter()
+            .flat_map(|label| {
+                ABI_DECODERS.map(|kind| format!("rct-region {label} {kind}: refuses"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(findings, expected);
+        assert_eq!(served, 50);
+    }
+
+    /// The C ABI decoder's part of the local, read-only realistic-input
+    /// bit-identity probe: each input that the core probe reads, from the
+    /// artefact root that `EMUELLA_PREPARED_FAMILY_PROBE_ROOT` names, is
+    /// decoded in memory through the plain and indexed decoders and the
+    /// general path. Nothing is written; one JSON line per input and
+    /// decoder carries the input's path and size, the number of requests
+    /// served, the verdict, the requests declined and the differences. The
+    /// core probe publishes each input's
+    /// SHA-256 digest. The probe fails if any served answer's samples
+    /// differ from the general path's.
+    #[test]
+    #[ignore = "reads the local approved stores named by EMUELLA_PREPARED_FAMILY_PROBE_ROOT"]
+    fn realistic_input_decoder_probe() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("EMUELLA_PREPARED_FAMILY_PROBE_ROOT")
+                .expect("EMUELLA_PREPARED_FAMILY_PROBE_ROOT names the artefact root"),
+        );
+        let inputs = [
+            "rareplanes-expanded-v1/real-scene-viewing-classic-development-v1/streams/94_104001000B823500-MS16-style0.j2k",
+            "rareplanes-expanded-v1/real-scene-viewing-classic-development-v1/streams/94_104001000B823500-MS16-style1.j2k",
+            "rareplanes-expanded-v1/real-scene-viewing-classic-development-v1/streams/94_104001000B823500-PAN16-style0.j2k",
+            "rareplanes-expanded-v1/real-scene-viewing-classic-development-v1/streams/94_104001000B823500-PAN16-style1.j2k",
+            "rareplanes-expanded-v1/real-scene-viewing-classic-development-v1/streams/94_104001000B823500-RGB16-style0.j2k",
+            "rareplanes-expanded-v1/real-scene-viewing-classic-development-v1/streams/94_104001000B823500-RGB16-style1.j2k",
+            "rareplanes-expanded-v1/real-scene-viewing-classic-development-v1/streams/94_104001000B823500-RGB8-style0.j2k",
+            "rareplanes-expanded-v1/real-scene-viewing-classic-development-v1/streams/94_104001000B823500-RGB8-style1.j2k",
+            "rareplanes-expanded-v1/real-scene-viewing-classic-regression-v1/streams/105_104001002F92BB00-RGB8-style0.j2k",
+            "rareplanes-expanded-v1/real-scene-viewing-classic-regression-v1/streams/105_104001002F92BB00-RGB8-style1.j2k",
+            "jpeg-2000/conformance/15444-4-2024-ed4/files/codestreams_profile0/p0_09.j2k",
+        ];
+        let mut differing = Vec::new();
+        for path in inputs {
+            let bytes = std::fs::read(root.join(path)).unwrap();
+            let info = SourceDecoder::open(emuella_j2k::SliceSource::new(&bytes))
+                .unwrap()
+                .info(&PartialDecodeOptions::default())
+                .unwrap();
+            let (width, height) = (info.width, info.height);
+            // The C ABI selects at most four components.
+            let first = (0..info.components.min(4)).collect::<Vec<_>>();
+            let last = vec![info.components - 1];
+            let whole = (0, 0, width, height);
+            let interior = (
+                width / 3,
+                height / 4,
+                (width / 3).max(1),
+                (height / 3).max(1),
+            );
+            let edge = (
+                width - (width / 7).max(1),
+                height - (height / 5).max(1),
+                (width / 7).max(1),
+                (height / 5).max(1),
+            );
+            let mut requests = vec![
+                ("whole".to_string(), whole, first.clone(), 0, 0),
+                ("interior".into(), interior, first.clone(), 0, 0),
+                ("edge".into(), edge, first.clone(), 0, 0),
+                (
+                    "one-sample".into(),
+                    (width / 2, height / 2, 1, 1),
+                    first.clone(),
+                    0,
+                    0,
+                ),
+                ("component-interior".into(), interior, last, 0, 0),
+                ("reduced".into(), whole, first.clone(), 1, 0),
+                ("reduced-interior".into(), interior, first.clone(), 1, 0),
+                ("reduced-two-interior".into(), interior, first.clone(), 2, 0),
+                (
+                    "layer-limited-interior".into(),
+                    interior,
+                    first.clone(),
+                    0,
+                    1,
+                ),
+            ];
+            for row in 0..2 {
+                for column in 0..3 {
+                    let x = width * column / 3;
+                    let y = height * row / 2;
+                    requests.push((
+                        format!("grid-{}", row * 3 + column),
+                        (
+                            x,
+                            y,
+                            width * (column + 1) / 3 - x,
+                            height * (row + 1) / 2 - y,
+                        ),
+                        first.clone(),
+                        0,
+                        0,
+                    ));
+                }
+            }
+            let requests = requests
+                .into_iter()
+                .map(
+                    |(label, region, components, discard_levels, layers)| AbiRequest {
+                        label,
+                        region,
+                        components,
+                        discard_levels,
+                        layers,
+                    },
+                )
+                .collect::<Vec<_>>();
+            let survey = compare_abi_decoders("", &bytes, &requests);
+            for (slot, kind) in ABI_DECODERS.into_iter().enumerate() {
+                let suffix = format!(" {kind}: ");
+                let mine = survey
+                    .findings
+                    .iter()
+                    .filter_map(|finding| {
+                        finding.find(&suffix).map(|at| {
+                            format!(
+                                "{}: {}",
+                                finding[1..at].trim(),
+                                &finding[at + suffix.len()..]
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let samples_differ = mine
+                    .iter()
+                    .any(|finding| finding.ends_with("samples differ"));
+                let differences = mine
+                    .iter()
+                    .filter(|finding| !finding.ends_with(": refuses"))
+                    .map(|finding| format!("{finding:?}"))
+                    .collect::<Vec<_>>();
+                let verdict = if survey.served[slot] == 0 {
+                    "not-served"
+                } else if differences.is_empty() {
+                    "bit-identical"
+                } else if !samples_differ {
+                    "samples-bit-identical"
+                } else {
+                    "samples-differ"
+                };
+                println!(
+                    "{{\"endpoint\":\"C ABI {kind} decoder\",\"path\":{path:?},\"bytes\":{},\"width\":{width},\"height\":{height},\"components\":{},\"served\":{},\"verdict\":\"{verdict}\",\"declined\":{:?},\"differences\":[{}]}}",
+                    bytes.len(),
+                    info.components,
+                    survey.served[slot],
+                    survey.declined[slot],
+                    differences.join(","),
+                );
+                if samples_differ {
+                    differing.push(format!("{kind} {path}"));
+                }
+            }
+        }
+        assert!(differing.is_empty(), "{differing:#?}");
+    }
 }
