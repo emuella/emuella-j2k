@@ -120,7 +120,9 @@ existing `Part1SourceIndexLimits` and built-in bounds.
 one decodes on the calling thread, and
 `DecodeLimits::default().with_max_threads(n)` lets a decode on the general
 Part 1 path use up to `n` threads, counting the calling thread, at most
-`DecodeLimits::BUILT_IN_MAX_THREADS` and one per needed tile. Output is
+`DecodeLimits::BUILT_IN_MAX_THREADS`. Threads take needed tiles first, one
+per tile, and threads left spare share a tile's code-blocks and synthesis.
+Output is
 identical to a serial decode. A thread the operating system refuses lowers
 the parallelism instead of failing the decode, and threads do not raise the
 decode's memory bound. Zero is `InvalidParameter`. Other routes ignore

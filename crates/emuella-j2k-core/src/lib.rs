@@ -6960,9 +6960,11 @@ pub struct DecodeLimits {
     /// [`Self::BUILT_IN_MAX_OUTPUT_SAMPLES`].
     pub max_output_samples: u64,
     /// Maximum threads one decode on the general Part 1 path may use,
-    /// counting the calling thread: tiles are decoded in parallel on the
-    /// calling thread and at most this many minus one scoped threads, and on
-    /// at most one thread per needed tile. One, the default, decodes on the
+    /// counting the calling thread: the decode runs on the calling thread and
+    /// at most this many minus one scoped threads. Needed tiles are decoded
+    /// in parallel, at most one thread per tile, and threads left spare also
+    /// decode a tile's code-blocks and synthesise its whole-plane
+    /// decomposition levels in parallel. One, the default, decodes on the
     /// calling thread. Zero is invalid, and values above
     /// [`Self::BUILT_IN_MAX_THREADS`] act as that cap. A thread the operating
     /// system refuses lowers the parallelism rather than failing the decode.
@@ -6970,8 +6972,9 @@ pub struct DecodeLimits {
     /// threaded decode reports the error the serial decode reports. Threads
     /// do not raise the decode's memory bound: concurrent workers hold the
     /// working sets of distinct needed tiles, whose sum the general path
-    /// bounds for every request before decoding. Other routes, and builds
-    /// without the `std` feature, decode serially.
+    /// bounds for every request before decoding, and a thread sharing a
+    /// tile's work adds only one code-block's scratch or two synthesis lines.
+    /// Other routes, and builds without the `std` feature, decode serially.
     pub max_threads: usize,
 }
 
@@ -13931,8 +13934,8 @@ impl<S: codestream::source::CodestreamSource> Part1SourceIndex<S> {
 /// serves a raw codestream through the general path, the two agree.
 ///
 /// The decoder is `Send` and `Sync` when its source is, so requests may run
-/// concurrently. [`DecodeLimits::max_threads`] lets one request decode tiles
-/// in parallel, and the `_with_stop` methods take a stop flag that cancels a
+/// concurrently. [`DecodeLimits::max_threads`] lets one request decode tiles,
+/// code-blocks and synthesis in parallel, and the `_with_stop` methods take a stop flag that cancels a
 /// request with [`J2kError::Cancelled`].
 pub struct SourceDecoder<S>(codestream::GeneralPart1Source<S>);
 
