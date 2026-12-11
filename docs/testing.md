@@ -1723,7 +1723,11 @@ in `lib.rs` requires the general path's partial plan to describe those
 requests, and `retired_crop_region_requests_are_bounded_by_their_own_output`
 in `decode_limit_tests.rs` that a region request is bounded by its own
 output rather than by the full image the crop decoded. No Part 4 point reached
-the crop.
+the crop. On the full local Layer 2 journey at catalogue `58011c9`, suite
+revision 25, every count again equals that of the retirement's base revision,
+as listed above, with an unchanged inspection table, and every record keeps
+its route, verdict, peak error and MSE. With `--caller-owned-output`, Class 0
+Profile 0 qualifies 16 of 16 and DS0 Class 0 18 of 18.
 
 ### P0.06 ROI reconstruction
 
