@@ -69,10 +69,13 @@ pub const MAX_GENERAL_PART1_TILE_COMPONENTS: u64 = 1 << 22;
 ///
 /// Each image-component plane is separately bounded by the native Part 1
 /// limit of 64 Mi samples. This aggregate bound keeps the 32-bit
-/// reconstruction working set at or below 1 GiB. When any component the
-/// request reconstructs is above 16 bits, every one of them counts twice:
-/// a tile with a wide irreversible component reconstructs all of its
-/// irreversible components in 64-bit samples.
+/// coefficient planes of the reconstruction at or below 1 GiB. A windowed
+/// synthesis adds at most an eighth of the plane it synthesises, or the
+/// samples of one largest code-block where that is more, and releases them
+/// before the next. When any component the request reconstructs is above
+/// 16 bits, every one of them counts twice: a tile with a wide irreversible
+/// component reconstructs all of its irreversible components in 64-bit
+/// samples.
 pub const MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES: u64 =
     4 * MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES;
 
@@ -1914,7 +1917,9 @@ impl TileDecode<'_> {
     /// workers hold the same tile, so the working sets held at once sum to
     /// at most those of all `tiles`, which the caller has bounded by
     /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]. Beyond that a worker
-    /// adds only its packet scope and code-block scratch.
+    /// adds only its packet scope, its code-block scratch and the storage of
+    /// at most one windowed synthesis, which [`window_storage_allowance`]
+    /// bounds by its tile's planes.
     fn run(
         self,
         tiles: &[GeneralPart1Tile],
@@ -3003,7 +3008,6 @@ fn reconstruct_reversible(
     }
 
     let mut scratch = Vec::new();
-    let mut window_workspace = transform::WindowSynthesisWorkspace::new();
     for (slot, plane) in planes.iter_mut().enumerate() {
         if geometry.style(slot)?.transform != transform {
             continue;
@@ -3021,7 +3025,6 @@ fn reconstruct_reversible(
                 plane,
                 stride,
                 plan,
-                &mut window_workspace,
                 transform::inverse_reversible_5_3_window,
             )
         {
@@ -3146,7 +3149,6 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
     }
 
     let mut scratch = Vec::new();
-    let mut window_workspace = transform::WindowSynthesisWorkspace::new();
     for (slot, plane) in planes.iter_mut().enumerate() {
         if geometry.style(slot)?.transform != transform {
             continue;
@@ -3160,13 +3162,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
             .ok_or(CodestreamError::SizeOverflow)?;
         if let Some(plan) = &plans[slot]
             && irreversible_synthesis_fits(&peaks[slot])
-            && synthesise_window(
-                plane,
-                stride,
-                plan,
-                &mut window_workspace,
-                T::synthesise_window,
-            )
+            && synthesise_window(plane, stride, plan, T::synthesise_window)
         {
             continue;
         }
@@ -3350,18 +3346,24 @@ type WindowSynthesis<T> =
 /// `plane`, a slot's coefficients at row stride `stride` in the Mallat
 /// layout that whole synthesis reads, and replace `plane` by that output,
 /// packed to its own width. Return `false`, leaving `plane` unchanged, when
-/// the bounded synthesis cannot run, for example when its storage cannot be
-/// reserved; the caller then synthesises the whole plane.
+/// the bounded synthesis cannot run: when its storage would exceed
+/// [`window_storage_allowance`] of `plane`, or cannot be reserved. The
+/// caller then synthesises the whole plane. The storage is released before
+/// this returns, so a decode holds at most one window's storage per thread.
 fn synthesise_window<T: Copy + Default>(
     plane: &mut Vec<T>,
     stride: usize,
     plan: &transform::WindowSynthesisPlan,
-    workspace: &mut transform::WindowSynthesisWorkspace<T>,
     synthesise: WindowSynthesis<T>,
 ) -> bool {
+    let storage = window_storage(plan);
+    if storage > window_storage_allowance(plane.len()) {
+        return false;
+    }
     let Ok(mut coefficients) = transform::WindowCoefficientPlane::new(plan) else {
         return false;
     };
+    let mut workspace = transform::WindowSynthesisWorkspace::new();
     let bands = core::iter::once((0, transform::WindowSubband::LowLow)).chain(
         plan.levels.iter().flat_map(|level| {
             [
@@ -3380,17 +3382,75 @@ fn synthesise_window<T: Copy + Default>(
             return false;
         }
     }
-    if synthesise(&coefficients, plan, workspace, false).is_err()
+    if synthesise(&coefficients, plan, &mut workspace, false).is_err()
         || workspace.output_region() != plan.output_region
         || u64::try_from(workspace.output().len()).ok() != Some(plan.output_region.sample_count())
     {
         return false;
     }
+    // The storage the synthesis held is within the bound it was admitted by.
+    #[cfg(test)]
+    assert!(
+        coefficients.sample_count().saturating_add(
+            workspace.retained_heap_bytes() / core::mem::size_of::<T>().max(1) as u64
+        ) <= storage,
+        "window storage exceeds its estimate"
+    );
     plane.clear();
     plane.extend_from_slice(workspace.output());
     #[cfg(test)]
     WINDOWED_SYNTHESES.with(|count| count.set(count.get() + 1));
     true
+}
+
+/// Fraction of a slot's coefficient plane, as a divisor, that window storage
+/// may add beside it.
+const WINDOW_STORAGE_DIVISOR: usize = 8;
+
+/// Samples that window storage may always use, however small the plane:
+/// those of one largest code-block, which a decode's code-block scratch
+/// already holds.
+const WINDOW_STORAGE_FLOOR: u64 = 1 << 12;
+
+/// The most samples a bounded synthesis may hold beside a coefficient plane
+/// of `plane_samples` samples: an eighth of the plane, or
+/// [`WINDOW_STORAGE_FLOOR`] where that is larger. The whole plane stays
+/// allocated while the window synthesises, so this bounds what windowing adds
+/// to a decode's working set.
+fn window_storage_allowance(plane_samples: usize) -> u64 {
+    (plane_samples / WINDOW_STORAGE_DIVISOR)
+        .try_into()
+        .unwrap_or(u64::MAX)
+        .max(WINDOW_STORAGE_FLOOR)
+}
+
+/// Samples the bounded synthesis of `plan` holds: its copy of every band
+/// region the plan reads, and the workspace that
+/// `WindowSynthesisWorkspace::reserve_for_plan` reserves for the plan, which
+/// is all the scalar window kernels use. Saturates rather than overflows.
+fn window_storage(plan: &transform::WindowSynthesisPlan) -> u64 {
+    let mut bands = plan.lowest_low_low.sample_count();
+    let mut largest = bands;
+    let (mut horizontal_low, mut horizontal_high, mut line) = (0_u64, 0_u64, 1_u64);
+    for level in &plan.levels {
+        bands = bands
+            .saturating_add(level.high_low.sample_count())
+            .saturating_add(level.low_high.sample_count())
+            .saturating_add(level.high_high.sample_count());
+        largest = largest.max(level.output.sample_count());
+        let width = u64::from(level.output.width);
+        horizontal_low = horizontal_low.max(width * u64::from(level.low_low.height));
+        horizontal_high = horizontal_high.max(width * u64::from(level.low_high.height));
+        line = line
+            .max(u64::from(level.low_low.width) + u64::from(level.high_low.width))
+            .max(u64::from(level.low_high.width) + u64::from(level.high_high.width))
+            .max(u64::from(level.low_low.height) + u64::from(level.low_high.height));
+    }
+    bands
+        .saturating_add(largest.saturating_mul(2))
+        .saturating_add(horizontal_low)
+        .saturating_add(horizontal_high)
+        .saturating_add(line.saturating_mul(2))
 }
 
 /// Copy `region` of `plane`, at row stride `stride`, into `values`, packed
@@ -6883,6 +6943,45 @@ mod tests {
         // A tile with an irreversible component above 16 bits reconstructs
         // every irreversible component in `f64`.
         assert_whole(&lossy(base()), &[(8, false), (20, true)]);
+    }
+
+    /// A tile-component synthesises windowed only when the window's storage
+    /// fits within an eighth of its coefficient plane, or within one largest
+    /// code-block, so a region near the whole tile-component synthesises
+    /// whole, and both return crops of the image-area decode.
+    #[test]
+    fn windowed_synthesis_stays_whole_where_its_storage_exceeds_the_allowance() {
+        assert_eq!(window_storage_allowance(0), WINDOW_STORAGE_FLOOR);
+        assert_eq!(window_storage_allowance(80_007), 10_000);
+        let mut spec = SyntheticSpec::new(256, 256);
+        spec.decomposition_levels = 3;
+        for irreversible in [false, true] {
+            spec.irreversible = irreversible;
+            let originals = components(&spec, &[(8, false)]);
+            let bytes = encode(&spec, &originals);
+            let siz = parse(&bytes).unwrap().siz;
+            let whole = decode_request(&bytes, GeneralPart1Request::default()).unwrap();
+            for (region, expected) in [
+                (ReferenceGridRect::new(96, 104, 120, 121).unwrap(), 1),
+                (ReferenceGridRect::new(0, 0, 128, 128).unwrap(), 0),
+                (ReferenceGridRect::new(1, 1, 255, 255).unwrap(), 0),
+            ] {
+                let request = GeneralPart1Request {
+                    region: Some(region),
+                    ..GeneralPart1Request::default()
+                };
+                let mut part = None;
+                let windowed = windowed_syntheses(|| {
+                    part = Some(decode_request(&bytes, request).unwrap());
+                });
+                assert_eq!(windowed, expected, "{region:?}");
+                assert_eq!(
+                    part.unwrap(),
+                    crop(&siz, &whole, &[0], region, 0),
+                    "{region:?}"
+                );
+            }
+        }
     }
 
     /// Fill `plane`, of `width` by `height` at the reference-grid origin,

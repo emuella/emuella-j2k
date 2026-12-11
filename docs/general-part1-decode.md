@@ -259,7 +259,8 @@ naming `plane.sample_format` when a selected component differs.
 
 - Each component plane is bounded to 64 Mi samples, as for profile routes.
 - One request is bounded to 256 Mi decoded samples across the components it
-  must reconstruct, which keeps the 32-bit working set at or below 1 GiB.
+  must reconstruct, which keeps the 32-bit coefficient planes at or below
+  1 GiB. A windowed synthesis, below, adds at most an eighth of that.
   When any of those components is above 16 bits, every one counts twice,
   since a tile with a wide 9-7 component reconstructs all of its 9-7
   components in `f64`.
@@ -313,8 +314,13 @@ naming `plane.sample_format` when a selected component differs.
 
   Whole-image requests, and regions that cover a whole tile-component, such
   as a tile, synthesise whole. The decode still holds each needed
-  tile-component's whole coefficient plane, so its working set is that of
-  its tiles. It leaves the coefficients of skipped code-blocks zero, except
+  tile-component's whole coefficient plane while it synthesises a window,
+  so a tile-component synthesises windowed only when the window's band copy
+  and workspace fit within an eighth of that plane, or within the 4096
+  samples of one largest code-block where that is more. Otherwise it
+  synthesises whole. The window's storage is released before the next
+  tile-component synthesises, so windowing adds at most an eighth to the
+  planes held at once, plus one code-block's samples per thread. It leaves the coefficients of skipped code-blocks zero, except
   in reversible components above 16 bits, whose checked synthesis decodes
   every code-block so that a skipped one cannot cause an overflow refusal of
   a valid request.
@@ -329,8 +335,9 @@ naming `plane.sample_format` when a selected component differs.
   holds one needed tile's working set at a time and no two hold the same
   tile, so the working sets held at once never exceed the sum over the
   needed tiles that the aggregate bound above already limits for every
-  request. Threads add only each worker's packet scope and code-block
-  scratch, so no separate threaded memory bound is needed.
+  request. Threads add only each worker's packet scope, code-block scratch
+  and the storage of at most one windowed synthesis, bounded as above, so
+  no separate threaded memory bound is needed.
 - A packet may include coding passes whose bytes all arrive in later packets
   (ISO/IEC 15444-1:2024 B.10.7, PDF page 93), so a quality-layer limit can
   leave a classic code-block with included passes but no codeword bytes. Such
@@ -476,7 +483,11 @@ wavelets and with classic and HT code-blocks. Every region equals the crop
 of the image-area decode, and a test-only counter confirms that each case
 synthesises some tile-component windowed, and that whole-image and
 whole-tile requests, odd origins, reversible components above 16 bits and
-`f64` tiles synthesise none. A bounds test synthesises whole planes in
+`f64` tiles synthesise none. Another test checks that a region near the
+whole tile-component, whose window storage exceeds an eighth of its plane,
+synthesises whole while a small region synthesises windowed, and in tests
+every windowed synthesis asserts that the storage it held stays within the
+estimate it was admitted by. A bounds test synthesises whole planes in
 several sign patterns at the largest coefficient magnitudes that the
 overflow and finiteness bounds admit, without refusal. Core tests check that region, tile,
 layer-limited and reduced requests agree across `decode_partial`, its target
