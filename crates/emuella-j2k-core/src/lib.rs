@@ -1255,6 +1255,123 @@ mod htj2k_native_component_grid_tests {
         assert!(caller.iter().all(|sample| *sample == 0x93));
     }
 
+    /// A JPH file wrapping a native component-grid codestream, which
+    /// inspection reports as unsupported, keeps its partial refusals: the
+    /// general Part 1 path admits the codestream of a JPH file only when
+    /// inspection reports the file as supported. The same holds with a
+    /// palette and component mapping, and with a second codestream.
+    #[test]
+    fn native_grid_jph_partial_requests_stay_refused() {
+        let (bytes, _) = fixture();
+        let info = inspect(&bytes, &InspectOptions::default())
+            .unwrap()
+            .image
+            .unwrap();
+        let jph = |boxes: &[(container::FourCc, Vec<u8>)], codestreams: usize| {
+            let mut output = Vec::new();
+            container::write_signature_box(&mut output).unwrap();
+            container::write_file_type_box(&mut output, container::ContainerKind::Jph, 0, &[])
+                .unwrap();
+            let mut children = Vec::new();
+            container::write_image_header_box(
+                &mut children,
+                container::ImageHeaderBox {
+                    width: info.width,
+                    height: info.height,
+                    components: 1,
+                    bits_per_component: 7,
+                    compression_type: 7,
+                    unknown_color_space: false,
+                    intellectual_property: false,
+                },
+            )
+            .unwrap();
+            container::write_color_specification_box(
+                &mut children,
+                container::ColorSpecificationBox {
+                    method: container::ColorSpecificationMethod::Enumerated,
+                    precedence: 0,
+                    approximation: 0,
+                    enumerated_color_space: Some(if boxes.is_empty() {
+                        container::EnumeratedColorSpace::Greyscale
+                    } else {
+                        container::EnumeratedColorSpace::SRgb
+                    }),
+                },
+            )
+            .unwrap();
+            for (box_type, contents) in boxes {
+                container::write_box(&mut children, *box_type, contents).unwrap();
+            }
+            container::write_jp2_header_box(&mut output, &children).unwrap();
+            for _ in 0..codestreams {
+                container::write_contiguous_codestream_box(&mut output, &bytes).unwrap();
+            }
+            output
+        };
+        let mut palette = 4_u16.to_be_bytes().to_vec();
+        palette.extend_from_slice(&[3, 7, 7, 7]);
+        for entry in 0..4_u8 {
+            palette.extend_from_slice(&[entry * 3, 255 - entry, entry * 7]);
+        }
+        let mapping = (0..3_u8).flat_map(|channel| [0, 0, 1, channel]).collect();
+        let files = [
+            jph(&[], 1),
+            jph(
+                &[
+                    (container::FourCc::new(*b"pclr"), palette),
+                    (container::FourCc::new(*b"cmap"), mapping),
+                ],
+                1,
+            ),
+            jph(&[], 2),
+        ];
+        let requests = [
+            PartialDecodeOptions::default(),
+            PartialDecodeOptions::default().with_components(ComponentSelection::Indices(vec![0])),
+            PartialDecodeOptions::default().with_region(Some(Region {
+                x: 4,
+                y: 6,
+                width: 20,
+                height: 30,
+            })),
+        ];
+        for file in &files {
+            let metadata = inspect(file, &InspectOptions::default()).unwrap();
+            assert_eq!(metadata.format, InputFormat::Jph);
+            assert!(matches!(
+                metadata.support,
+                SupportStatus::Unsupported { .. }
+            ));
+            for request in &requests {
+                assert!(matches!(
+                    decode_partial(file, request),
+                    Err(J2kError::Unsupported { .. })
+                ));
+                assert!(decode_partial_info(file, request).is_err());
+                assert!(decode_partial_component_info(file, request).is_err());
+                let target_info = ImageInfo::new(
+                    20,
+                    30,
+                    1,
+                    SampleFormat::U8,
+                    ColorModel::Grayscale,
+                    ComponentLayout::Planar,
+                )
+                .unwrap();
+                let mut caller = vec![0x93; 20 * 30];
+                let mut planes =
+                    [PlaneMut::new(&mut caller, 20, 30, 20, SampleFormat::U8).unwrap()];
+                let mut target = ImageViewMut::Planar {
+                    info: &target_info,
+                    planes: &mut planes,
+                };
+                assert!(decode_partial_into(file, &mut target, request).is_err());
+                assert!(caller.iter().all(|sample| *sample == 0x93));
+            }
+        }
+    }
+
     #[test]
     fn native_grid_rejects_excluded_requests_and_late_failure_atomically() {
         let (bytes, _) = fixture();
@@ -8723,17 +8840,20 @@ fn general_part1_after_refusal(
 /// The general Part 1 admission for a partial request that every
 /// established route refused as unsupported: that of
 /// [`general_part1_after_refusal`], and for a JPH file that support
-/// classification kept on the native HTJ2K routes, the admission of its
-/// codestream. Those routes render such a file (one codestream, enumerated
-/// greyscale or sRGB, and no palette, component mapping or channel
-/// definition) as its codestream components, so the general path serves its
-/// partial requests from the codestream as it does a raw HTJ2K codestream's.
+/// classification kept on the native HTJ2K routes and that inspection reports
+/// as supported, the admission of its codestream. Those routes render such a
+/// file (one codestream, enumerated greyscale or sRGB, and no palette,
+/// component mapping or channel definition) as its codestream components, so
+/// the general path serves its partial requests from the codestream as it
+/// does a raw HTJ2K codestream's. A JPH file that inspection reports as
+/// unsupported keeps its refusal.
 fn general_part1_partial_after_refusal(
     input: &[u8],
     metadata: &Metadata,
     general: GeneralPart1Inspection,
 ) -> Result<GeneralPart1Inspection> {
     if metadata.format != InputFormat::Jph
+        || metadata.support != SupportStatus::Supported
         || !matches!(general, GeneralPart1Inspection::NotAttempted)
     {
         return general_part1_after_refusal(input, metadata, general);

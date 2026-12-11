@@ -1718,7 +1718,11 @@ It also pins the general path's answers to the deleted test's neighbours: a
 quality-layer limit and a codestream-domain request on the 9/7 fixture, a
 quality-layer limit on the raw HTJ2K fixture, a quality-layer limit and a
 reduction on the JPH fixture, and a tile outside the grid, which keeps its
-`InvalidParameter` refusal. `retired_crop_requests_are_described_by_the_general_plan`
+`InvalidParameter` refusal. `native_grid_jph_partial_requests_stay_refused`
+in `lib.rs` pins that a JPH file that inspection reports as unsupported,
+wrapping a native component-grid codestream alone, with a palette and
+component mapping or with a second codestream, keeps its partial refusals
+without writing caller storage. `retired_crop_requests_are_described_by_the_general_plan`
 in `lib.rs` requires the general path's partial plan to describe those
 requests, and `retired_crop_region_requests_are_bounded_by_their_own_output`
 in `decode_limit_tests.rs` that a region request is bounded by its own

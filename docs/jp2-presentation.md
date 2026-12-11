@@ -344,10 +344,10 @@ so a request that they decline, for a file whose codestream the general
 path admits, decodes on the general path as the codestream's request does:
 regions, tiles, reductions, component and layer selections, both component
 domains, caller-owned targets, `IncrementalDecoder` and partial work plans
-agree with `decode_partial`. A JPH file that the HTJ2K routes render as its
-components, with one codestream, enumerated greyscale or sRGB colour and no
-palette, component mapping or channel definition box, is admitted on the same
-terms. The file's presentation boxes do not apply to these component
+agree with `decode_partial`. A JPH file that inspection reports as supported
+and that the HTJ2K routes render as its components, with one codestream,
+enumerated greyscale or sRGB colour and no palette, component mapping or
+channel definition box, is admitted on the same terms. The file's presentation boxes do not apply to these component
 requests, and rendered partial requests stay refused.
 
 ### Annex G qualification
