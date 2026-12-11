@@ -2854,6 +2854,56 @@ fn domain_adapter_refusal_is_never_answered_in_the_image_domain() {
     }
 }
 
+/// The classic domain adapter's requests: component zero of the P0.14 shape
+/// at two discarded levels and of the P0.04 shape at three, raw and in a JP2
+/// file, in both component domains.
+fn classic_domain_adapter_requests() -> Requests<PartialDecodeOptions> {
+    let mut requests = Vec::new();
+    for (input, (width, height, count, bpc), discard_levels) in [
+        (p0_14_fixture(), (64, 64, 3, 7), 2),
+        (p0_04_fixture(), (128, 128, 3, 7), 3),
+    ] {
+        let file = jp2_with_channel_definitions(&input, width, height, count, bpc);
+        for input in [input, file] {
+            for domain in [ComponentDomain::Image, ComponentDomain::Codestream] {
+                requests.push((
+                    input.clone(),
+                    reduced(discard_levels).with_component_domain(domain),
+                ));
+            }
+        }
+    }
+    requests
+}
+
+/// When the classic domain adapter's general decode refuses a plan as
+/// unsupported, the request that its predicate admitted is refused through
+/// every partial decode entry point, with caller storage unwritten, and is
+/// never answered in the image domain, although the general path answers it
+/// there, as for the HT domain adapter.
+#[test]
+fn classic_domain_adapter_refusal_is_never_answered_in_the_image_domain() {
+    let refusal = injected_adapter_refusal();
+    for (input, request) in &classic_domain_adapter_requests() {
+        let image = routed_partial(input, request, DecodeRoute::GeneralPart1DomainAdapter);
+        assert!(general_partial(input, request, ComponentDomain::Image).is_ok());
+        let _refuses = AdapterDecodeRefuses::new();
+        assert_eq!(
+            decode_partial(input, request),
+            Err(refusal.clone()),
+            "{request:?}"
+        );
+        assert_eq!(
+            decode_partial_with_route(input, request),
+            Err(refusal.clone()),
+            "{request:?}"
+        );
+        assert_caller_owned_refusal(&image, &refusal, |target| {
+            decode_partial_into(input, target, request)
+        });
+    }
+}
+
 /// The inputs with damaged tile data: the first byte of the first tile
 /// part's payload changed, and its last byte set to 0xff.
 fn with_damaged_tile_data(input: &[u8]) -> [Vec<u8>; 2] {
@@ -2980,6 +3030,130 @@ fn retired_ht_reduced_roi_output_differs_only_in_its_samples() {
         assert_partial_descriptions(&input, &request, &image);
     }
     assert_partial_neighbour_on_general_path(&input, &reduced(2));
+}
+
+/// The header mutations of the deleted R15 reduced ROI codestream test keep
+/// the general path's current answers to the branch's request, component
+/// zero at three discarded levels, in both component domains. Each mutation
+/// sets one byte at an offset from the start of the first marker segment of
+/// its kind; each answer is the route and the first output digest, or the
+/// refusal.
+#[test]
+fn retired_ht_reduced_roi_header_mutations_keep_their_answers() {
+    use codestream::Marker::{Cap, Coc, Cod, Qcc, Rgn, Siz};
+    let input = codestream::encode_htj2k_reduced_roi_test_fixture(65, 97).unwrap();
+    let parsed = codestream::parse(&input).unwrap();
+    let at = |kind| {
+        parsed
+            .markers
+            .iter()
+            .find(|segment| segment.marker == kind)
+            .unwrap()
+            .offset
+    };
+    let answer = |input: &[u8], request: &PartialDecodeOptions| match decode_partial_with_route(
+        input, request,
+    ) {
+        Ok((image, route)) => format!("{} {}", route.name(), output_digests(&image)[0]),
+        Err(error) => format!("{error:?}"),
+    };
+    let mut mismatches = Vec::new();
+    for (name, kind, offset, value, expected) in [
+        (
+            "RGN byte 4",
+            Rgn,
+            4,
+            1,
+            "general-part1 a14034438255908feafb6c093dd806fdc2020571b966edef402e6fc78383f75c",
+        ),
+        (
+            "RGN byte 5",
+            Rgn,
+            5,
+            1,
+            r#"InvalidInput { offset: Some(128), message: "Part 15 inherits only the Part 1 Maxshift ROI style Srgn=0" }"#,
+        ),
+        (
+            "RGN byte 6",
+            Rgn,
+            6,
+            16,
+            "general-part1 a14034438255908feafb6c093dd806fdc2020571b966edef402e6fc78383f75c",
+        ),
+        (
+            "QCC byte 5",
+            Qcc,
+            5,
+            0x63,
+            r#"InvalidInput { offset: Some(171), message: "quantization marker declares a reserved style" }"#,
+        ),
+        (
+            "QCC byte 6",
+            Qcc,
+            6,
+            0,
+            "general-part1 a14034438255908feafb6c093dd806fdc2020571b966edef402e6fc78383f75c",
+        ),
+        (
+            "COD byte 5",
+            Cod,
+            5,
+            3,
+            r#"InvalidInput { offset: Some(54), message: "Ccap^15 declares SINGLEHT but packet data contains multiple HT coding sets for one code-block" }"#,
+        ),
+        (
+            "COD byte 9",
+            Cod,
+            9,
+            5,
+            r#"InvalidInput { offset: Some(64), message: "COD marker length does not match Scod and the decomposition count" }"#,
+        ),
+        (
+            "COC byte 7",
+            Coc,
+            7,
+            3,
+            r#"InvalidInput { offset: Some(54), message: "Ccap^15 declares SINGLEHT but packet data contains multiple HT coding sets for one code-block" }"#,
+        ),
+        (
+            "COD byte 4",
+            Cod,
+            4,
+            3,
+            "general-part1 a14034438255908feafb6c093dd806fdc2020571b966edef402e6fc78383f75c",
+        ),
+        (
+            "CAP byte 8",
+            Cap,
+            8,
+            0x08,
+            r#"InvalidInput { offset: Some(128), message: "Ccap^15 declares an RGN-free codestream" }"#,
+        ),
+        (
+            "CAP byte 9",
+            Cap,
+            9,
+            11,
+            r#"InvalidInput { offset: None, message: "Ccap^15 declares HT reversible coding but an HT SPcod/SPcoc uses an irreversible transform" }"#,
+        ),
+        (
+            "SIZ byte 44",
+            Siz,
+            44,
+            3,
+            r#"Unsupported { feature: WaveletTransform, detail: "HT reduction three requires the bounded six-level, twenty-layer RLCP irreversible MCT envelope" }"#,
+        ),
+    ] {
+        let mut mutated = input.clone();
+        mutated[at(kind) + offset] = value;
+        for domain in [ComponentDomain::Image, ComponentDomain::Codestream] {
+            let observed = answer(&mutated, &reduced(3).with_component_domain(domain));
+            if observed != expected {
+                mismatches.push(format!("{name} {domain:?}: {observed}"));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
 /// The P0.07 window request: component zero of the upper-left 128 by 128

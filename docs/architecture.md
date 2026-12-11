@@ -160,11 +160,11 @@ set per code-block, no RGN use, one supported coding style and reversible 5/3.
 The decoder and support classification share the effective packet-mechanism
 predicate for the common full-image route. Actual multiple sets, RGN use,
 heterogeneous state and irreversible coding are not admitted by that route.
-The independently prepared native-grid, reduced, ROI, high-component and
-tile-progression routes below have their own bounded effective-state and
-request contracts; their envelopes are not interchangeable. HTMIX/HT-declared
-population modes and a cleanup magnitude bound above 18 fail native admission
-across these routes. A later zero-byte Cleanup-set
+The native-grid, reduced, ROI, high-component and tile-progression admission
+predicates and inspection envelopes below have their own bounded
+effective-state and request contracts; their envelopes are not
+interchangeable. HTMIX/HT-declared population modes and a cleanup magnitude
+bound above 18 fail native admission across these envelopes. A later zero-byte Cleanup-set
 announcement counts as an actual second set once the first non-empty set has
 appeared; leading zero-byte placeholders do not. Native admission walks the
 complete packet source but retains only the first and latest set once this
@@ -268,7 +268,10 @@ progression changes, packet markers/relocation and registration remain
 excluded.
 
 An HT-owned packet permission is independently rechecked by the shared walker;
-it does not grant the classic P0.04 capability or broaden full-image HT support.
+it grants no classic Part 1 permission and does not broaden full-image HT
+support. The classic P0.04 shape has its own admission predicate, whose
+requests the domain adapter also serves
+([general Part 1 component decode](decoding-profiles.md#general-part-1-component-decode)).
 All packets are validated, with at most the first and latest HT sets retained
 during admission; actual multiple sets remain unsupported. The full reference
 plane is limited to 16 Mi samples before packet topology; the existing

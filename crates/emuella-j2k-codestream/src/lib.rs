@@ -5193,17 +5193,6 @@ pub enum Htj2kReducedComponentAdmission<'a> {
     CodestreamDomain,
 }
 
-#[cfg(feature = "std")]
-impl<'a> Htj2kReducedComponentAdmission<'a> {
-    /// The plan of a request that this crate reconstructs.
-    pub fn into_native(self) -> Option<PreparedHtj2kReducedComponentDecode<'a>> {
-        match self {
-            Self::Native(prepared) => Some(*prepared),
-            Self::CodestreamDomain => None,
-        }
-    }
-}
-
 /// Prepared admission and packet plan for the bounded irreversible
 /// transformed-component HTJ2K decode profiles.
 ///
@@ -51406,10 +51395,11 @@ fn admit_ht_six_level_reduced_component(
 
 /// Admit component zero at a reduced resolution: one of two shapes that
 /// retired routes answered before the inverse component transformation, whose
-/// admission predicates stay: the six-level irreversible RLCP transformed component at reduction three and
-/// the five-level reversible LRCP transformed component at reduction two. The
-/// caller serves those on the general path in the codestream domain. Every
-/// other request is refused as unsupported.
+/// admission predicates stay: the six-level irreversible RLCP transformed
+/// component at reduction three and the five-level reversible LRCP
+/// transformed component at reduction two. The caller serves those on the
+/// general path in the codestream domain. Every other request is refused as
+/// unsupported.
 ///
 /// Admission validates structural Part 15 signalling, effective packet
 /// mechanisms and all profile declarations. A plan retains the admitted packet
@@ -51834,40 +51824,6 @@ fn decode_htj2k_reduced_irreversible_component(
     ))
 }
 
-/// Decode native component zero through the bounded reduced plan of
-/// [`prepare_htj2k_reduced_component_decode`]. Since the reduced ROI branch
-/// retired, every admission is in the codestream domain, which the caller
-/// serves on the general path, so this returns `None` for it and for a non-HT
-/// codestream, and returns the admission's refusals unchanged.
-///
-/// The selected plane is returned before inverse colour transformation.
-/// Structural Part 15 validity and effective HT mechanism admission inspect the complete
-/// codestream before any reduced output is reconstructed.
-#[cfg(feature = "std")]
-pub fn decode_htj2k_reduced_component_owned_with_workspace(
-    input: &[u8],
-    request: Htj2kReducedComponentDecodeRequest,
-    workspace: &mut HtCodestreamDecodeWorkspace,
-) -> Result<Option<DecodedImage>> {
-    let Some(prepared) = prepare_htj2k_reduced_component_decode(input, request)?
-        .and_then(Htj2kReducedComponentAdmission::into_native)
-    else {
-        return Ok(None);
-    };
-    decode_prepared_htj2k_reduced_component_owned_with_workspace(&prepared, workspace).map(Some)
-}
-
-/// Owned-workspace convenience wrapper for
-/// [`decode_htj2k_reduced_component_owned_with_workspace`].
-#[cfg(feature = "std")]
-pub fn decode_htj2k_reduced_component_owned(
-    input: &[u8],
-    request: Htj2kReducedComponentDecodeRequest,
-) -> Result<Option<DecodedImage>> {
-    let mut workspace = HtCodestreamDecodeWorkspace::new();
-    decode_htj2k_reduced_component_owned_with_workspace(input, request, &mut workspace)
-}
-
 #[cfg(test)]
 mod htj2k_reduced_component_tests {
     use super::*;
@@ -51905,7 +51861,7 @@ mod htj2k_reduced_component_tests {
 
     /// The retired transformed-component routes keep only their admission
     /// predicates: the reduced request is admitted for the general path in
-    /// the codestream domain, and this crate reconstructs nothing for it.
+    /// the codestream domain, which reconstructs it.
     #[test]
     fn transformed_component_shapes_are_admitted_for_the_codestream_domain() {
         let (five_levels, _, _, _) = fixture(5);
@@ -51916,10 +51872,6 @@ mod htj2k_reduced_component_tests {
                 discard_levels,
             };
             assert!(admits_codestream_domain(input, request));
-            assert!(matches!(
-                decode_htj2k_reduced_component_owned(input, request),
-                Ok(None)
-            ));
         }
     }
 
@@ -52054,7 +52006,7 @@ mod htj2k_reduced_component_tests {
         let cod = find_marker(&reversible_without_mct, 0, Marker::Cod).unwrap();
         reversible_without_mct[cod + 8] = 0;
         assert!(matches!(
-            decode_htj2k_reduced_component_owned(&reversible_without_mct, request),
+            prepare_htj2k_reduced_component_decode(&reversible_without_mct, request),
             Err(CodestreamError::Unsupported {
                 marker: Some(Marker::Cod),
                 construct: UnsupportedConstruct::Transform,
@@ -52069,7 +52021,7 @@ mod htj2k_reduced_component_tests {
         reversible_with_irreversible_envelope[cod + 13] = 1;
         assert!(parse(&reversible_with_irreversible_envelope).is_ok());
         assert!(matches!(
-            decode_htj2k_reduced_component_owned(&reversible_with_irreversible_envelope, request),
+            prepare_htj2k_reduced_component_decode(&reversible_with_irreversible_envelope, request),
             Err(CodestreamError::Unsupported {
                 marker: Some(Marker::Siz),
                 construct: UnsupportedConstruct::ComponentSampling,
@@ -52090,7 +52042,7 @@ mod htj2k_reduced_component_tests {
                 .unwrap();
             assert!(parse(&irreversible).is_ok());
             assert!(matches!(
-                decode_htj2k_reduced_component_owned(&irreversible, request),
+                prepare_htj2k_reduced_component_decode(&irreversible, request),
                 Err(CodestreamError::Unsupported {
                     marker: Some(Marker::Cod),
                     construct: UnsupportedConstruct::WaveletTransform,
@@ -52142,7 +52094,7 @@ mod htj2k_reduced_component_tests {
         ccap &= !(1 << 5);
         missing_permission[cap + 8..cap + 10].copy_from_slice(&ccap.to_be_bytes());
         assert!(matches!(
-            decode_htj2k_reduced_component_owned(&missing_permission, request),
+            prepare_htj2k_reduced_component_decode(&missing_permission, request),
             Err(CodestreamError::InvalidMarker {
                 marker: Some(Marker::Cap),
                 ..
@@ -52170,7 +52122,7 @@ mod htj2k_reduced_component_tests {
             transform::QuantizationStyle::ScalarDerived
         );
         assert!(matches!(
-            decode_htj2k_reduced_component_owned(&derived, request),
+            prepare_htj2k_reduced_component_decode(&derived, request),
             Err(CodestreamError::Unsupported {
                 marker: Some(Marker::Cod),
                 construct: UnsupportedConstruct::WaveletTransform,
@@ -52182,7 +52134,7 @@ mod htj2k_reduced_component_tests {
         let qcd = find_marker(&reserved, 0, Marker::Qcd).unwrap();
         reserved[qcd + 4] = (reserved[qcd + 4] & !0x1f) | 3;
         assert!(matches!(
-            decode_htj2k_reduced_component_owned(&reserved, request),
+            prepare_htj2k_reduced_component_decode(&reserved, request),
             Err(CodestreamError::InvalidMarker {
                 marker: Some(Marker::Qcd),
                 ..
@@ -52197,7 +52149,7 @@ mod htj2k_reduced_component_tests {
         short_steps[qcd + 2..qcd + 4]
             .copy_from_slice(&u16::try_from(qcd_len - 2).unwrap().to_be_bytes());
         assert!(matches!(
-            decode_htj2k_reduced_component_owned(&short_steps, request),
+            prepare_htj2k_reduced_component_decode(&short_steps, request),
             Err(CodestreamError::InvalidMarker {
                 marker: Some(Marker::Qcd),
                 ..
@@ -52209,7 +52161,7 @@ mod htj2k_reduced_component_tests {
         component_quantization.splice(sot..sot, [0xff, 0x5d, 0, 6, 0, 0x41, 0xa0, 0]);
         assert!(parse(&component_quantization).is_ok());
         assert!(matches!(
-            decode_htj2k_reduced_component_owned(&component_quantization, request),
+            prepare_htj2k_reduced_component_decode(&component_quantization, request),
             Err(CodestreamError::Unsupported {
                 construct: UnsupportedConstruct::MarkerSegment,
                 ..
@@ -52239,7 +52191,7 @@ mod htj2k_reduced_component_tests {
             },
         ] {
             assert!(matches!(
-                decode_htj2k_reduced_component_owned(&five_levels, request),
+                prepare_htj2k_reduced_component_decode(&five_levels, request),
                 Err(CodestreamError::Unsupported { .. })
             ));
         }
@@ -52291,7 +52243,7 @@ mod htj2k_reduced_component_tests {
         let cod = marker_offset(&irreversible, Marker::Cod);
         irreversible[cod + 13] = 0;
         assert!(matches!(
-            decode_htj2k_reduced_component_owned(&irreversible, request),
+            prepare_htj2k_reduced_component_decode(&irreversible, request),
             Err(CodestreamError::Unsupported { .. } | CodestreamError::InvalidMarker { .. })
         ));
 
@@ -52301,7 +52253,7 @@ mod htj2k_reduced_component_tests {
         let cod = marker_offset(&htmix, Marker::Cod);
         htmix[cod + 12] = 0xc0;
         assert!(matches!(
-            decode_htj2k_reduced_component_owned(&htmix, request),
+            prepare_htj2k_reduced_component_decode(&htmix, request),
             Err(CodestreamError::Unsupported {
                 construct: UnsupportedConstruct::HtBlockDecode,
                 ..
@@ -52314,7 +52266,7 @@ mod htj2k_reduced_component_tests {
         let sot = marker_offset(&roi, Marker::Sot);
         roi.splice(sot..sot, [0xff, 0x5e, 0, 5, 0, 0, 1]);
         assert!(matches!(
-            decode_htj2k_reduced_component_owned(&roi, request),
+            prepare_htj2k_reduced_component_decode(&roi, request),
             Err(CodestreamError::Unsupported {
                 construct: UnsupportedConstruct::HtBlockDecode,
                 ..

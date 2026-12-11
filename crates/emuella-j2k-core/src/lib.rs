@@ -1350,23 +1350,35 @@ mod htj2k_native_component_grid_tests {
                 ));
                 assert!(decode_partial_info(file, request).is_err());
                 assert!(decode_partial_component_info(file, request).is_err());
+                // Each target has the shape of its own request, so that the
+                // refusal is the request's and not a mismatched target's.
+                let (width, height) = request.region.map_or((info.width, info.height), |region| {
+                    (region.width, region.height)
+                });
                 let target_info = ImageInfo::new(
-                    20,
-                    30,
+                    width,
+                    height,
                     1,
                     SampleFormat::U8,
                     ColorModel::Grayscale,
                     ComponentLayout::Planar,
                 )
                 .unwrap();
-                let mut caller = vec![0x93; 20 * 30];
+                let stride = width as usize;
+                let mut caller = vec![0x93; stride * height as usize];
                 let mut planes =
-                    [PlaneMut::new(&mut caller, 20, 30, 20, SampleFormat::U8).unwrap()];
+                    [
+                        PlaneMut::new(&mut caller, width, height, stride, SampleFormat::U8)
+                            .unwrap(),
+                    ];
                 let mut target = ImageViewMut::Planar {
                     info: &target_info,
                     planes: &mut planes,
                 };
-                assert!(decode_partial_into(file, &mut target, request).is_err());
+                assert!(matches!(
+                    decode_partial_into(file, &mut target, request),
+                    Err(J2kError::Unsupported { .. })
+                ));
                 assert!(caller.iter().all(|sample| *sample == 0x93));
             }
         }
@@ -2916,9 +2928,9 @@ mod htj2k_reduced_component_tests {
 
     /// The description and the work plan of an HT partial request follow its
     /// decode: each succeeds exactly when the decode does, with the decode's
-    /// size and component count (or, for a crop over a full decode, that full
-    /// decode), across the HT reduced, lossless and lossy routes and a JPH
-    /// file.
+    /// size and component count (or, for a profile-scoped route that plans
+    /// the whole image at full resolution, that image), across the HT
+    /// reduced, lossless and lossy routes and a JPH file.
     #[test]
     fn ht_partial_descriptions_and_work_plans_follow_decode() {
         let [lossy, lossy_jph] = lossy_fixtures();
@@ -3023,9 +3035,9 @@ mod htj2k_reduced_component_tests {
                                 Ok(image) => {
                                     info.as_ref().ok() == Some(&image.info)
                                         && plan.as_ref().is_ok_and(|plan| {
-                                            // A crop over a full decode plans
-                                            // that full decode.
-                                            plan.full_image_full_resolution_fallback
+                                            // A whole-image profile-scoped
+                                            // plan names the whole image.
+                                            plan.whole_image_full_resolution_work
                                                 || (
                                                     plan.selected_resolution.width,
                                                     plan.selected_resolution.height,
@@ -3045,7 +3057,7 @@ mod htj2k_reduced_component_tests {
                                     decoded.as_ref().map(|image| &image.info),
                                     plan.as_ref().map(|plan| (
                                         &plan.selected_resolution,
-                                        plan.full_image_full_resolution_fallback,
+                                        plan.whole_image_full_resolution_work,
                                         &plan.selected_components,
                                         &plan.evidence
                                     ))
@@ -6931,10 +6943,11 @@ pub enum UnsupportedFeature {
 ///
 /// A budget can only lower the decoder's built-in caps: a larger value is
 /// accepted, but the built-in caps still apply. [`Self::max_threads`] is the
-/// exception: it allows worker threads that the default of one does not. Each budget is checked from
-/// inspected headers and the request before decode work or output allocation
-/// begins. Start from `Default::default()`, which keeps the built-in bounds,
-/// and use the `with_<field>` setters; later releases may add budgets.
+/// exception: it allows worker threads that the default of one does not.
+/// Each budget is checked from inspected headers and the request before
+/// decode work or output allocation begins. Start from `Default::default()`,
+/// which keeps the built-in bounds, and use the `with_<field>` setters; later
+/// releases may add budgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DecodeLimits {
@@ -7917,7 +7930,9 @@ pub enum ResolutionLevel {
 pub(crate) struct PartialDecodeWorkPlan {
     pub request: PartialDecodeOptions,
     pub selected_resolution: PlannedResolution,
-    pub full_image_full_resolution_fallback: bool,
+    /// The plan covers the whole image at full resolution: a profile-scoped
+    /// route that plans no narrower work for this request.
+    pub whole_image_full_resolution_work: bool,
     pub selected_tiles: Vec<PlannedPartialTile>,
     pub selected_components: Vec<u16>,
     pub work_units: PlannedPartialWorkUnits,
@@ -7962,14 +7977,16 @@ pub(crate) enum WorkUnitDetail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PartialDecodePlanEvidence {
     TrueCodestreamPartialCandidate,
-    FullDecodeBackedAdapter,
+    /// A profile-scoped route whose plan is the whole image at full
+    /// resolution, without packet or code-block work units.
+    WholeImageProfileRoute,
 }
 
 impl PartialDecodeWorkPlan {
     #[allow(dead_code)]
     pub(crate) fn satisfies_true_partial_assertions(&self) -> bool {
         self.evidence == PartialDecodePlanEvidence::TrueCodestreamPartialCandidate
-            && !self.full_image_full_resolution_fallback
+            && !self.whole_image_full_resolution_work
             && (self.selected_resolution.discard_levels > 0
                 || self.request.region.is_some()
                 || self.request.tile.is_some()
@@ -8336,9 +8353,10 @@ pub use native_diagnostics::{component_domains_differ, decode_native_d2_profiled
 /// [`DecodeMode::Components`] for native meaning. [`Image::component_info`]
 /// describes actual native grids; [`Image::info`] can retain reference dimensions.
 ///
-/// The bounded mapped JP2 route resolves palette, channel order and straight
-/// alpha after independent native reconstruction. Rendered descriptors carry
-/// no source component index; RGBA preserves colour samples beneath zero alpha.
+/// The general presentation resolves the palette, channel order and straight
+/// alpha of a mapped JP2 file after native reconstruction. Rendered
+/// descriptors carry no source component index; RGBA preserves colour samples
+/// beneath zero alpha.
 /// Bounded two-level irreversible HT supports full native component output in
 /// raw codestreams and JPH; it does not enable rendered projection.
 ///
@@ -8950,12 +8968,13 @@ fn general_part1_fallback_decode_shape(
 ///
 /// A [`DecodeMode::Components`] request for a raw HTJ2K codestream or a JPH
 /// file that these native routes refuse as [`J2kError::Unsupported`], such as
-/// a component subset or a quality-layer limit, falls back to the general
-/// Part 1 path when [`decode`] serves the same request there. The image is then the one `decode` returns, and the
-/// workspace is not used. A request that a native route serves keeps its
-/// route and output. Every other refusal, including a request that `decode`
-/// serves on another route or refuses, and every error for invalid
-/// parameters or damaged data, is returned unchanged.
+/// a component subset or a quality-layer limit, is then decoded in the route
+/// order of [`decode`], without the workspace. When `decode` serves it on the
+/// general Part 1 path, as route `general-part1`, that image is returned.
+/// When `decode` serves it on any other route, the domain adapter included,
+/// or refuses it, the native refusal is returned unchanged. A request that a
+/// native route serves keeps its route and output, and every error for
+/// invalid parameters or damaged data is returned unchanged.
 #[cfg(feature = "std")]
 pub fn decode_htj2k_with_workspace(
     input: &[u8],
@@ -10981,8 +11000,9 @@ pub fn decode_into_with_workspace(
 
 /// Caller-owned targets that do not follow per-component descriptors take one
 /// sample format, so such a raw codestream component request whose selected
-/// components differ in precision or signedness is refused before any decode. Inspection leaves `Metadata::image` unset only
-/// when the codestream's components differ.
+/// components differ in precision or signedness is refused before any
+/// decode. Inspection leaves `Metadata::image` unset only when the
+/// codestream's components differ.
 ///
 /// `general_htj2k` names a raw HTJ2K request that the general path serves
 /// after a native HTJ2K route refused it, which is checked in the same way.
@@ -11420,12 +11440,19 @@ fn decode_partial_routed(
     // reach the general path, so a request served before keeps its route and
     // output. A raw HTJ2K request that an HT route refused skips the
     // profile-scoped routes, as it did when that refusal ended the request.
+    // A refusal of a request that the classic domain adapter admits is its
+    // answer: it is never handed to the image domain.
+    let ht_refused = ht_refusal.is_some();
     let established = match ht_refusal {
         Some(refusal) => Err(refusal),
         None => decode_partial_profile_scoped(input, &metadata, options),
     };
     match established {
-        Err(refusal) if general_part1_fallback(&refusal) => {
+        Err(refusal)
+            if general_part1_fallback(&refusal)
+                && (ht_refused
+                    || !part1_reduced_mct_adapter_answers(input, &metadata, options)) =>
+        {
             let general = general_part1_partial_after_refusal(input, &metadata, general)?;
             decode_general_part1_partial(input, &metadata, options, general)?
                 .map(|image| (image, DecodeRoute::GeneralPart1))
@@ -12024,6 +12051,22 @@ fn part1_reduced_mct_adapter_admits(
                 &parsed,
                 discard_levels,
             ),
+    )
+}
+
+/// Whether the classic domain adapter answers `options`, so that its refusal
+/// ends the request rather than falling back to the image domain, as
+/// [`ht_partial_route`] does for the HT domain adapter. A request that the
+/// predicate refuses, such as a reversible-profile selection other than
+/// component zero, is not the adapter's to answer.
+fn part1_reduced_mct_adapter_answers(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &PartialDecodeOptions,
+) -> bool {
+    matches!(
+        part1_reduced_mct_adapter_admits(input, metadata, options),
+        Ok(true)
     )
 }
 
@@ -13090,7 +13133,7 @@ pub(crate) fn plan_partial_decode_work(
                 width: plan.info.width,
                 height: plan.info.height,
             },
-            full_image_full_resolution_fallback: false,
+            whole_image_full_resolution_work: false,
             selected_tiles,
             selected_components: plan.indices,
             work_units: unavailable_partial_work_units(
@@ -13143,7 +13186,7 @@ fn plan_htj2k_partial_decode_work(
             width: info.width,
             height: info.height,
         },
-        full_image_full_resolution_fallback: false,
+        whole_image_full_resolution_work: false,
         selected_tiles: planned_tiles_for_reduced_region(
             Some(codestream_bytes),
             region,
@@ -13184,7 +13227,7 @@ fn plan_profile_scoped_partial_decode_work(
                 width: region.width,
                 height: region.height,
             },
-            full_image_full_resolution_fallback: false,
+            whole_image_full_resolution_work: false,
             selected_tiles: planned_tiles_for_region(Some(codestream_bytes), region)?,
             selected_components,
             work_units: unavailable_partial_work_units(
@@ -13231,7 +13274,7 @@ fn plan_profile_scoped_partial_decode_work(
                 width: region.width,
                 height: region.height,
             },
-            full_image_full_resolution_fallback: false,
+            whole_image_full_resolution_work: false,
             selected_tiles: planned_tiles_for_region(codestream_bytes, region)?,
             selected_components: requested_components,
             work_units: unavailable_partial_work_units(
@@ -13253,13 +13296,13 @@ fn plan_profile_scoped_partial_decode_work(
             width: image.width,
             height: image.height,
         },
-        full_image_full_resolution_fallback: true,
+        whole_image_full_resolution_work: true,
         selected_tiles: planned_tiles_for_region(codestream_bytes, region)?,
         selected_components: decoded_components,
         work_units: unavailable_partial_work_units(
-            "full-decode-backed adapter does not expose packet or code-block work units",
+            "a whole-image profile-scoped route does not expose packet or code-block work units",
         ),
-        evidence: PartialDecodePlanEvidence::FullDecodeBackedAdapter,
+        evidence: PartialDecodePlanEvidence::WholeImageProfileRoute,
     })
 }
 
@@ -13310,7 +13353,7 @@ fn plan_selective_part1_discard(
             width: info.width,
             height: info.height,
         },
-        full_image_full_resolution_fallback: false,
+        whole_image_full_resolution_work: false,
         selected_tiles: planned_tiles_for_reduced_region(
             codestream_bytes,
             selected_region,
@@ -14422,7 +14465,12 @@ fn decode_partial_established_route(
     }
     match decode_partial_profile_scoped(input, metadata, options) {
         Ok((image, _)) => Ok(Some(image)),
-        Err(refusal) if general_part1_fallback(&refusal) => Ok(None),
+        Err(refusal)
+            if general_part1_fallback(&refusal)
+                && !part1_reduced_mct_adapter_answers(input, metadata, options) =>
+        {
+            Ok(None)
+        }
         Err(error) => Err(error),
     }
 }
@@ -19824,8 +19872,8 @@ mod effective_coding_style_tests {
         let crossing_plan = plan_partial_decode_work(&fixture, &crossing_options).unwrap();
         assert_eq!(full_plan.selected_tiles.len(), 9);
         assert_eq!(crossing_plan.selected_tiles.len(), 4);
-        assert!(!full_plan.full_image_full_resolution_fallback);
-        assert!(!crossing_plan.full_image_full_resolution_fallback);
+        assert!(!full_plan.whole_image_full_resolution_work);
+        assert!(!crossing_plan.whole_image_full_resolution_work);
         assert_eq!(
             crossing_plan.evidence,
             PartialDecodePlanEvidence::TrueCodestreamPartialCandidate
@@ -20115,7 +20163,7 @@ mod effective_coding_style_tests {
             ),
             (crossing.width, crossing.height)
         );
-        assert!(!plan.full_image_full_resolution_fallback);
+        assert!(!plan.whole_image_full_resolution_work);
         let prepared = prepare_part1_decode(&fixture, &options).unwrap();
         assert_eq!(prepared.codestream.selected_tile_count(), 4);
         assert_eq!(
@@ -21231,7 +21279,7 @@ mod effective_coding_style_tests {
         let full = decode_partial(&fixture, &full_options).unwrap();
         let strict = decode_partial(&fixture, &region_options).unwrap();
         let work_plan = plan_partial_decode_work(&fixture, &region_options).unwrap();
-        assert!(!work_plan.full_image_full_resolution_fallback);
+        assert!(!work_plan.whole_image_full_resolution_work);
         assert_eq!(work_plan.selected_resolution.discard_levels, 1);
         assert_eq!(
             (
@@ -21537,7 +21585,7 @@ mod effective_coding_style_tests {
             ]
         );
         let work_plan = plan_partial_decode_work(&fixture, &region_options).unwrap();
-        assert!(!work_plan.full_image_full_resolution_fallback);
+        assert!(!work_plan.whole_image_full_resolution_work);
         assert_eq!(work_plan.selected_resolution.discard_levels, 2);
         assert_eq!(
             (
@@ -24538,7 +24586,7 @@ mod general_part1_tests {
                                     plan.selected_resolution.width,
                                     plan.selected_resolution.height,
                                 );
-                                if !plan.full_image_full_resolution_fallback
+                                if !plan.whole_image_full_resolution_work
                                     && size != (image.info.width, image.info.height)
                                 {
                                     issues.push(format!("plan size {size:?}"));
@@ -26201,7 +26249,7 @@ mod general_part1_tests {
             plan.evidence,
             PartialDecodePlanEvidence::TrueCodestreamPartialCandidate
         );
-        assert!(!plan.full_image_full_resolution_fallback);
+        assert!(!plan.whole_image_full_resolution_work);
         assert_eq!(
             (
                 plan.selected_resolution.width,

@@ -1573,9 +1573,13 @@ from the general path's ([P0.06 ROI reconstruction](#p006-roi-reconstruction)).
 fixture in both component domains: its `ImageInfo` and component descriptors
 have the digests the branch returned, and its samples have their own digest.
 Its envelope keeps its packet permission, so inspection and packet signalling
-validation still walk every packet. `reduced_roi_public_routes_and_failures_are_atomic`
-now shows a codestream with a damaged late packet described from its headers,
-with its decode refused without writing caller storage. On the full local
+validation still walk every packet.
+`reduced_roi_public_routes_and_failures_are_atomic` now shows a codestream
+with a damaged late packet described from its headers,
+with its decode refused without writing caller storage.
+`retired_ht_reduced_roi_header_mutations_keep_their_answers` pins the general
+path's answers to the header mutations of the deleted R15 codestream test,
+in both component domains. On the full local
 Layer 2 journey at catalogue `58011c9`, suite revision 25, every count again
 equals that of the retirement's base revision, as listed above, with an
 unchanged inspection table. Only DS0 Class 0 P0.06 changes, from
@@ -1680,8 +1684,8 @@ before. On the full
 local Layer 2 journey at catalogue `58011c9`, suite revision 25, every count
 again equals that of the retirement's base revision, as listed above, with an
 unchanged inspection table. Annex G JP2 file 3 moves to `general-part1` in
-every rendered run and stays bit-identical, at peak error 1 within its limit of 4,
-and every other record keeps its route, verdict, peak error and MSE. With
+every rendered run and stays bit-identical, at peak error 1 within its limit
+of 4, and every other record keeps its route, verdict, peak error and MSE. With
 `--caller-owned-output`, Class 0 Profile 0 qualifies 16 of 16 and DS0 Class 0
 18 of 18.
 
@@ -1722,8 +1726,9 @@ reduction on the JPH fixture, and a tile outside the grid, which keeps its
 in `lib.rs` pins that a JPH file that inspection reports as unsupported,
 wrapping a native component-grid codestream alone, with a palette and
 component mapping or with a second codestream, keeps its partial refusals
-without writing caller storage. `retired_crop_requests_are_described_by_the_general_plan`
-in `lib.rs` requires the general path's partial plan to describe those
+without writing caller storage.
+`retired_crop_requests_are_described_by_the_general_plan` in `lib.rs`
+requires the general path's partial plan to describe those
 requests, and `retired_crop_region_requests_are_bounded_by_their_own_output`
 in `decode_limit_tests.rs` that a region request is bounded by its own
 output rather than by the full image the crop decoded. No Part 4 point reached
@@ -1748,12 +1753,14 @@ differ in their samples. Against the reference, the bounded route gives peak
 within the P0.06 limits of 109 and 743. The project-authored synthetic
 fixtures show the same cause: R19's fixture differs in 154 of its 1,105
 samples, each by 1, and R15's reduced-ROI fixture in 115 of its 117
-samples, by up to 132. `reduced_roi_outputs_differ_only_in_the_reconstruction_parameter`
-in the codestream crate's `ht_reduced_roi.rs` shows that the general path
+samples, by up to 132.
+`reduced_roi_outputs_differ_only_in_the_reconstruction_parameter` in the
+codestream crate's `ht_reduced_roi.rs` shows that the general path
 equals an independent oracle with the parameter one half on every R15
 fixture shape, and that the oracle with zero reproduces the digest of the
-samples R15 returned. `p0_06_outputs_differ_only_in_the_reconstruction_parameter`
-in the codestream crate's `general_part1.rs` shows the same for R19: with the
+samples R15 returned.
+`p0_06_outputs_differ_only_in_the_reconstruction_parameter` in the codestream
+crate's `general_part1.rs` shows the same for R19: with the
 parameter at zero, the general path reproduces the digest of the samples R19
 returned on its fixture, and with one half it differs in exactly those 154
 samples. A probe of the public partial API showed that the parameter at zero
@@ -1772,8 +1779,8 @@ code-block appear included, with a zero bit-plane count that puts its
 cleanup pass below its sub-band's least significant bit-plane
 (ISO/IEC 15444-1:2024 B.10.5 and E.1, equation E-2, PDF pages 92 and 129;
 ISO/IEC 15444-15:2019 7.6 and B.3, PDF pages 30–31 and 41, retrieval
-`10baf9472429d52f5d6b5f9b7a892dbed395b1db`). Every request that reconstructs that
-code-block is refused as invalid. Component zero, which R15 served, has no
+`10baf9472429d52f5d6b5f9b7a892dbed395b1db`). Every request that reconstructs
+that code-block is refused as invalid. Component zero, which R15 served, has no
 such code-block and decodes on both paths, and the one-layer fixture of the
 same shape decodes at full resolution, as
 `four_layer_reduced_roi_fixture_signals_an_impossible_cleanup_pass` shows.

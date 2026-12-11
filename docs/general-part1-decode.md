@@ -13,8 +13,7 @@ public contract for each admitted request lives in the
 `decode` tries the existing routes first, in their established order. The
 general path runs only when every one of them has declined the input, so
 existing routes, their admission and their outputs do not change. For HTJ2K
-this includes every native HT route and the bounded DS0 point routes. It is
-reached for raw J2K and HTJ2K codestreams and for
+these are the native HT routes and the HT domain adapter. It is reached for raw J2K and HTJ2K codestreams and for
 [JP2 and JPH files](jp2-presentation.md#component-mode) in
 `DecodeMode::Components`, and in `DecodeMode::Rendered` for raw codestreams
 and JP2 and JPH files through the
@@ -451,8 +450,9 @@ multi-tile, subsampled, 9/7, MCT and JP2-wrapped inputs checks that the
 target description and the work plan succeed exactly when the decode does
 and match its output, component descriptors included, and the codestream
 tests check that the general work plan names exactly the tiles each decode
-reads. An HT battery does the same for each of the four HT partial routes,
-requiring every route to serve at least one request. Further tests compare
+reads. An HT battery does the same for the lossy HT spatial and reduced
+targets and the HT domain adapter, requiring each to serve at least one
+request. Further tests compare
 multi-tile, multi-component layer limits with a codestream truncated to its
 first layer, cull extreme 16-bit reversible components without overflow,
 confirm that a damaged packet in an unselected tile is never read while a
