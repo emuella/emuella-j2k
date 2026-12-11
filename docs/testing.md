@@ -1700,6 +1700,12 @@ EMUELLA_HT_ROUTE_PROBE_ROOT=<emuella-testdata>/artifacts \
 On the revision that adds these tests, all 62 inputs decode identically:
 56,735 HT sets, 56,709 of them by the native kernel and 26 by the
 project-authored pass, with no difference in output or refusal.
+On the full local Layer 2 HTJ2K journey at catalogue `58011c9`, suite
+revision 25, DS0 Class 0 qualifies 18 of 18, DS0 Class 1 40 of 40, DS1
+Class 0 7 of 7 and DS1 Class 1 17 of 17, and the three Class 1HF
+`hifi_ht1_02` records pass, by default, with `--general-only` and with
+`--max-threads 8`. Every record line, with its route, verdict, peak error
+and MSE, equals that of the base revision.
 
 ### Retired routes
 

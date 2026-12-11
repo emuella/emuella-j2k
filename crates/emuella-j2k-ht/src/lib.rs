@@ -24508,10 +24508,10 @@ impl HtBlockLayout {
 }
 
 /// Whether every significant sample of a full octet's two quads has at most
-/// `31 - cleanup_shift` magnitude bits, its explicit MagSgn bits and any
-/// embedded one included. A sample's magnitude code then has at most that
-/// many bits, and the coefficient `(code + 2) << cleanup_shift` exceeds
-/// `i32` only when every one of those bits is set.
+/// `31 - cleanup_shift` MagSgn bits, its sign bit and any embedded one
+/// included. Its magnitude `mu` is then at most `2^(30 - cleanup_shift)`, so
+/// its coefficient `(2 mu + 1) << cleanup_shift` exceeds `i32` only at that
+/// largest magnitude.
 #[cfg(feature = "std")]
 #[inline(always)]
 fn full_octet_magnitudes_fit(
