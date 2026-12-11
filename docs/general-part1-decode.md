@@ -259,7 +259,8 @@ naming `plane.sample_format` when a selected component differs.
 
 - Each component plane is bounded to 64 Mi samples, as for profile routes.
 - One request is bounded to 256 Mi decoded samples across the components it
-  must reconstruct, which keeps the 32-bit working set at or below 1 GiB.
+  must reconstruct, which keeps the 32-bit coefficient planes at or below
+  1 GiB. A windowed synthesis, below, adds at most an eighth of that.
   When any of those components is above 16 bits, every one counts twice,
   since a tile with a wide 9-7 component reconstructs all of its 9-7
   components in `f64`.
@@ -293,18 +294,50 @@ naming `plane.sample_format` when a selected component differs.
   validated geometry only.
 - Component selection reconstructs the selected components, plus components 0
   to 2 when a selected component depends on the component transform.
-- A region or tile decode synthesises each tile-component it needs whole and
-  then crops it, so its working set is that of its tiles. It leaves the
-  coefficients of skipped code-blocks zero, except in reversible components
-  above 16 bits, whose checked synthesis decodes every code-block so that a
-  skipped one cannot cause an overflow refusal of a valid request.
+- A region decode synthesises, in each tile-component it needs whose output
+  is a proper part of the retained tile-component, only the window of each
+  resolution level that the output needs (ISO/IEC 15444-1:2024 F.3, PDF
+  pages 132–143), through the transform crate's bounded 5-3 and 9-7
+  synthesis, and returns exactly the samples that whole synthesis followed by
+  a crop returns. A tile-component synthesises whole and is then cropped
+  where that bounded synthesis has no exactly equivalent form:
+  - when a synthesised resolution starts at an odd column or row (F.3.3 and
+    F.3.6), as an odd image or tile origin can make it, because the bounded
+    synthesis places every resolution at an even origin;
+  - in reversible components above 16 bits, whose checked synthesis must
+    refuse an overflow;
+  - in a tile whose irreversible components reconstruct in `f64`, which has
+    no bounded form; and
+  - where the largest magnitudes of the coefficients placed in its bands do
+    not prove that whole synthesis stays within `i32` for 5-3 and finite in
+    `f32` for 9-7, so every refusal remains that of whole synthesis.
+
+  Whole-image requests, and regions that cover a whole tile-component, such
+  as a tile, synthesise whole. The decode still holds each needed
+  tile-component's whole coefficient plane while it synthesises a window,
+  so a tile-component synthesises windowed only when the window's band copy
+  and workspace fit within an eighth of that plane, or within the 4096
+  samples of one largest code-block where that is more. Otherwise it
+  synthesises whole. The window's storage is released before the next
+  tile-component synthesises, so windowing adds at most an eighth to the
+  planes held at once, plus one code-block's samples per thread. It leaves the coefficients of skipped code-blocks zero, except
+  in reversible components above 16 bits, whose checked synthesis decodes
+  every code-block so that a skipped one cannot cause an overflow refusal of
+  a valid request.
+- `general_part1_decomposition_levels` counts, for a request with a region,
+  only the tiles that hold a sample of a selected component inside the
+  region at full resolution, since no reduction of that region reads another
+  tile. The core partial plan still asks without a region, so a reduction
+  stays bounded by the fewest decomposition levels of the selected
+  tile-components in every tile.
 - Threads are bounded by `DecodeLimits::max_threads`, at most
   `DecodeLimits::BUILT_IN_MAX_THREADS`, and by the needed tiles. Each worker
   holds one needed tile's working set at a time and no two hold the same
   tile, so the working sets held at once never exceed the sum over the
   needed tiles that the aggregate bound above already limits for every
-  request. Threads add only each worker's packet scope and code-block
-  scratch, so no separate threaded memory bound is needed.
+  request. Threads add only each worker's packet scope, code-block scratch
+  and the storage of at most one windowed synthesis, bounded as above, so
+  no separate threaded memory bound is needed.
 - A packet may include coding passes whose bytes all arrive in later packets
   (ISO/IEC 15444-1:2024 B.10.7, PDF page 93), so a quality-layer limit can
   leave a classic code-block with included passes but no codeword bytes. Such
@@ -441,7 +474,22 @@ and reversible components above 16 bits. Each region must equal the matching
 crop of the image-area decode of the same request, and a region whose
 projection holds no sample of a selected component must be refused. Test-only
 counters confirm that a region inside one tile reads one tile and fewer than
-an eighth of the code-blocks. Core tests check that region, tile,
+an eighth of the code-blocks. Windowed-synthesis tests decode the same spread
+of regions at every reduction on a single tile of odd size, a tile grid
+whose tile-components start at multiples of 8, a grid at an odd image origin
+whose first tile synthesises whole, subsampled components at separations up
+to 3, and both component domains under a component transform, each with both
+wavelets and with classic and HT code-blocks. Every region equals the crop
+of the image-area decode, and a test-only counter confirms that each case
+synthesises some tile-component windowed, and that whole-image and
+whole-tile requests, odd origins, reversible components above 16 bits and
+`f64` tiles synthesise none. Another test checks that a region near the
+whole tile-component, whose window storage exceeds an eighth of its plane,
+synthesises whole while a small region synthesises windowed, and in tests
+every windowed synthesis asserts that the storage it held stays within the
+estimate it was admitted by. A bounds test synthesises whole planes in
+several sign patterns at the largest coefficient magnitudes that the
+overflow and finiteness bounds admit, without refusal. Core tests check that region, tile,
 layer-limited and reduced requests agree across `decode_partial`, its target
 and component information, `decode_partial_into` and the work plan, that a
 tile equals the region of its part of the image, and that requests the
