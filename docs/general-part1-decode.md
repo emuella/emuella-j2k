@@ -260,7 +260,8 @@ naming `plane.sample_format` when a selected component differs.
 - Each component plane is bounded to 64 Mi samples, as for profile routes.
 - One request is bounded to 256 Mi decoded samples across the components it
   must reconstruct, which keeps the 32-bit coefficient planes at or below
-  1 GiB. A windowed synthesis, below, adds at most an eighth of that.
+  1 GiB. A windowed synthesis, below, adds at most an eighth of that, plus
+  one code-block's samples per thread.
   When any of those components is above 16 bits, every one counts twice,
   since a tile with a wide 9-7 component reconstructs all of its 9-7
   components in `f64`.
@@ -320,16 +321,34 @@ naming `plane.sample_format` when a selected component differs.
   samples of one largest code-block where that is more. Otherwise it
   synthesises whole. The window's storage is released before the next
   tile-component synthesises, so windowing adds at most an eighth to the
-  planes held at once, plus one code-block's samples per thread. It leaves the coefficients of skipped code-blocks zero, except
-  in reversible components above 16 bits, whose checked synthesis decodes
-  every code-block so that a skipped one cannot cause an overflow refusal of
-  a valid request.
+  planes held at once, plus one code-block's samples per thread.
+- A region decode reads and validates every packet of the tiles it needs,
+  as before, but entropy decodes only the code-blocks of the retained
+  resolutions that the output's synthesis support reaches. From the output
+  at the retained resolution down to resolution 0, each level widens the
+  needed span by the reach of one synthesis level, two interleaved samples
+  for 5-3 and four for 9-7 (F.3.8, with the symmetric extension of F.3.7
+  reaching no further), and splits it into its low-pass and high-pass
+  halves (F.3.3). A code-block is decoded only when it meets the needed
+  interval of its band; the others leave their coefficients zero, which no
+  returned sample depends on. Whole and windowed synthesis read the same
+  decoded code-blocks. Where a tile-component synthesises windowed, every
+  needed interval lies inside the transform crate's required region of its
+  band (`WindowSynthesisPlan::required_subband_region`), which tests
+  assert for every window plan, so every decoded code-block meets that
+  region. The required regions add a wider margin in band samples, so
+  selecting by them would decode more code-blocks with no effect on the
+  output. Reversible components above 16 bits decode every code-block of
+  their retained resolutions: they synthesise whole, and their checked
+  synthesis must not refuse an overflow that a complete decode would not
+  raise.
 - `general_part1_decomposition_levels` counts, for a request with a region,
   only the tiles that hold a sample of a selected component inside the
   region at full resolution, since no reduction of that region reads another
-  tile. The core partial plan still asks without a region, so a reduction
-  stays bounded by the fewest decomposition levels of the selected
-  tile-components in every tile.
+  tile. The core partial plan passes the request's region or tile, so a
+  reduction is bounded by the fewest decomposition levels of the selected
+  tile-components in the tiles the request reads, and a whole-image request
+  by those in every tile.
 - Threads are bounded by `DecodeLimits::max_threads`, at most
   `DecodeLimits::BUILT_IN_MAX_THREADS`, and by the needed tiles. Each worker
   holds one needed tile's working set at a time and no two hold the same
@@ -489,11 +508,24 @@ synthesises whole while a small region synthesises windowed, and in tests
 every windowed synthesis asserts that the storage it held stays within the
 estimate it was admitted by. A bounds test synthesises whole planes in
 several sign patterns at the largest coefficient magnitudes that the
-overflow and finiteness bounds admit, without refusal. Core tests check that region, tile,
+overflow and finiteness bounds admit, without refusal. The windowed-synthesis
+cases assert at each reduction that some tile-component synthesises windowed
+below the lowest resolution, and none at it. Every window plan asserts in
+tests that the code-block selection's needed band intervals lie inside the
+plan's required sub-band regions. A code-block test decodes three small
+regions of a 256 by 256 tile with five levels and 8 by 8 code-blocks, with
+both wavelets and classic and HT code-blocks: each synthesises windowed,
+decodes fewer than a sixteenth of the tile's 1024 code-blocks, and equals
+the crop of the image-area decode. Core tests check that region, tile,
 layer-limited and reduced requests agree across `decode_partial`, its target
 and component information, `decode_partial_into` and the work plan, that a
 tile equals the region of its part of the image, and that requests the
-profile-scoped routes serve keep their routes. A battery of single- and
+profile-scoped routes serve keep their routes. A core test checks that a
+region or tile away from a tile coded at fewer levels decodes at a deeper
+reduction through every partial entry point and `SourceDecoder`, and equals
+the crop at that reduction of the same image coded at the deeper levels in
+every tile, while the whole image and regions that reach the shallow tile
+are still refused. A battery of single- and
 multi-tile, subsampled, 9/7, MCT and JP2-wrapped inputs checks that the
 target description and the work plan succeed exactly when the decode does
 and match its output, component descriptors included, and the codestream

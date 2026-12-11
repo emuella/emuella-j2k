@@ -47,6 +47,9 @@ std::thread_local! {
     static DECODED_HT_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     /// Tile-components synthesised only over the window their output needs.
     static WINDOWED_SYNTHESES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// Window plans whose required sub-band regions were checked to hold
+    /// every band interval the code-block selection keeps.
+    static SUPPORT_CHECKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     /// Classic code-blocks whose included coding passes carried no bytes.
     static EMPTY_SEGMENT_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     /// Tile-worker threads granted before every further one is refused, as
@@ -2518,6 +2521,48 @@ impl SlotWindow {
         meets(columns, contribution.x, contribution.width)
             && meets(rows, contribution.y, contribution.height)
     }
+
+    /// Assert that every band interval this window keeps lies inside the
+    /// region of that band which `plan`, the bounded synthesis of the same
+    /// output, requires (`required_subband_region`). Every code-block that
+    /// [`Self::needs`] keeps then meets the plan's required region of its
+    /// band, and the bounded synthesis copies every coefficient the output
+    /// depends on.
+    #[cfg(test)]
+    fn assert_within(&self, plan: &transform::WindowSynthesisPlan) {
+        use transform::WindowSubband;
+        let Some(bands) = &self.bands else {
+            return;
+        };
+        for (resolution, band) in bands.iter().enumerate() {
+            let resolution = u8::try_from(resolution).unwrap();
+            for (subband, columns, rows) in [
+                (WindowSubband::LowLow, band.low_x, band.low_y),
+                (WindowSubband::HighLow, band.high_x, band.low_y),
+                (WindowSubband::LowHigh, band.low_x, band.high_y),
+                (WindowSubband::HighHigh, band.high_x, band.high_y),
+            ] {
+                if (subband == WindowSubband::LowLow) != (resolution == 0)
+                    || columns.0 >= columns.1
+                    || rows.0 >= rows.1
+                {
+                    continue;
+                }
+                let required = plan
+                    .required_subband_region(resolution, subband)
+                    .unwrap_or_else(|| panic!("no {subband:?} region at resolution {resolution}"));
+                let within = |(start, end): (u64, u64), origin: u32, length: u32| {
+                    u64::from(origin) <= start && end <= u64::from(origin) + u64::from(length)
+                };
+                assert!(
+                    within(columns, required.x, required.width)
+                        && within(rows, required.y, required.height),
+                    "{subband:?} at resolution {resolution}: {columns:?} by {rows:?} outside {required:?}"
+                );
+            }
+        }
+        SUPPORT_CHECKS.with(|count| count.set(count.get() + 1));
+    }
 }
 
 impl ComponentGeometry<'_> {
@@ -2756,7 +2801,7 @@ impl ComponentGeometry<'_> {
             width: narrow(output.width())?,
             height: narrow(output.height())?,
         };
-        transform::plan_window_synthesis(
+        let plan = transform::plan_window_synthesis(
             narrow(bounds.width())?,
             narrow(bounds.height())?,
             retained,
@@ -2766,7 +2811,10 @@ impl ComponentGeometry<'_> {
                 WaveletTransform::Irreversible97 => transform::WaveletTransform::Irreversible97,
             },
         )
-        .ok()
+        .ok()?;
+        #[cfg(test)]
+        self.windows.get(slot)?.assert_within(&plan);
+        Some(plan)
     }
 
     /// Each decomposed resolution as (width, height, odd x0, odd y0), lowest
@@ -3408,8 +3456,10 @@ fn synthesise_window<T: Copy + Default>(
 const WINDOW_STORAGE_DIVISOR: usize = 8;
 
 /// Samples that window storage may always use, however small the plane:
-/// those of one largest code-block, which a decode's code-block scratch
-/// already holds.
+/// those of one largest code-block. Where an eighth of the plane is
+/// less, a windowed synthesis may add up to this many samples beside the
+/// plane, released before the next tile-component, so windowing adds at most
+/// one code-block's samples per thread beyond its eighth of the planes.
 const WINDOW_STORAGE_FLOOR: u64 = 1 << 12;
 
 /// The most samples a bounded synthesis may hold beside a coefficient plane
@@ -6642,53 +6692,69 @@ mod tests {
         request: GeneralPart1Request<'_>,
     ) {
         let bytes = encode(spec, originals);
-        let siz = parse(&bytes).unwrap().siz;
+        for discard_levels in 0..=spec.decomposition_levels {
+            assert_reduced_regions_match_crops(
+                &bytes,
+                GeneralPart1Request {
+                    discard_levels,
+                    ..request
+                },
+                spec,
+            );
+        }
+    }
+
+    /// Check that every region of `bytes` decodes, at the reduction of
+    /// `request`, as the matching crop of the image-area decode of the same
+    /// `request`, or is refused when its projection holds no sample of a
+    /// selected component. `spec` names the codestream in failures.
+    fn assert_reduced_regions_match_crops(
+        bytes: &[u8],
+        request: GeneralPart1Request<'_>,
+        spec: &SyntheticSpec,
+    ) {
+        let siz = parse(bytes).unwrap().siz;
         let selection: Vec<u16> = match request.components {
             Some(indices) => indices.to_vec(),
             None => (0..siz.component_count()).collect(),
         };
-        for discard_levels in 0..=spec.decomposition_levels {
-            let request = GeneralPart1Request {
-                discard_levels,
-                ..request
-            };
-            let whole = decode_request(&bytes, request).unwrap();
-            for region in regions(&siz) {
-                let context = alloc::format!("{region:?} of {request:?} of {spec:?}");
-                let part = decode_request(
-                    &bytes,
-                    GeneralPart1Request {
-                        region: Some(region),
-                        ..request
-                    },
+        let discard_levels = request.discard_levels;
+        let whole = decode_request(bytes, request).unwrap();
+        for region in regions(&siz) {
+            let context = alloc::format!("{region:?} of {request:?} of {spec:?}");
+            let part = decode_request(
+                bytes,
+                GeneralPart1Request {
+                    region: Some(region),
+                    ..request
+                },
+            );
+            let empty = core::iter::once((1, 1))
+                .chain(selection.iter().map(|index| {
+                    let component = &siz.components[usize::from(*index)];
+                    (
+                        component.horizontal_separation,
+                        component.vertical_separation,
+                    )
+                }))
+                .any(|(horizontal, vertical)| {
+                    ReducedWindow::new(region, horizontal, vertical, discard_levels)
+                        .unwrap()
+                        .is_empty()
+                });
+            if empty {
+                assert!(
+                    matches!(part, Err(CodestreamError::InvalidMarker { .. })),
+                    "{context}: {part:?}"
                 );
-                let empty = core::iter::once((1, 1))
-                    .chain(selection.iter().map(|index| {
-                        let component = &siz.components[usize::from(*index)];
-                        (
-                            component.horizontal_separation,
-                            component.vertical_separation,
-                        )
-                    }))
-                    .any(|(horizontal, vertical)| {
-                        ReducedWindow::new(region, horizontal, vertical, discard_levels)
-                            .unwrap()
-                            .is_empty()
-                    });
-                if empty {
-                    assert!(
-                        matches!(part, Err(CodestreamError::InvalidMarker { .. })),
-                        "{context}: {part:?}"
-                    );
-                    continue;
-                }
-                let part = part.unwrap_or_else(|error| panic!("{context}: {error}"));
-                assert_eq!(
-                    part,
-                    crop(&siz, &whole, &selection, region, discard_levels),
-                    "{context}"
-                );
+                continue;
             }
+            let part = part.unwrap_or_else(|error| panic!("{context}: {error}"));
+            assert_eq!(
+                part,
+                crop(&siz, &whole, &selection, region, discard_levels),
+                "{context}"
+            );
         }
     }
 
@@ -6788,13 +6854,41 @@ mod tests {
         WINDOWED_SYNTHESES.with(core::cell::Cell::get)
     }
 
+    /// Check that every region of `spec` decodes as the matching crop of
+    /// the image-area decode at every reduction, and that some tile-component
+    /// synthesises windowed at each reduction that retains a decomposed
+    /// resolution, and none at the reduction to resolution zero, which has
+    /// no synthesis.
+    fn assert_windowed_at_every_reduction(
+        spec: &SyntheticSpec,
+        originals: &[SyntheticComponent],
+        request: GeneralPart1Request<'_>,
+    ) {
+        let bytes = encode(spec, originals);
+        for discard_levels in 0..=spec.decomposition_levels {
+            let request = GeneralPart1Request {
+                discard_levels,
+                ..request
+            };
+            let windowed = windowed_syntheses(|| {
+                assert_reduced_regions_match_crops(&bytes, request, spec);
+            });
+            assert_eq!(
+                windowed > 0,
+                discard_levels < spec.decomposition_levels,
+                "{windowed} windowed at {request:?} of {spec:?}"
+            );
+        }
+    }
+
     /// Regions decoded through windowed synthesis equal crops of the
     /// image-area decode, which synthesises every tile-component whole, at
     /// every reduction: across tile edges, image and tile origins whose
     /// tile-components start at a multiple of two to the power of their
     /// levels and others that do not, odd sizes, subsampled components, both
     /// wavelet transforms, both component domains and classic and HT
-    /// code-blocks.
+    /// code-blocks. Each reduction that retains a decomposed resolution
+    /// synthesises some tile-component windowed.
     #[test]
     fn windowed_regions_equal_crops_across_positions_reductions_and_domains() {
         let formats = [(8, false), (12, true), (5, false)];
@@ -6843,10 +6937,7 @@ mod tests {
                     let mut spec = with_style(&spec, style);
                     spec.irreversible = irreversible;
                     let originals = components(&spec, &formats);
-                    let windowed = windowed_syntheses(|| {
-                        assert_regions_match_crops(&spec, &originals, request);
-                    });
-                    assert!(windowed > 0, "{spec:?}");
+                    assert_windowed_at_every_reduction(&spec, &originals, request);
                 }
 
                 // Both component domains under a component transform.
@@ -6872,10 +6963,68 @@ mod tests {
                         ..GeneralPart1Request::default()
                     },
                 ] {
-                    let windowed = windowed_syntheses(|| {
-                        assert_regions_match_crops(&spec, &originals, request);
-                    });
-                    assert!(windowed > 0, "{request:?} of {spec:?}");
+                    assert_windowed_at_every_reduction(&spec, &originals, request);
+                }
+            }
+        }
+    }
+
+    /// A small region of a large tile decodes only the code-blocks that its
+    /// windowed synthesis needs, far fewer than the image-area decode, and
+    /// still returns the crop of that decode. Every window plan checks, in
+    /// tests, that the code-block selection keeps only band intervals
+    /// inside the plan's required sub-band regions.
+    #[test]
+    fn a_small_window_of_a_large_tile_decodes_only_its_synthesis_support() {
+        let mut spec = SyntheticSpec::new(256, 256);
+        spec.decomposition_levels = 5;
+        spec.code_block_exponents = (3, 3);
+        let counts = |bytes: &[u8], region: Option<ReferenceGridRect>| {
+            DECODED_CODE_BLOCKS.with(|blocks| blocks.set(0));
+            SUPPORT_CHECKS.with(|checks| checks.set(0));
+            let mut decoded = None;
+            let windowed = windowed_syntheses(|| {
+                decoded = Some(
+                    decode_request(
+                        bytes,
+                        GeneralPart1Request {
+                            region,
+                            ..GeneralPart1Request::default()
+                        },
+                    )
+                    .unwrap(),
+                );
+            });
+            (
+                decoded.unwrap(),
+                DECODED_CODE_BLOCKS.with(core::cell::Cell::get),
+                windowed,
+                SUPPORT_CHECKS.with(core::cell::Cell::get),
+            )
+        };
+        for irreversible in [false, true] {
+            for style in [0, HT] {
+                let mut spec = with_style(&spec, style);
+                spec.irreversible = irreversible;
+                let originals = components(&spec, &[(8, false)]);
+                let bytes = encode(&spec, &originals);
+                let siz = parse(&bytes).unwrap().siz;
+                let (whole, all, whole_windowed, _) = counts(&bytes, None);
+                // Every code-block of every band: 16 by 16 in each of the
+                // three bands of the highest resolution, a quarter as many
+                // at each lower one, and one in the lowest LL band.
+                assert_eq!(all, 3 * (256 + 64 + 16 + 4 + 1) + 1, "{spec:?}");
+                assert_eq!(whole_windowed, 0, "{spec:?}");
+                for region in [
+                    ReferenceGridRect::new(120, 124, 128, 132).unwrap(),
+                    ReferenceGridRect::new(0, 0, 3, 5).unwrap(),
+                    ReferenceGridRect::new(201, 37, 219, 40).unwrap(),
+                ] {
+                    let (part, blocks, windowed, checks) = counts(&bytes, Some(region));
+                    let context = alloc::format!("{region:?} of {spec:?}");
+                    assert_eq!((windowed, checks), (1, 1), "{context}");
+                    assert!(blocks * 16 < all, "{blocks} of {all}: {context}");
+                    assert_eq!(part, crop(&siz, &whole, &[0], region, 0), "{context}");
                 }
             }
         }
