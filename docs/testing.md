@@ -1585,6 +1585,77 @@ route windowing a tile-component that the general path synthesises whole on
 requests of each RGB input, and on no request of P0.09; their settlement is
 left to increment 3 and #243.
 
+### Owned baseline route
+
+`crates/emuella-j2k-core/src/owned_baseline_parity_tests.rs` compares R11
+`owned-baseline` with the general path ahead of its retirement. Each of the
+17 profiles that `is_owned_baseline_profile` admits, which the test-only
+`owned_baseline_profiles` names, is reached by an authored fixture: the
+repository's encodes of 8, 14 and 16-bit, one to four-component,
+subsampled, multi-tile, offset-origin, precinct, irreversible and JP2
+inputs, the structure of Part 4 point P0.09 with synthetic samples, and the
+prepared-family fixtures. Every request form that R11 serves is decoded as
+the dispatch does and with R11 removed from the established routes, which
+is the general path's answer: rendered, the whole image, identity, one, two
+and repeated components, layer-limited and all-layers requests, in planar
+and interleaved layouts. The region-selected and reduced forms that the
+selective route reaches through R11's admission are compared with the
+general partial path. The comparison covers samples, `ImageInfo`,
+`decode_shape`, `decode_component_info`, caller-owned writes into padded
+storage, refusals and work counters, and each test asserts every
+difference exactly.
+
+| Endpoint | Samples and `ImageInfo` | Difference | Cover |
+|---|---|---|---|
+| `decode` | equal on every served request | R11 refuses the whole-image and component requests of a single-tile input with an odd image origin, which the general path decodes | decision 10, additive success |
+| `decode_into` | equal | refusals, where the general path serves, of the odd-origin input, of layer-limited reversible-MCT planar requests and of rendered requests outside the owned subset | decision 10, additive success; the MCT refusals are decision 12 |
+| `decode_component_info` | equal where it answers | refuses planar component requests on equal component grids, where the general path describes them | decision 10, additive success |
+| `decode_shape` | equal on every request the general path serves | none | none needed |
+| R11's region-selected form | equal on region, edge, component and layer-limited requests in both layouts | none | none needed |
+| `decode_partial_into` | equal | refusals of layer-limited reversible-MCT regions and of the odd-origin input | decision 12; decision 10, additive success |
+| Work counters | not reported | R11 reports none through `decode`, `decode_into`, the C ABI or Python; the owned engine's diagnostic counters equal the general path's in every field wherever they count, with and without the `parallel` feature | decision 9 |
+
+One difference on R11's codestreams is covered by no settled decision, and
+it is not R11's: the prepared engine's native multi-tile form describes a
+one-component region of the multi-tile greyscale profile as `Grayscale`,
+where the general path gives `Unknown`. This is the R20 hold that the
+prepared-family parity records. R11's full decode of the same inputs equals
+the general path's.
+
+The realistic-input probe reads the Mansfield and Tok RarePlanes streams and
+the Part 4 profile 0 and profile 1 codestreams from the local approved
+artefact store into memory, writes nothing and prints one JSON line per
+input and endpoint with the input's path, SHA-256 digest, dimensions, the
+request forms R11 serves, the count of answers compared and the verdict:
+
+```sh
+EMUELLA_OWNED_BASELINE_PROBE_ROOT=<emuella-testdata>/artifacts \
+  cargo test --release -p emuella-j2k-core --lib \
+  owned_baseline_parity_tests::realistic_input_owned_baseline_probe -- --ignored --nocapture
+```
+
+On the revision that adds these tests, in a release build with and without
+the `parallel` feature, every answer that R11 serves on these inputs equals
+the general path's in samples, `ImageInfo` and caller-owned writes, and no
+request that R11 serves is refused by either. Each run took under 4 minutes
+with a peak resident set under 1.1 GiB.
+
+| Inputs | Requests R11 serves, each planar and interleaved | `decode` and `decode_into` |
+|---|---|---|
+| RarePlanes `94_104001000B823500` MS16, styles 0 and 1 (1213×688, 8 components, 16-bit) | whole image, one component, layer-limited | 6 bit-identical |
+| PAN16, styles 0 and 1 (4851×2752, 1 component, 16-bit) | whole image, one component, layer-limited | 6 bit-identical |
+| RGB16, styles 0 and 1 (1213×688, 3 components), RGB8, styles 0 and 1 (4851×2752), and `105_104001002F92BB00` RGB8, styles 0 and 1 (10651×1581) | whole image | 2 bit-identical |
+| Part 4 P0.01 (128×128), P0.09 (17×37) and P0.11 (128×1) | rendered, whole image, one component, layer-limited | 8 bit-identical |
+| Part 4 P0.12 (3×5) | whole image, one component, layer-limited | 6 bit-identical |
+| Part 4 P0.14 (49×49, 3 components) | rendered, whole image | 4 bit-identical |
+| Part 4 P0.16 (128×128) | rendered, whole image, one component | 6 bit-identical |
+| Part 4 P0.02 (127×126) | whole image and one component, planar only | 2 bit-identical; the diagnostic work counters equal the general path's |
+
+R11 admits no other Part 4 profile 0 or profile 1 codestream. Requests that
+R11 does not serve go to the routes the dispatch already takes. Of these
+inputs, the owned engine's diagnostic counters count only P0.02's whole
+image.
+
 ### Retired routes
 
 Retiring a route replaces its parity comparison with a regression test. Before

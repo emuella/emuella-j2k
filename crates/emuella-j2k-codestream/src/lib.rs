@@ -94,6 +94,9 @@ pub use ht_roi::encode_htj2k_roi_window_test_fixture;
 pub use ht_tile_window::encode_htj2k_tile_window_test_fixture;
 #[cfg(feature = "std")]
 mod openjph_transfer;
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
+pub mod owned_baseline_profiles;
 pub mod source;
 
 use geometry::{ReferenceGridRect, TileReferenceRect};
