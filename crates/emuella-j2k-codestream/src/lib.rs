@@ -5095,6 +5095,7 @@ impl Part1ComponentDecodeWorkspace {
         };
         let retained = capacity_bytes(self.coefficient_scratch.capacity(), size_of::<i32>())
             .saturating_add(self.tier1_scratch.retained_heap_bytes())
+            .saturating_add(self.ht_scratch.retained_heap_bytes())
             .saturating_add(capacity_bytes(
                 self.segment_scratch.capacity(),
                 size_of::<u8>(),

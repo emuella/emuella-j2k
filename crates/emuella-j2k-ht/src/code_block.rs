@@ -121,6 +121,21 @@ impl HtSetScratch {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Capacity-based heap bytes this scratch keeps between sets: the
+    /// project-authored pass's magnitudes and flags, and with `std` the
+    /// native kernel's copy of the MagSgn prefix. Storage the native kernel
+    /// prepares for one set is released after that set, so it is not kept.
+    pub fn retained_heap_bytes(&self) -> u64 {
+        let bytes = self
+            .magnitudes
+            .capacity()
+            .saturating_mul(core::mem::size_of::<u32>())
+            .saturating_add(self.flags.capacity());
+        #[cfg(feature = "std")]
+        let bytes = bytes.saturating_add(self.native.retained_heap_bytes());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }
 
 /// Check the byte-level constraints of clause 7.1.1 (PDF page 12) on an HT
@@ -1060,13 +1075,20 @@ mod native {
     use alloc::vec::Vec;
     use emuella_j2k_accel::HtCleanupDispatch;
 
-    /// Storage the native kernel reuses from set to set.
+    /// Storage the native kernel reuses from set to set. The prepared MagSgn
+    /// backends' de-stuffed copy is not kept: it is released after each set,
+    /// so everything kept here is counted by
+    /// [`NativeCleanupScratch::retained_heap_bytes`].
     #[derive(Debug, Default)]
     pub(super) struct NativeCleanupScratch {
         /// The MagSgn prefix with one `0xFF` byte appended.
         magnitude_sign: Vec<u8>,
-        /// The prepared MagSgn backends' de-stuffed copy.
-        prepared: PreparedMagSgnStorage,
+    }
+
+    impl NativeCleanupScratch {
+        pub(super) fn retained_heap_bytes(&self) -> usize {
+            self.magnitude_sign.capacity()
+        }
     }
 
     /// Decode `request`'s cleanup pass, whose MagSgn prefix is `prefix_len`
@@ -1112,23 +1134,18 @@ mod native {
         let layout = HtBlockLayout::new(dimensions);
         let required = dimensions.coefficient_count();
         let decoded = if let Some(dispatch) = dispatch {
-            let storage = core::mem::take(&mut scratch.prepared);
-            let mut prepared = match PreparedHtCleanupBlock::new_for_block_with_magsgn_storage(
-                views, required, storage, dispatch,
-            ) {
-                Ok(prepared) => prepared,
-                Err((_, storage)) => {
-                    scratch.prepared = storage;
-                    return None;
-                }
-            };
-            let decoded = layout.try_decode_vlc_cleanup_segment_groups_direct_scalar_checked(
+            let mut prepared = PreparedHtCleanupBlock::new_for_block_with_magsgn_storage(
+                views,
+                required,
+                PreparedMagSgnStorage::default(),
+                dispatch,
+            )
+            .ok()?;
+            layout.try_decode_vlc_cleanup_segment_groups_direct_scalar_checked(
                 &mut prepared,
                 request.skipped_bitplanes,
                 output,
-            );
-            scratch.prepared = prepared.take_prepared_magsgn_storage().unwrap_or_default();
-            decoded
+            )
         } else {
             let mut prepared = PreparedHtCleanupBlock::new_for_block(views, required).ok()?;
             layout.try_decode_vlc_cleanup_segment_groups_direct_scalar_checked(
@@ -1926,6 +1943,11 @@ mod tests {
                         let significance = entry.significance_bits();
                         assert_eq!(entry.embedded_magnitude_bits() & !significance, 0);
                         assert_eq!(entry.magnitude_exponent_reduction_bits() & !significance, 0);
+                        assert_eq!(
+                            entry.embedded_magnitude_bits()
+                                & !entry.magnitude_exponent_reduction_bits(),
+                            0
+                        );
                     }
                 }
             }
@@ -1992,9 +2014,11 @@ mod tests {
                     let count = usize::from(width) * usize::from(height);
                     for (index, magnitude) in [
                         1_i64 << (skipped + 1),
+                        -(1_i64 << (skipped + 1)),
                         (1 << (skipped + 1)) + 1,
-                        (1 << (skipped + 2)) - 1,
+                        -((1 << (skipped + 2)) - 1),
                         (1 << (skipped + 1)) - 1,
+                        -((1 << (skipped + 1)) - 1),
                     ]
                     .into_iter()
                     .enumerate()
@@ -2004,12 +2028,8 @@ mod tests {
                             continue;
                         };
                         mu[count - 1] = 1;
-                        mu[(7 * index) % count] = if index % 2 == 0 {
-                            magnitude
-                        } else {
-                            -magnitude
-                        };
-                        let planes = (32 - magnitude.leading_zeros()) as u8;
+                        mu[(7 * index) % count] = magnitude;
+                        let planes = (32 - magnitude.unsigned_abs().leading_zeros()) as u8;
                         let Some(encoded) = encode_ht_cleanup_block(
                             &mu,
                             width,
@@ -2026,11 +2046,47 @@ mod tests {
                         let result = decode_ht_set(&request, &mut output, &mut scratch);
                         assert_eq!(
                             result.is_ok(),
-                            i64::from(magnitude) < 1 << (skipped + 1),
+                            i64::from(magnitude).abs() < 1 << (skipped + 1),
                             "{width}x{height} S_blk {skipped} mu {magnitude}"
                         );
                     }
                 }
+            }
+        }
+
+        /// The scratch counts what it keeps between sets, the native kernel's
+        /// copy of the MagSgn prefix included, and keeps nothing else that
+        /// grows with the segment.
+        #[test]
+        fn kept_scratch_is_counted() {
+            let count = 64 * 64;
+            let mu: Vec<i32> = (0..count)
+                .map(|index| {
+                    let magnitude = (1 << 20) - 1 - i32::try_from(index).unwrap();
+                    if index % 3 == 0 {
+                        -magnitude
+                    } else {
+                        magnitude
+                    }
+                })
+                .collect();
+            let encoded = encode_ht_cleanup_block(&mu, 64, 64, 64, 21)
+                .unwrap()
+                .unwrap();
+            let prefix_len = cleanup_prefix_len(&encoded.segment).unwrap();
+            assert!(prefix_len > 8 * 1024, "{prefix_len}");
+            let request = cleanup_request(&encoded.segment, 64, 64, 20);
+            for decoder in native_decoders() {
+                let mut scratch = HtSetScratch::new();
+                assert_eq!(scratch.retained_heap_bytes(), 0);
+                let mut output = vec![0; count];
+                decode_ht_set_with(&request, &mut output, &mut scratch, decoder).unwrap();
+                let kept = scratch.retained_heap_bytes();
+                let expected = scratch.magnitudes.capacity() * 4
+                    + scratch.flags.capacity()
+                    + scratch.native.retained_heap_bytes();
+                assert_eq!(kept, u64::try_from(expected).unwrap());
+                assert!(scratch.native.retained_heap_bytes() > prefix_len);
             }
         }
 

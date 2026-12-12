@@ -240,7 +240,7 @@ cleanup pass would lie below the sub-band's least significant bit-plane
 refused as invalid input. With `std`, a set's cleanup pass is first decoded
 by the crate's native cleanup kernel, the one R7, R8 and R14 use with their
 scalar, AVX2 and NEON backends, on a copy of the MagSgn prefix with the one
-`0xFF` byte that clause 7.1.2 lets a decoder read past it. Its result is
+`0xFF` byte that ISO/IEC 15444-15 clause 7.1.2 lets a decoder read past it. Its result is
 kept only where it is certainly that of the project-authored cleanup pass
 in `code_block.rs`: the segment passes that pass's length, `Scup` and
 prefix checks, no MagSgn byte after `0xFF` has its stuffing bit set, the
@@ -249,7 +249,10 @@ reaches the `i32` coefficient store's bound. Anywhere else, including every
 refusal by the kernel, the project-authored pass decodes the set, so each
 output and refusal is that pass's. The SigProp and MagRef passes are always
 project-authored, and builds without `std` decode the cleanup pass with the
-project-authored pass alone. The decoded magnitudes then follow the same
+project-authored pass alone. Between sets a worker keeps only the kernel's copy of
+the MagSgn prefix, counted by allocation capacity with the rest of its
+code-block storage; the kernel's prepared MagSgn storage is freed after each
+set. The decoded magnitudes then follow the same
 Maxshift realignment, dequantisation and synthesis as classic code-blocks.
 For 9-7, each coefficient is dequantised from the sub-band step size
 of equation E-3 with the reconstruction parameter one half (E.1.1, pages

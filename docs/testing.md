@@ -1674,8 +1674,7 @@ coefficients and refusals unchanged:
   stuffing violations and MagSgn reads past the prefix as the
   project-authored pass does, and an exhaustive test checks that the
   kernel's 7-bit VLC lookup finds the codeword of that pass's bitwise
-  search in every context of both tables. Each guard was removed in turn
-  while these tests were written, and each removal fails them.
+  search in every context of both tables.
 - In `emuella-j2k-codestream` tests, every HT set the general path decodes
   is decoded a second time by the project-authored pass alone, and any
   difference in output or refusal fails the test.
