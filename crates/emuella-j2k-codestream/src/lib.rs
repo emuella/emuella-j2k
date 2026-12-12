@@ -4926,7 +4926,9 @@ pub struct Part1ComponentDecodeWorkspace {
     #[cfg(feature = "parallel")]
     parallel_decoded_blocks: Vec<Part1ParallelDecodedCodeBlock>,
     /// The largest storage estimate, in samples, of any window synthesised
-    /// with this workspace, which bounds the window storage it keeps.
+    /// with this workspace, which bounds the window storage it keeps for each
+    /// sample type: the reversible and irreversible window storage each stay
+    /// within it.
     largest_window_storage: u64,
 }
 
@@ -5093,6 +5095,7 @@ impl Part1ComponentDecodeWorkspace {
         };
         let retained = capacity_bytes(self.coefficient_scratch.capacity(), size_of::<i32>())
             .saturating_add(self.tier1_scratch.retained_heap_bytes())
+            .saturating_add(self.ht_scratch.retained_heap_bytes())
             .saturating_add(capacity_bytes(
                 self.segment_scratch.capacity(),
                 size_of::<u8>(),

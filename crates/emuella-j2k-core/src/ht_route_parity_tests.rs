@@ -125,7 +125,7 @@ fn authored_samples(
 
 /// The HTJ2K fixtures and the route that serves each one's whole image in
 /// planar component output.
-fn fixtures() -> Vec<(&'static str, Vec<u8>, DecodeRoute)> {
+pub(super) fn fixtures() -> Vec<(&'static str, Vec<u8>, DecodeRoute)> {
     use DecodeRoute::{GeneralPart1, HtLosslessNative as R8, HtLossyFull as R7};
     let small = (67, 45);
     let large = (300, 260);
@@ -514,7 +514,7 @@ fn admitted(input: &[u8], metadata: &Metadata) -> GeneralPart1Inspection {
 /// The general path's answer to a full-decode request: the general Part 1
 /// path admitted on the input's HTJ2K codestream, and for rendered output
 /// the general presentation over it.
-fn general_answer(input: &[u8], options: &DecodeOptions) -> Result<Image> {
+pub(super) fn general_answer(input: &[u8], options: &DecodeOptions) -> Result<Image> {
     let (metadata, _, _) = inspect_full_decode(input, options)?;
     let mut general = admitted(input, &metadata);
     if options.mode == DecodeMode::Rendered {
@@ -1648,7 +1648,7 @@ fn ht_route_requests_are_counted_by_the_general_path() {
 
 /// The Part 4 HTJ2K inputs and the HT Vegas candidate, relative to the root
 /// of the local approved test-data artefact store.
-fn probe_paths(root: &std::path::Path) -> Vec<String> {
+pub(super) fn probe_paths(root: &std::path::Path) -> Vec<String> {
     let files = "jpeg-2000/conformance/15444-4-2024-ed4/files";
     let mut paths = Vec::new();
     for (directory, extension) in [

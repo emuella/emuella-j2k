@@ -1656,6 +1656,56 @@ R11 does not serve go to the routes the dispatch already takes. Of these
 inputs, the owned engine's diagnostic counters count only P0.02's whole
 image.
 
+### General-path HT cleanup kernel
+
+The general path decodes HT cleanup passes with the native cleanup kernel that
+R7, R8 and R14 use, where its result is certainly that of the
+project-authored cleanup pass in `emuella-j2k-ht`'s `code_block.rs`, which
+decodes every other set (see `general-part1-decode.md`). Its tests prove the
+coefficients and refusals unchanged:
+
+- `code_block.rs` compares the two passes, with the kernel's own MagSgn
+  reader and each prepared backend the machine runs, on conforming segments
+  from the crate encoder in whole-octet and odd shapes at every `S_blk`, and
+  on damaged copies: changed bits and bytes, MagSgn stuffing violations,
+  removed and added bytes, changed `Scup` and random bytes. A child process
+  repeats the comparison under `EMUELLA_J2K_HT_BACKEND=scalar` and
+  `reference`. Targeted tests refuse magnitudes past the coefficient store,
+  stuffing violations and MagSgn reads past the prefix as the
+  project-authored pass does, and an exhaustive test checks that the
+  kernel's 7-bit VLC lookup finds the codeword of that pass's bitwise
+  search in every context of both tables.
+- In `emuella-j2k-codestream` tests, every HT set the general path decodes
+  is decoded a second time by the project-authored pass alone, and any
+  difference in output or refusal fails the test.
+- `ht_cleanup_identity_tests.rs` in `emuella-j2k-core` decodes every HT
+  route-parity fixture through the general path under the same audit.
+
+The realistic-input probe reads the Part 4 HTJ2K profile 0 and 1
+codestreams behind the DS0 and DS1 records, the JPH files, the
+`hifi_ht1_02` codestream behind the Class 1HF records and the HT Vegas
+candidate from the local approved artefact store into memory, decodes each
+whole through the general path on one thread under the audit, writes
+nothing, and prints one JSON line per input with its path, SHA-256 digest,
+dimensions, the HT sets decoded, how many the native kernel decoded and the
+verdict:
+
+```sh
+EMUELLA_HT_ROUTE_PROBE_ROOT=<emuella-testdata>/artifacts \
+  cargo test --release -p emuella-j2k-core --lib \
+  ht_cleanup_identity_tests::realistic_input_ht_cleanup_identity_probe -- --ignored --nocapture
+```
+
+On the revision that adds these tests, all 62 inputs decode identically:
+56,735 HT sets, 56,709 of them by the native kernel and 26 by the
+project-authored pass, with no difference in output or refusal.
+On the full local Layer 2 HTJ2K journey at catalogue `58011c9`, suite
+revision 25, DS0 Class 0 qualifies 18 of 18, DS0 Class 1 40 of 40, DS1
+Class 0 7 of 7 and DS1 Class 1 17 of 17, and the three Class 1HF
+`hifi_ht1_02` records pass, by default, with `--general-only` and with
+`--max-threads 8`. Every record line, with its route, verdict, peak error
+and MSE, equals that of the base revision.
+
 ### Retired routes
 
 Retiring a route replaces its parity comparison with a regression test. Before
