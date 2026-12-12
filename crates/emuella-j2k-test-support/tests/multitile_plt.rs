@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Tiled codestreams with PLT segments decode through the native multi-tile
-//! route exactly as the same codestreams without them. A PLT series that does
+//! Tiled codestreams with PLT segments decode exactly as the same
+//! codestreams without them. A PLT series that does
 //! not describe its tile-part's packets is refused.
 
 use emuella_j2k::{
@@ -304,10 +304,38 @@ fn a_plt_that_does_not_fit_its_packets_is_refused() {
             "{:?}",
             changed[last]
         );
-        assert!(
-            prepare_part1_decode(&damaged, &options).is_err(),
-            "{:?}",
-            changed[last]
-        );
+        // A prepared item reads packets when it executes: it is refused
+        // there if not before.
+        if let Ok(prepared) = prepare_part1_decode(&damaged, &options) {
+            let info = prepared.info().clone();
+            let component = &prepared.component_info()[0];
+            let stride = component.width as usize;
+            let mut samples = vec![0xa5_u8; stride * component.height as usize];
+            {
+                let mut planes = [PlaneMut::new(
+                    &mut samples,
+                    component.width,
+                    component.height,
+                    stride,
+                    component.sample_format,
+                )
+                .unwrap()];
+                assert!(
+                    execute_prepared_part1_decode(
+                        &prepared,
+                        &mut ImageViewMut::Planar {
+                            info: &info,
+                            planes: &mut planes,
+                        },
+                        &mut Part1DecodeWorkspace::new(),
+                        &Part1ExecutionOptions::default(),
+                    )
+                    .is_err(),
+                    "{:?}",
+                    changed[last]
+                );
+            }
+            assert!(samples.iter().all(|&sample| sample == 0xa5));
+        }
     }
 }

@@ -54,10 +54,6 @@ fn execute_source(
         },
     )
     .unwrap();
-    assert_eq!(
-        emuella_j2k_core::prepared_part1_reconstruction_component_indices(&prepared),
-        [0, 1, 2]
-    );
     assert_eq!(prepared.info().width, region.width);
     assert_eq!(prepared.info().height, region.height);
     assert_eq!(prepared.info().components as usize, components.len());
@@ -329,14 +325,16 @@ fn regional_planning_retains_mct_dependencies_but_not_full_image_work() {
     let (_, regional, regional_source) =
         execute_source(&fixture, &fixture.tnsot_zero, &[1], region);
 
-    assert_eq!(full_one.code_blocks_planned, full_three.code_blocks_planned);
+    assert_eq!(full_one.code_blocks_decoded, full_three.code_blocks_decoded);
+    assert_eq!(full_one.tier1_coefficients, full_three.tier1_coefficients);
+    assert!(regional.code_blocks_decoded < full_one.code_blocks_decoded);
+    assert!(regional.tier1_coefficients < full_one.tier1_coefficients);
+    // The general path reads the whole payload of each tile it needs, and
+    // this fixture has one tile.
     assert_eq!(
-        full_one.tier1_codeword_bytes,
-        full_three.tier1_codeword_bytes
+        regional_source.source_bytes_returned,
+        full_source.source_bytes_returned
     );
-    assert!(regional.code_blocks_planned < full_one.code_blocks_planned);
-    assert!(regional.tier1_codeword_bytes < full_one.tier1_codeword_bytes);
-    assert!(regional_source.source_bytes_returned < full_source.source_bytes_returned);
     assert_eq!(
         regional.caller_output_bytes,
         u64::from(region.width * region.height)
@@ -348,7 +346,7 @@ fn regional_planning_retains_mct_dependencies_but_not_full_image_work() {
 }
 
 #[test]
-fn full_region_preflights_aggregate_mct_storage_and_forced_options() {
+fn full_region_decodes_and_refuses_prepared_engine_options() {
     let fixture = reversible_mct_region_fixture();
     let source = codestream::source::InstrumentedSource::new(codestream::source::SliceSource::new(
         &fixture.tnsot_zero,
@@ -398,59 +396,18 @@ fn full_region_preflights_aggregate_mct_storage_and_forced_options() {
         .unwrap()
     };
     assert_eq!(output, fixture.planes[0]);
-    assert!(
-        timings.full_synthesis_request_admitted_bytes
-            > (sample_count as u64) * (3 * std::mem::size_of::<i32>() as u64 + 1)
-    );
-    assert_eq!(
-        timings.full_synthesis_request_admitted_bytes,
-        timings.full_synthesis_admitted_bytes
-    );
-    assert!(timings.full_synthesis_admitted_bytes >= timings.full_synthesis_estimated_bytes);
-    assert_eq!(timings.full_intermediate_output_bytes, sample_count as u64);
-    assert!(timings.full_coefficient_plane_capacity >= sample_count as u64);
-    assert!(timings.full_transform_scratch_capacity > 0);
-    assert!(timings.peak_scratch_bytes >= timings.full_synthesis_request_admitted_bytes);
-    assert_eq!(
-        timings.full_synthesis_backend,
-        Some(codestream::FullSynthesisBackend::LegacyScalar)
-    );
+    assert_eq!(timings.output_samples, sample_count as u64);
+    assert_eq!(timings.caller_output_bytes, sample_count as u64);
 
+    // The prepared engine's own execution options do not apply to the
+    // general Part 1 path: each is refused before any source read, and the
+    // caller's plane is left unchanged.
     let metrics_before_rejection = source.metrics();
-    let mut limited = vec![0x6d_u8; sample_count];
-    let before = limited.clone();
-    let error = {
-        let plane = PlaneMut::new(
-            &mut limited,
-            fixture.width,
-            fixture.height,
-            fixture.width as usize,
-            SampleFormat::U8,
-        )
-        .unwrap();
-        let mut planes = [plane];
-        let mut target = ImageViewMut::Planar {
-            info: prepared.info(),
-            planes: &mut planes,
-        };
-        execute_prepared_part1_decode_into_with_workspace(
-            &prepared,
-            &mut target,
-            &mut Part1DecodeWorkspace::new(),
-            codestream::PreparedPart1ExecutionOptions {
-                instrumentation: codestream::DecodeInstrumentation::WorkCounters,
-                parallelism: codestream::DecodeExecutionParallelism::Serial,
-                retained_memory_limit: Some(timings.full_synthesis_request_admitted_bytes - 1),
-                ..codestream::PreparedPart1ExecutionOptions::default()
-            },
-        )
-        .unwrap_err()
-    };
-    assert!(format!("{error:?}").contains("retained-memory limit"));
-    assert_eq!(limited, before);
-    assert_eq!(source.metrics(), metrics_before_rejection);
-
     for forced in [
+        codestream::PreparedPart1ExecutionOptions {
+            retained_memory_limit: Some(1 << 30),
+            ..codestream::PreparedPart1ExecutionOptions::default()
+        },
         codestream::PreparedPart1ExecutionOptions {
             full_synthesis_backend: Some(codestream::FullSynthesisBackend::LegacyScalar),
             ..codestream::PreparedPart1ExecutionOptions::default()

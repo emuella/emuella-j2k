@@ -129,11 +129,22 @@ dropped, and storage that would exceed it is freed. `retained_bytes`
 reports what is kept and `release_retained` frees it. Nothing kept changes a
 decoded sample, an error or the bytes a request reads.
 
+A decode can take its coefficient planes and per-thread scratch from a
+caller's `GeneralPart1Storage`, named by `GeneralPart1Control`'s `storage`,
+which keeps them within the same 64 MiB bound and keeps no plan. A
+`SourceDecoder` decode given one uses it in place of its own storage and
+still uses and keeps its tile plans. `Part1DecodeWorkspace` holds one:
+`execute_prepared_part1_decode` uses it for every prepared request, a source
+index's included, and `decode_partial_into_with_workspace` for the requests
+this path serves. The workspace's capacity accessors, and the C ABI's
+workspace fields, report the largest plane and scratch it keeps.
+
 `SourceDecoder`'s `_with_work` methods also return each request's
-`Part1DecodeWork`, counted as the prepared engine counts it: decoded
-code-blocks and their coefficients, and the coefficients, values, lifting
-updates and output samples of each whole or windowed synthesis. Tests
-assert equal counts wherever the prepared engine also decodes a request.
+`Part1DecodeWork`: decoded code-blocks and their coefficients, and the
+coefficients, values, lifting updates and output samples of each whole or
+windowed synthesis. The prepared items decode on this path, and
+`execute_prepared_part1_decode` reports the same counts for the same
+request.
 The counts depend only on the request, not on the thread budget or on what
 was kept.
 
@@ -351,7 +362,8 @@ naming `plane.sample_format` when a selected component differs.
 - Each component plane is bounded to 64 Mi samples, as for profile routes.
 - One request is bounded to 256 Mi decoded samples across the components it
   must reconstruct, which keeps the 32-bit coefficient planes at or below
-  1 GiB. A windowed synthesis, below, adds at most an eighth of that, plus
+  1 GiB. A tile-component's plane spans its retained resolution, so a
+  reduced request holds no coefficient of the resolutions it discards. A windowed synthesis, below, adds at most half of that, plus
   one code-block's samples per thread.
   When any of those components is above 16 bits, every one counts twice,
   since a tile with a wide 9-7 component reconstructs all of its 9-7
@@ -408,7 +420,7 @@ naming `plane.sample_format` when a selected component differs.
   as a tile, synthesise whole. The decode still holds each needed
   tile-component's whole coefficient plane while it synthesises a window,
   so a tile-component synthesises windowed only when the window's band copy
-  and workspace fit within an eighth of that plane, or within the 4096
+  and workspace fit within half of that plane, or within the 4096
   samples of one largest code-block where that is more. Otherwise it
   synthesises whole. Each worker reuses its window storage for the next
   windowed tile-component of the same sample type; reversible (`i32`) and
@@ -416,8 +428,8 @@ naming `plane.sample_format` when a selected component differs.
   grows to the most any window has needed of it, so the worker releases a
   sample type's storage after a synthesis that leaves it holding more than
   the largest window it has synthesised, of either type, needs. Between
-  windows, windowing therefore keeps, for each sample type, at most an
-  eighth of the largest plane a worker synthesised windowed, or one
+  windows, windowing therefore keeps, for each sample type, at most
+  half of the largest plane a worker synthesised windowed, or one
   code-block's samples where that is more, per thread: at most twice that
   for a thread that has synthesised windows of both types, as a decode of
   reversible and irreversible components can. A synthesis holds at most one
@@ -511,12 +523,15 @@ naming `plane.sample_format` when a selected component differs.
 | P3.2 (route consolidation) | `SourceDecoder` keeps tile plans and decode storage across requests within a bound, reports each request's `Part1DecodeWork`, and is tested to read and validate every packet of the tiles a region reduction needs and no other tile |
 | P3.4 (route consolidation) | HT cleanup passes decoded by the native cleanup kernel where its result is certainly the project-authored pass's, which decodes the rest; outputs and refusals unchanged |
 | P3.3 (route consolidation) | Caller-owned output written straight from each tile's samples into the caller's rows once every needed tile has decoded, without an owned image or a second copy; kept window storage bounded, for each sample type, by the largest window synthesised |
+| P4.6 (route consolidation) | The prepared Part 1 family decoded on this path: the selective partial and discard forms, the planar whole-image `decode_into`, the prepared items and the C ABI decoders, with their public items kept; the bounded sYCC rendered partial renders a window of this path's decode; windowed synthesis applies while window storage is at most half of the plane |
 
 These stages are the component path. Rendered output, including JP2 and JPH
 presentation of HTJ2K codestreams, comes from the
 [general presentation](jp2-presentation.md#general-presentation), which
-presents the components this path decodes; rendered partial requests stay
-refused.
+presents the components this path decodes. Rendered partial requests stay
+refused, apart from the
+[bounded sYCC rendered partial](architecture.md#bounded-sycc-rendered-partial-projection),
+which renders a window of this path's decode.
 
 ## Testing
 
@@ -665,7 +680,7 @@ of the image-area decode, and a test-only counter confirms that each case
 synthesises some tile-component windowed, and that whole-image and
 whole-tile requests, odd origins, reversible components above 16 bits and
 `f64` tiles synthesise none. Another test checks that a region near the
-whole tile-component, whose window storage exceeds an eighth of its plane,
+whole tile-component, whose window storage exceeds half of its plane,
 synthesises whole while a small region synthesises windowed, and in tests
 every windowed synthesis asserts that the storage it held stays within the
 estimate it was admitted by when it started from no storage, and that the

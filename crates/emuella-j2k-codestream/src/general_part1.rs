@@ -81,7 +81,7 @@ pub const MAX_GENERAL_PART1_TILE_COMPONENTS: u64 = 1 << 22;
 /// Each image-component plane is separately bounded by the native Part 1
 /// limit of 64 Mi samples. This aggregate bound keeps the 32-bit
 /// coefficient planes of the reconstruction at or below 1 GiB. A windowed
-/// synthesis adds at most an eighth of the plane it synthesises, or the
+/// synthesis adds at most half of the plane it synthesises, or the
 /// samples of one largest code-block where that is more, and releases them
 /// before the next. When any component the request reconstructs is above
 /// 16 bits, every one of them counts twice: a tile with a wide irreversible
@@ -364,6 +364,91 @@ pub struct GeneralPart1Control<'a> {
     /// code-block's scratch or two synthesis lines, so threads do not raise
     /// the decode's memory bound.
     pub threads: usize,
+    /// Where the decode takes its coefficient planes and code-block and
+    /// synthesis scratch from, and returns them to for the next decode: for
+    /// a codestream in memory, which keeps nothing of its own, or a source
+    /// opened for one request. A [`GeneralPart1Source`] decode given storage
+    /// uses it in place of the source's own storage, and still uses and
+    /// keeps the source's tile plans. Kept storage is cleared before each
+    /// use, so the output does not depend on it.
+    pub storage: Option<&'a GeneralPart1Storage>,
+}
+
+/// Decode storage a caller keeps between general Part 1 decodes, through
+/// [`GeneralPart1Control::storage`]: coefficient planes and per-thread
+/// code-block and synthesis scratch, at most
+/// [`GENERAL_PART1_RETAINED_WORKSPACE_BYTES`] counted by capacity. It keeps
+/// no plan, so it may serve decodes of different codestreams. Without the
+/// `std` feature it keeps nothing.
+pub struct GeneralPart1Storage(SourceReuse);
+
+impl Default for GeneralPart1Storage {
+    fn default() -> Self {
+        Self(SourceReuse::storage_only())
+    }
+}
+
+impl core::fmt::Debug for GeneralPart1Storage {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("GeneralPart1Storage")
+            .field("retained_bytes", &self.retained_bytes())
+            .finish()
+    }
+}
+
+impl GeneralPart1Storage {
+    /// Capacity-based bytes of the storage kept. Storage a running decode
+    /// has taken is not counted.
+    pub fn retained_bytes(&self) -> u64 {
+        self.0.retained_bytes().1
+    }
+
+    /// Release all kept storage.
+    pub fn release(&self) {
+        self.0.release();
+    }
+
+    /// The largest code-block coefficient scratch kept, in coefficient
+    /// slots, as [`Part1ComponentDecodeWorkspace::coefficient_capacity`]
+    /// reports for each kept thread workspace.
+    pub fn coefficient_capacity(&self) -> usize {
+        self.0
+            .kept_workspaces(Part1ComponentDecodeWorkspace::coefficient_capacity)
+    }
+
+    /// The largest fragmented code-block segment scratch kept, in bytes.
+    pub fn segment_capacity(&self) -> usize {
+        self.0
+            .kept_workspaces(Part1ComponentDecodeWorkspace::segment_capacity)
+    }
+
+    /// The largest transform line scratch kept, in samples.
+    pub fn transform_capacity(&self) -> usize {
+        self.0
+            .kept_workspaces(Part1ComponentDecodeWorkspace::transform_capacity)
+    }
+
+    /// The largest coefficient plane kept, in samples of any sample type,
+    /// or the largest a kept thread workspace holds.
+    pub fn full_coefficient_plane_capacity(&self) -> usize {
+        self.0.largest_kept_plane().max(
+            self.0
+                .kept_workspaces(Part1ComponentDecodeWorkspace::full_coefficient_plane_capacity),
+        )
+    }
+
+    /// The largest whole-synthesis scratch kept, in samples.
+    pub fn full_transform_scratch_capacity(&self) -> usize {
+        self.0
+            .kept_workspaces(Part1ComponentDecodeWorkspace::full_transform_scratch_capacity)
+    }
+
+    /// The thread workspaces kept beyond the one the calling thread takes,
+    /// that is, those a later decode's other threads take.
+    pub fn parallel_worker_capacity(&self) -> usize {
+        self.0.kept_workspace_count().saturating_sub(1)
+    }
 }
 
 impl<'a> GeneralPart1Control<'a> {
@@ -378,6 +463,13 @@ impl<'a> GeneralPart1Control<'a> {
     #[must_use]
     pub fn with_threads(mut self, threads: usize) -> Self {
         self.threads = threads;
+        self
+    }
+
+    /// Returns this control with `storage` set.
+    #[must_use]
+    pub fn with_storage(mut self, storage: &'a GeneralPart1Storage) -> Self {
+        self.storage = Some(storage);
         self
     }
 }
@@ -560,8 +652,22 @@ pub fn decode_general_part1_controlled(
     request: GeneralPart1Request<'_>,
     control: GeneralPart1Control<'_>,
 ) -> Result<Option<DecodedImage>> {
+    Ok(
+        decode_general_part1_controlled_with_work(input, codestream, admission, request, control)?
+            .map(|(image, _)| image),
+    )
+}
+
+/// [`decode_general_part1_controlled`], with the decode's work.
+pub fn decode_general_part1_controlled_with_work(
+    input: &[u8],
+    codestream: &Codestream,
+    admission: &GeneralPart1Admission,
+    request: GeneralPart1Request<'_>,
+    control: GeneralPart1Control<'_>,
+) -> Result<Option<(DecodedImage, GeneralPart1Work)>> {
     check_admission_owner(input, codestream, admission)?;
-    Ok(decode_admitted_controlled(
+    decode_admitted_controlled(
         input,
         codestream,
         &admission.tiles,
@@ -569,8 +675,7 @@ pub fn decode_general_part1_controlled(
         TilePayloads::Input,
         control,
         None,
-    )?
-    .map(|(image, _)| image))
+    )
 }
 
 /// [`decode_admitted`] under `control`, reporting a stop as `Ok(None)`,
@@ -587,6 +692,7 @@ pub(crate) fn decode_admitted_controlled(
     reuse: Option<&SourceReuse>,
 ) -> Result<Option<(DecodedImage, GeneralPart1Work)>> {
     let stop = Stop::new(control.stop);
+    let storage = control.storage.map(|storage| &storage.0).or(reuse);
     match decode_admitted_with_work(
         input,
         codestream,
@@ -595,7 +701,10 @@ pub(crate) fn decode_admitted_controlled(
         payloads,
         &stop,
         control.threads,
-        reuse,
+        TileReuse {
+            plans: reuse,
+            storage,
+        },
     ) {
         Ok(image) => Ok(Some(image)),
         Err(_) if stop.observed() => Ok(None),
@@ -704,6 +813,7 @@ pub(crate) fn decode_admitted_controlled_into(
     target: GeneralPart1Target<'_, '_>,
 ) -> Result<GeneralPart1Written> {
     let stop = Stop::new(control.stop);
+    let storage = control.storage.map(|storage| &storage.0).or(reuse);
     let resolved = resolve_bounded_request(codestream, tiles, request)?;
     let Some(rows) = TargetRows::new(&codestream.siz, &resolved, target)? else {
         return Ok(GeneralPart1Written::Mismatched);
@@ -726,7 +836,10 @@ pub(crate) fn decode_admitted_controlled_into(
         selected: &resolved.selected,
         request,
         region: resolved.region,
-        reuse,
+        reuse: TileReuse {
+            plans: reuse,
+            storage,
+        },
     };
     match tile_decode.run(&resolved.needed, control.threads, keep) {
         Ok(()) => {}
@@ -1874,7 +1987,14 @@ fn decode_admitted(
     threads: usize,
 ) -> Result<DecodedImage> {
     decode_admitted_with_work(
-        input, codestream, tiles, request, payloads, stop, threads, None,
+        input,
+        codestream,
+        tiles,
+        request,
+        payloads,
+        stop,
+        threads,
+        TileReuse::default(),
     )
     .map(|(image, _)| image)
 }
@@ -1888,7 +2008,7 @@ fn decode_admitted_with_work(
     payloads: TilePayloads<'_>,
     stop: &Stop<'_>,
     threads: usize,
-    reuse: Option<&SourceReuse>,
+    reuse: TileReuse<'_>,
 ) -> Result<(DecodedImage, GeneralPart1Work)> {
     let siz = &codestream.siz;
     let discard_levels = request.discard_levels;
@@ -2464,7 +2584,16 @@ struct TileDecode<'a> {
     selected: &'a [u16],
     request: GeneralPart1Request<'a>,
     region: ReferenceGridRect,
-    reuse: Option<&'a SourceReuse>,
+    reuse: TileReuse<'a>,
+}
+
+/// What a request's tiles keep between requests: tile plans in `plans`,
+/// and coefficient planes and thread workspaces in `storage`. They differ
+/// when a caller's [`GeneralPart1Storage`] replaces a source's own storage.
+#[derive(Clone, Copy, Default)]
+struct TileReuse<'a> {
+    plans: Option<&'a SourceReuse>,
+    storage: Option<&'a SourceReuse>,
 }
 
 /// One tile's samples, by component, and the work of decoding them.
@@ -2687,8 +2816,9 @@ impl SourceTilePayload {
 /// for this request's layers and components takes its coding styles,
 /// topologies and code-block contributions from that plan; it still reads
 /// the tile's whole payload, as a decode without the plan does, and decodes
-/// from those bytes. Any other tile parses its packets and, given `reuse`,
-/// keeps the result as its plan.
+/// from those bytes. Any other tile parses its packets and, given `reuse`'s
+/// plans, keeps the result as its plan. Planes and thread workspaces come
+/// from and return to `reuse`'s storage.
 #[allow(clippy::too_many_arguments)]
 fn decode_tile(
     scope: &CodestreamPacketScope<'_>,
@@ -2699,19 +2829,23 @@ fn decode_tile(
     selected: &[u16],
     request: GeneralPart1Request<'_>,
     region: ReferenceGridRect,
-    reuse: Option<&SourceReuse>,
+    reuse: TileReuse<'_>,
 ) -> Result<TileSamples> {
+    let TileReuse {
+        plans,
+        storage: reuse,
+    } = reuse;
     let siz = &scope.codestream.siz;
     let component_transform = tile.component_transform && !request.before_component_transform;
     let decode_set = decode_set(selected, component_transform);
-    let key = reuse.map(|_| PlanKey {
+    let key = plans.map(|_| PlanKey {
         tile: tile.rect.tile_index,
         max_layers: request.max_layers,
         decode_set: decode_set.clone(),
     });
-    let kept = reuse
+    let kept = plans
         .zip(key.as_ref())
-        .and_then(|(reuse, key)| reuse.plan(key));
+        .and_then(|(plans, key)| plans.plan(key));
     let header = match &kept {
         Some(_) => None,
         None => Some((
@@ -2844,8 +2978,8 @@ fn decode_tile(
                 contributions: parsed.contributions,
                 undecided_mixed: parsed.undecided_mixed,
             });
-            if let Some((reuse, key)) = reuse.zip(key) {
-                reuse.keep_plan(key, Arc::clone(&plan));
+            if let Some((plans, key)) = plans.zip(key) {
+                plans.keep_plan(key, Arc::clone(&plan));
             }
             plan
         }
@@ -3261,20 +3395,21 @@ impl ComponentGeometry<'_> {
     }
 
     /// One plane per slot whose wavelet transform is `transform`; the other
-    /// slots get an empty plane.
+    /// slots get an empty plane. A plane spans the slot's retained
+    /// resolution, [`Self::plane_extent`], at row stride
+    /// [`Self::slot_stride`].
     fn allocate<T: Pooled>(&self, zero: T, transform: WaveletTransform) -> Result<Vec<Vec<T>>> {
-        self.topologies
+        self.styles
             .iter()
-            .zip(self.styles)
-            .map(|(topology, style)| {
+            .enumerate()
+            .map(|(slot, style)| {
                 if style.transform != transform {
                     return Ok(Vec::new());
                 }
+                let (width, height) = self.plane_extent(slot)?;
                 let len = usize::try_from(
-                    topology
-                        .tile_component
-                        .width()
-                        .checked_mul(topology.tile_component.height())
+                    width
+                        .checked_mul(height)
                         .ok_or(CodestreamError::SizeOverflow)?,
                 )
                 .map_err(|_| CodestreamError::SizeOverflow)?;
@@ -3436,7 +3571,29 @@ impl ComponentGeometry<'_> {
     }
 
     fn slot_stride(&self, slot: usize) -> Option<usize> {
-        usize::try_from(self.topologies.get(slot)?.tile_component.width()).ok()
+        usize::try_from(self.plane_extent(slot).ok()?.0).ok()
+    }
+
+    /// The width and height of the slot's coefficient plane: those of its
+    /// retained resolution. In the Mallat layout every band of the retained
+    /// resolutions lies in that top-left part of the tile-component's
+    /// plane, at the same place, so a reduced request holds no coefficient
+    /// of the discarded resolutions.
+    fn plane_extent(&self, slot: usize) -> Result<(u64, u64)> {
+        let topology = self
+            .topologies
+            .get(slot)
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let bounds = if self.discard_levels == 0 {
+            topology.tile_component
+        } else {
+            topology
+                .resolutions
+                .get(usize::from(self.retained_resolution(slot)?))
+                .ok_or(CodestreamError::SizeOverflow)?
+                .bounds
+        };
+        Ok((bounds.width(), bounds.height()))
     }
 
     /// Whether the slot's component is above 16 bits.
@@ -4314,18 +4471,18 @@ fn synthesise_window<T: Pooled>(
 
 /// Fraction of a slot's coefficient plane, as a divisor, that window storage
 /// may add beside it.
-const WINDOW_STORAGE_DIVISOR: usize = 8;
+const WINDOW_STORAGE_DIVISOR: usize = 2;
 
 /// Samples that window storage may always use, however small the plane:
-/// those of one largest code-block. Where an eighth of the plane is
+/// those of one largest code-block. Where half of the plane is
 /// less, a windowed synthesis may add up to this many samples beside the
 /// plane, reused by the next windowed tile-component of the thread, so
 /// windowing adds at most one code-block's samples per thread beyond its
-/// eighth of the planes.
+/// half of the planes.
 const WINDOW_STORAGE_FLOOR: u64 = 1 << 12;
 
 /// The most samples a bounded synthesis may hold beside a coefficient plane
-/// of `plane_samples` samples: an eighth of the plane, or
+/// of `plane_samples` samples: half of the plane, or
 /// [`WINDOW_STORAGE_FLOOR`] where that is larger. The whole plane stays
 /// allocated while the window synthesises, so this bounds what windowing adds
 /// to a decode's working set.
@@ -7995,13 +8152,13 @@ mod tests {
     }
 
     /// A tile-component synthesises windowed only when the window's storage
-    /// fits within an eighth of its coefficient plane, or within one largest
+    /// fits within half of its coefficient plane, or within one largest
     /// code-block, so a region near the whole tile-component synthesises
     /// whole, and both return crops of the image-area decode.
     #[test]
     fn windowed_synthesis_stays_whole_where_its_storage_exceeds_the_allowance() {
         assert_eq!(window_storage_allowance(0), WINDOW_STORAGE_FLOOR);
-        assert_eq!(window_storage_allowance(80_007), 10_000);
+        assert_eq!(window_storage_allowance(80_007), 40_003);
         let mut spec = SyntheticSpec::new(256, 256);
         spec.decomposition_levels = 3;
         for irreversible in [false, true] {

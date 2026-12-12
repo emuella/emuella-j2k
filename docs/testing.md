@@ -1511,36 +1511,33 @@ for R4. The fixtures include the structure of Part 4 point P0.09 with
 synthetic samples, the rendered sYCC fixtures, multi-tile, damaged
 multi-tile, subsampled, offset, layered and reversible-MCT inputs, and the
 requests include whole-image, region, tile, reduced, layer-limited and
-window-sequence requests. Each test asserts every difference exactly.
+window-sequence requests. Caller-owned output is written into padded storage
+filled with a sentinel: the padding must still hold it after every write,
+and a failed write must leave the whole storage holding it. Each test
+asserts every difference exactly.
+
+The family now decodes on the general path, so each route serves every
+request the general path serves, with equal samples, caller-owned output and
+work counters, with and without the `parallel` feature (#243). Its earlier
+refusals of requests the general path serves are gone (decision 10, additive
+success, with decisions 12 and 13 for layer-limited reversible-MCT and
+damaged multi-tile requests; see
+[retired bounded routes](decoding-profiles.md#retired-bounded-routes)). A
+request that `decode_partial` still reports as `part1-selective` is one of
+R11's region-selected forms, which stay until R11 retires.
 
 | Route | Samples | Difference | Cover |
 |---|---|---|---|
-| R20 | equal | one uncovered colour-model difference (below); refusals of layer-limited reversible-MCT regions; offset-origin multi-tile refusals of the partial items | decision 12; decision 10, additive success |
-| R12 | equal | refusals, where the general path serves, of layer-limited reversible-MCT requests, offset-origin multi-tile requests and `decode_component_info` on several fixtures | decision 10, additive success; the MCT refusals are the whole-image counterpart of decision 12 |
-| R23 | equal | uncovered colour-model differences (below); requests the items decline and the general path serves | decision 10, additive success |
-| C ABI decoder | equal | reduced and layer-limited reversible-MCT region requests refused where the general path serves | decision 10, additive success |
-| R4 | equal on all 384 window and layout cases | its codestream-domain, reduced and irreversible refusals, where the general presentation renders the irreversible image | decision 10, additive success |
+| R20 | equal | a one-component region of the native multi-tile greyscale profile is described as `Grayscale`, where the general path gives `Unknown` | decision 19 (Q6) |
+| R12 | equal | none | none needed |
+| R23 | equal | the Q6 description through `prepare_part1_decode`; the source-backed items describe colour model `Unknown` on exactly the 18 fixtures the test names, where the general path gives `Grayscale` or `RGB` | decision 19 (Q5 and Q6) |
+| C ABI decoder | equal | none; the C ABI publishes no colour model | none needed |
+| R4 | equal on all 384 window and layout cases | its codestream-domain, reduced and irreversible refusals, where the general presentation renders the irreversible image | R4's admission is kept; decision 10 |
 
-Two description differences are covered by no settled decision, so their
-routes are held for the owner:
-
-- `prepare_part1_decode_from_source` and `Part1SourceIndex::prepare`, and so
-  the C ABI decoder, describe every image with colour model `Unknown`, where
-  the general path gives `Grayscale` or `RGB`. The C ABI publishes no colour
-  model.
-- On the native multi-tile fixture, a one-component region request is
-  described as `Grayscale` by R20, `decode_partial_info` and
-  `prepare_part1_decode`, and as `Unknown` by the general path.
-
-On damaged multi-tile input, `decode_partial_component_info` refuses with
-`TruncatedInput` where the general path describes the request; the general
-path validates only the packets it reads (decision 13), which is additive
-success under decision 10. Work counters differ in three ways that decision 9
-leaves to the counter rerouting of increment 3 and issue #243: the route
-windows a tile-component that the general path synthesises whole, the reverse,
-or the route decodes more code blocks. The comparison of counters is skipped
-under the `parallel` feature, where the engines count synthesis differently
-(#243).
+R4 keeps its admission and renders each window from the general Part 1 path
+and the general presentation's sample and hold and sYCC conversion. Its
+windows include every window of two 5 by 3 files, so chroma at every odd and
+even window edge is compared.
 
 The realistic-input probe reads the RarePlanes streams and P0.09 from the
 local approved artefact store into memory, writes nothing and prints one JSON
@@ -1617,11 +1614,10 @@ difference exactly.
 | `decode_partial_into` | equal | refusals of layer-limited reversible-MCT regions and of the odd-origin input | decision 12; decision 10, additive success |
 | Work counters | not reported | R11 reports none through `decode`, `decode_into`, the C ABI or Python; the owned engine's diagnostic counters equal the general path's in every field wherever they count, with and without the `parallel` feature | decision 9 |
 
-One difference on R11's codestreams is covered by no settled decision, and
-it is not R11's: the prepared engine's native multi-tile form describes a
-one-component region of the multi-tile greyscale profile as `Grayscale`,
-where the general path gives `Unknown`. This is the R20 hold that the
-prepared-family parity records. R11's full decode of the same inputs equals
+One difference on R11's codestreams is not R11's: a one-component region of
+the multi-tile greyscale profile is described as `Grayscale`, where the
+general path gives `Unknown`. This is the description that decision 19 (Q6)
+keeps and the prepared-family parity pins. R11's full decode of the same inputs equals
 the general path's.
 
 The realistic-input probe reads the Mansfield and Tok RarePlanes streams and

@@ -235,6 +235,9 @@ pub(crate) struct SourceReuse {
     plans: std::sync::Mutex<Plans>,
     #[cfg(feature = "std")]
     storage: std::sync::Mutex<Storage>,
+    /// Keeps storage only, never a plan: a [`super::GeneralPart1Storage`]
+    /// serves decodes of different codestreams, whose plans differ.
+    storage_only: bool,
 }
 
 #[cfg(feature = "std")]
@@ -245,8 +248,19 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl SourceReuse {
+    /// Reuse that keeps decode storage but no plan.
+    pub(super) fn storage_only() -> Self {
+        Self {
+            storage_only: true,
+            ..Self::default()
+        }
+    }
+
     /// The kept plan for `key`, if any.
     pub(super) fn plan(&self, key: &PlanKey) -> Option<Arc<TilePlan>> {
+        if self.storage_only {
+            return None;
+        }
         #[cfg(feature = "std")]
         return lock(&self.plans).get(key);
         #[cfg(not(feature = "std"))]
@@ -258,6 +272,9 @@ impl SourceReuse {
 
     /// Keep `plan` for `key` within [`GENERAL_PART1_RETAINED_PLAN_BYTES`].
     pub(super) fn keep_plan(&self, key: PlanKey, plan: Arc<TilePlan>) {
+        if self.storage_only {
+            return;
+        }
         #[cfg(feature = "std")]
         lock(&self.plans).keep(key, plan);
         #[cfg(not(feature = "std"))]
@@ -330,6 +347,50 @@ impl SourceReuse {
         }
         #[cfg(not(feature = "std"))]
         let _ = workspace;
+    }
+
+    /// The largest of `capacity` over the kept thread workspaces.
+    pub(super) fn kept_workspaces(
+        &self,
+        capacity: impl Fn(&Part1ComponentDecodeWorkspace) -> usize,
+    ) -> usize {
+        #[cfg(feature = "std")]
+        return lock(&self.storage)
+            .workspaces
+            .iter()
+            .map(capacity)
+            .max()
+            .unwrap_or(0);
+        #[cfg(not(feature = "std"))]
+        {
+            let _ = capacity;
+            0
+        }
+    }
+
+    /// The number of kept thread workspaces.
+    pub(super) fn kept_workspace_count(&self) -> usize {
+        #[cfg(feature = "std")]
+        return lock(&self.storage).workspaces.len();
+        #[cfg(not(feature = "std"))]
+        0
+    }
+
+    /// The largest kept coefficient plane, in samples.
+    pub(super) fn largest_kept_plane(&self) -> usize {
+        #[cfg(feature = "std")]
+        {
+            let storage = lock(&self.storage);
+            let largest =
+                |capacities: &mut dyn Iterator<Item = usize>| capacities.max().unwrap_or(0);
+            largest(&mut storage.reversible.iter().map(Vec::capacity))
+                .max(largest(&mut storage.irreversible.iter().map(Vec::capacity)))
+                .max(largest(
+                    &mut storage.wide_irreversible.iter().map(Vec::capacity),
+                ))
+        }
+        #[cfg(not(feature = "std"))]
+        0
     }
 
     /// Bytes of kept plans and of kept storage.

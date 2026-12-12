@@ -179,7 +179,8 @@ pub struct EmuellaJ2kDecodeWorkV0 {
     pub struct_size: usize,
     pub abi_version: u32,
     pub reserved: u32,
-    /// Exactly one preparation per successful call; plans are not cached.
+    /// Exactly one preparation per successful call. An indexed decoder keeps
+    /// bounded tile plans between calls; a plain decoder keeps none.
     pub preparation_count: u64,
     pub code_blocks_decoded: u64,
     pub tier1_coefficients: u64,
@@ -3653,12 +3654,25 @@ unsafe { decoder(&mut source) };
                 assert_eq!(work.output_allocation_bytes, 105);
                 assert_eq!(work.output_allocation_count, 3);
                 assert!(work.output_capacity_bytes >= 105);
+                // The workspace keeps the general path's coefficient planes
+                // and code-block scratch, and reports their capacities.
+                assert!(work.full_coefficient_plane_capacity >= 35);
+                assert!(work.coefficient_capacity > 0);
+                assert!(work.workspace_retained_heap_bytes > 0);
                 if repetition == 0 {
                     combined = work;
                 } else {
+                    // The second call reuses what the first kept. When the
+                    // core's `parallel` feature is enabled it may run on more
+                    // threads than the first, whose thread workspaces the
+                    // workspace then also keeps.
+                    assert!(
+                        work.workspace_retained_heap_bytes
+                            >= combined.workspace_retained_heap_bytes
+                    );
                     assert_eq!(
-                        work.workspace_retained_heap_bytes,
-                        combined.workspace_retained_heap_bytes
+                        work.full_coefficient_plane_capacity,
+                        combined.full_coefficient_plane_capacity
                     );
                     assert_eq!(work.code_blocks_decoded, combined.code_blocks_decoded);
                 }
@@ -6022,6 +6036,15 @@ unsafe { decoder(&mut source) };
                                     .findings
                                     .push(format!("{place}: work differs from R23"));
                             }
+                            // The workspace keeps the decode's coefficient
+                            // planes, and its capacities report them.
+                            if work.full_coefficient_plane_capacity == 0
+                                || work.workspace_retained_heap_bytes == 0
+                            {
+                                survey
+                                    .findings
+                                    .push(format!("{place}: no retained coefficient plane"));
+                            }
                             emuella_j2k_image_destroy(image);
                         }
                         (false, Err(_)) => assert!(image.is_null()),
@@ -6090,17 +6113,10 @@ unsafe { decoder(&mut source) };
             served += survey.served.iter().sum::<usize>();
             findings.extend(survey.findings);
         }
-        // Decision 10, additive success: the C ABI decoder refuses reduced
-        // and layer-limited requests of the reversible component transform
-        // region profile, which the general path serves.
-        let expected = ["reduced", "reduced-region", "layer-limited"]
-            .into_iter()
-            .flat_map(|label| {
-                ABI_DECODERS.map(|kind| format!("rct-region {label} {kind}: refuses"))
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(findings, expected);
-        assert_eq!(served, 50);
+        // The C ABI decoders take the general path: every request it serves
+        // they serve with the same samples, and every refusal is shared.
+        assert_eq!(findings, Vec::<String>::new());
+        assert_eq!(served, 56);
     }
 
     /// The C ABI decoder's part of the local, read-only realistic-input

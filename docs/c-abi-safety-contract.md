@@ -80,9 +80,10 @@ allocations and allocator metadata.
 Workspace fields report retained capacities after the call, including earlier
 reuse, rather than allocation counts or growth. Consumer callbacks own source
 byte attribution. A reused decoder preserves source identity and a reused
-workspace retains scratch. The explicit indexed constructor also retains
-validated header and tile-part metadata; selected packet plans are rebuilt for
-each request in both constructor modes. Observations are local to
+workspace retains the general Part 1 path's coefficient planes and scratch,
+which its fields report. The explicit indexed constructor also retains
+validated header and tile-part metadata and bounded tile plans, which later
+requests reuse; the plain decoder rebuilds them for each request. Observations are local to
 one execution and do not use shared counter deltas that concurrent calls could
 contaminate. Disabled collection returns `UNSUPPORTED` from the work accessor
 without changing the caller's output descriptor.

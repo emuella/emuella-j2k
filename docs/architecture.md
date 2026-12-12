@@ -606,13 +606,14 @@ limit, and the codestream must use reversible 5/3 coding and the existing
 direct selective codestream profile; irreversible 9/7 requests fail closed.
 The APIs never select compatibility or full-image-decode-and-crop fallback.
 
-For a requested half-open rectangle, the selective source rectangle starts at
-the preceding even x and y coordinates and ends at the requested right and
-bottom edges. This retains the co-sited chroma needed by odd starts. The
-prepared codestream plan reconstructs only that source rectangle into owned
-native staging, then the projector selects chroma from the absolute output
-coordinate and crops surplus luma. Caller-owned publication occurs only after
-reconstruction and projection both succeed. Rendered descriptors have no
+For a requested half-open rectangle, the general Part 1 path decodes the
+reference-grid area from the preceding even x and y coordinates to the
+requested right and bottom edges into owned native staging. This retains the
+co-sited chroma needed by odd starts. The general presentation's sample and
+hold and sYCC conversion then render the window from the absolute output
+coordinates and crop surplus luma, so that the window equals the same window
+of the general presentation of the whole image. Caller-owned publication
+occurs only after reconstruction and projection both succeed. Rendered descriptors have no
 source-component identity; their origin is the absolute requested x and y,
 their separation is one, and their dimensions are the requested dimensions.
 
