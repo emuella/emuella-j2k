@@ -129,6 +129,7 @@ impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ContainerInfo
 #[non_exhaustive] pub struct emuella_j2k::DecodeLimits
 pub emuella_j2k::DecodeLimits::max_output_samples: u64
 pub emuella_j2k::DecodeLimits::max_threads: usize
+emuella_j2k::DecodeLimits: private fields
 impl core::clone::Clone for emuella_j2k::DecodeLimits
 impl core::cmp::Eq for emuella_j2k::DecodeLimits
 impl core::cmp::PartialEq for emuella_j2k::DecodeLimits
@@ -142,6 +143,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DecodeLimits
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::DecodeLimits
 pub const emuella_j2k::DecodeLimits::BUILT_IN_MAX_OUTPUT_SAMPLES: u64 = _
 pub const emuella_j2k::DecodeLimits::BUILT_IN_MAX_THREADS: usize = 64
+pub fn emuella_j2k::DecodeLimits::decode_threads(&self) -> usize
 pub fn emuella_j2k::DecodeLimits::with_max_output_samples(self, max_output_samples: u64) -> Self
 pub fn emuella_j2k::DecodeLimits::with_max_threads(self, max_threads: usize) -> Self
 pub enum emuella_j2k::DecodeMode

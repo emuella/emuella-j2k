@@ -248,8 +248,10 @@ pub struct EmuellaJ2kGeneralDecodeRequestV0 {
     /// Zero-based SIZ tile-grid position for `EMUELLA_J2K_WINDOW_TILE`.
     pub tile_x: u32,
     pub tile_y: u32,
-    /// Zero decodes on the calling thread; otherwise the most threads one
-    /// decode may use, counting the calling thread. Output does not change.
+    /// Zero keeps the facade's default thread budget, one thread unless the
+    /// library is built with the facade's `parallel` feature, which makes it
+    /// rayon's current pool size; otherwise the most threads one decode may
+    /// use, counting the calling thread. Output does not change.
     pub max_threads: u32,
     pub reserved_word: u32,
     /// Zero keeps the built-in output-sample budget; otherwise the budget for
@@ -2180,8 +2182,8 @@ pub unsafe extern "C" fn emuella_j2k_general_decoder_describe(
 /// # Safety
 /// `decoder` must be null or an exact live general decoder from this library,
 /// kept alive for the call. Its creation-time source and callback obligations
-/// still apply, including concurrent callback safety, because a decode with
-/// `max_threads` above one reads the source from several threads. `request`
+/// still apply, including concurrent callback safety, because a decode on
+/// more than one thread reads the source from several threads. `request`
 /// must contain a readable, initialised size/version prefix and, when it
 /// advertises the supported full size, the complete initialised request.
 /// `output` must provide writable storage for one value of its declared type.

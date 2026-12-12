@@ -442,8 +442,10 @@ typedef struct EmuellaJ2kGeneralDecodeRequestV0 {
   uint32_t tile_x;
   uint32_t tile_y;
   /**
-   * Zero decodes on the calling thread; otherwise the most threads one
-   * decode may use, counting the calling thread. Output does not change.
+   * Zero keeps the facade's default thread budget, one thread unless the
+   * library is built with the facade's `parallel` feature, which makes it
+   * rayon's current pool size; otherwise the most threads one decode may
+   * use, counting the calling thread. Output does not change.
    */
   uint32_t max_threads;
   uint32_t reserved_word;
@@ -945,8 +947,8 @@ EmuellaJ2kStatus emuella_j2k_error_unsupported_feature(const struct EmuellaJ2kEr
  * # Safety
  * `decoder` must be null or an exact live general decoder from this library,
  * kept alive for the call. Its creation-time source and callback obligations
- * still apply, including concurrent callback safety, because a decode with
- * `max_threads` above one reads the source from several threads. `request`
+ * still apply, including concurrent callback safety, because a decode on
+ * more than one thread reads the source from several threads. `request`
  * must contain a readable, initialised size/version prefix and, when it
  * advertises the supported full size, the complete initialised request.
  * `output` must provide writable storage for one value of its declared type.
