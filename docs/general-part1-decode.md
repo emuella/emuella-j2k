@@ -351,7 +351,7 @@ naming `plane.sample_format` when a selected component differs.
 - Each component plane is bounded to 64 Mi samples, as for profile routes.
 - One request is bounded to 256 Mi decoded samples across the components it
   must reconstruct, which keeps the 32-bit coefficient planes at or below
-  1 GiB. A windowed synthesis, below, adds at most an eighth of that, plus
+  1 GiB. A windowed synthesis, below, adds at most half of that, plus
   one code-block's samples per thread.
   When any of those components is above 16 bits, every one counts twice,
   since a tile with a wide 9-7 component reconstructs all of its 9-7
@@ -408,7 +408,7 @@ naming `plane.sample_format` when a selected component differs.
   as a tile, synthesise whole. The decode still holds each needed
   tile-component's whole coefficient plane while it synthesises a window,
   so a tile-component synthesises windowed only when the window's band copy
-  and workspace fit within an eighth of that plane, or within the 4096
+  and workspace fit within half of that plane, or within the 4096
   samples of one largest code-block where that is more. Otherwise it
   synthesises whole. Each worker reuses its window storage for the next
   windowed tile-component of the same sample type; reversible (`i32`) and
@@ -416,8 +416,8 @@ naming `plane.sample_format` when a selected component differs.
   grows to the most any window has needed of it, so the worker releases a
   sample type's storage after a synthesis that leaves it holding more than
   the largest window it has synthesised, of either type, needs. Between
-  windows, windowing therefore keeps, for each sample type, at most an
-  eighth of the largest plane a worker synthesised windowed, or one
+  windows, windowing therefore keeps, for each sample type, at most
+  half of the largest plane a worker synthesised windowed, or one
   code-block's samples where that is more, per thread: at most twice that
   for a thread that has synthesised windows of both types, as a decode of
   reversible and irreversible components can. A synthesis holds at most one
@@ -665,7 +665,7 @@ of the image-area decode, and a test-only counter confirms that each case
 synthesises some tile-component windowed, and that whole-image and
 whole-tile requests, odd origins, reversible components above 16 bits and
 `f64` tiles synthesise none. Another test checks that a region near the
-whole tile-component, whose window storage exceeds an eighth of its plane,
+whole tile-component, whose window storage exceeds half of its plane,
 synthesises whole while a small region synthesises windowed, and in tests
 every windowed synthesis asserts that the storage it held stays within the
 estimate it was admitted by when it started from no storage, and that the

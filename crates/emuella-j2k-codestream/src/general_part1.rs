@@ -81,7 +81,7 @@ pub const MAX_GENERAL_PART1_TILE_COMPONENTS: u64 = 1 << 22;
 /// Each image-component plane is separately bounded by the native Part 1
 /// limit of 64 Mi samples. This aggregate bound keeps the 32-bit
 /// coefficient planes of the reconstruction at or below 1 GiB. A windowed
-/// synthesis adds at most an eighth of the plane it synthesises, or the
+/// synthesis adds at most half of the plane it synthesises, or the
 /// samples of one largest code-block where that is more, and releases them
 /// before the next. When any component the request reconstructs is above
 /// 16 bits, every one of them counts twice: a tile with a wide irreversible
@@ -560,8 +560,22 @@ pub fn decode_general_part1_controlled(
     request: GeneralPart1Request<'_>,
     control: GeneralPart1Control<'_>,
 ) -> Result<Option<DecodedImage>> {
+    Ok(
+        decode_general_part1_controlled_with_work(input, codestream, admission, request, control)?
+            .map(|(image, _)| image),
+    )
+}
+
+/// [`decode_general_part1_controlled`], with the decode's work.
+pub fn decode_general_part1_controlled_with_work(
+    input: &[u8],
+    codestream: &Codestream,
+    admission: &GeneralPart1Admission,
+    request: GeneralPart1Request<'_>,
+    control: GeneralPart1Control<'_>,
+) -> Result<Option<(DecodedImage, GeneralPart1Work)>> {
     check_admission_owner(input, codestream, admission)?;
-    Ok(decode_admitted_controlled(
+    decode_admitted_controlled(
         input,
         codestream,
         &admission.tiles,
@@ -569,8 +583,7 @@ pub fn decode_general_part1_controlled(
         TilePayloads::Input,
         control,
         None,
-    )?
-    .map(|(image, _)| image))
+    )
 }
 
 /// [`decode_admitted`] under `control`, reporting a stop as `Ok(None)`,
@@ -4314,18 +4327,18 @@ fn synthesise_window<T: Pooled>(
 
 /// Fraction of a slot's coefficient plane, as a divisor, that window storage
 /// may add beside it.
-const WINDOW_STORAGE_DIVISOR: usize = 8;
+const WINDOW_STORAGE_DIVISOR: usize = 2;
 
 /// Samples that window storage may always use, however small the plane:
-/// those of one largest code-block. Where an eighth of the plane is
+/// those of one largest code-block. Where half of the plane is
 /// less, a windowed synthesis may add up to this many samples beside the
 /// plane, reused by the next windowed tile-component of the thread, so
 /// windowing adds at most one code-block's samples per thread beyond its
-/// eighth of the planes.
+/// half of the planes.
 const WINDOW_STORAGE_FLOOR: u64 = 1 << 12;
 
 /// The most samples a bounded synthesis may hold beside a coefficient plane
-/// of `plane_samples` samples: an eighth of the plane, or
+/// of `plane_samples` samples: half of the plane, or
 /// [`WINDOW_STORAGE_FLOOR`] where that is larger. The whole plane stays
 /// allocated while the window synthesises, so this bounds what windowing adds
 /// to a decode's working set.
@@ -7995,13 +8008,13 @@ mod tests {
     }
 
     /// A tile-component synthesises windowed only when the window's storage
-    /// fits within an eighth of its coefficient plane, or within one largest
+    /// fits within half of its coefficient plane, or within one largest
     /// code-block, so a region near the whole tile-component synthesises
     /// whole, and both return crops of the image-area decode.
     #[test]
     fn windowed_synthesis_stays_whole_where_its_storage_exceeds_the_allowance() {
         assert_eq!(window_storage_allowance(0), WINDOW_STORAGE_FLOOR);
-        assert_eq!(window_storage_allowance(80_007), 10_000);
+        assert_eq!(window_storage_allowance(80_007), 40_003);
         let mut spec = SyntheticSpec::new(256, 256);
         spec.decomposition_levels = 3;
         for irreversible in [false, true] {

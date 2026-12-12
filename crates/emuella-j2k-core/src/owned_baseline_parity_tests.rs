@@ -29,15 +29,8 @@ type Finding = (String, Difference);
 /// `decode_component_info`'s refusal of a planar component request whose
 /// full decode R11 takes on equal component grids.
 const DESCRIPTOR_REFUSAL: &str = "native component descriptors are resolved for the general Part 1 path, native HTJ2K component grids and unequal native Part 1 grids; other planes follow decode_shape";
-/// The direct planar write's refusal of a layer-limited reversible-MCT
-/// request (emuella-j2k#234).
-const MCT_LAYER_REFUSAL: &str =
-    "selective reversible MCT regions require full resolution and all declared quality layers";
 /// The owned engine's refusal of an odd absolute tile-component origin.
 const ODD_ORIGIN_REFUSAL: &str = "native inverse synthesis requires an even absolute tile-component origin at every decomposed resolution";
-/// The direct planar write's refusal of a single-tile codestream with an
-/// odd origin.
-const ONE_TILE_REFUSAL: &str = "native multi-tile DWT2 decode requires more than one tile";
 /// `decode_into`'s refusal of a rendered request that only the general
 /// presentation serves.
 const PROFILE_SUBSET_REFUSAL: &str =
@@ -733,52 +726,10 @@ fn expected_findings(planar_taken: &BTreeSet<(String, &'static str)>) -> Vec<Cov
             layouts: INTERLEAVED,
             difference: refuses(ODD_ORIGIN_REFUSAL),
         },
-        // The direct planar write refuses the same image.
-        Covered {
-            decision: Some(10),
-            endpoint: "decode_into",
-            fixtures: names(&["origin"]),
-            requests: vec![
-                "whole",
-                "identity",
-                "component",
-                "layer-limited",
-                "all-layers",
-                "component-layer-limited",
-            ],
-            layouts: PLANAR,
-            difference: refuses(ONE_TILE_REFUSAL),
-        },
-        // The direct planar write refuses a layer limit on reversible-MCT
-        // codestreams that decode serves on the general path
-        // (emuella-j2k#234): decision 12, additive success.
-        Covered {
-            decision: Some(12),
-            endpoint: "decode_into",
-            fixtures: names(&[
-                "rgb-u8-mct",
-                "three-u8-rct",
-                "rgb-u8-l0",
-                "rgb-u8-l1",
-                "rgb-u8-l2",
-                "rgb-u8-l2-tiles",
-                "rgb-u16-l0",
-                "rgb-u16-l1",
-                "rgb-u16-l2",
-                "rgb-u16-l2-tiles",
-                "encode-3x8-l0",
-                "encode-3x8-l2",
-                "encode-3x8-l0-jp2",
-                "encode-3x8-l2-jp2",
-                "encode-3x16-l0",
-                "encode-3x16-l2",
-                "encode-3x16-l0-jp2",
-                "encode-3x16-l2-jp2",
-            ]),
-            requests: vec!["layer-limited", "all-layers", "component-layer-limited"],
-            layouts: PLANAR,
-            difference: refuses(MCT_LAYER_REFUSAL),
-        },
+        // The direct planar write (R12) refused the same image in planar
+        // layout, and a layer limit on reversible-MCT codestreams
+        // (emuella-j2k#234); it retired to the general path, which serves
+        // both (decisions 10 and 12, recorded in the compatibility notes).
         // Rendered three-component codestreams without a component
         // transformation: R11 declines them, decode serves them on the
         // general presentation, and decode_into refuses. Decision 10,
@@ -814,7 +765,7 @@ fn expand(expected: &[Covered]) -> BTreeSet<Finding> {
     let mut findings = BTreeSet::new();
     for covered in expected {
         assert!(
-            matches!(covered.decision, None | Some(10 | 12 | 13)),
+            matches!(covered.decision, None | Some(10 | 12 | 13 | 19)),
             "a settled decision of this phase"
         );
         for fixture in &covered.fixtures {
@@ -927,31 +878,19 @@ fn partial_requests(
     ]
 }
 
-/// The form of the selective route that serves a partial request: R11's
-/// region-selected form, or a form of the prepared engine that R11's
-/// admission reaches (P4 owns those).
+/// The form of the selective route that serves a partial request. Only
+/// R11's region-selected form remains: the prepared engine's discard,
+/// native multi-tile and native-subsampled reduced forms retired to the
+/// general Part 1 path in phase P4.
 fn selective_form(input: &[u8], request: &PartialDecodeOptions) -> &'static str {
     let metadata = inspect(input, &InspectOptions::default()).unwrap();
-    if selective_part1_discard_target_info(input, &metadata, request)
-        .unwrap()
-        .is_some()
-    {
-        return "prepared discard";
-    }
-    let codestream_bytes = codestream_of(input);
-    match selective_part1_partial_admission(&metadata, codestream_bytes, request).unwrap() {
-        SelectivePartialAdmission::NativeMultitile => "prepared native multi-tile",
-        SelectivePartialAdmission::Direct {
-            native_subsampled: true,
-        } if direct_part1_discard_levels(
-            &codestream::parse(codestream_bytes).unwrap(),
-            request,
-        )
-        .unwrap()
-            != 0 =>
-        {
-            "prepared sampled"
-        }
+    assert!(
+        selective_part1_discard_target_info(input, &metadata, request)
+            .unwrap()
+            .is_none(),
+        "a retired discard form served"
+    );
+    match selective_part1_partial_admission(&metadata, codestream_of(input), request).unwrap() {
         SelectivePartialAdmission::Direct { .. } => "R11 region",
         SelectivePartialAdmission::Declined => unreachable!("the selective route served"),
     }
@@ -960,35 +899,16 @@ fn selective_form(input: &[u8], request: &PartialDecodeOptions) -> &'static str 
 /// Every partial difference on R11's codestreams. R11's region-selected
 /// form has none.
 fn expected_partial_findings() -> Vec<Covered> {
-    let refuses = |detail: &str| Difference::Refuses(detail.to_string());
-    let mct = [
-        "rgb-u8-mct",
-        "three-u8-rct",
-        "rgb-u8-l0",
-        "rgb-u8-l1",
-        "rgb-u8-l2",
-        "rgb-u16-l0",
-        "rgb-u16-l1",
-        "rgb-u16-l2",
-        "encode-3x8-l0",
-        "encode-3x8-l2",
-        "encode-3x8-l0-jp2",
-        "encode-3x8-l2-jp2",
-        "encode-3x16-l0",
-        "encode-3x16-l2",
-        "encode-3x16-l0-jp2",
-        "encode-3x16-l2-jp2",
-    ];
     vec![
-        // Not covered by decisions 10, 12 or 13, and not R11's: the prepared
-        // engine's native multi-tile form describes a one-component subset of
-        // the multi-tile greyscale profile as greyscale where the general
-        // path describes it as unknown. P4 increment 1 recorded the same
-        // difference for R20 and `prepare_part1_decode` and holds R20 on it.
-        // R11's full decode of the same subset equals the general path's.
+        // Decision 19 (Q6): the retired native multi-tile form described a
+        // one-component subset of the multi-tile greyscale profile as
+        // greyscale, and `decode_partial` keeps that description on the
+        // general path, where `SourceDecoder` describes the colour model as
+        // unknown. The samples are identical. R11's full decode of the same
+        // subset equals the general path's.
         Covered {
-            decision: None,
-            endpoint: "decode_partial prepared native multi-tile",
+            decision: Some(19),
+            endpoint: "decode_partial",
             fixtures: names(&[
                 "native-multitile",
                 "grey-u8-l2-tiles",
@@ -998,44 +918,11 @@ fn expected_partial_findings() -> Vec<Covered> {
             layouts: PLANAR,
             difference: Difference::ColourModel("Grayscale".into(), "Unknown".into()),
         },
-        // Decision 12 (emuella-j2k#234), additive success: the planar
-        // caller-owned write refuses layer-limited requests of
-        // reversible-MCT codestreams that the general path serves.
-        Covered {
-            decision: Some(12),
-            endpoint: "decode_partial_into",
-            fixtures: names(&mct),
-            requests: vec!["layer-limited", "layer-limited-interior"],
-            layouts: PLANAR,
-            difference: refuses(MCT_LAYER_REFUSAL),
-        },
-        Covered {
-            decision: Some(12),
-            endpoint: "decode_partial_into",
-            fixtures: names(&["rgb-u8-l2-tiles", "rgb-u16-l2-tiles"]),
-            requests: vec!["layer-limited"],
-            layouts: PLANAR,
-            difference: refuses(MCT_LAYER_REFUSAL),
-        },
-        // Decision 10, additive success: on a single-tile input with an odd
-        // image origin, the planar caller-owned write refuses requests that
-        // the general path serves.
-        Covered {
-            decision: Some(10),
-            endpoint: "decode_partial_into",
-            fixtures: names(&["origin"]),
-            requests: vec![
-                "interior",
-                "edge",
-                "component-interior",
-                "layer-limited-interior",
-                "layer-limited",
-                "reduced",
-                "reduced-interior",
-            ],
-            layouts: PLANAR,
-            difference: refuses(ONE_TILE_REFUSAL),
-        },
+        // The planar caller-owned write of R11's region-selected form was
+        // the prepared engine's direct write (R20). It refused layer-limited
+        // requests of reversible-MCT codestreams (decision 12, #234) and
+        // single-tile inputs with an odd image origin (decision 10); it
+        // retired to the general path, which serves them.
     ]
 }
 
@@ -1119,10 +1006,7 @@ fn owned_baseline_region_forms_equal_the_general_path() {
         }
     }
     let expected = expected_partial_findings();
-    // The one uncovered difference is the prepared engine's, not R11's.
-    assert!(expected.iter().all(|covered| {
-        covered.decision.is_some() || covered.endpoint.starts_with("decode_partial prepared")
-    }));
+    assert!(expected.iter().all(|covered| covered.decision.is_some()));
     assert_findings(&findings, &expand(&expected));
 }
 
@@ -1209,10 +1093,8 @@ fn owned_baseline_work_counters() {
 /// that the general path serves, if any.
 fn refusal_cover(difference: &Difference) -> Option<u8> {
     match difference {
-        Difference::Refuses(detail) if detail == MCT_LAYER_REFUSAL => Some(12),
         Difference::Refuses(detail)
-            if [ODD_ORIGIN_REFUSAL, ONE_TILE_REFUSAL, PROFILE_SUBSET_REFUSAL]
-                .contains(&detail.as_str()) =>
+            if [ODD_ORIGIN_REFUSAL, PROFILE_SUBSET_REFUSAL].contains(&detail.as_str()) =>
         {
             Some(10)
         }

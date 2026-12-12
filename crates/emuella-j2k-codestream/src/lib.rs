@@ -75,9 +75,10 @@ pub use general_part1::{
     MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES, MAX_GENERAL_PART1_TILE_COMPONENTS,
     admit_general_part1, admit_general_part1_codestream, decode_general_part1,
     decode_general_part1_controlled, decode_general_part1_controlled_into,
-    decode_general_part1_planned, decode_general_part1_request, general_part1_decomposition_levels,
-    general_part1_request_tiles, is_general_part1_codestream, is_general_part1_profile,
-    plan_general_part1_codestream, signals_component_transform, tile_regions,
+    decode_general_part1_controlled_with_work, decode_general_part1_planned,
+    decode_general_part1_request, general_part1_decomposition_levels, general_part1_request_tiles,
+    is_general_part1_codestream, is_general_part1_profile, plan_general_part1_codestream,
+    signals_component_transform, tile_regions,
 };
 pub use general_source::GeneralPart1Source;
 #[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]

@@ -620,13 +620,21 @@ fn compare_request(
         // answer comes from the plans kept by the first.
         let general = decoder.decode(&request);
         assert_eq!(decoder.decode(&request), general, "{}", place("kept plans"));
-        // R20: the owned partial decode, where the selective route serves.
-        if let Ok((image, DecodeRoute::Part1Selective)) = decode_partial_with_route(input, &request)
-        {
-            survey.served.insert(format!("R20 {label}"));
-            survey.served.insert(format!("R20 {}", fixture.name));
-            survey.note(place("R20"), outcome_difference(&Ok(image), &general));
+        // The owned partial decode, which served R20's requests. Only R11's
+        // region-selected form still reports the selective route.
+        let routed = decode_partial_with_route(input, &request);
+        if let Ok((_, DecodeRoute::Part1Selective)) = &routed {
+            assert_r11_region_form(input, &request, &place("decode_partial"));
+            survey.served.insert(format!("R11 {}", fixture.name));
         }
+        survey.served.insert(format!("decode_partial {label}"));
+        survey
+            .served
+            .insert(format!("decode_partial {}", fixture.name));
+        survey.note(
+            place("decode_partial"),
+            outcome_difference(&routed.map(|(image, _)| image), &general),
+        );
         // The facade's descriptions. Native component descriptors are
         // described for planar output only, on every path.
         let general_shape = general_shape(decoder, &request);
@@ -663,9 +671,6 @@ fn compare_request(
         // only the outcome and the samples are compared here.
         if let Ok(shape) = &general_shape {
             let facade_shape = match (facade_info, facade_components) {
-                (Ok(info), Some(components)) if layout == ComponentLayout::Interleaved => {
-                    (info, components)
-                }
                 (Ok(info), Some(components)) => (info, components),
                 _ => shape.clone(),
             };
@@ -685,6 +690,17 @@ fn compare_request(
         }
     }
     compare_prepared(fixture, label, request, decoder, survey);
+}
+
+/// A request that `decode_partial` serves on the selective route is one of
+/// R11's region-selected form, which stays until phase P5: R20's discard,
+/// native multi-tile and sampled forms retired to the general path.
+pub(super) fn assert_r11_region_form(input: &[u8], request: &PartialDecodeOptions, place: &str) {
+    let metadata = inspect(input, &InspectOptions::default()).unwrap();
+    assert!(
+        r11_region_form_admits(input, &metadata, request).unwrap(),
+        "{place}: a retired selective form served"
+    );
 }
 
 /// The source-backed request equivalent to a partial request, where one is.
@@ -771,11 +787,9 @@ pub(super) fn compare_prepared_item(
             if data != general_data {
                 note(Difference::Other("samples differ".into()));
             }
-            // Issue #243: under the `parallel` feature the two engines count
-            // synthesis differently. Phase P4 increment 3 settles it.
-            if !cfg!(feature = "parallel")
-                && let Some(difference) = work_difference(&work, &general_work)
-            {
+            // The prepared items count the general path's work, under
+            // `parallel` too (#243).
+            if let Some(difference) = work_difference(&work, &general_work) {
                 note(difference);
             }
         }
@@ -884,162 +898,32 @@ fn damaged_fixtures() -> Vec<Fixture> {
         .collect()
 }
 
-const PREPARED: [&str; 3] = [
-    "prepare_part1_decode",
-    "prepare_part1_decode_from_source",
-    "Part1SourceIndex::prepare",
-];
-
 /// The differences between the family and the general path, each with the
-/// settled decision that covers it, or recorded as uncovered.
+/// settled decision that covers it.
+///
+/// The family now decodes on the general path, so the refusals of earlier
+/// phases are gone (decisions 10, 12 and 13, additive success, recorded in
+/// the compatibility notes): the planar caller-owned write and component
+/// description of single-tile inputs with a non-zero image origin, of
+/// layer-limited reversible-MCT requests, and of multi-tile requests that
+/// meet a damaged tile. So are the work-counter differences: the prepared
+/// items count the general path's windows and code blocks (#243).
 fn expected_findings() -> Vec<Finding> {
     let mut expected = Vec::new();
-    let mut add = |fixture: &str, label: &str, places: &[&str], difference: &Difference| {
-        for place in places {
-            expected.push((format!("{fixture} {label} {place}"), difference.clone()));
-        }
-    };
-    // Uncovered by decisions 10, 12 and 13, and so held for the owner: R20
-    // and `prepare_part1_decode` describe a one-component subset of the
-    // native multi-tile greyscale profile as greyscale, and the facade's
-    // description follows R20, where the general path describes its colour
-    // model as unknown. Caller-owned output, written into storage that each
-    // path describes, is identical.
-    add(
-        "native-multitile",
-        "component-region",
-        &[
-            "Planar R20",
-            "Planar decode_partial_info",
-            "prepare_part1_decode",
-        ],
-        &Difference::ColourModel("Grayscale".into(), "Unknown".into()),
-    );
-    // Decision 10, additive success: on a single-tile input with a non-zero
-    // image origin, the facade's planar caller-owned write, and its
-    // component description for full-resolution windows, refuse requests
-    // that the general path serves.
-    let origin =
-        Difference::Refuses("native multi-tile DWT2 decode requires more than one tile".into());
-    for label in [
-        "region",
-        "edge-region",
-        "one-sample",
-        "component-region",
-        "layer-limited",
-        "layer-limited-region",
+    // Decision 19 (Q6): `decode_partial`, its description and
+    // `prepare_part1_decode` keep the retired native multi-tile form's
+    // greyscale description of a one-component subset of the native
+    // multi-tile greyscale profile, where `SourceDecoder` describes its
+    // colour model as unknown. The samples are identical.
+    for place in [
+        "Planar decode_partial",
+        "Planar decode_partial_info",
+        "prepare_part1_decode",
     ] {
-        add(
-            "origin",
-            label,
-            &[
-                "Planar decode_partial_component_info",
-                "Planar decode_partial_into",
-            ],
-            &origin,
-        );
-    }
-    for label in [
-        "reduced",
-        "reduced-region",
-        "combined",
-        "reduced-two",
-        "reduced-two-region",
-    ] {
-        add("origin", label, &["Planar decode_partial_into"], &origin);
-    }
-    // Decision 12 (#234), additive success: the facade's planar component
-    // description and caller-owned write refuse layer-limited requests of
-    // reversible-MCT inputs that the general path serves.
-    let mct = Difference::Refuses(
-        "selective reversible MCT regions require full resolution and all declared quality layers"
-            .into(),
-    );
-    for fixture in ["rgb-u8-mct", "three-u8-rct"] {
-        for label in ["layer-limited", "layer-limited-region"] {
-            add(
-                fixture,
-                label,
-                &[
-                    "Planar decode_partial_component_info",
-                    "Planar decode_partial_into",
-                ],
-                &mct,
-            );
-        }
-    }
-    // Decision 13 with decision 10, additive success: on a multi-tile input
-    // with a damaged last tile, the facade's planar component description
-    // reads packet data and refuses requests that meet that tile, where the
-    // general path describes them from their headers. Decoding them fails
-    // on every path.
-    let truncated = Difference::Refuses("TruncatedInput { needed: 1, remaining: 0 }".into());
-    for (fixture, label) in [
-        ("damaged-native-multitile", "whole"),
-        ("damaged-native-multitile", "edge-region"),
-        ("damaged-native-multitile", "layer-limited"),
-        ("damaged-three-tiled", "whole"),
-        ("damaged-three-tiled", "components"),
-        ("damaged-three-tiled", "reduced"),
-        ("damaged-three-tiled", "reduced-two"),
-        ("damaged-three-tiled", "layer-limited"),
-    ] {
-        add(
-            fixture,
-            label,
-            &["Planar decode_partial_component_info"],
-            &truncated,
-        );
-    }
-    if cfg!(feature = "parallel") {
-        return with_damaged_mirror(expected);
-    }
-    // Work counters follow the work done (decision 9), and decision 10 does
-    // not list them: these record work that changes when R23 is rerouted.
-    // R23 synthesises a window where the general path synthesises the whole
-    // tile-component, so the general path does more synthesis here; phase
-    // P4 increment 3 reroutes the counters and settles #243.
-    let synthesis = Difference::RouteWindows;
-    for (fixture, label) in [
-        ("grey-u8", "reduced-two-region"),
-        ("grey-u16", "reduced-two-region"),
-        ("three-u8", "reduced-two-region"),
-        ("grey-97", "reduced-two-region"),
-        ("subsampled", "reduced-two-region"),
-        ("three-layers", "reduced-two-region"),
-        ("native-multitile", "region"),
-        ("native-multitile", "component-region"),
-        ("native-multitile", "layer-limited-region"),
-        ("native-quality-layers", "reduced-two-region"),
-        ("rct-region", "region"),
-        ("rct-region", "component-region"),
-    ] {
-        add(fixture, label, &PREPARED, &synthesis);
-    }
-    for (fixture, label) in [
-        ("three-tiled", "reduced-two-region"),
-        ("native-multitile-jp2", "region"),
-        ("native-multitile-jp2", "component-region"),
-        ("native-multitile-jp2", "layer-limited-region"),
-        ("native-multitile-jp2", "reduced-two-region"),
-        ("native-multitile", "reduced-two-region"),
-    ] {
-        add(fixture, label, &PREPARED[1..], &synthesis);
-    }
-    // R23 decodes code blocks that the general path skips, with the same
-    // synthesis, so the general path does less entropy decoding here.
-    for (fixture, label) in [
-        ("three-u8", "one-sample"),
-        ("three-u8-rct", "one-sample"),
-        ("three-layers", "one-sample"),
-        ("grey-97", "region"),
-        ("grey-97", "component-region"),
-        ("grey-97", "layer-limited-region"),
-        ("three-97-l3", "region"),
-        ("three-97-l3", "component-region"),
-        ("three-97-l3", "layer-limited-region"),
-    ] {
-        add(fixture, label, &PREPARED, &Difference::CodeBlocks);
+        expected.push((
+            format!("native-multitile component-region {place}"),
+            Difference::ColourModel("Grayscale".into(), "Unknown".into()),
+        ));
     }
     with_damaged_mirror(expected)
 }
@@ -1101,90 +985,39 @@ fn prepared_family_requests_equal_the_general_path() {
         }
     }
     assert_findings(survey.findings, expected_findings());
-    // Uncovered by decisions 10, 12 and 13, and so held for the owner: the
-    // source-backed R23 items describe every image's colour model as
-    // unknown, where the general path describes greyscale or RGB. The C ABI
-    // publishes no colour model.
+    // Decision 19 (Q5): the source-backed prepared items keep describing
+    // every image's colour model as unknown, where the general path
+    // describes greyscale or RGB. The C ABI publishes no colour model.
     assert!(survey.source_colour > 0);
-    // Decision 10, additive success: each prepared item declines, with these
-    // details, requests that the general path serves.
-    let declined = [
-        (
-            "Part1SourceIndex::prepare",
-            "native multi-tile DWT2 decode requires more than one tile",
-        ),
-        (
-            "Part1SourceIndex::prepare",
-            "selective reversible MCT regions require full resolution and all declared quality layers",
-        ),
-        (
-            "Part1SourceIndex::prepare",
-            "source-backed quality-layer selection requires the bounded full-image single-component two-layer LRCP profile",
-        ),
-        (
-            "prepare_part1_decode",
-            "input is outside the direct selective Part 1 discard profile",
-        ),
-        (
-            "prepare_part1_decode",
-            "maximum quality-layer selection requires the bounded raw single-component two-layer LRCP profile with full planar output",
-        ),
-        (
-            "prepare_part1_decode",
-            "native multi-tile DWT2 decode requires more than one tile",
-        ),
-        (
-            "prepare_part1_decode",
-            "native multi-tile partial decode supports full resolution only",
-        ),
-        (
-            "prepare_part1_decode",
-            "prepared Part 1 tile decode requires the bounded native multi-tile profile",
-        ),
-        (
-            "prepare_part1_decode",
-            "prepared spatial multi-tile decode requires the bounded native two-decomposition grayscale profile",
-        ),
-        (
-            "prepare_part1_decode",
-            "selective reversible MCT regions require full resolution and all declared quality layers",
-        ),
-        (
-            "prepare_part1_decode_from_source",
-            "native multi-tile DWT2 decode requires more than one tile",
-        ),
-        (
-            "prepare_part1_decode_from_source",
-            "selective reversible MCT regions require full resolution and all declared quality layers",
-        ),
-        (
-            "prepare_part1_decode_from_source",
-            "source-backed quality-layer selection requires the bounded full-image single-component two-layer LRCP profile",
-        ),
-    ]
-    .map(|(item, detail)| (item.to_string(), detail.to_string()));
-    assert_eq!(survey.declined, BTreeSet::from(declined));
+    // The prepared items decline nothing that the general path serves:
+    // their earlier declines, of single-tile inputs with a non-zero origin,
+    // layer-limited reversible-MCT and other layer-limited requests, reduced
+    // multi-tile windows, tiles, spatial multi-tile windows and inputs
+    // outside the direct selective profile, are now served (decision 10,
+    // additive success, recorded in the compatibility notes).
+    assert_eq!(survey.declined, BTreeSet::new());
     for required in [
-        "R20 whole",
-        "R20 region",
-        "R20 edge-region",
-        "R20 one-sample",
-        "R20 components",
-        "R20 component-region",
-        "R20 reduced",
-        "R20 reduced-two",
-        "R20 reduced-region",
-        "R20 tile",
-        "R20 last-tile",
-        "R20 layer-limited",
-        "R20 layer-limited-region",
-        "R20 p0-09-shape",
-        "R20 native-multitile",
-        "R20 native-multitile-jp2",
-        "R20 subsampled",
-        "R20 rct-region",
-        "R20 damaged-native-multitile",
-        "R20 damaged-three-tiled",
+        "decode_partial whole",
+        "decode_partial region",
+        "decode_partial edge-region",
+        "decode_partial one-sample",
+        "decode_partial components",
+        "decode_partial component-region",
+        "decode_partial reduced",
+        "decode_partial reduced-two",
+        "decode_partial reduced-region",
+        "decode_partial tile",
+        "decode_partial last-tile",
+        "decode_partial layer-limited",
+        "decode_partial layer-limited-region",
+        "decode_partial p0-09-shape",
+        "decode_partial native-multitile",
+        "decode_partial native-multitile-jp2",
+        "decode_partial subsampled",
+        "decode_partial rct-region",
+        "decode_partial damaged-native-multitile",
+        "decode_partial damaged-three-tiled",
+        "R11 rct-region",
         "R23 whole",
         "R23 region",
         "R23 components",
@@ -1250,13 +1083,15 @@ fn window_sequences_equal_the_general_path() {
                     });
                 let place = format!("{} window {step} {resolution}", fixture.name);
                 let general = decoder.decode(&request);
-                if let Ok((image, DecodeRoute::Part1Selective)) =
-                    decode_partial_with_route(input, &request)
+                let routed = decode_partial_with_route(input, &request);
+                if let Ok((_, DecodeRoute::Part1Selective)) = &routed {
+                    assert_r11_region_form(input, &request, &place);
+                }
+                served.insert(format!("decode_partial {}", fixture.name));
+                if let Some(difference) =
+                    outcome_difference(&routed.map(|(image, _)| image), &general)
                 {
-                    served.insert(format!("R20 {}", fixture.name));
-                    if let Some(difference) = outcome_difference(&Ok(image), &general) {
-                        findings.push((format!("{place} R20"), difference));
-                    }
+                    findings.push((format!("{place} decode_partial"), difference));
                 }
                 let source_request =
                     source_request(fixture.width, fixture.height, &request, &indices).unwrap();
@@ -1271,65 +1106,16 @@ fn window_sequences_equal_the_general_path() {
         // The walk kept the decoder's plans.
         assert!(decoder.retained_bytes() > 0, "{}", fixture.name);
     }
-    // Work counters follow the work done (decision 9): rerouting R23 changes
-    // them in these windows, to more synthesis where R23 windows a
-    // tile-component that the general path synthesises whole, and to less
-    // where the general path windows one that R23 synthesises whole. Phase
-    // P4 increment 3 reroutes the counters (#243).
-    let mut expected = Vec::new();
-    if !cfg!(feature = "parallel") {
-        for (fixtures, windows, difference) in [
-            (
-                &["three-tiled"][..],
-                &[
-                    "0 full",
-                    "0 reduced",
-                    "2 full",
-                    "2 reduced",
-                    "3 full",
-                    "3 reduced",
-                    "5 full",
-                    "5 reduced",
-                ][..],
-                Difference::GeneralWindows,
-            ),
-            (
-                &["native-multitile", "native-multitile-jp2"],
-                &[
-                    "0 reduced",
-                    "2 reduced",
-                    "3 full",
-                    "3 reduced",
-                    "5 full",
-                    "5 reduced",
-                ],
-                Difference::GeneralWindows,
-            ),
-            (
-                &["native-multitile", "native-multitile-jp2"],
-                &["1 full", "4 full"],
-                Difference::RouteWindows,
-            ),
-            (
-                &["rct-region"],
-                &["0 full", "1 full", "2 full", "3 full", "4 full", "5 full"],
-                Difference::RouteWindows,
-            ),
-        ] {
-            for fixture in fixtures {
-                for window in windows {
-                    expected.push((format!("{fixture} window {window} R23"), difference.clone()));
-                }
-            }
-        }
-    }
+    // The prepared items decode on the general path, so their windows and
+    // work counters equal the kept decoder's, under `parallel` too (#243).
+    let expected = Vec::new();
     assert_findings(findings, expected);
     for required in [
-        "R20 grey-u8",
-        "R20 p0-09-shape",
-        "R20 three-tiled",
-        "R20 native-multitile",
-        "R20 rct-region",
+        "decode_partial grey-u8",
+        "decode_partial p0-09-shape",
+        "decode_partial three-tiled",
+        "decode_partial native-multitile",
+        "decode_partial rct-region",
         "R23 grey-u8",
         "R23 p0-09-shape",
         "R23 three-tiled",
@@ -1435,18 +1221,14 @@ fn direct_whole_image_writes_equal_the_general_direct_write() {
                     continue;
                 };
                 if layout == ComponentLayout::Planar {
-                    let mut workspace = Part1DecodeWorkspace::new();
+                    // The requests that R12 served, which `decode_into` now
+                    // serves on the general path.
                     let mut direct_served = false;
                     let direct = written(&shape, |target| {
-                        let result = decode_part1_components_into_direct(
-                            input,
-                            &metadata,
-                            target,
-                            &options,
-                            &mut workspace,
-                        );
-                        direct_served = !matches!(result, Ok(false));
-                        result.map(drop)
+                        direct_served = direct_component_request_takes_general_path(
+                            input, &metadata, target, &options,
+                        )?;
+                        decode_into(input, target, &options)
                     });
                     if direct_served {
                         served.insert(format!("R12 {label}"));
@@ -1486,7 +1268,6 @@ fn direct_whole_image_writes_equal_the_general_direct_write() {
         "layer-limited",
         "component-layer-limited",
     ];
-    let layered = ["layer-limited", "component-layer-limited"];
     let refuses = |detail: &str| Difference::Refuses(detail.into());
     let mut expected = Vec::new();
     // Decision 10, additive success: `decode_component_info` describes only
@@ -1527,32 +1308,12 @@ fn direct_whole_image_writes_equal_the_general_direct_write() {
             ));
         }
     }
-    // Decision 10, additive success, and the whole-image counterpart of
-    // decision 12 (#234): R12 refuses layer-limited requests of
-    // reversible-MCT inputs, and so does `decode_into` where it uses R12.
-    let mct = refuses(
-        "selective reversible MCT regions require full resolution and all declared quality layers",
-    );
-    for (fixture, items) in [
-        ("rgb-u8-mct", &["R12", "decode_into"][..]),
-        ("three-u8-rct", &["R12", "decode_into"]),
-        ("rct-region", &["R12"]),
-    ] {
-        for label in layered {
-            for item in items {
-                expected.push((format!("{fixture} {label} Planar {item}"), mct.clone()));
-            }
-        }
-    }
-    // Decision 10, additive success: on a single-tile input with a non-zero
-    // image origin, R12 and `decode_into` refuse whole-image requests that
-    // the general path serves.
-    let origin = refuses("native multi-tile DWT2 decode requires more than one tile");
-    for label in all {
-        for item in ["R12", "decode_into"] {
-            expected.push((format!("origin {label} Planar {item}"), origin.clone()));
-        }
-    }
+    // R12's planar requests now decode on the general path, so `decode_into`
+    // serves what R12 refused (decision 10, additive success, recorded in
+    // the compatibility notes): layer-limited requests of reversible-MCT
+    // inputs, the whole-image counterpart of decision 12 (#234), and
+    // whole-image requests of a single-tile input with a non-zero image
+    // origin. The interleaved refusal below is another route's.
     let interleaved_origin = refuses(
         "native inverse synthesis requires an even absolute tile-component origin at every \
          decomposed resolution",
@@ -2097,23 +1858,24 @@ fn realistic_input_bit_identity_probe() {
                 continue;
             };
             let general = written(&shape, |target| decoder.decode_into(&request, target));
-            let mut workspace = Part1DecodeWorkspace::new();
-            let mut served = false;
+            // The requests that R12 served, which `decode_into` now serves
+            // on the general path; a refusal where the general path serves
+            // is a decline, as for the R23 items.
+            let mut admitted = false;
             let direct = written(&shape, |target| {
-                let result = decode_part1_components_into_direct(
-                    &input,
-                    &metadata,
-                    target,
-                    &options,
-                    &mut workspace,
-                );
-                served = !matches!(result, Ok(false));
-                result.map(drop)
+                admitted = direct_component_request_takes_general_path(
+                    &input, &metadata, target, &options,
+                )?;
+                decode_into(&input, target, &options)
             });
-            if served {
-                r12.served += 1;
-                if let Some(difference) = outcome_difference(&direct, &general) {
-                    r12.note(label, difference);
+            match &direct {
+                _ if !admitted => {}
+                Err(_) if general.is_ok() => r12.declined.push(label.to_string()),
+                _ => {
+                    r12.served += 1;
+                    if let Some(difference) = outcome_difference(&direct, &general) {
+                        r12.note(label, difference);
+                    }
                 }
             }
         }

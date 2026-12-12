@@ -53,6 +53,38 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
     /// source (A.4.2). Errors are those of the header scan, then those of the
     /// general admission.
     pub fn open(source: S, limits: Part1SourceIndexLimits) -> Result<Self> {
+        Self::open_bounded(source, Some(limits))
+    }
+
+    /// [`Self::open`] without retained-resource ceilings, as a prepared
+    /// request that holds its own decoder reads the headers.
+    pub fn open_unbounded(source: S) -> Result<Self> {
+        Self::open_bounded(source, None)
+    }
+
+    /// [`Self::open`] for a reusable source index: a source error names the
+    /// index, and only a JPEG 2000 Part 1 codestream is indexed, as
+    /// [`inspect_part1_source`] requires.
+    pub fn open_index(source: S, limits: Part1SourceIndexLimits) -> Result<Self> {
+        let opened = Self::open(source, limits).map_err(|error| match error {
+            CodestreamError::Source {
+                offset,
+                requested,
+                available,
+                message,
+            } => CodestreamError::Source {
+                offset,
+                requested,
+                available,
+                message: format!("source header index: {message}"),
+            },
+            error => error,
+        })?;
+        opened.inspect()?;
+        Ok(opened)
+    }
+
+    fn open_bounded(source: S, limits: Option<Part1SourceIndexLimits>) -> Result<Self> {
         let scan = scan_part1_source_headers_with_limits(
             &source,
             TileRegionRequest {
@@ -61,7 +93,7 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
                 width: u32::MAX,
                 height: u32::MAX,
             },
-            Some(limits),
+            limits,
             true,
         )?;
         validate_packet_organisation_markers(
@@ -98,6 +130,17 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
     /// every tile-part, with offsets into [`Self::header_bytes`].
     pub fn codestream(&self) -> &Codestream {
         &self.codestream
+    }
+
+    /// The image and component geometry of the headers, as
+    /// [`inspect_part1_source`] reports it.
+    pub fn inspect(&self) -> Result<Part1SourceInspection> {
+        inspect_part1_source_codestream(&self.codestream)
+    }
+
+    /// The number of tile-parts the headers hold.
+    pub fn tile_part_count(&self) -> usize {
+        self.codestream.tiles.len()
     }
 
     /// The general Part 1 admission of the headers.

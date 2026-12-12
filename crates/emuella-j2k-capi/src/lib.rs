@@ -6090,17 +6090,10 @@ unsafe { decoder(&mut source) };
             served += survey.served.iter().sum::<usize>();
             findings.extend(survey.findings);
         }
-        // Decision 10, additive success: the C ABI decoder refuses reduced
-        // and layer-limited requests of the reversible component transform
-        // region profile, which the general path serves.
-        let expected = ["reduced", "reduced-region", "layer-limited"]
-            .into_iter()
-            .flat_map(|label| {
-                ABI_DECODERS.map(|kind| format!("rct-region {label} {kind}: refuses"))
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(findings, expected);
-        assert_eq!(served, 50);
+        // The C ABI decoders take the general path: every request it serves
+        // they serve with the same samples, and every refusal is shared.
+        assert_eq!(findings, Vec::<String>::new());
+        assert_eq!(served, 56);
     }
 
     /// The C ABI decoder's part of the local, read-only realistic-input

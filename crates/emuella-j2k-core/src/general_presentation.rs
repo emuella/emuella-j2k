@@ -941,6 +941,151 @@ impl<'a> Plan<'a> {
     }
 }
 
+/// The reference-grid span of a window's image positions `start..end` on
+/// one axis, widened so that it holds, for every component, the samples
+/// that sample and hold shows at those positions: the sample at or before
+/// each position's coordinate, or a component's first sample for positions
+/// before it (B.2).
+fn held_span(start: u32, end: u32, axes: &[Axis]) -> (u32, u32) {
+    let (mut low, mut high) = (start, end);
+    for axis in axes {
+        let first = axis.origin.div_ceil(axis.separation);
+        let shown = |coordinate: u32| (coordinate / axis.separation).max(first) * axis.separation;
+        low = low.min(shown(start));
+        high = high.max(shown(end - 1) + 1);
+    }
+    (low, high)
+}
+
+/// The index, in a window decoded from reference-grid coordinate
+/// `window_start`, of the component sample that sample and hold shows at
+/// reference-grid coordinate `coordinate`.
+fn held_index(axis: Axis, window_start: u32, coordinate: u32) -> usize {
+    let first = axis.origin.div_ceil(axis.separation);
+    let shown = (coordinate / axis.separation).max(first);
+    (shown - window_start.div_ceil(axis.separation)) as usize
+}
+
+/// Render `region`, image-relative and at full resolution, of an enumerated
+/// sYCC image whose first three components are Y, Cb and Cr, as 8-bit R, G
+/// and B planes: the general Part 1 path decodes only the reference-grid
+/// area the window's samples come from, and the window is then held to the
+/// image grid and converted as the general presentation of the whole image
+/// is, so that it equals the same window of that presentation. Returns the
+/// planes and the decode's work; `Ok(None)` when `control` stopped the
+/// decode.
+pub(crate) fn render_sycc_window(
+    codestream: &[u8],
+    parsed: &codestream::Codestream,
+    admission: &codestream::GeneralPart1Admission,
+    region: Region,
+    control: codestream::GeneralPart1Control<'_>,
+) -> Result<Option<([Vec<u8>; 3], codestream::GeneralPart1Work)>> {
+    const SOURCES: [u16; 3] = [0, 1, 2];
+    let axes = SOURCES
+        .iter()
+        .map(|&source| component_axes(parsed, source))
+        .collect::<Result<Vec<_>>>()?;
+    let stored = SOURCES
+        .iter()
+        .map(|&source| direct_output(parsed, source).map(|output| output.format))
+        .collect::<Result<Vec<_>>>()?;
+    let (x0, y0) = (
+        parsed
+            .siz
+            .image_origin_x
+            .checked_add(region.x)
+            .ok_or_else(sample_size_overflow)?,
+        parsed
+            .siz
+            .image_origin_y
+            .checked_add(region.y)
+            .ok_or_else(sample_size_overflow)?,
+    );
+    let (x1, y1) = (
+        x0.checked_add(region.width)
+            .ok_or_else(sample_size_overflow)?,
+        y0.checked_add(region.height)
+            .ok_or_else(sample_size_overflow)?,
+    );
+    if region.width == 0
+        || region.height == 0
+        || x1 > parsed.siz.reference_grid_width
+        || y1 > parsed.siz.reference_grid_height
+    {
+        return Err(J2kError::InternalInvariant {
+            message: "rendered sYCC window lies outside the image".into(),
+        });
+    }
+    let horizontal = axes.iter().map(|axes| axes.0).collect::<Vec<_>>();
+    let vertical = axes.iter().map(|axes| axes.1).collect::<Vec<_>>();
+    let (area_x0, area_x1) = held_span(x0, x1, &horizontal);
+    let (area_y0, area_y1) = held_span(y0, y1, &vertical);
+    let area = codestream::geometry::ReferenceGridRect::new(area_x0, area_y0, area_x1, area_y1)
+        .map_err(map_codestream_error)?;
+    let Some((decoded, work)) = codestream::decode_general_part1_controlled_with_work(
+        codestream,
+        parsed,
+        admission,
+        codestream::GeneralPart1Request {
+            components: Some(&SOURCES),
+            region: Some(area),
+            ..codestream::GeneralPart1Request::default()
+        },
+        control,
+    )
+    .map_err(map_codestream_error)?
+    else {
+        return Ok(None);
+    };
+    if decoded.components.len() != SOURCES.len() {
+        return Err(J2kError::InternalInvariant {
+            message: "general rendered reconstruction returned an unexpected component count"
+                .into(),
+        });
+    }
+    let (width, height) = (
+        usize::try_from(region.width).map_err(|_| sample_size_overflow())?,
+        usize::try_from(region.height).map_err(|_| sample_size_overflow())?,
+    );
+    let pixels = width.checked_mul(height).ok_or_else(sample_size_overflow)?;
+    let mut planes: [Vec<u8>; 3] = Default::default();
+    for (index, plane) in planes.iter_mut().enumerate() {
+        let (horizontal, vertical) = axes[index];
+        let bytes = stored[index].bytes_per_sample();
+        let window_width = (area_x1.div_ceil(horizontal.separation)
+            - area_x0.div_ceil(horizontal.separation)) as usize;
+        let window_height = (area_y1.div_ceil(vertical.separation)
+            - area_y0.div_ceil(vertical.separation)) as usize;
+        let native = &decoded.components[index].samples;
+        if native.len() != window_width * window_height * bytes {
+            return Err(J2kError::InternalInvariant {
+                message: "general rendered reconstruction disagrees with the window grid".into(),
+            });
+        }
+        let columns = (x0..x1)
+            .map(|x| held_index(horizontal, area_x0, x))
+            .collect::<Vec<_>>();
+        plane
+            .try_reserve_exact(pixels.checked_mul(bytes).ok_or_else(sample_size_overflow)?)
+            .map_err(|_| sample_size_overflow())?;
+        for y in y0..y1 {
+            let row = held_index(vertical, area_y0, y) * window_width;
+            for &column in &columns {
+                let start = (row + column) * bytes;
+                plane.extend_from_slice(&native[start..start + bytes]);
+            }
+        }
+    }
+    let [y, cb, cr] = &mut planes;
+    convert_sycc(
+        [y, cb, cr],
+        [stored[0], stored[1], stored[2]],
+        SampleFormat::U8,
+    )?;
+    Ok(Some((planes, work)))
+}
+
 /// Convert unsigned Y, Cb and Cr planes in place to R, G and B planes of
 /// `format`.
 ///

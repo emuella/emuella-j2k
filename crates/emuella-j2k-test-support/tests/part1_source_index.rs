@@ -257,9 +257,24 @@ fn indexed_full_reduced_and_cross_tile_windows_match_one_shot_and_recover_after_
         }
     }
     source.restrict(Vec::new());
-    assert!(
-        matches!(index.prepare(request(3, 5, 9, 7, 0)), Err(J2kError::Source { requested, .. }) if requested > 0)
-    );
+    // A prepared request reads its tile payloads when it executes, and
+    // leaves the caller's plane unchanged when a read fails.
+    let mut bytes = vec![0xa5; 9 * 7];
+    let failed = index.prepare(request(3, 5, 9, 7, 0)).and_then(|prepared| {
+        let info = prepared.info();
+        let mut planes = [PlaneMut::new(&mut bytes, 9, 7, 9, SampleFormat::U8).unwrap()];
+        execute_prepared_part1_decode_into_with_workspace(
+            &prepared,
+            &mut ImageViewMut::Planar {
+                info,
+                planes: &mut planes,
+            },
+            &mut Part1DecodeWorkspace::new(),
+            c::PreparedPart1ExecutionOptions::default(),
+        )
+    });
+    assert!(matches!(failed, Err(J2kError::Source { requested, .. }) if requested > 0));
+    assert!(bytes.iter().all(|byte| *byte == 0xa5));
     *source.allowed.lock().unwrap() = None;
     assert_eq!(
         execute(&index.prepare(request(0, 0, 137, 73, 0)).unwrap()),
@@ -278,7 +293,7 @@ fn index_geometry_scaling_calibration() {
         let index = Part1SourceIndex::new(&source).unwrap();
         let construction_ns = started.elapsed().as_nanos();
         let initial_reads = source.reads.lock().unwrap().len();
-        let mut metadata_ns = Vec::new();
+        let mut execute_ns = Vec::new();
         let mut preparation_ns = Vec::new();
         for iteration in 0..21 {
             let req = if iteration % 2 == 0 {
@@ -287,22 +302,21 @@ fn index_geometry_scaling_calibration() {
                 request(101, 39, 9, 7, 0)
             };
             source.reads.lock().unwrap().clear();
+            let started = std::time::Instant::now();
             let prepared = index.prepare(req).unwrap();
-            metadata_ns.push(
-                emuella_j2k_core::prepared_part1_preparation_timings(&prepared).marker_parse_ns,
-            );
-            preparation_ns
-                .push(emuella_j2k_core::prepared_part1_preparation_timings(&prepared).prepare_ns);
+            preparation_ns.push(started.elapsed().as_nanos());
+            let started = std::time::Instant::now();
             execute(&prepared);
+            execute_ns.push(started.elapsed().as_nanos());
             assert_eq!(source.reads.lock().unwrap().len(), 8);
         }
-        metadata_ns.sort_unstable();
+        execute_ns.sort_unstable();
         preparation_ns.sort_unstable();
         eprintln!(
-            "tiles={} retained_header_bytes={} construction_ns={construction_ns} initial_header_reads={initial_reads} reuse_metadata_median_ns={} reuse_prepare_median_ns={}",
+            "tiles={} retained_header_bytes={} construction_ns={construction_ns} initial_header_reads={initial_reads} reuse_execute_median_ns={} reuse_prepare_median_ns={}",
             index.tile_part_count(),
             index.header_bytes(),
-            metadata_ns[10],
+            execute_ns[10],
             preparation_ns[10]
         );
     }
