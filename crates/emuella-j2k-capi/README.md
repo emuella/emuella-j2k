@@ -106,7 +106,9 @@ Each `EmuellaJ2kGeneralDecodeRequestV0` selects:
   `EMUELLA_J2K_COMPONENT_DOMAIN_CODESTREAM` for components before the inverse
   multiple-component transform; and
 - `max_threads` and `max_output_samples`, where zero keeps the facade's
-  default of one thread and its built-in sample ceiling.
+  default thread budget and its built-in sample ceiling. The default is one
+  thread unless the library is built with the facade's `parallel` feature,
+  which makes it the size of rayon's current pool.
 
 `emuella_j2k_general_decoder_describe` returns an `EmuellaJ2kInspection` whose
 image and component descriptors are those `emuella_j2k_general_decode` would
@@ -116,8 +118,8 @@ output position. Components may differ in size, precision and signedness. A
 sample occupies its precision rounded up to whole bytes, in the byte order its
 descriptor reports. General images carry no work observations, so
 `emuella_j2k_image_decode_work` returns `UNSUPPORTED`. A general decoder needs
-no workspace and may serve concurrent calls; a `max_threads` above one may also
-invoke the source callback concurrently within one call. Destroy it with
+no workspace and may serve concurrent calls; a decode on more than one thread
+may also invoke the source callback concurrently within one call. Destroy it with
 `emuella_j2k_general_decoder_destroy`.
 
 The native gate generates its reversible-MCT codestream from the existing

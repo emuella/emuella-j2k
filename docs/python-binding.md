@@ -54,7 +54,7 @@ Requests take keyword arguments only:
 | `components` | `None` (all) | source component indices, in output order |
 | `max_quality_layers` | `None` (all) | a positive leading-layer limit |
 | `component_domain` | `"image"` | `"image"` or `"codestream"` component indices |
-| `max_threads` | `None` | the facade's thread limit |
+| `max_threads` | `None` (the facade's default budget) | the facade's thread limit, honoured exactly |
 | `max_output_samples` | `None` | the facade's output-sample limit |
 
 Component mode calls `decode_partial`. Rendered mode calls `decode` for the

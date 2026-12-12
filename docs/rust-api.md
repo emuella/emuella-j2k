@@ -116,17 +116,24 @@ and decode checks that itself. Positioned-source preparation
 takes a `Part1ComponentDecodeRequest` rather than these options and keeps its
 existing `Part1SourceIndexLimits` and built-in bounds.
 
-`max_threads` is not a budget to lower but a bound to raise: the default of
-one decodes on the calling thread, and
+`max_threads` is not a budget to lower but a bound to raise.
 `DecodeLimits::default().with_max_threads(n)` lets a decode on the general
 Part 1 path use up to `n` threads, counting the calling thread, at most
-`DecodeLimits::BUILT_IN_MAX_THREADS`. Threads take needed tiles first, one
-per tile, and threads left spare share a tile's code-blocks and synthesis.
-Output is identical to a serial decode. A thread the operating system
-refuses lowers the parallelism instead of failing the decode, and threads do
-not raise the decode's memory bound. Zero is `InvalidParameter`. Other
-routes ignore it. `SourceDecoder` checks `max_output_samples` against every
-request, as a lowered budget is checked elsewhere, before any payload read.
+`DecodeLimits::BUILT_IN_MAX_THREADS`, and `with_max_threads(1)` decodes on the
+calling thread alone. Left at its default, which reads as one, the budget is
+the parallelism the other routes take from rayon: in a build with the
+`parallel` feature, as many threads as rayon's current pool has, and one
+otherwise. Writing a value other than one to the field also sets the budget
+exactly, while writing one keeps the default. `DecodeLimits::decode_threads`
+reports the budget a decode would use. The general path runs its own scoped
+threads, so set a budget when running several decodes at once, such as from a
+rayon parallel iterator. Threads take needed tiles first, one per tile, and
+threads left spare share a tile's code-blocks and synthesis. Output is
+identical to a serial decode. A thread the operating system refuses lowers the
+parallelism instead of failing the decode, and threads do not raise the
+decode's memory bound. Zero is `InvalidParameter`. Other routes ignore it.
+`SourceDecoder` checks `max_output_samples` against every request, as a
+lowered budget is checked elsewhere, before any payload read.
 
 ## Encoding choices
 

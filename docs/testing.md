@@ -27,7 +27,7 @@ CI runs both focused gates as well:
 
 ```sh
 sh scripts/check-lossy-ht-public-matrix.sh
-python3 scripts/run-nextest.py native-parallel -p emuella-j2k-test-support --features emuella-j2k-core/parallel --test native_planes --test jp2_presentation --test general_presentation --test native_eight_components
+python3 scripts/run-nextest.py native-parallel -p emuella-j2k-test-support --features emuella-j2k-core/parallel --test native_planes --test jp2_presentation --test general_presentation --test native_eight_components --test default_thread_budget
 ```
 
 The lossy HT entry point discovers the exact smoke and complete test names and
@@ -90,7 +90,7 @@ fuzz, documentation, source, dependency and package checks keep their own gates.
 |---|---|
 | `workspace` | Default scalar workspace unit/integration tests |
 | `lossy-ht-matrix` | Core library, release, exact ignored complete matrix only |
-| `native-parallel` | Test-support with `emuella-j2k-core/parallel`; `native_planes`, `jp2_presentation`, `general_presentation`, `native_eight_components` |
+| `native-parallel` | Test-support with `emuella-j2k-core/parallel`; `native_planes`, `jp2_presentation`, `general_presentation`, `native_eight_components`, `default_thread_budget` |
 | `lossless-parallel-release` | Test-support with `parallel`, release; `lossless_parallel`, `lossless_bypass` |
 | `codestream-parallel` | Codestream with `parallel`; `scalable_lossless::parallel`, `parallel_decode_tests::parallel_decode_plan_requires_multiple_workers_for_dispatch`, `forced_full_synthesis_backends_are_exact_reusable_and_memory_bounded` |
 | `codestream-forward53` | Codestream with `parallel`; `scalable_lossless::forward53_tests` |
@@ -722,8 +722,10 @@ decode it makes. The general Part 1 path then decodes tiles, code-blocks and
 synthesis on up to N threads; other routes ignore the limit. Threaded output
 equals serial output, so a threaded run's record lines must equal those of
 the same run without the option, which is how the threaded general path is
-checked against the conformance data. The derived-set runner accepts the same
-option and passes it through.
+checked against the conformance data. Without the option the worker keeps
+the facade's default budget, one thread unless the worker is built with the
+`parallel` feature, which makes it the size of rayon's global pool. The
+derived-set runner accepts the same option and passes it through.
 
 ISO/IEC 15444-4:2024, published conformance-testing authority, Annex B, B.2,
 PDF pages 23–28, defines the logical-output preparation and the inclusive peak

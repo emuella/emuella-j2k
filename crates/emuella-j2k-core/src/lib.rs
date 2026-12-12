@@ -6964,9 +6964,20 @@ pub struct DecodeLimits {
     /// at most this many minus one scoped threads. Needed tiles are decoded
     /// in parallel, at most one thread per tile, and threads left spare also
     /// decode a tile's code-blocks and synthesise its whole-plane
-    /// decomposition levels in parallel. One, the default, decodes on the
-    /// calling thread. Zero is invalid, and values above
-    /// [`Self::BUILT_IN_MAX_THREADS`] act as that cap. A thread the operating
+    /// decomposition levels in parallel. Left at its default, a decode may
+    /// use the parallelism the other routes take from rayon: in a build with
+    /// the `parallel` feature, as many threads as rayon's current pool has
+    /// (the global pool, or the pool whose `install` runs the call), and
+    /// otherwise one. A budget set with [`Self::with_max_threads`], or any
+    /// value other than one written to this field, is honoured exactly, so
+    /// `with_max_threads(1)` decodes on the calling thread alone; the default
+    /// reads as one, and writing one to the field keeps the default.
+    /// [`Self::decode_threads`] reports the threads a decode under these
+    /// limits may use. Zero is invalid, and values above
+    /// [`Self::BUILT_IN_MAX_THREADS`] act as that cap, the default included.
+    /// The general path's threads are its own scoped threads, not rayon's:
+    /// callers that run several decodes at once, as a rayon parallel iterator
+    /// does, should set a budget. A thread the operating
     /// system refuses lowers the parallelism rather than failing the decode.
     /// Threaded output equals serial output bit for bit, and a failing
     /// threaded decode reports the error the serial decode reports. Threads
@@ -6976,8 +6987,11 @@ pub struct DecodeLimits {
     /// tile's work adds only one code-block's scratch or two synthesis lines.
     /// A column pass shared among threads adds references to its level's
     /// rows, at most a sixteenth of that level's bytes. Other routes, and
-    /// builds without the `std` feature, decode serially.
+    /// builds without the `std` feature, ignore it.
     pub max_threads: usize,
+    /// Whether [`Self::with_max_threads`] set `max_threads`, so that a
+    /// budget of one set there is told apart from the default.
+    threads_set: bool,
 }
 
 impl DecodeLimits {
@@ -6995,16 +7009,31 @@ impl DecodeLimits {
         self
     }
 
-    /// Returns these limits with `max_threads` replaced.
+    /// Returns these limits with `max_threads` replaced. The budget is then
+    /// honoured exactly, one included, rather than left at the default.
     #[must_use]
     pub fn with_max_threads(mut self, max_threads: usize) -> Self {
         self.max_threads = max_threads;
+        self.threads_set = true;
         self
     }
 
-    /// The worker threads a general Part 1 decode uses.
-    fn decode_threads(&self) -> usize {
-        self.max_threads.clamp(1, Self::BUILT_IN_MAX_THREADS)
+    /// The most threads, counting the calling thread, that a general Part 1
+    /// decode under these limits uses when called from this thread: the
+    /// budget set with [`Self::with_max_threads`] or written to
+    /// [`Self::max_threads`] as a value other than one, and otherwise the
+    /// default, the number of threads in rayon's current pool in a build with
+    /// the `parallel` feature and one without it. Either is capped at
+    /// [`Self::BUILT_IN_MAX_THREADS`]. A zero budget, which a decode refuses,
+    /// reports one.
+    #[must_use]
+    pub fn decode_threads(&self) -> usize {
+        let threads = if self.threads_set || self.max_threads != 1 {
+            self.max_threads
+        } else {
+            codestream::parallel_worker_count().unwrap_or(1)
+        };
+        threads.clamp(1, Self::BUILT_IN_MAX_THREADS)
     }
 
     /// Validate the limits and return the output-sample budget only when it
@@ -7036,6 +7065,7 @@ impl Default for DecodeLimits {
         Self {
             max_output_samples: Self::BUILT_IN_MAX_OUTPUT_SAMPLES,
             max_threads: 1,
+            threads_set: false,
         }
     }
 }
@@ -7547,6 +7577,7 @@ mod option_setter_tests {
             DecodeLimits {
                 max_output_samples: 17,
                 max_threads: 1,
+                threads_set: false,
             }
         );
         assert_eq!(
@@ -7554,6 +7585,7 @@ mod option_setter_tests {
             DecodeLimits {
                 max_output_samples: DecodeLimits::BUILT_IN_MAX_OUTPUT_SAMPLES,
                 max_threads: 1,
+                threads_set: false,
             }
         );
         assert_eq!(
@@ -7580,6 +7612,64 @@ mod option_setter_tests {
     }
 
     #[test]
+    fn default_thread_budget_takes_the_parallel_worker_count_and_a_set_one_is_exact() {
+        let cap = DecodeLimits::BUILT_IN_MAX_THREADS;
+        let default = codestream::parallel_worker_count().unwrap_or(1).min(cap);
+        assert_eq!(DecodeLimits::default().decode_threads(), default);
+        assert_eq!(
+            DecodeLimits::default()
+                .with_max_output_samples(17)
+                .decode_threads(),
+            default
+        );
+        // A field written outside this crate keeps `threads_set` as the
+        // default left it, as these struct updates do.
+        let written = DecodeLimits {
+            max_threads: 1,
+            ..DecodeLimits::default()
+        };
+        assert_eq!(written.decode_threads(), default);
+        for threads in [1, 2, 3, 8, cap] {
+            assert_eq!(
+                DecodeLimits::default()
+                    .with_max_threads(threads)
+                    .decode_threads(),
+                threads
+            );
+            let written = DecodeLimits {
+                max_threads: threads,
+                ..DecodeLimits::default()
+            };
+            if threads != 1 {
+                assert_eq!(written.decode_threads(), threads);
+            }
+        }
+        assert_eq!(
+            DecodeLimits::default()
+                .with_max_threads(cap + 1)
+                .decode_threads(),
+            cap
+        );
+        assert_eq!(
+            DecodeLimits::default()
+                .with_max_threads(usize::MAX)
+                .decode_threads(),
+            cap
+        );
+        assert_eq!(
+            DecodeLimits::default().with_max_threads(0).decode_threads(),
+            1
+        );
+        assert_ne!(
+            DecodeLimits::default().with_max_threads(1),
+            DecodeLimits::default()
+        );
+        if codestream::parallel_worker_count().is_none() {
+            assert_eq!(default, 1);
+        }
+    }
+
+    #[test]
     fn decode_and_inspect_setters_replace_only_their_field() {
         let options = DecodeOptions::default()
             .with_mode(DecodeMode::Components)
@@ -7599,6 +7689,7 @@ mod option_setter_tests {
                 limits: DecodeLimits {
                     max_output_samples: 11,
                     max_threads: 1,
+                    threads_set: false,
                 },
             }
         );
@@ -7621,6 +7712,7 @@ mod option_setter_tests {
                 limits: DecodeLimits {
                     max_output_samples: 13,
                     max_threads: 1,
+                    threads_set: false,
                 },
             }
         );
@@ -7659,6 +7751,7 @@ mod option_setter_tests {
                 limits: DecodeLimits {
                     max_output_samples: 13,
                     max_threads: 1,
+                    threads_set: false,
                 },
                 component_domain: ComponentDomain::Codestream,
             }
@@ -8803,11 +8896,21 @@ fn general_part1_control<'a>(
     limits: &DecodeLimits,
     stop: Option<&'a AtomicBool>,
 ) -> codestream::GeneralPart1Control<'a> {
-    let control = codestream::GeneralPart1Control::default().with_threads(limits.decode_threads());
+    let threads = limits.decode_threads();
+    #[cfg(all(test, feature = "std"))]
+    GENERAL_PART1_THREADS.with(|recorded| recorded.set(threads));
+    let control = codestream::GeneralPart1Control::default().with_threads(threads);
     match stop {
         Some(stop) => control.with_stop(stop),
         None => control,
     }
+}
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// The thread budget the latest general Part 1 control on this thread
+    /// was given, so that tests confirm which budget a request decoded under.
+    static GENERAL_PART1_THREADS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -27889,6 +27992,48 @@ mod source_decoder_tests {
             }
         }
         assert!(failures > 0);
+    }
+
+    #[test]
+    fn default_and_set_thread_budgets_reach_the_general_decode() {
+        let default = DecodeLimits::default().decode_threads();
+        for (bytes, count) in inputs() {
+            let decoder = opened(&bytes);
+            for options in requests(count) {
+                let context = alloc::format!("{options:?}");
+                let Ok((serial, DecodeRoute::GeneralPart1)) =
+                    decode_partial_routed(&bytes, &threaded(&options, 1))
+                else {
+                    continue;
+                };
+                assert_eq!(GENERAL_PART1_THREADS.with(core::cell::Cell::get), 1);
+                for (limits, threads) in [
+                    (DecodeLimits::default(), default),
+                    (DecodeLimits::default().with_max_threads(1), 1),
+                    (DecodeLimits::default().with_max_threads(3), 3),
+                ] {
+                    let options = options.clone().with_limits(limits);
+                    GENERAL_PART1_THREADS.with(|recorded| recorded.set(0));
+                    assert_eq!(decoder.decode(&options).unwrap(), serial, "{context}");
+                    assert_eq!(
+                        GENERAL_PART1_THREADS.with(core::cell::Cell::get),
+                        threads,
+                        "{context}"
+                    );
+                    GENERAL_PART1_THREADS.with(|recorded| recorded.set(0));
+                    assert_eq!(
+                        decode_partial(&bytes, &options).unwrap(),
+                        serial,
+                        "{context}"
+                    );
+                    assert_eq!(
+                        GENERAL_PART1_THREADS.with(core::cell::Cell::get),
+                        threads,
+                        "{context}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

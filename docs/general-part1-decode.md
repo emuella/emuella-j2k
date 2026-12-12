@@ -63,10 +63,19 @@ with `J2kError::Cancelled`. Caller-owned targets are validated first and
 written only after a complete decode, so a cancelled or failed request leaves
 them unchanged. Only `SourceDecoder`'s `_with_stop` methods take a flag.
 
-`DecodeLimits::max_threads` (default one, zero invalid, capped at
+`DecodeLimits::max_threads` (zero invalid, capped at
 `DecodeLimits::BUILT_IN_MAX_THREADS`) lets one general decode use that many
 threads, the calling thread and scoped threads, counted by one budget that
-every level of the decode shares. Needed tiles take threads first, at most
+every level of the decode shares. A budget set with
+`DecodeLimits::with_max_threads`, or written to the field as a value other
+than one, is honoured exactly. Left at its default, which reads as one, the
+budget is the parallelism the other routes take from rayon: in a build with
+the `parallel` feature, the number of threads in rayon's current pool (the
+global pool, or the pool whose `install` runs the call), and one otherwise,
+capped likewise. `DecodeLimits::decode_threads` reports it. The general
+path's threads are its own scoped threads, not rayon's, so a caller running
+several decodes at once, such as from a rayon parallel iterator, should set a
+budget. Needed tiles take threads first, at most
 one each. Workers take tiles in order, each with its own packet scope and
 workspace, and output is stitched per tile. Threads still spare when a tile
 reconstructs a component join it in two places:
@@ -249,10 +258,10 @@ reaches the `i32` coefficient store's bound. Anywhere else, including every
 refusal by the kernel, the project-authored pass decodes the set, so each
 output and refusal is that pass's. The SigProp and MagRef passes are always
 project-authored, and builds without `std` decode the cleanup pass with the
-project-authored pass alone. Between sets a worker keeps only the kernel's copy of
-the MagSgn prefix, counted by allocation capacity with the rest of its
-code-block storage; the kernel's prepared MagSgn storage is freed after each
-set. The decoded magnitudes then follow the same
+project-authored pass alone. Of the native kernel's storage, a worker keeps
+only its copy of the MagSgn prefix between sets, counted by allocation
+capacity with the rest of its code-block storage; the kernel's prepared
+MagSgn storage is freed after each set. The decoded magnitudes then follow the same
 Maxshift realignment, dequantisation and synthesis as classic code-blocks.
 For 9-7, each coefficient is dequantised from the sub-band step size
 of equation E-3 with the reconstruction parameter one half (E.1.1, pages
@@ -447,8 +456,8 @@ naming `plane.sample_format` when a selected component differs.
   reduction is bounded by the fewest decomposition levels of the selected
   tile-components in the tiles the request reads, and a whole-image request
   by those in every tile.
-- Threads are bounded by `DecodeLimits::max_threads`, at most
-  `DecodeLimits::BUILT_IN_MAX_THREADS`, and by the needed tiles. Each worker
+- Threads are bounded by the budget `DecodeLimits::decode_threads` reports,
+  at most `DecodeLimits::BUILT_IN_MAX_THREADS`, and by the needed tiles. Each worker
   holds one needed tile's working set at a time and no two hold the same
   tile, so the working sets held at once never exceed the sum over the
   needed tiles that the aggregate bound above already limits for every
@@ -608,6 +617,17 @@ origin parities and padded strides, including overflow and non-finite
 refusals, and the transform crate's tests compare its line forms with its
 plane forms. `SourceDecoder` must report the same work for every request on
 one thread and on three.
+
+Thread-budget tests require the default budget to be rayon's current pool
+size, capped at the built-in cap, in a build with the `parallel` feature and
+one otherwise, and a budget set with `with_max_threads`, one included, or
+written to the field as another value to be honoured exactly. General
+requests through `decode_partial` and `SourceDecoder` must decode under the
+budget their limits give and equal the serial image. In rayon pools of one,
+two and four threads, a tiled image decoded at the default budget and at set
+budgets must equal the serial image and be read by no more threads than its
+budget, the calling thread alone at a budget of one; the `native-parallel`
+gate runs these tests with the `parallel` feature.
 
 Caller-owned output tests write the threading images, a 12-bit component
 transform and subsampled components at odd origins across a tile grid, whole,
