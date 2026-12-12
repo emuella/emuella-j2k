@@ -374,7 +374,9 @@ pub(super) fn source_decoder(input: &[u8]) -> SourceDecoder<SliceSource<'_>> {
 }
 
 /// Caller-owned output of `info` and `components`, written by `decode` into
-/// padded storage filled with a sentinel, returned without its padding.
+/// padded storage filled with a sentinel, returned without its padding. The
+/// padding still holds the sentinel after every write, and a failed write
+/// leaves the whole storage holding it.
 pub(super) fn caller_owned<T>(
     info: &ImageInfo,
     components: &[ComponentInfo],
@@ -383,9 +385,21 @@ pub(super) fn caller_owned<T>(
     let unpad = |buffer: &[u8], row: usize| {
         buffer
             .chunks(row + PADDING)
-            .flat_map(|chunk| &chunk[..row])
+            .flat_map(|chunk| {
+                assert!(
+                    chunk[row..].iter().all(|byte| *byte == SENTINEL),
+                    "a write reached the padding past its row"
+                );
+                &chunk[..row]
+            })
             .copied()
             .collect::<Vec<_>>()
+    };
+    let untouched = |buffer: &[u8]| {
+        assert!(
+            buffer.iter().all(|byte| *byte == SENTINEL),
+            "a failed write changed caller-owned storage"
+        );
     };
     match info.layout {
         ComponentLayout::Planar => {
@@ -418,8 +432,10 @@ pub(super) fn caller_owned<T>(
                 decode(&mut ImageViewMut::Planar {
                     info,
                     planes: &mut planes,
-                })?
+                })
             };
+            let result =
+                result.inspect_err(|_| buffers.iter().for_each(|buffer| untouched(buffer)))?;
             let planes = buffers
                 .iter()
                 .zip(&rows)
@@ -436,7 +452,8 @@ pub(super) fn caller_owned<T>(
                 info,
                 samples: &mut samples,
                 stride_bytes: row + PADDING,
-            })?;
+            })
+            .inspect_err(|_| untouched(&samples))?;
             Ok((ImageData::Interleaved(unpad(&samples, row)), result))
         }
     }
@@ -570,9 +587,10 @@ struct Survey {
     /// Each prepared item and the refusal detail with which it declined a
     /// request that the general path serves.
     declined: BTreeSet<(String, String)>,
-    /// Source-backed preparations whose `ColorModel::Unknown` differs from the
-    /// general path's model.
-    source_colour: usize,
+    /// The fixtures on which a source-backed preparation's
+    /// `ColorModel::Unknown` differs from the general path's model, with
+    /// that model.
+    source_colour: BTreeSet<(String, String)>,
 }
 
 impl Survey {
@@ -736,26 +754,28 @@ pub(super) fn source_request<'a>(
 }
 
 /// R23 against the general path: the shape and samples that one prepared
-/// item writes, and its work counters, for one planar request.
+/// item writes, and its work counters, for one planar request. Returns the
+/// general path's colour model where a source-backed item's
+/// `ColorModel::Unknown` differs from it (decision 19, Q5).
 pub(super) fn compare_prepared_item(
     prepared: &PreparedPart1Decode<'_>,
     source_backed: bool,
     decoder: &SourceDecoder<SliceSource<'_>>,
     request: &PartialDecodeOptions,
     mut note: impl FnMut(Difference),
-) -> bool {
+) -> Option<ColorModel> {
     let Ok(shape) = general_shape(decoder, request) else {
         let error = general_shape(decoder, request).unwrap_err();
         note(Difference::Serves(detail(&error)));
-        return false;
+        return None;
     };
-    let mut colour = false;
+    let mut colour = None;
     if source_backed {
         // The source-backed items describe no colour model.
         assert_eq!(prepared.info().color_model, ColorModel::Unknown);
         let mut recoloured = prepared.info().clone();
         recoloured.color_model = shape.0.color_model;
-        colour = recoloured.color_model != ColorModel::Unknown;
+        colour = (recoloured.color_model != ColorModel::Unknown).then_some(shape.0.color_model);
         if recoloured != shape.0 {
             note(info_difference(prepared.info(), &shape.0).unwrap());
         }
@@ -854,7 +874,11 @@ fn compare_prepared(
         let colour = compare_prepared_item(&prepared, source_backed, decoder, &request, |found| {
             findings.push((place.clone(), found));
         });
-        survey.source_colour += usize::from(colour);
+        if let Some(model) = colour {
+            survey
+                .source_colour
+                .insert((fixture.name.to_string(), format!("{model:?}")));
+        }
         survey.findings.extend(findings);
     }
 }
@@ -987,8 +1011,37 @@ fn prepared_family_requests_equal_the_general_path() {
     assert_findings(survey.findings, expected_findings());
     // Decision 19 (Q5): the source-backed prepared items keep describing
     // every image's colour model as unknown, where the general path
-    // describes greyscale or RGB. The C ABI publishes no colour model.
-    assert!(survey.source_colour > 0);
+    // describes greyscale or RGB; these are exactly the fixtures and models
+    // where that differs. The C ABI publishes no colour model.
+    let pinned = [
+        "damaged-native-multitile",
+        "grey-97",
+        "grey-u16",
+        "grey-u8",
+        "native-multitile",
+        "native-multitile-jp2",
+        "native-quality-layers",
+        "origin",
+        "p0-09-shape",
+        "three-layers",
+    ]
+    .map(|name| (name.to_string(), "Grayscale".to_string()))
+    .into_iter()
+    .chain(
+        [
+            "damaged-three-tiled",
+            "rct-region",
+            "rgb-u8-mct",
+            "subsampled",
+            "three-97-l3",
+            "three-tiled",
+            "three-u8",
+            "three-u8-rct",
+        ]
+        .map(|name| (name.to_string(), "Rgb".to_string())),
+    )
+    .collect::<BTreeSet<_>>();
+    assert_eq!(survey.source_colour, pinned);
     // The prepared items decline nothing that the general path serves:
     // their earlier declines, of single-tile inputs with a non-zero origin,
     // layer-limited reversible-MCT and other layer-limited requests, reduced
