@@ -6411,7 +6411,8 @@ pub struct Image {
 }
 
 /// Reusable scratch for selective Part 1 component decode into caller-owned
-/// planar storage.
+/// planar storage. Each capacity reports the larger of what the owned
+/// routes and the general Part 1 path keep here.
 #[derive(Default)]
 pub struct Part1DecodeWorkspace {
     codestream: codestream::Part1ComponentDecodeWorkspace,
@@ -6429,32 +6430,44 @@ impl Part1DecodeWorkspace {
 
     /// Coefficient slots retained for the largest selected code block.
     pub fn coefficient_capacity(&self) -> usize {
-        self.codestream.coefficient_capacity()
+        self.codestream
+            .coefficient_capacity()
+            .max(self.general.coefficient_capacity())
     }
 
     /// Bytes retained for fragmented code-block segment assembly.
     pub fn segment_capacity(&self) -> usize {
-        self.codestream.segment_capacity()
+        self.codestream
+            .segment_capacity()
+            .max(self.general.segment_capacity())
     }
 
     /// Transform scratch slots retained for the largest selected tile axis.
     pub fn transform_capacity(&self) -> usize {
-        self.codestream.transform_capacity()
+        self.codestream
+            .transform_capacity()
+            .max(self.general.transform_capacity())
     }
 
     /// Largest retained full coefficient-plane capacity, in samples.
     pub fn full_coefficient_plane_capacity(&self) -> usize {
-        self.codestream.full_coefficient_plane_capacity()
+        self.codestream
+            .full_coefficient_plane_capacity()
+            .max(self.general.full_coefficient_plane_capacity())
     }
 
     /// Largest retained full-transform workspace capacity, in samples.
     pub fn full_transform_scratch_capacity(&self) -> usize {
-        self.codestream.full_transform_scratch_capacity()
+        self.codestream
+            .full_transform_scratch_capacity()
+            .max(self.general.full_transform_scratch_capacity())
     }
 
     /// Private worker workspaces retained by prepared parallel execution.
     pub fn parallel_worker_capacity(&self) -> usize {
-        self.codestream.parallel_worker_capacity()
+        self.codestream
+            .parallel_worker_capacity()
+            .max(self.general.parallel_worker_capacity())
     }
 
     /// Capacity-based heap bytes retained by the complete workspace,
@@ -6553,7 +6566,8 @@ trait GeneralPart1RequestSource: Send + Sync {
 
     /// Decode `plan` into `target`, which the caller has checked against the
     /// plan's description, as [`SourceDecoder::decode_into_with_work`] does.
-    /// `storage`, when given, replaces the decoder's own kept storage.
+    /// `storage`, when given, replaces the decoder's own kept planes and
+    /// thread workspaces; the decoder's kept tile plans still serve.
     fn decode_planned_into(
         &self,
         plan: GeneralPart1Partial<'_>,
@@ -14348,10 +14362,10 @@ impl Part1DecodeWork {
 /// The general Part 1 path serves the request. The target is checked against
 /// the prepared description before any tile is decoded, and its rows are
 /// written only once every tile the request needs has decoded, so a failed
-/// execution leaves the target unchanged. A request prepared from an input in
-/// memory or from a source keeps its decode storage in the workspace for the
-/// next execution; a source index's requests keep theirs in the index. Work
-/// counters follow the general path's work and are zero unless
+/// execution leaves the target unchanged. The decode keeps its coefficient
+/// planes and thread workspaces in `workspace` for the next execution, and
+/// the workspace's capacities report them; a source index keeps its tile
+/// plans. Work counters follow the general path's work and are zero unless
 /// [`Part1ExecutionOptions::collect_work_counters`] is set.
 ///
 /// # Errors
@@ -14427,9 +14441,9 @@ pub fn execute_prepared_part1_decode_into_with_workspace(
 
 /// Serve a prepared request on its general decoder: check the target against
 /// the prepared description, plan the request, and write the plan's output
-/// into the target's planes. A decoder that keeps nothing between requests,
-/// that of an input in memory or of a source opened for this request, takes
-/// its decode storage from `storage`; a source index's decoder keeps its own.
+/// into the target's planes. The decode takes its coefficient planes and
+/// thread workspaces from `storage` and returns them there; a source index's
+/// decoder still uses and keeps its tile plans.
 fn execute_prepared_general_part1(
     prepared: &PreparedPart1Decode<'_>,
     target: &mut ImageViewMut<'_>,
@@ -14444,12 +14458,12 @@ fn execute_prepared_general_part1(
     }
     validate_decode_target_components(&prepared.info, &prepared.component_info, target)?;
     let options = &prepared.options;
-    let (decoder, storage) = match &prepared.decoder {
+    let decoder = match &prepared.decoder {
         PreparedPart1Decoder::Planned { input, general } => {
             return decode_general_plan_into(input, general, options, target, Some(storage));
         }
-        PreparedPart1Decoder::Owned(decoder) => (decoder.as_ref(), Some(storage)),
-        PreparedPart1Decoder::Shared(decoder) => (*decoder, None),
+        PreparedPart1Decoder::Owned(decoder) => decoder.as_ref(),
+        PreparedPart1Decoder::Shared(decoder) => *decoder,
     };
     let plan = decoder.plan_request(options)?;
     if plan.component_info != prepared.component_info {
@@ -14480,7 +14494,7 @@ fn execute_prepared_general_part1(
             info: &info,
             planes: &mut general_planes,
         },
-        storage,
+        Some(storage),
     )
 }
 

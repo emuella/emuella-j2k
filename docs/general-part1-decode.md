@@ -129,14 +129,15 @@ dropped, and storage that would exceed it is freed. `retained_bytes`
 reports what is kept and `release_retained` frees it. Nothing kept changes a
 decoded sample, an error or the bytes a request reads.
 
-A decode that keeps nothing of its own, of a codestream in memory or of a
-source opened for one request, can take its coefficient planes and scratch
-from a caller's `GeneralPart1Storage`, named by `GeneralPart1Control`'s
-`storage`, which keeps them within the same 64 MiB bound and keeps no plan.
-`Part1DecodeWorkspace` holds one: `execute_prepared_part1_decode` uses it for
-requests prepared from memory or from a source, and
-`decode_partial_into_with_workspace` for the requests this path serves. A
-source index's requests use the index's own kept storage and plans.
+A decode can take its coefficient planes and per-thread scratch from a
+caller's `GeneralPart1Storage`, named by `GeneralPart1Control`'s `storage`,
+which keeps them within the same 64 MiB bound and keeps no plan. A
+`SourceDecoder` decode given one uses it in place of its own storage and
+still uses and keeps its tile plans. `Part1DecodeWorkspace` holds one:
+`execute_prepared_part1_decode` uses it for every prepared request, a source
+index's included, and `decode_partial_into_with_workspace` for the requests
+this path serves. The workspace's capacity accessors, and the C ABI's
+workspace fields, report the largest plane and scratch it keeps.
 
 `SourceDecoder`'s `_with_work` methods also return each request's
 `Part1DecodeWork`: decoded code-blocks and their coefficients, and the

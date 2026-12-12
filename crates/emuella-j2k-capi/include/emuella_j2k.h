@@ -486,7 +486,8 @@ typedef struct EmuellaJ2kDecodeWorkV0 {
   uint32_t abi_version;
   uint32_t reserved;
   /**
-   * Exactly one preparation per successful call; plans are not cached.
+   * Exactly one preparation per successful call. An indexed decoder keeps
+   * bounded tile plans between calls; a plain decoder keeps none.
    */
   uint64_t preparation_count;
   uint64_t code_blocks_decoded;

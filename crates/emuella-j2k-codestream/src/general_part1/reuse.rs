@@ -349,6 +349,50 @@ impl SourceReuse {
         let _ = workspace;
     }
 
+    /// The largest of `capacity` over the kept thread workspaces.
+    pub(super) fn kept_workspaces(
+        &self,
+        capacity: impl Fn(&Part1ComponentDecodeWorkspace) -> usize,
+    ) -> usize {
+        #[cfg(feature = "std")]
+        return lock(&self.storage)
+            .workspaces
+            .iter()
+            .map(capacity)
+            .max()
+            .unwrap_or(0);
+        #[cfg(not(feature = "std"))]
+        {
+            let _ = capacity;
+            0
+        }
+    }
+
+    /// The number of kept thread workspaces.
+    pub(super) fn kept_workspace_count(&self) -> usize {
+        #[cfg(feature = "std")]
+        return lock(&self.storage).workspaces.len();
+        #[cfg(not(feature = "std"))]
+        0
+    }
+
+    /// The largest kept coefficient plane, in samples.
+    pub(super) fn largest_kept_plane(&self) -> usize {
+        #[cfg(feature = "std")]
+        {
+            let storage = lock(&self.storage);
+            let largest =
+                |capacities: &mut dyn Iterator<Item = usize>| capacities.max().unwrap_or(0);
+            largest(&mut storage.reversible.iter().map(Vec::capacity))
+                .max(largest(&mut storage.irreversible.iter().map(Vec::capacity)))
+                .max(largest(
+                    &mut storage.wide_irreversible.iter().map(Vec::capacity),
+                ))
+        }
+        #[cfg(not(feature = "std"))]
+        0
+    }
+
     /// Bytes of kept plans and of kept storage.
     pub(crate) fn retained_bytes(&self) -> (u64, u64) {
         #[cfg(feature = "std")]

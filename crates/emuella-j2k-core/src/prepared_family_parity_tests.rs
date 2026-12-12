@@ -791,14 +791,25 @@ pub(super) fn compare_prepared_item(
         return colour;
     }
     let own_shape = (prepared.info().clone(), shape.1.clone());
+    let mut workspace = Part1DecodeWorkspace::new();
     let executed = caller_owned(&own_shape.0, &own_shape.1, |target| {
         execute_prepared_part1_decode(
             prepared,
             target,
-            &mut Part1DecodeWorkspace::new(),
+            &mut workspace,
             &Part1ExecutionOptions::default().with_collect_work_counters(true),
         )
     });
+    // The workspace keeps the decode's coefficient planes, and its
+    // capacities report them (decision 9).
+    if executed.is_ok()
+        && (workspace.full_coefficient_plane_capacity() == 0
+            || workspace.retained_heap_bytes() == 0)
+    {
+        note(Difference::Other(
+            "the workspace reports no retained coefficient plane".into(),
+        ));
+    }
     let general = caller_owned(&shape.0, &shape.1, |target| {
         decoder.decode_into_with_work(request, target, None)
     });

@@ -31,10 +31,12 @@ index and cannot outlive its source binding.
 `SourceDecoder<S>` reuses this scanner in a general mode for the
 [general Part 1 path](general-part1-decode.md#open-once-source-cancellation-and-threading):
 it admits a final tile-part whose Psot is zero when it runs to the EOC that
-ends the source, and omits the strict-native origin checks. The index itself
-keeps its existing checks. `SourceDecoder` keeps bounded tile plans and
-decode storage between requests, as that section describes; a source index
-shares that storage between the plans it prepares.
+ends the source, and omits the strict-native origin checks. The index is
+built on the same general scan, followed by the general admission and the
+Part 1 inspection, so a codestream the general path refuses is refused when
+the index is built. The index keeps bounded tile plans between the requests
+it prepares; their coefficient planes and scratch are kept in the
+`Part1DecodeWorkspace` each execution is given.
 
 ## Resource and failure contract
 

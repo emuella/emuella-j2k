@@ -368,9 +368,9 @@ pub struct GeneralPart1Control<'a> {
     /// synthesis scratch from, and returns them to for the next decode: for
     /// a codestream in memory, which keeps nothing of its own, or a source
     /// opened for one request. A [`GeneralPart1Source`] decode given storage
-    /// uses it in place of the source's own and neither uses nor keeps a
-    /// tile plan. Kept storage is cleared before each use, so the output
-    /// does not depend on it.
+    /// uses it in place of the source's own storage, and still uses and
+    /// keeps the source's tile plans. Kept storage is cleared before each
+    /// use, so the output does not depend on it.
     pub storage: Option<&'a GeneralPart1Storage>,
 }
 
@@ -407,6 +407,47 @@ impl GeneralPart1Storage {
     /// Release all kept storage.
     pub fn release(&self) {
         self.0.release();
+    }
+
+    /// The largest code-block coefficient scratch kept, in coefficient
+    /// slots, as [`Part1ComponentDecodeWorkspace::coefficient_capacity`]
+    /// reports for each kept thread workspace.
+    pub fn coefficient_capacity(&self) -> usize {
+        self.0
+            .kept_workspaces(Part1ComponentDecodeWorkspace::coefficient_capacity)
+    }
+
+    /// The largest fragmented code-block segment scratch kept, in bytes.
+    pub fn segment_capacity(&self) -> usize {
+        self.0
+            .kept_workspaces(Part1ComponentDecodeWorkspace::segment_capacity)
+    }
+
+    /// The largest transform line scratch kept, in samples.
+    pub fn transform_capacity(&self) -> usize {
+        self.0
+            .kept_workspaces(Part1ComponentDecodeWorkspace::transform_capacity)
+    }
+
+    /// The largest coefficient plane kept, in samples of any sample type,
+    /// or the largest a kept thread workspace holds.
+    pub fn full_coefficient_plane_capacity(&self) -> usize {
+        self.0.largest_kept_plane().max(
+            self.0
+                .kept_workspaces(Part1ComponentDecodeWorkspace::full_coefficient_plane_capacity),
+        )
+    }
+
+    /// The largest whole-synthesis scratch kept, in samples.
+    pub fn full_transform_scratch_capacity(&self) -> usize {
+        self.0
+            .kept_workspaces(Part1ComponentDecodeWorkspace::full_transform_scratch_capacity)
+    }
+
+    /// The thread workspaces kept beyond the one the calling thread takes,
+    /// that is, those a later decode's other threads take.
+    pub fn parallel_worker_capacity(&self) -> usize {
+        self.0.kept_workspace_count().saturating_sub(1)
     }
 }
 
@@ -651,7 +692,7 @@ pub(crate) fn decode_admitted_controlled(
     reuse: Option<&SourceReuse>,
 ) -> Result<Option<(DecodedImage, GeneralPart1Work)>> {
     let stop = Stop::new(control.stop);
-    let reuse = control.storage.map(|storage| &storage.0).or(reuse);
+    let storage = control.storage.map(|storage| &storage.0).or(reuse);
     match decode_admitted_with_work(
         input,
         codestream,
@@ -660,7 +701,10 @@ pub(crate) fn decode_admitted_controlled(
         payloads,
         &stop,
         control.threads,
-        reuse,
+        TileReuse {
+            plans: reuse,
+            storage,
+        },
     ) {
         Ok(image) => Ok(Some(image)),
         Err(_) if stop.observed() => Ok(None),
@@ -769,7 +813,7 @@ pub(crate) fn decode_admitted_controlled_into(
     target: GeneralPart1Target<'_, '_>,
 ) -> Result<GeneralPart1Written> {
     let stop = Stop::new(control.stop);
-    let reuse = control.storage.map(|storage| &storage.0).or(reuse);
+    let storage = control.storage.map(|storage| &storage.0).or(reuse);
     let resolved = resolve_bounded_request(codestream, tiles, request)?;
     let Some(rows) = TargetRows::new(&codestream.siz, &resolved, target)? else {
         return Ok(GeneralPart1Written::Mismatched);
@@ -792,7 +836,10 @@ pub(crate) fn decode_admitted_controlled_into(
         selected: &resolved.selected,
         request,
         region: resolved.region,
-        reuse,
+        reuse: TileReuse {
+            plans: reuse,
+            storage,
+        },
     };
     match tile_decode.run(&resolved.needed, control.threads, keep) {
         Ok(()) => {}
@@ -1940,7 +1987,14 @@ fn decode_admitted(
     threads: usize,
 ) -> Result<DecodedImage> {
     decode_admitted_with_work(
-        input, codestream, tiles, request, payloads, stop, threads, None,
+        input,
+        codestream,
+        tiles,
+        request,
+        payloads,
+        stop,
+        threads,
+        TileReuse::default(),
     )
     .map(|(image, _)| image)
 }
@@ -1954,7 +2008,7 @@ fn decode_admitted_with_work(
     payloads: TilePayloads<'_>,
     stop: &Stop<'_>,
     threads: usize,
-    reuse: Option<&SourceReuse>,
+    reuse: TileReuse<'_>,
 ) -> Result<(DecodedImage, GeneralPart1Work)> {
     let siz = &codestream.siz;
     let discard_levels = request.discard_levels;
@@ -2530,7 +2584,16 @@ struct TileDecode<'a> {
     selected: &'a [u16],
     request: GeneralPart1Request<'a>,
     region: ReferenceGridRect,
-    reuse: Option<&'a SourceReuse>,
+    reuse: TileReuse<'a>,
+}
+
+/// What a request's tiles keep between requests: tile plans in `plans`,
+/// and coefficient planes and thread workspaces in `storage`. They differ
+/// when a caller's [`GeneralPart1Storage`] replaces a source's own storage.
+#[derive(Clone, Copy, Default)]
+struct TileReuse<'a> {
+    plans: Option<&'a SourceReuse>,
+    storage: Option<&'a SourceReuse>,
 }
 
 /// One tile's samples, by component, and the work of decoding them.
@@ -2753,8 +2816,9 @@ impl SourceTilePayload {
 /// for this request's layers and components takes its coding styles,
 /// topologies and code-block contributions from that plan; it still reads
 /// the tile's whole payload, as a decode without the plan does, and decodes
-/// from those bytes. Any other tile parses its packets and, given `reuse`,
-/// keeps the result as its plan.
+/// from those bytes. Any other tile parses its packets and, given `reuse`'s
+/// plans, keeps the result as its plan. Planes and thread workspaces come
+/// from and return to `reuse`'s storage.
 #[allow(clippy::too_many_arguments)]
 fn decode_tile(
     scope: &CodestreamPacketScope<'_>,
@@ -2765,19 +2829,23 @@ fn decode_tile(
     selected: &[u16],
     request: GeneralPart1Request<'_>,
     region: ReferenceGridRect,
-    reuse: Option<&SourceReuse>,
+    reuse: TileReuse<'_>,
 ) -> Result<TileSamples> {
+    let TileReuse {
+        plans,
+        storage: reuse,
+    } = reuse;
     let siz = &scope.codestream.siz;
     let component_transform = tile.component_transform && !request.before_component_transform;
     let decode_set = decode_set(selected, component_transform);
-    let key = reuse.map(|_| PlanKey {
+    let key = plans.map(|_| PlanKey {
         tile: tile.rect.tile_index,
         max_layers: request.max_layers,
         decode_set: decode_set.clone(),
     });
-    let kept = reuse
+    let kept = plans
         .zip(key.as_ref())
-        .and_then(|(reuse, key)| reuse.plan(key));
+        .and_then(|(plans, key)| plans.plan(key));
     let header = match &kept {
         Some(_) => None,
         None => Some((
@@ -2910,8 +2978,8 @@ fn decode_tile(
                 contributions: parsed.contributions,
                 undecided_mixed: parsed.undecided_mixed,
             });
-            if let Some((reuse, key)) = reuse.zip(key) {
-                reuse.keep_plan(key, Arc::clone(&plan));
+            if let Some((plans, key)) = plans.zip(key) {
+                plans.keep_plan(key, Arc::clone(&plan));
             }
             plan
         }
