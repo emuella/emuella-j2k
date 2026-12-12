@@ -6415,6 +6415,9 @@ pub struct Image {
 #[derive(Default)]
 pub struct Part1DecodeWorkspace {
     codestream: codestream::Part1ComponentDecodeWorkspace,
+    /// Coefficient planes and scratch of the general Part 1 path, kept
+    /// between the decodes this workspace serves.
+    general: codestream::GeneralPart1Storage,
     #[cfg(feature = "std")]
     lossy_ht_spatial_region: codestream::ht_lossy::LossyHtSpatialRegionWorkspace,
 }
@@ -6457,7 +6460,10 @@ impl Part1DecodeWorkspace {
     /// Capacity-based heap bytes retained by the complete workspace,
     /// including private parallel worker scratch.
     pub fn retained_heap_bytes(&self) -> u64 {
-        let retained = self.codestream.retained_heap_bytes();
+        let retained = self
+            .codestream
+            .retained_heap_bytes()
+            .saturating_add(self.general.retained_bytes());
         #[cfg(feature = "std")]
         let retained = retained.saturating_add(self.lossy_ht_spatial_region.retained_heap_bytes());
         retained
@@ -6547,11 +6553,13 @@ trait GeneralPart1RequestSource: Send + Sync {
 
     /// Decode `plan` into `target`, which the caller has checked against the
     /// plan's description, as [`SourceDecoder::decode_into_with_work`] does.
+    /// `storage`, when given, replaces the decoder's own kept storage.
     fn decode_planned_into(
         &self,
         plan: GeneralPart1Partial<'_>,
         options: &PartialDecodeOptions,
         target: &mut ImageViewMut<'_>,
+        storage: Option<&codestream::GeneralPart1Storage>,
     ) -> Result<Part1DecodeWork>;
 }
 
@@ -6567,8 +6575,9 @@ impl<S: codestream::source::CodestreamSource> GeneralPart1RequestSource
         plan: GeneralPart1Partial<'_>,
         options: &PartialDecodeOptions,
         target: &mut ImageViewMut<'_>,
+        storage: Option<&codestream::GeneralPart1Storage>,
     ) -> Result<Part1DecodeWork> {
-        decode_general_source_plan_into(self, plan, options, target, None)
+        decode_general_source_plan_into(self, plan, options, target, None, storage)
     }
 }
 
@@ -8917,6 +8926,20 @@ fn general_part1_control<'a>(
     let control = codestream::GeneralPart1Control::default().with_threads(threads);
     match stop {
         Some(stop) => control.with_stop(stop),
+        None => control,
+    }
+}
+
+/// [`general_part1_control`], taking decode storage from `storage` when
+/// given.
+fn general_part1_control_with_storage<'a>(
+    limits: &DecodeLimits,
+    stop: Option<&'a AtomicBool>,
+    storage: Option<&'a codestream::GeneralPart1Storage>,
+) -> codestream::GeneralPart1Control<'a> {
+    let control = general_part1_control(limits, stop);
+    match storage {
+        Some(storage) => control.with_storage(storage),
         None => control,
     }
 }
@@ -14091,7 +14114,7 @@ impl<S: codestream::source::CodestreamSource> SourceDecoder<S> {
         } else {
             validate_decode_target(&plan.info, target)?;
         }
-        decode_general_source_plan_into(&self.0, plan, options, target, stop)
+        decode_general_source_plan_into(&self.0, plan, options, target, stop, None)
     }
 }
 
@@ -14158,23 +14181,19 @@ fn decode_general_source_plan_into<S: codestream::source::CodestreamSource>(
     options: &PartialDecodeOptions,
     target: &mut ImageViewMut<'_>,
     stop: Option<&AtomicBool>,
+    storage: Option<&codestream::GeneralPart1Storage>,
 ) -> Result<Part1DecodeWork> {
+    let control = general_part1_control_with_storage(&options.limits, stop, storage);
     if let Some(work) = decode_general_part1_rows(
         target,
         &plan.component_info,
         plan.info.color_model,
-        |rows| {
-            source.decode_into_with_work(
-                plan.request(),
-                general_part1_control(&options.limits, stop),
-                rows,
-            )
-        },
+        |rows| source.decode_into_with_work(plan.request(), control, rows),
     )? {
         return Ok(Part1DecodeWork::from_general_part1(&work));
     }
     let (decoded, work) = source
-        .decode_with_work(plan.request(), general_part1_control(&options.limits, stop))
+        .decode_with_work(plan.request(), control)
         .map_err(map_codestream_error)?
         .ok_or(J2kError::Cancelled)?;
     let image = general_part1_plan_image(decoded, plan, options)?;
@@ -14329,9 +14348,10 @@ impl Part1DecodeWork {
 /// The general Part 1 path serves the request. The target is checked against
 /// the prepared description before any tile is decoded, and its rows are
 /// written only once every tile the request needs has decoded, so a failed
-/// execution leaves the target unchanged. The workspace is not used: the
-/// prepared request's decoder keeps its own storage. Work counters follow
-/// the general path's work and are zero unless
+/// execution leaves the target unchanged. A request prepared from an input in
+/// memory or from a source keeps its decode storage in the workspace for the
+/// next execution; a source index's requests keep theirs in the index. Work
+/// counters follow the general path's work and are zero unless
 /// [`Part1ExecutionOptions::collect_work_counters`] is set.
 ///
 /// # Errors
@@ -14343,8 +14363,7 @@ pub fn execute_prepared_part1_decode(
     workspace: &mut Part1DecodeWorkspace,
     options: &Part1ExecutionOptions,
 ) -> Result<Part1DecodeWork> {
-    let _ = workspace;
-    let work = execute_prepared_general_part1(prepared, target)?;
+    let work = execute_prepared_general_part1(prepared, target, &workspace.general)?;
     Ok(if options.collect_work_counters {
         work
     } else {
@@ -14367,7 +14386,6 @@ pub fn execute_prepared_part1_decode_into_with_workspace(
     workspace: &mut Part1DecodeWorkspace,
     options: codestream::PreparedPart1ExecutionOptions,
 ) -> Result<codestream::DecodeStageTimings> {
-    let _ = workspace;
     if options.retained_memory_limit.is_some()
         || options.full_synthesis_backend.is_some()
         || options.tier1_shard_strategy.is_some()
@@ -14379,11 +14397,10 @@ pub fn execute_prepared_part1_decode_into_with_workspace(
             parameter: "options",
             message: "prepared Part 1 decodes take the general Part 1 path, which has no \
                       retained-memory limit, forced backend, Tier-1 strategy, worker plan or \
-                      synthesis route"
-                .into(),
+                      synthesis route",
         });
     }
-    let work = execute_prepared_general_part1(prepared, target)?;
+    let work = execute_prepared_general_part1(prepared, target, &workspace.general)?;
     let mut timings = codestream::DecodeStageTimings::default();
     if options.instrumentation != codestream::DecodeInstrumentation::None {
         timings.code_blocks_decoded = work.code_blocks_decoded;
@@ -14410,10 +14427,13 @@ pub fn execute_prepared_part1_decode_into_with_workspace(
 
 /// Serve a prepared request on its general decoder: check the target against
 /// the prepared description, plan the request, and write the plan's output
-/// into the target's planes.
+/// into the target's planes. A decoder that keeps nothing between requests,
+/// that of an input in memory or of a source opened for this request, takes
+/// its decode storage from `storage`; a source index's decoder keeps its own.
 fn execute_prepared_general_part1(
     prepared: &PreparedPart1Decode<'_>,
     target: &mut ImageViewMut<'_>,
+    storage: &codestream::GeneralPart1Storage,
 ) -> Result<Part1DecodeWork> {
     validate_image_view_mut(target)?;
     if !matches!(target, ImageViewMut::Planar { .. }) {
@@ -14424,12 +14444,12 @@ fn execute_prepared_general_part1(
     }
     validate_decode_target_components(&prepared.info, &prepared.component_info, target)?;
     let options = &prepared.options;
-    let decoder = match &prepared.decoder {
+    let (decoder, storage) = match &prepared.decoder {
         PreparedPart1Decoder::Planned { input, general } => {
-            return decode_general_plan_into(input, general, options, target);
+            return decode_general_plan_into(input, general, options, target, Some(storage));
         }
-        PreparedPart1Decoder::Owned(decoder) => decoder.as_ref(),
-        PreparedPart1Decoder::Shared(decoder) => *decoder,
+        PreparedPart1Decoder::Owned(decoder) => (decoder.as_ref(), Some(storage)),
+        PreparedPart1Decoder::Shared(decoder) => (*decoder, None),
     };
     let plan = decoder.plan_request(options)?;
     if plan.component_info != prepared.component_info {
@@ -14460,6 +14480,7 @@ fn execute_prepared_general_part1(
             info: &info,
             planes: &mut general_planes,
         },
+        storage,
     )
 }
 
@@ -14491,9 +14512,22 @@ pub fn decode_partial_into_with_workspace(
             // R11's region-selected form serves decode_partial; the general
             // path writes the caller's planes.
             validate_general_partial_target(&general, target)?;
-            return decode_general_plan_into(input, &general, &owned_options, target).map(drop);
+            return decode_general_plan_into(
+                input,
+                &general,
+                &owned_options,
+                target,
+                Some(&workspace.general),
+            )
+            .map(drop);
         }
-        return decode_general_part1_partial_into(input, *general, target, &owned_options);
+        return decode_general_part1_partial_into(
+            input,
+            *general,
+            target,
+            &owned_options,
+            Some(&workspace.general),
+        );
     }
     #[cfg(feature = "std")]
     let htj2k_codestream_component_zero = matches!(target, ImageViewMut::Planar { .. })
@@ -14550,12 +14584,13 @@ fn decode_general_part1_partial_into(
     general: GeneralPartialTarget,
     target: &mut ImageViewMut<'_>,
     options: &PartialDecodeOptions,
+    storage: Option<&codestream::GeneralPart1Storage>,
 ) -> Result<()> {
     validate_general_partial_target(&general, target)?;
     if let Some(image) = decode_partial_established_route(input, &general.metadata, options)? {
         return copy_image_into_target(&image, target);
     }
-    decode_general_plan_into(input, &general, options, target).map(drop)
+    decode_general_plan_into(input, &general, options, target, storage).map(drop)
 }
 
 /// Check a caller-owned target against a general Part 1 plan: a planar
@@ -14581,9 +14616,11 @@ fn decode_general_plan_into(
     general: &GeneralPartialTarget,
     options: &PartialDecodeOptions,
     target: &mut ImageViewMut<'_>,
+    storage: Option<&codestream::GeneralPart1Storage>,
 ) -> Result<Part1DecodeWork> {
     let plan = &general.plan;
     let codestream_bytes = planned_general_part1_codestream(input, &general.metadata)?;
+    let control = general_part1_control_with_storage(&options.limits, None, storage);
     if let Some(work) = decode_general_part1_rows(
         target,
         &plan.component_info,
@@ -14594,7 +14631,7 @@ fn decode_general_plan_into(
                 &plan.codestream,
                 &plan.admission,
                 plan.request(),
-                general_part1_control(&options.limits, None),
+                control,
                 rows,
             )
         },
@@ -14606,7 +14643,7 @@ fn decode_general_plan_into(
         &plan.codestream,
         &plan.admission,
         plan.request(),
-        general_part1_control(&options.limits, None),
+        control,
     )
     .map_err(map_codestream_error)?
     .ok_or(J2kError::Cancelled)?;

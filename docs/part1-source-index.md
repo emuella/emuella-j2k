@@ -16,22 +16,25 @@ The existing profile, packet and reconstruction validators still admit each
 request. An index reads all tile headers during construction, so a malformed
 header in an initially unrequested tile fails construction.
 
-Preparation looks up selected tiles' retained marker ranges and payload spans.
-It borrows the retained marker-byte buffer without cloning it, assembles only
-selected tile markers in physical order, and prepares packet topology only for
-the selected tile payloads. Execution reads selected codewords through the same
-source. Main headers and unrelated tile headers are not reread or reparsed.
-Different windows reuse the same index; packet plans and decoded pixels are not
-cached. Source bytes and length must remain stable for the whole index lifetime.
-A prepared plan borrows the index and cannot outlive its source binding.
+Preparation checks the request against the index's general Part 1 admission
+and describes its output; it reads no packet data. Execution decodes the
+request on the [general Part 1 path](general-part1-decode.md) through the
+index's shared decoder, which reads only the selected tiles' payloads through
+the same source. Main headers and unrelated tile headers are not reread or
+reparsed. Different windows reuse the same index and the tile plans and decode
+storage its decoder keeps; decoded pixels are not cached. Damaged packet data
+and source read errors in the selected payloads are therefore reported by
+execution, which leaves the caller's storage unwritten. Source bytes and length
+must remain stable for the whole index lifetime. A prepared plan borrows the
+index and cannot outlive its source binding.
 
 `SourceDecoder<S>` reuses this scanner in a general mode for the
 [general Part 1 path](general-part1-decode.md#open-once-source-cancellation-and-threading):
 it admits a final tile-part whose Psot is zero when it runs to the EOC that
 ends the source, and omits the strict-native origin checks. The index itself
-keeps its existing checks. Unlike a prepared plan, `SourceDecoder` keeps
-bounded tile plans and decode storage between requests, as that section
-describes.
+keeps its existing checks. `SourceDecoder` keeps bounded tile plans and
+decode storage between requests, as that section describes; a source index
+shares that storage between the plans it prepares.
 
 ## Resource and failure contract
 
@@ -52,11 +55,9 @@ scanner applies neither of these new indexed resource ceilings. No allocation
 is proportional to full-image pixel count. Exceeding an index ceiling is reported
 as unsupported input, including through the C ABI.
 
-Per request, main-header descriptors, the physical tile-part sequence, and
-complete coverage metadata are copied within those construction bounds. Geometry
-selection and existing profile/coverage validation still perform work
-proportional to total tile count. Selected tile descriptors and payload spans
-are copied for the prepared plan. This implementation removes repeated source
+Per request, the general path plans the selected tiles from the retained
+markers and payload positions, within those construction bounds. Geometry
+selection still performs work proportional to total tile count. This implementation removes repeated source
 header traversal; it does not promise constant-time regional preparation or
 constant metadata memory as tile count grows. Existing selected-output,
 coefficient, packet and reconstruction bounds remain in force.

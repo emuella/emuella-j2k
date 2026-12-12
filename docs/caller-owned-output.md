@@ -155,8 +155,10 @@ publication guarantees. Do not extend those guarantees to prepared, partial
 or neighbouring profiles.
 
 Caller-owned output alone does not imply zero allocation, zero copy or a
-performance advantage. `decode_into_with_workspace` can reuse
-`Part1DecodeWorkspace` for supported direct selective Part 1 routes; profiles
-using owned staging leave that workspace unused. This example needs no prepared
+performance advantage. `decode_partial_into_with_workspace` keeps
+the [general Part 1 path's](general-part1-decode.md) coefficient planes and
+scratch in a `Part1DecodeWorkspace` between calls; `decode_into_with_workspace`
+leaves the workspace unused, since the direct selective Part 1 route that
+reused it is retired to the general path. This example needs no prepared
 state or shared workspace. Keep any reuse, execution limits and source lifetime
 assumptions within the [positioned-source contract](part1-source-index.md).

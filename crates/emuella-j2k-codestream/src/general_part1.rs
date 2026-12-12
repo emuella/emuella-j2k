@@ -364,6 +364,50 @@ pub struct GeneralPart1Control<'a> {
     /// code-block's scratch or two synthesis lines, so threads do not raise
     /// the decode's memory bound.
     pub threads: usize,
+    /// Where the decode takes its coefficient planes and code-block and
+    /// synthesis scratch from, and returns them to for the next decode: for
+    /// a codestream in memory, which keeps nothing of its own, or a source
+    /// opened for one request. A [`GeneralPart1Source`] decode given storage
+    /// uses it in place of the source's own and neither uses nor keeps a
+    /// tile plan. Kept storage is cleared before each use, so the output
+    /// does not depend on it.
+    pub storage: Option<&'a GeneralPart1Storage>,
+}
+
+/// Decode storage a caller keeps between general Part 1 decodes, through
+/// [`GeneralPart1Control::storage`]: coefficient planes and per-thread
+/// code-block and synthesis scratch, at most
+/// [`GENERAL_PART1_RETAINED_WORKSPACE_BYTES`] counted by capacity. It keeps
+/// no plan, so it may serve decodes of different codestreams. Without the
+/// `std` feature it keeps nothing.
+pub struct GeneralPart1Storage(SourceReuse);
+
+impl Default for GeneralPart1Storage {
+    fn default() -> Self {
+        Self(SourceReuse::storage_only())
+    }
+}
+
+impl core::fmt::Debug for GeneralPart1Storage {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("GeneralPart1Storage")
+            .field("retained_bytes", &self.retained_bytes())
+            .finish()
+    }
+}
+
+impl GeneralPart1Storage {
+    /// Capacity-based bytes of the storage kept. Storage a running decode
+    /// has taken is not counted.
+    pub fn retained_bytes(&self) -> u64 {
+        self.0.retained_bytes().1
+    }
+
+    /// Release all kept storage.
+    pub fn release(&self) {
+        self.0.release();
+    }
 }
 
 impl<'a> GeneralPart1Control<'a> {
@@ -378,6 +422,13 @@ impl<'a> GeneralPart1Control<'a> {
     #[must_use]
     pub fn with_threads(mut self, threads: usize) -> Self {
         self.threads = threads;
+        self
+    }
+
+    /// Returns this control with `storage` set.
+    #[must_use]
+    pub fn with_storage(mut self, storage: &'a GeneralPart1Storage) -> Self {
+        self.storage = Some(storage);
         self
     }
 }
@@ -600,6 +651,7 @@ pub(crate) fn decode_admitted_controlled(
     reuse: Option<&SourceReuse>,
 ) -> Result<Option<(DecodedImage, GeneralPart1Work)>> {
     let stop = Stop::new(control.stop);
+    let reuse = control.storage.map(|storage| &storage.0).or(reuse);
     match decode_admitted_with_work(
         input,
         codestream,
@@ -717,6 +769,7 @@ pub(crate) fn decode_admitted_controlled_into(
     target: GeneralPart1Target<'_, '_>,
 ) -> Result<GeneralPart1Written> {
     let stop = Stop::new(control.stop);
+    let reuse = control.storage.map(|storage| &storage.0).or(reuse);
     let resolved = resolve_bounded_request(codestream, tiles, request)?;
     let Some(rows) = TargetRows::new(&codestream.siz, &resolved, target)? else {
         return Ok(GeneralPart1Written::Mismatched);
@@ -3274,20 +3327,21 @@ impl ComponentGeometry<'_> {
     }
 
     /// One plane per slot whose wavelet transform is `transform`; the other
-    /// slots get an empty plane.
+    /// slots get an empty plane. A plane spans the slot's retained
+    /// resolution, [`Self::plane_extent`], at row stride
+    /// [`Self::slot_stride`].
     fn allocate<T: Pooled>(&self, zero: T, transform: WaveletTransform) -> Result<Vec<Vec<T>>> {
-        self.topologies
+        self.styles
             .iter()
-            .zip(self.styles)
-            .map(|(topology, style)| {
+            .enumerate()
+            .map(|(slot, style)| {
                 if style.transform != transform {
                     return Ok(Vec::new());
                 }
+                let (width, height) = self.plane_extent(slot)?;
                 let len = usize::try_from(
-                    topology
-                        .tile_component
-                        .width()
-                        .checked_mul(topology.tile_component.height())
+                    width
+                        .checked_mul(height)
                         .ok_or(CodestreamError::SizeOverflow)?,
                 )
                 .map_err(|_| CodestreamError::SizeOverflow)?;
@@ -3449,7 +3503,29 @@ impl ComponentGeometry<'_> {
     }
 
     fn slot_stride(&self, slot: usize) -> Option<usize> {
-        usize::try_from(self.topologies.get(slot)?.tile_component.width()).ok()
+        usize::try_from(self.plane_extent(slot).ok()?.0).ok()
+    }
+
+    /// The width and height of the slot's coefficient plane: those of its
+    /// retained resolution. In the Mallat layout every band of the retained
+    /// resolutions lies in that top-left part of the tile-component's
+    /// plane, at the same place, so a reduced request holds no coefficient
+    /// of the discarded resolutions.
+    fn plane_extent(&self, slot: usize) -> Result<(u64, u64)> {
+        let topology = self
+            .topologies
+            .get(slot)
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let bounds = if self.discard_levels == 0 {
+            topology.tile_component
+        } else {
+            topology
+                .resolutions
+                .get(usize::from(self.retained_resolution(slot)?))
+                .ok_or(CodestreamError::SizeOverflow)?
+                .bounds
+        };
+        Ok((bounds.width(), bounds.height()))
     }
 
     /// Whether the slot's component is above 16 bits.
