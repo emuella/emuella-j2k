@@ -379,12 +379,25 @@ naming `plane.sample_format` when a selected component differs.
   tiles decoded at once are limited so that their whole planes stay within
   256 Mi samples, which keeps the 32-bit planes at or below 1 GiB. A windowed
   synthesis, below, adds at most half of a whole plane, or twice a smaller
-  one up to 512 Ki samples per thread. A windowed tile-component holds, in place of its
-  whole plane, one rectangle of each band that the window's output depends
-  on, extended to whole code-blocks, when its plane is above 4 Mi samples or
-  the whole planes of its tile exceed 256 Mi samples. In the second case the
-  whole plane is never held: a decode that can only synthesise whole, such as
-  that of a reversible component above 16 bits, is refused.
+  one up to 512 Ki samples per thread.
+- A windowed tile-component holds, in place of its whole plane, only the
+  rectangle of each band that the window's output depends on, when its plane
+  is above 4 Mi samples or the whole planes of its tile exceed 256 Mi
+  samples. In the second case the whole plane is never held: a decode that
+  can only synthesise whole, such as that of a reversible component above
+  16 bits, is refused.
+- Those rectangles follow the window, not the code-blocks they lie in. In one
+  tile they, with the largest windowed synthesis of each wavelet transform,
+  hold at most 1536 Mi samples, or 6 GiB. The largest compact window, of
+  256 Mi samples of one component, needs five times its samples. A window of
+  one row or column depends on about ten times its samples or more, so such a
+  window of very many components is refused although its output is within
+  256 Mi samples.
+- The packets of a tile are parsed whole, whatever the window, with state for
+  each code-block. A tile whose selected components exceed 256 Mi samples at
+  full resolution is therefore refused, before its packets are parsed, when
+  all its components together have more than 16 Mi code-blocks: as many as
+  256 Mi samples hold of the smallest.
 - Admission is bounded to 4 Mi tile-components, counting those with no
   samples, which the sample bounds do not reach.
 - Code-block magnitude bit-planes are bounded by the classic Tier-1 store and
@@ -441,9 +454,9 @@ naming `plane.sample_format` when a selected component differs.
   within twice the plane up to 512 Ki samples, half of a tile-component of
   1024 by 1024, or within the 4096 samples of one largest code-block. So a
   narrow tile-component at the edge of a tiled image synthesises the windows
-  that a whole one does. Otherwise it synthesises whole. Each worker reuses its window storage for the next
-  windowed tile-component of the same sample type; reversible (`i32`) and
-  irreversible (`f32`) windows keep separate storage. Each buffer of it
+  that a whole one does. Otherwise it synthesises whole. Each worker reuses
+  its window storage for the next windowed tile-component of the same sample
+  type; reversible (`i32`) and irreversible (`f32`) windows keep separate storage. Each buffer of it
   grows to the most any window has needed of it, so the worker releases a
   sample type's storage after a synthesis that leaves it holding more than
   the largest window it has synthesised, of either type, needs. Between

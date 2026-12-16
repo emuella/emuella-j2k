@@ -1604,6 +1604,14 @@ retained workspace to 8 MiB and the source bytes to those the revision read
 for the whole tile. The C ABI crate compares the plain and indexed decoders
 with the general path on two such images.
 
+In the codestream crate, `thin_windows_of_large_tiles_hold_storage_in_proportion`
+decodes windows of one row and one column, of one and three components, on
+tiles above 256 Mi samples whose code-blocks lie across them, bounds the
+samples each tile holds by the window's, and shows the refusal above
+1536 Mi samples. `large_tiles_bound_their_code_blocks` shows the refusal of
+a tile above 256 Mi samples with more than 16 Mi code-blocks before its
+packets are parsed.
+
 Four tests are ignored in the ordinary run because they need a release
 build: the success and refusal matrix at 64 Mi and 256 Mi samples on every
 entry point, which decodes every admitted request, one that decodes a whole
