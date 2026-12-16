@@ -407,7 +407,7 @@ class WorkerTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         # Each `DecodeRoute::name` arm maps a variant to its record name.
         names = set(re.findall(r'=>\s*\{?\s*"([a-z0-9-]+)"', source))
-        self.assertEqual(len(names), 7)
+        self.assertEqual(len(names), 5)
         self.assertEqual(runner.DECODE_ROUTES, names)
         record = (
             "component=0 route={} width=2 height=2 samples=4 "
@@ -423,13 +423,15 @@ class WorkerTests(unittest.TestCase):
             "algorithmic-htj2k",
             "jp2-presentation",
             "compatibility-crop",
+            "owned-baseline",
+            "part1-selective",
         ):
             with self.assertRaisesRegex(runner.RunnerError, "unknown decode route"):
                 runner.parse_worker_output(record.format(retired), comparison_case())
 
     def test_caller_owned_output_is_reported_only_when_requested(self) -> None:
         record = (
-            "component=0 route=part1-selective width=2 height=2 samples=4 "
+            "component=0 route=general-part1-domain-adapter width=2 height=2 samples=4 "
             "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
             "mean_squared_error_limit=0 passed=true"
         )
@@ -473,7 +475,7 @@ class WorkerTests(unittest.TestCase):
                     output = (
                         " output=caller-owned" if "--caller-owned-output" in sys.argv else ""
                     )
-                    print("component=0 route=part1-selective width=2 height=2 "
+                    print("component=0 route=general-part1-domain-adapter width=2 height=2 "
                           "samples=4 peak_error=0 mean_squared_error=0 peak_error_limit=0 "
                           "mean_squared_error_limit=0 passed=true" + output)
                     """
@@ -509,7 +511,7 @@ class WorkerTests(unittest.TestCase):
             runner.parse_worker_output(general, case, general_only=True).route,
             "general-part1",
         )
-        for bounded in ("owned-baseline", "part1-selective", "ht-lossless-native"):
+        for bounded in ("general-part1-domain-adapter", "ht-lossless-native"):
             self.assertEqual(
                 runner.parse_worker_output(record.format(bounded), case).route, bounded
             )
@@ -531,7 +533,7 @@ class WorkerTests(unittest.TestCase):
                         print("emuella-j2k: decode failed: general path refusal",
                               file=sys.stderr)
                         raise SystemExit(2)
-                    route = "general-part1" if "--general-only" in sys.argv else "owned-baseline"
+                    route = "general-part1" if "--general-only" in sys.argv else "ht-lossless-native"
                     print(f"component=0 route={route} width=2 height=2 samples=4 "
                           "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
                           "mean_squared_error_limit=0 passed=true")
@@ -540,7 +542,7 @@ class WorkerTests(unittest.TestCase):
                 encoding="utf-8",
             )
             codec.chmod(0o755)
-            self.assertEqual(runner.run_case(codec, root, case, 5.0).route, "owned-baseline")
+            self.assertEqual(runner.run_case(codec, root, case, 5.0).route, "ht-lossless-native")
             self.assertEqual(
                 runner.run_case(codec, root, case, 5.0, general_only=True).route,
                 "general-part1",
@@ -626,9 +628,9 @@ class WorkerTests(unittest.TestCase):
                     if "--all-components" in sys.argv:
                         route = "general-part1"
                     elif "--before-component-transform" in sys.argv:
-                        route = "part1-selective"
+                        route = "general-part1-domain-adapter"
                     else:
-                        route = "owned-baseline"
+                        route = "ht-lossless-native"
                     print(f"component=0 route={route} width=2 height=2 samples=4 "
                           "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
                           "mean_squared_error_limit=0 passed=true")
@@ -641,7 +643,7 @@ class WorkerTests(unittest.TestCase):
             result = runner.run_case(codec, root, case, 0.5)
             self.assertTrue(result.passed)
             # Class 0 compares the codestream component; Class 1 the image's.
-            self.assertEqual(result.route, "part1-selective")
+            self.assertEqual(result.route, "general-part1-domain-adapter")
             class1 = runner.dataclasses.replace(case, compliance_class="1")
             self.assertEqual(runner.run_case(codec, root, class1, 0.5).route, "general-part1")
             class1hf = runner.dataclasses.replace(case, compliance_class="1HF")

@@ -38,6 +38,10 @@ std::thread_local! {
     pub(super) static SHARED_CODE_BLOCK_PASSES: core::cell::Cell<usize> =
         const { core::cell::Cell::new(0) };
     pub(super) static SHARED_LEVELS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// Component transforms and packed components of a tile's samples that
+    /// this thread shared with other threads.
+    pub(super) static SHARED_SAMPLE_PASSES: core::cell::Cell<usize> =
+        const { core::cell::Cell::new(0) };
 }
 
 /// Fewest code-blocks worth a thread of their own.
@@ -212,10 +216,69 @@ impl Threads {
         true
     }
 
-    /// The threads worth giving `code_blocks` code-blocks, counting the
-    /// calling thread.
-    pub(super) fn for_code_blocks(&self, code_blocks: usize) -> usize {
-        (code_blocks / self.grain.code_blocks).max(1)
+    /// [`Self::for_each`] for the code-blocks of one pass, `code_blocks` of
+    /// them, on as many threads as they are worth.
+    #[cfg(feature = "std")]
+    pub(super) fn for_each_code_block<C: Send, S, E: Send>(
+        &self,
+        code_blocks: usize,
+        items: impl ExactSizeIterator<Item = C> + Send,
+        state: impl Fn() -> S + Sync,
+        work: impl Fn(&mut S, usize, C) -> core::result::Result<(), E> + Sync,
+    ) -> core::result::Result<(), E> {
+        let wanted = (code_blocks / self.grain.code_blocks).max(1);
+        let (_shared, result) = self.for_each(wanted, items, state, work);
+        #[cfg(test)]
+        if _shared {
+            SHARED_CODE_BLOCK_PASSES.with(|passes| passes.set(passes.get() + 1));
+        }
+        result
+    }
+
+    /// [`Self::for_each_code_block`] without threads.
+    #[cfg(not(feature = "std"))]
+    pub(super) fn for_each_code_block<C, S, E>(
+        &self,
+        _code_blocks: usize,
+        items: impl ExactSizeIterator<Item = C>,
+        state: impl Fn() -> S,
+        work: impl Fn(&mut S, usize, C) -> core::result::Result<(), E>,
+    ) -> core::result::Result<(), E> {
+        serial(items, state, work)
+    }
+
+    /// [`Self::for_each`] for parts of a tile's decoded samples, on up to
+    /// `wanted` threads counting the calling thread.
+    #[cfg(feature = "std")]
+    pub(super) fn for_each_part<C: Send, E: Send>(
+        &self,
+        wanted: usize,
+        parts: impl ExactSizeIterator<Item = C> + Send,
+        work: impl Fn(C) -> core::result::Result<(), E> + Sync,
+    ) -> core::result::Result<(), E> {
+        let (_shared, result) = self.for_each(wanted, parts, || (), |(), _, part| work(part));
+        #[cfg(test)]
+        if _shared {
+            SHARED_SAMPLE_PASSES.with(|passes| passes.set(passes.get() + 1));
+        }
+        result
+    }
+
+    /// [`Self::for_each_part`] without threads.
+    #[cfg(not(feature = "std"))]
+    pub(super) fn for_each_part<C, E>(
+        &self,
+        _wanted: usize,
+        mut parts: impl ExactSizeIterator<Item = C>,
+        work: impl Fn(C) -> core::result::Result<(), E>,
+    ) -> core::result::Result<(), E> {
+        parts.try_for_each(work)
+    }
+
+    /// The threads worth giving `samples` samples of work done once for each
+    /// sample, counting the calling thread.
+    pub(super) fn for_samples(&self, samples: usize) -> usize {
+        (samples / self.grain.samples).max(1)
     }
 
     /// Run `work` on every item of `items` in order, with its index, on the
@@ -223,35 +286,20 @@ impl Threads {
     /// the state `state` makes. Threads take items in order, and after a
     /// failure none takes an item beyond the earliest failing one, while
     /// every item before it still runs; the error returned is that of the
-    /// earliest failing item, as the serial loop returns.
+    /// earliest failing item, as the serial loop returns. Also returns
+    /// whether a spare thread was taken.
     #[cfg(feature = "std")]
-    pub(super) fn for_each<C: Send, S, E: Send>(
+    fn for_each<C: Send, S, E: Send>(
         &self,
         wanted: usize,
         items: impl ExactSizeIterator<Item = C> + Send,
         state: impl Fn() -> S + Sync,
         work: impl Fn(&mut S, usize, C) -> core::result::Result<(), E> + Sync,
-    ) -> core::result::Result<(), E> {
+    ) -> (bool, core::result::Result<(), E>) {
         let helpers = self.acquire(wanted.min(items.len()).saturating_sub(1));
-        #[cfg(test)]
-        if helpers > 0 {
-            SHARED_CODE_BLOCK_PASSES.with(|passes| passes.set(passes.get() + 1));
-        }
         let result = self.run(helpers, items, state, work);
         self.release(helpers);
-        result
-    }
-
-    /// [`Self::for_each`] without threads.
-    #[cfg(not(feature = "std"))]
-    pub(super) fn for_each<C, S, E>(
-        &self,
-        _wanted: usize,
-        items: impl ExactSizeIterator<Item = C>,
-        state: impl Fn() -> S,
-        work: impl Fn(&mut S, usize, C) -> core::result::Result<(), E>,
-    ) -> core::result::Result<(), E> {
-        serial(items, state, work)
+        (helpers > 0, result)
     }
 
     /// Run `work` as [`Self::for_each`] does, on `helpers` threads already

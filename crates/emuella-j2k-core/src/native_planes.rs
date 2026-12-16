@@ -105,6 +105,7 @@ mod tests {
 
     #[test]
     fn atomic_contract_is_independent_of_broader_native_support() {
+        let components = crate::DecodeOptions::default().with_mode(crate::DecodeMode::Components);
         for count in 1..=4 {
             let raw = fixture(count);
             let parsed = codestream::parse(&raw).unwrap();
@@ -113,7 +114,7 @@ mod tests {
         let five = fixture(5);
         let parsed = codestream::parse(&five).unwrap();
         assert!(!is_atomic_profile(&five, &parsed));
-        assert!(codestream::decode_baseline_owned_components(&five).is_ok());
+        assert!(crate::decode(&five, &components).is_ok());
 
         let mut rlcp = fixture(4);
         let cod = codestream::parse(&rlcp)
@@ -127,7 +128,7 @@ mod tests {
             &rlcp,
             &codestream::parse(&rlcp).unwrap()
         ));
-        assert!(codestream::decode_baseline_owned_components(&rlcp).is_ok());
+        assert!(crate::decode(&rlcp, &components).is_ok());
     }
 
     #[test]

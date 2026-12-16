@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_core::{
-    ImageViewMut, Part1DecodeWorkspace, PlaneMut, Region, SampleFormat,
-    execute_prepared_part1_decode_into_with_workspace, prepare_part1_decode_from_source,
+    ImageViewMut, Part1DecodeWork, Part1DecodeWorkspace, Part1ExecutionOptions, PlaneMut, Region,
+    SampleFormat, execute_prepared_part1_decode, prepare_part1_decode_from_source,
 };
 use emuella_j2k_test_support::native_planes::{
     ReversibleMctRegionFixture, reversible_mct_region_fixture,
@@ -34,7 +34,7 @@ fn execute_source(
     region: Region,
 ) -> (
     Vec<Vec<u8>>,
-    codestream::DecodeStageTimings,
+    Part1DecodeWork,
     codestream::source::SourceMetrics,
 ) {
     let source =
@@ -64,7 +64,7 @@ fn execute_source(
         .iter()
         .map(|_| vec![0xa5; stride * height + 11])
         .collect::<Vec<_>>();
-    let timings = {
+    let work = {
         let mut planes = padded
             .iter_mut()
             .map(|samples| {
@@ -82,16 +82,11 @@ fn execute_source(
             info: prepared.info(),
             planes: &mut planes,
         };
-        execute_prepared_part1_decode_into_with_workspace(
+        execute_prepared_part1_decode(
             &prepared,
             &mut target,
             &mut Part1DecodeWorkspace::new(),
-            codestream::PreparedPart1ExecutionOptions {
-                instrumentation: codestream::DecodeInstrumentation::DetailedProfile,
-                collect_tier1_work_counters: true,
-                parallelism: codestream::DecodeExecutionParallelism::Serial,
-                ..codestream::PreparedPart1ExecutionOptions::default()
-            },
+            &Part1ExecutionOptions::default().with_collect_work_counters(true),
         )
         .unwrap()
     };
@@ -118,12 +113,8 @@ fn execute_source(
     let metrics = source.metrics();
     assert!(metrics.source_read_operations > 0);
     assert!(metrics.largest_source_read < bytes.len() as u64);
-    assert_eq!(
-        timings.output_samples,
-        u64::from(region.width) * u64::from(region.height) * components.len() as u64
-    );
     assert_eq!(fixture.width, 256);
-    (active, timings, metrics)
+    (active, work, metrics)
 }
 
 #[test]
@@ -271,10 +262,7 @@ fn tnsot_zero_and_one_are_exact_for_full_regions_and_boundary_windows() {
         };
         let (planes, work, _) = execute_source(&fixture, bytes, &[0, 1, 2], full);
         assert_eq!(planes, fixture.planes);
-        assert_eq!(
-            work.caller_output_bytes,
-            u64::from(fixture.width * fixture.height * 3)
-        );
+        assert!(work.code_blocks_decoded > 0);
 
         for region in [
             Region {
@@ -336,17 +324,13 @@ fn regional_planning_retains_mct_dependencies_but_not_full_image_work() {
         full_source.source_bytes_returned
     );
     assert_eq!(
-        regional.caller_output_bytes,
-        u64::from(region.width * region.height)
-    );
-    assert_eq!(
         regional.synthesis_output_samples,
         u64::from(region.width * region.height) * 3
     );
 }
 
 #[test]
-fn full_region_decodes_and_refuses_prepared_engine_options() {
+fn full_region_decodes_every_sample() {
     let fixture = reversible_mct_region_fixture();
     let source = codestream::source::InstrumentedSource::new(codestream::source::SliceSource::new(
         &fixture.tnsot_zero,
@@ -369,7 +353,7 @@ fn full_region_decodes_and_refuses_prepared_engine_options() {
     .unwrap();
     let sample_count = usize::try_from(fixture.width * fixture.height).unwrap();
     let mut output = vec![0_u8; sample_count];
-    let timings = {
+    let work = {
         let plane = PlaneMut::new(
             &mut output,
             fixture.width,
@@ -383,67 +367,16 @@ fn full_region_decodes_and_refuses_prepared_engine_options() {
             info: prepared.info(),
             planes: &mut planes,
         };
-        execute_prepared_part1_decode_into_with_workspace(
+        execute_prepared_part1_decode(
             &prepared,
             &mut target,
             &mut Part1DecodeWorkspace::new(),
-            codestream::PreparedPart1ExecutionOptions {
-                instrumentation: codestream::DecodeInstrumentation::WorkCounters,
-                parallelism: codestream::DecodeExecutionParallelism::Serial,
-                ..codestream::PreparedPart1ExecutionOptions::default()
-            },
+            &Part1ExecutionOptions::default().with_collect_work_counters(true),
         )
         .unwrap()
     };
     assert_eq!(output, fixture.planes[0]);
-    assert_eq!(timings.output_samples, sample_count as u64);
-    assert_eq!(timings.caller_output_bytes, sample_count as u64);
-
-    // The prepared engine's own execution options do not apply to the
-    // general Part 1 path: each is refused before any source read, and the
-    // caller's plane is left unchanged.
-    let metrics_before_rejection = source.metrics();
-    for forced in [
-        codestream::PreparedPart1ExecutionOptions {
-            retained_memory_limit: Some(1 << 30),
-            ..codestream::PreparedPart1ExecutionOptions::default()
-        },
-        codestream::PreparedPart1ExecutionOptions {
-            full_synthesis_backend: Some(codestream::FullSynthesisBackend::LegacyScalar),
-            ..codestream::PreparedPart1ExecutionOptions::default()
-        },
-        codestream::PreparedPart1ExecutionOptions {
-            synthesis_crossover_route: Some(codestream::SynthesisCrossoverRoute::Full),
-            ..codestream::PreparedPart1ExecutionOptions::default()
-        },
-    ] {
-        let mut caller = vec![0x4b_u8; sample_count];
-        let before = caller.clone();
-        let plane = PlaneMut::new(
-            &mut caller,
-            fixture.width,
-            fixture.height,
-            fixture.width as usize,
-            SampleFormat::U8,
-        )
-        .unwrap();
-        let mut planes = [plane];
-        let mut target = ImageViewMut::Planar {
-            info: prepared.info(),
-            planes: &mut planes,
-        };
-        assert!(
-            execute_prepared_part1_decode_into_with_workspace(
-                &prepared,
-                &mut target,
-                &mut Part1DecodeWorkspace::new(),
-                forced,
-            )
-            .is_err()
-        );
-        assert_eq!(caller, before);
-        assert_eq!(source.metrics(), metrics_before_rejection);
-    }
+    assert!(work.code_blocks_decoded > 0);
 }
 
 struct SwitchFailSource<'a> {
@@ -510,11 +443,11 @@ fn source_execution_failure_preserves_the_complete_caller_plane() {
         planes: &mut planes,
     };
     assert!(
-        execute_prepared_part1_decode_into_with_workspace(
+        execute_prepared_part1_decode(
             &prepared,
             &mut target,
             &mut Part1DecodeWorkspace::new(),
-            codestream::PreparedPart1ExecutionOptions::default(),
+            &Part1ExecutionOptions::default(),
         )
         .is_err()
     );
@@ -548,23 +481,8 @@ fn two_parts(bytes: &[u8], second_index: u8, first_count: u8, second_count: u8) 
     bytes
 }
 
-fn prepare_component_zero(bytes: &[u8]) -> Result<(), String> {
-    codestream::prepare_part1_component_decode(
-        bytes,
-        codestream::Part1ComponentDecodeRequest {
-            component_indices: &[0],
-            region: codestream::TileRegionRequest {
-                x: 0,
-                y: 0,
-                width: 256,
-                height: 192,
-            },
-            discard_levels: 0,
-            max_layers: None,
-        },
-    )
-    .map(|_| ())
-    .map_err(|error| format!("{error:?}"))
+fn decode_component_zero(bytes: &[u8]) -> Result<impl PartialEq + use<>, String> {
+    codestream::decode_general_part1(bytes, Some(&[0]), None).map_err(|error| format!("{error:?}"))
 }
 
 #[test]
@@ -610,11 +528,13 @@ fn malformed_tile_part_sequences_lengths_and_truncation_fail_closed() {
         ("two parts", unsupported_two_parts),
         ("missing", missing),
         ("truncated", original[..original.len() - 1].to_vec()),
-        ("bytes after EOC", trailing),
     ] {
         assert!(
-            prepare_component_zero(&candidate).is_err(),
+            decode_component_zero(&candidate).is_err(),
             "admitted {name}"
         );
     }
+    // Whole-image decodes ignore bytes after the end of the codestream.
+    let [served, expected] = [&trailing, original].map(|bytes| decode_component_zero(bytes));
+    assert!(served.unwrap() == expected.unwrap());
 }

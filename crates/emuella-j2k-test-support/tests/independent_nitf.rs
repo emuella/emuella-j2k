@@ -1,8 +1,8 @@
 //! Optional source interoperability; inputs remain with the testdata owner.
 use emuella_j2k_codestream as c;
 use emuella_j2k_core::{
-    ImageViewMut, Part1DecodeWorkspace, Part1SourceIndex, PlaneMut, PreparedPart1Decode,
-    execute_prepared_part1_decode_into_with_workspace, prepare_part1_decode_from_source,
+    ImageViewMut, Part1DecodeWorkspace, Part1ExecutionOptions, Part1SourceIndex, PlaneMut,
+    PreparedPart1Decode, execute_prepared_part1_decode, prepare_part1_decode_from_source,
 };
 use sha2::{Digest, Sha256};
 
@@ -46,14 +46,14 @@ fn execute(prepared: PreparedPart1Decode<'_>, bands: u16, bits: u8) -> (u32, u32
             PlaneMut::new(bytes, width, height, stride, prepared.info().sample_format).unwrap()
         })
         .collect::<Vec<_>>();
-    execute_prepared_part1_decode_into_with_workspace(
+    execute_prepared_part1_decode(
         &prepared,
         &mut ImageViewMut::Planar {
             info: prepared.info(),
             planes: &mut planes,
         },
         &mut Part1DecodeWorkspace::new(),
-        c::PreparedPart1ExecutionOptions::default(),
+        &Part1ExecutionOptions::default(),
     )
     .expect("execute independent source");
     (width, height, output)

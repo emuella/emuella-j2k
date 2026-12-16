@@ -3035,18 +3035,15 @@ mod htj2k_reduced_component_tests {
                                 Ok(image) => {
                                     info.as_ref().ok() == Some(&image.info)
                                         && plan.as_ref().is_ok_and(|plan| {
-                                            // A whole-image profile-scoped
-                                            // plan names the whole image.
-                                            plan.whole_image_full_resolution_work
-                                                || (
-                                                    plan.selected_resolution.width,
-                                                    plan.selected_resolution.height,
-                                                    plan.selected_components.len(),
-                                                ) == (
-                                                    image.info.width,
-                                                    image.info.height,
-                                                    usize::from(image.info.components),
-                                                )
+                                            (
+                                                plan.selected_resolution.width,
+                                                plan.selected_resolution.height,
+                                                plan.selected_components.len(),
+                                            ) == (
+                                                image.info.width,
+                                                image.info.height,
+                                                usize::from(image.info.components),
+                                            )
                                         })
                                 }
                                 Err(_) => info.is_err() && plan.is_err(),
@@ -3057,7 +3054,6 @@ mod htj2k_reduced_component_tests {
                                     decoded.as_ref().map(|image| &image.info),
                                     plan.as_ref().map(|plan| (
                                         &plan.selected_resolution,
-                                        plan.whole_image_full_resolution_work,
                                         &plan.selected_components,
                                         &plan.evidence
                                     ))
@@ -3730,11 +3726,11 @@ mod jp2_header_validation_tests {
             info,
             planes: &mut planes,
         };
-        execute_prepared_part1_decode_into_with_workspace(
+        execute_prepared_part1_decode(
             prepared,
             &mut target,
             &mut Part1DecodeWorkspace::new(),
-            codestream::PreparedPart1ExecutionOptions::default(),
+            &Part1ExecutionOptions::default(),
         )
         .unwrap();
         buffers
@@ -4538,10 +4534,8 @@ mod jp2_header_validation_tests {
             contradictory_bpcc,
             non_unit,
             registered,
-            mct,
             multiple_tiles,
             wrong_channels,
-            mixed_precision,
             multiple_codestreams,
             jph,
         ];
@@ -4566,9 +4560,21 @@ mod jp2_header_validation_tests {
             one_decomposition,
             raw.clone(),
             extra_colour,
+            // A component transform flagged for one component does nothing.
+            mct,
         ] {
             assert_general_presentation_renders(&input);
         }
+        // So do RGB channels of unequal precision, each at its own.
+        let image = decode(&mixed_precision, &DecodeOptions::default()).unwrap();
+        assert_eq!(
+            image
+                .component_info
+                .iter()
+                .map(|channel| channel.sample_format.bits_per_sample)
+                .collect::<Vec<_>>(),
+            [16, 12, 16]
+        );
         for input in rejected {
             assert!(decode_shape(&input, &DecodeOptions::default()).is_err());
             assert!(decode(&input, &DecodeOptions::default()).is_err());
@@ -4652,7 +4658,7 @@ mod jp2_header_validation_tests {
             // by those descriptors, through the sYCC wrapper too.
             assert_eq!(
                 decode_with_route(input, &native_options).unwrap(),
-                (native.clone(), DecodeRoute::OwnedBaseline)
+                (native.clone(), DecodeRoute::GeneralPart1)
             );
             assert_caller_planes_match(&native, |target| {
                 decode_into(input, target, &native_options)
@@ -6411,11 +6417,9 @@ pub struct Image {
 }
 
 /// Reusable scratch for selective Part 1 component decode into caller-owned
-/// planar storage. Each capacity reports the larger of what the owned
-/// routes and the general Part 1 path keep here.
+/// storage.
 #[derive(Default)]
 pub struct Part1DecodeWorkspace {
-    codestream: codestream::Part1ComponentDecodeWorkspace,
     /// Coefficient planes and scratch of the general Part 1 path, kept
     /// between the decodes this workspace serves.
     general: codestream::GeneralPart1Storage,
@@ -6430,53 +6434,38 @@ impl Part1DecodeWorkspace {
 
     /// Coefficient slots retained for the largest selected code block.
     pub fn coefficient_capacity(&self) -> usize {
-        self.codestream
-            .coefficient_capacity()
-            .max(self.general.coefficient_capacity())
+        self.general.coefficient_capacity()
     }
 
     /// Bytes retained for fragmented code-block segment assembly.
     pub fn segment_capacity(&self) -> usize {
-        self.codestream
-            .segment_capacity()
-            .max(self.general.segment_capacity())
+        self.general.segment_capacity()
     }
 
     /// Transform scratch slots retained for the largest selected tile axis.
     pub fn transform_capacity(&self) -> usize {
-        self.codestream
-            .transform_capacity()
-            .max(self.general.transform_capacity())
+        self.general.transform_capacity()
     }
 
     /// Largest retained full coefficient-plane capacity, in samples.
     pub fn full_coefficient_plane_capacity(&self) -> usize {
-        self.codestream
-            .full_coefficient_plane_capacity()
-            .max(self.general.full_coefficient_plane_capacity())
+        self.general.full_coefficient_plane_capacity()
     }
 
     /// Largest retained full-transform workspace capacity, in samples.
     pub fn full_transform_scratch_capacity(&self) -> usize {
-        self.codestream
-            .full_transform_scratch_capacity()
-            .max(self.general.full_transform_scratch_capacity())
+        self.general.full_transform_scratch_capacity()
     }
 
     /// Private worker workspaces retained by prepared parallel execution.
     pub fn parallel_worker_capacity(&self) -> usize {
-        self.codestream
-            .parallel_worker_capacity()
-            .max(self.general.parallel_worker_capacity())
+        self.general.parallel_worker_capacity()
     }
 
     /// Capacity-based heap bytes retained by the complete workspace,
     /// including private parallel worker scratch.
     pub fn retained_heap_bytes(&self) -> u64 {
-        let retained = self
-            .codestream
-            .retained_heap_bytes()
-            .saturating_add(self.general.retained_bytes());
+        let retained = self.general.retained_bytes();
         #[cfg(feature = "std")]
         let retained = retained.saturating_add(self.lossy_ht_spatial_region.retained_heap_bytes());
         retained
@@ -6484,7 +6473,6 @@ impl Part1DecodeWorkspace {
 
     /// Clear logical scratch lengths while retaining allocation capacity.
     pub fn clear(&mut self) {
-        self.codestream.clear();
         #[cfg(feature = "std")]
         self.lossy_ht_spatial_region.clear();
     }
@@ -7581,27 +7569,6 @@ mod option_setter_tests {
         assert_eq!(counted_samples, source);
         assert!(counted.code_blocks_decoded > 0);
         assert!(counted.tier1_coefficients > 0);
-
-        let mut reference_samples = vec![0_u8; quiet_samples.len()];
-        let info = prepared.info();
-        let mut planes =
-            [PlaneMut::new(&mut reference_samples, 17, 13, 17, info.sample_format).unwrap()];
-        let mut target = ImageViewMut::Planar {
-            info,
-            planes: &mut planes,
-        };
-        let timings = execute_prepared_part1_decode_into_with_workspace(
-            &prepared,
-            &mut target,
-            &mut Part1DecodeWorkspace::new(),
-            codestream::PreparedPart1ExecutionOptions {
-                instrumentation: codestream::DecodeInstrumentation::WorkCounters,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(reference_samples, counted_samples);
-        assert_eq!(counted, Part1DecodeWork::from_stage_timings(&timings));
     }
 
     #[test]
@@ -8063,9 +8030,6 @@ pub enum ResolutionLevel {
 pub(crate) struct PartialDecodeWorkPlan {
     pub request: PartialDecodeOptions,
     pub selected_resolution: PlannedResolution,
-    /// The plan covers the whole image at full resolution: a profile-scoped
-    /// route that plans no narrower work for this request.
-    pub whole_image_full_resolution_work: bool,
     pub selected_tiles: Vec<PlannedPartialTile>,
     pub selected_components: Vec<u16>,
     pub work_units: PlannedPartialWorkUnits,
@@ -8110,16 +8074,12 @@ pub(crate) enum WorkUnitDetail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PartialDecodePlanEvidence {
     TrueCodestreamPartialCandidate,
-    /// A profile-scoped route whose plan is the whole image at full
-    /// resolution, without packet or code-block work units.
-    WholeImageProfileRoute,
 }
 
 impl PartialDecodeWorkPlan {
     #[allow(dead_code)]
     pub(crate) fn satisfies_true_partial_assertions(&self) -> bool {
         self.evidence == PartialDecodePlanEvidence::TrueCodestreamPartialCandidate
-            && !self.whole_image_full_resolution_work
             && (self.selected_resolution.discard_levels > 0
                 || self.request.region.is_some()
                 || self.request.tile.is_some()
@@ -8503,12 +8463,12 @@ fn requested_output_samples(
 }
 
 mod native_diagnostics;
-pub use native_diagnostics::{
-    DecodeRoute, NativeDecodeTimings, NativePackingRoute, decode_general_presentation,
-    decode_partial_general_part1, decode_partial_with_route, decode_with_route,
-};
 #[cfg(feature = "std")]
-pub use native_diagnostics::{component_domains_differ, decode_native_d2_profiled};
+pub use native_diagnostics::component_domains_differ;
+pub use native_diagnostics::{
+    DecodeRoute, decode_general_presentation, decode_partial_general_part1,
+    decode_partial_with_route, decode_with_route,
+};
 
 /// Convenience full decode that owns the returned image buffers.
 ///
@@ -8528,91 +8488,29 @@ pub use native_diagnostics::{component_domains_differ, decode_native_d2_profiled
 /// unsupported input/request combinations or reconstruction failures. A prior
 /// inspection or successful [`decode_shape`] does not prove sample decode.
 pub fn decode(input: &[u8], options: &DecodeOptions) -> Result<Image> {
-    decode_impl(input, options, None)
-}
-
-fn decode_impl(
-    input: &[u8],
-    options: &DecodeOptions,
-    timings: Option<&mut NativeDecodeTimings>,
-) -> Result<Image> {
-    decode_impl_routed(input, options, timings).map(|(image, _)| image)
+    decode_routed(input, options).map(|(image, _)| image)
 }
 
 /// Full decode that also names the route in the established order that
 /// produced the image. The order and every route's admission are those of
 /// [`decode`]; the name is only reported.
-fn decode_impl_routed(
-    input: &[u8],
-    options: &DecodeOptions,
-    timings: Option<&mut NativeDecodeTimings>,
-) -> Result<(Image, DecodeRoute)> {
-    decode_impl_routed_with(input, options, timings, GeneralPresentation::Fallback)
-}
-
-/// Whether a rendered request that every established route refuses falls
-/// back to the general presentation.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum GeneralPresentation {
-    Fallback,
-    /// Only the established routes serve the request, and the general
-    /// Part 1 component path serves raw codestreams only. The partial
-    /// compatibility route, which crops a whole-image decode, uses this so
-    /// that the requests the general Part 1 partial path serves, including
-    /// those for JP2 files whose codestream only that path decodes, reach it
-    /// rather than a crop.
-    Excluded,
-}
-
-fn decode_impl_routed_with(
-    input: &[u8],
-    options: &DecodeOptions,
-    timings: Option<&mut NativeDecodeTimings>,
-    presentation: GeneralPresentation,
-) -> Result<(Image, DecodeRoute)> {
-    #[cfg(feature = "std")]
-    let start = timings.as_ref().map(|_| std::time::Instant::now());
-    let (metadata, mut general, layer_limit) = match presentation {
-        GeneralPresentation::Fallback => inspect_full_decode(input, options)?,
-        GeneralPresentation::Excluded => {
-            let (metadata, general) = inspect_full_decode_request(input, options)?;
-            (metadata, general, false)
-        }
-    };
+fn decode_routed(input: &[u8], options: &DecodeOptions) -> Result<(Image, DecodeRoute)> {
+    let (metadata, mut general, layer_limit) = inspect_full_decode(input, options)?;
     if layer_limit {
-        // Preparation ends where the general path's decode begins, as on
-        // the established routes.
-        #[cfg(feature = "std")]
-        if let (Some(timings), Some(start)) = (timings, start) {
-            timings.core_preparation_ns = start.elapsed().as_nanos();
-        }
         return decode_general_part1(input, &metadata, options, &mut general)?
             .map(|image| (image, DecodeRoute::GeneralPart1))
             .ok_or_else(|| J2kError::InternalInvariant {
                 message: "the general Part 1 path refused an admitted quality-layer request".into(),
             });
     }
-    // Only rendered requests that every established route refuses as
-    // unsupported reach the general presentation, so a request served
-    // before keeps its route and output.
-    #[cfg(not(feature = "std"))]
-    let start = ();
-    if presentation == GeneralPresentation::Excluded
-        && metadata.format == InputFormat::Jp2
-        && general_part1_serves_full_decode(input, &metadata, options, &general)?
-    {
-        // The refusal that ends the established routes.
-        require_supported_metadata(&metadata)?;
-        return Err(native_decode_unsupported(&metadata, options));
-    }
     // Whether classification kept a raw HTJ2K codestream on the native
     // routes, before those routes run.
     let native_htj2k = htj2k_kept_on_native_routes(&metadata, &general);
-    match decode_established_routes(input, &metadata, options, &mut general, timings, start) {
-        Err(refusal)
-            if presentation == GeneralPresentation::Fallback
-                && general_presentation_fallback(&refusal, options) =>
-        {
+    match decode_established_routes(input, &metadata, options, &mut general) {
+        // Only rendered requests that every established route refuses as
+        // unsupported reach the general presentation, so a request that one
+        // of them serves keeps its route and output.
+        Err(refusal) if general_presentation_fallback(&refusal, options) => {
             match general_presentation::for_request(input, &metadata, options, general)? {
                 Some(plan) => plan
                     .decode(options)
@@ -8621,7 +8519,7 @@ fn decode_impl_routed_with(
             }
         }
         // A component request that a native HTJ2K route refused.
-        Err(refusal) if presentation == GeneralPresentation::Fallback && native_htj2k => {
+        Err(refusal) if native_htj2k => {
             match htj2k_component_request_fallback(input, &metadata, options, &general, &refusal)? {
                 Some(mut general) => decode_general_part1(input, &metadata, options, &mut general)?
                     .map(|image| (image, DecodeRoute::GeneralPart1))
@@ -8745,12 +8643,6 @@ fn general_presentation_fallback(refusal: &J2kError, options: &DecodeOptions) ->
     options.mode == DecodeMode::Rendered && matches!(refusal, J2kError::Unsupported { .. })
 }
 
-/// When a timed decode started, for its preparation timing.
-#[cfg(feature = "std")]
-type DecodeStart = Option<std::time::Instant>;
-#[cfg(not(feature = "std"))]
-type DecodeStart = ();
-
 /// The established full-decode routes, in order, ending with the general
 /// Part 1 component path.
 fn decode_established_routes(
@@ -8758,10 +8650,8 @@ fn decode_established_routes(
     metadata: &Metadata,
     options: &DecodeOptions,
     general: &mut GeneralPart1Inspection,
-    timings: Option<&mut NativeDecodeTimings>,
-    start: DecodeStart,
 ) -> Result<(Image, DecodeRoute)> {
-    match decode_profile_routes(input, metadata, options, general, timings, start)? {
+    match decode_profile_routes(input, metadata, options, general)? {
         Some(routed) => Ok(routed),
         None => decode_general_route(input, metadata, options, general),
     }
@@ -8769,14 +8659,12 @@ fn decode_established_routes(
 
 /// The established full-decode routes before the general Part 1 component
 /// path, or `None` when every one of them declines the request.
-#[cfg_attr(not(feature = "std"), allow(unused_mut, unused_variables))]
+#[cfg_attr(not(feature = "std"), allow(unused_variables))]
 fn decode_profile_routes(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
-    general: &mut GeneralPart1Inspection,
-    mut timings: Option<&mut NativeDecodeTimings>,
-    start: DecodeStart,
+    general: &GeneralPart1Inspection,
 ) -> Result<Option<(Image, DecodeRoute)>> {
     jp2_presentation::hand_off_to_general_presentation(input, metadata, options)?;
     reject_unsupported_rendered_projection(input, metadata, options)?;
@@ -8785,17 +8673,8 @@ fn decode_profile_routes(
     if let Some(routed) = decode_algorithmic_htj2k(input, metadata, options, general)? {
         return Ok(Some(routed));
     }
-    if let Some(image) = part1_component_zero::decode(input, metadata, options)? {
-        return Ok(Some((image, DecodeRoute::GeneralPart1DomainAdapter)));
-    }
-    #[cfg(feature = "std")]
-    if let (Some(timings), Some(start)) = (timings.as_deref_mut(), start) {
-        timings.core_preparation_ns = start.elapsed().as_nanos();
-    }
-    if let Some(image) = decode_owned_baseline(input, metadata, options, timings)? {
-        return Ok(Some((image, DecodeRoute::OwnedBaseline)));
-    }
-    Ok(None)
+    Ok(part1_component_zero::decode(input, metadata, options)?
+        .map(|image| (image, DecodeRoute::GeneralPart1DomainAdapter)))
 }
 
 /// The last established full-decode route: the general Part 1 component
@@ -8851,9 +8730,10 @@ fn decode_general_part1_into(
     options: &DecodeOptions,
     general: &mut GeneralPart1Inspection,
     target: &mut ImageViewMut<'_>,
+    storage: Option<&codestream::GeneralPart1Storage>,
 ) -> Result<bool> {
     match GeneralPart1Full::resolve(input, metadata, options, general)? {
-        Some(full) => full.decode_into(options, target),
+        Some(full) => full.decode_into(options, target, storage),
         None => Ok(false),
     }
 }
@@ -8924,7 +8804,12 @@ impl<'a> GeneralPart1Full<'a> {
     }
 
     /// [`decode_general_part1_into`] for this request.
-    fn decode_into(&self, options: &DecodeOptions, target: &mut ImageViewMut<'_>) -> Result<bool> {
+    fn decode_into(
+        &self,
+        options: &DecodeOptions,
+        target: &mut ImageViewMut<'_>,
+        storage: Option<&codestream::GeneralPart1Storage>,
+    ) -> Result<bool> {
         // The owned decode describes its components after decoding; a
         // description that fails here leaves the request to that decode, so
         // that its errors keep their order.
@@ -8943,7 +8828,7 @@ impl<'a> GeneralPart1Full<'a> {
                         &self.parsed,
                         &self.admission,
                         self.request(options),
-                        general_part1_control(&options.limits, None),
+                        general_part1_control_with_storage(&options.limits, None, storage),
                         rows,
                     )
                 },
@@ -8974,12 +8859,7 @@ impl<'a> GeneralPart1Full<'a> {
         .ok_or(J2kError::Cancelled)?;
         let component_info =
             part1_component_info(self.codestream_bytes, &options.requested_components, None)?;
-        decoded_baseline_to_image_with_component_info_impl(
-            decoded,
-            options,
-            Some(component_info),
-            None,
-        )
+        decoded_image_with_component_info(decoded, options, Some(component_info))
     }
 }
 
@@ -9166,43 +9046,7 @@ fn general_part1_serves_full_decode(
     if general_part1_classified_wrapped_htj2k(metadata, general) {
         return Ok(true);
     }
-    Ok(!native_full_decode_is_available(input, metadata)?
-        || owned_baseline_refuses_component_request(input, metadata, options)?)
-}
-
-/// Whether [`decode_owned_baseline`] admits a component request's codestream
-/// but refuses the request itself at header validation, as for multi-tile or
-/// three-component 9-7 codestreams outside its single-tile profile, so the
-/// full decode falls through to the general Part 1 path.
-fn owned_baseline_refuses_component_request(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &DecodeOptions,
-) -> Result<bool> {
-    if options.mode != DecodeMode::Components {
-        return Ok(false);
-    }
-    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
-        return Ok(false);
-    };
-    if !codestream::is_owned_baseline_profile(codestream_bytes) {
-        return Ok(false);
-    }
-    let layer_indices;
-    let selection = if options.max_quality_layers.is_some() {
-        layer_indices = requested_component_indices(metadata, &options.requested_components)?;
-        Some(layer_indices.as_slice())
-    } else {
-        match &options.requested_components {
-            ComponentSelection::All => None,
-            ComponentSelection::Indices(indices) => Some(indices.as_slice()),
-        }
-    };
-    Ok(codestream::owned_baseline_component_request_is_refused(
-        codestream_bytes,
-        selection,
-        options.max_quality_layers,
-    ))
+    Ok(!native_full_decode_is_available(input, metadata)?)
 }
 
 /// The codestream that the general Part 1 component path decodes for
@@ -9513,7 +9357,7 @@ fn htj2k_workspace_general_fallback(
     {
         return Err(refusal);
     }
-    match decode_impl_routed(input, options, None) {
+    match decode_routed(input, options) {
         Ok((image, DecodeRoute::GeneralPart1)) => Ok(image),
         _ => Err(refusal),
     }
@@ -9579,9 +9423,7 @@ pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape
 /// with its own dimensions, origin, sampling separations and sample format.
 /// They are resolved where planes can differ from one another: requests
 /// served by the general Part 1 path, whose selected components may differ
-/// in precision, signedness and sampling, native HTJ2K component grids, and
-/// the profile-scoped route for Part 1 components on unequal native sampling
-/// grids, which returns each plane on its own grid.
+/// in precision, signedness and sampling, and native HTJ2K component grids.
 /// Size each plane of a planar [`decode_into`] target from its own
 /// descriptor. [`decode_shape`] still describes the reference image.
 ///
@@ -9625,53 +9467,10 @@ pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Ve
         let codestream_bytes = served_general_part1_codestream(input, &metadata, &general)?;
         return part1_component_info(codestream_bytes, &options.requested_components, None);
     }
-    if let Some(component_info) = native_subsampled_component_info(input, &metadata, options)? {
-        return Ok(component_info);
-    }
     Err(unsupported(
         UnsupportedFeature::ComponentLayout,
-        "native component descriptors are resolved for the general Part 1 path, native HTJ2K component grids and unequal native Part 1 grids; other planes follow decode_shape",
+        "native component descriptors are resolved for the general Part 1 path and native HTJ2K component grids; other planes follow decode_shape",
     ))
-}
-
-/// Native descriptors of a planar component request that the owned baseline
-/// route decodes from Part 1 components on unequal native sampling grids.
-/// That route returns each plane on its own grid, so its planes differ from
-/// the reference image that [`decode_shape`] describes. `None` for a request
-/// that another route serves. Of the routes before the owned baseline route
-/// in [`decode_established_routes`], those that can take such a request are
-/// checked in the same order: the domain adapter's kept admissions of the
-/// high-component HTJ2K shape and of classic Part 1 component zero (the
-/// retired P0.13 and P0.10 routes' predicates). The hand-off of the retired
-/// bounded JP2 presentation's admissions takes rendered requests only, and
-/// the other algorithmic HTJ2K routes decode HTJ2K codestreams, which the
-/// owned baseline profile check excludes.
-fn native_subsampled_component_info(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &DecodeOptions,
-) -> Result<Option<Vec<ComponentInfo>>> {
-    if options.mode != DecodeMode::Components || options.target_layout != ComponentLayout::Planar {
-        return Ok(None);
-    }
-    #[cfg(feature = "std")]
-    if ht_high_component::shape(input, metadata, options)?.is_some() {
-        return Ok(None);
-    }
-    if part1_component_zero::admits(input, metadata, options)? {
-        return Ok(None);
-    }
-    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
-        return Ok(None);
-    };
-    if !codestream::is_owned_baseline_profile(codestream_bytes) {
-        return Ok(None);
-    }
-    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if !codestream::is_supported_part1_native_subsampled_component_profile(&parsed) {
-        return Ok(None);
-    }
-    part1_component_info(codestream_bytes, &options.requested_components, None).map(Some)
 }
 
 /// [`decode_shape`], also reporting whether the general presentation serves
@@ -9788,94 +9587,6 @@ fn general_part1_mixed_format_decode_shape(
         color_model: component_decode_color_model(&options.requested_components, output_components),
         mode: DecodeMode::Components,
     }))
-}
-
-fn decode_owned_baseline(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &DecodeOptions,
-    mut timings: Option<&mut NativeDecodeTimings>,
-) -> Result<Option<Image>> {
-    #[cfg(feature = "std")]
-    let start = timings.as_ref().map(|_| std::time::Instant::now());
-    let codestream_bytes = primary_part1_codestream_bytes(input, metadata)?;
-    let Some(codestream_bytes) = codestream_bytes else {
-        return Ok(None);
-    };
-    if !codestream::is_owned_baseline_profile(codestream_bytes) {
-        return Ok(None);
-    }
-
-    #[cfg(feature = "std")]
-    if let (Some(timings), Some(start)) = (timings.as_deref_mut(), start) {
-        timings.core_preparation_ns += start.elapsed().as_nanos();
-    }
-    let decoded = if options.max_quality_layers.is_some() {
-        let indices = requested_component_indices(metadata, &options.requested_components)?;
-        codestream::decode_baseline_owned_components_selected_with_max_layers(
-            codestream_bytes,
-            &indices,
-            options.max_quality_layers,
-        )
-    } else {
-        match (&options.mode, &options.requested_components) {
-            (DecodeMode::Rendered, _) => {
-                codestream::decode_baseline_owned_rendered(codestream_bytes)
-            }
-            (DecodeMode::Components, ComponentSelection::All) => {
-                #[cfg(feature = "std")]
-                if let Some(timings) = timings.as_deref_mut() {
-                    let (image, stages) =
-                        codestream::decode_baseline_owned_components_production_profiled(
-                            codestream_bytes,
-                        )
-                        .map_err(map_codestream_error)?;
-                    timings.codestream = stages;
-                    Ok(image)
-                } else {
-                    codestream::decode_baseline_owned_components(codestream_bytes)
-                }
-                #[cfg(not(feature = "std"))]
-                codestream::decode_baseline_owned_components(codestream_bytes)
-            }
-            (DecodeMode::Components, ComponentSelection::Indices(indices)) => {
-                codestream::decode_baseline_owned_components_selected(codestream_bytes, indices)
-            }
-        }
-    };
-    // A component request the owned decode refuses at header validation
-    // belongs to the general Part 1 path, which
-    // [`general_part1_serves_full_decode`] predicts.
-    let decoded = match decoded {
-        Err(codestream::CodestreamError::Unsupported { .. })
-            if owned_baseline_refuses_component_request(input, metadata, options)? =>
-        {
-            return Ok(None);
-        }
-        decoded => decoded.map_err(map_codestream_error)?,
-    };
-    #[cfg(feature = "std")]
-    let start = timings.as_ref().map(|_| std::time::Instant::now());
-    let component_info = if options.mode == DecodeMode::Components {
-        Some(part1_component_info(
-            codestream_bytes,
-            &options.requested_components,
-            None,
-        )?)
-    } else {
-        None
-    };
-    let image = decoded_baseline_to_image_with_component_info_impl(
-        decoded,
-        options,
-        component_info,
-        timings.as_deref_mut(),
-    )?;
-    #[cfg(feature = "std")]
-    if let (Some(timings), Some(start)) = (timings, start) {
-        timings.output_construction_ns = start.elapsed().as_nanos();
-    }
-    Ok(Some(image))
 }
 
 #[cfg(test)]
@@ -10119,7 +9830,7 @@ fn execute_bounded_sycc_partial(
         target_layout: layout,
         ..DecodeOptions::default()
     };
-    let image = decoded_baseline_to_image_with_component_info(
+    let image = decoded_image_with_component_info(
         decoded,
         &options,
         Some(bounded_sycc_output_components(plan.requested_region)),
@@ -10503,6 +10214,7 @@ fn require_native_full_decode_coverage(
 ) -> Result<()> {
     if native_full_decode_is_available(input, metadata)?
         || general_part1_component_decode_is_available(input, metadata, options, general)?
+        || large_planar_write_is_available(input, metadata, options)?
     {
         return Ok(());
     }
@@ -10511,6 +10223,35 @@ fn require_native_full_decode_coverage(
     Err(native_decode_unsupported(metadata, options))
 }
 
+/// Whether [`decode_into`] writes whole planes of more than 64 Mi samples for
+/// this request. The whole-image [`decode`] refuses a component of that size,
+/// as inspection's admission does, so the shape of such a write is described
+/// here.
+fn large_planar_write_is_available(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+) -> Result<bool> {
+    if !exceeds_whole_image_component_bound(metadata) {
+        return Ok(false);
+    }
+    Ok(primary_part1_codestream_bytes(input, metadata)?
+        .is_some_and(codestream::is_algorithmic_baseline_profile)
+        && direct_component_request_takes_general_path(input, metadata, options)?)
+}
+
+/// Whether the image has more samples per component than the whole-image
+/// decode returns.
+fn exceeds_whole_image_component_bound(metadata: &Metadata) -> bool {
+    metadata.image.as_ref().is_some_and(|image| {
+        u64::from(image.width) * u64::from(image.height)
+            > codestream::MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES
+    })
+}
+
+/// Whether a native HTJ2K route's admission accepts the codestream for a full
+/// decode. Every classic Part 1 component request decodes on the general
+/// Part 1 path or through the domain adapter.
 fn native_full_decode_is_available(input: &[u8], metadata: &Metadata) -> Result<bool> {
     if matches!(
         metadata.format,
@@ -10549,8 +10290,7 @@ fn native_full_decode_is_available(input: &[u8], metadata: &Metadata) -> Result<
         }
     }
 
-    Ok(primary_part1_codestream_bytes(input, metadata)?
-        .is_some_and(codestream::is_owned_baseline_profile))
+    Ok(false)
 }
 
 fn native_decode_unsupported(metadata: &Metadata, options: &DecodeOptions) -> J2kError {
@@ -10563,10 +10303,7 @@ fn native_decode_unsupported(metadata: &Metadata, options: &DecodeOptions) -> J2
     };
     // The general Part 1 path admits images of any size, so that their
     // windows decode, and inspection reports them as supported.
-    if metadata.image.as_ref().is_some_and(|image| {
-        u64::from(image.width) * u64::from(image.height)
-            > codestream::MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES
-    }) {
+    if exceeds_whole_image_component_bound(metadata) {
         return unsupported(
             feature,
             "the general Part 1 path decodes a whole image of at most 64 Mi samples per component; request a region, tile or reduced resolution of a larger one",
@@ -10640,31 +10377,22 @@ fn component_decode_color_model(
     }
 }
 
-fn decoded_baseline_to_image_with_component_info(
+fn decoded_image_with_component_info(
     decoded: codestream::DecodedImage,
     options: &DecodeOptions,
     component_info: Option<Vec<ComponentInfo>>,
-) -> Result<Image> {
-    decoded_baseline_to_image_with_component_info_impl(decoded, options, component_info, None)
-}
-
-fn decoded_baseline_to_image_with_component_info_impl(
-    decoded: codestream::DecodedImage,
-    options: &DecodeOptions,
-    component_info: Option<Vec<ComponentInfo>>,
-    mut timings: Option<&mut NativeDecodeTimings>,
 ) -> Result<Image> {
     let component_len = decoded.components.len();
     if component_len == 0 || component_len > usize::from(u16::MAX) {
         return Err(unsupported(
             UnsupportedFeature::ComponentLayout,
-            "owned baseline decode returned an invalid component-plane count",
+            "a decode returned an invalid component-plane count",
         ));
     }
     if options.mode == DecodeMode::Rendered && !matches!(component_len, 1 | 3) {
         return Err(unsupported(
             UnsupportedFeature::ColorModel,
-            "rendered baseline decode currently returns grayscale or RGB output",
+            "rendered native decode returns grayscale or RGB output",
         ));
     }
     let component_count = u16::try_from(component_len).map_err(|_| sample_size_overflow())?;
@@ -10714,33 +10442,16 @@ fn decoded_baseline_to_image_with_component_info_impl(
         ));
     }
 
-    #[cfg(feature = "std")]
-    let start = timings.as_ref().map(|_| std::time::Instant::now());
-    let result = match options.target_layout {
-        ComponentLayout::Planar => {
-            if let Some(timings) = timings.as_deref_mut() {
-                timings.packing_route = NativePackingRoute::PlanarMove;
-            }
-            Ok(Image {
-                component_info,
-                info,
-                data: ImageData::Planes(planes),
-            })
-        }
+    match options.target_layout {
+        ComponentLayout::Planar => Ok(Image {
+            component_info,
+            info,
+            data: ImageData::Planes(planes),
+        }),
         ComponentLayout::Interleaved => {
             let samples = if planes.len() == 1 {
-                if let Some(timings) = timings.as_deref_mut() {
-                    timings.packing_route = NativePackingRoute::SinglePlaneMove;
-                }
                 planes.into_iter().next().ok_or_else(sample_size_overflow)?
             } else {
-                if let Some(timings) = timings.as_deref_mut() {
-                    timings.packing_route = match (planes.len(), info.sample_format) {
-                        (3, SampleFormat::U8) => NativePackingRoute::RgbU8,
-                        (3, SampleFormat::U16_LE) => NativePackingRoute::RgbU16,
-                        _ => NativePackingRoute::GenericInterleaved,
-                    };
-                }
                 interleave_planes(&planes, decoded.width, decoded.height, info.sample_format)?
             };
             Ok(Image {
@@ -10749,12 +10460,7 @@ fn decoded_baseline_to_image_with_component_info_impl(
                 info,
             })
         }
-    };
-    #[cfg(feature = "std")]
-    if let (Some(timings), Some(start)) = (timings, start) {
-        timings.packing_ns = start.elapsed().as_nanos();
     }
-    result
 }
 
 fn is_direct_selective_part1_component_profile(codestream_bytes: &[u8]) -> bool {
@@ -10766,7 +10472,7 @@ fn is_direct_selective_part1_component_profile(codestream_bytes: &[u8]) -> bool 
                 .uniform_effective_coding_style()
                 .is_some_and(|style| style.transform == codestream::WaveletTransform::Reversible53))
             || (!native_subsampled
-                && (codestream::is_owned_baseline_profile(codestream_bytes)
+                && (codestream::is_algorithmic_baseline_profile(codestream_bytes)
                     || codestream::is_supported_part1_selective_reversible_mct_region_profile(
                         &parsed,
                     )
@@ -10791,15 +10497,6 @@ fn is_native_multitile_partial_profile(
             codestream_bytes,
             codestream,
         )
-}
-
-fn has_multiple_part1_tiles(codestream: &codestream::Codestream) -> bool {
-    codestream
-        .siz
-        .tile_count_x()
-        .ok()
-        .zip(codestream.siz.tile_count_y().ok())
-        .is_some_and(|(x, y)| x > 1 || y > 1)
 }
 
 fn part1_component_info(
@@ -11148,17 +10845,11 @@ fn decoded_sample_format(decoded: &codestream::DecodedImage) -> Result<SampleFor
 
 /// Full decode into caller-owned buffers.
 ///
-/// Supported non-MCT Part 1 component requests write selected planar samples
-/// directly into the provided rows, including padded strides, without first
-/// allocating a second full output image. Component requests that the
-/// general Part 1 path serves keep each tile's samples until every needed
+/// Part 1 component requests keep each tile's samples until every needed
 /// tile has decoded and then write them straight into the provided rows,
-/// planar or interleaved, so a failed request leaves the target unchanged.
-/// Other profiles remain conservative caller-owned-buffer adapters over
-/// [`decode`].
-/// The bounded independent U8 plane profile described in `docs/native-planes.md`
-/// and eight-component full decode always finish in private storage before
-/// publishing any caller samples. See `docs/native-eight-components.md`.
+/// planar or interleaved and with padded strides, without allocating a second
+/// full output image. Rendered requests and native HTJ2K profiles are
+/// conservative caller-owned-buffer adapters over [`decode`].
 ///
 /// Target layout is taken from [`ImageViewMut`], overriding
 /// [`DecodeOptions::target_layout`] for execution. Target info must match the
@@ -11169,8 +10860,8 @@ fn decoded_sample_format(decoded: &codestream::DecodedImage) -> Result<SampleFor
 /// selected components may differ in precision, signedness and sampling.
 ///
 /// No general zero-allocation, zero-copy or atomic-on-error guarantee applies.
-/// Publication behaviour depends on the selected profile; direct routes may
-/// publish before a later reconstruction failure. The
+/// Publication behaviour depends on the selected profile; a Part 1 component
+/// request that fails leaves the target unchanged. The
 /// [caller-output guide](https://github.com/emuella/emuella-j2k/blob/main/docs/caller-owned-output.md)
 /// executes a supported discovery/sizing/padded-output sequence.
 ///
@@ -11184,23 +10875,32 @@ pub fn decode_into(
     target: &mut ImageViewMut<'_>,
     options: &DecodeOptions,
 ) -> Result<()> {
-    let mut workspace = Part1DecodeWorkspace::new();
-    decode_into_with_workspace(input, target, options, &mut workspace)
+    decode_into_with_storage(input, target, options, None)
 }
 
 /// Full decode into caller-owned buffers, as [`decode_into`] decodes.
 ///
-/// No route of this call uses the workspace now: the planar component
-/// requests that once reused its scratch decode on the general Part 1 path,
-/// which keeps nothing between calls. The parameter remains for source
-/// compatibility.
+/// Component requests that decode on the general Part 1 path keep that
+/// path's coefficient planes and scratch in `workspace` for the next call.
+/// Rendered requests and native HTJ2K routes leave it unused. The output
+/// does not depend on what the workspace holds.
 pub fn decode_into_with_workspace(
     input: &[u8],
     target: &mut ImageViewMut<'_>,
     options: &DecodeOptions,
     workspace: &mut Part1DecodeWorkspace,
 ) -> Result<()> {
-    let _ = workspace;
+    decode_into_with_storage(input, target, options, Some(&workspace.general))
+}
+
+/// [`decode_into`], whose general Part 1 component decodes take their
+/// storage from `storage` when given.
+fn decode_into_with_storage(
+    input: &[u8],
+    target: &mut ImageViewMut<'_>,
+    options: &DecodeOptions,
+    storage: Option<&codestream::GeneralPart1Storage>,
+) -> Result<()> {
     if input.is_empty() {
         return Err(J2kError::TruncatedInput {
             needed: 1,
@@ -11286,11 +10986,7 @@ pub fn decode_into_with_workspace(
         None
     } else {
         refuse_mixed_format_caller_output(input, &metadata, &owned_options, false)?;
-        match validate_htj2k_native_component_grid_request(input, &metadata, &owned_options)? {
-            Some(component_info) => Some(component_info),
-            // Planes of unequal native Part 1 grids keep their own grids.
-            None => native_subsampled_component_info(input, &metadata, &owned_options)?,
-        }
+        validate_htj2k_native_component_grid_request(input, &metadata, &owned_options)?
     };
     if let Some(component_info) = &native_component_info {
         validate_decode_target_components(&expected_info, component_info, target)?;
@@ -11298,8 +10994,14 @@ pub fn decode_into_with_workspace(
         validate_decode_target(&expected_info, target)?;
     }
     if general_fallback {
-        return if decode_general_part1_into(input, &metadata, &owned_options, &mut general, target)?
-        {
+        return if decode_general_part1_into(
+            input,
+            &metadata,
+            &owned_options,
+            &mut general,
+            target,
+            storage,
+        )? {
             Ok(())
         } else {
             Err(J2kError::InternalInvariant {
@@ -11309,7 +11011,7 @@ pub fn decode_into_with_workspace(
     }
     // The planar component requests that the retired direct selective route
     // served decode on the general Part 1 path.
-    if direct_component_request_takes_general_path(input, &metadata, target, &owned_options)? {
+    if direct_component_request_takes_general_path(input, &metadata, &owned_options)? {
         // Inspection refuses a component above 64 Mi samples, which that
         // route wrote whole; its admission runs again here.
         let mut direct = match &general {
@@ -11318,43 +11020,39 @@ pub fn decode_into_with_workspace(
         };
         if let Some(full) =
             GeneralPart1Full::resolve_with(input, &metadata, &owned_options, &mut direct, false)?
-            && full.decode_into(&owned_options, target)?
+            && full.decode_into(&owned_options, target, storage)?
         {
             return Ok(());
         }
     }
-    #[cfg(feature = "std")]
-    let start: DecodeStart = None;
-    #[cfg(not(feature = "std"))]
-    let start = ();
     let native_htj2k = htj2k_kept_on_native_routes(&metadata, &general);
-    let routed =
-        match decode_profile_routes(input, &metadata, &owned_options, &mut general, None, start) {
-            Ok(Some(routed)) => Ok(routed),
-            // The general Part 1 path writes straight into the target where the
-            // request reaches it: a planar target that it was predicted to
-            // serve, whose planes follow its descriptors, or an interleaved
-            // one. A raw HTJ2K request kept on the native routes keeps its
-            // fallback below.
-            Ok(None)
-                if !native_htj2k
-                    && (general_planes || matches!(target, ImageViewMut::Interleaved { .. })) =>
-            {
-                return if decode_general_part1_into(
-                    input,
-                    &metadata,
-                    &owned_options,
-                    &mut general,
-                    target,
-                )? {
-                    Ok(())
-                } else {
-                    general_route_refusal(&metadata, &owned_options)
-                };
-            }
-            Ok(None) => decode_general_route(input, &metadata, &owned_options, &mut general),
-            Err(refusal) => Err(refusal),
-        };
+    let routed = match decode_profile_routes(input, &metadata, &owned_options, &general) {
+        Ok(Some(routed)) => Ok(routed),
+        // The general Part 1 path writes straight into the target where the
+        // request reaches it: a planar target that it was predicted to
+        // serve, whose planes follow its descriptors, or an interleaved
+        // one. A raw HTJ2K request kept on the native routes keeps its
+        // fallback below.
+        Ok(None)
+            if !native_htj2k
+                && (general_planes || matches!(target, ImageViewMut::Interleaved { .. })) =>
+        {
+            return if decode_general_part1_into(
+                input,
+                &metadata,
+                &owned_options,
+                &mut general,
+                target,
+                storage,
+            )? {
+                Ok(())
+            } else {
+                general_route_refusal(&metadata, &owned_options)
+            };
+        }
+        Ok(None) => decode_general_route(input, &metadata, &owned_options, &mut general),
+        Err(refusal) => Err(refusal),
+    };
     let (decoded, route) = match routed {
         // A native HTJ2K route that described the request but refused
         // its decode leaves it to the general path, as the full decode
@@ -11376,6 +11074,7 @@ pub fn decode_into_with_workspace(
                 &owned_options,
                 &mut admitted,
                 target,
+                storage,
             )? {
                 Ok(())
             } else {
@@ -11440,13 +11139,9 @@ fn refuse_mixed_format_caller_output(
 fn direct_component_request_takes_general_path(
     input: &[u8],
     metadata: &Metadata,
-    target: &ImageViewMut<'_>,
     options: &DecodeOptions,
 ) -> Result<bool> {
-    if options.mode != DecodeMode::Components {
-        return Ok(false);
-    }
-    if !matches!(target, ImageViewMut::Planar { .. }) {
+    if options.mode != DecodeMode::Components || options.target_layout != ComponentLayout::Planar {
         return Ok(false);
     }
     let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
@@ -11945,203 +11640,48 @@ fn decode_partial_profile_scoped(
     if codestream_domain_reaches_component_transform(input, metadata, options)? {
         return Err(codestream_domain_refusal());
     }
-    if let Some(image) = decode_owned_r11_region_form(input, metadata, options)? {
-        return Ok((image, DecodeRoute::Part1Selective));
-    }
-    if options.max_quality_layers.is_some() {
-        return Err(quality_layer_route_refusal());
-    }
-    refuse_unrouted_native_subsampled_partial(input, metadata)?;
+    refuse_profile_scoped_partial(input, metadata, options)
+}
+
+/// Refuse a Part 1 partial request that the domain adapter does not serve.
+/// Its region, tile and component selection are checked against the image
+/// first, so an invalid request keeps its own error; a valid one is refused
+/// as unsupported, which leaves it to the general Part 1 path. A caller sees
+/// that refusal only when the general path does not serve the request
+/// either.
+fn refuse_profile_scoped_partial<T>(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &PartialDecodeOptions,
+) -> Result<T> {
+    // A codestream of these profiles has its request checked even where
+    // inspection reports the file around it as unsupported.
     let selective_component_profile = options.tile.is_none()
-        && options.resolution == ResolutionLevel::Full
+        && matches!(
+            options.resolution,
+            ResolutionLevel::Full | ResolutionLevel::Reduced { discard_levels: 0 }
+        )
         && primary_part1_codestream_bytes(input, metadata)?
             .is_some_and(is_direct_selective_part1_component_profile);
     if selective_component_profile {
         validate_partial_options_without_support(metadata, options)?;
-    } else {
-        validate_partial_options(metadata, options)?;
+        partial_component_indices(metadata, &options.components)?;
     }
-    refuse_unrouted_partial(metadata, options)
-}
-
-/// How [`decode_owned_r11_region_form`] treats a request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SelectivePartialAdmission {
-    /// Another route serves the request, or none does.
-    Declined,
-    /// R11's region-selected and layer-limited form serves it, on native
-    /// subsampled component grids or not.
-    Direct { native_subsampled: bool },
-}
-
-/// Whether R11's region-selected and layer-limited form serves a partial
-/// request: a full-resolution component request of a single-tile direct
-/// selective Part 1 profile, whose component transform, if any, the
-/// selective reversible region profile admits, other than a whole-image
-/// request of every component at every layer. The form stays until R11
-/// retires; every other request that the retired selective routes served
-/// decodes on the general Part 1 path.
-fn selective_part1_partial_admission(
-    metadata: &Metadata,
-    codestream_bytes: &[u8],
-    options: &PartialDecodeOptions,
-) -> Result<SelectivePartialAdmission> {
-    if !is_direct_selective_part1_component_profile(codestream_bytes) {
-        return Ok(SelectivePartialAdmission::Declined);
-    }
-    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if is_native_multitile_partial_profile(metadata, codestream_bytes, &parsed) {
-        return Ok(SelectivePartialAdmission::Declined);
-    }
-    if has_multiple_part1_tiles(&parsed) && (options.region.is_some() || options.tile.is_some()) {
+    if options.max_quality_layers.is_some() {
         return Err(unsupported(
             UnsupportedFeature::PartialDecodeMode,
-            "spatial multi-tile decode requires the bounded native two-decomposition grayscale profile",
+            "maximum quality-layer selection requires a request that the general Part 1 path serves",
         ));
     }
-    if options.tile.is_some()
-        || !matches!(
-            options.resolution,
-            ResolutionLevel::Full | ResolutionLevel::Reduced { discard_levels: 0 }
-        )
-    {
-        return Ok(SelectivePartialAdmission::Declined);
+    if !selective_component_profile {
+        validate_partial_options(metadata, options)?;
     }
-    if parsed
-        .uniform_effective_coding_style()
-        .is_some_and(|coding_style| {
-            coding_style.multiple_component_transform
-                && !codestream::is_supported_part1_selective_reversible_mct_region_profile(&parsed)
-        })
-    {
-        return Ok(SelectivePartialAdmission::Declined);
-    }
-    let native_subsampled =
-        codestream::is_supported_part1_native_subsampled_component_profile(&parsed);
-    if native_subsampled && options.target_layout != ComponentLayout::Planar {
-        return Err(unsupported(
-            UnsupportedFeature::ComponentLayout,
-            "subsampled native components require planar output without implicit resampling",
-        ));
-    }
-    if !native_subsampled
-        && options.region.is_none()
-        && options.max_quality_layers.is_none()
-        && matches!(options.components, ComponentSelection::All)
-    {
-        return Ok(SelectivePartialAdmission::Declined);
-    }
-    Ok(SelectivePartialAdmission::Direct { native_subsampled })
-}
-
-/// R11's region-selected and layer-limited form of [`decode_partial`], when
-/// [`selective_part1_partial_admission`] admits the request.
-fn decode_owned_r11_region_form(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &PartialDecodeOptions,
-) -> Result<Option<Image>> {
-    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
-        return Ok(None);
-    };
-    let SelectivePartialAdmission::Direct { native_subsampled } =
-        selective_part1_partial_admission(metadata, codestream_bytes, options)?
-    else {
-        return Ok(None);
-    };
-    let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    let (region, component_indices) = if native_subsampled {
-        (
-            direct_part1_region(&parsed, options)?,
-            direct_part1_component_indices(&parsed, &options.components)?,
-        )
-    } else {
-        validate_partial_options_without_support(metadata, options)?;
-        (
-            partial_output_region(metadata, options)?,
-            partial_component_indices(metadata, &options.components)?,
-        )
-    };
-    let decoded = codestream::decode_baseline_owned_component_region_selected_with_max_layers(
-        codestream_bytes,
-        &component_indices,
-        codestream::TileRegionRequest {
-            x: region.x,
-            y: region.y,
-            width: region.width,
-            height: region.height,
-        },
-        options.max_quality_layers,
-    )
-    .map_err(map_codestream_error)?;
-    let decode_options = DecodeOptions {
-        mode: DecodeMode::Components,
-        requested_components: options.components.clone(),
-        target_layout: options.target_layout,
-        ..DecodeOptions::default()
-    };
-    let component_info = part1_component_info(
-        codestream_bytes,
-        &decode_options.requested_components,
-        options.region,
-    )?;
-    decoded_baseline_to_image_with_component_info(decoded, &decode_options, Some(component_info))
-        .map(Some)
-}
-
-/// Whether R11's region-selected form serves `options` for
-/// [`decode_partial`].
-fn r11_region_form_admits(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &PartialDecodeOptions,
-) -> Result<bool> {
-    Ok(match primary_part1_codestream_bytes(input, metadata)? {
-        // A refusal of the form is not an admission: `decode_partial`
-        // refers such a request to the general path.
-        Some(codestream_bytes) => matches!(
-            selective_part1_partial_admission(metadata, codestream_bytes, options),
-            Ok(SelectivePartialAdmission::Direct { .. })
-        ),
-        None => false,
-    })
-}
-
-/// Refuse a Part 1 partial request that no profile-scoped route serves,
-/// once its region, tile and component selection are checked against the
-/// image: an invalid request keeps its own error. A valid one is refused as
-/// unsupported, so the general Part 1 path decides it; a caller sees that
-/// refusal only when the general path does not serve the request either.
-fn refuse_unrouted_partial<T>(metadata: &Metadata, options: &PartialDecodeOptions) -> Result<T> {
     partial_output_region(metadata, options)?;
     partial_component_indices(metadata, &options.components)?;
     Err(unsupported(
         UnsupportedFeature::PartialDecodeMode,
         "no partial decode route serves this request",
     ))
-}
-
-/// The refusal of a quality-layer limit that no profile-scoped partial route
-/// admitted.
-fn quality_layer_route_refusal() -> J2kError {
-    unsupported(
-        UnsupportedFeature::PartialDecodeMode,
-        "maximum quality-layer selection requires an admitted non-MCT Part 1 component request",
-    )
-}
-
-/// Refuse a native subsampled request that no direct partial route served.
-fn refuse_unrouted_native_subsampled_partial(input: &[u8], metadata: &Metadata) -> Result<()> {
-    if let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? {
-        let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-        if codestream::is_supported_part1_native_subsampled_component_profile(&parsed) {
-            return Err(unsupported(
-                UnsupportedFeature::PartialDecodeMode,
-                "native subsampled component requests must use an admitted direct partial route",
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Whether a refusal from the established routes gives way to the general
@@ -12538,11 +12078,8 @@ fn general_part1_plan_image(
         target_layout: options.target_layout,
         ..DecodeOptions::default()
     };
-    let mut image = decoded_baseline_to_image_with_component_info(
-        decoded,
-        &decode_options,
-        Some(plan.component_info),
-    )?;
+    let mut image =
+        decoded_image_with_component_info(decoded, &decode_options, Some(plan.component_info))?;
     // The plan names the colour model, which a bounded native multi-tile
     // grayscale request keeps from its retired route.
     image.info.color_model = plan.info.color_model;
@@ -12712,10 +12249,10 @@ pub fn decode_partial_component_info(
                 .ok_or_else(codestream_domain_refusal);
         }
     }
-    let (info, general) = caller_owned_partial_target(input, options)?;
+    let (info, general) = resolved_partial_decode_target(input, options)?;
     match general {
         Some(general) => Ok(general.plan.component_info),
-        None => selective_part1_discard_component_info(input, options, &info)?.ok_or_else(|| {
+        None => reduced_mct_partial_component_info(input, options, &info)?.ok_or_else(|| {
             J2kError::InternalInvariant {
                 message: "a profile-scoped partial route serves a request it cannot describe"
                     .into(),
@@ -12744,41 +12281,28 @@ fn htj2k_partial_component_info(
     Ok(None)
 }
 
-/// The plane descriptors of [`decode_owned_selective_part1_discard`] when it
-/// is the profile-scoped route that serves `options` and `info` is its image
-/// description, as the route itself derives them. Multi-tile windows that
-/// the prepared Part 1 route refuses reach this route.
-fn selective_part1_discard_component_info(
+/// The plane descriptors of the domain adapter's output when it is the
+/// profile-scoped route that serves `options` and `info` is its image
+/// description.
+fn reduced_mct_partial_component_info(
     input: &[u8],
     options: &PartialDecodeOptions,
     info: &ImageInfo,
 ) -> Result<Option<Vec<ComponentInfo>>> {
     let metadata = inspect(input, &InspectOptions::default())?;
-    if selective_part1_discard_target_info(input, &metadata, options)?.as_ref() != Some(info) {
+    if reduced_mct_partial_target_info(input, &metadata, options)?.as_ref() != Some(info) {
         return Ok(None);
     }
-    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, &metadata)? else {
-        return Ok(None);
-    };
-    let image = metadata.image.as_ref().ok_or_else(|| {
-        unsupported(
-            UnsupportedFeature::PartialDecodeMode,
-            "partial discard decode requires image dimensions",
-        )
-    })?;
-    let source_region = options.region.unwrap_or(Region {
-        x: 0,
-        y: 0,
-        width: image.width,
-        height: image.height,
-    });
-    let ResolutionLevel::Reduced { discard_levels } = options.resolution else {
+    let (Some(codestream_bytes), ResolutionLevel::Reduced { discard_levels }) = (
+        primary_part1_codestream_bytes(input, &metadata)?,
+        options.resolution,
+    ) else {
         return Ok(None);
     };
     let component_info = part1_component_info_at_resolution(
         codestream_bytes,
         &options.components,
-        Some(source_region),
+        None,
         discard_levels,
     )?;
     Ok(component_info
@@ -13062,7 +12586,7 @@ fn decode_owned_htj2k_reduced_component(
         target_layout: ComponentLayout::Planar,
         ..DecodeOptions::default()
     };
-    decoded_baseline_to_image_with_component_info(decoded, &decode_options, Some(component_info))
+    decoded_image_with_component_info(decoded, &decode_options, Some(component_info))
         .map(|image| Some((image, route)))
 }
 
@@ -13333,7 +12857,6 @@ pub(crate) fn plan_partial_decode_work(
                 width: plan.info.width,
                 height: plan.info.height,
             },
-            whole_image_full_resolution_work: false,
             selected_tiles,
             selected_components: plan.indices,
             work_units: unavailable_partial_work_units(
@@ -13346,7 +12869,7 @@ pub(crate) fn plan_partial_decode_work(
     if let Some(info) = htj2k_partial_target_info(input, options)? {
         return plan_htj2k_partial_decode_work(input, options, &info);
     }
-    plan_profile_scoped_partial_decode_work(input, options)
+    plan_reduced_mct_partial_decode_work(input, options)
 }
 
 /// The work plan of the HT partial routes that [`decode_partial_routed`]
@@ -13386,7 +12909,6 @@ fn plan_htj2k_partial_decode_work(
             width: info.width,
             height: info.height,
         },
-        whole_image_full_resolution_work: false,
         selected_tiles: planned_tiles_for_reduced_region(
             Some(codestream_bytes),
             region,
@@ -13400,149 +12922,25 @@ fn plan_htj2k_partial_decode_work(
     })
 }
 
-/// The work plan of the profile-scoped partial routes.
-fn plan_profile_scoped_partial_decode_work(
+/// The work plan of a request that the domain adapter serves for the
+/// retired reduced multiple-component-transform routes, the only
+/// profile-scoped partial requests.
+fn plan_reduced_mct_partial_decode_work(
     input: &[u8],
     options: &PartialDecodeOptions,
 ) -> Result<PartialDecodeWorkPlan> {
     let metadata = inspect(input, &InspectOptions::default())?;
     let codestream_bytes = primary_part1_codestream_bytes(input, &metadata)?;
-    if let Some((codestream_bytes, parsed)) = codestream_bytes.and_then(|bytes| {
-        codestream::parse(bytes).ok().and_then(|parsed| {
-            is_native_multitile_partial_profile(&metadata, bytes, &parsed)
-                .then_some((bytes, parsed))
-        })
-    }) {
-        let (region, selected_components) = validate_native_multitile_partial_options(
-            &metadata,
-            codestream_bytes,
-            &parsed,
-            options,
-        )?;
-        return Ok(PartialDecodeWorkPlan {
-            request: options.clone(),
-            selected_resolution: PlannedResolution {
-                discard_levels: 0,
-                codestream_resolution_level: codestream_resolution_level(Some(codestream_bytes), 0),
-                width: region.width,
-                height: region.height,
-            },
-            whole_image_full_resolution_work: false,
-            selected_tiles: planned_tiles_for_region(Some(codestream_bytes), region)?,
-            selected_components,
-            work_units: unavailable_partial_work_units(
-                "prepared native multi-tile decode retains only intersecting tile, packet and code-block work",
-            ),
-            evidence: PartialDecodePlanEvidence::TrueCodestreamPartialCandidate,
+    let (ResolutionLevel::Reduced { discard_levels }, Some(info), Some(image)) = (
+        options.resolution,
+        reduced_mct_partial_target_info(input, &metadata, options)?,
+        metadata.image.as_ref(),
+    ) else {
+        return Err(J2kError::InternalInvariant {
+            message: "a profile-scoped partial route serves a request it cannot plan".into(),
         });
-    }
-    // The description that plan_partial_decode_work resolves first refuses
-    // the multi-tile spatial requests that no route serves.
-    if let Some(plan) = plan_selective_part1_discard(input, &metadata, options)? {
-        return Ok(plan);
-    }
-    let selective_part1_region = options.region.is_some()
-        && options.tile.is_none()
-        && options.resolution == ResolutionLevel::Full
-        && codestream_bytes.is_some_and(|bytes| {
-            is_direct_selective_part1_component_profile(bytes)
-                && codestream::parse(bytes).is_ok_and(|parsed| {
-                    parsed
-                        .uniform_effective_coding_style()
-                        .is_some_and(|coding_style| !coding_style.multiple_component_transform)
-                })
-        });
-    if selective_part1_region {
-        validate_partial_options_without_support(&metadata, options)?;
-    } else {
-        validate_partial_options(&metadata, options)?;
-    }
-    let region = partial_output_region(&metadata, options)?;
-    let requested_components = partial_component_indices(&metadata, &options.components)?;
-    let image = metadata.image.as_ref().ok_or_else(|| {
-        unsupported(
-            UnsupportedFeature::PartialDecodeMode,
-            "partial decode planning requires image dimensions from metadata inspection",
-        )
-    })?;
-    if selective_part1_region {
-        return Ok(PartialDecodeWorkPlan {
-            request: options.clone(),
-            selected_resolution: PlannedResolution {
-                discard_levels: 0,
-                codestream_resolution_level: codestream_resolution_level(codestream_bytes, 0),
-                width: region.width,
-                height: region.height,
-            },
-            whole_image_full_resolution_work: false,
-            selected_tiles: planned_tiles_for_region(codestream_bytes, region)?,
-            selected_components: requested_components,
-            work_units: unavailable_partial_work_units(
-                "selective Part 1 region decode does not yet expose packet/code-block jobs through the core work plan",
-            ),
-            evidence: PartialDecodePlanEvidence::TrueCodestreamPartialCandidate,
-        });
-    }
-    let decoded_components = (0..image.components).collect();
-
+    };
     Ok(PartialDecodeWorkPlan {
-        request: options.clone(),
-        selected_resolution: PlannedResolution {
-            discard_levels: 0,
-            codestream_resolution_level: metadata
-                .codestream
-                .as_ref()
-                .and_then(|_| codestream_resolution_level(codestream_bytes, 0)),
-            width: image.width,
-            height: image.height,
-        },
-        whole_image_full_resolution_work: true,
-        selected_tiles: planned_tiles_for_region(codestream_bytes, region)?,
-        selected_components: decoded_components,
-        work_units: unavailable_partial_work_units(
-            "a whole-image profile-scoped route does not expose packet or code-block work units",
-        ),
-        evidence: PartialDecodePlanEvidence::WholeImageProfileRoute,
-    })
-}
-
-fn plan_selective_part1_discard(
-    input: &[u8],
-    metadata: &Metadata,
-    options: &PartialDecodeOptions,
-) -> Result<Option<PartialDecodeWorkPlan>> {
-    let ResolutionLevel::Reduced { discard_levels } = options.resolution else {
-        return Ok(None);
-    };
-    let codestream_bytes = primary_part1_codestream_bytes(input, metadata)?;
-    let native_subsampled = matches!(discard_levels, 1 | 2)
-        && codestream_bytes
-            .and_then(|bytes| codestream::parse(bytes).ok())
-            .is_some_and(|parsed| {
-                codestream::is_supported_part1_native_subsampled_component_profile(&parsed)
-            });
-    let info = if native_subsampled {
-        partial_decode_target_info(input, options)?
-    } else {
-        let Some(info) = selective_part1_discard_target_info(input, metadata, options)? else {
-            return Ok(None);
-        };
-        info
-    };
-    let image = metadata.image.as_ref().ok_or_else(|| {
-        unsupported(
-            UnsupportedFeature::PartialDecodeMode,
-            "partial discard planning requires image dimensions",
-        )
-    })?;
-    let selected_components = partial_component_indices(metadata, &options.components)?;
-    let selected_region = options.region.unwrap_or(Region {
-        x: 0,
-        y: 0,
-        width: image.width,
-        height: image.height,
-    });
-    Ok(Some(PartialDecodeWorkPlan {
         request: options.clone(),
         selected_resolution: PlannedResolution {
             discard_levels,
@@ -13553,18 +12951,22 @@ fn plan_selective_part1_discard(
             width: info.width,
             height: info.height,
         },
-        whole_image_full_resolution_work: false,
         selected_tiles: planned_tiles_for_reduced_region(
             codestream_bytes,
-            selected_region,
+            Region {
+                x: 0,
+                y: 0,
+                width: image.width,
+                height: image.height,
+            },
             discard_levels,
         )?,
-        selected_components,
+        selected_components: partial_component_indices(&metadata, &options.components)?,
         work_units: unavailable_partial_work_units(
             "selective Part 1 discard parses all packet headers but excludes higher-resolution code-block jobs before Tier-1",
         ),
         evidence: PartialDecodePlanEvidence::TrueCodestreamPartialCandidate,
-    }))
+    })
 }
 
 fn reduced_part1_region(
@@ -13708,7 +13110,7 @@ pub fn prepare_part1_decode<'a>(
         ));
     }
     enforce_partial_decode_limits(input, options, DecodeMode::Components)?;
-    let (info, general) = caller_owned_partial_target(input, options)?;
+    let (info, general) = resolved_partial_decode_target(input, options)?;
     let general = general.ok_or_else(|| {
         unsupported(
             UnsupportedFeature::PartialDecodeMode,
@@ -14431,24 +13833,6 @@ impl Part1DecodeWork {
             full_synthesis_component_tiles: work.full_synthesis_component_tiles,
         }
     }
-
-    /// The work of an owned-engine decode, which tests compare with the
-    /// general path's.
-    #[cfg(test)]
-    fn from_stage_timings(timings: &codestream::DecodeStageTimings) -> Self {
-        Self {
-            code_blocks_decoded: timings.code_blocks_decoded,
-            tier1_coefficients: timings.tier1_coefficients,
-            dwt_samples: timings.dwt_samples,
-            synthesis_coefficients_loaded: timings.synthesis_coefficients_loaded,
-            synthesis_horizontal_values: timings.synthesis_horizontal_values,
-            synthesis_vertical_values: timings.synthesis_vertical_values,
-            synthesis_lifting_updates: timings.synthesis_lifting_updates,
-            synthesis_output_samples: timings.synthesis_output_samples,
-            windowed_synthesis_component_tiles: timings.windowed_synthesis_component_tiles,
-            full_synthesis_component_tiles: timings.full_synthesis_component_tiles,
-        }
-    }
 }
 
 /// Execute a prepared Part 1 request into caller-owned planar rows.
@@ -14477,60 +13861,6 @@ pub fn execute_prepared_part1_decode(
     } else {
         Part1DecodeWork::default()
     })
-}
-
-/// [`execute_prepared_part1_decode`], reporting its work as stage counters
-/// when `options` asks for work counters. Core-only; the facade does not
-/// re-export it.
-///
-/// The general Part 1 path takes its parallelism from the thread budget and
-/// has no retained-memory limit, forced backend, Tier-1 strategy, worker
-/// plan or synthesis route of its own, so a request that sets any of those
-/// is refused before anything is read or written; `parallelism` and
-/// `latency_policy` are ignored.
-pub fn execute_prepared_part1_decode_into_with_workspace(
-    prepared: &PreparedPart1Decode<'_>,
-    target: &mut ImageViewMut<'_>,
-    workspace: &mut Part1DecodeWorkspace,
-    options: codestream::PreparedPart1ExecutionOptions,
-) -> Result<codestream::DecodeStageTimings> {
-    if options.retained_memory_limit.is_some()
-        || options.full_synthesis_backend.is_some()
-        || options.tier1_shard_strategy.is_some()
-        || options.tier1_acquisition_route.is_some()
-        || options.phase_worker_plan.is_some()
-        || options.synthesis_crossover_route.is_some()
-    {
-        return Err(J2kError::InvalidParameter {
-            parameter: "options",
-            message: "prepared Part 1 decodes take the general Part 1 path, which has no \
-                      retained-memory limit, forced backend, Tier-1 strategy, worker plan or \
-                      synthesis route",
-        });
-    }
-    let work = execute_prepared_general_part1(prepared, target, &workspace.general)?;
-    let mut timings = codestream::DecodeStageTimings::default();
-    if options.instrumentation != codestream::DecodeInstrumentation::None {
-        timings.code_blocks_decoded = work.code_blocks_decoded;
-        timings.tier1_coefficients = work.tier1_coefficients;
-        timings.dwt_samples = work.dwt_samples;
-        timings.synthesis_coefficients_loaded = work.synthesis_coefficients_loaded;
-        timings.synthesis_horizontal_values = work.synthesis_horizontal_values;
-        timings.synthesis_vertical_values = work.synthesis_vertical_values;
-        timings.synthesis_lifting_updates = work.synthesis_lifting_updates;
-        timings.synthesis_output_samples = work.synthesis_output_samples;
-        timings.windowed_synthesis_component_tiles = work.windowed_synthesis_component_tiles;
-        timings.full_synthesis_component_tiles = work.full_synthesis_component_tiles;
-        // Every selected sample is written once into the caller's rows.
-        for component in &prepared.component_info {
-            let samples = u64::from(component.width) * u64::from(component.height);
-            timings.output_samples = timings.output_samples.saturating_add(samples);
-            timings.caller_output_bytes = timings.caller_output_bytes.saturating_add(
-                samples.saturating_mul(component.sample_format.bytes_per_sample() as u64),
-            );
-        }
-    }
-    Ok(timings)
 }
 
 /// Serve a prepared request on its general decoder: check the target against
@@ -14614,21 +13944,8 @@ pub fn decode_partial_into_with_workspace(
         ImageViewMut::Planar { .. } => ComponentLayout::Planar,
         ImageViewMut::Interleaved { .. } => ComponentLayout::Interleaved,
     };
-    let (expected_info, general) = caller_owned_partial_target(input, &owned_options)?;
+    let (expected_info, general) = resolved_partial_decode_target(input, &owned_options)?;
     if let Some(general) = general {
-        if r11_region_form_admits(input, &general.metadata, &owned_options)? {
-            // R11's region-selected form serves decode_partial; the general
-            // path writes the caller's planes.
-            validate_general_partial_target(&general, target)?;
-            return decode_general_plan_into(
-                input,
-                &general,
-                &owned_options,
-                target,
-                Some(&workspace.general),
-            )
-            .map(drop);
-        }
         return decode_general_part1_partial_into(
             input,
             *general,
@@ -17559,7 +16876,7 @@ fn decode_algorithmic_htj2k_with_workspace(
     )
     .map_err(map_codestream_error)?
     {
-        return decoded_baseline_to_image_with_component_info(decoded, options, component_info)
+        return decoded_image_with_component_info(decoded, options, component_info)
             .map(|image| Some((image, DecodeRoute::HtLossyFull)));
     }
     let Some(decoded) = codestream::decode_htj2k_lossless_owned_with_workspace(
@@ -17570,7 +16887,7 @@ fn decode_algorithmic_htj2k_with_workspace(
     else {
         return Ok(None);
     };
-    decoded_baseline_to_image_with_component_info(decoded, options, component_info)
+    decoded_image_with_component_info(decoded, options, component_info)
         .map(|image| Some((image, DecodeRoute::HtLosslessNative)))
 }
 
@@ -18181,37 +17498,6 @@ fn resolved_partial_decode_target(
     }
 }
 
-/// The target of a caller-owned planar partial request: that of
-/// [`resolved_partial_decode_target`], except that a request which R11's
-/// region-selected form serves for [`decode_partial`] is planned on the
-/// general Part 1 path, which writes caller-owned planes since the direct
-/// selective write retired. Such a request keeps R11's description when the
-/// general path does not serve it, and then decodes as `decode_partial`
-/// does.
-fn caller_owned_partial_target(
-    input: &[u8],
-    options: &PartialDecodeOptions,
-) -> Result<(ImageInfo, Option<Box<GeneralPartialTarget>>)> {
-    let (info, general) = resolved_partial_decode_target(input, options)?;
-    if general.is_some() || options.target_layout != ComponentLayout::Planar {
-        return Ok((info, general));
-    }
-    let (metadata, inspection) = inspect_with_general_part1(input, &InspectOptions::default())?;
-    if !r11_region_form_admits(input, &metadata, options)? {
-        return Ok((info, None));
-    }
-    let inspection = general_part1_partial_after_refusal(input, &metadata, inspection)?;
-    Ok(
-        match plan_general_part1_partial(input, &metadata, options, inspection)? {
-            Some(plan) => (
-                plan.info.clone(),
-                Some(Box::new(GeneralPartialTarget { plan, metadata })),
-            ),
-            None => (info, None),
-        },
-    )
-}
-
 /// The output description of the HT partial route of [`decode_partial_routed`]
 /// that serves `options`, if one does, or that route's refusal.
 #[cfg(feature = "std")]
@@ -18295,102 +17581,24 @@ fn profile_scoped_target_info(
     // codestream-domain request that the transformation reaches. The reduced
     // MCT profile below describes the requests it serves.
     if codestream_domain_reaches_component_transform(input, metadata, options)? {
-        if let Some(info) = selective_part1_discard_target_info(input, metadata, options)? {
+        if let Some(info) = reduced_mct_partial_target_info(input, metadata, options)? {
             return Ok(info);
         }
         return Err(codestream_domain_refusal());
     }
     if part1_reduced_mct_adapter_admits(input, metadata, options)?
-        && let Some(info) = selective_part1_discard_target_info(input, metadata, options)?
+        && let Some(info) = reduced_mct_partial_target_info(input, metadata, options)?
     {
         return Ok(info);
     }
-    // The order of decode_partial_profile_scoped: the domain adapter first,
-    // then R11's region-selected form. Other requests are refused to the
-    // general path exactly as decode_partial refuses them.
-    let mut selective_direct = false;
-    if let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? {
-        let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-        let admission = selective_part1_partial_admission(metadata, codestream_bytes, options)?;
-        selective_direct = matches!(admission, SelectivePartialAdmission::Direct { .. });
-        if admission
-            == (SelectivePartialAdmission::Direct {
-                native_subsampled: true,
-            })
-        {
-            let region = direct_part1_region(&parsed, options)?;
-            let component_indices = direct_part1_component_indices(&parsed, &options.components)?;
-            let discard_levels = direct_part1_discard_levels(&parsed, options)?;
-            let descriptors = part1_component_info_at_resolution(
-                codestream_bytes,
-                &ComponentSelection::Indices(component_indices.clone()),
-                Some(region),
-                discard_levels,
-            )?;
-            let sample_format = descriptors
-                .first()
-                .map(|component| component.sample_format)
-                .ok_or_else(sample_size_overflow)?;
-            let output_region = reduced_part1_region(&parsed.siz, region, discard_levels)?;
-            return ImageInfo::new(
-                output_region.width,
-                output_region.height,
-                u16::try_from(component_indices.len()).map_err(|_| sample_size_overflow())?,
-                sample_format,
-                component_decode_color_model(
-                    &options.components,
-                    u16::try_from(component_indices.len()).map_err(|_| sample_size_overflow())?,
-                ),
-                ComponentLayout::Planar,
-            );
-        }
-    }
-    if !selective_direct && options.max_quality_layers.is_some() {
-        return Err(quality_layer_route_refusal());
-    }
-    if !selective_direct {
-        refuse_unrouted_native_subsampled_partial(input, metadata)?;
-    }
-    let selective_component_profile = selective_direct
-        || (options.tile.is_none()
-            && options.resolution == ResolutionLevel::Full
-            && primary_part1_codestream_bytes(input, metadata)?
-                .is_some_and(is_direct_selective_part1_component_profile));
-    if selective_component_profile {
-        validate_partial_options_without_support(metadata, options)?;
-    } else {
-        validate_partial_options(metadata, options)?;
-    }
-    if !selective_direct {
-        return refuse_unrouted_partial(metadata, options);
-    }
-    let region = partial_output_region(metadata, options)?;
-    let component_indices = partial_component_indices(metadata, &options.components)?;
-    let image = metadata.image.as_ref().ok_or_else(|| {
-        unsupported(
-            UnsupportedFeature::PartialDecodeMode,
-            "partial decode requires image dimensions from metadata inspection",
-        )
-    })?;
-    ImageInfo::new(
-        region.width,
-        region.height,
-        u16::try_from(component_indices.len()).map_err(|_| {
-            unsupported(
-                UnsupportedFeature::ComponentLayout,
-                "component subset exceeds the public image model",
-            )
-        })?,
-        image.sample_format,
-        component_decode_color_model(
-            &options.components,
-            u16::try_from(component_indices.len()).map_err(|_| sample_size_overflow())?,
-        ),
-        options.target_layout,
-    )
+    refuse_profile_scoped_partial(input, metadata, options)
 }
 
-fn selective_part1_discard_target_info(
+/// The output description of a request that the domain adapter serves for
+/// the retired reduced multiple-component-transform routes, or `None` for
+/// any other request: [`part1_reduced_mct_adapter_admits`] holds and the
+/// reduction divides every tile's origin.
+fn reduced_mct_partial_target_info(
     input: &[u8],
     metadata: &Metadata,
     options: &PartialDecodeOptions,
@@ -18398,56 +17606,16 @@ fn selective_part1_discard_target_info(
     let ResolutionLevel::Reduced { discard_levels } = options.resolution else {
         return Ok(None);
     };
-    if discard_levels == 0 {
+    if discard_levels == 0
+        || !matches!(&options.components, ComponentSelection::Indices(indices) if indices.as_slice() == [0_u16])
+        || !part1_reduced_mct_adapter_admits(input, metadata, options)?
+    {
         return Ok(None);
-    }
-    if options.tile.is_some() || options.target_layout != ComponentLayout::Planar {
-        return Ok(None);
-    }
-    if options.max_quality_layers == Some(0) {
-        return Err(J2kError::InvalidParameter {
-            parameter: "max_quality_layers",
-            message: "maximum quality layers must be at least one",
-        });
     }
     let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
         return Ok(None);
     };
     let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if codestream::is_supported_part1_native_subsampled_component_profile(&parsed) {
-        // Native subsampled reductions retain per-component output geometry
-        // and are handled by the direct planar route rather than this uniform
-        // reduced-image compatibility path.
-        return Ok(None);
-    }
-    let Some(coding_style) = parsed.uniform_effective_coding_style() else {
-        return Ok(None);
-    };
-    // The requests that the domain adapter serves for the retired reduced
-    // MCT component routes, which decode_partial_profile_scoped serves or
-    // refuses before the discard route below can see them.
-    let reduced_mct_profile = options.region.is_none()
-        && options.max_quality_layers.is_none()
-        && matches!(
-            &options.components,
-            ComponentSelection::Indices(indices) if indices.as_slice() == [0_u16]
-        )
-        && coding_style.multiple_component_transform
-        && (codestream::is_supported_part1_reduced_reversible_mct_component_profile(
-            codestream_bytes,
-            &parsed,
-            discard_levels,
-        ) || codestream::is_supported_part1_reduced_irreversible_mct_component_profile(
-            codestream_bytes,
-            &parsed,
-            discard_levels,
-        ));
-    if (!is_direct_selective_part1_component_profile(codestream_bytes) && !reduced_mct_profile)
-        || (coding_style.multiple_component_transform && !reduced_mct_profile)
-        || discard_levels > coding_style.decomposition_levels
-    {
-        return Ok(None);
-    }
     let scale = 1_u32
         .checked_shl(u32::from(discard_levels))
         .ok_or_else(sample_size_overflow)?;
@@ -18457,40 +17625,29 @@ fn selective_part1_discard_target_info(
             "partial discard decode requires image dimensions",
         )
     })?;
-    let full_region = options.region.unwrap_or(Region {
-        x: 0,
-        y: 0,
-        width: image.width,
-        height: image.height,
-    });
-    let tile_plan = codestream::plan_tile_region_decode(
-        &parsed,
-        codestream::TileRegionRequest {
-            x: full_region.x,
-            y: full_region.y,
-            width: full_region.width,
-            height: full_region.height,
-        },
-    )
-    .map_err(map_codestream_error)?;
-    if tile_plan
-        .tiles
+    if codestream::tile_regions(&parsed)
+        .map_err(map_codestream_error)?
         .iter()
-        .any(|planned| planned.tile.x % scale != 0 || planned.tile.y % scale != 0)
+        .any(|tile| tile.x % scale != 0 || tile.y % scale != 0)
     {
         return Ok(None);
     }
-    let component_indices = partial_component_indices(metadata, &options.components)?;
-    let reduced_region = reduced_part1_region(&parsed.siz, full_region, discard_levels)?;
+    let reduced_region = reduced_part1_region(
+        &parsed.siz,
+        Region {
+            x: 0,
+            y: 0,
+            width: image.width,
+            height: image.height,
+        },
+        discard_levels,
+    )?;
     ImageInfo::new(
         reduced_region.width,
         reduced_region.height,
-        u16::try_from(component_indices.len()).map_err(|_| sample_size_overflow())?,
+        1,
         image.sample_format,
-        component_decode_color_model(
-            &options.components,
-            u16::try_from(component_indices.len()).map_err(|_| sample_size_overflow())?,
-        ),
+        component_decode_color_model(&options.components, 1),
         options.target_layout,
     )
     .map(Some)
@@ -19440,149 +18597,30 @@ mod effective_coding_style_tests {
             .collect()
     }
 
-    /// A plan of the prepared engine, which these tests exercise directly
-    /// now that the facade's prepared items decode on the general Part 1
-    /// path; for in-memory input, with the facade item of the same request,
-    /// whose samples [`execute_prepared_u8`] checks against the engine's.
-    struct EnginePrepared<'a> {
-        facade: Option<PreparedPart1Decode<'a>>,
-        codestream: codestream::PreparedPart1ComponentDecode<'a>,
-    }
-
-    impl EnginePrepared<'_> {
-        /// The engine's descriptor of its first output component.
-        fn first_component(&self) -> ComponentInfo {
-            let output = &self.codestream.component_outputs()[0];
-            ComponentInfo {
-                source_component: Some(output.component_index),
-                width: output.width,
-                height: output.height,
-                x_origin: output.x_origin,
-                y_origin: output.y_origin,
-                horizontal_separation: output.horizontal_separation,
-                vertical_separation: output.vertical_separation,
-                sample_format: SampleFormat::with_byte_order(
-                    output.bits_per_sample,
-                    output.signed,
-                    (output.bits_per_sample > 8).then_some(SampleEndian::Little),
-                )
-                .unwrap(),
-            }
-        }
-    }
-
-    /// Prepare `options` on the engine, as `prepare_part1_decode` did before
-    /// its retirement, and on the facade.
-    fn engine_prepare<'a>(
-        input: &'a [u8],
-        options: &PartialDecodeOptions,
-    ) -> Result<EnginePrepared<'a>> {
-        let facade = prepare_part1_decode(input, options)?;
-        let metadata = inspect(input, &InspectOptions::default())?;
-        let codestream_bytes = primary_part1_codestream_bytes(input, &metadata)?.unwrap();
-        let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-        let discard_levels = match options.resolution {
-            ResolutionLevel::Full => 0,
-            ResolutionLevel::Reduced { discard_levels } => discard_levels,
-        };
-        let (region, component_indices) =
-            if is_native_multitile_partial_profile(&metadata, codestream_bytes, &parsed) {
-                validate_native_multitile_partial_options(
-                    &metadata,
-                    codestream_bytes,
-                    &parsed,
-                    options,
-                )?
-            } else {
-                (
-                    partial_output_region(&metadata, options)?,
-                    partial_component_indices(&metadata, &options.components)?,
-                )
-            };
-        let codestream = codestream::prepare_part1_component_decode(
-            codestream_bytes,
-            codestream::Part1ComponentDecodeRequest {
-                component_indices: &component_indices,
-                region: codestream::TileRegionRequest {
-                    x: region.x,
-                    y: region.y,
-                    width: region.width,
-                    height: region.height,
-                },
-                discard_levels,
-                max_layers: options.max_quality_layers,
-            },
-        )
-        .map_err(map_codestream_error)?;
-        Ok(EnginePrepared {
-            facade: Some(facade),
-            codestream,
-        })
-    }
-
-    /// Prepare a source-backed request on the engine alone, so that the
-    /// source's read metrics count the engine's reads only.
-    fn engine_prepare_from_source<'a>(
-        source: &'a dyn codestream::source::CodestreamSource,
-        request: codestream::Part1ComponentDecodeRequest<'_>,
-    ) -> Result<EnginePrepared<'a>> {
-        Ok(EnginePrepared {
-            facade: None,
-            codestream: codestream::prepare_part1_component_decode_from_source(source, request)
-                .map_err(map_codestream_error)?,
-        })
-    }
-
-    fn execute_prepared_u8(
-        prepared: &EnginePrepared<'_>,
-        route: Option<codestream::SynthesisCrossoverRoute>,
-    ) -> (Vec<u8>, codestream::DecodeStageTimings) {
-        let component = prepared.first_component();
+    /// The samples and work of one prepared one-component 8-bit request.
+    fn execute_prepared_u8(prepared: &PreparedPart1Decode<'_>) -> (Vec<u8>, Part1DecodeWork) {
+        let component = &prepared.component_info()[0];
         let stride = usize::try_from(component.width).unwrap();
         let mut samples = vec![0xa5; stride * usize::try_from(component.height).unwrap()];
-        let options = codestream::PreparedPart1ExecutionOptions {
-            instrumentation: codestream::DecodeInstrumentation::DetailedProfile,
-            collect_tier1_work_counters: true,
-            parallelism: codestream::DecodeExecutionParallelism::Serial,
-            synthesis_crossover_route: route,
-            ..codestream::PreparedPart1ExecutionOptions::default()
-        };
-        let timings =
-            codestream::execute_prepared_part1_component_decode_into_with_workspace_and_full_synthesis_options(
-                &prepared.codestream,
-                &mut [codestream::ComponentPlaneMut {
-                    samples: &mut samples,
-                    stride_bytes: stride,
-                }],
-                &mut codestream::Part1ComponentDecodeWorkspace::default(),
-                options,
-                codestream::FullSynthesisExecutionOptions::from(options),
-            )
-            .unwrap();
-        if let Some(facade) = &prepared.facade {
-            assert_eq!(facade.component_info()[0], component);
-            let mut general = vec![0x5a; samples.len()];
-            let mut planes = [PlaneMut::new(
-                &mut general,
-                component.width,
-                component.height,
-                stride,
-                component.sample_format,
-            )
-            .unwrap()];
-            execute_prepared_part1_decode(
-                facade,
-                &mut ImageViewMut::Planar {
-                    info: facade.info(),
-                    planes: &mut planes,
-                },
-                &mut Part1DecodeWorkspace::new(),
-                &Part1ExecutionOptions::default(),
-            )
-            .unwrap();
-            assert_eq!(general, samples);
-        }
-        (samples, timings)
+        let mut planes = [PlaneMut::new(
+            &mut samples,
+            component.width,
+            component.height,
+            stride,
+            component.sample_format,
+        )
+        .unwrap()];
+        let work = execute_prepared_part1_decode(
+            prepared,
+            &mut ImageViewMut::Planar {
+                info: prepared.info(),
+                planes: &mut planes,
+            },
+            &mut Part1DecodeWorkspace::new(),
+            &Part1ExecutionOptions::default().with_collect_work_counters(true),
+        )
+        .unwrap();
+        (samples, work)
     }
 
     #[test]
@@ -19648,10 +18686,10 @@ mod effective_coding_style_tests {
                 decode_partial(&fixture.two_layer_codestream, &clamped).unwrap(),
                 full
             );
-            let prepared = engine_prepare(&fixture.two_layer_codestream, &clamped).unwrap();
-            assert_eq!(execute_prepared_u8(&prepared, None).0, samples);
+            let prepared = prepare_part1_decode(&fixture.two_layer_codestream, &clamped).unwrap();
+            assert_eq!(execute_prepared_u8(&prepared).0, samples);
             let source = codestream::source::SliceSource::new(&fixture.two_layer_codestream);
-            let source_prepared = engine_prepare_from_source(
+            let source_prepared = prepare_part1_decode_from_source(
                 &source,
                 codestream::Part1ComponentDecodeRequest {
                     component_indices: &[0],
@@ -19666,53 +18704,28 @@ mod effective_coding_style_tests {
                 },
             )
             .unwrap();
-            assert_eq!(execute_prepared_u8(&source_prepared, None).0, samples);
+            assert_eq!(execute_prepared_u8(&source_prepared).0, samples);
         }
 
         let limited_prepared =
-            engine_prepare(&fixture.two_layer_codestream, &limited_partial).unwrap();
-        let full_prepared = engine_prepare(&fixture.two_layer_codestream, &full_partial).unwrap();
-        let (limited_prepared_samples, limited_work) = execute_prepared_u8(&limited_prepared, None);
-        let (full_prepared_samples, full_work) = execute_prepared_u8(&full_prepared, None);
+            prepare_part1_decode(&fixture.two_layer_codestream, &limited_partial).unwrap();
+        let full_prepared =
+            prepare_part1_decode(&fixture.two_layer_codestream, &full_partial).unwrap();
+        let (limited_prepared_samples, limited_work) = execute_prepared_u8(&limited_prepared);
+        let (full_prepared_samples, full_work) = execute_prepared_u8(&full_prepared);
         assert_eq!(limited_prepared_samples, planar_bytes(&oracle)[0]);
         assert_eq!(full_prepared_samples, samples);
+        // Every code-block lies in both requests; the limit leaves out the
+        // second layer's passes.
         assert_eq!(
-            limited_prepared
-                .codestream
-                .preparation_timings()
-                .packet_headers_parsed,
-            full_prepared
-                .codestream
-                .preparation_timings()
-                .packet_headers_parsed
+            limited_work.code_blocks_decoded,
+            full_work.code_blocks_decoded
         );
-        assert_eq!(
-            limited_prepared
-                .codestream
-                .preparation_timings()
-                .packet_headers_parsed,
-            6
-        );
-        assert!(
-            limited_prepared
-                .codestream
-                .preparation_timings()
-                .packet_body_bytes_skipped
-                > 0
-        );
-        assert!(limited_work.tier1_codeword_bytes < full_work.tier1_codeword_bytes);
-        let tier1_positions = |work: &codestream::DecodeStageTimings| {
-            work.tier1_work_counters
-                .cleanup_positions_visited
-                .saturating_add(work.tier1_work_counters.significance_positions_visited)
-                .saturating_add(work.tier1_work_counters.magnitude_positions_visited)
-        };
-        assert!(tier1_positions(&limited_work) < tier1_positions(&full_work));
 
         let limited_source = codestream::source::InstrumentedSource::new(
             codestream::source::SliceSource::new(&fixture.two_layer_codestream),
         );
-        let limited_source_prepared = engine_prepare_from_source(
+        let limited_source_prepared = prepare_part1_decode_from_source(
             &limited_source,
             codestream::Part1ComponentDecodeRequest {
                 component_indices: &[0],
@@ -19727,23 +18740,15 @@ mod effective_coding_style_tests {
             },
         )
         .unwrap();
-        let (source_samples, source_work) = execute_prepared_u8(&limited_source_prepared, None);
+        let (source_samples, source_work) = execute_prepared_u8(&limited_source_prepared);
         assert_eq!(source_samples, planar_bytes(&oracle)[0]);
-        assert_eq!(
-            source_work.tier1_codeword_bytes,
-            limited_work.tier1_codeword_bytes
-        );
-        let skipped_second_layer_bytes = fixture
-            .second_layer_body_ranges
-            .iter()
-            .map(|range| u64::try_from(range.len()).unwrap())
-            .sum::<u64>();
-        assert!(limited_source.metrics().packet_body_bytes_not_read >= skipped_second_layer_bytes);
-
+        assert_eq!(source_work, limited_work);
+        // A source-backed request reads the whole payload of each tile it
+        // needs, and this fixture has one tile.
         let full_source = codestream::source::InstrumentedSource::new(
             codestream::source::SliceSource::new(&fixture.two_layer_codestream),
         );
-        let full_source_prepared = engine_prepare_from_source(
+        let full_source_prepared = prepare_part1_decode_from_source(
             &full_source,
             codestream::Part1ComponentDecodeRequest {
                 component_indices: &[0],
@@ -19758,10 +18763,10 @@ mod effective_coding_style_tests {
             },
         )
         .unwrap();
-        assert_eq!(execute_prepared_u8(&full_source_prepared, None).0, samples);
-        assert!(
-            limited_source.metrics().source_bytes_returned
-                < full_source.metrics().source_bytes_returned
+        assert_eq!(execute_prepared_u8(&full_source_prepared).0, samples);
+        assert_eq!(
+            limited_source.metrics().source_bytes_returned,
+            full_source.metrics().source_bytes_returned
         );
     }
 
@@ -20245,35 +19250,21 @@ mod effective_coding_style_tests {
         let crossing_plan = plan_partial_decode_work(&fixture, &crossing_options).unwrap();
         assert_eq!(full_plan.selected_tiles.len(), 9);
         assert_eq!(crossing_plan.selected_tiles.len(), 4);
-        assert!(!full_plan.whole_image_full_resolution_work);
-        assert!(!crossing_plan.whole_image_full_resolution_work);
         assert_eq!(
             crossing_plan.evidence,
             PartialDecodePlanEvidence::TrueCodestreamPartialCandidate
         );
 
-        let full_prepared = engine_prepare(&fixture, &full_options).unwrap();
-        let crossing_prepared = engine_prepare(&fixture, &crossing_options).unwrap();
-        assert_eq!(full_prepared.codestream.selected_tile_count(), 9);
-        assert_eq!(crossing_prepared.codestream.selected_tile_count(), 4);
-        let (full_prepared_samples, full_work) = execute_prepared_u8(&full_prepared, None);
-        let (windowed_samples, windowed_work) = execute_prepared_u8(&crossing_prepared, None);
+        let full_prepared = prepare_part1_decode(&fixture, &full_options).unwrap();
+        let crossing_prepared = prepare_part1_decode(&fixture, &crossing_options).unwrap();
+        let (full_prepared_samples, full_work) = execute_prepared_u8(&full_prepared);
+        let (windowed_samples, windowed_work) = execute_prepared_u8(&crossing_prepared);
         let crossing_crop = crop_u8(&samples, 131, crossing);
         assert_eq!(full_prepared_samples, samples);
         assert_eq!(windowed_samples, crossing_crop);
         assert!(windowed_work.windowed_synthesis_component_tiles > 0);
-        assert!(windowed_work.executed_code_blocks < full_work.executed_code_blocks);
-        assert!(windowed_work.output_samples < full_work.output_samples);
-        assert!(
-            crossing_prepared
-                .codestream
-                .preparation_timings()
-                .prepared_code_blocks
-                < full_prepared
-                    .codestream
-                    .preparation_timings()
-                    .prepared_code_blocks
-        );
+        assert!(windowed_work.code_blocks_decoded < full_work.code_blocks_decoded);
+        assert!(windowed_work.synthesis_output_samples < full_work.synthesis_output_samples);
         let whole_tile = PartialDecodeOptions {
             tile: Some(TileSelection {
                 tile_x: 1,
@@ -20281,8 +19272,8 @@ mod effective_coding_style_tests {
             }),
             ..PartialDecodeOptions::default()
         };
-        let whole_tile_prepared = engine_prepare(&fixture, &whole_tile).unwrap();
-        let (whole_tile_samples, whole_tile_work) = execute_prepared_u8(&whole_tile_prepared, None);
+        let whole_tile_prepared = prepare_part1_decode(&fixture, &whole_tile).unwrap();
+        let (whole_tile_samples, whole_tile_work) = execute_prepared_u8(&whole_tile_prepared);
         assert_eq!(
             whole_tile_samples,
             crop_u8(
@@ -20345,7 +19336,7 @@ mod effective_coding_style_tests {
         }
 
         let source = codestream::source::SliceSource::new(&fixture);
-        let source_prepared = engine_prepare_from_source(
+        let source_prepared = prepare_part1_decode_from_source(
             &source,
             codestream::Part1ComponentDecodeRequest {
                 component_indices: &[0],
@@ -20360,8 +19351,7 @@ mod effective_coding_style_tests {
             },
         )
         .unwrap();
-        assert_eq!(source_prepared.codestream.selected_tile_count(), 4);
-        assert_eq!(execute_prepared_u8(&source_prepared, None).0, crossing_crop);
+        assert_eq!(execute_prepared_u8(&source_prepared).0, crossing_crop);
     }
 
     #[test]
@@ -20542,20 +19532,18 @@ mod effective_coding_style_tests {
             ),
             (crossing.width, crossing.height)
         );
-        assert!(!plan.whole_image_full_resolution_work);
-        let prepared = engine_prepare(&fixture, &options).unwrap();
-        assert_eq!(prepared.codestream.selected_tile_count(), 4);
+        let prepared = prepare_part1_decode(&fixture, &options).unwrap();
         assert_eq!(
             (
-                prepared.first_component().x_origin,
-                prepared.first_component().y_origin,
+                prepared.component_info()[0].x_origin,
+                prepared.component_info()[0].y_origin,
             ),
             (58, 44)
         );
-        let (prepared_samples, work) = execute_prepared_u8(&prepared, None);
+        let (prepared_samples, work) = execute_prepared_u8(&prepared);
         let expected = crop_u8(&samples, 131, crossing);
         assert_eq!(prepared_samples, expected);
-        assert!(work.executed_code_blocks > 0);
+        assert!(work.code_blocks_decoded > 0);
         assert!(work.windowed_synthesis_component_tiles > 0);
 
         let stride = usize::try_from(crossing.width + 9).unwrap();
@@ -20590,7 +19578,7 @@ mod effective_coding_style_tests {
         }
 
         let source = codestream::source::SliceSource::new(&fixture);
-        let source_prepared = engine_prepare_from_source(
+        let source_prepared = prepare_part1_decode_from_source(
             &source,
             codestream::Part1ComponentDecodeRequest {
                 component_indices: &[0],
@@ -20605,15 +19593,14 @@ mod effective_coding_style_tests {
             },
         )
         .unwrap();
-        assert_eq!(source_prepared.codestream.selected_tile_count(), 4);
         assert_eq!(
             (
-                source_prepared.first_component().x_origin,
-                source_prepared.first_component().y_origin,
+                source_prepared.component_info()[0].x_origin,
+                source_prepared.component_info()[0].y_origin,
             ),
             (58, 44)
         );
-        assert_eq!(execute_prepared_u8(&source_prepared, None).0, expected);
+        assert_eq!(execute_prepared_u8(&source_prepared).0, expected);
 
         let clipped_tile_options = PartialDecodeOptions {
             tile: Some(TileSelection {
@@ -20622,9 +19609,8 @@ mod effective_coding_style_tests {
             }),
             ..PartialDecodeOptions::default()
         };
-        let clipped_tile_prepared = engine_prepare(&fixture, &clipped_tile_options).unwrap();
-        let (clipped_tile_samples, clipped_tile_work) =
-            execute_prepared_u8(&clipped_tile_prepared, None);
+        let clipped_tile_prepared = prepare_part1_decode(&fixture, &clipped_tile_options).unwrap();
+        let (clipped_tile_samples, clipped_tile_work) = execute_prepared_u8(&clipped_tile_prepared);
         assert_eq!(
             clipped_tile_samples,
             crop_u8(
@@ -21035,7 +20021,7 @@ mod effective_coding_style_tests {
             height: 11,
         };
         let source = codestream::source::SliceSource::new(&bad_unselected_packet);
-        let source_prepared = engine_prepare_from_source(
+        let source_prepared = prepare_part1_decode_from_source(
             &source,
             codestream::Part1ComponentDecodeRequest {
                 component_indices: &[0],
@@ -21045,9 +20031,8 @@ mod effective_coding_style_tests {
             },
         )
         .unwrap();
-        assert_eq!(source_prepared.codestream.selected_tile_count(), 1);
         assert_eq!(
-            execute_prepared_u8(&source_prepared, None).0,
+            execute_prepared_u8(&source_prepared).0,
             planar_bytes(&expected)[0]
         );
     }
@@ -21388,7 +20373,7 @@ mod effective_coding_style_tests {
                 ..DecodeOptions::default()
             };
             let (image, route) = decode_with_route(&fixture, &options).unwrap();
-            assert_eq!(route, DecodeRoute::OwnedBaseline);
+            assert_eq!(route, DecodeRoute::GeneralPart1);
             let component_info = decode_component_info(&fixture, &options).unwrap();
             assert_eq!(component_info, image.component_info);
             let ImageData::Planes(planes) = &image.data else {
@@ -21669,7 +20654,6 @@ mod effective_coding_style_tests {
         let full = decode_partial(&fixture, &full_options).unwrap();
         let strict = decode_partial(&fixture, &region_options).unwrap();
         let work_plan = plan_partial_decode_work(&fixture, &region_options).unwrap();
-        assert!(!work_plan.whole_image_full_resolution_work);
         assert_eq!(work_plan.selected_resolution.discard_levels, 1);
         assert_eq!(
             (
@@ -21839,15 +20823,11 @@ mod effective_coding_style_tests {
                     info: prepared.info(),
                     planes: &mut planes,
                 };
-                execute_prepared_part1_decode_into_with_workspace(
+                execute_prepared_part1_decode(
                     prepared,
                     &mut target,
                     &mut Part1DecodeWorkspace::new(),
-                    codestream::PreparedPart1ExecutionOptions {
-                        instrumentation: codestream::DecodeInstrumentation::WorkCounters,
-                        parallelism: codestream::DecodeExecutionParallelism::Serial,
-                        ..codestream::PreparedPart1ExecutionOptions::default()
-                    },
+                    &Part1ExecutionOptions::default().with_collect_work_counters(true),
                 )
                 .unwrap()
             };
@@ -21966,7 +20946,6 @@ mod effective_coding_style_tests {
             ]
         );
         let work_plan = plan_partial_decode_work(&fixture, &region_options).unwrap();
-        assert!(!work_plan.whole_image_full_resolution_work);
         assert_eq!(work_plan.selected_resolution.discard_levels, 2);
         assert_eq!(
             (
@@ -22148,15 +21127,11 @@ mod effective_coding_style_tests {
                     info: prepared.info(),
                     planes: &mut planes,
                 };
-                execute_prepared_part1_decode_into_with_workspace(
+                execute_prepared_part1_decode(
                     prepared,
                     &mut target,
                     &mut Part1DecodeWorkspace::new(),
-                    codestream::PreparedPart1ExecutionOptions {
-                        instrumentation: codestream::DecodeInstrumentation::WorkCounters,
-                        parallelism: codestream::DecodeExecutionParallelism::Serial,
-                        ..codestream::PreparedPart1ExecutionOptions::default()
-                    },
+                    &Part1ExecutionOptions::default().with_collect_work_counters(true),
                 )
                 .unwrap()
             };
@@ -22796,15 +21771,11 @@ mod effective_coding_style_tests {
                     info: prepared.info(),
                     planes: &mut planes,
                 };
-                execute_prepared_part1_decode_into_with_workspace(
+                execute_prepared_part1_decode(
                     prepared,
                     &mut target,
                     &mut Part1DecodeWorkspace::new(),
-                    codestream::PreparedPart1ExecutionOptions {
-                        instrumentation: codestream::DecodeInstrumentation::WorkCounters,
-                        parallelism: codestream::DecodeExecutionParallelism::Serial,
-                        ..codestream::PreparedPart1ExecutionOptions::default()
-                    },
+                    &Part1ExecutionOptions::default().with_collect_work_counters(true),
                 )
                 .unwrap()
             };
@@ -24674,17 +23645,15 @@ mod general_part1_tests {
             })
         ));
 
-        // Descriptors are resolved for planar component requests that the
-        // general path serves; other requests size planes from the shape.
-        let profile_scoped = encode_baseline_u8_greyscale();
-        for (input, options) in [
-            (&bytes, component_options(ComponentLayout::Interleaved)),
-            (&bytes, DecodeOptions::default()),
-            (&profile_scoped, component_options(ComponentLayout::Planar)),
+        // Descriptors are resolved for planar component requests; other
+        // requests size planes from the shape.
+        for options in [
+            component_options(ComponentLayout::Interleaved),
+            DecodeOptions::default(),
         ] {
             assert!(
                 matches!(
-                    decode_component_info(input, &options),
+                    decode_component_info(&bytes, &options),
                     Err(J2kError::Unsupported {
                         feature: UnsupportedFeature::ComponentLayout,
                         ..
@@ -24693,17 +23662,16 @@ mod general_part1_tests {
                 "{options:?}"
             );
         }
+        let greyscale = encode_baseline_u8_greyscale();
         let options = component_options(ComponentLayout::Planar);
-        let image = decode(&profile_scoped, &options).unwrap();
+        let image = decode(&greyscale, &options).unwrap();
         assert_eq!(
-            decode_into_planes(
-                &profile_scoped,
-                &options,
-                &image.info,
-                &image.component_info,
-                2
-            )
-            .unwrap()[0]
+            decode_component_info(&greyscale, &options).unwrap(),
+            image.component_info
+        );
+        assert_eq!(
+            decode_into_planes(&greyscale, &options, &image.info, &image.component_info, 2)
+                .unwrap()[0]
                 .as_chunks::<10>()
                 .0
                 .iter()
@@ -24716,8 +23684,7 @@ mod general_part1_tests {
         );
     }
 
-    /// An 8 x 8 unsigned greyscale lossless JP2-free raw codestream that the
-    /// profile-scoped baseline route serves.
+    /// An 8 x 8 unsigned greyscale lossless raw codestream.
     fn encode_baseline_u8_greyscale() -> Vec<u8> {
         let samples: [u8; 64] = core::array::from_fn(|index| index as u8);
         let info = ImageInfo::new(
@@ -24738,7 +23705,7 @@ mod general_part1_tests {
             &EncodeOptions::default().with_format(OutputFormat::J2kCodestream),
         )
         .unwrap();
-        assert!(codestream::is_owned_baseline_profile(&bytes));
+        assert!(codestream::is_algorithmic_baseline_profile(&bytes));
         bytes
     }
 
@@ -24986,9 +23953,7 @@ mod general_part1_tests {
                                     plan.selected_resolution.width,
                                     plan.selected_resolution.height,
                                 );
-                                if !plan.whole_image_full_resolution_work
-                                    && size != (image.info.width, image.info.height)
-                                {
+                                if size != (image.info.width, image.info.height) {
                                     issues.push(format!("plan size {size:?}"));
                                 }
                             }
@@ -25185,9 +24150,7 @@ mod general_part1_tests {
     /// A full component decode and its shape succeed together, caller-owned
     /// output equals every general Part 1 decode, and the
     /// component descriptors, which only the general Part 1 path and the HT
-    /// component grids resolve, describe every general Part 1 decode: a
-    /// component request that the owned baseline decode admits by profile but
-    /// refuses at header validation reaches the general Part 1 path instead.
+    /// component grids resolve, describe every general Part 1 decode.
     #[test]
     fn general_part1_full_component_decode_follows_its_shape() {
         let mut failures = Vec::new();
@@ -25211,8 +24174,7 @@ mod general_part1_tests {
                         }
                         Err(_) => shape.is_err() && component_info.is_err(),
                     };
-                    // Caller-owned planes equal a general Part 1 decode's,
-                    // including the owned baseline requests that reach it.
+                    // Caller-owned planes equal a general Part 1 decode's.
                     if let Ok((image, DecodeRoute::GeneralPart1)) = &decoded
                         && let ImageData::Planes(planes) = &image.data
                         && decode_into_planes(
@@ -25328,14 +24290,13 @@ mod general_part1_tests {
         );
     }
 
-    /// The target description and `decode_partial` choose the same route for
-    /// multi-tile spatial windows, inside and outside the direct profiles:
-    /// the description is the image's, and caller-owned output equals
-    /// `decode_partial` byte for byte.
+    /// The target description and `decode_partial` choose the general path
+    /// for multi-tile spatial windows, inside and outside the structures that
+    /// the retired direct profiles named: the description is the image's,
+    /// and caller-owned output equals `decode_partial` byte for byte.
     #[test]
     fn general_part1_caller_owned_windows_keep_the_decode_partial_route() {
-        let mut profile_scoped = 0;
-        let mut general = 0;
+        let mut served = 0;
         for irreversible in [false, true] {
             for transform in [false, true] {
                 for tile in [16_u32, 24, 32] {
@@ -25391,13 +24352,8 @@ mod general_part1_tests {
                                         );
                                         continue;
                                     };
-                                    // The description names the route that
-                                    // decodes.
-                                    assert_eq!(
-                                        planned_general,
-                                        route == DecodeRoute::GeneralPart1,
-                                        "{label}"
-                                    );
+                                    assert!(planned_general, "{label}");
+                                    assert_eq!(route, DecodeRoute::GeneralPart1, "{label}");
                                     assert_eq!(
                                         decode_partial_info(&input, &options).unwrap(),
                                         image.info,
@@ -25411,10 +24367,7 @@ mod general_part1_tests {
                                         image.component_info,
                                         "{label}"
                                     );
-                                    match route {
-                                        DecodeRoute::GeneralPart1 => general += 1,
-                                        _ => profile_scoped += 1,
-                                    }
+                                    served += 1;
                                     let ImageData::Planes(planes) = &image.data else {
                                         panic!("planar output expected");
                                     };
@@ -25431,11 +24384,7 @@ mod general_part1_tests {
                 }
             }
         }
-        // Both kinds of request occur: windows that a profile-scoped route
-        // serves, which the description once took from the general plan,
-        // and requests that only the general path serves.
-        assert!(profile_scoped > 0);
-        assert!(general > 0);
+        assert!(served > 0);
     }
 
     /// A synthetic codestream with the structure of the Profile-0 P0.07
@@ -26240,26 +25189,6 @@ mod general_part1_tests {
         }
     }
 
-    /// A layer-limited full decode that only the general path serves records
-    /// its preparation time, as a decode on the established routes does.
-    #[cfg(feature = "std")]
-    #[test]
-    fn layer_limited_full_decodes_record_their_preparation_time() {
-        for (index, (bytes, _)) in layered_inputs().into_iter().enumerate() {
-            let options =
-                component_options(ComponentLayout::Planar).with_max_quality_layers(Some(1));
-            let mut timings = NativeDecodeTimings {
-                core_preparation_ns: u128::MAX,
-                ..NativeDecodeTimings::default()
-            };
-            let (image, route) = decode_impl_routed(&bytes, &options, Some(&mut timings))
-                .unwrap_or_else(|error| panic!("input {index}: {error}"));
-            assert_eq!(route, DecodeRoute::GeneralPart1, "input {index}");
-            assert_ne!(timings.core_preparation_ns, u128::MAX, "input {index}");
-            assert_eq!(image, decode(&bytes, &options).unwrap(), "input {index}");
-        }
-    }
-
     /// A mixed code-block whose contributions all carry no bytes has no
     /// decided coding method (ISO/IEC 15444-15 B.3, PDF page 41). A request
     /// that needs it is refused as an unsupported entropy coder, and the
@@ -26725,7 +25654,6 @@ mod general_part1_tests {
             plan.evidence,
             PartialDecodePlanEvidence::TrueCodestreamPartialCandidate
         );
-        assert!(!plan.whole_image_full_resolution_work);
         assert_eq!(
             (
                 plan.selected_resolution.width,
@@ -27566,9 +26494,9 @@ mod source_decoder_tests {
         assert!(compared >= 30 && written > 0, "{compared} {written}");
     }
 
-    /// Where the prepared engine also decodes a request, a source decoder
-    /// reports the same work for it, whole and windowed, for each
-    /// transform, whether or not it kept the request's plans.
+    /// Where a prepared plan also serves a request, a source decoder reports
+    /// the same work for it, whole and windowed, for each transform, whether
+    /// or not it kept the request's plans.
     #[test]
     fn source_request_work_equals_prepared_work() {
         let mut compared = 0;

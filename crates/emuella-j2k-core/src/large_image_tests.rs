@@ -803,6 +803,84 @@ fn whole_image_decodes_refuse_components_above_64_mi_samples() {
     assert!(planes(image.data) == [crop]);
 }
 
+/// The requests that the retired `owned-baseline` route served, on images
+/// above 64 Mi samples per component: `decode` refuses every mode, layout and
+/// quality-layer limit, `decode_shape` agrees with the caller-owned write,
+/// and `decode_partial` returns a window's samples in either layout with or
+/// without a layer limit. Codec revision `3fbe27b` gave these answers too,
+/// except that its `decode_shape` described requests it then refused.
+#[test]
+fn owned_baseline_requests_above_64_mi_samples_keep_their_answers() {
+    let layered = |spec: &mut SyntheticSpec| spec.layers = 2;
+    let layouts = [ComponentLayout::Planar, ComponentLayout::Interleaved];
+    let modes = [DecodeMode::Components, DecodeMode::Rendered];
+    for (name, small, large, components) in [
+        (
+            "tiles",
+            tiled(128, (4, 4), 1, 8, layered),
+            tiled(128, (64, 65), 1, 8, layered),
+            1,
+        ),
+        (
+            "tiles-rgb",
+            tiled(128, (4, 4), 3, 8, layered),
+            tiled(128, (64, 65), 3, 8, layered),
+            3,
+        ),
+        ("one-tile-precincts", precinct_tile(4), precinct_tile(33), 1),
+    ] {
+        for (mode, layout, layers) in modes.into_iter().flat_map(|mode| {
+            layouts
+                .into_iter()
+                .flat_map(move |layout| [None, Some(1)].map(|layers| (mode, layout, layers)))
+        }) {
+            let options = DecodeOptions::default()
+                .with_mode(mode)
+                .with_target_layout(layout)
+                .with_max_quality_layers(layers);
+            let context = alloc::format!("{name} {mode:?} {layout:?} {layers:?}");
+            let decoded = decode(&large, &options);
+            assert!(
+                matches!(decoded, Err(J2kError::Unsupported { .. })),
+                "{context}"
+            );
+            // The caller-owned planar write serves every layer, which a
+            // limit of one is where the image has one.
+            let written = mode == DecodeMode::Components
+                && layout == ComponentLayout::Planar
+                && (layers.is_none() || name == "one-tile-precincts");
+            assert_eq!(decode_shape(&large, &options).is_ok(), written, "{context}");
+        }
+        for (layout, layers) in layouts
+            .into_iter()
+            .flat_map(|layout| [None, Some(1)].map(|layers| (layout, layers)))
+        {
+            let window = |input: &[u8], x, y| {
+                let region = Region {
+                    x,
+                    y,
+                    width: 150,
+                    height: 70,
+                };
+                let options = PartialDecodeOptions::default()
+                    .with_region(Some(region))
+                    .with_target_layout(layout)
+                    .with_max_quality_layers(layers);
+                let image = decode_partial(input, &options).unwrap();
+                assert_eq!(image.info.components, components);
+                image.data
+            };
+            let expected = window(&small, 40, 130);
+            for (x, y) in [(40, 130), (40 + 30 * PERIOD, 130 + 31 * PERIOD)] {
+                assert!(
+                    window(&large, x, y) == expected,
+                    "{name} {layout:?} {layers:?} at {x}, {y}"
+                );
+            }
+        }
+    }
+}
+
 /// Every bound at every item, decoding what is admitted: the success and
 /// refusal matrix. Run with `--release -- --ignored --nocapture`; it holds
 /// up to 2 GiB.
@@ -884,7 +962,6 @@ fn bounds_hold_on_every_entry_point() {
 fn caller_limits_bound_windows_of_large_images() {
     for image in images() {
         for (window, request) in windows(&image).into_iter().step_by(4) {
-            let info = decode_partial_info(&image.large, &request).unwrap();
             let samples: u64 = decode_partial_component_info(&image.large, &request)
                 .unwrap()
                 .iter()
@@ -913,19 +990,6 @@ fn caller_limits_bound_windows_of_large_images() {
                     image.name
                 );
             }
-            let prepared = prepare_part1_decode(&image.large, &request).unwrap();
-            let refused = caller_owned(&info, prepared.component_info(), |target| {
-                execute_prepared_part1_decode_into_with_workspace(
-                    &prepared,
-                    target,
-                    &mut Part1DecodeWorkspace::new(),
-                    codestream::PreparedPart1ExecutionOptions {
-                        retained_memory_limit: Some(1 << 30),
-                        ..Default::default()
-                    },
-                )
-            });
-            assert!(matches!(refused, Err(J2kError::InvalidParameter { .. })));
         }
     }
 }

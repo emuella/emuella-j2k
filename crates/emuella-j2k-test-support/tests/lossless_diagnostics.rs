@@ -2,22 +2,7 @@ use emuella_j2k_codestream as cs;
 use emuella_j2k_core::*;
 
 #[test]
-fn stage_accounting_and_native_parity() {
-    single_thread(stage_accounting);
-}
-
-fn single_thread(f: impl FnOnce() + Send) {
-    #[cfg(feature = "parallel")]
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .build()
-        .unwrap()
-        .install(f);
-    #[cfg(not(feature = "parallel"))]
-    f();
-}
-
-fn stage_accounting() {
+fn encode_stage_accounting_and_native_parity() {
     for (components, bits) in [(1, 8), (1, 16), (3, 8), (3, 16), (8, 16)] {
         for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
             let (width, height) = (67, 65);
@@ -137,72 +122,6 @@ fn stage_accounting() {
             } else {
                 ImageData::Interleaved(packed)
             };
-            let options = DecodeOptions::default()
-                .with_mode(DecodeMode::Components)
-                .with_target_layout(layout);
-            let (native, production) = decode_native_d2_profiled(&stream, &options).unwrap();
-            assert_eq!(native.info.components, components);
-            assert_eq!(native.data, expected);
-            let d = &production.codestream;
-            assert!(d.production_one_worker);
-            let disjoint_ns = production.core_preparation_ns
-                + production.output_construction_ns
-                + d.marker_parse_ns
-                + d.support_classification_ns
-                + d.tile_payload_ns
-                + d.packet_header_parse_ns
-                + d.tier1_decode_ns
-                + d.coefficient_placement_ns
-                + d.inverse_reversible_5_3_ns
-                + d.inverse_rct_ns
-                + d.sample_conversion_ns
-                + d.fused_rgb8_conversion_ns;
-            assert!(production.total_ns >= disjoint_ns);
-            assert!(production.output_construction_ns >= production.packing_ns);
-            // The noisy authored population must exercise actual packed work,
-            // not merely report the recommendation or a checked replacement.
-            assert!(d.tier1_routes.executed_packed_dense.blocks > 0);
-            assert_eq!(d.tier1_work_counters.cleanup_positions_visited, 0);
-            assert_eq!(
-                d.fused_rgb8_component_tiles > 0,
-                components == 3 && bits == 8
-            );
-            if components == 3 && bits == 8 {
-                assert_eq!(d.inverse_rct_ns, 0);
-                assert_eq!(d.sample_conversion_ns, 0);
-            }
-            assert_eq!(
-                production.packing_route,
-                match (layout, components, bits) {
-                    (ComponentLayout::Planar, _, _) => NativePackingRoute::PlanarMove,
-                    (_, 1, _) => NativePackingRoute::SinglePlaneMove,
-                    (_, 3, 8) => NativePackingRoute::RgbU8,
-                    (_, 3, 16) => NativePackingRoute::RgbU16,
-                    _ => NativePackingRoute::GenericInterleaved,
-                }
-            );
-            for counters in [false, true] {
-                let (reference, d) =
-                    cs::decode_baseline_owned_components_profiled_with_work_counters(
-                        &stream, counters,
-                    )
-                    .unwrap();
-                assert_eq!(
-                    reference
-                        .components
-                        .iter()
-                        .map(|c| &c.samples)
-                        .collect::<Vec<_>>(),
-                    planar.iter().collect::<Vec<_>>()
-                );
-                assert!(!d.production_one_worker);
-                assert!(d.tier1_routes.executed_checked.blocks > 0);
-                assert_eq!(d.tier1_routes.executed_packed_dense.blocks, 0);
-                assert_eq!(
-                    d.tier1_work_counters.cleanup_positions_visited > 0,
-                    counters
-                );
-            }
             assert_eq!(
                 decode(
                     &stream,
@@ -258,22 +177,10 @@ fn errors_preserve_profile_and_resource_gates() {
         cs::encode_lossless_d2_profiled(67, 65, 16, &[plane], limits.with_max_working_bytes(1))
             .is_err()
     );
-    single_thread(|| {
-        assert!(
-            decode_native_d2_profiled(
-                &[0, 1, 2],
-                &DecodeOptions::default().with_mode(DecodeMode::Components)
-            )
-            .is_err()
-        )
-    });
 }
 
 #[test]
-fn no_mct_rgb_d2_uses_full_owned_diagnostics() {
-    single_thread(no_mct_rgb);
-}
-fn no_mct_rgb() {
+fn rgb_d2_without_a_component_transformation_decodes_natively() {
     // Reinterpret the project's existing RCT coefficient stream as independent
     // components. The authored oracle is the forward RCT result plus level shift;
     // changing COD's MCT flag therefore requires no entropy-data modification.
@@ -311,7 +218,7 @@ fn no_mct_rgb() {
             .unwrap()
             .multiple_component_transform
     );
-    let (native, timing) = decode_native_d2_profiled(
+    let native = decode(
         &stream,
         &DecodeOptions::default()
             .with_mode(DecodeMode::Components)
@@ -319,107 +226,6 @@ fn no_mct_rgb() {
     )
     .unwrap();
     assert_eq!(native.data, ImageData::Interleaved(expected));
-    assert_eq!(timing.codestream.inverse_rct_ns, 0);
-    assert_eq!(
-        decode(
-            &stream,
-            &DecodeOptions::default()
-                .with_mode(DecodeMode::Components)
-                .with_target_layout(ComponentLayout::Interleaved)
-        )
-        .unwrap()
-        .data,
-        native.data
-    );
-}
-
-#[cfg(feature = "parallel")]
-#[test]
-fn production_diagnostic_rejects_multiple_workers() {
-    let samples = vec![128; 64];
-    let stream = cs::encode_lossless_d2(
-        8,
-        8,
-        8,
-        &[cs::LosslessD2Plane {
-            samples: &samples,
-            stride_bytes: 8,
-            sample_step_bytes: 1,
-        }],
-        LosslessEncodeLimits::default(),
-    )
-    .unwrap();
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap()
-        .install(|| {
-            assert!(
-                decode_native_d2_profiled(
-                    &stream,
-                    &DecodeOptions::default().with_mode(DecodeMode::Components)
-                )
-                .is_err()
-            );
-            assert!(cs::decode_baseline_owned_components_production_profiled(&stream).is_err());
-            assert!(
-                decode(
-                    &stream,
-                    &DecodeOptions::default().with_mode(DecodeMode::Components)
-                )
-                .is_ok()
-            );
-        });
-}
-
-#[test]
-fn production_diagnostic_retains_native_options_and_decode_errors() {
-    single_thread(|| {
-        let samples = vec![17; 64];
-        let info = ImageInfo::new(
-            8,
-            8,
-            1,
-            SampleFormat::U8,
-            ColorModel::Grayscale,
-            ComponentLayout::Interleaved,
-        )
-        .unwrap();
-        let view = ImageView::Interleaved {
-            info: &info,
-            samples: &samples,
-            stride_bytes: 8,
-        };
-        let decode_options = DecodeOptions::default().with_mode(DecodeMode::Components);
-        let d1 = encode(
-            view,
-            &EncodeOptions::default()
-                .with_format(OutputFormat::J2kCodestream)
-                .with_decomposition_levels(1),
-        )
-        .unwrap();
-        assert!(decode(&d1, &decode_options).is_ok());
-        assert!(decode_native_d2_profiled(&d1, &decode_options).is_err());
-        let d2 = encode(
-            view,
-            &EncodeOptions::default()
-                .with_format(OutputFormat::J2kCodestream)
-                .with_decomposition_levels(2),
-        )
-        .unwrap();
-        for options in [
-            DecodeOptions::default(),
-            decode_options.clone().with_max_quality_layers(Some(1)),
-            decode_options
-                .clone()
-                .with_requested_components(ComponentSelection::Indices(vec![0])),
-        ] {
-            assert!(decode_native_d2_profiled(&d2, &options).is_err());
-        }
-        let truncated = &d2[..d2.len() - 3];
-        assert!(decode(truncated, &decode_options).is_err());
-        assert!(decode_native_d2_profiled(truncated, &decode_options).is_err());
-    });
 }
 
 // This compile-time contract protects callers that construct or destructure

@@ -1,40 +1,20 @@
-//! Parity of the owned baseline route R11 (`owned-baseline`) with the general
-//! path, ahead of its retirement.
+//! The answers of the retired owned baseline route R11 (`owned-baseline`),
+//! including the region-selected and layer-limited partial requests that it
+//! served, which the general Part 1 path now gives.
 //!
-//! Every profile that `codestream::is_owned_baseline_profile` admits is
-//! reached by a fixture here, and every full-decode request form that R11
-//! serves is decoded both as the dispatch does today and with R11 removed
-//! from the established routes, which is the general path's answer to the
-//! same request. The comparisons cover samples, `ImageInfo`, component
-//! descriptors, caller-owned writes, refusals and work counters, and the
-//! region-selected and reduced forms that the selective route reaches
-//! through R11's admission. Each difference is asserted exactly with the
-//! settled decision that covers it. No product behaviour changes here.
+//! The digests of R11's answers were recorded from the owned engine before
+//! its removal, on fixtures that reached each of the 17 profiles it
+//! admitted and every request form it served. The general path reproduces
+//! each answer: samples, `ImageInfo` and component descriptors. Every
+//! endpoint that describes a request or writes caller-owned output is then
+//! required to agree with `decode`, which covers the requests that the
+//! retirement added.
 
-use super::prepared_family_parity_tests::{
-    Difference, PROBE_INPUTS, codestream_of, detail, json_string, outcome_difference, sha256_hex,
-    source_decoder, work_difference,
-};
+use super::prepared_family_parity_tests::{codestream_of, sha256_hex, source_decoder};
 use super::*;
-use codestream::owned_baseline_profiles::{OWNED_BASELINE_PROFILES, owned_baseline_profiles};
-use std::collections::{BTreeMap, BTreeSet};
 
 const SENTINEL: u8 = 0x5a;
 const PADDING: usize = 5;
-
-/// One observed difference: where (fixture, request, layout, endpoint) and
-/// what.
-type Finding = (String, Difference);
-
-/// `decode_component_info`'s refusal of a planar component request whose
-/// full decode R11 takes on equal component grids.
-const DESCRIPTOR_REFUSAL: &str = "native component descriptors are resolved for the general Part 1 path, native HTJ2K component grids and unequal native Part 1 grids; other planes follow decode_shape";
-/// The owned engine's refusal of an odd absolute tile-component origin.
-const ODD_ORIGIN_REFUSAL: &str = "native inverse synthesis requires an even absolute tile-component origin at every decomposed resolution";
-/// `decode_into`'s refusal of a rendered request that only the general
-/// presentation serves.
-const PROFILE_SUBSET_REFUSAL: &str =
-    "codestream is outside the profile-scoped native Part 1 decode subset";
 
 fn pattern(count: usize, seed: usize) -> Vec<u8> {
     (0..count)
@@ -358,52 +338,6 @@ fn requests(components: u16) -> Vec<(&'static str, DecodeOptions)> {
     requests
 }
 
-/// The full decode with R11 removed from the established routes, which is
-/// the general path's answer to the request: every other step, and both
-/// refusal fallbacks, are those that [`decode_with_route`] takes.
-fn without_owned_baseline(input: &[u8], options: &DecodeOptions) -> Result<(Image, DecodeRoute)> {
-    let (metadata, mut general, layer_limit) = inspect_full_decode(input, options)?;
-    if layer_limit {
-        return decode_general_part1(input, &metadata, options, &mut general)?
-            .map(|image| (image, DecodeRoute::GeneralPart1))
-            .ok_or_else(|| J2kError::InternalInvariant {
-                message: "the general Part 1 path refused an admitted quality-layer request".into(),
-            });
-    }
-    let native_htj2k = htj2k_kept_on_native_routes(&metadata, &general);
-    let routed = (|| {
-        jp2_presentation::hand_off_to_general_presentation(input, &metadata, options)?;
-        reject_unsupported_rendered_projection(input, &metadata, options)?;
-        reject_unsupported_part1_rendered_sampling(input, &metadata, options)?;
-        if let Some(routed) = decode_algorithmic_htj2k(input, &metadata, options, &general)? {
-            return Ok(routed);
-        }
-        if let Some(image) = part1_component_zero::decode(input, &metadata, options)? {
-            return Ok((image, DecodeRoute::GeneralPart1DomainAdapter));
-        }
-        decode_general_route(input, &metadata, options, &mut general)
-    })();
-    match routed {
-        Err(refusal) if general_presentation_fallback(&refusal, options) => {
-            match general_presentation::for_request(input, &metadata, options, general)? {
-                Some(plan) => plan
-                    .decode(options)
-                    .map(|image| (image, DecodeRoute::GeneralPart1)),
-                None => Err(refusal),
-            }
-        }
-        Err(refusal) if native_htj2k => {
-            match htj2k_component_request_fallback(input, &metadata, options, &general, &refusal)? {
-                Some(mut general) => decode_general_part1(input, &metadata, options, &mut general)?
-                    .map(|image| (image, DecodeRoute::GeneralPart1))
-                    .ok_or(refusal),
-                None => Err(refusal),
-            }
-        }
-        result => result,
-    }
-}
-
 /// The planes of caller-owned planar storage for `image`.
 fn planes_of(image: &Image) -> Vec<(u32, u32, SampleFormat)> {
     if image.component_info.is_empty() {
@@ -495,343 +429,8 @@ fn write_padded(
     }
 }
 
-/// Today's `decode_into` answer, into storage that the general path's image
-/// describes, against that image: `None` when it writes the same samples.
-/// Padding is never written, nor is any byte of a refused target.
-fn decode_into_difference(
-    input: &[u8],
-    options: &DecodeOptions,
-    general: &Image,
-    place: &str,
-) -> Option<Difference> {
-    let (written, untouched) = write_padded(&general.info, &planes_of(general), |target| {
-        decode_into(input, target, options)
-    });
-    assert!(untouched, "{place}: bytes outside the written samples");
-    match written {
-        Ok(data) => (data != general.data).then(|| Difference::Other("samples differ".into())),
-        Err(error) => Some(Difference::Refuses(detail(&error))),
-    }
-}
-
-fn shape_difference(shape: &DecodeShape, info: &ImageInfo) -> Option<Difference> {
-    let described = (
-        shape.width,
-        shape.height,
-        shape.output_components,
-        shape.sample_format,
-        shape.layout,
-    );
-    let general = (
-        info.width,
-        info.height,
-        info.components,
-        info.sample_format,
-        info.layout,
-    );
-    if described != general {
-        return Some(Difference::Other(format!(
-            "shape {described:?}; general {general:?}"
-        )));
-    }
-    (shape.color_model != info.color_model).then(|| {
-        Difference::ColourModel(
-            format!("{:?}", shape.color_model),
-            format!("{:?}", info.color_model),
-        )
-    })
-}
-
-/// What the full-decode comparison found.
-#[derive(Default)]
-struct Survey {
-    /// Every owned profile reached by a fixture on which R11 serves.
-    profiles: BTreeSet<&'static str>,
-    /// Request kinds and layouts that R11 served.
-    forms: BTreeSet<String>,
-    /// Fixture and request of every planar request that R11 takes: served,
-    /// or refused where the general path serves.
-    planar_taken: BTreeSet<(String, &'static str)>,
-    findings: BTreeSet<Finding>,
-}
-
-impl Survey {
-    fn note(&mut self, place: String, difference: Option<Difference>) {
-        if let Some(difference) = difference {
-            self.findings.insert((place, difference));
-        }
-    }
-}
-
-/// Compare every request form on one fixture.
-fn survey_fixture(name: &str, input: &[u8], survey: &mut Survey) {
-    let profiles = owned_baseline_profiles(codestream_of(input));
-    assert_eq!(
-        !profiles.is_empty(),
-        codestream::is_owned_baseline_profile(codestream_of(input)),
-        "{name}"
-    );
-    let mut served = false;
-    for (label, options) in requests(component_count(input)) {
-        for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
-            let options = options.clone().with_target_layout(layout);
-            let place = |what: &str| format!("{name} {label} {layout:?} {what}");
-            let routed = decode_with_route(input, &options);
-            let general = without_owned_baseline(input, &options);
-            let owned = match &routed {
-                Ok((_, DecodeRoute::OwnedBaseline)) => {
-                    served = true;
-                    survey.forms.insert(format!("{label} {layout:?}"));
-                    assert!(
-                        matches!(general, Ok((_, DecodeRoute::GeneralPart1)) | Err(_)),
-                        "{}",
-                        place("general route")
-                    );
-                    true
-                }
-                // Requests that R11 declines keep their route and answer.
-                Ok(declined) => {
-                    assert_eq!(
-                        Some(declined),
-                        general.as_ref().ok(),
-                        "{}",
-                        place("declined")
-                    );
-                    false
-                }
-                // R11 refuses a request that the general path serves.
-                Err(_) => general.is_ok(),
-            };
-            if owned {
-                assert!(!profiles.is_empty(), "{}", place("admission"));
-                if layout == ComponentLayout::Planar {
-                    survey.planar_taken.insert((name.to_string(), label));
-                }
-            }
-            let routed = routed.map(|(image, _)| image);
-            let general = general.map(|(image, _)| image);
-            assert_eq!(decode(input, &options), routed, "{}", place("decode"));
-            survey.note(place("decode"), outcome_difference(&routed, &general));
-            let Ok(general) = &general else {
-                // Caller-owned output of a refused request is refused
-                // without a write.
-                let info = ImageInfo {
-                    width: 1,
-                    height: 1,
-                    components: 1,
-                    sample_format: SampleFormat::U8,
-                    color_model: ColorModel::Unknown,
-                    layout,
-                };
-                let (written, untouched) =
-                    write_padded(&info, &[(1, 1, SampleFormat::U8)], |target| {
-                        decode_into(input, target, &options)
-                    });
-                assert!(
-                    written.is_err() && untouched,
-                    "{}",
-                    place("refused decode_into")
-                );
-                continue;
-            };
-            survey.note(
-                place("decode_shape"),
-                match decode_shape(input, &options) {
-                    Ok(shape) => shape_difference(&shape, &general.info),
-                    Err(error) => Some(Difference::Refuses(detail(&error))),
-                },
-            );
-            if options.mode == DecodeMode::Components && layout == ComponentLayout::Planar {
-                survey.note(
-                    place("decode_component_info"),
-                    match decode_component_info(input, &options) {
-                        Ok(descriptors) => (descriptors != general.component_info).then(|| {
-                            Difference::Other(format!(
-                                "descriptors {descriptors:?}; general {:?}",
-                                general.component_info
-                            ))
-                        }),
-                        Err(error) => Some(Difference::Refuses(detail(&error))),
-                    },
-                );
-                // The descriptors that the general path's description
-                // resolves are those of its image.
-                assert_eq!(
-                    part1_component_info(codestream_of(input), &options.requested_components, None)
-                        .as_ref(),
-                    Ok(&general.component_info),
-                    "{}",
-                    place("general descriptors")
-                );
-            }
-            survey.note(
-                place("decode_into"),
-                decode_into_difference(input, &options, general, &place("decode_into")),
-            );
-        }
-    }
-    if served {
-        survey.profiles.extend(profiles);
-    }
-}
-
-/// A group of expected findings and the settled decision that covers them,
-/// or `None` where none does.
-struct Covered {
-    decision: Option<u8>,
-    endpoint: &'static str,
-    fixtures: Vec<String>,
-    requests: Vec<&'static str>,
-    layouts: &'static [ComponentLayout],
-    difference: Difference,
-}
-
-const BOTH: &[ComponentLayout] = &[ComponentLayout::Planar, ComponentLayout::Interleaved];
-const PLANAR: &[ComponentLayout] = &[ComponentLayout::Planar];
-const INTERLEAVED: &[ComponentLayout] = &[ComponentLayout::Interleaved];
-
-fn names(names: &[&str]) -> Vec<String> {
-    names.iter().map(|name| (*name).to_string()).collect()
-}
-
-/// Every difference between today's answers and the general path's on the
-/// full-decode fixtures. Each is a refusal today of a request that the
-/// general path serves, so retiring R11 can only add success.
-fn expected_findings(planar_taken: &BTreeSet<(String, &'static str)>) -> Vec<Covered> {
-    let refuses = |detail: &str| Difference::Refuses(detail.to_string());
-    let mut expected = vec![
-        // R11 refuses an odd image origin at a decomposed resolution, which
-        // the general path decodes: decision 10, additive success.
-        Covered {
-            decision: Some(10),
-            endpoint: "decode",
-            fixtures: names(&["origin"]),
-            requests: vec!["whole", "identity", "component"],
-            layouts: BOTH,
-            difference: refuses(ODD_ORIGIN_REFUSAL),
-        },
-        Covered {
-            decision: Some(10),
-            endpoint: "decode_into",
-            fixtures: names(&["origin"]),
-            requests: vec!["rendered"],
-            layouts: BOTH,
-            difference: refuses(ODD_ORIGIN_REFUSAL),
-        },
-        Covered {
-            decision: Some(10),
-            endpoint: "decode_into",
-            fixtures: names(&["origin"]),
-            requests: vec!["whole", "identity", "component"],
-            layouts: INTERLEAVED,
-            difference: refuses(ODD_ORIGIN_REFUSAL),
-        },
-        // The direct planar write (R12) refused the same image in planar
-        // layout, and a layer limit on reversible-MCT codestreams
-        // (emuella-j2k#234); it retired to the general path, which serves
-        // both (decisions 10 and 12, recorded in the compatibility notes).
-        // Rendered three-component codestreams without a component
-        // transformation: R11 declines them, decode serves them on the
-        // general presentation, and decode_into refuses. Decision 10,
-        // additive success.
-        Covered {
-            decision: Some(10),
-            endpoint: "decode_into",
-            fixtures: names(&["three-u8", "three-tiled", "rct-region"]),
-            requests: vec!["rendered"],
-            layouts: BOTH,
-            difference: refuses(PROFILE_SUBSET_REFUSAL),
-        },
-    ];
-    // decode_component_info refuses every planar component request that R11
-    // takes on equal component grids; the general path's descriptors for
-    // them are checked above. Decision 10, additive success.
-    for (fixture, request) in planar_taken {
-        if *request != "rendered" && !fixture.starts_with("sampled") && fixture != "subsampled" {
-            expected.push(Covered {
-                decision: Some(10),
-                endpoint: "decode_component_info",
-                fixtures: vec![fixture.clone()],
-                requests: vec![request],
-                layouts: PLANAR,
-                difference: refuses(DESCRIPTOR_REFUSAL),
-            });
-        }
-    }
-    expected
-}
-
-fn expand(expected: &[Covered]) -> BTreeSet<Finding> {
-    let mut findings = BTreeSet::new();
-    for covered in expected {
-        assert!(
-            matches!(covered.decision, None | Some(10 | 12 | 13 | 19)),
-            "a settled decision of this phase"
-        );
-        for fixture in &covered.fixtures {
-            for request in &covered.requests {
-                for layout in covered.layouts {
-                    assert!(
-                        findings.insert((
-                            format!("{fixture} {request} {layout:?} {}", covered.endpoint),
-                            covered.difference.clone(),
-                        )),
-                        "duplicate expectation"
-                    );
-                }
-            }
-        }
-    }
-    findings
-}
-
-fn assert_findings(found: &BTreeSet<Finding>, expected: &BTreeSet<Finding>) {
-    let uncovered = found.difference(expected).collect::<Vec<_>>();
-    let missing = expected.difference(found).collect::<Vec<_>>();
-    assert!(
-        uncovered.is_empty() && missing.is_empty(),
-        "uncovered differences {uncovered:#?}; expected but not found {missing:#?}"
-    );
-}
-
-/// R11 and the general path answer every full-decode request form alike on
-/// every owned profile: samples, `ImageInfo`, descriptors, caller-owned
-/// writes and refusals. The only differences are refusals today of requests
-/// that the general path serves, each named with its settled decision.
-#[test]
-fn owned_baseline_requests_equal_the_general_path() {
-    let mut survey = Survey::default();
-    for (name, input) in fixtures() {
-        survey_fixture(&name, &input, &mut survey);
-    }
-    // Every admitted profile is served on some fixture.
-    assert_eq!(
-        survey.profiles,
-        OWNED_BASELINE_PROFILES.into_iter().collect::<BTreeSet<_>>()
-    );
-    // Every request form that R11 serves is exercised, in both layouts.
-    let forms = [
-        "rendered",
-        "whole",
-        "identity",
-        "component",
-        "components",
-        "layer-limited",
-        "all-layers",
-        "component-layer-limited",
-    ]
-    .into_iter()
-    .flat_map(|form| [format!("{form} Planar"), format!("{form} Interleaved")])
-    .collect::<BTreeSet<_>>();
-    assert_eq!(survey.forms, forms);
-    let expected = expected_findings(&survey.planar_taken);
-    // Every full-decode difference is covered.
-    assert!(expected.iter().all(|covered| covered.decision.is_some()));
-    assert_findings(&survey.findings, &expand(&expected));
-}
-
-/// The partial requests through which the selective route reaches R11's
-/// region-selected and layer-limited forms, and reduced resolutions.
+/// The partial requests that R11's region-selected and layer-limited forms
+/// served, and reduced resolutions.
 fn partial_requests(
     width: u32,
     height: u32,
@@ -878,403 +477,475 @@ fn partial_requests(
     ]
 }
 
-/// The form of the selective route that serves a partial request. Only
-/// R11's region-selected form remains: the prepared engine's discard,
-/// native multi-tile and native-subsampled reduced forms retired to the
-/// general Part 1 path in phase P4.
-fn selective_form(input: &[u8], request: &PartialDecodeOptions) -> &'static str {
-    let metadata = inspect(input, &InspectOptions::default()).unwrap();
-    assert!(
-        selective_part1_discard_target_info(input, &metadata, request)
-            .unwrap()
-            .is_none(),
-        "a retired discard form served"
-    );
-    match selective_part1_partial_admission(&metadata, codestream_of(input), request).unwrap() {
-        SelectivePartialAdmission::Direct { .. } => "R11 region",
-        SelectivePartialAdmission::Declined => unreachable!("the selective route served"),
-    }
+/// One fixture's recorded answers: its name, then for the full and the
+/// partial requests the set of those that R11 served, as one bit per request
+/// and layout in the order of [`full_requests`] and [`part_requests`], and
+/// the SHA-256 digest of those answers in that order.
+type Recorded = (&'static str, u32, &'static str, u32, &'static str);
+
+#[rustfmt::skip]
+const RECORDED: &[Recorded] = &[
+    ("grey-u8", 0x003fff, "95c4cf70d76af4424b385229394a0239f771b3c7614a513cc0351651511cc2f7", 0x03ff, "64fc5de59219559455960f48bdbcf59e18e10b55b9cedde84932a829f62e73b6"),
+    ("grey-u16", 0x003ffc, "0ad2f4201027b1e609fb0d647aa39957cb2318750bed5b8caabbeafb8136a3b7", 0x03ff, "5507dc880f1e101202375cc9680b613a5447b21228783ca70d84a3b3204f3812"),
+    ("rgb-u8-mct", 0x00003f, "0f977d8153a2dc85769a135b63d4e6ac124aaea2d1ce67077477b855bc06301a", 0x003f, "56bedb1f2e6f9c8b020e1263c79e9a2b86a57e631d2367aa596fe11d96cea247"),
+    ("three-u8", 0x303ffc, "91fbd28851d1e095fb908b669b989c4fb28efe66afe1082d25a8c8dc79010626", 0x03ff, "95bebb778586d3c016ff696b37120b0cafc25e5f248ce7719e46e6c1bed83838"),
+    ("three-u8-rct", 0x00003f, "701f3a18d96a252895159832679eabaffce743b73f3df0aca6241285bd23fbba", 0x003f, "1a26ff227391efac05ecd6def4df0ff544401dd219b069d43856d4d056fb0b00"),
+    ("grey-97", 0x003fff, "07f263b4c37b02712ff450eb175b39855aea96180f04c81320ce2cb6ac456341", 0x03ff, "0992bfcfbe57efc18a9e898bcc398214dec3e4c7065ec7c72b80325022441c94"),
+    ("three-97-l3", 0x303fc0, "ddf8c12e11bef1dedd414889271a4d9522198cc7908ed864e8d07c51dbff674d", 0x03ff, "86a2b3ba61e254a88b111f498b14215f69d18147bdc84ce54d6bc4a1bc1d99ed"),
+    ("p0-09-shape", 0x003fff, "be8e4dbf93ce0df8d62b94b0547a6c54c195b03248e3631198b61d56c16f8d84", 0x03ff, "ab9b113d56b59da35512cd8aa04611fbb6e00bdd3554343cbd759b9b77ff6aea"),
+    ("three-tiled", 0x303ffc, "91fbd28851d1e095fb908b669b989c4fb28efe66afe1082d25a8c8dc79010626", 0x0300, "c6edacc479f218cdc0184d17ca2f3ea6eba71dcd06eabbb6b28f6f6cfe930de4"),
+    ("subsampled", 0x101554, "2036ce81a606c6074c6ff0d47877e8273435fb179a8a1fcec56bbd4edfb22deb", 0x0155, "126d683ba14342598b803c02e8a7c121eae84c58865da1684d6bb6d99aebc19f"),
+    ("three-layers", 0x0000ff, "bca0131284faa3a37e147e8e514a610dd5b05fb0638a46ff023d14b5c0705ff3", 0x003f, "89ec78e8203a5c55e19ac27c9c237a434ddd8d319d5210cd52aad36357fbef5b"),
+    ("native-multitile-jp2", 0x003fff, "1f6d6acbda930a3bdbe40865bc45f5a6c5f3994597e5bd129a25ffd3b39853ee", 0x0300, "92c341654e24b03733997f47e8f4ac9b890530f0a6d3951a4d87d16267ceb91f"),
+    ("native-multitile", 0x003fff, "1f6d6acbda930a3bdbe40865bc45f5a6c5f3994597e5bd129a25ffd3b39853ee", 0x0000, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+    ("native-quality-layers", 0x0015ff, "6f954ce0f8484df6a6e7870dc96e33c0dddc4843cbd4298ca454650cd249538c", 0x013f, "b7e5a1433cb1617dee61812c78c02b6b57b914e6673309a10e649ba10b30e04d"),
+    ("rct-region", 0x00003c, "08fe56c76b64d90c622ee1b611e775bacd4db92d0320daca90400150bd2f92c6", 0x003f, "00f199e21a6b8040b4039adb191adb19249f142dc20c8e66a08653618b0746a6"),
+    ("grey-u8-l0", 0x003fff, "040508263ef0566696768c34d117c632f6dbedeefebce765a3c86645513445ec", 0x03ff, "aaffe1cccb33627c67e2e405397420d3c87f2310bf64b259514aef335454b046"),
+    ("grey-u8-l1", 0x003fff, "040508263ef0566696768c34d117c632f6dbedeefebce765a3c86645513445ec", 0x03ff, "aaffe1cccb33627c67e2e405397420d3c87f2310bf64b259514aef335454b046"),
+    ("grey-u8-l2", 0x003fff, "040508263ef0566696768c34d117c632f6dbedeefebce765a3c86645513445ec", 0x03ff, "aaffe1cccb33627c67e2e405397420d3c87f2310bf64b259514aef335454b046"),
+    ("grey-u8-l2-tiles", 0x003fff, "040508263ef0566696768c34d117c632f6dbedeefebce765a3c86645513445ec", 0x0000, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+    ("grey-u8-l2-tiles-origin", 0x003fff, "3930facb8a7f4406bb5a53f7f95d7b5fb60de86839a9c6c558968959ae1ad976", 0x0000, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+    ("grey-u16-l0", 0x003ffc, "14be7e41ce89d87220de0be1112f2ff3c7ea422923267846d5405c2f6d7b2bf6", 0x03ff, "c1e42bb1e65053a49eb0243989cd127d113bb6b15c2c945815cf9e48e7585564"),
+    ("grey-u16-l1", 0x003ffc, "14be7e41ce89d87220de0be1112f2ff3c7ea422923267846d5405c2f6d7b2bf6", 0x03ff, "c1e42bb1e65053a49eb0243989cd127d113bb6b15c2c945815cf9e48e7585564"),
+    ("grey-u16-l2", 0x003ffc, "14be7e41ce89d87220de0be1112f2ff3c7ea422923267846d5405c2f6d7b2bf6", 0x03ff, "c1e42bb1e65053a49eb0243989cd127d113bb6b15c2c945815cf9e48e7585564"),
+    ("grey-u16-l2-tiles", 0x003ffc, "14be7e41ce89d87220de0be1112f2ff3c7ea422923267846d5405c2f6d7b2bf6", 0x0300, "095df27a1c786afcf1e1e3a90983376ed4c3f1ea2956f29a1d38541866b0eace"),
+    ("grey-u14-l1", 0x003ffc, "b35715b662282f5e839a8777d67a3bd439949d1212b67ac3debdc4f80142b685", 0x03ff, "eccc0b6f1233cbed842dc52fc789da6e73180f3cbfb3726a00286f86fef35416"),
+    ("rgb-u8-l0", 0x00003f, "9d6d6a894ce4b5529720e15ceeae7590f98f6381e5b370e47715217ddb1c2722", 0x003f, "aea5732cdf825d364b6c2e5c570e9665b615ec2d950aee2a4c4b7224bdbbeea5"),
+    ("rgb-u8-l1", 0x00003f, "9d6d6a894ce4b5529720e15ceeae7590f98f6381e5b370e47715217ddb1c2722", 0x003f, "aea5732cdf825d364b6c2e5c570e9665b615ec2d950aee2a4c4b7224bdbbeea5"),
+    ("rgb-u8-l2", 0x00003f, "9d6d6a894ce4b5529720e15ceeae7590f98f6381e5b370e47715217ddb1c2722", 0x003f, "aea5732cdf825d364b6c2e5c570e9665b615ec2d950aee2a4c4b7224bdbbeea5"),
+    ("rgb-u8-l2-tiles", 0x00003f, "9d6d6a894ce4b5529720e15ceeae7590f98f6381e5b370e47715217ddb1c2722", 0x0000, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+    ("rgb-u16-l0", 0x00003c, "8846fb2abe53427ae3a62d0bd2f2ecb185afd27bf1b9aa7bd8593ee2e869152d", 0x003f, "7b69733f855cc155678e52fc84700fc52d1592a2fedb37d906f0bfff340ff945"),
+    ("rgb-u16-l1", 0x00003c, "8846fb2abe53427ae3a62d0bd2f2ecb185afd27bf1b9aa7bd8593ee2e869152d", 0x003f, "7b69733f855cc155678e52fc84700fc52d1592a2fedb37d906f0bfff340ff945"),
+    ("rgb-u16-l2", 0x00003c, "8846fb2abe53427ae3a62d0bd2f2ecb185afd27bf1b9aa7bd8593ee2e869152d", 0x003f, "7b69733f855cc155678e52fc84700fc52d1592a2fedb37d906f0bfff340ff945"),
+    ("rgb-u16-l2-tiles", 0x00003c, "8846fb2abe53427ae3a62d0bd2f2ecb185afd27bf1b9aa7bd8593ee2e869152d", 0x0000, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+    ("two-u8-l0", 0x303ffc, "f51bb06d7db7fa4e8ea641c428ef8cf93b715798700b1ccd9ea6589dc4aae0ca", 0x03ff, "19df2e6e8a348090fab152b10befdc5add8f9f8b8105a7f3b8e43c3d52d59c39"),
+    ("four-u8-l0", 0x303ffc, "0e882daf01fe74ac5acd48c0ce4b89b85143cd8be64dba215f05ac68ece68524", 0x03ff, "a4540ac0eb66657954c22e5fa0c312e844cf1b186427c9a3efaf05b32b6d8f73"),
+    ("sampled-l0", 0x101554, "6a02d8a50a73639bb0e1654ac2c6dfbe3adfa30a782a23228570aeb3354c245a", 0x0155, "22ead321d6bd5a51920cb51eacda243ba891f8d4e2a37e23ea90ae97a2f37c31"),
+    ("sampled-l1", 0x101554, "6a02d8a50a73639bb0e1654ac2c6dfbe3adfa30a782a23228570aeb3354c245a", 0x0155, "22ead321d6bd5a51920cb51eacda243ba891f8d4e2a37e23ea90ae97a2f37c31"),
+    ("sampled-l2", 0x101554, "6a02d8a50a73639bb0e1654ac2c6dfbe3adfa30a782a23228570aeb3354c245a", 0x0155, "22ead321d6bd5a51920cb51eacda243ba891f8d4e2a37e23ea90ae97a2f37c31"),
+    ("cprl-precincts", 0x003fff, "21e8bdc5b777ea4f8857c21d7e5a16c85a3b7fc80087f2c8468c1ad78ad7a24b", 0x03ff, "029a61242120ba659f89fd3a9abf4069f646f7df295cfa09d872b0da36c6d2a4"),
+    ("cprl-precincts-l1", 0x003fff, "0ad7cc7698f4055982b51866f19cd507823b96a3198e6b10400e7f270738102c", 0x03ff, "d7afc7a4caaff5c47c88c00f0a24cce315945fc7d3ca5a59830e076b4a0646ae"),
+    ("encode-1x8-l0", 0x003fff, "040508263ef0566696768c34d117c632f6dbedeefebce765a3c86645513445ec", 0x03ff, "aaffe1cccb33627c67e2e405397420d3c87f2310bf64b259514aef335454b046"),
+    ("encode-1x8-l2", 0x003fff, "040508263ef0566696768c34d117c632f6dbedeefebce765a3c86645513445ec", 0x03ff, "aaffe1cccb33627c67e2e405397420d3c87f2310bf64b259514aef335454b046"),
+    ("encode-1x8-l0-jp2", 0x003fff, "040508263ef0566696768c34d117c632f6dbedeefebce765a3c86645513445ec", 0x03ff, "aaffe1cccb33627c67e2e405397420d3c87f2310bf64b259514aef335454b046"),
+    ("encode-1x8-l2-jp2", 0x003fff, "040508263ef0566696768c34d117c632f6dbedeefebce765a3c86645513445ec", 0x03ff, "aaffe1cccb33627c67e2e405397420d3c87f2310bf64b259514aef335454b046"),
+    ("encode-1x8-97", 0x003fff, "cc25bdf96da74a5ad0a78fb996f81a89f1097d024658c2e3563b7a02c857b984", 0x03ff, "f8b10152efd6e29f88baac0a5c2131869d8521e699d1f4f49babf7ed1b5cac66"),
+    ("encode-1x16-l0", 0x003ffc, "14be7e41ce89d87220de0be1112f2ff3c7ea422923267846d5405c2f6d7b2bf6", 0x03ff, "c1e42bb1e65053a49eb0243989cd127d113bb6b15c2c945815cf9e48e7585564"),
+    ("encode-1x16-l2", 0x003ffc, "14be7e41ce89d87220de0be1112f2ff3c7ea422923267846d5405c2f6d7b2bf6", 0x03ff, "c1e42bb1e65053a49eb0243989cd127d113bb6b15c2c945815cf9e48e7585564"),
+    ("encode-1x16-l0-jp2", 0x003ffc, "14be7e41ce89d87220de0be1112f2ff3c7ea422923267846d5405c2f6d7b2bf6", 0x03ff, "c1e42bb1e65053a49eb0243989cd127d113bb6b15c2c945815cf9e48e7585564"),
+    ("encode-1x16-l2-jp2", 0x003ffc, "14be7e41ce89d87220de0be1112f2ff3c7ea422923267846d5405c2f6d7b2bf6", 0x03ff, "c1e42bb1e65053a49eb0243989cd127d113bb6b15c2c945815cf9e48e7585564"),
+    ("encode-1x16-97", 0x003ffc, "abced6f31856970ee5bac1d7716a5f0d40e3fe60e6793620b742e715c6de163b", 0x03ff, "8750db1971b588cf62ca743cb7c0448c475d88df67dac7808cdaf012b9cb3481"),
+    ("encode-3x8-l0", 0x00003f, "9d6d6a894ce4b5529720e15ceeae7590f98f6381e5b370e47715217ddb1c2722", 0x003f, "aea5732cdf825d364b6c2e5c570e9665b615ec2d950aee2a4c4b7224bdbbeea5"),
+    ("encode-3x8-l2", 0x00003f, "9d6d6a894ce4b5529720e15ceeae7590f98f6381e5b370e47715217ddb1c2722", 0x003f, "aea5732cdf825d364b6c2e5c570e9665b615ec2d950aee2a4c4b7224bdbbeea5"),
+    ("encode-3x8-l0-jp2", 0x00003f, "9d6d6a894ce4b5529720e15ceeae7590f98f6381e5b370e47715217ddb1c2722", 0x003f, "aea5732cdf825d364b6c2e5c570e9665b615ec2d950aee2a4c4b7224bdbbeea5"),
+    ("encode-3x8-l2-jp2", 0x00003f, "9d6d6a894ce4b5529720e15ceeae7590f98f6381e5b370e47715217ddb1c2722", 0x003f, "aea5732cdf825d364b6c2e5c570e9665b615ec2d950aee2a4c4b7224bdbbeea5"),
+    ("encode-3x8-97", 0x00003f, "bc1a42a2927fbe6388b72d64f9ad4482235f433824e991a0574f91400e300616", 0x0000, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+    ("encode-3x16-l0", 0x00003c, "8846fb2abe53427ae3a62d0bd2f2ecb185afd27bf1b9aa7bd8593ee2e869152d", 0x003f, "7b69733f855cc155678e52fc84700fc52d1592a2fedb37d906f0bfff340ff945"),
+    ("encode-3x16-l2", 0x00003c, "8846fb2abe53427ae3a62d0bd2f2ecb185afd27bf1b9aa7bd8593ee2e869152d", 0x003f, "7b69733f855cc155678e52fc84700fc52d1592a2fedb37d906f0bfff340ff945"),
+    ("encode-3x16-l0-jp2", 0x00003c, "8846fb2abe53427ae3a62d0bd2f2ecb185afd27bf1b9aa7bd8593ee2e869152d", 0x003f, "7b69733f855cc155678e52fc84700fc52d1592a2fedb37d906f0bfff340ff945"),
+    ("encode-3x16-l2-jp2", 0x00003c, "8846fb2abe53427ae3a62d0bd2f2ecb185afd27bf1b9aa7bd8593ee2e869152d", 0x003f, "7b69733f855cc155678e52fc84700fc52d1592a2fedb37d906f0bfff340ff945"),
+    ("encode-3x16-97", 0x00003c, "e4f0ab90fd39d66c4db5afa92bc5ed8b068186571421eb4168ea437ae9d1ab13", 0x0000, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+];
+
+const LAYOUTS: [ComponentLayout; 2] = [ComponentLayout::Planar, ComponentLayout::Interleaved];
+
+/// [`requests`], each in both layouts.
+fn full_requests(input: &[u8]) -> Vec<(String, DecodeOptions)> {
+    requests(component_count(input))
+        .into_iter()
+        .flat_map(|(label, options)| {
+            LAYOUTS.map(|layout| {
+                (
+                    format!("{label} {layout:?}"),
+                    options.clone().with_target_layout(layout),
+                )
+            })
+        })
+        .collect()
 }
 
-/// Every partial difference on R11's codestreams. R11's region-selected
-/// form has none.
-fn expected_partial_findings() -> Vec<Covered> {
-    vec![
-        // Decision 19 (Q6): the retired native multi-tile form described a
-        // one-component subset of the multi-tile greyscale profile as
-        // greyscale, and `decode_partial` keeps that description on the
-        // general path, where `SourceDecoder` describes the colour model as
-        // unknown. The samples are identical. R11's full decode of the same
-        // subset equals the general path's.
-        Covered {
-            decision: Some(19),
-            endpoint: "decode_partial",
-            fixtures: names(&[
-                "native-multitile",
-                "grey-u8-l2-tiles",
-                "grey-u8-l2-tiles-origin",
-            ]),
-            requests: vec!["component-interior"],
-            layouts: PLANAR,
-            difference: Difference::ColourModel("Grayscale".into(), "Unknown".into()),
-        },
-        // The planar caller-owned write of R11's region-selected form was
-        // the prepared engine's direct write (R20). It refused layer-limited
-        // requests of reversible-MCT codestreams (decision 12, #234) and
-        // single-tile inputs with an odd image origin (decision 10); it
-        // retired to the general path, which serves them.
-    ]
+/// [`partial_requests`], each in both layouts.
+fn part_requests(input: &[u8]) -> Vec<(String, PartialDecodeOptions)> {
+    let parsed = codestream::parse(codestream_of(input)).unwrap();
+    partial_requests(
+        parsed.image_width(),
+        parsed.image_height(),
+        parsed.siz.component_count(),
+    )
+    .into_iter()
+    .flat_map(|(label, options)| {
+        LAYOUTS.map(|layout| {
+            (
+                format!("{label} {layout:?}"),
+                options.clone().with_target_layout(layout),
+            )
+        })
+    })
+    .collect()
 }
 
-/// The selective route's answers on R11's codestreams, including R11's
-/// region-selected and layer-limited forms, and the facade's partial
-/// descriptions and caller-owned output around them, equal the general
-/// path's for the same request, but for the differences named.
-#[test]
-fn owned_baseline_region_forms_equal_the_general_path() {
-    let mut findings = BTreeSet::new();
-    let mut forms = BTreeSet::new();
-    for (name, input) in fixtures() {
-        if !codestream::is_owned_baseline_profile(codestream_of(&input)) {
+/// The digest of the answers to the requests that `recorded` names, each of
+/// which the general path serves.
+fn digest_of<T>(
+    name: &str,
+    recorded: u32,
+    requests: &[(String, T)],
+    decode: impl Fn(&T) -> Result<(Image, DecodeRoute)>,
+) -> String {
+    assert_eq!(recorded >> requests.len(), 0, "{name}: a recorded request");
+    let mut answers = Vec::new();
+    for (bit, (label, options)) in requests.iter().enumerate() {
+        if recorded & (1 << bit) == 0 {
             continue;
         }
-        let parsed = codestream::parse(codestream_of(&input)).unwrap();
-        let (width, height) = (parsed.image_width(), parsed.image_height());
-        for (label, request) in partial_requests(width, height, parsed.siz.component_count()) {
-            for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
-                let request = request.clone().with_target_layout(layout);
-                let place = |what: &str| format!("{name} {label} {layout:?} {what}");
-                let general = decode_partial_general_part1(&input, &request);
-                let routed = decode_partial_with_route(&input, &request);
-                let endpoint = match &routed {
-                    Ok((_, DecodeRoute::Part1Selective)) => {
-                        let form = selective_form(&input, &request);
-                        forms.insert(format!("{form} {label} {layout:?}"));
-                        format!("decode_partial {form}")
-                    }
-                    _ => "decode_partial".to_string(),
-                };
-                if let Some(difference) =
-                    outcome_difference(&routed.map(|(image, _)| image), &general)
-                {
-                    findings.insert((place(&endpoint), difference));
-                }
-                let Ok(general) = general else {
-                    continue;
-                };
-                // Caller-owned output into storage that the facade
-                // describes, against the general path's samples.
-                let info = decode_partial_info(&input, &request).unwrap_or(general.info.clone());
-                let planes = match decode_partial_component_info(&input, &request) {
-                    Ok(components) if layout == ComponentLayout::Planar => components
-                        .iter()
-                        .map(|component| {
-                            (component.width, component.height, component.sample_format)
-                        })
-                        .collect(),
-                    _ => planes_of(&general),
-                };
-                let (written, untouched) = write_padded(&info, &planes, |target| {
-                    decode_partial_into(&input, target, &request)
-                });
-                assert!(untouched, "{}", place("decode_partial_into padding"));
-                if let Some(difference) = match written {
-                    Ok(data) => {
-                        (data != general.data).then(|| Difference::Other("samples differ".into()))
-                    }
-                    Err(error) => Some(Difference::Refuses(detail(&error))),
-                } {
-                    findings.insert((place("decode_partial_into"), difference));
-                }
+        let (image, route) =
+            decode(options).unwrap_or_else(|error| panic!("{name} {label}: {error:?}"));
+        assert_eq!(route, DecodeRoute::GeneralPart1, "{name} {label}");
+        answers.extend_from_slice(format!("{:?}{:?}", image.info, image.component_info).as_bytes());
+        match &image.data {
+            ImageData::Planes(planes) => {
+                planes
+                    .iter()
+                    .for_each(|plane| answers.extend_from_slice(plane));
             }
+            ImageData::Interleaved(samples) => answers.extend_from_slice(samples),
         }
     }
-    // R11's region-selected form serves region, component, layer-limited
-    // and edge requests in both layouts.
-    for form in [
-        "interior",
-        "edge",
-        "component-interior",
-        "layer-limited",
-        "layer-limited-interior",
-    ] {
-        for layout in ["Planar", "Interleaved"] {
-            assert!(
-                forms.contains(&format!("R11 region {form} {layout}")),
-                "{form} {layout}"
-            );
-        }
-    }
-    let expected = expected_partial_findings();
-    assert!(expected.iter().all(|covered| covered.decision.is_some()));
-    assert_findings(&findings, &expand(&expected));
+    sha256_hex(&answers)
 }
 
-/// R11 reports no work counters: `decode` and `decode_into` return none,
-/// and no C ABI or Python call reports them. Where the owned engine's
-/// diagnostic entry points count R11's work, every field equals the general
-/// path's for the same request: always for a component selection, and for
-/// the whole-image and rendered decodes of the profiles they count. They
-/// count nothing for other profiles, or decline those outside their
-/// diagnostic subset. After retirement the general path's counts follow the
-/// work done (decision 9).
+/// The general path gives every answer that R11 gave: samples, `ImageInfo`
+/// and component descriptors, for full and partial requests.
 #[test]
-fn owned_baseline_work_counters() {
-    let mut compared = 0;
-    for (name, input) in fixtures() {
-        let codestream_bytes = codestream_of(&input);
-        if !codestream::is_owned_baseline_profile(codestream_bytes) {
-            continue;
-        }
-        let decoder = source_decoder(&input);
-        let last = component_count(&input) - 1;
-        let base = DecodeOptions::default().with_mode(DecodeMode::Components);
-        for (label, options, owned) in [
-            (
-                "whole",
-                base.clone(),
-                codestream::decode_baseline_owned_components_profiled_with_work_counters(
-                    codestream_bytes,
-                    true,
-                ),
-            ),
-            (
-                "component",
-                base.clone()
-                    .with_requested_components(ComponentSelection::Indices(vec![last])),
-                codestream::decode_baseline_owned_components_selected_profiled_with_work_counters(
-                    codestream_bytes,
-                    &[last],
-                    true,
-                ),
-            ),
-            (
-                "rendered",
-                DecodeOptions::default().with_mode(DecodeMode::Rendered),
-                codestream::decode_baseline_owned_rendered_profiled_with_work_counters(
-                    codestream_bytes,
-                    true,
-                ),
-            ),
-        ] {
-            if !matches!(
-                decode_with_route(&input, &options),
-                Ok((_, DecodeRoute::OwnedBaseline))
-            ) {
-                continue;
-            }
-            let place = format!("{name} {label}");
-            let request = PartialDecodeOptions::default()
-                .with_components(options.requested_components.clone());
-            let (_, general) = decoder.decode_with_work(&request, None).unwrap();
-            match owned {
-                Ok((_, timings)) => {
-                    let owned = Part1DecodeWork::from_stage_timings(&timings);
-                    // A component selection is always counted; the
-                    // whole-image and rendered entry points count only some
-                    // profiles.
-                    if label == "component" || owned != Part1DecodeWork::default() {
-                        assert_eq!(owned, general, "{place}");
-                        compared += 1;
-                    }
-                }
-                Err(error) => assert!(
-                    label != "component"
-                        && matches!(error, codestream::CodestreamError::Unsupported { .. }),
-                    "{place}: {error:?}"
-                ),
-            }
-        }
-    }
-    assert!(compared > 20);
-}
-
-/// The settled decision that covers a caller-owned refusal of a request
-/// that the general path serves, if any.
-fn refusal_cover(difference: &Difference) -> Option<u8> {
-    match difference {
-        Difference::Refuses(detail)
-            if [ODD_ORIGIN_REFUSAL, PROFILE_SUBSET_REFUSAL].contains(&detail.as_str()) =>
-        {
-            Some(10)
-        }
-        _ => None,
-    }
-}
-
-/// The probe's inputs: the Mansfield and Tok streams of `PROBE_INPUTS`,
-/// and every Part 4 profile 0 and profile 1 codestream.
-fn probe_paths(root: &std::path::Path) -> Vec<String> {
-    let mut paths = PROBE_INPUTS[..10]
-        .iter()
-        .map(|path| (*path).to_string())
-        .collect::<Vec<_>>();
-    for directory in [
-        "jpeg-2000/conformance/15444-4-2024-ed4/files/codestreams_profile0",
-        "jpeg-2000/conformance/15444-4-2024-ed4/files/codestreams_profile1",
-    ] {
-        let mut names = std::fs::read_dir(root.join(directory))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.ends_with(".j2k"))
-            .collect::<Vec<_>>();
-        names.sort();
-        paths.extend(names.into_iter().map(|name| format!("{directory}/{name}")));
-    }
-    paths
-}
-
-/// The local, read-only realistic-input probe of R11's whole-image decode.
-/// It reads the Mansfield and Tok streams and the Part 4 profile 0 and 1
-/// codestreams under the artefact root that
-/// `EMUELLA_OWNED_BASELINE_PROBE_ROOT` names into memory, decodes each
-/// whole image as the dispatch does and with R11 removed, writes nothing,
-/// and prints one JSON line per input and endpoint carrying only the
-/// input's identity and size, the number of requests served and the
-/// verdict. It fails on any difference that no settled decision covers.
-#[test]
-#[ignore = "reads the local approved stores named by EMUELLA_OWNED_BASELINE_PROBE_ROOT"]
-fn realistic_input_owned_baseline_probe() {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("EMUELLA_OWNED_BASELINE_PROBE_ROOT")
-            .expect("EMUELLA_OWNED_BASELINE_PROBE_ROOT names the artefact root"),
-    );
-    let mut differing = Vec::new();
-    for path in probe_paths(&root) {
-        let input = std::fs::read(root.join(&path)).unwrap();
-        let digest = sha256_hex(&input);
-        let parsed = codestream::parse(codestream_of(&input)).unwrap();
-        let size = (
-            parsed.image_width(),
-            parsed.image_height(),
-            parsed.siz.component_count(),
+fn general_path_reproduces_the_retired_owned_baseline_answers() {
+    let fixtures = fixtures();
+    let (mut full_served, mut partial_served) = (0, 0);
+    for (name, full, full_digest, partial, partial_digest) in RECORDED {
+        let (_, input) = fixtures
+            .iter()
+            .find(|(fixture, _)| fixture == name)
+            .unwrap_or_else(|| panic!("{name}: a recorded fixture"));
+        assert_eq!(
+            digest_of(name, *full, &full_requests(input), |options| {
+                decode_with_route(input, options)
+            }),
+            *full_digest,
+            "{name}: full decodes"
         );
-        let admitted = codestream::is_owned_baseline_profile(codestream_of(&input));
-        // Per endpoint: answers compared, and differences with their
-        // settled cover, if any.
-        let mut endpoints = BTreeMap::<&str, (usize, Vec<(String, Option<u8>)>)>::new();
-        // The request forms R11 serves on this input.
-        let mut forms = Vec::new();
-        if admitted {
-            let last = size.2 - 1;
-            let base = DecodeOptions::default().with_mode(DecodeMode::Components);
-            for (label, options) in [
-                (
-                    "rendered",
-                    DecodeOptions::default().with_mode(DecodeMode::Rendered),
-                ),
-                ("whole", base.clone()),
-                (
-                    "component",
-                    base.clone()
-                        .with_requested_components(ComponentSelection::Indices(vec![last])),
-                ),
-                ("layer-limited", base.with_max_quality_layers(Some(1))),
-            ] {
-                for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
-                    let options = options.clone().with_target_layout(layout);
-                    let label = format!("{label} {layout:?}");
-                    let Ok((routed, DecodeRoute::OwnedBaseline)) =
-                        decode_with_route(&input, &options)
-                    else {
-                        continue;
-                    };
-                    forms.push(label.clone());
-                    let general = without_owned_baseline(&input, &options).map(|(image, _)| image);
-                    let entry = endpoints.entry("R11 decode").or_default();
-                    entry.0 += 1;
-                    if let Some(difference) = outcome_difference(&Ok(routed), &general) {
-                        entry.1.push((format!("{label}: {difference:?}"), None));
-                    }
-                    let Ok(general) = general else {
-                        continue;
-                    };
-                    let entry = endpoints.entry("decode_into").or_default();
-                    entry.0 += 1;
-                    if let Some(difference) =
-                        decode_into_difference(&input, &options, &general, &path)
-                    {
-                        let cover = refusal_cover(&difference);
-                        entry.1.push((format!("{label}: {difference:?}"), cover));
-                    }
-                }
-            }
-            // The owned engine's diagnostic work counters for the whole
-            // image, where they count it.
-            if let Ok((_, timings)) =
-                codestream::decode_baseline_owned_components_profiled_with_work_counters(
-                    codestream_of(&input),
-                    true,
-                )
-            {
-                let owned = Part1DecodeWork::from_stage_timings(&timings);
-                if owned != Part1DecodeWork::default() {
-                    let (_, general) = source_decoder(&input)
-                        .decode_with_work(&PartialDecodeOptions::default(), None)
-                        .unwrap();
-                    let entry = endpoints.entry("R11 work counters").or_default();
-                    entry.0 += 1;
-                    if let Some(difference) = work_difference(&owned, &general) {
-                        entry.1.push((format!("whole: {difference:?}"), None));
-                    }
-                }
-            }
-        }
-        if endpoints.is_empty() {
-            println!(
-                "{{\"endpoint\":\"R11\",\"path\":{},\"sha256\":\"{digest}\",\"width\":{},\"height\":{},\"components\":{},\"served\":0,\"verdict\":\"{}\"}}",
-                json_string(&path),
-                size.0,
-                size.1,
-                size.2,
-                if admitted {
-                    "not-served"
-                } else {
-                    "not-admitted"
-                },
-            );
-        }
-        for (endpoint, (served, differences)) in &endpoints {
-            let covered = differences
-                .iter()
-                .filter_map(|(_, cover)| *cover)
-                .collect::<BTreeSet<_>>();
-            let verdict = if differences.is_empty() {
-                "bit-identical".to_string()
-            } else if differences.iter().all(|(_, cover)| cover.is_some()) {
-                format!(
-                    "{} bit-identical; {} refused where the general path serves, decision {}",
-                    served - differences.len(),
-                    differences.len(),
-                    covered
-                        .iter()
-                        .map(u8::to_string)
-                        .collect::<Vec<_>>()
-                        .join(" and "),
-                )
-            } else {
-                differing.push(format!("{path} {endpoint}"));
-                "differs".to_string()
+        assert_eq!(
+            digest_of(name, *partial, &part_requests(input), |options| {
+                decode_partial_with_route(input, options)
+            }),
+            *partial_digest,
+            "{name}: partial decodes"
+        );
+        full_served |= full;
+        partial_served |= partial;
+    }
+    // Between them the records hold every form that R11 served, in both
+    // layouts: the full forms below and the partial forms at full
+    // resolution.
+    assert_eq!(
+        (full_served.count_ones(), partial_served),
+        (FULL_FORMS_SERVED * 2, 0x03ff)
+    );
+}
+
+/// The full request forms that R11 served on some fixture: rendered, whole,
+/// identity, one component, reordered components and the three layer limits.
+const FULL_FORMS_SERVED: u32 = 8;
+
+/// Whether `decode_shape`'s description is that of the decoded image.
+fn shape_matches(shape: &DecodeShape, info: &ImageInfo) -> bool {
+    (
+        shape.width,
+        shape.height,
+        shape.output_components,
+        shape.sample_format,
+        shape.layout,
+        shape.color_model,
+    ) == (
+        info.width,
+        info.height,
+        info.components,
+        info.sample_format,
+        info.layout,
+        info.color_model,
+    )
+}
+
+/// Every endpoint agrees with `decode` on every fixture and request:
+/// `decode_shape` and `decode_component_info` describe what it returns, and
+/// `decode_into`, also with the one workspace that every request shares,
+/// writes its samples and nothing else, or refuses without a write. R11's admission had made the endpoints disagree: `decode_into`
+/// refused rendered three-component codestreams without a component
+/// transformation, and `decode_component_info` refused planar component
+/// requests on equal component grids.
+#[test]
+fn full_decode_endpoints_agree_on_owned_baseline_inputs() {
+    let mut served = 0;
+    let mut workspace = Part1DecodeWorkspace::new();
+    for (name, input) in fixtures() {
+        for (label, options) in full_requests(&input) {
+            let place = format!("{name} {label}");
+            let Ok(image) = decode(&input, &options) else {
+                let info = ImageInfo {
+                    width: 1,
+                    height: 1,
+                    components: 1,
+                    sample_format: SampleFormat::U8,
+                    color_model: ColorModel::Unknown,
+                    layout: options.target_layout,
+                };
+                let (written, untouched) =
+                    write_padded(&info, &[(1, 1, SampleFormat::U8)], |target| {
+                        decode_into(&input, target, &options)
+                    });
+                assert!(written.is_err() && untouched, "{place}: refused write");
+                continue;
             };
-            println!(
-                "{{\"endpoint\":{},\"path\":{},\"sha256\":\"{digest}\",\"width\":{},\"height\":{},\"components\":{},\"served\":{served},\"requests\":[{}],\"verdict\":\"{verdict}\",\"differences\":[{}]}}",
-                json_string(endpoint),
-                json_string(&path),
-                size.0,
-                size.1,
-                size.2,
-                forms
-                    .iter()
-                    .map(|form| json_string(form))
-                    .collect::<Vec<_>>()
-                    .join(","),
-                differences
-                    .iter()
-                    .map(|(difference, _)| json_string(difference))
-                    .collect::<Vec<_>>()
-                    .join(","),
-            );
+            served += 1;
+            let shape =
+                decode_shape(&input, &options).unwrap_or_else(|error| panic!("{place}: {error:?}"));
+            assert!(shape_matches(&shape, &image.info), "{place}: {shape:?}");
+            if options.mode == DecodeMode::Components
+                && options.target_layout == ComponentLayout::Planar
+            {
+                assert_eq!(
+                    decode_component_info(&input, &options).as_ref(),
+                    Ok(&image.component_info),
+                    "{place}: descriptors"
+                );
+            }
+            let (written, untouched) = write_padded(&image.info, &planes_of(&image), |target| {
+                decode_into(&input, target, &options)
+            });
+            assert!(untouched, "{place}: bytes outside the written samples");
+            let (reused, untouched) = write_padded(&image.info, &planes_of(&image), |target| {
+                decode_into_with_workspace(&input, target, &options, &mut workspace)
+            });
+            assert!(untouched, "{place}: bytes outside the workspace's samples");
+            assert_eq!(reused, written, "{place}: samples with a workspace");
+            assert_eq!(written, Ok(image.data), "{place}: written samples");
         }
     }
-    assert!(differing.is_empty(), "{differing:?}");
+    assert!(served > 600, "{served}");
+    // The workspace keeps the general path's storage between requests.
+    assert!(workspace.retained_heap_bytes() > 0);
+    assert!(workspace.transform_capacity() > 0);
+}
+
+/// Every partial endpoint agrees with `decode_partial` on every fixture and
+/// request.
+#[test]
+fn partial_decode_endpoints_agree_on_owned_baseline_inputs() {
+    let mut served = 0;
+    for (name, input) in fixtures() {
+        for (label, request) in part_requests(&input) {
+            let place = format!("{name} {label}");
+            let Ok(image) = decode_partial(&input, &request) else {
+                continue;
+            };
+            served += 1;
+            assert_eq!(
+                decode_partial_info(&input, &request).as_ref(),
+                Ok(&image.info),
+                "{place}"
+            );
+            if request.target_layout == ComponentLayout::Planar {
+                assert_eq!(
+                    decode_partial_component_info(&input, &request).as_ref(),
+                    Ok(&image.component_info),
+                    "{place}: descriptors"
+                );
+            }
+            let (written, untouched) = write_padded(&image.info, &planes_of(&image), |target| {
+                decode_partial_into(&input, target, &request)
+            });
+            assert!(untouched, "{place}: bytes outside the written samples");
+            assert_eq!(written, Ok(image.data), "{place}: written samples");
+        }
+    }
+    assert!(served > 500, "{served}");
+}
+
+/// R11 refused an odd image origin at a decomposed resolution. The general
+/// path decodes it, on the full and the partial endpoints alike.
+#[test]
+fn odd_image_origins_decode_on_every_full_request_form() {
+    let (_, input) = fixtures()
+        .into_iter()
+        .find(|(name, _)| name == "origin")
+        .unwrap();
+    let decoder = source_decoder(&input);
+    for layout in LAYOUTS {
+        let options = DecodeOptions::default()
+            .with_mode(DecodeMode::Components)
+            .with_target_layout(layout);
+        let (image, route) = decode_with_route(&input, &options).unwrap();
+        assert_eq!(route, DecodeRoute::GeneralPart1);
+        let request = PartialDecodeOptions::default().with_target_layout(layout);
+        assert_eq!(image.data, decoder.decode(&request).unwrap().data);
+        assert!(decode(&input, &options.with_mode(DecodeMode::Rendered)).is_ok());
+    }
+}
+
+/// The fixture named `name`, whose raw codestream starts with SIZ.
+fn fixture(name: &str) -> Vec<u8> {
+    let (_, input) = fixtures()
+        .into_iter()
+        .find(|(fixture, _)| fixture == name)
+        .unwrap();
+    assert_eq!(input[..4], [0xff, 0x4f, 0xff, 0x51]);
+    input
+}
+
+/// R11 decoded codestreams whose headers contradict Part 1 in ways that do
+/// not change the decode, which the general path then refused. It now admits
+/// them: Part 2 capabilities flagged in SIZ over Part 1 coding, a component
+/// transform flagged in COD for one component, and the reversible component
+/// transform over components of unequal precision.
+#[test]
+fn harmless_header_contradictions_still_decode() {
+    let whole = DecodeOptions::default()
+        .with_mode(DecodeMode::Components)
+        .with_target_layout(ComponentLayout::Planar);
+    let window = PartialDecodeOptions::default()
+        .with_region(Some(Region {
+            x: 9,
+            y: 7,
+            width: 11,
+            height: 6,
+        }))
+        .with_target_layout(ComponentLayout::Planar);
+    let edited = |input: &[u8], at: usize, value: u8| {
+        let mut edited = input.to_vec();
+        assert_ne!(edited[at], value);
+        edited[at] = value;
+        edited
+    };
+    // The high byte of Rsiz.
+    for name in ["grey-u8-l2", "grey-97", "rgb-u16-l2-tiles", "sampled-l1"] {
+        let input = fixture(name);
+        let flagged = edited(&input, 6, 0x80);
+        let expected = decode(&input, &whole);
+        assert!(expected.is_ok(), "{name}");
+        assert_eq!(decode(&flagged, &whole), expected, "{name}");
+        let expected = decode_partial(&input, &window);
+        assert_eq!(decode_partial(&flagged, &window), expected, "{name}");
+    }
+    // The component transform byte of COD.
+    for name in ["grey-u8-l0", "grey-u8-l2", "three-layers"] {
+        let input = fixture(name);
+        let cod = input
+            .windows(2)
+            .position(|pair| pair == [0xff, 0x52])
+            .unwrap();
+        let flagged = edited(&input, cod + 8, 1);
+        let expected = decode(&input, &whole);
+        assert!(expected.is_ok(), "{name}");
+        assert_eq!(decode(&flagged, &whole), expected, "{name}");
+    }
+    // Ssiz of one component declares 6 bits instead of 8: the others keep
+    // their samples, and its own are shifted and clamped to 6 bits.
+    let input = fixture("rgb-u8-l1");
+    let ImageData::Planes(planes) = decode(&input, &whole).unwrap().data else {
+        panic!("a planar request returned interleaved samples");
+    };
+    for narrow in 0..3 {
+        let image = decode(&edited(&input, 42 + 3 * narrow, 5), &whole).unwrap();
+        let mut expected = planes.clone();
+        for sample in &mut expected[narrow] {
+            *sample = (i16::from(*sample) - 128 + 32).clamp(0, 63) as u8;
+        }
+        assert_eq!(image.data, ImageData::Planes(expected), "{narrow}");
+        assert_eq!(
+            image.component_info[narrow].sample_format.bits_per_sample,
+            6
+        );
+    }
+}
+
+/// Every plane of a whole 9-7 decode with sampled components holds the
+/// samples that its descriptor declares, as the whole-image partial request
+/// returns them. R11 returned planes of the image's size there, which its own
+/// descriptors contradicted.
+#[test]
+fn sampled_irreversible_planes_follow_their_descriptors() {
+    use codestream::general_part1_fixture::{SyntheticSpec, encode, synthetic_component};
+    for (sampling, levels) in [
+        (vec![(2, 1)], 1),
+        (vec![(1, 2)], 2),
+        (vec![(1, 1), (2, 2)], 0),
+        (vec![(1, 1), (2, 2), (2, 2)], 3),
+    ] {
+        let mut spec = SyntheticSpec::new(61, 47);
+        spec.decomposition_levels = levels;
+        spec.irreversible = true;
+        spec.sampling.clone_from(&sampling);
+        let components = (0..sampling.len())
+            .map(|index| {
+                let (width, height) = spec.component_dimensions(index);
+                synthetic_component(8, false, width, height, index as u32)
+            })
+            .collect::<Vec<_>>();
+        let input = encode(&spec, &components);
+        let image = decode(
+            &input,
+            &DecodeOptions::default()
+                .with_mode(DecodeMode::Components)
+                .with_target_layout(ComponentLayout::Planar),
+        )
+        .unwrap();
+        let ImageData::Planes(planes) = &image.data else {
+            panic!("a planar request returned interleaved samples");
+        };
+        for ((plane, info), coded) in planes.iter().zip(&image.component_info).zip(&components) {
+            assert_eq!(plane.len(), (info.width * info.height) as usize);
+            assert_eq!(plane.len(), coded.samples.len());
+            let largest = plane
+                .iter()
+                .zip(&coded.samples)
+                .map(|(decoded, coded)| (i64::from(*decoded) - coded).abs())
+                .max();
+            assert!(largest <= Some(2), "{sampling:?}: {largest:?}");
+        }
+        let partial = PartialDecodeOptions::default().with_target_layout(ComponentLayout::Planar);
+        assert_eq!(decode_partial(&input, &partial).unwrap().data, image.data);
+    }
+}
+
+/// The general path counts the work that the owned engine counted for a
+/// component selection, on each fixture where R11 served it.
+#[test]
+fn general_path_counts_the_retired_owned_baseline_work() {
+    // Bits of the planar `component` request in the recorded sets.
+    let component = 1 << 6;
+    let fixtures = fixtures();
+    let mut counted = 0;
+    let mut text = String::new();
+    for (name, input) in &fixtures {
+        if !RECORDED
+            .iter()
+            .any(|(recorded, full, ..)| recorded == name && full & component != 0)
+        {
+            continue;
+        }
+        let request =
+            PartialDecodeOptions::default().with_components(ComponentSelection::Indices(vec![
+                component_count(input) - 1,
+            ]));
+        let (_, work) = source_decoder(input)
+            .decode_with_work(&request, None)
+            .unwrap();
+        counted += 1;
+        text.push_str(&format!("{name} {work:?}\n"));
+    }
+    assert_eq!(
+        (counted, sha256_hex(text.as_bytes()).as_str()),
+        (
+            39,
+            "62807d434bbcb1fce4690d60afe52aa0af662ccc94c5774fc95a2f2636ddd032"
+        )
+    );
 }

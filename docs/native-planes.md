@@ -1,7 +1,7 @@
 # Independent unsigned 8-bit native planes
 
-The existing owned Part 1 decoder reconstructs independent non-MCT planes
-through its general native component route, including two and four components.
+The general Part 1 path reconstructs independent non-MCT planes, including
+those of two and four components.
 The narrower greyscale/RGB baseline classifier is not the complete native
 support boundary. No encoder or codestream-admission expansion is needed for
 these planes.
@@ -45,15 +45,14 @@ Component/tile coding or quantisation overrides, ROI, POC, CRG, packet-header
 relocation, packet length tables, SOP/EPH, explicit precincts and other block
 styles are outside this atomic contract. Existing supported routes outside it
 retain their prior behaviour. The prepared and partial APIs retain their
-existing publication contracts; this change does not promise transactional
-prepared execution. The reusable workspace is unused when full decode takes
-the owned staging adapter.
+existing publication contracts; this contract does not promise transactional
+prepared execution. A component request keeps its coefficient planes and
+scratch in the workspace of `decode_into_with_workspace`.
 
-The fix addresses an observed parallel-route failure: earlier component jobs
-could publish their samples before a later component failed entropy decoding.
-The scalar one-tile route already staged a tile. Choosing owned reconstruction
-for this bounded profile gives the full-image APIs the same publication
-behaviour regardless of the feature configuration.
+The contract addresses an observed parallel-route failure: earlier component
+jobs could publish their samples before a later component failed entropy
+decoding. The general Part 1 path writes into the caller's target only after
+every needed tile has decoded, whatever the feature configuration.
 
 ## Independent fixtures and verification
 

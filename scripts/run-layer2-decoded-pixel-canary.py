@@ -48,9 +48,7 @@ DECODE_ROUTES = frozenset(
     {
         "ht-lossy-full",
         "ht-lossless-native",
-        "owned-baseline",
         "ht-lossy-partial",
-        "part1-selective",
         "general-part1",
         "general-part1-domain-adapter",
     }

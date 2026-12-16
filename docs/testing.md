@@ -681,8 +681,8 @@ decoded pixel payloads are neither persisted nor printed. The route is the
 `DecodeRoute::name` that `emuella_j2k_core::decode_partial_with_route` reports
 for a request the partial decoder serves, or that
 `emuella_j2k_core::decode_with_route` reports for a full decode: one stable
-lowercase name for each bounded route, such as `owned-baseline` or
-`ht-lossy-partial`, `general-part1` for
+lowercase name for each bounded route, such as
+`ht-lossless-native` or `ht-lossy-partial`, `general-part1` for
 the general Part 1 path, and `general-part1-domain-adapter` for the domain
 adapter. The runner refuses a name the
 decoder does not define, and its self-test requires its list to equal the
@@ -1522,9 +1522,7 @@ work counters, with and without the `parallel` feature (#243). Its earlier
 refusals of requests the general path serves are gone (decision 10, additive
 success, with decisions 12 and 13 for layer-limited reversible-MCT and
 damaged multi-tile requests; see
-[retired bounded routes](decoding-profiles.md#retired-bounded-routes)). A
-request that `decode_partial` still reports as `part1-selective` is one of
-R11's region-selected forms, which stay until R11 retires.
+[retired bounded routes](decoding-profiles.md#retired-bounded-routes)).
 
 | Route | Samples | Difference | Cover |
 |---|---|---|---|
@@ -1627,59 +1625,62 @@ cargo test --release -p emuella-j2k-core --lib large_image_tests \
 
 ### Owned baseline route
 
-`crates/emuella-j2k-core/src/owned_baseline_parity_tests.rs` compares R11
-`owned-baseline` with the general path ahead of its retirement. Each of the
-17 profiles that `is_owned_baseline_profile` admits, which the test-only
-`owned_baseline_profiles` names, is reached by an authored fixture: the
-repository's encodes of 8, 14 and 16-bit, one to four-component,
-subsampled, multi-tile, offset-origin, precinct, irreversible and JP2
-inputs, the structure of Part 4 point P0.09 with synthetic samples, and the
-prepared-family fixtures. Every request form that R11 serves is decoded as
-the dispatch does and with R11 removed from the established routes, which
-is the general path's answer: rendered, the whole image, identity, one, two
-and repeated components, layer-limited and all-layers requests, in planar
-and interleaved layouts. The region-selected and reduced forms that the
-selective route reaches through R11's admission are compared with the
-general partial path. The comparison covers samples, `ImageInfo`,
-`decode_shape`, `decode_component_info`, caller-owned writes into padded
-storage, refusals and work counters, and each test asserts every
-difference exactly.
+R11 `owned-baseline` is retired, and the general Part 1 path serves every
+request it served, including its layer-limited form and the region-selected
+form that `decode_partial` reported as `part1-selective`.
+`crates/emuella-j2k-core/src/owned_baseline_parity_tests.rs` holds the digests
+of R11's answers, recorded from the owned engine before its removal, and
+requires the general path to reproduce them. The fixtures reach each of the 17
+profiles R11 admitted: the repository's encodes of 8, 14 and 16-bit, one to
+four-component, subsampled, multi-tile, offset-origin, precinct, irreversible
+and JP2 inputs, the structure of Part 4 point P0.09 with synthetic samples, and
+the prepared-family fixtures. The digests cover samples, `ImageInfo` and
+component descriptors for rendered, whole-image, identity, one, two and
+repeated components, layer-limited and all-layers requests, in planar and
+interleaved layouts, and for the partial forms. Further tests require:
 
-| Endpoint | Samples and `ImageInfo` | Difference | Cover |
-|---|---|---|---|
-| `decode` | equal on every served request | R11 refuses the whole-image and component requests of a single-tile input with an odd image origin, which the general path decodes | decision 10, additive success |
-| `decode_into` | equal | refusals, where the general path serves, of the odd-origin input, of layer-limited reversible-MCT planar requests and of rendered requests outside the owned subset | decision 10, additive success; the MCT refusals are decision 12 |
-| `decode_component_info` | equal where it answers | refuses planar component requests on equal component grids, where the general path describes them | decision 10, additive success |
-| `decode_shape` | equal on every request the general path serves | none | none needed |
-| R11's region-selected form | equal on region, edge, component and layer-limited requests in both layouts | none | none needed |
-| `decode_partial_into` | equal | refusals of layer-limited reversible-MCT regions and of the odd-origin input | decision 12; decision 10, additive success |
-| Work counters | not reported | R11 reports none through `decode`, `decode_into`, the C ABI or Python; the owned engine's diagnostic counters equal the general path's in every field wherever they count, with and without the `parallel` feature | decision 9 |
+- `decode_shape`, `decode_component_info`, `decode_into` and
+  `decode_into_with_workspace`, with one workspace kept across every input, to
+  agree with `decode`, and the partial endpoints with `decode_partial`, with
+  caller-owned writes into padded storage that keep the padding;
+- the work counters that the owned engine reported for component selections;
+- images with an odd origin to decode in every full request form;
+- headers that contradict Part 1 without changing the decode, which R11
+  accepted, to keep decoding; and
+- each plane of a sampled 9/7 image to hold its descriptor's samples, within
+  2 of the coded ones. R11 returned wrong planes there.
 
-One difference on R11's codestreams is not R11's: a one-component region of
-the multi-tile greyscale profile is described as `Grayscale`, where the
-general path gives `Unknown`. This is the description that decision 19 (Q6)
-keeps and the prepared-family parity pins. R11's full decode of the same inputs equals
-the general path's.
+`large_image_tests::owned_baseline_requests_above_64_mi_samples_keep_their_answers`
+covers images above 64 Mi samples in every request form R11 served.
+[Retired bounded routes](decoding-profiles.md#retired-bounded-routes) lists
+every changed outcome.
 
-The realistic-input probe reads the Mansfield and Tok RarePlanes streams and
-the Part 4 profile 0 and profile 1 codestreams from the local approved
-artefact store into memory, writes nothing and prints one JSON line per
-input and endpoint with the input's path, SHA-256 digest, dimensions, the
-request forms R11 serves, the count of answers compared and the verdict:
+Before the deletion, one read-only program, built at the base revision and with
+the change, wrote a digest of every answer of `decode`, `decode_shape`,
+`decode_component_info`, `decode_into`, `decode_into_with_workspace`,
+`decode_partial`, its descriptions and its caller-owned forms on three sets of
+inputs, in memory and in a release build:
 
-```sh
-EMUELLA_OWNED_BASELINE_PROBE_ROOT=<emuella-testdata>/artifacts \
-  cargo test --release -p emuella-j2k-core --lib \
-  owned_baseline_parity_tests::realistic_input_owned_baseline_probe -- --ignored --nocapture
-```
+- The parity fixtures and the Part 4 profile 0 and 1 codestreams, and, from the
+  local approved store, the RarePlanes streams below, the
+  `106_10400100413CDF00` streams in both styles, and the two generated
+  8500×8300 16-bit streams above 64 Mi samples, one with 1024-sample tiles and
+  one with 1024-sample precincts. Every request that the base served returns
+  the same samples, `ImageInfo`, descriptors and caller-owned writes,
+  including the interleaved windows of the precinct stream that the base still
+  served through R11.
+- 77,272 copies of 61 fixtures, raw and in JP2, with changed header and packet
+  bytes.
+- 8,485 authored codestreams with random valid parameters.
 
-On the revision that adds these tests, in a release build with and without
-the `parallel` feature, every answer that R11 serves on these inputs equals
-the general path's in samples, `ImageInfo` and caller-owned writes, and no
-request that R11 serves is refused by either. Each run took under 4 minutes
-with a peak resident set under 1.1 GiB.
+On the last two sets no request that the base served is refused, and samples
+differ only in the sampled 9/7 planes above: on 250 random streams and 13
+changed copies, where the base's own `decode_partial` of the whole image
+returns the new samples of each random stream.
 
-| Inputs | Requests R11 serves, each planar and interleaved | `decode` and `decode_into` |
+The base's whole decodes of the realistic and Part 4 inputs that R11 served:
+
+| Inputs | Requests R11 served, each planar and interleaved | `decode` and `decode_into` |
 |---|---|---|
 | RarePlanes `94_104001000B823500` MS16, styles 0 and 1 (1213×688, 8 components, 16-bit) | whole image, one component, layer-limited | 6 bit-identical |
 | PAN16, styles 0 and 1 (4851×2752, 1 component, 16-bit) | whole image, one component, layer-limited | 6 bit-identical |
@@ -1690,10 +1691,7 @@ with a peak resident set under 1.1 GiB.
 | Part 4 P0.16 (128×128) | rendered, whole image, one component | 6 bit-identical |
 | Part 4 P0.02 (127×126) | whole image and one component, planar only | 2 bit-identical; the diagnostic work counters equal the general path's |
 
-R11 admits no other Part 4 profile 0 or profile 1 codestream. Requests that
-R11 does not serve go to the routes the dispatch already takes. Of these
-inputs, the owned engine's diagnostic counters count only P0.02's whole
-image.
+R11 admitted no other Part 4 profile 0 or profile 1 codestream.
 
 ### General-path HT cleanup kernel
 
@@ -2002,6 +2000,19 @@ revision 25, every count again equals that of the retirement's base revision,
 as listed above, with an unchanged inspection table, and every record keeps
 its route, verdict, peak error and MSE. With `--caller-owned-output`, Class 0
 Profile 0 qualifies 16 of 16 and DS0 Class 0 18 of 18.
+
+R11 `owned-baseline` is retired with its region-selected and layer-limited
+forms, and the general Part 1 path serves every request it served.
+[Owned baseline route](#owned-baseline-route) describes the tests that pin
+its answers. On the full local Layer 2 journey at catalogue `58011c9`, suite
+revision 25, every count again equals that of the retirement's base revision,
+as listed above, with an unchanged inspection table, and every record keeps
+its verdict, peak error and MSE. These points move to `general-part1`, in the
+native and the `--caller-owned-output` runs alike: Class 0 P0.01, P0.02,
+P0.11, P0.12 and P0.16; Class 1 P0.01, P0.02, P0.09, P0.11, P0.12, P0.14
+(components 0 to 2) and P0.16; and Class 1HF `hifi_p1_02` (components 0 to
+2). Annex G JP2 files 1 and 4 move in the rendered run. Every other record
+keeps its route.
 
 ### P0.06 ROI reconstruction
 

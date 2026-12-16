@@ -1,8 +1,8 @@
 use emuella_j2k_codestream as c;
 use emuella_j2k_core::{
     ColorModel, ComponentLayout, EncodeOptions, ImageInfo, ImageView, ImageViewMut, OutputFormat,
-    Part1DecodeWorkspace, PlaneMut, SampleEndian, SampleFormat, TileSize, encode,
-    execute_prepared_part1_decode_into_with_workspace, prepare_part1_decode_from_source,
+    Part1DecodeWorkspace, Part1ExecutionOptions, PlaneMut, SampleEndian, SampleFormat, TileSize,
+    encode, execute_prepared_part1_decode, prepare_part1_decode_from_source,
 };
 
 fn sample(x: u32, y: u32, band: u16, bits: u8) -> u16 {
@@ -106,20 +106,14 @@ fn precision_aware_samples_and_regional_rgb_match_arithmetic_oracle() {
                             info: p.info(),
                             planes: &mut planes,
                         };
-                        let metrics = execute_prepared_part1_decode_into_with_workspace(
+                        let work = execute_prepared_part1_decode(
                             &p,
                             &mut target,
                             &mut workspace,
-                            c::PreparedPart1ExecutionOptions {
-                                instrumentation: c::DecodeInstrumentation::WorkCounters,
-                                ..Default::default()
-                            },
+                            &Part1ExecutionOptions::default().with_collect_work_counters(true),
                         )
                         .unwrap();
-                        assert_eq!(
-                            metrics.caller_output_bytes,
-                            u64::from(width * height) * 2 * components.len() as u64
-                        );
+                        assert!(work.code_blocks_decoded > 0);
                     }
                     for (out, band) in outputs.iter().zip(components) {
                         for row in 0..height {
