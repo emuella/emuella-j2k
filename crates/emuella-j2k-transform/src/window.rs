@@ -10,7 +10,8 @@ use core::mem::size_of;
 
 use super::{
     Irreversible97Edges, Reversible53Edges, TransformBand, TransformError, WaveletTransform,
-    inverse_irreversible_9_7_line, transform_line_inverse_bounded,
+    floor_div2_sum_bounded, floor_div4_sum_plus_two_bounded, inverse_irreversible_9_7_line,
+    transform_line_inverse_bounded,
 };
 
 /// Checked half-open rectangle in one component or subband coordinate grid.
@@ -1764,6 +1765,92 @@ pub fn inverse_irreversible_9_7_window_parallel_with_workers(
     )
 }
 
+/// The vertical pass of [`inverse_reversible_5_3_window`]: synthesises the
+/// rows of `output`, the first of them row `offset` of the signal whose
+/// low-pass rows are `low` and high-pass rows are `high`, each `width`
+/// samples long. It computes whole rows at a time, and every sample as
+/// [`transform_line_inverse_bounded`] computes it from a column. `spare`
+/// holds the low-pass positions just outside `output` that its first and
+/// last rows depend on.
+fn inverse_reversible_5_3_rows(
+    low: &[i32],
+    high: &[i32],
+    width: usize,
+    offset: usize,
+    output: &mut [i32],
+    spare: [&mut Vec<i32>; 2],
+) -> Result<(), TransformError> {
+    if width == 0 || output.is_empty() {
+        return Ok(());
+    }
+    let (low_rows, high_rows) = (low.len() / width, high.len() / width);
+    let rows = output.len() / width;
+    let end = offset
+        .checked_add(rows)
+        .ok_or(TransformError::SizeOverflow)?;
+    if (low_rows != high_rows && low_rows != high_rows + 1) || end > low_rows + high_rows {
+        return Err(TransformError::InvalidWindow);
+    }
+    if high_rows == 0 {
+        // A one-sample signal is its low-pass sample.
+        output.copy_from_slice(low);
+        return Ok(());
+    }
+    let even_row = |row: usize, output: &mut [i32]| {
+        let above = row.saturating_sub(1) * width;
+        let below = row.min(high_rows - 1) * width;
+        for (((output, low), above), below) in output
+            .iter_mut()
+            .zip(&low[row * width..][..width])
+            .zip(&high[above..][..width])
+            .zip(&high[below..][..width])
+        {
+            *output = low.wrapping_sub(floor_div4_sum_plus_two_bounded(*above, *below));
+        }
+    };
+    for row in (offset % 2..rows).step_by(2) {
+        even_row(
+            (offset + row) / 2,
+            &mut output[row * width..(row + 1) * width],
+        );
+    }
+    let [before, after] = spare;
+    if !offset.is_multiple_of(2) {
+        before.resize(width, 0);
+        even_row(offset / 2, before);
+    }
+    // The row after the last odd one, where the signal has it.
+    let after = if end.is_multiple_of(2) && end / 2 < low_rows {
+        after.resize(width, 0);
+        even_row(end / 2, after);
+        Some(&*after)
+    } else {
+        None
+    };
+    for row in (1 - offset % 2..rows).step_by(2) {
+        let (above, rest) = output.split_at_mut(row * width);
+        let (odd, below) = rest.split_at_mut(width);
+        let above = match row {
+            0 => &before[..],
+            _ => &above[(row - 1) * width..],
+        };
+        let below = match (below.get(..width), after) {
+            (Some(below), _) => below,
+            (None, Some(after)) => &after[..],
+            (None, None) => above,
+        };
+        for (((odd, high), above), below) in odd
+            .iter_mut()
+            .zip(&high[(offset + row) / 2 * width..][..width])
+            .zip(above)
+            .zip(below)
+        {
+            *odd = high.wrapping_add(floor_div2_sum_bounded(*above, *below));
+        }
+    }
+    Ok(())
+}
+
 /// Direct scalar reversible 5/3 bounded synthesis.
 pub fn inverse_reversible_5_3_window(
     coefficients: &WindowCoefficientPlane<i32>,
@@ -1947,31 +2034,23 @@ pub fn inverse_reversible_5_3_window(
         {
             return Err(TransformError::InvalidWindow);
         }
-        for x in 0..output_width {
-            workspace.line.resize(line_len, 0);
-            for row in 0..low_rows {
-                workspace.line[row] = workspace.horizontal_low[row * output_width + x];
-            }
-            for row in 0..high_rows {
-                workspace.line[low_rows + row] = workspace.horizontal_high[row * output_width + x];
-            }
-            workspace.line_work.resize(line_len, 0);
-            transform_line_inverse_bounded(
-                &mut workspace.line,
-                low_rows,
-                TransformBand::Low,
-                &mut workspace.line_work,
-            );
-            for row in 0..output_height {
-                workspace.next[row * output_width + x] = workspace.line[output_y_offset + row];
-            }
-            report.work.vertical_values = report
-                .work
-                .vertical_values
-                .saturating_add(output_height as u64);
-            report.work.lifting_updates =
-                report.work.lifting_updates.saturating_add(line_len as u64);
-        }
+        inverse_reversible_5_3_rows(
+            &workspace.horizontal_low,
+            &workspace.horizontal_high,
+            output_width,
+            output_y_offset,
+            &mut workspace.next,
+            [&mut workspace.line, &mut workspace.line_work],
+        )?;
+        let columns = output_width as u64;
+        report.work.vertical_values = report
+            .work
+            .vertical_values
+            .saturating_add(columns.saturating_mul(output_height as u64));
+        report.work.lifting_updates = report
+            .work
+            .lifting_updates
+            .saturating_add(columns.saturating_mul(line_len as u64));
         report.stages.vertical_ns += elapsed_ns(vertical_started);
         report.peak_value_bytes = report.peak_value_bytes.max(peak_value_bytes(workspace));
 
@@ -2214,6 +2293,66 @@ pub fn inverse_irreversible_9_7_window(
     }
     report.work.output_samples = plan.output_region.sample_count();
     Ok(report)
+}
+
+#[cfg(test)]
+mod vertical_row_tests {
+    use super::*;
+
+    /// Every window of every signal up to nine samples long, with values
+    /// whose sums wrap, as the line kernel synthesises each column.
+    #[test]
+    fn rows_match_the_line_kernel_on_every_column() {
+        const WIDTH: usize = 5;
+        let sample = |index: usize| match index % 4 {
+            0 => i32::MAX - index as i32,
+            1 => i32::MIN + index as i32,
+            _ => (index as i32 * 7919) % 613 - 306,
+        };
+        for len in 1..10_usize {
+            let low_rows = len.div_ceil(2);
+            let packed: Vec<i32> = (0..len * WIDTH).map(sample).collect();
+            let mut expected = packed.clone();
+            let mut work = [0; 9];
+            for column in 0..WIDTH {
+                let mut line: Vec<i32> = (0..len).map(|row| packed[row * WIDTH + column]).collect();
+                transform_line_inverse_bounded(&mut line, low_rows, TransformBand::Low, &mut work);
+                for (row, value) in line.into_iter().enumerate() {
+                    expected[row * WIDTH + column] = value;
+                }
+            }
+            let (low, high) = packed.split_at(low_rows * WIDTH);
+            let (mut before, mut after) = (Vec::new(), Vec::new());
+            for start in 0..len {
+                for end in start..=len {
+                    let mut output = alloc::vec![0; (end - start) * WIDTH];
+                    inverse_reversible_5_3_rows(
+                        low,
+                        high,
+                        WIDTH,
+                        start,
+                        &mut output,
+                        [&mut before, &mut after],
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        output,
+                        expected[start * WIDTH..end * WIDTH],
+                        "rows {start} to {end} of {len}"
+                    );
+                }
+            }
+        }
+        let refused = inverse_reversible_5_3_rows(
+            &[0; 3],
+            &[0],
+            1,
+            0,
+            &mut [0; 4],
+            [&mut Vec::new(), &mut Vec::new()],
+        );
+        assert_eq!(refused, Err(TransformError::InvalidWindow));
+    }
 }
 
 #[cfg(all(test, feature = "parallel"))]

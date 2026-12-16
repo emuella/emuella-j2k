@@ -82,9 +82,8 @@ pub const MAX_GENERAL_PART1_TILE_COMPONENTS: u64 = 1 << 22;
 ///
 /// It also bounds, for the tiles decoded at once, the samples of the whole
 /// 32-bit coefficient planes they hold, which so stay at or below 1 GiB. A
-/// windowed synthesis beside such a plane adds at most half of it, or the
-/// samples of one largest code-block where that is more, and releases them
-/// before the next. A tile whose whole planes would exceed this bound holds
+/// windowed synthesis beside such a plane adds at most half of it, or
+/// 512 Ki samples where that is more, and releases them before the next. A tile whose whole planes would exceed this bound holds
 /// only the coefficients its window needs, with the whole code-blocks they
 /// lie in, and a windowed synthesis of those. When any component the
 /// request reconstructs is above 16 bits, every one of them counts twice: a
@@ -4937,8 +4936,8 @@ type WindowSynthesis<T> =
 /// to its own width, and return the synthesis's report. With `held`,
 /// `plane` holds those bands instead of the whole layout. Return `None`,
 /// leaving `plane` unchanged, when the bounded synthesis cannot run: when
-/// its storage would exceed [`window_storage_allowance`] of a whole
-/// `plane`, or cannot be reserved. The caller then synthesises the whole plane. The
+/// its storage would exceed [`window_storage_allowance`] of a whole `plane`,
+/// or cannot be reserved. The caller then synthesises the whole plane. The
 /// storage lives in `storage`, the tile thread's workspace, which the next
 /// windowed tile-component of the same sample type reuses: reversible
 /// (`i32`) and irreversible (`f32`) windows keep separate storage. Each
@@ -5038,24 +5037,33 @@ fn synthesise_window<T: Pooled>(
 }
 
 /// Fraction of a slot's coefficient plane, as a divisor, that window storage
-/// may add beside it.
+/// may add beside it, however large the plane.
 const WINDOW_STORAGE_DIVISOR: usize = 2;
 
+/// Samples up to which window storage may be twice the plane's: half of a
+/// 1024 by 1024 tile-component's. The narrow tile-components at the edges of
+/// a tiled image then synthesise the same windows as the others do, and
+/// windowing adds at most this many samples per thread to one.
+const WINDOW_STORAGE_SMALL_PLANE: usize = 1 << 19;
+
 /// Samples that window storage may always use, however small the plane:
-/// those of one largest code-block. Where half of the plane is
-/// less, a windowed synthesis may add up to this many samples beside the
-/// plane, reused by the next windowed tile-component of the thread, so
-/// windowing adds at most one code-block's samples per thread beyond its
-/// half of the planes.
+/// those of one largest code-block. A windowed synthesis may add up to this
+/// many samples beside a smaller plane, reused by the next windowed
+/// tile-component of the thread.
 const WINDOW_STORAGE_FLOOR: u64 = 1 << 12;
 
 /// The most samples a bounded synthesis may hold beside a coefficient plane
-/// of `plane_samples` samples: half of the plane, or
-/// [`WINDOW_STORAGE_FLOOR`] where that is larger. The whole plane stays
-/// allocated while the window synthesises, so this bounds what windowing adds
-/// to a decode's working set.
+/// of `plane_samples` samples: half of the plane, or twice the plane up to
+/// [`WINDOW_STORAGE_SMALL_PLANE`], or [`WINDOW_STORAGE_FLOOR`], whichever is
+/// largest. The whole plane stays allocated while the window synthesises, so
+/// this bounds what windowing adds to a decode's working set.
 fn window_storage_allowance(plane_samples: usize) -> u64 {
     (plane_samples / WINDOW_STORAGE_DIVISOR)
+        .max(
+            plane_samples
+                .saturating_mul(2)
+                .min(WINDOW_STORAGE_SMALL_PLANE),
+        )
         .try_into()
         .unwrap_or(u64::MAX)
         .max(WINDOW_STORAGE_FLOOR)
@@ -8853,13 +8861,15 @@ mod tests {
     }
 
     /// A tile-component synthesises windowed only when the window's storage
-    /// fits within half of its coefficient plane, or within one largest
-    /// code-block, so a region near the whole tile-component synthesises
-    /// whole, and both return crops of the image-area decode.
+    /// fits within half of its coefficient plane, or within twice a small
+    /// plane, so a region near the whole tile-component synthesises whole,
+    /// and both return crops of the image-area decode.
     #[test]
     fn windowed_synthesis_stays_whole_where_its_storage_exceeds_the_allowance() {
         assert_eq!(window_storage_allowance(0), WINDOW_STORAGE_FLOOR);
-        assert_eq!(window_storage_allowance(80_007), 40_003);
+        assert_eq!(window_storage_allowance(80_007), 160_014);
+        assert_eq!(window_storage_allowance(1 << 20), 1 << 19);
+        assert_eq!(window_storage_allowance((1 << 21) + 7), (1 << 20) + 3);
         let mut spec = SyntheticSpec::new(256, 256);
         spec.decomposition_levels = 3;
         for irreversible in [false, true] {
@@ -8870,7 +8880,8 @@ mod tests {
             let whole = decode_request(&bytes, GeneralPart1Request::default()).unwrap();
             for (region, expected) in [
                 (ReferenceGridRect::new(96, 104, 120, 121).unwrap(), 1),
-                (ReferenceGridRect::new(0, 0, 128, 128).unwrap(), 0),
+                (ReferenceGridRect::new(0, 0, 128, 128).unwrap(), 1),
+                (ReferenceGridRect::new(0, 0, 192, 192).unwrap(), 0),
                 (ReferenceGridRect::new(1, 1, 255, 255).unwrap(), 0),
             ] {
                 let request = GeneralPart1Request {

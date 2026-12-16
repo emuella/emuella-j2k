@@ -12376,22 +12376,25 @@ fn plan_admitted_general_part1_partial<'a>(
     // Only the tiles a region reads bound its reduction. The whole image
     // reads every tile, including those whose selected tile-components hold
     // no sample, and a region that cannot be placed counts every tile and is
-    // refused below as before.
-    let request = codestream::GeneralPart1Request {
-        components: Some(&indices),
-        discard_levels,
-        before_component_transform,
-        region: region.as_ref().ok().copied().filter(|_| !whole_image),
-        ..codestream::GeneralPart1Request::default()
-    };
-    let levels =
-        codestream::general_part1_decomposition_levels(input, &parsed, &admission, request)
-            .map_err(map_codestream_error)?;
-    if discard_levels > levels {
-        return Err(unsupported(
-            UnsupportedFeature::PartialDecodeMode,
-            "a reduction cannot discard more levels than the fewest decomposition levels of the selected tile-components",
-        ));
+    // refused below as before. A full-resolution request discards nothing to
+    // bound.
+    if discard_levels > 0 {
+        let request = codestream::GeneralPart1Request {
+            components: Some(&indices),
+            discard_levels,
+            before_component_transform,
+            region: region.as_ref().ok().copied().filter(|_| !whole_image),
+            ..codestream::GeneralPart1Request::default()
+        };
+        let levels =
+            codestream::general_part1_decomposition_levels(input, &parsed, &admission, request)
+                .map_err(map_codestream_error)?;
+        if discard_levels > levels {
+            return Err(unsupported(
+                UnsupportedFeature::PartialDecodeMode,
+                "a reduction cannot discard more levels than the fewest decomposition levels of the selected tile-components",
+            ));
+        }
     }
     if before_component_transform
         && indices.iter().any(|index| matches!(index, 1 | 2))
