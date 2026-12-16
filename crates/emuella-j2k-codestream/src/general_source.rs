@@ -53,13 +53,15 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
     /// source (A.4.2). Errors are those of the header scan, then those of the
     /// general admission.
     pub fn open(source: S, limits: Part1SourceIndexLimits) -> Result<Self> {
-        Self::open_bounded(source, Some(limits))
+        Self::open_bounded(source, Some(limits), None)
     }
 
-    /// [`Self::open`] without retained-resource ceilings, as a prepared
-    /// request that holds its own decoder reads the headers.
-    pub fn open_unbounded(source: S) -> Result<Self> {
-        Self::open_bounded(source, None)
+    /// [`Self::open`] without retained-resource ceilings, for a decoder that
+    /// serves requests within `region` of the image alone, as a prepared
+    /// request that holds its own decoder does. The PLT segments of the tiles
+    /// outside `region` are passed over: neither read nor checked.
+    pub fn open_for_region(source: S, region: TileRegionRequest) -> Result<Self> {
+        Self::open_bounded(source, None, Some(region))
     }
 
     /// [`Self::open`] for a reusable source index: a source error names the
@@ -84,18 +86,12 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
         Ok(opened)
     }
 
-    fn open_bounded(source: S, limits: Option<Part1SourceIndexLimits>) -> Result<Self> {
-        let scan = scan_part1_source_headers_with_limits(
-            &source,
-            TileRegionRequest {
-                x: 0,
-                y: 0,
-                width: u32::MAX,
-                height: u32::MAX,
-            },
-            limits,
-            true,
-        )?;
+    fn open_bounded(
+        source: S,
+        limits: Option<Part1SourceIndexLimits>,
+        region: Option<TileRegionRequest>,
+    ) -> Result<Self> {
+        let scan = scan_part1_source_headers_with_limits(&source, region, limits, true)?;
         validate_packet_organisation_markers(
             &scan.marker_bytes,
             &scan.codestream,
@@ -507,6 +503,86 @@ mod tests {
                 payload_ranges(&parsed, tiles[0].tile_index),
                 "{x}, {y}"
             );
+        }
+    }
+
+    /// A source opened for a region passes over the PLT segments of the
+    /// tiles outside it: they are neither read nor checked, while those of
+    /// the region's tiles are both, and the region decodes the same samples.
+    #[test]
+    fn a_source_opened_for_a_region_skips_the_packet_lengths_of_other_tiles() {
+        let mut spec = spec(48, 48);
+        spec.packet_lengths = SyntheticPacketLengths::Plt;
+        let bytes = codestream_bytes(&spec, 1);
+        let parsed = parse(&bytes).unwrap();
+        let region = TileRegionRequest {
+            x: 20,
+            y: 20,
+            width: 5,
+            height: 5,
+        };
+        // The data of the PLT segment in the tile-part of `tile`.
+        let packet_lengths = |tile: u16| {
+            let start = parsed
+                .tiles
+                .iter()
+                .find(|part| part.tile_index == tile)
+                .unwrap()
+                .payload_offset
+                .unwrap();
+            let segment = parsed
+                .markers
+                .iter()
+                .rfind(|segment| segment.marker == Marker::Plt && segment.offset < start)
+                .unwrap();
+            segment.data_offset as u64..(segment.data_offset + segment.data_len) as u64
+        };
+        let image = parsed.siz.image_reference_rect().unwrap();
+        let request = GeneralPart1Request {
+            region: Some(ReferenceGridRect::from_image_relative(image, 20, 20, 5, 5).unwrap()),
+            ..GeneralPart1Request::default()
+        };
+        let decode = |source: &GeneralPart1Source<RecordingSource<'_>>| {
+            source
+                .decode(request, GeneralPart1Control::default())
+                .unwrap()
+        };
+        let whole =
+            GeneralPart1Source::open(RecordingSource::new(&bytes), Default::default()).unwrap();
+        let opened =
+            GeneralPart1Source::open_for_region(RecordingSource::new(&bytes), region).unwrap();
+        assert_eq!(decode(&opened), decode(&whole));
+        assert_eq!(
+            opened.request_tiles(request).unwrap(),
+            whole.request_tiles(request).unwrap()
+        );
+        // Tile 4, the middle of nine, holds the region.
+        let count = |source: &GeneralPart1Source<RecordingSource<'_>>| {
+            source
+                .codestream()
+                .markers
+                .iter()
+                .filter(|segment| segment.marker == Marker::Plt)
+                .count()
+        };
+        assert_eq!((count(&whole), count(&opened)), (9, 1));
+
+        // A damaged segment of a tile outside the region is not seen; one
+        // of the region's tile is.
+        for (tile, seen) in [(0, false), (8, false), (4, true)] {
+            let mut damaged = bytes.clone();
+            let data = packet_lengths(tile);
+            damaged[data.end as usize - 1] |= 0x80;
+            let opened = |region: Option<TileRegionRequest>| {
+                let source = source::SliceSource::new(&damaged);
+                match region {
+                    Some(region) => GeneralPart1Source::open_for_region(source, region),
+                    None => GeneralPart1Source::open(source, Default::default()),
+                }
+                .and_then(|source| source.decode(request, GeneralPart1Control::default()))
+            };
+            assert!(opened(None).is_err(), "tile {tile}");
+            assert_eq!(opened(Some(region)).is_err(), seen, "tile {tile}");
         }
     }
 

@@ -1787,7 +1787,7 @@ mod htj2k_reduced_component_tests {
         rejected.push(late);
         let mut oversized = input.clone();
         for offset in [siz + 6, siz + 10, siz + 22, siz + 26] {
-            oversized[offset..offset + 4].copy_from_slice(&32768_u32.to_be_bytes());
+            oversized[offset..offset + 4].copy_from_slice(&(1_u32 << 21).to_be_bytes());
         }
         rejected.push(oversized);
         // Uniform SIZ presentation makes a valid JPH shell possible; it does
@@ -1966,7 +1966,7 @@ mod htj2k_reduced_component_tests {
         rejected_inputs.push(late);
         let mut oversized = input.clone();
         for offset in [siz + 6, siz + 10, siz + 22, siz + 26] {
-            oversized[offset..offset + 4].copy_from_slice(&32768_u32.to_be_bytes());
+            oversized[offset..offset + 4].copy_from_slice(&262_144_u32.to_be_bytes());
         }
         rejected_inputs.push(oversized);
         for bytes in
@@ -2131,7 +2131,7 @@ mod htj2k_reduced_component_tests {
         rejected.push(late);
         let mut oversized = input.clone();
         for offset in [siz + 6, siz + 10, siz + 22, siz + 26] {
-            oversized[offset..offset + 4].copy_from_slice(&32768_u32.to_be_bytes());
+            oversized[offset..offset + 4].copy_from_slice(&262_144_u32.to_be_bytes());
         }
         rejected.push(oversized);
         // A valid JPH wrapper does not grant a raw-only partial route; the
@@ -2327,7 +2327,7 @@ mod htj2k_reduced_component_tests {
         let mut huge = input.clone();
         let siz = at(codestream::Marker::Siz);
         for offset in [siz + 6, siz + 10, siz + 22, siz + 26] {
-            huge[offset..offset + 4].copy_from_slice(&32768_u32.to_be_bytes());
+            huge[offset..offset + 4].copy_from_slice(&262_144_u32.to_be_bytes());
         }
         rejected.push(huge);
         let mut jph = Vec::new();
@@ -2800,7 +2800,7 @@ mod htj2k_reduced_component_tests {
     #[test]
     fn oversized_reduced_geometry_fails_before_metadata_packet_state_or_allocation() {
         let input =
-            codestream::encode_htj2k_reduced_component_empty_packet_test_fixture(32_768, 32_768)
+            codestream::encode_htj2k_reduced_component_empty_packet_test_fixture(262_144, 262_144)
                 .unwrap();
         assert!(input.len() < 1024);
         let options = options();
@@ -8253,6 +8253,20 @@ enum GeneralPart1Inspection {
 }
 
 impl GeneralPart1Inspection {
+    /// The inspection as a whole-image decode sees it: a codestream with a
+    /// component above 64 Mi samples is refused there, since the general
+    /// admission leaves the bound of a decode to its request.
+    fn for_whole_image(self) -> Self {
+        match self {
+            Self::Admitted(admitted) | Self::Unpresentable(admitted)
+                if !codestream::general_part1_components_are_bounded(&admitted.0.siz) =>
+            {
+                Self::Refused
+            }
+            inspection => inspection,
+        }
+    }
+
     /// The admitted codestream and its admission, admitting `codestream_bytes`
     /// here only when inspection did not.
     fn into_admitted(
@@ -8270,15 +8284,31 @@ impl GeneralPart1Inspection {
         }
     }
 
-    /// Whether the general admission accepts the codestream, admitting
-    /// `codestream_bytes` here only when inspection did not.
-    fn admits(&self, codestream_bytes: &[u8]) -> Result<bool> {
+    /// [`Self::into_admitted`] for a whole-image decode (see
+    /// [`Self::for_whole_image`]).
+    fn into_admitted_whole_image(
+        self,
+        codestream_bytes: &[u8],
+    ) -> Result<Option<(codestream::Codestream, codestream::GeneralPart1Admission)>> {
+        Ok(self
+            .into_admitted(codestream_bytes)?
+            .filter(|(parsed, _)| codestream::general_part1_components_are_bounded(&parsed.siz)))
+    }
+
+    /// Whether the general path decodes the codestream's whole image,
+    /// admitting `codestream_bytes` here only when inspection did not.
+    fn admits_whole_image(&self, codestream_bytes: &[u8]) -> Result<bool> {
         match self {
-            Self::Admitted(_) | Self::Unpresentable(_) => Ok(true),
+            Self::Admitted(admitted) | Self::Unpresentable(admitted) => Ok(
+                codestream::general_part1_components_are_bounded(&admitted.0.siz),
+            ),
             Self::Refused => Ok(false),
             Self::NotAttempted => {
                 let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-                Ok(admit_general_part1_codestream(codestream_bytes, &parsed).is_some())
+                Ok(
+                    codestream::general_part1_components_are_bounded(&parsed.siz)
+                        && admit_general_part1_codestream(codestream_bytes, &parsed).is_some(),
+                )
             }
         }
     }
@@ -8652,7 +8682,8 @@ fn inspect_full_decode_request_with(
     }
     validate_max_quality_layers(options.mode, options.max_quality_layers)?;
 
-    let (metadata, mut general) = inspect_with_general_part1(input, &InspectOptions::default())?;
+    let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
+    let mut general = general.for_whole_image();
     let mut layer_limit = false;
     if let Err(refusal) = validate_max_quality_layer_profile(input, &metadata, options) {
         if !general_layer_limit {
@@ -8697,6 +8728,7 @@ fn general_part1_layer_limit(
                 Some(admission) => GeneralPart1Inspection::Admitted(Box::new((parsed, admission))),
                 None => GeneralPart1Inspection::Refused,
             }
+            .for_whole_image()
         }
         general => general,
     };
@@ -8820,43 +8852,10 @@ fn decode_general_part1_into(
     general: &mut GeneralPart1Inspection,
     target: &mut ImageViewMut<'_>,
 ) -> Result<bool> {
-    let Some(full) = GeneralPart1Full::resolve(input, metadata, options, general)? else {
-        return Ok(false);
-    };
-    // The owned decode describes its components after decoding; a
-    // description that fails here leaves the request to that decode, so
-    // that its errors keep their order.
-    if let Ok(component_info) =
-        part1_component_info(full.codestream_bytes, &options.requested_components, None)
-        && decode_general_part1_rows(
-            target,
-            &component_info,
-            component_decode_color_model(
-                &options.requested_components,
-                u16::try_from(component_info.len()).unwrap_or(u16::MAX),
-            ),
-            |rows| {
-                codestream::decode_general_part1_controlled_into(
-                    full.codestream_bytes,
-                    &full.parsed,
-                    &full.admission,
-                    full.request(options),
-                    general_part1_control(&options.limits, None),
-                    rows,
-                )
-            },
-        )?
-        .is_some()
-    {
-        return Ok(true);
+    match GeneralPart1Full::resolve(input, metadata, options, general)? {
+        Some(full) => full.decode_into(options, target),
+        None => Ok(false),
     }
-    let decoded = full.decode(options)?;
-    if matches!(target, ImageViewMut::Planar { .. }) {
-        copy_native_component_image_into_target(&decoded, target)?;
-    } else {
-        copy_image_into_target(&decoded, target)?;
-    }
-    Ok(true)
 }
 
 /// A full-image general Part 1 component request: its codestream, the parse
@@ -8870,12 +8869,24 @@ struct GeneralPart1Full<'a> {
 
 impl<'a> GeneralPart1Full<'a> {
     /// The request of `options`, or `None` when the general path does not
-    /// serve it.
+    /// serve it or a component is above 64 Mi samples.
     fn resolve(
         input: &'a [u8],
         metadata: &Metadata,
         options: &DecodeOptions,
         general: &mut GeneralPart1Inspection,
+    ) -> Result<Option<Self>> {
+        Self::resolve_with(input, metadata, options, general, true)
+    }
+
+    /// [`Self::resolve`], with the cap of 64 Mi samples per component only
+    /// when `capped`. Either way the request returns at most 256 Mi samples.
+    fn resolve_with(
+        input: &'a [u8],
+        metadata: &Metadata,
+        options: &DecodeOptions,
+        general: &mut GeneralPart1Inspection,
+        capped: bool,
     ) -> Result<Option<Self>> {
         if options.mode != DecodeMode::Components {
             return Ok(None);
@@ -8886,7 +8897,12 @@ impl<'a> GeneralPart1Full<'a> {
         // Inspection, which every decode runs first, usually resolved the
         // admission already; the decode then reuses its parse and admission.
         let general = core::mem::replace(general, GeneralPart1Inspection::NotAttempted);
-        let Some((parsed, admission)) = general.into_admitted(codestream_bytes)? else {
+        let admitted = if capped {
+            general.into_admitted_whole_image(codestream_bytes)?
+        } else {
+            general.into_admitted(codestream_bytes)?
+        };
+        let Some((parsed, admission)) = admitted else {
             return Ok(None);
         };
         let indices =
@@ -8905,6 +8921,44 @@ impl<'a> GeneralPart1Full<'a> {
             max_layers: options.max_quality_layers,
             ..codestream::GeneralPart1Request::default()
         }
+    }
+
+    /// [`decode_general_part1_into`] for this request.
+    fn decode_into(&self, options: &DecodeOptions, target: &mut ImageViewMut<'_>) -> Result<bool> {
+        // The owned decode describes its components after decoding; a
+        // description that fails here leaves the request to that decode, so
+        // that its errors keep their order.
+        if let Ok(component_info) =
+            part1_component_info(self.codestream_bytes, &options.requested_components, None)
+            && decode_general_part1_rows(
+                target,
+                &component_info,
+                component_decode_color_model(
+                    &options.requested_components,
+                    u16::try_from(component_info.len()).unwrap_or(u16::MAX),
+                ),
+                |rows| {
+                    codestream::decode_general_part1_controlled_into(
+                        self.codestream_bytes,
+                        &self.parsed,
+                        &self.admission,
+                        self.request(options),
+                        general_part1_control(&options.limits, None),
+                        rows,
+                    )
+                },
+            )?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        let decoded = self.decode(options)?;
+        if matches!(target, ImageViewMut::Planar { .. }) {
+            copy_native_component_image_into_target(&decoded, target)?;
+        } else {
+            copy_image_into_target(&decoded, target)?;
+        }
+        Ok(true)
     }
 
     /// The owned image of the request.
@@ -9082,7 +9136,7 @@ fn general_part1_component_decode_is_available(
         return Ok(false);
     }
     match general_part1_codestream(input, metadata, general)? {
-        Some(codestream_bytes) => general.admits(codestream_bytes),
+        Some(codestream_bytes) => general.admits_whole_image(codestream_bytes),
         None => Ok(false),
     }
 }
@@ -9321,7 +9375,8 @@ fn htj2k_component_request_fallback(
         return Ok(None);
     }
     let admitted =
-        general_part1_after_refusal(input, metadata, GeneralPart1Inspection::NotAttempted)?;
+        general_part1_after_refusal(input, metadata, GeneralPart1Inspection::NotAttempted)?
+            .for_whole_image();
     Ok(matches!(admitted, GeneralPart1Inspection::Admitted(_)).then_some(admitted))
 }
 
@@ -9392,6 +9447,7 @@ pub fn decode_htj2k_with_workspace(
         });
     }
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
+    let general = general.for_whole_image();
     enforce_decode_limits(input, &metadata, options)?;
     match decode_native_htj2k_with_workspace(input, &metadata, options, &general, workspace) {
         Err(refusal) => {
@@ -10505,6 +10561,17 @@ fn native_decode_unsupported(metadata: &Metadata, options: &DecodeOptions) -> J2
         },
         _ => UnsupportedFeature::InputFormat,
     };
+    // The general Part 1 path admits images of any size, so that their
+    // windows decode, and inspection reports them as supported.
+    if metadata.image.as_ref().is_some_and(|image| {
+        u64::from(image.width) * u64::from(image.height)
+            > codestream::MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES
+    }) {
+        return unsupported(
+            feature,
+            "the general Part 1 path decodes a whole image of at most 64 Mi samples per component; request a region, tile or reduced resolution of a larger one",
+        );
+    }
     unsupported(
         feature,
         "native decode coverage is limited to structurally admitted algorithmic Part 1 and HTJ2K profiles; unsupported inputs are not routed to a third-party codec",
@@ -11242,10 +11309,19 @@ pub fn decode_into_with_workspace(
     }
     // The planar component requests that the retired direct selective route
     // served decode on the general Part 1 path.
-    if direct_component_request_takes_general_path(input, &metadata, target, &owned_options)?
-        && decode_general_part1_into(input, &metadata, &owned_options, &mut general, target)?
-    {
-        return Ok(());
+    if direct_component_request_takes_general_path(input, &metadata, target, &owned_options)? {
+        // Inspection refuses a component above 64 Mi samples, which that
+        // route wrote whole; its admission runs again here.
+        let mut direct = match &general {
+            GeneralPart1Inspection::Refused => GeneralPart1Inspection::NotAttempted,
+            _ => core::mem::replace(&mut general, GeneralPart1Inspection::NotAttempted),
+        };
+        if let Some(full) =
+            GeneralPart1Full::resolve_with(input, &metadata, &owned_options, &mut direct, false)?
+            && full.decode_into(&owned_options, target)?
+        {
+            return Ok(());
+        }
     }
     #[cfg(feature = "std")]
     let start: DecodeStart = None;
@@ -12150,6 +12226,13 @@ impl GeneralPart1Partial<'_> {
             region: self.region,
         }
     }
+
+    /// Refuse a request beyond the general path's decoded-sample bound, so
+    /// that preparing one fails before its caller allocates the output.
+    fn check_bounds(&self) -> Result<()> {
+        codestream::check_general_part1_request(&self.codestream, &self.admission, self.request())
+            .map_err(map_codestream_error)
+    }
 }
 
 /// The full-resolution image-relative area a general Part 1 request decodes,
@@ -12377,7 +12460,7 @@ fn plan_admitted_general_part1_partial<'a>(
         component_decode_color_model(&options.components, count),
         options.target_layout,
     )?;
-    Ok(GeneralPart1Partial {
+    let plan = GeneralPart1Partial {
         codestream: parsed,
         admission,
         indices,
@@ -12387,7 +12470,13 @@ fn plan_admitted_general_part1_partial<'a>(
         region: (!whole_image).then_some(region),
         info,
         component_info,
-    })
+    };
+    // On an image that no whole-image decode admits, a description is refused
+    // like the decode it describes.
+    if !codestream::general_part1_components_are_bounded(&plan.codestream.siz) {
+        plan.check_bounds()?;
+    }
+    Ok(plan)
 }
 
 /// Serve a partial request through the general Part 1 path, or `None` when
@@ -13623,6 +13712,7 @@ pub fn prepare_part1_decode<'a>(
             "prepared Part 1 decode requires a request that the general Part 1 path serves",
         )
     })?;
+    general.plan.check_bounds()?;
     Ok(PreparedPart1Decode {
         info,
         component_info: general.plan.component_info.clone(),
@@ -13866,8 +13956,8 @@ pub fn prepare_part1_decode_from_source<'a>(
     source: &'a dyn codestream::source::CodestreamSource,
     request: codestream::Part1ComponentDecodeRequest<'_>,
 ) -> Result<PreparedPart1Decode<'a>> {
-    let general =
-        codestream::GeneralPart1Source::open_unbounded(source).map_err(map_codestream_error)?;
+    let general = codestream::GeneralPart1Source::open_for_region(source, request.region)
+        .map_err(map_codestream_error)?;
     prepare_general_part1_request(PreparedPart1Decoder::Owned(Box::new(general)), request)
 }
 
@@ -14261,6 +14351,7 @@ fn prepare_general_part1_request<'a>(
                 message: "a source-backed Part 1 request was prepared without a source".into(),
             })?;
         let plan = source.plan_request(&options)?;
+        plan.check_bounds()?;
         (plan.info, plan.component_info)
     };
     info.color_model = ColorModel::Unknown;
@@ -23827,6 +23918,8 @@ mod ht_route_parity_tests;
 mod ht_window_tests;
 #[cfg(all(test, feature = "std"))]
 mod htj2k_workspace_fallback_tests;
+#[cfg(all(test, feature = "std"))]
+mod large_image_tests;
 #[cfg(all(test, feature = "std"))]
 mod owned_baseline_parity_tests;
 #[cfg(all(test, feature = "std"))]

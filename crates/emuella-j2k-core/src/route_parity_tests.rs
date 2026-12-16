@@ -3564,7 +3564,7 @@ fn retired_part1_reduced_component_mutations_keep_their_answers() {
                 }
             }),
             same(
-                r#"Unsupported { feature: MarkerSegment, detail: "the general Part 1 path decodes 1 to 64 Mi samples per component" }"#,
+                r#"Unsupported { feature: MarkerSegment, detail: "the general Part 1 path is bounded to 256 Mi decoded samples per request" }"#,
             ),
         ),
         (

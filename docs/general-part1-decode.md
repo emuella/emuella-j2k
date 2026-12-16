@@ -359,15 +359,32 @@ naming `plane.sample_format` when a selected component differs.
 
 ## Limits
 
-- Each component plane is bounded to 64 Mi samples, as for profile routes.
-- One request is bounded to 256 Mi decoded samples across the components it
-  must reconstruct, which keeps the 32-bit coefficient planes at or below
-  1 GiB. A tile-component's plane spans its retained resolution, so a
-  reduced request holds no coefficient of the resolutions it discards. A windowed synthesis, below, adds at most half of that, plus
-  one code-block's samples per thread.
-  When any of those components is above 16 bits, every one counts twice,
-  since a tile with a wide 9-7 component reconstructs all of its 9-7
-  components in `f64`.
+- One request is bounded to 256 Mi decoded samples: those of its window, at
+  its resolution, of each component it must reconstruct, whatever the size of
+  the image. When any of those components is above 16 bits, every one counts
+  twice, since a tile with a wide 9-7 component reconstructs all of its 9-7
+  components in `f64`. On an image with a component above 64 Mi samples,
+  every component counts the window's size on the reference grid, as the
+  retired selective routes counted it. The request is refused before packet
+  data is read or sample storage is allocated, and a prepared item when it is
+  prepared. `DecodeLimits` lowers the bound.
+- A whole-image decode is bounded in addition to components of 64 Mi samples,
+  as for profile routes. This holds for `decode`, and for `decode_into` and
+  `decode_into_with_workspace` unless the planar component write that the
+  retired direct route served takes the request; that write has only the
+  256 Mi bound. A request with a region or a tile, and `decode_partial`
+  without either, has no bound on the component.
+- A tile-component's coefficient plane spans its retained resolution, so a
+  reduced request holds no coefficient of the resolutions it discards. The
+  tiles decoded at once are limited so that their whole planes stay within
+  256 Mi samples, which keeps the 32-bit planes at or below 1 GiB. A windowed
+  synthesis, below, adds at most half of a whole plane, plus one code-block's
+  samples per thread. A windowed tile-component holds, in place of its
+  whole plane, one rectangle of each band that the window's output depends
+  on, extended to whole code-blocks, when its plane is above 4 Mi samples or
+  the whole planes of its tile exceed 256 Mi samples. In the second case the
+  whole plane is never held: a decode that can only synthesise whole, such as
+  that of a reversible component above 16 bits, is refused.
 - Admission is bounded to 4 Mi tile-components, counting those with no
   samples, which the sample bounds do not reach.
 - Code-block magnitude bit-planes are bounded by the classic Tier-1 store and
@@ -524,6 +541,7 @@ naming `plane.sample_format` when a selected component differs.
 | P3.4 (route consolidation) | HT cleanup passes decoded by the native cleanup kernel where its result is certainly the project-authored pass's, which decodes the rest; outputs and refusals unchanged |
 | P3.3 (route consolidation) | Caller-owned output written straight from each tile's samples into the caller's rows once every needed tile has decoded, without an owned image or a second copy; kept window storage bounded, for each sample type, by the largest window synthesised |
 | P4.6 (route consolidation) | The prepared Part 1 family decoded on this path: the selective partial and discard forms, the planar whole-image `decode_into`, the prepared items and the C ABI decoders, with their public items kept; the bounded sYCC rendered partial renders a window of this path's decode; windowed synthesis applies while window storage is at most half of the plane |
+| P4.9 (route consolidation) | Requests bounded by the window they decode, with a window's bands held in place of a large tile-component's whole plane, so that windows, reductions and prepared requests on images with components above 64 Mi samples decode on this path within the retired prepared family's bounds |
 
 These stages are the component path. Rendered output, including JP2 and JPH
 presentation of HTJ2K codestreams, comes from the

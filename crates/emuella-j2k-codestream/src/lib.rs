@@ -74,11 +74,12 @@ pub use general_part1::{
     GeneralPart1Rows, GeneralPart1Storage, GeneralPart1Target, GeneralPart1Work,
     GeneralPart1Written, MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES,
     MAX_GENERAL_PART1_TILE_COMPONENTS, admit_general_part1, admit_general_part1_codestream,
-    decode_general_part1, decode_general_part1_controlled, decode_general_part1_controlled_into,
-    decode_general_part1_controlled_with_work, decode_general_part1_planned,
-    decode_general_part1_request, general_part1_decomposition_levels, general_part1_request_tiles,
-    is_general_part1_codestream, is_general_part1_profile, plan_general_part1_codestream,
-    signals_component_transform, tile_regions,
+    check_general_part1_request, decode_general_part1, decode_general_part1_controlled,
+    decode_general_part1_controlled_into, decode_general_part1_controlled_with_work,
+    decode_general_part1_planned, decode_general_part1_request,
+    general_part1_components_are_bounded, general_part1_decomposition_levels,
+    general_part1_request_tiles, is_general_part1_codestream, is_general_part1_profile,
+    plan_general_part1_codestream, signals_component_transform, tile_regions,
 };
 pub use general_source::GeneralPart1Source;
 #[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
@@ -151,7 +152,8 @@ pub use scalable_lossless::{
 };
 
 const MAX_NATIVE_PART1_PROFILE_COMPONENT_SAMPLES: u64 = 16 * 1024 * 1024;
-const MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES: u64 = 64 * 1024 * 1024;
+/// The most samples one component may hold in a whole-image native decode.
+pub const MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES: u64 = 64 * 1024 * 1024;
 const MAX_NATIVE_PART1_TOTAL_DECODE_SAMPLES: u64 = 256 * 1024 * 1024;
 #[cfg(feature = "std")]
 const MAX_HTJ2K_REDUCED_COMPONENT_SAMPLES: u64 = MAX_NATIVE_PART1_PROFILE_COMPONENT_SAMPLES;
@@ -7864,31 +7866,21 @@ impl<S: source::CodestreamSource> Part1SourceIndex<S> {
 
     /// Validate and index with explicit retained header and metadata ceilings.
     pub fn new_with_limits(source: S, limits: Part1SourceIndexLimits) -> Result<Self> {
-        let scan = scan_part1_source_headers_with_limits(
-            &source,
-            TileRegionRequest {
-                x: 0,
-                y: 0,
-                width: u32::MAX,
-                height: u32::MAX,
-            },
-            Some(limits),
-            false,
-        )
-        .map_err(|error| match error {
-            CodestreamError::Source {
-                offset,
-                requested,
-                available,
-                message,
-            } => CodestreamError::Source {
-                offset,
-                requested,
-                available,
-                message: format!("source header index: {message}"),
-            },
-            error => error,
-        })?;
+        let scan = scan_part1_source_headers_with_limits(&source, None, Some(limits), false)
+            .map_err(|error| match error {
+                CodestreamError::Source {
+                    offset,
+                    requested,
+                    available,
+                    message,
+                } => CodestreamError::Source {
+                    offset,
+                    requested,
+                    available,
+                    message: format!("source header index: {message}"),
+                },
+                error => error,
+            })?;
         // Inspection rejects HT here without making a packet support claim.
         inspect_part1_source_codestream(&scan.codestream)?;
         let mut main = scan.codestream;
@@ -8285,7 +8277,7 @@ fn scan_part1_source_headers(
     source: &dyn source::CodestreamSource,
     selected_region: TileRegionRequest,
 ) -> Result<SourceHeaderScan> {
-    scan_part1_source_headers_with_limits(source, selected_region, None, false)
+    scan_part1_source_headers_with_limits(source, Some(selected_region), None, false)
 }
 
 /// Explicit retained-resource ceilings for a reusable Part 1 source index.
@@ -8353,13 +8345,18 @@ fn source_index_limit_error() -> CodestreamError {
 /// Read the main header and the selected tile-part headers of a source once,
 /// into compact marker bytes and a codestream whose marker offsets index them.
 ///
-/// `general` scans for the general Part 1 path: it keeps every main and
-/// tile-part header marker at any image or tile origin, and admits a final
-/// tile-part whose Psot is zero by running it to the EOC that ends the source
-/// (ISO/IEC 15444-1 A.4.2). The general admission then judges the markers.
+/// `selected_region` selects the tiles that meet it, or every tile when it is
+/// `None`.
+///
+/// `general` scans for the general Part 1 path: it keeps the header markers
+/// of the main header and of every tile-part, selected or not, at any image
+/// or tile origin, and admits a final tile-part whose Psot is zero by running
+/// it to the EOC that ends the source (ISO/IEC 15444-1 A.4.2). The general
+/// admission then judges the markers. It passes over the PLT segments of
+/// tiles that are not selected, whose packets no request of this scan reads.
 fn scan_part1_source_headers_with_limits(
     source: &dyn source::CodestreamSource,
-    selected_region: TileRegionRequest,
+    selected_region: Option<TileRegionRequest>,
     limits: Option<Part1SourceIndexLimits>,
     general: bool,
 ) -> Result<SourceHeaderScan> {
@@ -8530,7 +8527,7 @@ fn scan_part1_source_headers_with_limits(
     let tile_rects = tile_rects_for_siz(&siz)?;
     let mut selected_tiles = alloc::vec![false; tile_rects.len()];
     for tile in &tile_rects {
-        if tile_intersects_region(*tile, selected_region) {
+        if selected_region.is_none_or(|region| tile_intersects_region(*tile, region)) {
             *selected_tiles
                 .get_mut(usize::from(tile.tile_index))
                 .ok_or(CodestreamError::SizeOverflow)? = true;
@@ -8632,13 +8629,14 @@ fn scan_part1_source_headers_with_limits(
             .copied()
             .unwrap_or(false);
         let retained_payload_len;
-        if selected {
+        if selected || general {
             let selected_marker_start = markers.len();
             let (selected_tile, span) = scan_selected_source_tile_part_header(
                 source,
                 next_source_offset,
+                &sot_bytes,
                 psot,
-                tile.tile_part_length,
+                selected,
                 &mut marker_bytes,
                 &mut markers,
                 limits,
@@ -8803,21 +8801,45 @@ fn scan_part1_source_headers_with_limits(
     })
 }
 
+/// Read the header of the tile-part at `sot_source_offset`, whose SOT segment
+/// is `sot`, up to its SOD marker. Its PLT segments are passed over unless
+/// `packet_lengths` is set.
+#[allow(clippy::too_many_arguments)]
 fn scan_selected_source_tile_part_header(
     source: &dyn source::CodestreamSource,
     sot_source_offset: u64,
+    sot: &[u8; 12],
     tile_part_len: u64,
-    psot: Option<u32>,
+    packet_lengths: bool,
     marker_bytes: &mut Vec<u8>,
     markers: &mut Vec<MarkerSegment>,
     limits: Option<Part1SourceIndexLimits>,
 ) -> Result<(TilePartState, SourcePayloadSpan)> {
     const TILE_HEADER_WINDOW_BYTES: usize = 2;
-    let mut cursor =
-        source::BufferedSourceCursor::new(source, sot_source_offset, TILE_HEADER_WINDOW_BYTES)?;
-    let mut parsed_tile: Option<TilePartState> = None;
+    if let Some(limits) = limits {
+        limits.check(
+            marker_bytes.len().saturating_add(sot.len()),
+            markers.len() + 1,
+            0,
+        )?;
+    }
+    let sot_offset = marker_bytes.len();
+    marker_bytes.extend_from_slice(sot);
+    markers.push(MarkerSegment {
+        marker: Marker::Sot,
+        offset: sot_offset,
+        data_offset: sot_offset + 4,
+        data_len: sot.len() - 4,
+    });
+    let mut tile = parse_sot(&sot[4..], sot_offset)?;
+    let mut cursor = source::BufferedSourceCursor::new(
+        source,
+        sot_source_offset
+            .checked_add(sot.len() as u64)
+            .ok_or(CodestreamError::SizeOverflow)?,
+        TILE_HEADER_WINDOW_BYTES,
+    )?;
     loop {
-        let marker_source_offset = cursor.position();
         if let Some(limits) = limits {
             limits.check(marker_bytes.len().saturating_add(4), markers.len() + 1, 0)?;
         }
@@ -8854,7 +8876,6 @@ fn scan_selected_source_tile_part_header(
                     "SOT Psot ends before the selected SOD payload",
                 )
             })?;
-            let mut tile = parsed_tile.ok_or(CodestreamError::SizeOverflow)?;
             tile.payload_offset = Some(marker_bytes.len());
             tile.payload_len =
                 Some(usize::try_from(payload_len).map_err(|_| CodestreamError::SizeOverflow)?);
@@ -8879,8 +8900,18 @@ fn scan_selected_source_tile_part_header(
                 "tile marker segment length must include its length field",
             ));
         }
-        let data_offset = marker_bytes.len();
         let data_len = segment_len - 2;
+        if marker == Marker::Plt && !packet_lengths {
+            marker_bytes.truncate(marker_offset);
+            let end = cursor
+                .position()
+                .checked_add(data_len as u64)
+                .ok_or(CodestreamError::SizeOverflow)?;
+            cursor.seek(end)?;
+            source.record_bytes_not_read(data_len as u64, 0);
+            continue;
+        }
+        let data_offset = marker_bytes.len();
         if let Some(limits) = limits {
             limits.check(
                 marker_bytes.len().saturating_add(data_len),
@@ -8903,25 +8934,11 @@ fn scan_selected_source_tile_part_header(
             data_len,
         });
         if marker == Marker::Sot {
-            if marker_source_offset != sot_source_offset || segment_len != 10 {
-                return Err(invalid(
-                    Some(marker_offset),
-                    Some(Marker::Sot),
-                    "selected tile-part must begin with a ten-byte SOT segment",
-                ));
-            }
-            let tile = parse_sot(
-                &marker_bytes[data_offset..data_offset + data_len],
-                marker_offset,
-            )?;
-            if tile.tile_part_length != psot {
-                return Err(invalid(
-                    Some(marker_offset),
-                    Some(Marker::Sot),
-                    "selected SOT Psot changed during header scanning",
-                ));
-            }
-            parsed_tile = Some(tile);
+            return Err(invalid(
+                Some(marker_offset),
+                Some(Marker::Sot),
+                "selected tile-part must begin with a ten-byte SOT segment",
+            ));
         }
         if cursor.position().saturating_sub(sot_source_offset) >= tile_part_len {
             return Err(invalid(
@@ -41629,6 +41646,26 @@ fn place_irreversible_code_block_coefficients(
     doubled_half_step_coefficients: &[i32],
     scale: f32,
 ) -> Result<()> {
+    place_irreversible_code_block_coefficients_at(
+        plane,
+        stride,
+        (contribution.x, contribution.y),
+        contribution,
+        doubled_half_step_coefficients,
+        scale,
+    )
+}
+
+/// [`place_irreversible_code_block_coefficients`] with the code-block's
+/// column and row in `plane` given by `origin` rather than `contribution`.
+fn place_irreversible_code_block_coefficients_at(
+    plane: &mut [f32],
+    stride: usize,
+    origin: (u32, u32),
+    contribution: &PacketCodeBlockContribution,
+    doubled_half_step_coefficients: &[i32],
+    scale: f32,
+) -> Result<()> {
     let width = usize::from(contribution.width);
     let height = usize::from(contribution.height);
     let coefficient_count = width
@@ -41637,8 +41674,8 @@ fn place_irreversible_code_block_coefficients(
     if doubled_half_step_coefficients.len() < coefficient_count {
         return Err(CodestreamError::SizeOverflow);
     }
-    let start_x = usize::try_from(contribution.x).map_err(|_| CodestreamError::SizeOverflow)?;
-    let start_y = usize::try_from(contribution.y).map_err(|_| CodestreamError::SizeOverflow)?;
+    let start_x = usize::try_from(origin.0).map_err(|_| CodestreamError::SizeOverflow)?;
+    let start_y = usize::try_from(origin.1).map_err(|_| CodestreamError::SizeOverflow)?;
     for row in 0..height {
         let destination_start = start_y
             .checked_add(row)
@@ -44936,10 +44973,28 @@ fn place_code_block_coefficients(
     contribution: &PacketCodeBlockContribution,
     coefficients: &[i32],
 ) -> Result<()> {
+    place_code_block_coefficients_at(
+        plane,
+        stride,
+        (contribution.x, contribution.y),
+        contribution,
+        coefficients,
+    )
+}
+
+/// [`place_code_block_coefficients`] with the code-block's column and row in
+/// `plane` given by `origin` rather than `contribution`.
+fn place_code_block_coefficients_at(
+    plane: &mut [i32],
+    stride: usize,
+    origin: (u32, u32),
+    contribution: &PacketCodeBlockContribution,
+    coefficients: &[i32],
+) -> Result<()> {
     let width = usize::from(contribution.width);
     let height = usize::from(contribution.height);
-    let start_x = usize::try_from(contribution.x).map_err(|_| CodestreamError::SizeOverflow)?;
-    let start_y = usize::try_from(contribution.y).map_err(|_| CodestreamError::SizeOverflow)?;
+    let start_x = usize::try_from(origin.0).map_err(|_| CodestreamError::SizeOverflow)?;
+    let start_y = usize::try_from(origin.1).map_err(|_| CodestreamError::SizeOverflow)?;
     let coefficient_count = width
         .checked_mul(height)
         .ok_or(CodestreamError::SizeOverflow)?;

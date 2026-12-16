@@ -79,8 +79,9 @@ fn channel_format(bits: u8, signed: bool) -> Result<SampleFormat> {
 
 /// Resolve a rendered request that every established route refused, for a
 /// JP2 or JPH file or raw codestream whose codestream the general Part 1
-/// admission accepts. Returns `None` when the general path does not apply, so the
-/// established refusal stands.
+/// admission accepts and whose components hold at most 64 Mi samples. Returns
+/// `None` when the general path does not apply, so the established refusal
+/// stands.
 pub(crate) fn for_request<'a>(
     input: &'a [u8],
     metadata: &Metadata,
@@ -90,9 +91,10 @@ pub(crate) fn for_request<'a>(
     if options.mode != DecodeMode::Rendered {
         return Ok(None);
     }
+    let general = general.for_whole_image();
     match metadata.format {
         InputFormat::J2kCodestream | InputFormat::Htj2kCodestream => {
-            let Some((parsed, admission)) = general.into_admitted(input)? else {
+            let Some((parsed, admission)) = general.into_admitted_whole_image(input)? else {
                 return Ok(None);
             };
             let count = parsed.siz.component_count();
@@ -144,10 +146,11 @@ pub(crate) fn for_request<'a>(
                 }
                 GeneralPart1Inspection::NotAttempted => {
                     let parsed = codestream::parse(bytes).map_err(map_codestream_error)?;
-                    presents(&container, bytes, &parsed)
-                        .then(|| admit_general_part1_codestream(bytes, &parsed))
-                        .flatten()
-                        .map(|admission| (parsed, admission))
+                    (codestream::general_part1_components_are_bounded(&parsed.siz)
+                        && presents(&container, bytes, &parsed))
+                    .then(|| admit_general_part1_codestream(bytes, &parsed))
+                    .flatten()
+                    .map(|admission| (parsed, admission))
                 }
             };
             let Some((parsed, admission)) = admitted else {

@@ -799,6 +799,124 @@ pub fn encode(spec: &SyntheticSpec, components: &[SyntheticComponent]) -> Vec<u8
     assemble(spec, components, &plans, &markers, tile_packets)
 }
 
+/// Byte offsets of the fields of `codestream`'s leading SIZ segment that give
+/// the image and tile size: Xsiz, Ysiz, XTsiz and YTsiz.
+const SIZ_SIZES: [usize; 4] = [8, 12, 24, 28];
+
+fn be32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
+}
+
+/// Offset of the first SOT marker of `codestream`.
+fn first_tile_part(codestream: &[u8]) -> usize {
+    let mut at = 2;
+    while codestream[at..at + 2] != [0xff, 0x90] {
+        at += 2 + usize::from(u16::from_be_bytes([codestream[at + 2], codestream[at + 3]]));
+    }
+    at
+}
+
+/// An image of `columns` by `rows` tiles whose tile at each column and row
+/// repeats that of `cell`, a codestream of [`encode`] with a tile grid at the
+/// origin, so that a large image costs no more to encode than `cell`.
+///
+/// Tiles are coded independently, so the image is the samples of `cell`
+/// repeated over the larger grid.
+pub fn repeat_tiles(cell: &[u8], columns: u32, rows: u32) -> Vec<u8> {
+    let [width, height, tile_width, tile_height] = SIZ_SIZES.map(|at| be32(cell, at));
+    let grid = (width.div_ceil(tile_width), height.div_ceil(tile_height));
+    let mut at = first_tile_part(cell);
+    let mut out = cell[..at].to_vec();
+    out[SIZ_SIZES[0]..][..4].copy_from_slice(&(columns * tile_width).to_be_bytes());
+    out[SIZ_SIZES[1]..][..4].copy_from_slice(&(rows * tile_height).to_be_bytes());
+    let mut parts = vec![Vec::new(); (grid.0 * grid.1) as usize];
+    while cell[at..at + 2] == [0xff, 0x90] {
+        let length = be32(cell, at + 6) as usize;
+        let tile = usize::from(u16::from_be_bytes([cell[at + 4], cell[at + 5]]));
+        parts[tile].push(&cell[at..at + length]);
+        at += length;
+    }
+    for row in 0..rows {
+        for column in 0..columns {
+            let index = u16::try_from(row * columns + column).expect("the tile index fits Isot");
+            for part in &parts[(row % grid.1 * grid.0 + column % grid.0) as usize] {
+                let start = out.len();
+                out.extend_from_slice(part);
+                out[start + 4..start + 6].copy_from_slice(&index.to_be_bytes());
+            }
+        }
+    }
+    out.extend_from_slice(&[0xff, 0xd9]);
+    out
+}
+
+/// A one-tile image `factor` times as wide and as high as `cell`, whose
+/// precincts in every resolution repeat those of `cell` across and down.
+///
+/// `cell` is `encode(spec, _)` for `components` components in one tile and
+/// one tile-part at the origin, with one layer in a resolution-major
+/// progression, SOP markers, and explicit precincts that divide each
+/// resolution of each component. The markers split `cell` into packets; the
+/// larger image has none. The larger image is not the samples of
+/// `cell` repeated, as no coefficient is computed across the seams, but its
+/// coefficients repeat: two of its windows `cell`'s width or height apart
+/// hold the same samples, as do windows of two such images, where the
+/// synthesis of both stays inside the image.
+pub fn repeat_precincts(
+    cell: &[u8],
+    spec: &SyntheticSpec,
+    components: usize,
+    factor: u32,
+) -> Vec<u8> {
+    let precincts = spec.precincts.as_ref().expect("explicit precincts");
+    assert!(spec.sop && !spec.eph && spec.layers == 1 && spec.tile_size.is_none());
+    let sot = first_tile_part(cell);
+    let mut out = cell[..sot + 14].to_vec();
+    for at in SIZ_SIZES {
+        let size = be32(cell, at) * factor;
+        out[at..at + 4].copy_from_slice(&size.to_be_bytes());
+    }
+    let cod = out
+        .windows(2)
+        .position(|marker| marker == [0xff, 0x52])
+        .expect("the main header holds COD");
+    out[cod + 4] &= !0x02;
+    // No packet header or body holds a marker, so SOP splits the packets.
+    let body = &cell[sot + 14..cell.len() - 2];
+    let starts: Vec<usize> = body
+        .windows(2)
+        .enumerate()
+        .filter_map(|(at, pair)| (pair == [0xff, 0x91]).then_some(at))
+        .chain([body.len()])
+        .collect();
+    let mut packets = starts.windows(2).map(|pair| &body[pair[0]..pair[1]]);
+    for resolution in 0..=spec.decomposition_levels {
+        let discarded = spec.decomposition_levels - resolution;
+        let (exponent_x, exponent_y) = precincts[usize::from(resolution)];
+        for component in 0..components {
+            let (width, height) = spec.component_dimensions(component);
+            let count = |size: u32, exponent: u8| {
+                let size = size >> discarded;
+                assert_eq!(size % (1 << exponent), 0, "precincts divide a resolution");
+                (size >> exponent) as usize
+            };
+            let (across, down) = (count(width, exponent_x), count(height, exponent_y));
+            let grid: Vec<&[u8]> = packets.by_ref().take(across * down).collect();
+            for row in 0..down * factor as usize {
+                for column in 0..across * factor as usize {
+                    // SOP takes six bytes before the packet (A.8.1).
+                    out.extend_from_slice(&grid[row % down * across + column % across][6..]);
+                }
+            }
+        }
+    }
+    assert!(packets.next().is_none(), "every packet is placed");
+    let length = u32::try_from(out.len() - sot).expect("the tile-part fits Psot");
+    out[sot + 6..sot + 10].copy_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(&[0xff, 0xd9]);
+    out
+}
+
 /// The image-components a decode of `encode(spec, components)` returns with
 /// `discard_levels` resolution levels discarded, as level-shifted sample
 /// values before clamping, one raster plane per component over its reduced

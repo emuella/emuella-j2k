@@ -6119,6 +6119,49 @@ unsafe { decoder(&mut source) };
         assert_eq!(served, 56);
     }
 
+    /// Images whose component holds more than 64 Mi samples, one of tiles and
+    /// one of a single tile: both decoders serve their windows with the
+    /// general path's samples, and refuse a request above 256 Mi samples. The
+    /// core tests compare those samples with the retired engine's.
+    #[test]
+    fn decoder_regions_of_images_above_64_mi_samples_equal_the_general_path() {
+        use emuella_j2k_codestream::general_part1_fixture::{
+            SyntheticSpec, encode, repeat_precincts, repeat_tiles, synthetic_component,
+        };
+        let encoded =
+            |spec: &SyntheticSpec| encode(spec, &[synthetic_component(8, false, 256, 256, 7)]);
+        let mut spec = SyntheticSpec::new(256, 256);
+        spec.decomposition_levels = 2;
+        spec.tile_size = Some((128, 128));
+        let tiles = repeat_tiles(&encoded(&spec), 130, 130);
+        let mut spec = SyntheticSpec::new(256, 256);
+        spec.decomposition_levels = 1;
+        spec.code_block_exponents = (6, 6);
+        spec.precincts = Some(vec![(6, 6), (7, 7)]);
+        spec.sop = true;
+        let one_tile = repeat_precincts(&encoded(&spec), &spec, 1, 65);
+        for (name, bytes) in [("tiles", tiles), ("one-tile", one_tile)] {
+            let requests = [
+                ("window", (9000, 7000, 32, 32), 0),
+                ("across", (12_750, 12_700, 200, 300), 0),
+                ("reduced", (12_544, 256, 512, 256), 1),
+                ("edge", (16_600, 16_630, 40, 10), 0),
+                ("above-256-mi", (0, 0, 16_384, 16_385), 0),
+                ("whole", (0, 0, 16_640, 16_640), 0),
+            ]
+            .map(|(label, region, discard_levels)| AbiRequest {
+                label: label.into(),
+                region,
+                components: vec![0],
+                discard_levels,
+                layers: 0,
+            });
+            let survey = compare_abi_decoders(name, &bytes, &requests);
+            assert_eq!(survey.findings, Vec::<String>::new());
+            assert_eq!(survey.served, [4, 4], "{name}");
+        }
+    }
+
     /// The C ABI decoder's part of the local, read-only realistic-input
     /// bit-identity probe: each input that the core probe reads, from the
     /// artefact root that `EMUELLA_PREPARED_FAMILY_PROBE_ROOT` names, is
