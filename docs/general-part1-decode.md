@@ -386,18 +386,18 @@ naming `plane.sample_format` when a selected component differs.
   samples. In the second case the whole plane is never held: a decode that
   can only synthesise whole, such as that of a reversible component above
   16 bits, is refused.
-- Those rectangles follow the window, not the code-blocks they lie in. In one
-  tile they, with the largest windowed synthesis of each wavelet transform,
-  hold at most 1536 Mi samples, or 6 GiB. The largest compact window, of
-  256 Mi samples of one component, needs five times its samples. A window of
-  one row or column depends on about ten times its samples or more, so such a
-  window of very many components is refused although its output is within
-  256 Mi samples.
+- Those rectangles follow the window, not the code-blocks they lie in. In a
+  tile whose whole planes exceed 256 Mi samples, one component after another
+  holds them with its windowed synthesis and then only its output. A compact
+  window needs about five times its samples for that. A window of few rows or
+  columns depends on many times its own samples, up to about a hundred for one
+  row or column. One tile-component is refused above 8 Gi samples: that
+  admits every reversible window of the retired prepared engine, and refuses
+  only irreversible windows of a few rows or columns that are tens of
+  millions of samples long.
 - The packets of a tile are parsed whole, whatever the window, with state for
-  each code-block. A tile whose selected components exceed 256 Mi samples at
-  full resolution is therefore refused, before its packets are parsed, when
-  all its components together have more than 16 Mi code-blocks: as many as
-  256 Mi samples hold of the smallest.
+  each code-block of every component, as the retired prepared engine did. A
+  sub-band is bounded to 1 Mi code-blocks and a tile to 4 Mi packets.
 - Admission is bounded to 4 Mi tile-components, counting those with no
   samples, which the sample bounds do not reach.
 - Code-block magnitude bit-planes are bounded by the classic Tier-1 store and
@@ -456,7 +456,8 @@ naming `plane.sample_format` when a selected component differs.
   narrow tile-component at the edge of a tiled image synthesises the windows
   that a whole one does. Otherwise it synthesises whole. Each worker reuses
   its window storage for the next windowed tile-component of the same sample
-  type; reversible (`i32`) and irreversible (`f32`) windows keep separate storage. Each buffer of it
+  type; reversible (`i32`) and irreversible (`f32`) windows keep separate
+  storage. Each buffer of it
   grows to the most any window has needed of it, so the worker releases a
   sample type's storage after a synthesis that leaves it holding more than
   the largest window it has synthesised, of either type, needs. Between

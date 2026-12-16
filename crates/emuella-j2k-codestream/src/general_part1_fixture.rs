@@ -850,6 +850,51 @@ pub fn repeat_tiles(cell: &[u8], columns: u32, rows: u32) -> Vec<u8> {
     out
 }
 
+/// One tile of `components` components of `width` by `height` samples,
+/// five decomposition levels and code-blocks of 2 to the `block` width
+/// and height exponents, whose packets are all empty.
+pub fn empty_packet_tile(width: u32, height: u32, components: u16, block: (u8, u8)) -> Vec<u8> {
+    const LEVELS: u8 = 5;
+    let mut bytes = vec![0xff, 0x4f];
+    let mut segment = |marker: u16, body: &[u8]| {
+        bytes.extend_from_slice(&marker.to_be_bytes());
+        bytes.extend_from_slice(&(body.len() as u16 + 2).to_be_bytes());
+        bytes.extend_from_slice(body);
+    };
+    let mut siz = vec![0, 0];
+    for value in [width, height, 0, 0, width, height, 0, 0] {
+        siz.extend_from_slice(&value.to_be_bytes());
+    }
+    siz.extend_from_slice(&components.to_be_bytes());
+    for _ in 0..components {
+        siz.extend_from_slice(&[7, 1, 1]);
+    }
+    segment(0xff51, &siz);
+    let cod = [0, 0, 0, 1, 0, LEVELS, block.0 - 2, block.1 - 2, 0, 1];
+    segment(0xff52, &cod);
+    let mut qcd = vec![0x40, 8 << 3];
+    for _ in 0..LEVELS {
+        qcd.extend_from_slice(&[9 << 3, 9 << 3, 10 << 3]);
+    }
+    segment(0xff5c, &qcd);
+    // One packet of one zero bit for each maximal precinct.
+    let precincts = (0..=LEVELS)
+        .map(|reduction| {
+            let spans = |length: u32| length.div_ceil(1 << reduction).div_ceil(1 << 15);
+            spans(width) * spans(height)
+        })
+        .sum::<u32>();
+    let packets = vec![0; precincts as usize * usize::from(components)];
+    let mut sot = vec![0, 0];
+    sot.extend_from_slice(&(packets.len() as u32 + 14).to_be_bytes());
+    sot.extend_from_slice(&[0, 1]);
+    segment(0xff90, &sot);
+    bytes.extend_from_slice(&[0xff, 0x93]);
+    bytes.extend_from_slice(&packets);
+    bytes.extend_from_slice(&[0xff, 0xd9]);
+    bytes
+}
+
 /// A one-tile image `factor` times as wide and as high as `cell`, whose
 /// precincts in every resolution repeat those of `cell` across and down.
 ///

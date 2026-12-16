@@ -14,7 +14,7 @@ use super::jp2_header_validation_tests as jp2;
 use super::prepared_family_parity_tests::{caller_owned, sha256_hex, source_request};
 use super::*;
 use codestream::general_part1_fixture::{
-    SyntheticSpec, encode, repeat_precincts, repeat_tiles, synthetic_component,
+    SyntheticSpec, empty_packet_tile, encode, repeat_precincts, repeat_tiles, synthetic_component,
 };
 use codestream::source::{CodestreamSource, SourceError};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -1013,6 +1013,38 @@ fn rendered_sycc_windows_of_large_images_keep_their_samples() {
         }
     }
     assert_recorded(&lines, |_| None);
+}
+
+/// `a143253` prepared windows of one tile of many components, far above
+/// 256 Mi samples in all, from a source, whatever the number of its
+/// code-blocks: 45 million in the first image here. Every packet is empty,
+/// so every sample is mid-range.
+#[test]
+fn source_windows_of_tiles_of_many_components_are_served() {
+    for (size, components, block) in [(32_768, 8, (4, 4)), (20_000, 200, (6, 6))] {
+        let input = empty_packet_tile(size, size, components, block);
+        let source = SliceSource::new(&input);
+        let every = (0..components).collect::<Vec<_>>();
+        let request = |component_indices, side| Part1ComponentDecodeRequest {
+            component_indices,
+            region: TileRegionRequest {
+                x: 8,
+                y: 8,
+                width: side,
+                height: side,
+            },
+            discard_levels: 0,
+            max_layers: None,
+        };
+        let prepared = prepare_part1_decode_from_source(&source, request(&every, 32)).unwrap();
+        let planes = execute(&prepared, &mut Part1DecodeWorkspace::new()).unwrap();
+        assert_eq!(planes, vec![vec![128; 32 * 32]; usize::from(components)]);
+        drop(prepared);
+        let index = Part1SourceIndex::new(&source).unwrap();
+        let prepared = index.prepare(request(&[3], 256)).unwrap();
+        let planes = execute(&prepared, &mut Part1DecodeWorkspace::new()).unwrap();
+        assert_eq!(planes, [vec![128; 256 * 256]]);
+    }
 }
 
 /// A source that counts the bytes read from it.
