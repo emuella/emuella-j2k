@@ -1086,7 +1086,7 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
     // A codestream that flags Part 2 capabilities but has the structure of a
     // supported Part 1 profile uses none of them.
     if siz.capabilities & PART2_CAPABILITIES_BIT != 0
-        && !input.is_some_and(super::is_algorithmic_baseline_profile)
+        && !input.is_some_and(|input| super::is_algorithmic_baseline_codestream(input, codestream))
     {
         return Err(general_unsupported(
             Some(Marker::Siz),

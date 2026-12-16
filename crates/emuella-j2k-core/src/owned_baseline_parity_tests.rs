@@ -833,6 +833,12 @@ fn harmless_header_contradictions_still_decode() {
         assert_eq!(decode(&flagged, &whole), expected, "{name}");
         let expected = decode_partial(&input, &window);
         assert_eq!(decode_partial(&flagged, &window), expected, "{name}");
+        // Every item that serves a window admits it, from a positioned source
+        // and through a source index too.
+        let expected = super::large_image_tests::answers(&input, &window, true);
+        assert!(expected.iter().all(Result::is_ok), "{name}");
+        let flagged = super::large_image_tests::answers(&flagged, &window, true);
+        assert_eq!(flagged, expected, "{name}");
     }
     // The component transform byte of COD.
     for name in ["grey-u8-l0", "grey-u8-l2", "three-layers"] {
@@ -864,6 +870,26 @@ fn harmless_header_contradictions_still_decode() {
             6
         );
     }
+}
+
+/// A PLM marker segment belongs in the main header alone. The header scan of
+/// the retired strict source index passed over one in a tile-part header,
+/// which every in-memory decode refused; the index now refuses it as well.
+#[test]
+fn a_packet_length_marker_of_the_wrong_header_is_refused() {
+    let mut input = fixture("rct-region");
+    assert!(Part1SourceIndex::new(SliceSource::new(&input)).is_ok());
+    let plt = input
+        .windows(2)
+        .position(|pair| pair == [0xff, 0x58])
+        .unwrap();
+    input[plt + 1] = 0x57;
+    let whole = DecodeOptions::default().with_mode(DecodeMode::Components);
+    let refused = |error: Option<J2kError>| matches!(error, Some(J2kError::InvalidInput { .. }));
+    assert!(refused(decode(&input, &whole).err()));
+    assert!(refused(
+        Part1SourceIndex::new(SliceSource::new(&input)).err()
+    ));
 }
 
 /// Every plane of a whole 9-7 decode with sampled components holds the

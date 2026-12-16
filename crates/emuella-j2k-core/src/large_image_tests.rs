@@ -221,7 +221,7 @@ fn execute(
 /// last two take a region, so they have no answer to a tile request, and
 /// the last none for an HTJ2K codestream. Without `decode`, the prepared items
 /// only prepare, and the others are not called.
-fn answers(
+pub(super) fn answers(
     input: &[u8],
     request: &PartialDecodeOptions,
     decode: bool,

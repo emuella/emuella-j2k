@@ -20836,40 +20836,34 @@ fn stitch_tile_sample_plane(
 /// Classification is derived from parsed codestream structure. It does not
 /// compare the input against embedded or externally generated payloads.
 pub fn is_algorithmic_baseline_profile(input: &[u8]) -> bool {
-    parse(input)
-        .map(|codestream| {
-            is_supported_no_decomposition_encode_compatible_profile(&codestream)
-                || is_supported_one_decomposition_encode_compatible_profile(&codestream)
-                || is_supported_rgb_u8_one_decomposition_encode_compatible_profile(&codestream)
-                || is_supported_u8_two_decomposition_encode_compatible_profile(&codestream)
-                || is_supported_grayscale_u16_one_decomposition_encode_compatible_profile(
-                    &codestream,
-                )
-                || is_supported_rgb_u16_one_decomposition_encode_compatible_profile(&codestream)
-                || is_supported_grayscale_u16_two_decomposition_encode_compatible_profile(
-                    &codestream,
-                )
-                || is_supported_grayscale_u8_two_decomposition_multitile_encode_compatible_profile(
-                    &codestream,
-                )
-                || is_supported_rgb_u8_two_decomposition_multitile_encode_compatible_profile(
-                    &codestream,
-                )
-                || is_supported_grayscale_u16_two_decomposition_multitile_encode_compatible_profile(
-                    &codestream,
-                )
-                || is_supported_rgb_u16_two_decomposition_encode_compatible_profile(&codestream)
-                || is_supported_rgb_u16_two_decomposition_multitile_encode_compatible_profile(
-                    &codestream,
-                )
-                || is_supported_part1_native_subsampled_component_profile(&codestream)
-                || is_supported_native_component_multitile_profile(&codestream)
-                || validate_supported_part1_irreversible97_default_precinct(input, &codestream)
-                    .is_ok()
-                || is_supported_part1_selective_irreversible97_component_profile(input, &codestream)
-                || is_supported_part1_reversible53_default_precinct_profile(&codestream)
-        })
-        .unwrap_or(false)
+    parse(input).is_ok_and(|codestream| is_algorithmic_baseline_codestream(input, &codestream))
+}
+
+/// [`is_algorithmic_baseline_profile`] of a parsed codestream. Only marker
+/// segments are read from `input`, so the retained headers of a positioned
+/// source serve in place of the codestream's bytes.
+fn is_algorithmic_baseline_codestream(input: &[u8], codestream: &Codestream) -> bool {
+    is_supported_no_decomposition_encode_compatible_profile(codestream)
+        || is_supported_one_decomposition_encode_compatible_profile(codestream)
+        || is_supported_rgb_u8_one_decomposition_encode_compatible_profile(codestream)
+        || is_supported_u8_two_decomposition_encode_compatible_profile(codestream)
+        || is_supported_grayscale_u16_one_decomposition_encode_compatible_profile(codestream)
+        || is_supported_rgb_u16_one_decomposition_encode_compatible_profile(codestream)
+        || is_supported_grayscale_u16_two_decomposition_encode_compatible_profile(codestream)
+        || is_supported_grayscale_u8_two_decomposition_multitile_encode_compatible_profile(
+            codestream,
+        )
+        || is_supported_rgb_u8_two_decomposition_multitile_encode_compatible_profile(codestream)
+        || is_supported_grayscale_u16_two_decomposition_multitile_encode_compatible_profile(
+            codestream,
+        )
+        || is_supported_rgb_u16_two_decomposition_encode_compatible_profile(codestream)
+        || is_supported_rgb_u16_two_decomposition_multitile_encode_compatible_profile(codestream)
+        || is_supported_part1_native_subsampled_component_profile(codestream)
+        || is_supported_native_component_multitile_profile(codestream)
+        || validate_supported_part1_irreversible97_default_precinct(input, codestream).is_ok()
+        || is_supported_part1_selective_irreversible97_component_profile(input, codestream)
+        || is_supported_part1_reversible53_default_precinct_profile(codestream)
 }
 
 /// Plan the tile-part payloads needed for an image-space tile-region request.
