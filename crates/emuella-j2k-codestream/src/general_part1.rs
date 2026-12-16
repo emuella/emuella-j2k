@@ -76,19 +76,36 @@ std::thread_local! {
 /// that work independently of the decoded-sample bounds.
 pub const MAX_GENERAL_PART1_TILE_COMPONENTS: u64 = 1 << 22;
 
-/// Upper bound on the decoded samples retained across all selected components.
+/// Upper bound on the samples one request decodes, summed over the
+/// components it reconstructs: those of the request's window at its
+/// resolution, whatever the size of the image.
 ///
-/// Each image-component plane is separately bounded by the native Part 1
-/// limit of 64 Mi samples. This aggregate bound keeps the 32-bit
-/// coefficient planes of the reconstruction at or below 1 GiB. A windowed
-/// synthesis adds at most half of the plane it synthesises, or the
-/// samples of one largest code-block where that is more, and releases them
-/// before the next. When any component the request reconstructs is above
-/// 16 bits, every one of them counts twice: a tile with a wide irreversible
-/// component reconstructs all of its irreversible components in 64-bit
-/// samples.
+/// It also bounds, for the tiles decoded at once, the samples of the whole
+/// 32-bit coefficient planes they hold, which so stay at or below 1 GiB. A
+/// windowed synthesis beside such a plane adds at most half of it, or
+/// 512 Ki samples where that is more, and releases them before the next. A
+/// tile whose whole planes would exceed this bound holds, for one component
+/// after another, only the coefficients its window needs and a windowed
+/// synthesis of those. When any component the request
+/// reconstructs is above 16 bits, every one of them counts twice: a tile
+/// with a wide irreversible component reconstructs all of its irreversible
+/// components in 64-bit samples.
 pub const MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES: u64 =
     4 * MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES;
+
+/// Upper bound on the samples that one tile-component of a tile beyond
+/// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`] holds to synthesise its
+/// window: the coefficients the window needs and the storage of their
+/// windowed synthesis. Such a tile's components are decoded one after
+/// another, each leaving only its output.
+///
+/// That storage follows the window, whatever the code-blocks it lies in. A
+/// compact window needs about five times its samples. A window of few rows or
+/// columns depends on many times its own, up to about a hundred: this bound
+/// admits every reversible window that the retired prepared engine served,
+/// and refuses only irreversible windows of one or a few rows or columns
+/// that are tens of millions of samples long.
+const MAX_GENERAL_PART1_WINDOW_SAMPLES: u64 = 1 << 33;
 
 const PART2_CAPABILITIES_BIT: u16 = 0x8000;
 const MAX_GENERAL_PART1_PRECISION: u8 = 32;
@@ -358,9 +375,10 @@ pub struct GeneralPart1Control<'a> {
     /// independent and each is computed exactly as on one thread, so the
     /// output does not depend on this value. A thread the operating system
     /// refuses lowers the parallelism rather than failing the decode.
-    /// Concurrent tile threads hold the working sets of distinct needed
-    /// tiles, whose sum [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`] bounds
-    /// for every request; a thread sharing a tile's work adds only one
+    /// Only as many tiles decode at once as keep the sum of their
+    /// coefficient planes within
+    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]; a thread sharing a
+    /// tile's work adds only one
     /// code-block's scratch or two synthesis lines, so threads do not raise
     /// the decode's memory bound.
     pub threads: usize,
@@ -1089,11 +1107,12 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
             ));
         }
         let plane_samples = image_component_samples(siz, component);
-        if plane_samples == 0 || plane_samples > MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES {
+        // Each request is bounded by what it decodes, not by the image.
+        if plane_samples == 0 {
             return Err(general_unsupported(
                 Some(Marker::Siz),
                 UnsupportedConstruct::PacketDecode,
-                "the general Part 1 path decodes 1 to 64 Mi samples per component",
+                "the general Part 1 path decodes components that hold samples",
             ));
         }
     }
@@ -1341,6 +1360,18 @@ fn image_component_dimensions(siz: &SizMarker, component: &ComponentParameters) 
             component.vertical_separation,
         ),
     )
+}
+
+/// Whether every component of the image holds at most
+/// [`MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES`] samples on its own grid.
+///
+/// The admission and the requests of this module do not need this: a request
+/// is bounded by the window it decodes. Callers whose whole-image decodes
+/// keep that per-component cap check it here.
+pub fn general_part1_components_are_bounded(siz: &SizMarker) -> bool {
+    siz.components.iter().all(|component| {
+        image_component_samples(siz, component) <= MAX_NATIVE_PART1_COMPONENT_DECODE_SAMPLES
+    })
 }
 
 /// Samples in one image-component.
@@ -1748,9 +1779,8 @@ fn decode_set(selected: &[u16], component_transform: bool) -> Vec<u16> {
 
 /// The samples a request reconstructs, as bounded by
 /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]: `reconstructed` gives
-/// the full-resolution samples reconstructed of one component, and each
-/// component of the decode set counts twice when any of them is above 16
-/// bits.
+/// the samples reconstructed of one component, and each component of the
+/// decode set counts twice when any of them is above 16 bits.
 fn weighted_decode_samples(
     siz: &SizMarker,
     decode_set: &[u16],
@@ -1817,6 +1847,17 @@ pub fn general_part1_request_tiles(
         .into_iter()
         .map(|tile| tile.rect)
         .collect())
+}
+
+/// Refuse what the decode of `request` refuses before reading any packet,
+/// the aggregate decoded-sample bound included, so that a caller that keeps
+/// the request allocates no output for a decode that cannot run.
+pub fn check_general_part1_request(
+    codestream: &Codestream,
+    admission: &GeneralPart1Admission,
+    request: GeneralPart1Request<'_>,
+) -> Result<()> {
+    resolve_bounded_request(codestream, &admission.tiles, request).map(|_| ())
 }
 
 /// A request resolved against its admitted tiles: the selected components,
@@ -1940,8 +1981,14 @@ fn tile_meets_region(
     Ok(meets)
 }
 
-/// [`resolve_request`], refusing a request whose decode would exceed
-/// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`] before any tile is read.
+/// [`resolve_request`], refusing before any tile is read or any sample
+/// storage is allocated a request that would decode more than
+/// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`].
+///
+/// A request on an image with a component above 64 Mi samples counts the
+/// window's size on the reference grid for every component it reconstructs,
+/// as the selective routes that this path replaced counted every request.
+/// One on any other image counts each component's samples on its own grid.
 fn resolve_bounded_request(
     codestream: &Codestream,
     tiles: &[GeneralPart1Tile],
@@ -1951,20 +1998,25 @@ fn resolve_bounded_request(
     let resolved = resolve_request(codestream, tiles, request)?;
     let any_component_transform = !request.before_component_transform
         && resolved.needed.iter().any(|tile| tile.component_transform);
+    let reference_grid = !general_part1_components_are_bounded(siz);
     let aggregate = weighted_decode_samples(
         siz,
         &decode_set(&resolved.selected, any_component_transform),
         |component| {
-            resolved.needed.iter().try_fold(0_u64, |samples, tile| {
-                let Some(placement) =
-                    tile_component_placement(codestream, tile.rect, component, 0)?
-                else {
-                    return Ok(samples);
-                };
-                samples
-                    .checked_add(u64::from(placement.width) * u64::from(placement.height))
-                    .ok_or(CodestreamError::SizeOverflow)
-            })
+            let (width, height) = if reference_grid {
+                (resolved.width, resolved.height)
+            } else {
+                ReducedWindow::new(
+                    resolved.region,
+                    component.horizontal_separation,
+                    component.vertical_separation,
+                    request.discard_levels,
+                )?
+                .dimensions()?
+            };
+            width
+                .checked_mul(height)
+                .ok_or(CodestreamError::SizeOverflow)
         },
     )?;
     if aggregate > MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES {
@@ -2609,12 +2661,15 @@ impl TileDecode<'_> {
     /// count. The error returned is the one the serial decode would return:
     /// that of the first failing tile in `tiles` order.
     ///
-    /// Each worker holds one tile's working set at a time, and no two
-    /// workers hold the same tile, so the working sets held at once sum to
-    /// at most those of all `tiles`, which the caller has bounded by
-    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]. Beyond that a tile
-    /// worker adds only its packet scope, its code-block scratch and the
-    /// storage of at most one windowed synthesis, which
+    /// Each worker holds one tile's working set at a time, and
+    /// [`Self::worker_limit`] holds the whole coefficient planes of the tiles
+    /// decoded at once to [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]; a
+    /// tile that holds bands instead holds no more than them. A tile whose
+    /// whole planes exceed the bound is decoded with no other, and holds the
+    /// bands of one component's window at a time, within
+    /// [`MAX_GENERAL_PART1_WINDOW_SAMPLES`]. Beyond that a tile worker adds
+    /// only its packet scope, its code-block scratch and the storage of at
+    /// most one windowed synthesis, which
     /// [`window_storage_allowance`] bounds by its tile's planes; a thread
     /// sharing a tile's work adds only its code-block scratch or a few lines
     /// of synthesis scratch, and a shared column pass adds references to
@@ -2639,7 +2694,7 @@ impl TileDecode<'_> {
     ) -> Result<()> {
         #[cfg(feature = "std")]
         if tiles.len() > 1 {
-            let workers = threads.acquire(tiles.len() - 1);
+            let workers = threads.acquire(self.worker_limit(tiles)? - 1);
             if workers > 0 {
                 return self.run_threaded(tiles, threads, workers, stitch);
             }
@@ -2650,6 +2705,43 @@ impl TileDecode<'_> {
             stitch(*tile, self.tile(&scope, threads, *tile)?)?;
         }
         Ok(())
+    }
+
+    /// The most of `tiles`, at least one, to decode at once, so that the
+    /// whole coefficient planes held at once stay within
+    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`].
+    #[cfg(feature = "std")]
+    fn worker_limit(&self, tiles: &[GeneralPart1Tile]) -> Result<usize> {
+        let (mut total, mut largest) = (0_u64, 1_u64);
+        for tile in tiles {
+            let samples = weighted_decode_samples(
+                &self.codestream.siz,
+                &decode_set(
+                    self.selected,
+                    tile.component_transform && !self.request.before_component_transform,
+                ),
+                |component| {
+                    Ok(tile_component_placement(
+                        self.codestream,
+                        tile.rect,
+                        component,
+                        self.request.discard_levels,
+                    )?
+                    .map_or(0, |placement| {
+                        u64::from(placement.width) * u64::from(placement.height)
+                    }))
+                },
+            )?;
+            total = total.saturating_add(samples);
+            largest = largest.max(samples);
+        }
+        if total <= MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES {
+            return Ok(tiles.len());
+        }
+        let limit = MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES / largest;
+        Ok(usize::try_from(limit)
+            .unwrap_or(usize::MAX)
+            .clamp(1, tiles.len()))
     }
 
     /// Decode `tiles` on the calling thread and `workers` tile workers,
@@ -2996,19 +3088,6 @@ fn decode_tile(
         undecided_mixed: &plan.undecided_mixed,
         reuse,
     };
-    let mut work = GeneralPart1Work::default();
-    // The tile thread's synthesis storage, kept from one tile-component to
-    // the next.
-    let mut storage = Scratch::new(reuse);
-    let mut reversible = reconstruct_reversible(
-        &payload,
-        siz,
-        geometry,
-        threads,
-        &plan.contributions,
-        &mut storage,
-        &mut work,
-    )?;
     // A tile whose irreversible components include one above 16 bits
     // reconstructs all of them in `f64`, so that a component transform
     // combines one sample type; `f32` cannot hold their magnitudes exactly.
@@ -3025,6 +3104,21 @@ fn decode_tile(
                     || (style.transform == WaveletTransform::Irreversible97
                         && component.bits_per_sample > MAX_NARROW_PRECISION))
             })?;
+    let layout = geometry.layout(siz, wide_irreversible)?;
+    let mut work = GeneralPart1Work::default();
+    // The tile thread's synthesis storage, kept from one tile-component to
+    // the next.
+    let mut storage = Scratch::new(reuse);
+    let mut reversible = reconstruct_reversible(
+        &payload,
+        siz,
+        geometry,
+        &layout,
+        threads,
+        &plan.contributions,
+        &mut storage,
+        &mut work,
+    )?;
     let (mut irreversible, mut wide) = if wide_irreversible {
         (
             empty_planes(decode_set.len())?,
@@ -3032,6 +3126,7 @@ fn decode_tile(
                 &payload,
                 siz,
                 geometry,
+                &layout,
                 threads,
                 &plan.contributions,
                 &mut storage,
@@ -3044,6 +3139,7 @@ fn decode_tile(
                 &payload,
                 siz,
                 geometry,
+                &layout,
                 threads,
                 &plan.contributions,
                 &mut storage,
@@ -3176,6 +3272,357 @@ struct ComponentGeometry<'a> {
     /// Where coefficient planes and code-block scratch are taken from and
     /// kept for later requests.
     reuse: Option<&'a SourceReuse>,
+}
+
+/// The largest whole coefficient plane, in samples, that a windowed slot
+/// holds when the whole planes of its tile fit the decode bound: those of a
+/// 2048 by 2048 tile-component. Beside a larger plane the window's own
+/// storage is small, so the slot holds only the bands its output needs.
+const LARGE_PLANE_SAMPLES: u64 = 1 << 22;
+
+#[cfg(not(test))]
+fn large_plane_samples() -> u64 {
+    LARGE_PLANE_SAMPLES
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The [`LARGE_PLANE_SAMPLES`] of decodes on this thread, so that small
+    /// test images hold bands.
+    static LARGE_PLANE: core::cell::Cell<u64> = const { core::cell::Cell::new(LARGE_PLANE_SAMPLES) };
+    /// Tile-components decoded into bands rather than a whole plane.
+    static BAND_PLANES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// The most samples that one tile's bands and their windowed synthesis
+    /// were laid out to hold.
+    static WINDOW_SAMPLES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn large_plane_samples() -> u64 {
+    LARGE_PLANE.with(core::cell::Cell::get)
+}
+
+fn tile_planes_unsupported() -> CodestreamError {
+    general_unsupported(
+        Some(Marker::Siz),
+        UnsupportedConstruct::PacketDecode,
+        "the general Part 1 path holds at most 256 Mi coefficients of a tile's whole planes",
+    )
+}
+
+/// How one tile's slots hold their coefficients and synthesise their output.
+struct TileLayout {
+    /// The bounded synthesis of each slot that has one.
+    plans: Vec<Option<transform::WindowSynthesisPlan>>,
+    /// The bands each slot holds in place of its whole plane, if it does.
+    bands: Vec<Option<BandPlane>>,
+    /// Whether the slots are decoded and synthesised one after another, so
+    /// that only one at a time holds more than its output: those of a tile
+    /// whose whole planes exceed the decode bound.
+    one_by_one: bool,
+}
+
+/// Slots that hold their coefficients at the same time, and the code-blocks
+/// to decode into them.
+struct Pass<'a> {
+    slots: core::ops::Range<usize>,
+    /// The slot and index of each contribution to visit, or none to visit
+    /// all of them.
+    order: Option<&'a [(usize, usize)]>,
+    /// How many contributions to visit.
+    visited: usize,
+    /// How many of those may be decoded, which sizes how many threads share
+    /// them.
+    code_blocks: usize,
+}
+
+impl Pass<'_> {
+    /// The index of each contribution to visit.
+    fn indices(&self) -> impl ExactSizeIterator<Item = usize> + Send + '_ {
+        (0..self.visited).map(|at| self.order.map_or(at, |order| order[at].1))
+    }
+}
+
+impl TileLayout {
+    fn bands(&self, slot: usize) -> Option<&BandPlane> {
+        self.bands.get(slot)?.as_ref()
+    }
+}
+
+/// A slot's storage when it holds a rectangle of each band instead of the
+/// whole plane, one after another and each packed to its own width. Bands
+/// are in the order LL, then HL, LH and HH of each resolution from 1.
+struct BandPlane {
+    bands: Vec<BandRect>,
+    samples: usize,
+    /// Whether the slot's whole plane may be held instead.
+    expandable: bool,
+}
+
+/// The half-open columns and rows of the whole plane that one band of a
+/// [`BandPlane`] holds, and where its samples start.
+#[derive(Debug, Clone, Copy, Default)]
+struct BandRect {
+    x0: u64,
+    y0: u64,
+    x1: u64,
+    y1: u64,
+    start: usize,
+}
+
+impl BandRect {
+    /// The width, height and storage of the rectangle.
+    fn extent(&self) -> Result<(usize, usize, core::ops::Range<usize>)> {
+        let width =
+            usize::try_from(self.x1 - self.x0).map_err(|_| CodestreamError::SizeOverflow)?;
+        let height =
+            usize::try_from(self.y1 - self.y0).map_err(|_| CodestreamError::SizeOverflow)?;
+        let end = width
+            .checked_mul(height)
+            .and_then(|samples| samples.checked_add(self.start))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        Ok((width, height, self.start..end))
+    }
+}
+
+impl BandPlane {
+    fn subbands(resolution: u8) -> &'static [transform::WindowSubband] {
+        use transform::WindowSubband;
+        if resolution == 0 {
+            &[WindowSubband::LowLow]
+        } else {
+            &[
+                WindowSubband::HighLow,
+                WindowSubband::LowHigh,
+                WindowSubband::HighHigh,
+            ]
+        }
+    }
+
+    fn band_position(resolution: u8, subband: transform::WindowSubband) -> usize {
+        use transform::WindowSubband;
+        3 * usize::from(resolution)
+            - match subband {
+                WindowSubband::LowLow => 0,
+                WindowSubband::HighLow => 2,
+                WindowSubband::LowHigh => 1,
+                WindowSubband::HighHigh => 0,
+            }
+    }
+
+    /// The position in `bands` of the band `contribution` belongs to.
+    fn position(contribution: &PacketCodeBlockContribution) -> usize {
+        use transform::WindowSubband;
+        Self::band_position(
+            contribution.resolution,
+            match contribution.subband {
+                PacketSubbandKind::LowLow => WindowSubband::LowLow,
+                PacketSubbandKind::HighLow => WindowSubband::HighLow,
+                PacketSubbandKind::LowHigh => WindowSubband::LowHigh,
+                PacketSubbandKind::HighHigh => WindowSubband::HighHigh,
+            },
+        )
+    }
+
+    /// Where `contribution`'s part inside the band's rectangle goes.
+    fn place(&self, contribution: &PacketCodeBlockContribution) -> Result<Place> {
+        let band = self
+            .bands
+            .get(Self::position(contribution))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let (stride, _, storage) = band.extent()?;
+        let narrow = |value: u64| usize::try_from(value).map_err(|_| CodestreamError::SizeOverflow);
+        // One axis: the part's start in the rectangle and in the code-block,
+        // and its length.
+        let part = |origin: u32, length: u16, start: u64, end: u64| {
+            let origin = u64::from(origin);
+            let first = origin.max(start);
+            let last = (origin + u64::from(length)).min(end);
+            Ok::<_, CodestreamError>((
+                narrow(first - start)?,
+                narrow(first - origin)?,
+                narrow(last.saturating_sub(first))?,
+            ))
+        };
+        let (x, skip_x, width) = part(contribution.x, contribution.width, band.x0, band.x1)?;
+        let (y, skip_y, height) = part(contribution.y, contribution.height, band.y0, band.y1)?;
+        Ok(Place {
+            storage: Some(storage),
+            stride,
+            origin: (x, y),
+            skip: (skip_x, skip_y),
+            size: (width, height),
+        })
+    }
+
+    /// Copy `region` of the band, in whole-plane coordinates, into `values`,
+    /// packed to the region's width; `None` when either does not hold it.
+    fn copy_band<T: Copy>(
+        &self,
+        plane: &[T],
+        resolution: u8,
+        subband: transform::WindowSubband,
+        region: transform::AxisAlignedRegion,
+        values: &mut [T],
+    ) -> Option<()> {
+        if values.is_empty() && (region.width == 0 || region.height == 0) {
+            return Some(());
+        }
+        let band = self.bands.get(Self::band_position(resolution, subband))?;
+        let (width, _, storage) = band.extent().ok()?;
+        let within =
+            |origin: u32, start: u64| u32::try_from(u64::from(origin).checked_sub(start)?).ok();
+        copy_band(
+            plane.get(storage)?,
+            width,
+            transform::AxisAlignedRegion {
+                x: within(region.x, band.x0)?,
+                y: within(region.y, band.y0)?,
+                ..region
+            },
+            values,
+        )
+    }
+
+    /// Keep `output`, a window of the lowest resolution, the one band held.
+    fn crop_lowest<T: Copy>(&self, output: Part1GridRect, plane: &mut Vec<T>) -> Result<()> {
+        let [band] = self.bands.as_slice() else {
+            return Err(CodestreamError::SizeOverflow);
+        };
+        let (stride, _, _) = band.extent()?;
+        let within = |origin: u64, start: u64| {
+            origin
+                .checked_sub(start)
+                .and_then(|origin| usize::try_from(origin).ok())
+                .ok_or(CodestreamError::SizeOverflow)
+        };
+        crop_window(
+            plane,
+            stride,
+            (within(output.x0, band.x0)?, within(output.y0, band.y0)?),
+            (within(output.x1, output.x0)?, within(output.y1, output.y0)?),
+        )
+    }
+
+    /// Replace the bands in `plane` by the whole plane of `samples` samples
+    /// at row stride `stride`, zero outside them: the window's output depends
+    /// on no other coefficient. Refused when the tile's whole planes exceed
+    /// the decode bound.
+    fn expand<T: Pooled>(&self, plane: &mut Vec<T>, stride: usize, samples: u64) -> Result<()> {
+        if !self.expandable {
+            return Err(tile_planes_unsupported());
+        }
+        let samples = usize::try_from(samples).map_err(|_| CodestreamError::SizeOverflow)?;
+        let mut whole = Vec::new();
+        whole
+            .try_reserve_exact(samples)
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        whole.resize(samples, T::default());
+        for band in &self.bands {
+            let (width, height, storage) = band.extent()?;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            let x = usize::try_from(band.x0).map_err(|_| CodestreamError::SizeOverflow)?;
+            let y = usize::try_from(band.y0).map_err(|_| CodestreamError::SizeOverflow)?;
+            let rows = plane
+                .get(storage)
+                .ok_or(CodestreamError::SizeOverflow)?
+                .chunks_exact(width);
+            for (row, values) in rows.enumerate() {
+                let start = (y + row) * stride + x;
+                whole
+                    .get_mut(start..start + width)
+                    .ok_or(CodestreamError::SizeOverflow)?
+                    .copy_from_slice(values);
+            }
+        }
+        *plane = whole;
+        Ok(())
+    }
+}
+
+/// Where one code-block's coefficients go: the part of its slot's plane that
+/// holds them (all of it, for `None`), the row stride there, and the column
+/// and row of the part of the code-block that is held, which starts `skip`
+/// columns and rows into the code-block and spans `size`.
+struct Place {
+    storage: Option<core::ops::Range<usize>>,
+    stride: usize,
+    origin: (usize, usize),
+    skip: (usize, usize),
+    size: (usize, usize),
+}
+
+impl Place {
+    /// Write the held part of `contribution`, whose `coefficients` are
+    /// packed to its width, into the slot's `plane` as `sample` values.
+    fn write<T>(
+        &self,
+        plane: &mut [T],
+        contribution: &PacketCodeBlockContribution,
+        coefficients: &[i32],
+        sample: impl Fn(i32) -> T,
+    ) -> Result<()> {
+        let plane = match &self.storage {
+            Some(storage) => plane
+                .get_mut(storage.clone())
+                .ok_or(CodestreamError::SizeOverflow)?,
+            None => plane,
+        };
+        let block_width = usize::from(contribution.width);
+        let (width, height) = self.size;
+        if width == 0 {
+            return Ok(());
+        }
+        let start = |row: usize, stride: usize, column: usize| {
+            row.checked_mul(stride)
+                .and_then(|offset| offset.checked_add(column))
+                .ok_or(CodestreamError::SizeOverflow)
+        };
+        for row in 0..height {
+            let source = start(self.skip.1 + row, block_width, self.skip.0)?;
+            let source = coefficients
+                .get(source..source + width)
+                .ok_or(CodestreamError::SizeOverflow)?;
+            let destination = start(self.origin.1 + row, self.stride, self.origin.0)?;
+            let destination = plane
+                .get_mut(destination..destination + width)
+                .ok_or(CodestreamError::SizeOverflow)?;
+            for (destination, coefficient) in destination.iter_mut().zip(source) {
+                *destination = sample(*coefficient);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Keep the window of `plane`, at row stride `stride`, whose first column and
+/// row are `origin` and whose width and height are `size`, packed to its own
+/// width.
+fn crop_window<T: Copy>(
+    plane: &mut Vec<T>,
+    stride: usize,
+    (x0, y0): (usize, usize),
+    (width, height): (usize, usize),
+) -> Result<()> {
+    if x0.checked_add(width).is_none_or(|end| end > stride)
+        || y0
+            .checked_add(height)
+            .and_then(|rows| rows.checked_mul(stride))
+            .is_none_or(|samples| samples > plane.len())
+    {
+        return Err(CodestreamError::SizeOverflow);
+    }
+    // Row `row` moves from `(y0 + row) * stride + x0` to `row * width`,
+    // never later than where it starts, so moving rows in order
+    // overwrites only rows already moved.
+    for row in 0..height {
+        let start = (y0 + row) * stride + x0;
+        plane.copy_within(start..start + width, row * width);
+    }
+    plane.truncate(width * height);
+    Ok(())
 }
 
 /// The samples one slot returns and the code-blocks they need.
@@ -3394,57 +3841,103 @@ impl ComponentGeometry<'_> {
         Ok(())
     }
 
-    /// One plane per slot whose wavelet transform is `transform`; the other
-    /// slots get an empty plane. A plane spans the slot's retained
-    /// resolution, [`Self::plane_extent`], at row stride
-    /// [`Self::slot_stride`].
-    fn allocate<T: Pooled>(&self, zero: T, transform: WaveletTransform) -> Result<Vec<Vec<T>>> {
-        self.styles
-            .iter()
-            .enumerate()
-            .map(|(slot, style)| {
-                if style.transform != transform {
-                    return Ok(Vec::new());
+    /// Give `planes`, one for each slot, the storage of those of `slots`
+    /// whose wavelet transform is `transform`, set to `zero`. A plane spans
+    /// the slot's retained resolution, [`Self::plane_extent`], at row stride
+    /// [`Self::slot_stride`], or holds the bands that `layout` gives it.
+    fn allocate<T: Pooled>(
+        &self,
+        layout: &TileLayout,
+        slots: core::ops::Range<usize>,
+        planes: &mut [Vec<T>],
+        zero: T,
+        transform: WaveletTransform,
+    ) -> Result<()> {
+        for slot in slots {
+            if self.style(slot)?.transform != transform {
+                continue;
+            }
+            let len = match layout.bands(slot) {
+                Some(bands) => bands.samples,
+                None => usize::try_from(self.plane_samples(slot)?)
+                    .map_err(|_| CodestreamError::SizeOverflow)?,
+            };
+            let mut plane = match self.reuse.and_then(|reuse| reuse.take_plane(len)) {
+                Some(plane) => plane,
+                None => {
+                    let mut plane = Vec::new();
+                    plane
+                        .try_reserve_exact(len)
+                        .map_err(|_| CodestreamError::SizeOverflow)?;
+                    plane
                 }
-                let (width, height) = self.plane_extent(slot)?;
-                let len = usize::try_from(
-                    width
-                        .checked_mul(height)
-                        .ok_or(CodestreamError::SizeOverflow)?,
-                )
-                .map_err(|_| CodestreamError::SizeOverflow)?;
-                let mut plane = match self.reuse.and_then(|reuse| reuse.take_plane(len)) {
-                    Some(plane) => plane,
-                    None => {
-                        let mut plane = Vec::new();
-                        plane
-                            .try_reserve_exact(len)
-                            .map_err(|_| CodestreamError::SizeOverflow)?;
-                        plane
-                    }
-                };
-                plane.clear();
-                plane.resize(len, zero);
-                Ok(plane)
-            })
-            .collect()
+            };
+            plane.clear();
+            plane.resize(len, zero);
+            *planes.get_mut(slot).ok_or(CodestreamError::SizeOverflow)? = plane;
+        }
+        Ok(())
     }
 
-    /// The slot and plane stride of a contribution to a component whose
-    /// wavelet transform is `transform`.
+    /// Run `pass` for the slots whose wavelet transform is `transform`: once
+    /// for all of them, or once for each where `layout` decodes them one by
+    /// one.
+    fn for_each_pass(
+        &self,
+        layout: &TileLayout,
+        contributions: &[PacketCodeBlockContribution],
+        transform: WaveletTransform,
+        mut pass: impl FnMut(Pass<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let slots = self.decode_set.len();
+        if !layout.one_by_one {
+            return pass(Pass {
+                slots: 0..slots,
+                order: None,
+                visited: contributions.len(),
+                code_blocks: self.code_blocks(contributions, transform),
+            });
+        }
+        let mut order = Vec::new();
+        for (index, contribution) in contributions.iter().enumerate() {
+            if let Some(slot) = self.slot(contribution, transform)
+                && self.retains(slot, contribution)?
+            {
+                order
+                    .try_reserve(1)
+                    .map_err(|_| CodestreamError::SizeOverflow)?;
+                order.push((slot, index));
+            }
+        }
+        order.sort_unstable();
+        let mut rest = order.as_slice();
+        for slot in 0..slots {
+            let (own, others) = rest.split_at(rest.partition_point(|entry| entry.0 == slot));
+            rest = others;
+            if self.style(slot)?.transform == transform {
+                pass(Pass {
+                    slots: slot..slot + 1,
+                    order: Some(own),
+                    visited: own.len(),
+                    code_blocks: own.len(),
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The slot of a contribution to a component whose wavelet transform is
+    /// `transform`.
     fn slot(
         &self,
         contribution: &PacketCodeBlockContribution,
         transform: WaveletTransform,
-    ) -> Option<(usize, usize)> {
+    ) -> Option<usize> {
         let slot = self
             .decode_set
             .binary_search(&contribution.component_index)
             .ok()?;
-        if self.styles.get(slot)?.transform != transform {
-            return None;
-        }
-        Some((slot, self.slot_stride(slot)?))
+        (self.styles.get(slot)?.transform == transform).then_some(slot)
     }
 
     /// How many of `contributions` belong to a component whose wavelet
@@ -3551,23 +4044,194 @@ impl ComponentGeometry<'_> {
         let stride = self
             .slot_stride(slot)
             .ok_or(CodestreamError::SizeOverflow)?;
-        if x0.checked_add(width).is_none_or(|end| end > stride)
-            || y0
-                .checked_add(height)
-                .and_then(|rows| rows.checked_mul(stride))
-                .is_none_or(|samples| samples > plane.len())
-        {
-            return Err(CodestreamError::SizeOverflow);
+        crop_window(plane, stride, (x0, y0), (width, height))
+    }
+
+    /// The samples the slot returns, relative to its retained resolution.
+    fn output(&self, slot: usize) -> Result<Part1GridRect> {
+        self.windows
+            .get(slot)
+            .and_then(|window| window.output)
+            .ok_or(CodestreamError::SizeOverflow)
+    }
+
+    /// Where `contribution` lies in its slot's storage.
+    fn place(
+        &self,
+        layout: &TileLayout,
+        slot: usize,
+        contribution: &PacketCodeBlockContribution,
+    ) -> Result<Place> {
+        match layout.bands(slot) {
+            Some(bands) => bands.place(contribution),
+            None => Ok(Place {
+                storage: None,
+                stride: self
+                    .slot_stride(slot)
+                    .ok_or(CodestreamError::SizeOverflow)?,
+                origin: (
+                    usize::try_from(contribution.x).map_err(|_| CodestreamError::SizeOverflow)?,
+                    usize::try_from(contribution.y).map_err(|_| CodestreamError::SizeOverflow)?,
+                ),
+                skip: (0, 0),
+                size: (
+                    usize::from(contribution.width),
+                    usize::from(contribution.height),
+                ),
+            }),
         }
-        // Row `row` moves from `(y0 + row) * stride + x0` to `row * width`,
-        // never later than where it starts, so moving rows in order
-        // overwrites only rows already moved.
-        for row in 0..height {
-            let start = (y0 + row) * stride + x0;
-            plane.copy_within(start..start + width, row * width);
+    }
+
+    /// How the tile's slots hold their coefficients, and which of them
+    /// synthesise only their output. No coefficient storage is allocated for
+    /// a tile that would hold more than
+    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`] samples of whole
+    /// planes, or more than [`MAX_GENERAL_PART1_WINDOW_SAMPLES`] for the
+    /// window of one slot: the request is refused.
+    fn layout(&self, siz: &SizMarker, wide_irreversible: bool) -> Result<TileLayout> {
+        let plans = self.window_plans(|slot| {
+            Ok(match self.style(slot)?.transform {
+                // Components above 16 bits synthesise whole: their checked
+                // synthesis refuses an overflow that the bounded synthesis
+                // has no checked form to report.
+                WaveletTransform::Reversible53 => !self.wide(siz, slot)?,
+                // The transform crate has bounded 9-7 synthesis in `f32`
+                // alone.
+                WaveletTransform::Irreversible97 => !wide_irreversible,
+            })
+        })?;
+        let mut planes = Vec::new();
+        planes
+            .try_reserve_exact(self.decode_set.len())
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        for slot in 0..self.decode_set.len() {
+            planes.push(self.plane_samples(slot)?);
         }
-        plane.truncate(width * height);
-        Ok(())
+        let weighted = |planes: &[u64]| {
+            let mut planes = planes.iter().copied();
+            weighted_decode_samples(siz, self.decode_set, |_| {
+                planes.next().ok_or(CodestreamError::SizeOverflow)
+            })
+        };
+        let whole_planes_fit = weighted(&planes)? <= MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES;
+        let mut bands = Vec::new();
+        bands
+            .try_reserve_exact(self.decode_set.len())
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        for (slot, plan) in plans.iter().enumerate() {
+            let samples = planes[slot];
+            let worthwhile = plan.as_ref().is_none_or(|plan| {
+                usize::try_from(samples)
+                    .is_ok_and(|samples| window_storage(plan) <= window_storage_allowance(samples))
+            });
+            let windowed = plan.is_some()
+                || self.retained_resolution(slot)? == 0
+                || !self.returns_samples(slot)?;
+            bands.push(
+                if windowed
+                    && (!whole_planes_fit || (samples > large_plane_samples() && worthwhile))
+                {
+                    planes[slot] = 0;
+                    let held = self.band_plane(slot, plan.as_ref(), whole_planes_fit)?;
+                    let samples = (held.samples as u64)
+                        .saturating_add(plan.as_ref().map_or(0, window_storage));
+                    if samples > MAX_GENERAL_PART1_WINDOW_SAMPLES {
+                        return Err(general_unsupported(
+                            Some(Marker::Siz),
+                            UnsupportedConstruct::PacketDecode,
+                            "the general Part 1 path synthesises a window of a tile-component \
+                             within 8 Gi samples",
+                        ));
+                    }
+                    #[cfg(test)]
+                    WINDOW_SAMPLES.with(|most| most.set(most.get().max(samples)));
+                    Some(held)
+                } else {
+                    None
+                },
+            );
+        }
+        if weighted(&planes)? > MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES {
+            return Err(tile_planes_unsupported());
+        }
+        Ok(TileLayout {
+            plans,
+            bands,
+            one_by_one: !whole_planes_fit,
+        })
+    }
+
+    /// The storage of only the coefficients the slot's output needs: in each
+    /// band, the region that `plan`, or the output of an unsynthesised
+    /// lowest resolution, reads, whatever the code-blocks it lies in.
+    /// `expandable` says whether the tile's whole planes may be held.
+    fn band_plane(
+        &self,
+        slot: usize,
+        plan: Option<&transform::WindowSynthesisPlan>,
+        expandable: bool,
+    ) -> Result<BandPlane> {
+        let mut bands = Vec::new();
+        if self.returns_samples(slot)? {
+            let retained = self.retained_resolution(slot)?;
+            bands
+                .try_reserve_exact(1 + 3 * usize::from(retained))
+                .map_err(|_| CodestreamError::SizeOverflow)?;
+            if let Some(plan) = plan {
+                for resolution in 0..=retained {
+                    for subband in BandPlane::subbands(resolution) {
+                        bands.push(plan.required_subband_region(resolution, *subband).map_or(
+                            BandRect::default(),
+                            |region| BandRect {
+                                x0: u64::from(region.x),
+                                y0: u64::from(region.y),
+                                x1: u64::from(region.x) + u64::from(region.width),
+                                y1: u64::from(region.y) + u64::from(region.height),
+                                start: 0,
+                            },
+                        ));
+                    }
+                }
+            } else if retained == 0 {
+                let output = self.output(slot)?;
+                bands.push(BandRect {
+                    x0: output.x0,
+                    y0: output.y0,
+                    x1: output.x1,
+                    y1: output.y1,
+                    start: 0,
+                });
+            } else {
+                return Err(CodestreamError::SizeOverflow);
+            }
+        }
+        let mut samples = 0_usize;
+        for band in &mut bands {
+            band.start = samples;
+            samples = usize::try_from(
+                (band.x1 - band.x0)
+                    .checked_mul(band.y1 - band.y0)
+                    .ok_or(CodestreamError::SizeOverflow)?,
+            )
+            .ok()
+            .and_then(|band| samples.checked_add(band))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        }
+        #[cfg(test)]
+        BAND_PLANES.with(|count| count.set(count.get() + 1));
+        Ok(BandPlane {
+            bands,
+            samples,
+            expandable,
+        })
+    }
+
+    /// Samples of the slot's whole coefficient plane.
+    fn plane_samples(&self, slot: usize) -> Result<u64> {
+        let (width, height) = self.plane_extent(slot)?;
+        width
+            .checked_mul(height)
+            .ok_or(CodestreamError::SizeOverflow)
     }
 
     fn slot_stride(&self, slot: usize) -> Option<usize> {
@@ -3608,12 +4272,11 @@ impl ComponentGeometry<'_> {
     }
 
     /// For each slot, the plan that synthesises only its output from the
-    /// bands that output needs, where the slot is coded with `transform`,
-    /// `eligible` admits it and [`Self::window_plan`] finds one; `None`
-    /// synthesises the slot's whole retained tile-component.
+    /// bands that output needs, where `eligible` admits the slot and
+    /// [`Self::window_plan`] finds one; `None` synthesises the slot's whole
+    /// retained tile-component.
     fn window_plans(
         &self,
-        transform: WaveletTransform,
         eligible: impl Fn(usize) -> Result<bool>,
     ) -> Result<Vec<Option<transform::WindowSynthesisPlan>>> {
         let mut plans = Vec::new();
@@ -3621,13 +4284,11 @@ impl ComponentGeometry<'_> {
             .try_reserve_exact(self.decode_set.len())
             .map_err(|_| CodestreamError::SizeOverflow)?;
         for slot in 0..self.decode_set.len() {
-            plans.push(
-                if self.style(slot)?.transform == transform && eligible(slot)? {
-                    self.window_plan(slot, transform)
-                } else {
-                    None
-                },
-            );
+            plans.push(if eligible(slot)? {
+                self.window_plan(slot, self.style(slot)?.transform)
+            } else {
+                None
+            });
         }
         Ok(plans)
     }
@@ -3916,152 +4577,177 @@ fn reconstruct_reversible(
     payload: &TilePartPayload<'_>,
     siz: &SizMarker,
     geometry: ComponentGeometry<'_>,
+    layout: &TileLayout,
     threads: &Threads,
     contributions: &[PacketCodeBlockContribution],
     storage: &mut Part1ComponentDecodeWorkspace,
     work: &mut GeneralPart1Work,
 ) -> Result<Vec<Vec<i32>>> {
     let transform = WaveletTransform::Reversible53;
-    let mut planes = geometry.allocate(0_i32, transform)?;
-    // Components above 16 bits synthesise whole: their checked synthesis
-    // refuses an overflow that the bounded synthesis has no checked form to
-    // report.
-    let plans = geometry.window_plans(transform, |slot| Ok(!geometry.wide(siz, slot)?))?;
-    let mut peaks = band_peaks(&plans)?;
-    let placed = Shared::new((&mut planes, &mut peaks, &mut *work));
-    threads.for_each(
-        threads.for_code_blocks(geometry.code_blocks(contributions, transform)),
-        contributions.iter(),
-        || Scratch::new(geometry.reuse),
-        |workspace, index, contribution| -> Result<()> {
-            let Some((slot, stride)) = geometry.slot(contribution, transform) else {
-                return Ok(());
-            };
-            if !geometry.retains(slot, contribution)? {
-                return Ok(());
-            }
-            geometry.stop.check()?;
-            geometry.check_decided(index)?;
-            decode_code_block(
-                payload,
-                geometry.style(slot)?,
-                contribution,
-                false,
-                workspace,
-            )?;
-            if let Some(shift) = geometry.shift(slot)? {
-                realign_bounded_maxshift_coefficients(&mut workspace.coefficient_scratch, shift)?;
-            }
-            placed.with(|(planes, peaks, work)| {
-                place_code_block_coefficients(
-                    &mut planes[slot],
-                    stride,
+    let plans = &layout.plans;
+    let mut planes = empty_planes(geometry.decode_set.len())?;
+    let mut peaks = band_peaks(plans)?;
+    geometry.for_each_pass(layout, contributions, transform, |pass| {
+        geometry.allocate(layout, pass.slots.clone(), &mut planes, 0_i32, transform)?;
+        let placed = Shared::new((&mut planes, &mut peaks, &mut *work));
+        threads.for_each(
+            threads.for_code_blocks(pass.code_blocks),
+            pass.indices(),
+            || Scratch::new(geometry.reuse),
+            |workspace, _, index| -> Result<()> {
+                let contribution = &contributions[index];
+                let Some(slot) = geometry.slot(contribution, transform) else {
+                    return Ok(());
+                };
+                if !geometry.retains(slot, contribution)? {
+                    return Ok(());
+                }
+                geometry.stop.check()?;
+                geometry.check_decided(index)?;
+                decode_code_block(
+                    payload,
+                    geometry.style(slot)?,
                     contribution,
-                    &workspace.coefficient_scratch,
+                    false,
+                    workspace,
                 )?;
-                record_peak(
-                    &mut peaks[slot],
-                    contribution,
-                    &workspace.coefficient_scratch,
-                    1.0,
-                );
-                work.code_block(contribution);
-                Ok(())
-            })
-        },
-    )?;
+                if let Some(shift) = geometry.shift(slot)? {
+                    realign_bounded_maxshift_coefficients(
+                        &mut workspace.coefficient_scratch,
+                        shift,
+                    )?;
+                }
+                placed.with(|(planes, peaks, work)| {
+                    geometry.place(layout, slot, contribution)?.write(
+                        &mut planes[slot],
+                        contribution,
+                        &workspace.coefficient_scratch,
+                        |coefficient| coefficient,
+                    )?;
+                    record_peak(
+                        &mut peaks[slot],
+                        contribution,
+                        &workspace.coefficient_scratch,
+                        1.0,
+                    );
+                    work.code_block(contribution);
+                    Ok(())
+                })
+            },
+        )?;
 
-    for (slot, plane) in planes.iter_mut().enumerate() {
-        if geometry.style(slot)?.transform != transform {
-            continue;
-        }
-        if !geometry.returns_samples(slot)? {
-            plane.clear();
-            continue;
-        }
-        let stride = geometry
-            .slot_stride(slot)
-            .ok_or(CodestreamError::SizeOverflow)?;
-        if let Some(plan) = &plans[slot]
-            && reversible_synthesis_fits(&peaks[slot])
-            && let Some(report) = synthesise_window(
-                plane,
-                stride,
-                plan,
-                transform::inverse_reversible_5_3_window,
-                storage,
-            )
-        {
-            work.windowed(&report);
-            continue;
-        }
-        let wide = geometry.wide(siz, slot)?;
-        let levels = geometry.levels(slot)?;
-        for &(width, height, odd_x, odd_y) in &levels {
-            if width == 0 || height == 0 {
+        for slot in pass.slots.clone() {
+            let plane = &mut planes[slot];
+            if geometry.style(slot)?.transform != transform {
                 continue;
             }
-            // F.3.6: a length-one signal at an odd coordinate is a lone
-            // high-pass sample, reconstructed as half its coefficient. The
-            // horizontal pass runs first, so its halving precedes the call.
-            if width == 1 && odd_x {
-                for row in 0..height {
-                    plane[row * stride] >>= 1;
-                }
+            if !geometry.returns_samples(slot)? {
+                plane.clear();
+                continue;
             }
-            let config = transform::Reversible53Config {
-                width,
-                height,
-                stride,
-                edges: transform::Reversible53Edges::from_tile_origin(
-                    usize::from(odd_x),
-                    usize::from(odd_y),
+            let stride = geometry
+                .slot_stride(slot)
+                .ok_or(CodestreamError::SizeOverflow)?;
+            let bands = layout.bands(slot);
+            if let Some(plan) = &plans[slot]
+                && reversible_synthesis_fits(&peaks[slot])
+                && let Some(report) = synthesise_window(
+                    plane,
+                    stride,
+                    bands,
+                    plan,
+                    transform::inverse_reversible_5_3_window,
+                    storage,
+                )
+            {
+                work.windowed(&report);
+                continue;
+            }
+            if let Some(bands) = bands {
+                if plans[slot].is_none() {
+                    // The output is a window of the lowest resolution alone,
+                    // which needs no synthesis.
+                    bands.crop_lowest(geometry.output(slot)?, plane)?;
+                    work.whole(&[], geometry.retained_samples(slot)?, transform);
+                    continue;
+                }
+                bands.expand(plane, stride, geometry.plane_samples(slot)?)?;
+            }
+            let wide = geometry.wide(siz, slot)?;
+            let levels = geometry.levels(slot)?;
+            for &(width, height, odd_x, odd_y) in &levels {
+                if width == 0 || height == 0 {
+                    continue;
+                }
+                // F.3.6: a length-one signal at an odd coordinate is a lone
+                // high-pass sample, reconstructed as half its coefficient. The
+                // horizontal pass runs first, so its halving precedes the call.
+                if width == 1 && odd_x {
+                    for row in 0..height {
+                        plane[row * stride] >>= 1;
+                    }
+                }
+                let config = transform::Reversible53Config {
                     width,
                     height,
-                ),
-                sample_range: transform::ComponentSampleRange::signed(32),
-            };
-            let level = Level {
-                width,
-                height,
-                stride,
-                horizontal: (
-                    config.edges.horizontal_low_samples,
-                    config.edges.horizontal_first,
-                ),
-                vertical: (
-                    config.edges.vertical_low_samples,
-                    config.edges.vertical_first,
-                ),
-            };
-            threads
-                .synthesise_level(plane, level, transform::inverse_reversible_5_3_line, None)
-                .unwrap_or_else(|| {
-                    let scratch = &mut storage.transform_scratch;
-                    scratch.clear();
-                    scratch.resize(config.scratch_len(), 0);
-                    transform::inverse_reversible_5_3(plane, config, scratch)
-                })
-                .map_err(|_| {
-                    if wide {
-                        wide_reconstruction_unsupported()
-                    } else {
-                        invalid(
-                            None,
-                            Some(Marker::Cod),
-                            "inverse reversible 5-3 synthesis overflowed",
-                        )
+                    stride,
+                    edges: transform::Reversible53Edges::from_tile_origin(
+                        usize::from(odd_x),
+                        usize::from(odd_y),
+                        width,
+                        height,
+                    ),
+                    sample_range: transform::ComponentSampleRange::signed(32),
+                };
+                let level = Level {
+                    width,
+                    height,
+                    stride,
+                    horizontal: (
+                        config.edges.horizontal_low_samples,
+                        config.edges.horizontal_first,
+                    ),
+                    vertical: (
+                        config.edges.vertical_low_samples,
+                        config.edges.vertical_first,
+                    ),
+                };
+                threads
+                    .synthesise_level(plane, level, transform::inverse_reversible_5_3_line, None)
+                    .unwrap_or_else(|| {
+                        let scratch = &mut storage.transform_scratch;
+                        scratch.clear();
+                        scratch.resize(config.scratch_len(), 0);
+                        transform::inverse_reversible_5_3(plane, config, scratch)
+                    })
+                    .map_err(|_| {
+                        if wide {
+                            wide_reconstruction_unsupported()
+                        } else {
+                            invalid(
+                                None,
+                                Some(Marker::Cod),
+                                "inverse reversible 5-3 synthesis overflowed",
+                            )
+                        }
+                    })?;
+                if height == 1 && odd_y {
+                    for sample in &mut plane[..width] {
+                        *sample >>= 1;
                     }
-                })?;
-            if height == 1 && odd_y {
-                for sample in &mut plane[..width] {
-                    *sample >>= 1;
                 }
             }
+            work.whole(&levels, geometry.retained_samples(slot)?, transform);
+            geometry.crop_output(slot, plane)?;
         }
-        work.whole(&levels, geometry.retained_samples(slot)?, transform);
-        geometry.crop_output(slot, plane)?;
-    }
+        if layout.one_by_one {
+            // Only the output stays while the other slots decode.
+            for plane in &mut planes[pass.slots] {
+                plane.shrink_to_fit();
+            }
+        }
+        Ok(())
+    })?;
     Ok(planes)
 }
 
@@ -4072,166 +4758,189 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
     payload: &TilePartPayload<'_>,
     siz: &SizMarker,
     geometry: ComponentGeometry<'_>,
+    layout: &TileLayout,
     threads: &Threads,
     contributions: &[PacketCodeBlockContribution],
     storage: &mut Part1ComponentDecodeWorkspace,
     work: &mut GeneralPart1Work,
 ) -> Result<Vec<Vec<T>>> {
     let transform = WaveletTransform::Irreversible97;
-    let mut planes = geometry.allocate(T::ZERO, transform)?;
-    // The transform crate has bounded 9-7 synthesis in `f32` alone.
-    let plans = geometry.window_plans(transform, |_| Ok(T::WINDOWED))?;
-    let mut peaks = band_peaks(&plans)?;
-    let placed = Shared::new((&mut planes, &mut peaks, &mut *work));
-    threads.for_each(
-        threads.for_code_blocks(geometry.code_blocks(contributions, transform)),
-        contributions.iter(),
-        || Scratch::new(geometry.reuse),
-        |workspace, index, contribution| -> Result<()> {
-            let Some((slot, stride)) = geometry.slot(contribution, transform) else {
-                return Ok(());
-            };
-            if !geometry.retains(slot, contribution)? {
-                return Ok(());
-            }
-            let component = siz
-                .components
-                .get(usize::from(contribution.component_index))
-                .ok_or(CodestreamError::SizeOverflow)?;
-            let step = contribution.irreversible_quantization_step.ok_or_else(|| {
-                invalid(
-                    None,
-                    Some(Marker::Qcd),
-                    "the irreversible transform requires a scalar quantisation step for every sub-band",
-                )
-            })?;
-            let gain = match contribution.subband {
-                PacketSubbandKind::LowLow => 0,
-                PacketSubbandKind::HighLow | PacketSubbandKind::LowHigh => 1,
-                PacketSubbandKind::HighHigh => 2,
-            };
-            let delta = T::delta(step, component.bits_per_sample, gain).map_err(|_| {
-                invalid(None, Some(Marker::Qcd), "quantisation step is out of range")
-            })?;
-            geometry.stop.check()?;
-            geometry.check_decided(index)?;
-            decode_code_block(
-                payload,
-                geometry.style(slot)?,
-                contribution,
-                true,
-                workspace,
-            )?;
-            if let Some(shift) = geometry.shift(slot)? {
-                realign_irreversible_maxshift_coefficients(
-                    &mut workspace.coefficient_scratch,
-                    shift,
-                )?;
-            }
-            // The irreversible Tier-1 decoder returns coefficients in
-            // half-step units with the E.1.1.2 reconstruction offset r = 1/2
-            // applied.
-            let scale = T::HALF * delta;
-            placed.with(|(planes, peaks, work)| {
-                T::place(
-                    &mut planes[slot],
-                    stride,
-                    contribution,
-                    &workspace.coefficient_scratch,
-                    scale,
-                )?;
-                record_peak(
-                    &mut peaks[slot],
-                    contribution,
-                    &workspace.coefficient_scratch,
-                    scale.magnitude(),
-                );
-                work.code_block(contribution);
-                Ok(())
-            })
-        },
-    )?;
-
+    let plans = &layout.plans;
+    let mut planes = empty_planes(geometry.decode_set.len())?;
+    let mut peaks = band_peaks(plans)?;
     let mut scratch = Vec::new();
-    for (slot, plane) in planes.iter_mut().enumerate() {
-        if geometry.style(slot)?.transform != transform {
-            continue;
-        }
-        if !geometry.returns_samples(slot)? {
-            plane.clear();
-            continue;
-        }
-        let stride = geometry
-            .slot_stride(slot)
-            .ok_or(CodestreamError::SizeOverflow)?;
-        if let Some(plan) = &plans[slot]
-            && irreversible_synthesis_fits(&peaks[slot])
-            && let Some(report) =
-                synthesise_window(plane, stride, plan, T::synthesise_window, storage)
-        {
-            work.windowed(&report);
-            continue;
-        }
-        let levels = geometry.levels(slot)?;
-        for &(width, height, odd_x, odd_y) in &levels {
-            if width == 0 || height == 0 {
-                continue;
-            }
-            // F.3.6, as for the reversible transform.
-            if width == 1 && odd_x {
-                for row in 0..height {
-                    plane[row * stride] *= T::HALF;
+    geometry.for_each_pass(layout, contributions, transform, |pass| {
+        geometry.allocate(layout, pass.slots.clone(), &mut planes, T::ZERO, transform)?;
+        let placed = Shared::new((&mut planes, &mut peaks, &mut *work));
+        threads.for_each(
+            threads.for_code_blocks(pass.code_blocks),
+            pass.indices(),
+            || Scratch::new(geometry.reuse),
+            |workspace, _, index| -> Result<()> {
+                let contribution = &contributions[index];
+                let Some(slot) = geometry.slot(contribution, transform) else {
+                    return Ok(());
+                };
+                if !geometry.retains(slot, contribution)? {
+                    return Ok(());
                 }
-            }
-            let config = transform::Irreversible97Config {
-                width,
-                height,
-                stride,
-                edges: transform::Irreversible97Edges::from_tile_origin(
-                    usize::from(odd_x),
-                    usize::from(odd_y),
-                    width,
-                    height,
-                ),
-            };
-            let level = Level {
-                width,
-                height,
-                stride,
-                horizontal: (
-                    config.edges.horizontal_low_samples,
-                    config.edges.horizontal_first,
-                ),
-                vertical: (
-                    config.edges.vertical_low_samples,
-                    config.edges.vertical_first,
-                ),
-            };
-            threads
-                .synthesise_level(plane, level, T::synthesise_line, Some(T::is_finite))
-                .unwrap_or_else(|| {
-                    // `f64` has no line scratch in the kept workspace.
-                    let scratch = T::line_scratch(storage).unwrap_or(&mut scratch);
-                    scratch.clear();
-                    scratch.resize(config.scratch_len(), T::ZERO);
-                    T::synthesise(plane, config, scratch)
-                })
-                .map_err(|_| {
+                let component = siz
+                    .components
+                    .get(usize::from(contribution.component_index))
+                    .ok_or(CodestreamError::SizeOverflow)?;
+                let step = contribution.irreversible_quantization_step.ok_or_else(|| {
                     invalid(
                         None,
-                        Some(Marker::Cod),
-                        "inverse irreversible 9-7 synthesis produced a non-finite sample",
+                        Some(Marker::Qcd),
+                        "the irreversible transform requires a scalar quantisation step \
+                     for every sub-band",
                     )
                 })?;
-            if height == 1 && odd_y {
-                for sample in &mut plane[..width] {
-                    *sample *= T::HALF;
+                let gain = match contribution.subband {
+                    PacketSubbandKind::LowLow => 0,
+                    PacketSubbandKind::HighLow | PacketSubbandKind::LowHigh => 1,
+                    PacketSubbandKind::HighHigh => 2,
+                };
+                let delta = T::delta(step, component.bits_per_sample, gain).map_err(|_| {
+                    invalid(None, Some(Marker::Qcd), "quantisation step is out of range")
+                })?;
+                geometry.stop.check()?;
+                geometry.check_decided(index)?;
+                decode_code_block(
+                    payload,
+                    geometry.style(slot)?,
+                    contribution,
+                    true,
+                    workspace,
+                )?;
+                if let Some(shift) = geometry.shift(slot)? {
+                    realign_irreversible_maxshift_coefficients(
+                        &mut workspace.coefficient_scratch,
+                        shift,
+                    )?;
+                }
+                // The irreversible Tier-1 decoder returns coefficients in
+                // half-step units with the E.1.1.2 reconstruction offset r = 1/2
+                // applied.
+                let scale = T::HALF * delta;
+                placed.with(|(planes, peaks, work)| {
+                    geometry.place(layout, slot, contribution)?.write(
+                        &mut planes[slot],
+                        contribution,
+                        &workspace.coefficient_scratch,
+                        |coefficient| T::scaled(coefficient, scale),
+                    )?;
+                    record_peak(
+                        &mut peaks[slot],
+                        contribution,
+                        &workspace.coefficient_scratch,
+                        scale.magnitude(),
+                    );
+                    work.code_block(contribution);
+                    Ok(())
+                })
+            },
+        )?;
+
+        for slot in pass.slots.clone() {
+            let plane = &mut planes[slot];
+            if geometry.style(slot)?.transform != transform {
+                continue;
+            }
+            if !geometry.returns_samples(slot)? {
+                plane.clear();
+                continue;
+            }
+            let stride = geometry
+                .slot_stride(slot)
+                .ok_or(CodestreamError::SizeOverflow)?;
+            let bands = layout.bands(slot);
+            if let Some(plan) = &plans[slot]
+                && irreversible_synthesis_fits(&peaks[slot])
+                && let Some(report) =
+                    synthesise_window(plane, stride, bands, plan, T::synthesise_window, storage)
+            {
+                work.windowed(&report);
+                continue;
+            }
+            if let Some(bands) = bands {
+                if plans[slot].is_none() {
+                    // The output is a window of the lowest resolution alone,
+                    // which needs no synthesis.
+                    bands.crop_lowest(geometry.output(slot)?, plane)?;
+                    work.whole(&[], geometry.retained_samples(slot)?, transform);
+                    continue;
+                }
+                bands.expand(plane, stride, geometry.plane_samples(slot)?)?;
+            }
+            let levels = geometry.levels(slot)?;
+            for &(width, height, odd_x, odd_y) in &levels {
+                if width == 0 || height == 0 {
+                    continue;
+                }
+                // F.3.6, as for the reversible transform.
+                if width == 1 && odd_x {
+                    for row in 0..height {
+                        plane[row * stride] *= T::HALF;
+                    }
+                }
+                let config = transform::Irreversible97Config {
+                    width,
+                    height,
+                    stride,
+                    edges: transform::Irreversible97Edges::from_tile_origin(
+                        usize::from(odd_x),
+                        usize::from(odd_y),
+                        width,
+                        height,
+                    ),
+                };
+                let level = Level {
+                    width,
+                    height,
+                    stride,
+                    horizontal: (
+                        config.edges.horizontal_low_samples,
+                        config.edges.horizontal_first,
+                    ),
+                    vertical: (
+                        config.edges.vertical_low_samples,
+                        config.edges.vertical_first,
+                    ),
+                };
+                threads
+                    .synthesise_level(plane, level, T::synthesise_line, Some(T::is_finite))
+                    .unwrap_or_else(|| {
+                        // `f64` has no line scratch in the kept workspace.
+                        let scratch = T::line_scratch(storage).unwrap_or(&mut scratch);
+                        scratch.clear();
+                        scratch.resize(config.scratch_len(), T::ZERO);
+                        T::synthesise(plane, config, scratch)
+                    })
+                    .map_err(|_| {
+                        invalid(
+                            None,
+                            Some(Marker::Cod),
+                            "inverse irreversible 9-7 synthesis produced a non-finite sample",
+                        )
+                    })?;
+                if height == 1 && odd_y {
+                    for sample in &mut plane[..width] {
+                        *sample *= T::HALF;
+                    }
                 }
             }
+            work.whole(&levels, geometry.retained_samples(slot)?, transform);
+            geometry.crop_output(slot, plane)?;
         }
-        work.whole(&levels, geometry.retained_samples(slot)?, transform);
-        geometry.crop_output(slot, plane)?;
-    }
+        if layout.one_by_one {
+            // Only the output stays while the other slots decode.
+            for plane in &mut planes[pass.slots] {
+                plane.shrink_to_fit();
+            }
+        }
+        Ok(())
+    })?;
     Ok(planes)
 }
 
@@ -4373,10 +5082,11 @@ type WindowSynthesis<T> =
 /// Synthesise only `plan`'s output from the band regions it needs of
 /// `plane`, a slot's coefficients at row stride `stride` in the Mallat
 /// layout that whole synthesis reads, replace `plane` by that output, packed
-/// to its own width, and return the synthesis's report. Return `None`,
+/// to its own width, and return the synthesis's report. With `held`,
+/// `plane` holds those bands instead of the whole layout. Return `None`,
 /// leaving `plane` unchanged, when the bounded synthesis cannot run: when
-/// its storage would exceed [`window_storage_allowance`] of `plane`, or
-/// cannot be reserved. The caller then synthesises the whole plane. The
+/// its storage would exceed [`window_storage_allowance`] of a whole `plane`,
+/// or cannot be reserved. The caller then synthesises the whole plane. The
 /// storage lives in `storage`, the tile thread's workspace, which the next
 /// windowed tile-component of the same sample type reuses: reversible
 /// (`i32`) and irreversible (`f32`) windows keep separate storage. Each
@@ -4391,12 +5101,13 @@ type WindowSynthesis<T> =
 fn synthesise_window<T: Pooled>(
     plane: &mut Vec<T>,
     stride: usize,
+    held: Option<&BandPlane>,
     plan: &transform::WindowSynthesisPlan,
     synthesise: WindowSynthesis<T>,
     storage: &mut Part1ComponentDecodeWorkspace,
 ) -> Option<transform::WindowSynthesisReport> {
     let samples = window_storage(plan);
-    if samples > window_storage_allowance(plane.len()) {
+    if held.is_none() && samples > window_storage_allowance(plane.len()) {
         return None;
     }
     storage.largest_window_storage = storage.largest_window_storage.max(samples);
@@ -4423,7 +5134,12 @@ fn synthesise_window<T: Pooled>(
     );
     for (resolution, subband) in bands {
         let band = coefficients.band_mut(resolution, subband).ok()?;
-        copy_band(plane, stride, band.region, &mut band.values)?;
+        match held {
+            Some(bands) => {
+                bands.copy_band(plane, resolution, subband, band.region, &mut band.values)?;
+            }
+            None => copy_band(plane, stride, band.region, &mut band.values)?,
+        }
     }
     let report = synthesise(coefficients, plan, workspace, false).ok()?;
     if workspace.output_region() != plan.output_region
@@ -4470,24 +5186,33 @@ fn synthesise_window<T: Pooled>(
 }
 
 /// Fraction of a slot's coefficient plane, as a divisor, that window storage
-/// may add beside it.
+/// may add beside it, however large the plane.
 const WINDOW_STORAGE_DIVISOR: usize = 2;
 
+/// Samples up to which window storage may be twice the plane's: half of a
+/// 1024 by 1024 tile-component's. The narrow tile-components at the edges of
+/// a tiled image then synthesise the same windows as the others do, and
+/// windowing adds at most this many samples per thread to one.
+const WINDOW_STORAGE_SMALL_PLANE: usize = 1 << 19;
+
 /// Samples that window storage may always use, however small the plane:
-/// those of one largest code-block. Where half of the plane is
-/// less, a windowed synthesis may add up to this many samples beside the
-/// plane, reused by the next windowed tile-component of the thread, so
-/// windowing adds at most one code-block's samples per thread beyond its
-/// half of the planes.
+/// those of one largest code-block. A windowed synthesis may add up to this
+/// many samples beside a smaller plane, reused by the next windowed
+/// tile-component of the thread.
 const WINDOW_STORAGE_FLOOR: u64 = 1 << 12;
 
 /// The most samples a bounded synthesis may hold beside a coefficient plane
-/// of `plane_samples` samples: half of the plane, or
-/// [`WINDOW_STORAGE_FLOOR`] where that is larger. The whole plane stays
-/// allocated while the window synthesises, so this bounds what windowing adds
-/// to a decode's working set.
+/// of `plane_samples` samples: half of the plane, or twice the plane up to
+/// [`WINDOW_STORAGE_SMALL_PLANE`], or [`WINDOW_STORAGE_FLOOR`], whichever is
+/// largest. The whole plane stays allocated while the window synthesises, so
+/// this bounds what windowing adds to a decode's working set.
 fn window_storage_allowance(plane_samples: usize) -> u64 {
     (plane_samples / WINDOW_STORAGE_DIVISOR)
+        .max(
+            plane_samples
+                .saturating_mul(2)
+                .min(WINDOW_STORAGE_SMALL_PLANE),
+        )
         .try_into()
         .unwrap_or(u64::MAX)
         .max(WINDOW_STORAGE_FLOOR)
@@ -4498,14 +5223,9 @@ fn window_storage_allowance(plane_samples: usize) -> u64 {
 /// `WindowSynthesisWorkspace::reserve_for_plan` reserves for the plan, which
 /// is all the scalar window kernels use. Saturates rather than overflows.
 fn window_storage(plan: &transform::WindowSynthesisPlan) -> u64 {
-    let mut bands = plan.lowest_low_low.sample_count();
-    let mut largest = bands;
+    let mut largest = plan.lowest_low_low.sample_count();
     let (mut horizontal_low, mut horizontal_high, mut line) = (0_u64, 0_u64, 1_u64);
     for level in &plan.levels {
-        bands = bands
-            .saturating_add(level.high_low.sample_count())
-            .saturating_add(level.low_high.sample_count())
-            .saturating_add(level.high_high.sample_count());
         largest = largest.max(level.output.sample_count());
         let width = u64::from(level.output.width);
         horizontal_low = horizontal_low.max(width * u64::from(level.low_low.height));
@@ -4515,11 +5235,21 @@ fn window_storage(plan: &transform::WindowSynthesisPlan) -> u64 {
             .max(u64::from(level.low_high.width) + u64::from(level.high_high.width))
             .max(u64::from(level.low_low.height) + u64::from(level.low_high.height));
     }
-    bands
+    window_band_samples(plan)
         .saturating_add(largest.saturating_mul(2))
         .saturating_add(horizontal_low)
         .saturating_add(horizontal_high)
         .saturating_add(line.saturating_mul(2))
+}
+
+/// The samples of every band region that `plan` reads.
+fn window_band_samples(plan: &transform::WindowSynthesisPlan) -> u64 {
+    plan.levels
+        .iter()
+        .flat_map(|level| [level.high_low, level.low_high, level.high_high])
+        .fold(plan.lowest_low_low.sample_count(), |samples, band| {
+            samples.saturating_add(band.sample_count())
+        })
 }
 
 /// Copy `region` of `plane`, at row stride `stride`, into `values`, packed
@@ -4553,8 +5283,6 @@ trait IrreversibleSample:
 {
     const ZERO: Self;
     const HALF: Self;
-    /// Whether [`Self::synthesise_window`] exists for this sample type.
-    const WINDOWED: bool;
 
     /// The magnitude of a value, as `f64`.
     fn magnitude(self) -> f64;
@@ -4574,14 +5302,8 @@ trait IrreversibleSample:
         gain: u8,
     ) -> core::result::Result<Self, transform::TransformError>;
 
-    /// Scale a code-block's doubled half-step coefficients into its plane.
-    fn place(
-        plane: &mut [Self],
-        stride: usize,
-        contribution: &PacketCodeBlockContribution,
-        doubled_half_step_coefficients: &[i32],
-        scale: Self,
-    ) -> Result<()>;
+    /// A doubled half-step coefficient scaled by `scale`.
+    fn scaled(coefficient: i32, scale: Self) -> Self;
 
     /// One level of 9-7 synthesis (F.3.8).
     fn synthesise(
@@ -4613,7 +5335,6 @@ trait IrreversibleSample:
 impl IrreversibleSample for f32 {
     const ZERO: Self = 0.0;
     const HALF: Self = 0.5;
-    const WINDOWED: bool = true;
 
     fn magnitude(self) -> f64 {
         f64::from(self).magnitude()
@@ -4641,20 +5362,8 @@ impl IrreversibleSample for f32 {
         step.delta(precision, gain)
     }
 
-    fn place(
-        plane: &mut [Self],
-        stride: usize,
-        contribution: &PacketCodeBlockContribution,
-        doubled_half_step_coefficients: &[i32],
-        scale: Self,
-    ) -> Result<()> {
-        place_irreversible_code_block_coefficients(
-            plane,
-            stride,
-            contribution,
-            doubled_half_step_coefficients,
-            scale,
-        )
+    fn scaled(coefficient: i32, scale: Self) -> Self {
+        coefficient as f32 * scale
     }
 
     fn synthesise(
@@ -4690,14 +5399,13 @@ impl IrreversibleSample for f32 {
 impl IrreversibleSample for f64 {
     const ZERO: Self = 0.0;
     const HALF: Self = 0.5;
-    const WINDOWED: bool = false;
 
     fn magnitude(self) -> f64 {
         if self < 0.0 { -self } else { self }
     }
 
-    /// The transform crate has no `f64` bounded synthesis; `WINDOWED` keeps
-    /// every `f64` slot from planning one.
+    /// The transform crate has no `f64` bounded synthesis, and no `f64` slot
+    /// plans one.
     fn synthesise_window(
         _coefficients: &transform::WindowCoefficientPlane<Self>,
         _plan: &transform::WindowSynthesisPlan,
@@ -4715,35 +5423,8 @@ impl IrreversibleSample for f64 {
         step.delta_f64(precision, gain)
     }
 
-    fn place(
-        plane: &mut [Self],
-        stride: usize,
-        contribution: &PacketCodeBlockContribution,
-        doubled_half_step_coefficients: &[i32],
-        scale: Self,
-    ) -> Result<()> {
-        let width = usize::from(contribution.width);
-        let height = usize::from(contribution.height);
-        let start_x = usize::try_from(contribution.x).map_err(|_| CodestreamError::SizeOverflow)?;
-        let start_y = usize::try_from(contribution.y).map_err(|_| CodestreamError::SizeOverflow)?;
-        for row in 0..height {
-            let source = doubled_half_step_coefficients
-                .get(row * width..(row + 1) * width)
-                .ok_or(CodestreamError::SizeOverflow)?;
-            let start = start_y
-                .checked_add(row)
-                .and_then(|y| y.checked_mul(stride))
-                .and_then(|offset| offset.checked_add(start_x))
-                .ok_or(CodestreamError::SizeOverflow)?;
-            let destination = start
-                .checked_add(width)
-                .and_then(|end| plane.get_mut(start..end))
-                .ok_or(CodestreamError::SizeOverflow)?;
-            for (destination, coefficient) in destination.iter_mut().zip(source) {
-                *destination = f64::from(*coefficient) * scale;
-            }
-        }
-        Ok(())
+    fn scaled(coefficient: i32, scale: Self) -> Self {
+        f64::from(coefficient) * scale
     }
 
     fn synthesise(
@@ -4945,7 +5626,7 @@ mod tests {
     use crate::general_part1_fixture::{
         SyntheticComponent, SyntheticPacketHeaders, SyntheticPacketLengths, SyntheticPoc,
         SyntheticQuantisation, SyntheticRoi, SyntheticSpec, SyntheticTileOverride,
-        SyntheticTilePartOrder, encode, reduced_reference, synthetic_component,
+        SyntheticTilePartOrder, empty_packet_tile, encode, reduced_reference, synthetic_component,
         synthetic_component_around_centre,
     };
 
@@ -8087,6 +8768,240 @@ mod tests {
         }
     }
 
+    /// Run `run` with windowed slots holding bands instead of whole planes
+    /// whatever their size, and return how many did.
+    fn band_planes(run: impl FnOnce()) -> usize {
+        BAND_PLANES.with(|count| count.set(0));
+        LARGE_PLANE.with(|samples| samples.set(0));
+        run();
+        LARGE_PLANE.with(|samples| samples.set(LARGE_PLANE_SAMPLES));
+        BAND_PLANES.with(core::cell::Cell::get)
+    }
+
+    /// The region tests of this module hold when tiles hold the bands that
+    /// their windows need, as tiles with planes above 4 Mi samples do:
+    /// across tile grids, origins, subsampling, reductions to the lowest
+    /// resolution, both transforms with and without their component
+    /// transform, and samples whose windowed synthesis falls back to the
+    /// whole plane.
+    #[test]
+    fn regions_decoded_into_bands_equal_crops_of_the_whole_decode() {
+        for test in [
+            regions_equal_crops_of_the_whole_decode_across_tile_grids_and_origins,
+            regions_equal_crops_with_component_transforms_layers_and_domains,
+            windowed_regions_equal_crops_across_positions_reductions_and_domains,
+            windowed_synthesis_stays_whole_where_it_has_no_exact_form,
+            culled_regions_of_extreme_16_bit_reversible_components_equal_crops,
+        ] {
+            assert!(band_planes(test) > 0);
+        }
+        // Whole tiles never hold bands.
+        let spec = base();
+        let originals = components(&spec, &[(8, false)]);
+        let bytes = encode(&spec, &originals);
+        let held = band_planes(|| {
+            decode_request(&bytes, GeneralPart1Request::default()).unwrap();
+        });
+        assert_eq!(held, 0);
+    }
+
+    /// The headers of a grid of `grid` by `grid` tiles, each of `tile` by
+    /// `tile` samples in every component of `formats`, without the packets
+    /// they need.
+    fn large_headers(tile: u32, grid: u32, formats: &[(u8, bool)]) -> Vec<u8> {
+        let mut spec = SyntheticSpec::new(4 * grid, 4 * grid);
+        spec.tile_size = Some((4, 4));
+        spec.decomposition_levels = 1;
+        let mut bytes = encode(&spec, &components(&spec, formats));
+        let siz = first_marker(&bytes, 0xff51);
+        for (at, size) in [(6, tile * grid), (10, tile * grid), (22, tile), (26, tile)] {
+            bytes[siz + at..siz + at + 4].copy_from_slice(&size.to_be_bytes());
+        }
+        bytes
+    }
+
+    /// A request is bounded to 256 Mi samples by its window at its
+    /// resolution, whatever the size of the image and of its tiles, and is
+    /// refused before any packet is read.
+    #[test]
+    fn requests_on_large_images_are_bounded_by_their_window() {
+        let window =
+            |width: u32, height: u32| ReferenceGridRect::new(5, 7, 5 + width, 7 + height).unwrap();
+        for (grid, tile) in [(1, 65_536), (8, 8192)] {
+            for (formats, half) in [
+                (&[(8, false)][..], 16_384),
+                (&[(16, true), (16, true)][..], 8192),
+                // A component above 16 bits counts twice.
+                (&[(17, false)][..], 8192),
+            ] {
+                let bytes = large_headers(tile, grid, formats);
+                let parsed = parse(&bytes).unwrap();
+                let admission = plan_general_part1_codestream(&bytes, &parsed).unwrap();
+                let check = |region, discard_levels| {
+                    check_general_part1_request(
+                        &parsed,
+                        &admission,
+                        GeneralPart1Request {
+                            region,
+                            discard_levels,
+                            ..GeneralPart1Request::default()
+                        },
+                    )
+                };
+                let refused = |result| {
+                    matches!(
+                        result,
+                        Err(CodestreamError::Unsupported { message, .. })
+                            if message.contains("256 Mi")
+                    )
+                };
+                assert!(check(Some(window(16_384, half)), 0).is_ok());
+                assert!(refused(check(Some(window(16_384, half + 1)), 0)));
+                // Reduced by one level.
+                assert!(check(Some(window(32_768, 2 * half)), 1).is_ok());
+                assert!(refused(check(Some(window(32_768, 2 * half + 2)), 1)));
+                assert!(refused(check(None, 0)));
+                assert!(refused(check(None, 1)));
+            }
+        }
+    }
+
+    /// The storage of a window of a tile above 256 Mi samples follows the
+    /// window, whatever the shape of the code-blocks it lies in: for a thin
+    /// window, a small multiple of its samples.
+    #[test]
+    fn thin_windows_of_large_tiles_hold_storage_in_proportion() {
+        let held = |bytes: &[u8], region: (u32, u32, u32, u32)| {
+            WINDOW_SAMPLES.with(|samples| samples.set(0));
+            let (x, y, width, height) = region;
+            let decoded = decode_request(
+                bytes,
+                GeneralPart1Request {
+                    region: Some(ReferenceGridRect::new(x, y, x + width, y + height).unwrap()),
+                    ..GeneralPart1Request::default()
+                },
+            );
+            (decoded, WINDOW_SAMPLES.with(core::cell::Cell::get))
+        };
+        for components in [1, 3] {
+            // Code-blocks of 4 by 1024 and 1024 by 4 samples lie across the
+            // window, and would hold up to a thousand times its samples.
+            for (image, block, region) in [
+                ((262_144, 2048), (2, 10), (0, 777, 262_144, 1)),
+                ((262_144, 2048), (2, 10), (5, 0, 1, 2048)),
+                ((2048, 262_144), (10, 2), (777, 0, 1, 262_144)),
+                ((2048, 262_144), (10, 2), (0, 5, 2048, 1)),
+            ] {
+                let bytes = empty_packet_tile(image.0, image.1, components, block);
+                let (decoded, samples) = held(&bytes, region);
+                decoded.unwrap();
+                let window = u64::from(region.2) * u64::from(region.3) * u64::from(components);
+                assert!(samples > 0);
+                assert!(samples <= 64 * window, "{samples} for {region:?}");
+            }
+        }
+        // Components hold that storage one at a time, however many there are.
+        let [twenty, forty] = [20, 40].map(|components| {
+            let bytes = empty_packet_tile(262_144, 64, components, (10, 2));
+            let (decoded, samples) = held(&bytes, (0, 37, 262_144, 1));
+            decoded.unwrap();
+            samples
+        });
+        assert!(twenty > 0);
+        assert_eq!(twenty, forty);
+    }
+
+    /// A reversible window of any shape within the output bound fits
+    /// [`MAX_GENERAL_PART1_WINDOW_SAMPLES`], on an image up to 2^27 samples
+    /// wide: the packet parser refuses code-blocks in more than 65,535
+    /// columns of a sub-band, so no wider image decodes.
+    #[test]
+    fn window_storage_admits_every_reversible_window() {
+        let held = |region: transform::AxisAlignedRegion, levels, transform| {
+            let plan = transform::plan_window_synthesis(
+                region.x + region.width,
+                1 << 20,
+                levels,
+                region,
+                transform,
+            )
+            .unwrap();
+            window_band_samples(&plan) + window_storage(&plan)
+        };
+        let mut largest = 0;
+        for levels in [1, 2, 5, 8, 12, 20] {
+            for log in 5..=27 {
+                let width = 1_u32 << log;
+                let most = ((1_u32 << 28) / width).min(1 << 19);
+                for height in [1, 2, 3, 8, 32, most] {
+                    if height > most {
+                        continue;
+                    }
+                    for y in [0, 1, 8, 4095, 4096, 65_537] {
+                        let region = transform::AxisAlignedRegion {
+                            x: 0,
+                            y,
+                            width,
+                            height,
+                        };
+                        let samples =
+                            held(region, levels, transform::WaveletTransform::Reversible53);
+                        assert!(
+                            samples <= MAX_GENERAL_PART1_WINDOW_SAMPLES,
+                            "{samples} for {region:?} at {levels}"
+                        );
+                        largest = largest.max(samples);
+                    }
+                }
+            }
+        }
+        // The bound is no looser than the longest window needs.
+        assert!(largest > MAX_GENERAL_PART1_WINDOW_SAMPLES * 9 / 10);
+        // The longest irreversible windows, which need more, are refused.
+        let longest = transform::AxisAlignedRegion {
+            x: 0,
+            y: 4096,
+            width: 1 << 27,
+            height: 2,
+        };
+        let irreversible = transform::WaveletTransform::Irreversible97;
+        assert!(held(longest, 5, irreversible) > MAX_GENERAL_PART1_WINDOW_SAMPLES);
+    }
+
+    /// The tiles decoded at once hold at most 256 Mi samples of whole
+    /// planes, and one larger tile is decoded alone.
+    #[test]
+    fn large_tiles_lower_the_tile_workers() {
+        for (tile, formats, expected) in [
+            (4096, &[(8, false)][..], 4),
+            (8192, &[(8, false)][..], 4),
+            (8192, &[(8, false), (8, false)][..], 2),
+            (8192, &[(17, false)][..], 2),
+            (8192, &[(17, false), (8, false)][..], 1),
+            (16_384, &[(8, false)][..], 1),
+            (32_768, &[(8, false)][..], 1),
+        ] {
+            let bytes = large_headers(tile, 2, formats);
+            let parsed = parse(&bytes).unwrap();
+            let admission = plan_general_part1_codestream(&bytes, &parsed).unwrap();
+            let selected = (0..formats.len() as u16).collect::<Vec<_>>();
+            let request = GeneralPart1Request::default();
+            let limit = TileDecode {
+                input: &bytes,
+                codestream: &parsed,
+                payloads: TilePayloads::Input,
+                stop: &Stop::new(None),
+                selected: &selected,
+                request,
+                region: parsed.siz.image_reference_rect().unwrap(),
+                reuse: TileReuse::default(),
+            }
+            .worker_limit(&admission.tiles)
+            .unwrap();
+            assert_eq!(limit, expected, "{tile} {formats:?}");
+        }
+    }
+
     /// Whole-image and whole-tile requests, tile-components at odd origins,
     /// reversible components above 16 bits and tiles reconstructed in `f64`
     /// synthesise whole, and still return crops of the image-area decode.
@@ -8152,13 +9067,15 @@ mod tests {
     }
 
     /// A tile-component synthesises windowed only when the window's storage
-    /// fits within half of its coefficient plane, or within one largest
-    /// code-block, so a region near the whole tile-component synthesises
-    /// whole, and both return crops of the image-area decode.
+    /// fits within half of its coefficient plane, or within twice a small
+    /// plane, so a region near the whole tile-component synthesises whole,
+    /// and both return crops of the image-area decode.
     #[test]
     fn windowed_synthesis_stays_whole_where_its_storage_exceeds_the_allowance() {
         assert_eq!(window_storage_allowance(0), WINDOW_STORAGE_FLOOR);
-        assert_eq!(window_storage_allowance(80_007), 40_003);
+        assert_eq!(window_storage_allowance(80_007), 160_014);
+        assert_eq!(window_storage_allowance(1 << 20), 1 << 19);
+        assert_eq!(window_storage_allowance((1 << 21) + 7), (1 << 20) + 3);
         let mut spec = SyntheticSpec::new(256, 256);
         spec.decomposition_levels = 3;
         for irreversible in [false, true] {
@@ -8169,7 +9086,8 @@ mod tests {
             let whole = decode_request(&bytes, GeneralPart1Request::default()).unwrap();
             for (region, expected) in [
                 (ReferenceGridRect::new(96, 104, 120, 121).unwrap(), 1),
-                (ReferenceGridRect::new(0, 0, 128, 128).unwrap(), 0),
+                (ReferenceGridRect::new(0, 0, 128, 128).unwrap(), 1),
+                (ReferenceGridRect::new(0, 0, 192, 192).unwrap(), 0),
                 (ReferenceGridRect::new(1, 1, 255, 255).unwrap(), 0),
             ] {
                 let request = GeneralPart1Request {

@@ -1584,6 +1584,47 @@ route windowing a tile-component that the general path synthesises whole on
 requests of each RGB input, and on no request of P0.09; their settlement is
 left to increment 3 and #243.
 
+#### Images above 64 Mi samples
+
+`crates/emuella-j2k-core/src/large_image_tests.rs` holds the family to the
+answers of codec `a143253adea3cbac5701ebf19d5095ad355ee4c2`, the last revision
+that decoded it on the retired engine, for images whose components hold more
+than 64 Mi samples. Every image is authored here and repeats the tiles or
+precincts of a 256 by 256 image, so that its coded form stays small. The
+recorded answers cover windows near and far from the origin, reduced windows,
+single components and whole tiles, through `decode_partial`,
+`decode_partial_into` and the three prepared items. A digest the revision
+returned is returned again. Where it refused (cases (a) to (e) of the
+[compatibility notes](decoding-profiles.md#retired-bounded-routes)), the
+samples equal a window that it served of a smaller image with the same
+repeats, the repeated tiles of such an image, or the samples that were coded.
+One test makes the requests of a viewer on a tiled 11-bit image, a 32 by 32
+region, the same again, a region around it and its whole tile, and bounds the
+retained workspace to 8 MiB and the source bytes to those the revision read
+for the whole tile. The C ABI crate compares the plain and indexed decoders
+with the general path on two such images.
+
+In the codestream crate, `thin_windows_of_large_tiles_hold_storage_in_proportion`
+decodes windows of one row and one column on tiles above 256 Mi samples whose
+code-blocks lie across them, bounds the samples each component holds by the
+window's, and shows that more components hold no more at once.
+`window_storage_admits_every_reversible_window` compares the storage bound
+with the windows the retired engine could serve. In the core crate,
+`source_windows_of_tiles_of_many_components_are_served` prepares windows of
+one tile of 8 and of 200 components, far above 256 Mi samples in all, from a
+source.
+
+Four tests are ignored in the ordinary run because they need a release
+build: the success and refusal matrix at 64 Mi and 256 Mi samples on every
+entry point, which decodes every admitted request, one that decodes a whole
+component of 80 Mi samples through every item, and two that encode images of
+71 Mi samples and more.
+
+```sh
+cargo test --release -p emuella-j2k-core --lib large_image_tests \
+  -- --ignored --nocapture --test-threads=1
+```
+
 ### Owned baseline route
 
 `crates/emuella-j2k-core/src/owned_baseline_parity_tests.rs` compares R11
@@ -1875,7 +1916,8 @@ progression, precinct, ROI and truncation mutations that the deleted
 codestream tests held. One of those answers changed: a codestream of the
 P0.04 shape whose image and tile are 131,200 samples square is still refused
 as an `Unsupported` marker segment, but with the general path's bound of
-64 Mi samples per component in place of the route's precinct-state limit.
+256 Mi decoded samples per request in place of the route's precinct-state
+limit.
 On the full local Layer 2 journey at catalogue `58011c9`, suite revision 25,
 every count again equals that of the retirement's base revision, as listed
 above, with an unchanged inspection table. Class 0 P0.04 and P0.14 move to
