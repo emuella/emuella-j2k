@@ -3091,11 +3091,11 @@ mod tests {
                 ComparisonOutcome::Compared(RenderedErrorAggregates {
                     samples: u64::from(width * height),
                     peak_error: 0,
-                    route: DecodeRoute::HtLosslessNative,
+                    route: DecodeRoute::GeneralPart1,
                 })
             );
-            // Forced onto the general Part 1 path, the same component
-            // compares equal and names that path.
+            // Forced onto the general Part 1 path, which serves it anyway,
+            // the same component compares equal and names that path.
             assert_eq!(
                 compare_component_to_pgm(
                     &jph,
@@ -3121,7 +3121,7 @@ mod tests {
             ComparisonOutcome::Compared(RenderedErrorAggregates {
                 samples: u64::from(width * height),
                 peak_error: 1,
-                route: DecodeRoute::HtLosslessNative,
+                route: DecodeRoute::GeneralPart1,
             })
         );
         assert!(compare_component_to_pgm(&jph, &pgm, contract(3, 0)).is_err());

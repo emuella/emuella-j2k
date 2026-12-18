@@ -91,7 +91,7 @@ pub(crate) fn for_request<'a>(
     if options.mode != DecodeMode::Rendered {
         return Ok(None);
     }
-    let general = general.for_whole_image();
+    let general = general.for_whole_image(primary_codestream_bytes(input, metadata)?);
     match metadata.format {
         InputFormat::J2kCodestream | InputFormat::Htj2kCodestream => {
             let Some((parsed, admission)) = general.into_admitted_whole_image(input)? else {
@@ -146,7 +146,7 @@ pub(crate) fn for_request<'a>(
                 }
                 GeneralPart1Inspection::NotAttempted => {
                     let parsed = codestream::parse(bytes).map_err(map_codestream_error)?;
-                    (codestream::general_part1_components_are_bounded(&parsed.siz)
+                    (general_part1_whole_image_is_bounded(Some(bytes), &parsed)
                         && presents(&container, bytes, &parsed))
                     .then(|| admit_general_part1_codestream(bytes, &parsed))
                     .flatten()

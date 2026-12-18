@@ -294,9 +294,9 @@ file. `METH` 3 admits any ICC profile and `METH` 5 a parameterised colourspace
 (D.4); neither is rendered. Channel definitions may give one colour to several
 channels and may name an application-defined colour (D.6.2 and D.6.3); neither
 is rendered. At most one opacity channel, associated with the whole image, is
-admitted (D.6.1), which the general presentation already renders. A JPH file
-that the native HTJ2K routes decode keeps its native route; the general
-presentation serves only JPH files those routes decline. A JP2 or JPH file
+admitted (D.6.1), which the general presentation already renders. The native HTJ2K
+routes that decoded JPH files have retired, so the general presentation serves
+every JPH file it admits. A JP2 or JPH file
 wrapping a codestream of the native HTJ2K component-grid profile keeps that
 profile's `Unsupported` (`InputFormat`) refusal, since the profile decodes only
 a raw codestream.

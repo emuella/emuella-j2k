@@ -273,7 +273,7 @@ set before it; a code-block with no such set decodes as zero. A set whose
 cleanup pass would lie below the sub-band's least significant bit-plane
 (ISO/IEC 15444-1:2024 E.1, equations E-7 and E-8, PDF pages 129–131) is
 refused as invalid input. With `std`, a set's cleanup pass is first decoded
-by the crate's native cleanup kernel, the one R7, R8 and R14 use with their
+by the crate's native cleanup kernel, the one the retired R7, R8 and R14 used, with its
 scalar, AVX2 and NEON backends, on a copy of the MagSgn prefix with the one
 `0xFF` byte that ISO/IEC 15444-15 clause 7.1.2 lets a decoder read past it. Its result is
 kept only where it is certainly that of the project-authored cleanup pass
@@ -767,8 +767,8 @@ multi-tile, subsampled, 9/7, MCT and JP2-wrapped inputs checks that the
 target description and the work plan succeed exactly when the decode does
 and match its output, component descriptors included, and the codestream
 tests check that the general work plan names exactly the tiles each decode
-reads. An HT battery does the same for the lossy HT spatial and reduced
-targets and the HT domain adapter, requiring each to serve at least one
+reads. An HT battery does the same for the HT reduced targets and the HT
+domain adapter, requiring each to serve at least one
 request. Further tests compare
 multi-tile, multi-component layer limits with a codestream truncated to its
 first layer, cull extreme 16-bit reversible components without overflow,

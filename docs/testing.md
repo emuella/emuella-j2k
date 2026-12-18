@@ -682,7 +682,7 @@ decoded pixel payloads are neither persisted nor printed. The route is the
 for a request the partial decoder serves, or that
 `emuella_j2k_core::decode_with_route` reports for a full decode: one stable
 lowercase name for each bounded route, such as
-`ht-lossless-native` or `ht-lossy-partial`, `general-part1` for
+`ht-lossless-native`, which no request now reaches, `general-part1` for
 the general Part 1 path, and `general-part1-domain-adapter` for the domain
 adapter. The runner refuses a name the
 decoder does not define, and its self-test requires its list to equal the
@@ -1696,7 +1696,7 @@ R11 admitted no other Part 4 profile 0 or profile 1 codestream.
 ### General-path HT cleanup kernel
 
 The general path decodes HT cleanup passes with the native cleanup kernel that
-R7, R8 and R14 use, where its result is certainly that of the
+the retired R7, R8 and R14 used, where its result is certainly that of the
 project-authored cleanup pass in `emuella-j2k-ht`'s `code_block.rs`, which
 decodes every other set (see `general-part1-decode.md`). Its tests prove the
 coefficients and refusals unchanged:
