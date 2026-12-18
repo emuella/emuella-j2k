@@ -73,12 +73,16 @@ budget is the parallelism the other routes take from rayon: in a build with
 the `parallel` feature, the number of threads in rayon's current pool (the
 global pool, or the pool whose `install` runs the call), and one otherwise,
 capped likewise. `DecodeLimits::decode_threads` reports it. Tile workers are
-the path's own scoped threads. Threads that join a tile's work are jobs of
-rayon's current pool, in a build with the `parallel` feature, when that pool
-has room for them beside the calling thread, so a decode does not start a
-thread for each pass it shares; otherwise they are scoped threads too. A
-caller running several decodes at once, such as from a rayon parallel
-iterator, should still set a budget. Needed tiles take threads first, at most
+the path's own scoped threads. Threads that join the work of a tile the
+calling thread decodes are jobs of rayon's current pool, in a build with the
+`parallel` feature, when that pool has room for them beside the calling
+thread, so a decode does not start a thread for each pass it shares. The
+calling thread then waits for those jobs, so a pool kept busy by other work
+delays it. Threads that join a tile worker's tile, and all of them when the
+pool lacks room, are scoped threads: a tile worker never waits for a pool
+whose threads may all be waiting for tile workers. A caller running several
+decodes at once, such as from a rayon parallel iterator, should still set a
+budget. Needed tiles take threads first, at most
 one each. Workers take tiles in order, each with its own packet scope and
 workspace, and output is stitched per tile. Threads still spare when a tile
 reconstructs a component join it in two places:

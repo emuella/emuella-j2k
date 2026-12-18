@@ -9926,6 +9926,50 @@ mod tests {
         }
     }
 
+    /// Tiled decodes running at once on rayon's global pool, more of them
+    /// than it has threads, each with a budget that gives it a tile worker
+    /// and a thread to spare, all finish with the serial decode's samples. A
+    /// pool thread waiting for its decode's tile worker cannot run the
+    /// pool's jobs, so a tile worker never waits for them.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn concurrent_tiled_decodes_on_the_pool_finish() {
+        use rayon::iter::{IntoParallelIterator, ParallelIterator};
+        let mut spec = base();
+        spec.width = 128;
+        spec.height = 64;
+        spec.code_block_exponents = (2, 2);
+        spec.tile_size = Some((64, 64));
+        let bytes = encode(&spec, &components(&spec, &[(8, false)]));
+        let siz = parse(&bytes).unwrap().siz;
+        assert_eq!(
+            (siz.tile_count_x().unwrap(), siz.tile_count_y().unwrap()),
+            (2, 1)
+        );
+        let serial = decode_on_threads(&bytes, GeneralPart1Request::default(), 1, false)
+            .result
+            .unwrap()
+            .unwrap();
+        let decodes = 8 * rayon::current_num_threads();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        // A decode that never finishes leaves this thread behind and fails
+        // the test by its timeout.
+        std::thread::spawn(move || {
+            let decoded: Vec<_> = (0..decodes)
+                .into_par_iter()
+                .map(|_| decode_on_threads(&bytes, GeneralPart1Request::default(), 3, true).result)
+                .collect();
+            let _ = sender.send(decoded);
+        });
+        let decoded = receiver
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("concurrent tiled decodes did not finish");
+        assert_eq!(decoded.len(), decodes);
+        for result in decoded {
+            assert_eq!(result.unwrap().unwrap(), serial);
+        }
+    }
+
     /// Thread counts compared with the serial decode: fewer and more than
     /// the tiles of the tiled images, and the built-in cap.
     const THREAD_COUNTS: [usize; 6] = [2, 3, 4, 5, 8, 64];

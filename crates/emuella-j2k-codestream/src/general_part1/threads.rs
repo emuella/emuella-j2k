@@ -14,11 +14,11 @@
 //! reports.
 //!
 //! Tile workers are scoped threads of the decode's own. The threads that
-//! join a tile's work are jobs of rayon's current pool in a build with the
-//! `parallel` feature, whenever the pool has room for them beside the
-//! calling thread, so that a decode starts no thread for each pass it
-//! shares; otherwise they are scoped threads too. The budget counts both
-//! alike.
+//! join the work of a tile decoded on the calling thread are jobs of rayon's
+//! current pool in a build with the `parallel` feature, whenever the pool
+//! has room for them beside the calling thread, so that a decode starts no
+//! thread for each pass it shares; otherwise, and for a tile decoded by a
+//! tile worker, they are scoped threads too. The budget counts both alike.
 
 use super::*;
 #[cfg(feature = "std")]
@@ -100,6 +100,10 @@ pub(super) struct Threads {
     #[cfg(feature = "std")]
     refused: AtomicBool,
     grain: Grain,
+    /// The thread that made the budget: the decode's calling thread, the
+    /// only one whose shared work joins rayon's pool.
+    #[cfg(feature = "parallel")]
+    caller: std::thread::ThreadId,
     #[cfg(all(test, feature = "std"))]
     test: TestThreads,
 }
@@ -126,6 +130,8 @@ impl Threads {
             #[cfg(feature = "std")]
             refused: AtomicBool::new(false),
             grain: Grain::new(),
+            #[cfg(feature = "parallel")]
+            caller: std::thread::current().id(),
             #[cfg(all(test, feature = "std"))]
             test: TestThreads {
                 granted: AtomicUsize::new(GRANTED_THREADS.with(core::cell::Cell::get)),
@@ -382,8 +388,12 @@ impl Threads {
                     .add(own);
             }
         };
+        // A tile worker never joins the pool: the decode's calling thread
+        // may itself be one of the pool's threads, waiting for its tile
+        // workers where it cannot run the pool's jobs, so a tile worker
+        // waiting for jobs of that pool could wait for ever.
         #[cfg(feature = "parallel")]
-        let pooled = pool_holds(helpers);
+        let pooled = std::thread::current().id() == self.caller && pool_holds(helpers);
         #[cfg(not(feature = "parallel"))]
         let pooled = false;
         if pooled {
@@ -968,11 +978,23 @@ mod tests {
             assert!(pool_holds(2));
             assert!(!pool_holds(3));
         });
-        for (budget, pooled) in [(3, true), (4, false)] {
-            let threads = Threads::new(budget);
-            let helpers = threads.acquire(budget - 1);
+        // The budget's own thread may join the pool; any other thread, as
+        // a tile worker is, never does.
+        for (budget, made_by_caller, pooled) in
+            [(3, true, true), (4, true, false), (3, false, false)]
+        {
             let workers = Mutex::new(Vec::new());
+            let elsewhere = (!made_by_caller).then(|| Threads::new(budget));
             let caller = pool.install(|| {
+                let own;
+                let threads = match &elsewhere {
+                    Some(threads) => threads,
+                    None => {
+                        own = Threads::new(budget);
+                        &own
+                    }
+                };
+                let helpers = threads.acquire(budget - 1);
                 threads
                     .run(
                         helpers,
@@ -986,18 +1008,21 @@ mod tests {
                         },
                     )
                     .unwrap();
+                threads.release(helpers);
                 std::thread::current().id()
             });
-            threads.release(helpers);
             let workers = workers.into_inner().unwrap();
             assert_eq!(workers.len(), 256);
             // Only the pool's threads have an index; of those, a decode that
             // does not join the pool runs on the calling thread alone.
-            assert!(workers.iter().all(|(index, id)| if pooled {
-                index.is_some()
-            } else {
-                index.is_none() || *id == caller
-            }));
+            assert!(
+                workers.iter().all(|(index, id)| if pooled {
+                    index.is_some()
+                } else {
+                    index.is_none() || *id == caller
+                }),
+                "budget {budget}, made by the caller: {made_by_caller}"
+            );
         }
     }
 
