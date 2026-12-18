@@ -1,5 +1,6 @@
 //! Native selective-bypass exploration driver using project-authored inputs.
 use emuella_j2k_codestream as cs;
+use emuella_j2k_core::{DecodeMode, DecodeOptions, ImageData, decode};
 use sha2::{Digest, Sha256};
 
 fn hash(bytes: &[u8]) -> String {
@@ -70,13 +71,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         std::fs::read(&args[2])?
     };
-    let decoded = cs::decode_baseline_owned_components(&encoded)?;
-    if decoded.width != width || decoded.height != height || decoded.components.len() != components
+    let decoded = decode(
+        &encoded,
+        &DecodeOptions::default().with_mode(DecodeMode::Components),
+    )?;
+    let ImageData::Planes(decoded_planes) = &decoded.data else {
+        return Err("decoded layout mismatch".into());
+    };
+    if decoded.info.width != width
+        || decoded.info.height != height
+        || decoded_planes.len() != components
     {
         return Err("decoded shape mismatch".into());
     }
-    for (component, plane) in decoded.components.iter().enumerate() {
-        if plane.samples.len() != plane_bytes {
+    for (component, plane) in decoded_planes.iter().enumerate() {
+        if plane.len() != plane_bytes {
             return Err("decoded plane size mismatch".into());
         }
         for i in 0..pixels {
@@ -85,8 +94,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 (i * components + component) * sample_bytes
             };
-            if plane.samples[i * sample_bytes..(i + 1) * sample_bytes]
-                != raw[offset..offset + sample_bytes]
+            if plane[i * sample_bytes..(i + 1) * sample_bytes] != raw[offset..offset + sample_bytes]
             {
                 return Err("native samples differ".into());
             }

@@ -5,8 +5,8 @@ use c::source::{CodestreamSource, SliceSource, SourceError, SourceErrorKind};
 use emuella_j2k_codestream as c;
 use emuella_j2k_core::{
     ColorModel, ComponentLayout, EncodeOptions, ImageInfo, ImageView, ImageViewMut, J2kError,
-    OutputFormat, Part1DecodeWorkspace, Part1SourceIndex, PlaneMut, PreparedPart1Decode,
-    SampleFormat, TileSize, encode, execute_prepared_part1_decode_into_with_workspace,
+    OutputFormat, Part1DecodeWorkspace, Part1ExecutionOptions, Part1SourceIndex, PlaneMut,
+    PreparedPart1Decode, SampleFormat, TileSize, encode, execute_prepared_part1_decode,
     prepare_part1_decode_from_source,
 };
 
@@ -133,20 +133,14 @@ fn execute(prepared: &PreparedPart1Decode<'_>) -> Vec<u8> {
         info,
         planes: &mut planes,
     };
-    let metrics = execute_prepared_part1_decode_into_with_workspace(
+    let work = execute_prepared_part1_decode(
         prepared,
         &mut target,
         &mut Part1DecodeWorkspace::new(),
-        c::PreparedPart1ExecutionOptions {
-            instrumentation: c::DecodeInstrumentation::WorkCounters,
-            ..Default::default()
-        },
+        &Part1ExecutionOptions::default().with_collect_work_counters(true),
     )
     .unwrap();
-    assert_eq!(
-        metrics.caller_output_bytes,
-        u64::from(info.width) * u64::from(info.height)
-    );
+    assert!(work.synthesis_output_samples > 0);
     for row in bytes[..stride * info.height as usize].chunks(stride) {
         assert!(row[info.width as usize..].iter().all(|byte| *byte == 0xa5));
     }
@@ -263,14 +257,14 @@ fn indexed_full_reduced_and_cross_tile_windows_match_one_shot_and_recover_after_
     let failed = index.prepare(request(3, 5, 9, 7, 0)).and_then(|prepared| {
         let info = prepared.info();
         let mut planes = [PlaneMut::new(&mut bytes, 9, 7, 9, SampleFormat::U8).unwrap()];
-        execute_prepared_part1_decode_into_with_workspace(
+        execute_prepared_part1_decode(
             &prepared,
             &mut ImageViewMut::Planar {
                 info,
                 planes: &mut planes,
             },
             &mut Part1DecodeWorkspace::new(),
-            c::PreparedPart1ExecutionOptions::default(),
+            &Part1ExecutionOptions::default(),
         )
     });
     assert!(matches!(failed, Err(J2kError::Source { requested, .. }) if requested > 0));

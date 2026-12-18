@@ -3698,7 +3698,7 @@ fn retired_part1_reduced_component_mutations_keep_their_answers() {
             "P0.06 tile-header Maxshift 8",
             tile_edited(&p0_06, 0xff5e, &|rgn| rgn[2] = 8),
             same(
-                r#"Unsupported { feature: EntropyCoder, detail: "classic tier-1 block reconstruction failed in owned baseline decode" }"#,
+                r#"Unsupported { feature: EntropyCoder, detail: "classic Tier-1 code-block reconstruction failed" }"#,
             ),
         ),
         (

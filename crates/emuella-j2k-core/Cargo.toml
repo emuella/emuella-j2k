@@ -15,6 +15,7 @@ homepage.workspace = true
 default = ["std"]
 parallel = [
   "std",
+  "dep:rayon",
   "emuella-j2k-codestream/parallel",
 ]
 simd = ["std", "emuella-j2k-codestream/simd"]
@@ -26,6 +27,7 @@ std = [
 [dependencies]
 emuella-j2k-codestream.workspace = true
 emuella-j2k-container.workspace = true
+rayon = { version = "1.11.0", optional = true }
 
 [dev-dependencies]
 emuella-j2k-codestream = { workspace = true, features = ["test-fixtures"] }

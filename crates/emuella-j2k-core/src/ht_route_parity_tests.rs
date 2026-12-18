@@ -1241,7 +1241,7 @@ const R7_JPH_REFUSAL: &str = "full-image irreversible HT requires all native com
 const WORKSPACE_SUBSET_REFUSAL: &str =
     "component-subset full decode is not enabled for this HTJ2K profile";
 /// `decode_component_info`'s refusal of a request that R7 or R8 serves.
-const DESCRIPTOR_REFUSAL: &str = "native component descriptors are resolved for the general Part 1 path, native HTJ2K component grids and unequal native Part 1 grids; other planes follow decode_shape";
+const DESCRIPTOR_REFUSAL: &str = "native component descriptors are resolved for the general Part 1 path and native HTJ2K component grids; other planes follow decode_shape";
 /// A caller-owned write of R8's whole image for a component subset into
 /// storage for the subset.
 const SUBSET_WRITE_REFUSAL: &str = "target image info must match decoded image info";

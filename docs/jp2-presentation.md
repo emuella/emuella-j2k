@@ -356,9 +356,8 @@ The rendered-pixel Layer 2 journey ([testing](testing.md#rendered-annex-g-compar
 compares rendered output with the locked ISO/IEC 15444-4:2024 Annex G
 references at the Table G.1 limits. The claims are:
 
-- JP2 files 1, 2, 3, 4, 6 and 9 render within their limits. Files 1 and 4
-  take the owned baseline route (`owned-baseline`), and files 2, 3, 6 and 9
-  the general presentation (`general-part1`).
+- JP2 files 1, 2, 3, 4, 6 and 9 render within their limits, all on
+  the general Part 1 path (`general-part1`).
 - JPH files 1, 2, 3, 4, 6 and 9 render within the limits of the matching JP2
   files through the general presentation, at the variant the codec's lowest
   `M_MAGB` claim (26) selects. Files 1, 2, 3, 4 and 6 also render within those

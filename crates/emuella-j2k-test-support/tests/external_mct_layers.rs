@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_core::{
-    ImageViewMut, Part1DecodeWorkspace, PlaneMut, SampleFormat,
-    execute_prepared_part1_decode_into_with_workspace, prepare_part1_decode_from_source,
+    ImageViewMut, Part1DecodeWorkspace, Part1ExecutionOptions, PlaneMut, SampleFormat,
+    execute_prepared_part1_decode, prepare_part1_decode_from_source,
 };
 use sha2::{Digest, Sha256};
 
@@ -137,14 +137,14 @@ fn external_mct_layers_have_staggered_inclusion_continuation_and_exact_regions()
             .iter_mut()
             .map(|buffer| PlaneMut::new(buffer, 61, 29, 68, SampleFormat::U8).unwrap())
             .collect::<Vec<_>>();
-        execute_prepared_part1_decode_into_with_workspace(
+        execute_prepared_part1_decode(
             &prepared,
             &mut ImageViewMut::Planar {
                 info: prepared.info(),
                 planes: &mut planes,
             },
             &mut Part1DecodeWorkspace::new(),
-            codestream::PreparedPart1ExecutionOptions::default(),
+            &Part1ExecutionOptions::default(),
         )
         .expect("execute the selected region");
         for (component, buffer) in components.iter().zip(&buffers) {

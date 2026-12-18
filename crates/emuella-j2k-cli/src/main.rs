@@ -2653,7 +2653,7 @@ mod tests {
             contract(width, height),
         )
         .expect("synthetic comparison succeeds");
-        assert_eq!(route, "owned-baseline");
+        assert_eq!(route, "general-part1");
         assert_eq!(exact.peak_error, 0);
         assert_eq!(exact.mean_squared_error, 0.0);
 
@@ -2810,7 +2810,7 @@ mod tests {
             compare_rendered_jp2_to_tiff(&jp2, &tiff, rendered_contract(width, height, 0))
                 .expect("JP2 rendered route succeeds");
         // The worker records the route that rendered the samples.
-        assert_eq!(rendered.route, DecodeRoute::OwnedBaseline);
+        assert_eq!(rendered.route, DecodeRoute::GeneralPart1);
         let j2k = generate_rgb(width, height, OutputFormat::J2kCodestream)
             .expect("synthetic J2K encodes");
         assert!(
@@ -3242,7 +3242,7 @@ mod tests {
             },
         )
         .expect("image-domain comparison succeeds");
-        assert_eq!((image.peak_error, route), (0, "owned-baseline"));
+        assert_eq!((image.peak_error, route), (0, "general-part1"));
         // A full-resolution codestream-domain comparison goes through the
         // partial decoder, whose component zero precedes the inverse RCT:
         // the first output of the forward RCT (ISO/IEC 15444-1:2024 G.2.1,
@@ -3286,7 +3286,7 @@ mod tests {
             },
         )
         .expect("codestream-domain comparison succeeds");
-        assert_eq!(route, "owned-baseline");
+        assert_eq!(route, "general-part1");
         assert_eq!(route, image_route);
         assert_eq!((image.peak_error, codestream_domain.peak_error), (0, 0));
     }
@@ -3316,7 +3316,7 @@ mod tests {
         .expect("all-component comparison succeeds");
         assert_eq!(aggregates.peak_error, 0);
         assert_eq!(aggregates.samples, u64::from(width * height));
-        assert_eq!(route, "owned-baseline");
+        assert_eq!(route, "general-part1");
         assert!(
             compare_j2k_to_pgx(
                 &codestream,
@@ -3435,12 +3435,12 @@ mod tests {
             max_threads: None,
             ..contract
         };
-        // A full-component comparison that the owned baseline serves.
+        // A full-component comparison, ordinary and general-only.
         let reference = pgx(width, height, &samples);
         let (established, route) =
             compare_j2k_to_pgx(&codestream, &reference, contract(width, height))
                 .expect("established comparison succeeds");
-        assert_eq!(route, "owned-baseline");
+        assert_eq!(route, "general-part1");
         let (forced, route) =
             compare_j2k_to_pgx(&codestream, &reference, general(contract(width, height)))
                 .expect("general-only comparison succeeds");
@@ -3571,7 +3571,7 @@ mod tests {
         let established =
             compare_rendered_jp2_to_tiff(&jp2, &tiff, rendered_contract(width, height, 0))
                 .expect("established rendering succeeds");
-        assert_eq!(established.route, DecodeRoute::OwnedBaseline);
+        assert_eq!(established.route, DecodeRoute::GeneralPart1);
         let forced =
             compare_rendered_jp2_to_tiff(&jp2, &tiff, general).expect("general rendering succeeds");
         assert_eq!(forced.route, DecodeRoute::GeneralPart1);
@@ -3689,7 +3689,7 @@ mod tests {
             },
         )
         .expect("synthetic output-window comparison succeeds");
-        assert_eq!(route, "part1-selective");
+        assert_eq!(route, "general-part1");
         assert_eq!(aggregates.peak_error, 0);
         assert_eq!(aggregates.mean_squared_error, 0.0);
         // One component and no component transform: the two domains agree.

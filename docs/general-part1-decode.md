@@ -65,16 +65,23 @@ them unchanged. Only `SourceDecoder`'s `_with_stop` methods take a flag.
 
 `DecodeLimits::max_threads` (zero invalid, capped at
 `DecodeLimits::BUILT_IN_MAX_THREADS`) lets one general decode use that many
-threads, the calling thread and scoped threads, counted by one budget that
+threads, the calling thread and helper threads, counted by one budget that
 every level of the decode shares. A budget set with
 `DecodeLimits::with_max_threads`, or written to the field as a value other
 than one, is honoured exactly. Left at its default, which reads as one, the
 budget is the parallelism the other routes take from rayon: in a build with
 the `parallel` feature, the number of threads in rayon's current pool (the
 global pool, or the pool whose `install` runs the call), and one otherwise,
-capped likewise. `DecodeLimits::decode_threads` reports it. The general
-path's threads are its own scoped threads, not rayon's, so a caller running
-several decodes at once, such as from a rayon parallel iterator, should set a
+capped likewise. `DecodeLimits::decode_threads` reports it. Tile workers are
+the path's own scoped threads. Threads that join the work of a tile the
+calling thread decodes are jobs of rayon's current pool, in a build with the
+`parallel` feature, when that pool has room for them beside the calling
+thread, so a decode does not start a thread for each pass it shares. The
+calling thread then waits for those jobs, so a pool kept busy by other work
+delays it. Threads that join a tile worker's tile, and all of them when the
+pool lacks room, are scoped threads: a tile worker never waits for a pool
+whose threads may all be waiting for tile workers. A caller running several
+decodes at once, such as from a rayon parallel iterator, should still set a
 budget. Needed tiles take threads first, at most
 one each. Workers take tiles in order, each with its own packet scope and
 workspace, and output is stitched per tile. Threads still spare when a tile
@@ -93,6 +100,12 @@ reconstructs a component join it in two places:
   the transform crate's tests prove. A level shares only with at least
   65,536 samples and 64 columns per thread. Windowed synthesis stays on one
   thread.
+
+Spare threads also set a tile's coefficient planes to zero, one plane to a
+thread, after the calling thread reserves them, so that the first touch of
+fresh pages is shared. Interleaved output of three components of one or two
+bytes and at least 131,072 pixels is written once, without zeroing it first,
+in at most as many rayon jobs as the budget allows.
 
 Every code-block, line and tile is therefore computed exactly as on one
 thread, so threaded output equals serial output bit for bit. A thread the
@@ -173,11 +186,11 @@ transform. The current envelope is:
 
 | Construct | Admitted now |
 |---|---|
-| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36), with any code-block population and the classic, HT or mixed styles it permits ([HTMIX decoding](htmix-decoding.md)); Part 2 capabilities refused |
+| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36), with any code-block population and the classic, HT or mixed styles it permits ([HTMIX decoding](htmix-decoding.md)); Part 2 capabilities flagged in SIZ refused, unless the codestream otherwise matches an algorithmic baseline profile, which uses none of them |
 | Tiling | Any tile grid at any image and tile origin; any number of tile-parts per tile in TPsot order, interleaved between tiles, with TNsot exact or zero (A.4.2, pages 39–40) |
 | Components | Any count, any sampling separation, signed or unsigned, 1 to 32 bits (SIZ allows up to 38, A.5.1, page 47), with precision and signedness that may differ between components; a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
 | Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count |
-| Component transform | None, or the transform that matches the wavelet (RCT with 5-3, ICT with 9-7) on components 0 to 2, which must then share one wavelet |
+| Component transform | None, or the transform that matches the wavelet (RCT with 5-3, ICT with 9-7) on components 0 to 2, which must then share one wavelet; a transform that a classic codestream flags for its one component is ignored |
 | Coding style | Main- and tile-header COD and COC with the A.6 precedence; tiles and the components of one tile may differ in decomposition levels, code-block size and style, wavelet transform and precincts |
 | Quantisation | Main- and tile-header QCD and QCC with the A.6 precedence; none with 5-3, scalar derived or expounded with 9-7, checked per tile-component |
 | Region of interest | Maxshift RGN (Srgn 0) in the main header and the first tile-part header of a tile, at most one per component in each header; a tile RGN overrides the main one for its component (A.6.3, pages 51–52) |
@@ -199,8 +212,10 @@ tile-components, and precision above 32 bits return `Unsupported` naming the
 construct.
 Structural violations the standard forbids return `InvalidInput`: zero
 quality layers, a zero sampling separation, a zero precinct exponent above
-resolution zero, a component transform over fewer than three components or
-over components 0 to 2 with unequal precision, sampling or wavelet transform
+resolution zero, a component transform over two components or over
+components 0 to 2 with unequal sampling or wavelet transform, or with unequal
+precision unless a classic codestream uses the reversible transform and each
+is at most 16 bits
 (G.2 and G.3, pages 154–155), an RGN for a component outside SIZ, repeated
 for one component in one header or placed after the first tile-part of its
 tile, an RPCL or PCRL volume over a component whose sampling separation is
@@ -379,7 +394,8 @@ naming `plane.sample_format` when a selected component differs.
   tiles decoded at once are limited so that their whole planes stay within
   256 Mi samples, which keeps the 32-bit planes at or below 1 GiB. A windowed
   synthesis, below, adds at most half of a whole plane, or twice a smaller
-  one up to 512 Ki samples per thread.
+  one up to 512 Ki samples per thread, unless the tile-components hold bands
+  in place of their planes and need less than those planes in all.
 - A windowed tile-component holds, in place of its whole plane, only the
   rectangle of each band that the window's output depends on, when its plane
   is above 4 Mi samples or the whole planes of its tile exceed 256 Mi
@@ -447,14 +463,20 @@ naming `plane.sample_format` when a selected component differs.
     `f32` for 9-7, so every refusal remains that of whole synthesis.
 
   Whole-image requests, and regions that cover a whole tile-component, such
-  as a tile, synthesise whole. The decode still holds each needed
-  tile-component's whole coefficient plane while it synthesises a window,
+  as a tile, synthesise whole, with the unchecked 5-3 arithmetic where the
+  same magnitudes prove that it stays within `i32` and the checked arithmetic
+  elsewhere. Except where tile-components hold bands in place of their
+  planes, the decode holds each needed tile-component's whole coefficient
+  plane while it synthesises a window,
   so a tile-component synthesises windowed only when the window's band copy
   and workspace fit within half of that plane or, where that is more,
   within twice the plane up to 512 Ki samples, half of a tile-component of
   1024 by 1024, or within the 4096 samples of one largest code-block. So a
   narrow tile-component at the edge of a tiled image synthesises the windows
-  that a whole one does. Otherwise it synthesises whole. Each worker reuses
+  that a whole one does. Tile-components with planes above 4 Mi samples also
+  synthesise windowed, from bands, when the bands of all of them, with the
+  largest window storage of each sample type, take no more samples than their
+  whole planes. Otherwise a tile-component synthesises whole. Each worker reuses
   its window storage for the next windowed tile-component of the same sample
   type; reversible (`i32`) and irreversible (`f32`) windows keep separate
   storage. Each buffer of it
@@ -463,7 +485,8 @@ naming `plane.sample_format` when a selected component differs.
   the largest window it has synthesised, of either type, needs. Between
   windows, windowing therefore keeps, for each sample type, at most
   half of the largest plane a worker synthesised windowed, or 512 Ki
-  samples where that is more, per thread: at most twice that
+  samples where that is more, per thread, or the storage of the largest
+  window synthesised from bands: at most twice that
   for a thread that has synthesised windows of both types, as a decode of
   reversible and irreversible components can. A synthesis holds at most one
   more such bound while it runs.
@@ -558,6 +581,7 @@ naming `plane.sample_format` when a selected component differs.
 | P3.3 (route consolidation) | Caller-owned output written straight from each tile's samples into the caller's rows once every needed tile has decoded, without an owned image or a second copy; kept window storage bounded, for each sample type, by the largest window synthesised |
 | P4.6 (route consolidation) | The prepared Part 1 family decoded on this path: the selective partial and discard forms, the planar whole-image `decode_into`, the prepared items and the C ABI decoders, with their public items kept; the bounded sYCC rendered partial renders a window of this path's decode; windowed synthesis applies while window storage is at most half of the plane, or twice the plane up to 512 Ki samples |
 | P4.9 (route consolidation) | Requests bounded by the window they decode, with a window's bands held in place of a large tile-component's whole plane, so that windows, reductions and prepared requests on images with components above 64 Mi samples decode on this path within the retired prepared family's bounds |
+| P5.3 (route consolidation) | The owned-baseline route decoded on this path: one needed tile's samples become the output planes without a copy, each component's coefficients are released once its samples are packed, the last component first, large components hold bands where that is smaller for all of them together, whole 5-3 synthesis is unchecked where magnitudes prove it safe, and spare threads share the reversible component transform and the packing of each reversible component |
 
 These stages are the component path. Rendered output, including JP2 and JPH
 presentation of HTJ2K codestreams, comes from the

@@ -110,7 +110,8 @@ above is deliberately scoped to this example.
 When the selected components differ in precision, signedness or sampling,
 size a planar target from per-component descriptors instead of the shape.
 `decode_component_info` returns the full-image descriptors for a planar
-`DecodeMode::Components` request that the general Part 1 path serves,
+`DecodeMode::Components` request that the general Part 1 path serves, which
+is every one for a classic Part 1 codestream that no domain adapter answers,
 including the
 [subsampled full native grids](decoding-profiles.md#subsampled-full-native-grids)
 and component zero of the native HTJ2K component grid, and `decode_partial_component_info` returns
@@ -141,9 +142,8 @@ match their component descriptors once returned `Unsupported` or
 lists them.
 
 Successful shape discovery can be followed by decode failure. There is no
-general atomic-on-error promise for all `decode_into` profiles: direct Part 1
-component paths may publish rows during reconstruction, while particular
-profiles stage privately. The general Part 1 path writes into the target only
+general atomic-on-error promise for all `decode_into` profiles. The general
+Part 1 path writes into the target only
 after every needed tile has decoded, so a failed or cancelled request that it
 serves leaves the target unchanged; see
 [general Part 1 decode](general-part1-decode.md#reconstruction-and-tile-assembly).
@@ -157,8 +157,8 @@ or neighbouring profiles.
 Caller-owned output alone does not imply zero allocation, zero copy or a
 performance advantage. `decode_partial_into_with_workspace` keeps
 the [general Part 1 path's](general-part1-decode.md) coefficient planes and
-scratch in a `Part1DecodeWorkspace` between calls; `decode_into_with_workspace`
-leaves the workspace unused, since the direct selective Part 1 route that
-reused it is retired to the general path. This example needs no prepared
+scratch in a `Part1DecodeWorkspace` between calls, and so does
+`decode_into_with_workspace` for component requests that path serves; rendered
+requests and native HTJ2K routes leave the workspace unused. This example needs no prepared
 state or shared workspace. Keep any reuse, execution limits and source lifetime
 assumptions within the [positioned-source contract](part1-source-index.md).

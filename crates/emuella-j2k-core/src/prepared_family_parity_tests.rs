@@ -638,13 +638,8 @@ fn compare_request(
         // answer comes from the plans kept by the first.
         let general = decoder.decode(&request);
         assert_eq!(decoder.decode(&request), general, "{}", place("kept plans"));
-        // The owned partial decode, which served R20's requests. Only R11's
-        // region-selected form still reports the selective route.
+        // The owned partial decode, which served R20's requests.
         let routed = decode_partial_with_route(input, &request);
-        if let Ok((_, DecodeRoute::Part1Selective)) = &routed {
-            assert_r11_region_form(input, &request, &place("decode_partial"));
-            survey.served.insert(format!("R11 {}", fixture.name));
-        }
         survey.served.insert(format!("decode_partial {label}"));
         survey
             .served
@@ -708,17 +703,6 @@ fn compare_request(
         }
     }
     compare_prepared(fixture, label, request, decoder, survey);
-}
-
-/// A request that `decode_partial` serves on the selective route is one of
-/// R11's region-selected form, which stays until phase P5: R20's discard,
-/// native multi-tile and sampled forms retired to the general path.
-pub(super) fn assert_r11_region_form(input: &[u8], request: &PartialDecodeOptions, place: &str) {
-    let metadata = inspect(input, &InspectOptions::default()).unwrap();
-    assert!(
-        r11_region_form_admits(input, &metadata, request).unwrap(),
-        "{place}: a retired selective form served"
-    );
 }
 
 /// The source-backed request equivalent to a partial request, where one is.
@@ -1081,7 +1065,6 @@ fn prepared_family_requests_equal_the_general_path() {
         "decode_partial rct-region",
         "decode_partial damaged-native-multitile",
         "decode_partial damaged-three-tiled",
-        "R11 rct-region",
         "R23 whole",
         "R23 region",
         "R23 components",
@@ -1148,9 +1131,6 @@ fn window_sequences_equal_the_general_path() {
                 let place = format!("{} window {step} {resolution}", fixture.name);
                 let general = decoder.decode(&request);
                 let routed = decode_partial_with_route(input, &request);
-                if let Ok((_, DecodeRoute::Part1Selective)) = &routed {
-                    assert_r11_region_form(input, &request, &place);
-                }
                 served.insert(format!("decode_partial {}", fixture.name));
                 if let Some(difference) =
                     outcome_difference(&routed.map(|(image, _)| image), &general)
@@ -1290,7 +1270,7 @@ fn direct_whole_image_writes_equal_the_general_direct_write() {
                     let mut direct_served = false;
                     let direct = written(&shape, |target| {
                         direct_served = direct_component_request_takes_general_path(
-                            input, &metadata, target, &options,
+                            input, &metadata, &options,
                         )?;
                         decode_into(input, target, &options)
                     });
@@ -1326,69 +1306,9 @@ fn direct_whole_image_writes_equal_the_general_direct_write() {
             }
         }
     }
-    let all = [
-        "whole",
-        "component",
-        "layer-limited",
-        "component-layer-limited",
-    ];
-    let refuses = |detail: &str| Difference::Refuses(detail.into());
-    let mut expected = Vec::new();
-    // Decision 10, additive success: `decode_component_info` describes only
-    // the planes of whole-image requests that the general path serves, and
-    // refuses these, which the general path describes.
-    let descriptors = refuses(
-        "native component descriptors are resolved for the general Part 1 path, native HTJ2K \
-         component grids and unequal native Part 1 grids; other planes follow decode_shape",
-    );
-    let with_components = [
-        "whole",
-        "components",
-        "component",
-        "layer-limited",
-        "component-layer-limited",
-    ];
-    for (fixture, labels) in [
-        ("grey-u8", &all[..]),
-        ("grey-u16", &all),
-        ("rgb-u8-mct", &["whole"]),
-        ("three-u8", &with_components),
-        ("three-u8-rct", &["whole"]),
-        ("grey-97", &all),
-        ("three-97-l3", &with_components[1..]),
-        ("p0-09-shape", &all),
-        ("three-tiled", &with_components),
-        ("origin", &["whole", "component"]),
-        ("three-layers", &["whole", "component"]),
-        ("native-multitile-jp2", &all),
-        ("native-multitile", &all),
-        ("native-quality-layers", &all),
-        ("rct-region", &["whole"]),
-    ] {
-        for label in labels {
-            expected.push((
-                format!("{fixture} {label} Planar decode_component_info"),
-                descriptors.clone(),
-            ));
-        }
-    }
-    // R12's planar requests now decode on the general path, so `decode_into`
-    // serves what R12 refused (decision 10, additive success, recorded in
-    // the compatibility notes): layer-limited requests of reversible-MCT
-    // inputs, the whole-image counterpart of decision 12 (#234), and
-    // whole-image requests of a single-tile input with a non-zero image
-    // origin. The interleaved refusal below is another route's.
-    let interleaved_origin = refuses(
-        "native inverse synthesis requires an even absolute tile-component origin at every \
-         decomposed resolution",
-    );
-    for label in ["whole", "component"] {
-        expected.push((
-            format!("origin {label} Interleaved decode_into"),
-            interleaved_origin.clone(),
-        ));
-    }
-    assert_findings(findings, expected);
+    // `decode_component_info` describes every planar component request, and
+    // `decode_into` serves the odd image origin, since R11 retired too.
+    assert_findings(findings, Vec::new());
     for required in [
         "R12 whole",
         "R12 components",
@@ -1857,7 +1777,7 @@ fn realistic_input_bit_identity_probe() {
         for (label, request) in probe_requests(whole.width, whole.height, whole.components) {
             let general = decoder.decode(&request);
             match decode_partial_with_route(&input, &request) {
-                Ok((image, DecodeRoute::Part1Selective)) => {
+                Ok((image, _)) => {
                     r20.served += 1;
                     if let Some(difference) = outcome_difference(&Ok(image), &general) {
                         r20.note(&label, difference);
@@ -1927,9 +1847,8 @@ fn realistic_input_bit_identity_probe() {
             // is a decline, as for the R23 items.
             let mut admitted = false;
             let direct = written(&shape, |target| {
-                admitted = direct_component_request_takes_general_path(
-                    &input, &metadata, target, &options,
-                )?;
+                admitted =
+                    direct_component_request_takes_general_path(&input, &metadata, &options)?;
                 decode_into(&input, target, &options)
             });
             match &direct {

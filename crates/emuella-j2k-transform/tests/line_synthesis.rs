@@ -5,7 +5,8 @@ use emuella_j2k_transform::{
     ComponentSampleRange, Irreversible97Config, Irreversible97Edges, Reversible53Config,
     Reversible53Edges, TransformBand, TransformError, inverse_irreversible_9_7,
     inverse_irreversible_9_7_f32_line, inverse_irreversible_9_7_f64,
-    inverse_irreversible_9_7_f64_line, inverse_reversible_5_3, inverse_reversible_5_3_line,
+    inverse_irreversible_9_7_f64_line, inverse_reversible_5_3, inverse_reversible_5_3_bounded,
+    inverse_reversible_5_3_line, inverse_reversible_5_3_line_bounded,
 };
 
 /// A small deterministic generator, so failures reproduce.
@@ -87,23 +88,43 @@ fn reversible_lines_equal_the_plane_form_and_fail_where_it_fails() {
             let mut whole = plane.clone();
             let mut scratch = vec![0; config.scratch_len()];
             let expected = inverse_reversible_5_3(&mut whole, config, &mut scratch);
+            let horizontal = (
+                config.edges.horizontal_low_samples,
+                config.edges.horizontal_first,
+            );
+            let vertical = (
+                config.edges.vertical_low_samples,
+                config.edges.vertical_first,
+            );
+            let shape = (width, height, x0, y0, pad, magnitude);
+            if magnitude == 1_000 {
+                // No sum leaves `i32`, so the unchecked forms agree too.
+                let mut bounded = plane.clone();
+                inverse_reversible_5_3_bounded(&mut bounded, config, &mut scratch).unwrap();
+                assert_eq!(bounded, whole, "{shape:?}");
+                let mut bounded = plane.clone();
+                by_lines(
+                    &mut bounded,
+                    width,
+                    height,
+                    stride,
+                    horizontal,
+                    vertical,
+                    inverse_reversible_5_3_line_bounded,
+                )
+                .unwrap();
+                assert_eq!(bounded, whole, "{shape:?}");
+            }
             let mut lines = plane;
             let actual = by_lines(
                 &mut lines,
                 width,
                 height,
                 stride,
-                (
-                    config.edges.horizontal_low_samples,
-                    config.edges.horizontal_first,
-                ),
-                (
-                    config.edges.vertical_low_samples,
-                    config.edges.vertical_first,
-                ),
+                horizontal,
+                vertical,
                 inverse_reversible_5_3_line,
             );
-            let shape = (width, height, x0, y0, pad, magnitude);
             assert_eq!(actual.is_ok(), expected.is_ok(), "{shape:?}");
             if let (Err(actual), Err(expected)) = (actual, expected) {
                 assert_eq!(actual, expected, "{shape:?}");
@@ -191,6 +212,10 @@ fn irreversible_lines_equal_the_plane_forms_bit_for_bit() {
 #[test]
 fn lines_refuse_inconsistent_edges_and_short_scratch() {
     let mut line = [1, 2, 3];
+    assert_eq!(
+        inverse_reversible_5_3_line_bounded(&mut line, 1, TransformBand::Low, &mut [0; 3]),
+        Err(TransformError::InvalidEdges)
+    );
     assert_eq!(
         inverse_reversible_5_3_line(&mut line, 1, TransformBand::Low, &mut [0; 3]),
         Err(TransformError::InvalidEdges)

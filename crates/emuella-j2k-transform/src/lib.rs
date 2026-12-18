@@ -858,6 +858,23 @@ pub fn inverse_reversible_5_3_line(
     transform_line_inverse(line, low_samples, first, read)
 }
 
+/// [`inverse_reversible_5_3_line`] for prevalidated bounded data.
+///
+/// As [`inverse_reversible_5_3_bounded`] is to [`inverse_reversible_5_3`]:
+/// the lifting arithmetic is not checked, so callers must prove that no value
+/// of the level's synthesis, and no sum of two neighbours with its rounding
+/// term, leaves `i32`. The samples then equal the checked form's.
+pub fn inverse_reversible_5_3_line_bounded(
+    line: &mut [i32],
+    low_samples: usize,
+    first: TransformBand,
+    read: &mut [i32],
+) -> Result<(), TransformError> {
+    validate_line(line.len(), low_samples, first, read.len())?;
+    transform_line_inverse_bounded(line, low_samples, first, read);
+    Ok(())
+}
+
 /// Apply one line of [`inverse_irreversible_9_7`] in place.
 ///
 /// As [`inverse_reversible_5_3_line`] is to [`inverse_reversible_5_3`],

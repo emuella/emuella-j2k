@@ -502,7 +502,7 @@ mod tests {
                     &mut LosslessEncodeExecution::default(),
                 )
                 .unwrap();
-                let decoded = decode_baseline_owned_components(&bytes).unwrap();
+                let decoded = decode_general_part1(&bytes, None, None).unwrap();
                 for (expected, actual) in source.iter().zip(&decoded.components) {
                     assert_eq!(
                         expected, &actual.samples,

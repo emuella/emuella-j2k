@@ -2,6 +2,7 @@
 //! The calling harness owns source/build identity and authorised input locations.
 use emuella_j2k as api;
 use emuella_j2k_codestream as cs;
+use emuella_j2k_core as core;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path, time::Instant};
@@ -213,8 +214,16 @@ fn profile(
     )
 }
 
+/// Decode to native component planes through the core crate.
+fn decode_native(stream: &[u8]) -> core::Result<core::Image> {
+    core::decode(
+        stream,
+        &core::DecodeOptions::default().with_mode(core::DecodeMode::Components),
+    )
+}
+
 fn verify(
-    decoded: &cs::DecodedImage,
+    decoded: &core::Image,
     raw: &[u8],
     width: u32,
     height: u32,
@@ -225,16 +234,19 @@ fn verify(
     let bytes = usize::from(bits / 8);
     let pixels = width as usize * height as usize;
     let plane_bytes = pixels * bytes;
-    if decoded.width != width
-        || decoded.height != height
-        || decoded.bits_per_sample != bits
-        || decoded.signed
-        || decoded.components.len() != components
+    let core::ImageData::Planes(decoded_planes) = &decoded.data else {
+        return Err("decoded layout differs".into());
+    };
+    if decoded.info.width != width
+        || decoded.info.height != height
+        || decoded.info.sample_format.bits_per_sample != bits
+        || decoded.info.sample_format.signed
+        || decoded_planes.len() != components
     {
         return Err("decoded shape differs".into());
     }
-    for (c, plane) in decoded.components.iter().enumerate() {
-        if plane.samples.len() != plane_bytes {
+    for (c, plane) in decoded_planes.iter().enumerate() {
+        if plane.len() != plane_bytes {
             return Err("decoded plane size differs".into());
         }
         for i in 0..pixels {
@@ -243,7 +255,7 @@ fn verify(
             } else {
                 (i * components + c) * bytes
             };
-            if plane.samples[i * bytes..(i + 1) * bytes] != raw[offset..offset + bytes] {
+            if plane[i * bytes..(i + 1) * bytes] != raw[offset..offset + bytes] {
                 return Err("native samples differ".into());
             }
         }
@@ -543,7 +555,7 @@ fn run() -> Result<Value> {
                 elapsed
             } else {
                 let start = Instant::now();
-                let decoded = cs::decode_baseline_owned_components(&stream)?;
+                let decoded = decode_native(&stream)?;
                 let elapsed = u64::try_from(start.elapsed().as_nanos())?;
                 verify(&decoded, &raw, width, height, components, bits, planar)?;
                 elapsed
@@ -588,7 +600,7 @@ fn run() -> Result<Value> {
             if facade {
                 verify_api(&api::decode(&encoded, &decode_options)?)?;
             } else {
-                let decoded = cs::decode_baseline_owned_components(&encoded)?;
+                let decoded = decode_native(&encoded)?;
                 verify(&decoded, &raw, width, height, components, bits, planar)?;
             }
             if operation == "prepare" {
@@ -689,7 +701,7 @@ mod tests {
                     let observed =
                         profile(&encoded, width, height, components, bits, style).unwrap();
                     assert_eq!(observed["encoder_syntax_exact"], true);
-                    let decoded = cs::decode_baseline_owned_components(&encoded).unwrap();
+                    let decoded = decode_native(&encoded).unwrap();
                     verify(&decoded, &raw, width, height, components, bits, true).unwrap();
                 }
             }

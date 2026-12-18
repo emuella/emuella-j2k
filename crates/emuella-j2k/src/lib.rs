@@ -143,21 +143,7 @@ pub use emuella_j2k_core::{
 /// ```
 ///
 /// ```compile_fail,E0432
-/// use emuella_j2k::decode_native_d2_profiled;
-/// ```
-///
-/// ```compile_fail,E0432
 /// use emuella_j2k::decode_htj2k_cleanup_vlc_output_probe_with_workspace;
-/// ```
-///
-/// ```compile_fail,E0432
-/// use emuella_j2k::PreparedPart1ExecutionOptions;
-/// ```
-///
-/// ```compile_fail,E0599
-/// fn diagnostic(prepared: &emuella_j2k::PreparedPart1Decode<'_>) {
-///     let _ = prepared.preparation_timings();
-/// }
 /// ```
 ///
 /// Option types cannot be built with struct literals, so fields can be added:
