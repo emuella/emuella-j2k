@@ -65,17 +65,20 @@ them unchanged. Only `SourceDecoder`'s `_with_stop` methods take a flag.
 
 `DecodeLimits::max_threads` (zero invalid, capped at
 `DecodeLimits::BUILT_IN_MAX_THREADS`) lets one general decode use that many
-threads, the calling thread and scoped threads, counted by one budget that
+threads, the calling thread and helper threads, counted by one budget that
 every level of the decode shares. A budget set with
 `DecodeLimits::with_max_threads`, or written to the field as a value other
 than one, is honoured exactly. Left at its default, which reads as one, the
 budget is the parallelism the other routes take from rayon: in a build with
 the `parallel` feature, the number of threads in rayon's current pool (the
 global pool, or the pool whose `install` runs the call), and one otherwise,
-capped likewise. `DecodeLimits::decode_threads` reports it. The general
-path's threads are its own scoped threads, not rayon's, so a caller running
-several decodes at once, such as from a rayon parallel iterator, should set a
-budget. Needed tiles take threads first, at most
+capped likewise. `DecodeLimits::decode_threads` reports it. Tile workers are
+the path's own scoped threads. Threads that join a tile's work are jobs of
+rayon's current pool, in a build with the `parallel` feature, when that pool
+has room for them beside the calling thread, so a decode does not start a
+thread for each pass it shares; otherwise they are scoped threads too. A
+caller running several decodes at once, such as from a rayon parallel
+iterator, should still set a budget. Needed tiles take threads first, at most
 one each. Workers take tiles in order, each with its own packet scope and
 workspace, and output is stitched per tile. Threads still spare when a tile
 reconstructs a component join it in two places:
@@ -93,6 +96,12 @@ reconstructs a component join it in two places:
   the transform crate's tests prove. A level shares only with at least
   65,536 samples and 64 columns per thread. Windowed synthesis stays on one
   thread.
+
+Spare threads also set a tile's coefficient planes to zero, one plane to a
+thread, after the calling thread reserves them, so that the first touch of
+fresh pages is shared. Interleaved output of three components of one or two
+bytes and at least 131,072 pixels is written once, without zeroing it first,
+in at most as many rayon jobs as the budget allows.
 
 Every code-block, line and tile is therefore computed exactly as on one
 thread, so threaded output equals serial output bit for bit. A thread the

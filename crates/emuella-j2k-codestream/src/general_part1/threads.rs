@@ -12,6 +12,13 @@
 //! equals the serial output bit for bit, and a failing decode reports the
 //! error of its earliest failing item, which is the one the serial decode
 //! reports.
+//!
+//! Tile workers are scoped threads of the decode's own. The threads that
+//! join a tile's work are jobs of rayon's current pool in a build with the
+//! `parallel` feature, whenever the pool has room for them beside the
+//! calling thread, so that a decode starts no thread for each pass it
+//! shares; otherwise they are scoped threads too. The budget counts both
+//! alike.
 
 use super::*;
 #[cfg(feature = "std")]
@@ -187,24 +194,11 @@ impl Threads {
         work: impl FnOnce() + Send + 'scope,
         release: bool,
     ) -> bool {
-        #[cfg(test)]
-        if take(&self.test.granted, 1) == 0 {
-            self.test.refused.fetch_add(1, Ordering::SeqCst);
-            self.refused.store(true, Ordering::SeqCst);
+        if !self.admit() {
             return false;
         }
         let spawned = std::thread::Builder::new().spawn_scoped(scope, move || {
-            #[cfg(test)]
-            {
-                let working = self.test.working.fetch_add(1, Ordering::SeqCst) + 1;
-                self.test.peak.fetch_max(working, Ordering::SeqCst);
-            }
-            work();
-            // The thread stops counting as working before it returns its
-            // place, so a thread started on that place never counts beside
-            // it.
-            #[cfg(test)]
-            self.test.working.fetch_sub(1, Ordering::SeqCst);
+            self.working(work);
             if release {
                 self.release(1);
             }
@@ -214,6 +208,35 @@ impl Threads {
             return false;
         }
         true
+    }
+
+    /// Whether a thread taken by [`Self::acquire`] may start. Tests refuse
+    /// threads beyond [`GRANTED_THREADS`] here, as an operating system may
+    /// refuse them, and a refusal ends the requests.
+    #[cfg(feature = "std")]
+    fn admit(&self) -> bool {
+        #[cfg(test)]
+        if take(&self.test.granted, 1) == 0 {
+            self.test.refused.fetch_add(1, Ordering::SeqCst);
+            self.refused.store(true, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    /// Run `work` as one of this decode's threads.
+    #[cfg(feature = "std")]
+    fn working(&self, work: impl FnOnce()) {
+        #[cfg(test)]
+        {
+            let working = self.test.working.fetch_add(1, Ordering::SeqCst) + 1;
+            self.test.peak.fetch_max(working, Ordering::SeqCst);
+        }
+        work();
+        // The thread stops counting as working before it returns its place,
+        // so a thread started on that place never counts beside it.
+        #[cfg(test)]
+        self.test.working.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// [`Self::for_each`] for the code-blocks of one pass, `code_blocks` of
@@ -316,14 +339,13 @@ impl Threads {
         if helpers == 0 {
             return serial(items, state, work);
         }
-        let queue = Mutex::new(items.enumerate());
+        let queue = Queue::new(items);
         let earliest_failure = AtomicUsize::new(usize::MAX);
         let failure = Mutex::new(None::<(usize, E)>);
         let worker = || {
             let mut state = state();
             loop {
-                let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
-                let Some((index, item)) = next else {
+                let Some((index, item)) = queue.next() else {
                     break;
                 };
                 if index > earliest_failure.load(Ordering::SeqCst) {
@@ -343,22 +365,48 @@ impl Threads {
         };
         #[cfg(test)]
         let counts = Mutex::new(TestCounts::default());
-        std::thread::scope(|scope| {
-            for _ in 0..helpers {
-                let started = self.spawn(scope, || {
-                    worker();
-                    #[cfg(test)]
-                    counts
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .add(TestCounts::take());
-                });
-                if !started {
-                    break;
-                }
-            }
+        let helper = || {
+            // A job of rayon's pool may run on a thread that is itself in
+            // the middle of other counted work, so it keeps only its own
+            // counts and leaves the thread's as it found them.
+            #[cfg(test)]
+            let before = TestCounts::take();
             worker();
-        });
+            #[cfg(test)]
+            {
+                let own = TestCounts::take();
+                before.give();
+                counts
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .add(own);
+            }
+        };
+        #[cfg(feature = "parallel")]
+        let pooled = pool_holds(helpers);
+        #[cfg(not(feature = "parallel"))]
+        let pooled = false;
+        if pooled {
+            #[cfg(feature = "parallel")]
+            rayon::in_place_scope(|scope| {
+                for _ in 0..helpers {
+                    if !self.admit() {
+                        break;
+                    }
+                    scope.spawn(|_| self.working(helper));
+                }
+                worker();
+            });
+        } else {
+            std::thread::scope(|scope| {
+                for _ in 0..helpers {
+                    if !self.spawn(scope, helper) {
+                        break;
+                    }
+                }
+                worker();
+            });
+        }
         #[cfg(test)]
         counts
             .into_inner()
@@ -550,6 +598,21 @@ pub(super) struct Level {
     pub(super) vertical: (usize, transform::TransformBand),
 }
 
+/// Whether rayon's current pool can run `helpers` jobs beside the calling
+/// thread, which, when it is one of the pool's threads, works on its own
+/// share. Otherwise the decode starts its own threads, so that a budget
+/// above the pool's size is still honoured.
+#[cfg(feature = "parallel")]
+fn pool_holds(helpers: usize) -> bool {
+    let pool = rayon::current_num_threads();
+    let others = if rayon::current_thread_index().is_some() {
+        pool.saturating_sub(1)
+    } else {
+        pool
+    };
+    helpers <= others
+}
+
 /// Take up to `wanted` from `count`, returning how many were taken.
 #[cfg(feature = "std")]
 fn take(count: &AtomicUsize, wanted: usize) -> usize {
@@ -605,6 +668,50 @@ impl<D> Shared<D> {
         return update(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
         #[cfg(not(feature = "std"))]
         return update(&mut self.0.borrow_mut());
+    }
+}
+
+/// The items of [`Threads::run`], which threads take in order: each from a
+/// slot of its own, by a count they share, so that a thread taking an item
+/// seldom waits for another, or, when the slots cannot be reserved, from the
+/// items themselves under a lock.
+#[cfg(feature = "std")]
+enum Queue<I: Iterator> {
+    Slots {
+        taken: AtomicUsize,
+        slots: Vec<Mutex<Option<I::Item>>>,
+    },
+    Items(Mutex<core::iter::Enumerate<I>>),
+}
+
+#[cfg(feature = "std")]
+impl<I: ExactSizeIterator> Queue<I> {
+    fn new(items: I) -> Self {
+        let mut slots = Vec::new();
+        if slots.try_reserve_exact(items.len()).is_err() {
+            return Self::Items(Mutex::new(items.enumerate()));
+        }
+        slots.extend(items.map(|item| Mutex::new(Some(item))));
+        Self::Slots {
+            taken: AtomicUsize::new(0),
+            slots,
+        }
+    }
+
+    /// The next item not yet taken, with its index.
+    fn next(&self) -> Option<(usize, I::Item)> {
+        match self {
+            Self::Slots { taken, slots } => {
+                let index = taken.fetch_add(1, Ordering::Relaxed);
+                let item = slots
+                    .get(index)?
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()?;
+                Some((index, item))
+            }
+            Self::Items(items) => items.lock().unwrap_or_else(PoisonError::into_inner).next(),
+        }
     }
 }
 
@@ -845,6 +952,53 @@ mod tests {
             }
         }
         assert!(refusals > 0);
+    }
+
+    /// Shared work runs on rayon's current pool when the pool has room for
+    /// every helper beside the calling thread, here one of the pool's own,
+    /// and otherwise on scoped threads of the decode's own.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn helpers_join_the_pool_only_when_it_holds_them() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            assert!(pool_holds(2));
+            assert!(!pool_holds(3));
+        });
+        for (budget, pooled) in [(3, true), (4, false)] {
+            let threads = Threads::new(budget);
+            let helpers = threads.acquire(budget - 1);
+            let workers = Mutex::new(Vec::new());
+            let caller = pool.install(|| {
+                threads
+                    .run(
+                        helpers,
+                        0..256,
+                        || (),
+                        |(), _, _| {
+                            let worker =
+                                (rayon::current_thread_index(), std::thread::current().id());
+                            workers.lock().unwrap().push(worker);
+                            Ok::<_, ()>(())
+                        },
+                    )
+                    .unwrap();
+                std::thread::current().id()
+            });
+            threads.release(helpers);
+            let workers = workers.into_inner().unwrap();
+            assert_eq!(workers.len(), 256);
+            // Only the pool's threads have an index; of those, a decode that
+            // does not join the pool runs on the calling thread alone.
+            assert!(workers.iter().all(|(index, id)| if pooled {
+                index.is_some()
+            } else {
+                index.is_none() || *id == caller
+            }));
+        }
     }
 
     /// Spare threads are shared out but never exceeded, and a refusal ends

@@ -125,9 +125,10 @@ the parallelism the other routes take from rayon: in a build with the
 `parallel` feature, as many threads as rayon's current pool has, and one
 otherwise. Writing a value other than one to the field also sets the budget
 exactly, while writing one keeps the default. `DecodeLimits::decode_threads`
-reports the budget a decode would use. The general path runs its own scoped
-threads, so set a budget when running several decodes at once, such as from a
-rayon parallel iterator. Threads take needed tiles first, one per tile, and
+reports the budget a decode would use. The general path runs its tile workers
+on scoped threads of its own, and the threads sharing a tile's work on
+rayon's current pool when it has room for them, so set a budget when running
+several decodes at once, such as from a rayon parallel iterator. Threads take needed tiles first, one per tile, and
 threads left spare share a tile's code-blocks and synthesis. Output is
 identical to a serial decode. A thread the operating system refuses lowers the
 parallelism instead of failing the decode, and threads do not raise the

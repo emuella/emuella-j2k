@@ -8859,7 +8859,12 @@ impl<'a> GeneralPart1Full<'a> {
         .ok_or(J2kError::Cancelled)?;
         let component_info =
             part1_component_info(self.codestream_bytes, &options.requested_components, None)?;
-        decoded_image_with_component_info(decoded, options, Some(component_info))
+        decoded_image_on_threads(
+            decoded,
+            options,
+            Some(component_info),
+            options.limits.decode_threads(),
+        )
     }
 }
 
@@ -9830,10 +9835,11 @@ fn execute_bounded_sycc_partial(
         target_layout: layout,
         ..DecodeOptions::default()
     };
-    let image = decoded_image_with_component_info(
+    let image = decoded_image_on_threads(
         decoded,
         &options,
         Some(bounded_sycc_output_components(plan.requested_region)),
+        limits.decode_threads(),
     )?;
     Ok((image, work))
 }
@@ -10382,6 +10388,17 @@ fn decoded_image_with_component_info(
     options: &DecodeOptions,
     component_info: Option<Vec<ComponentInfo>>,
 ) -> Result<Image> {
+    decoded_image_on_threads(decoded, options, component_info, 1)
+}
+
+/// [`decoded_image_with_component_info`] for a general Part 1 decode, which
+/// interleaves its samples on up to `threads` threads, the decode's budget.
+fn decoded_image_on_threads(
+    decoded: codestream::DecodedImage,
+    options: &DecodeOptions,
+    component_info: Option<Vec<ComponentInfo>>,
+    threads: usize,
+) -> Result<Image> {
     let component_len = decoded.components.len();
     if component_len == 0 || component_len > usize::from(u16::MAX) {
         return Err(unsupported(
@@ -10452,7 +10469,13 @@ fn decoded_image_with_component_info(
             let samples = if planes.len() == 1 {
                 planes.into_iter().next().ok_or_else(sample_size_overflow)?
             } else {
-                interleave_planes(&planes, decoded.width, decoded.height, info.sample_format)?
+                interleave_planes_on_threads(
+                    &planes,
+                    decoded.width,
+                    decoded.height,
+                    info.sample_format,
+                    threads,
+                )?
             };
             Ok(Image {
                 data: ImageData::Interleaved(samples),
@@ -12078,8 +12101,12 @@ fn general_part1_plan_image(
         target_layout: options.target_layout,
         ..DecodeOptions::default()
     };
-    let mut image =
-        decoded_image_with_component_info(decoded, &decode_options, Some(plan.component_info))?;
+    let mut image = decoded_image_on_threads(
+        decoded,
+        &decode_options,
+        Some(plan.component_info),
+        options.limits.decode_threads(),
+    )?;
     // The plan names the colour model, which a bounded native multi-tile
     // grayscale request keeps from its retired route.
     image.info.color_model = plan.info.color_model;
@@ -17367,11 +17394,24 @@ fn component_indices_within(count: u16, components: &ComponentSelection) -> Resu
     }
 }
 
+/// [`interleave_planes_on_threads`] on the calling thread.
+#[cfg(test)]
 fn interleave_planes(
     planes: &[Vec<u8>],
     width: u32,
     height: u32,
     sample_format: SampleFormat,
+) -> Result<Vec<u8>> {
+    interleave_planes_on_threads(planes, width, height, sample_format, 1)
+}
+
+/// [`interleave_planes`] on up to `threads` threads.
+fn interleave_planes_on_threads(
+    planes: &[Vec<u8>],
+    width: u32,
+    height: u32,
+    sample_format: SampleFormat,
+    threads: usize,
 ) -> Result<Vec<u8>> {
     let pixels = pixel_count(width, height)?;
     let bytes_per_sample = public_bytes_per_sample("sample_format", sample_format)?;
@@ -17389,6 +17429,19 @@ fn interleave_planes(
         .checked_mul(component_count)
         .and_then(|value| value.checked_mul(bytes_per_sample))
         .ok_or_else(sample_size_overflow)?;
+    #[cfg(feature = "parallel")]
+    if threads > 1
+        && pixels >= 2 * INTERLEAVE_JOB_PIXELS
+        && let [red, green, blue] = planes
+    {
+        match bytes_per_sample {
+            1 => return interleave_three::<1, 3>([red, green, blue], pixels, threads),
+            2 => return interleave_three::<2, 6>([red, green, blue], pixels, threads),
+            _ => {}
+        }
+    }
+    #[cfg(not(feature = "parallel"))]
+    let _ = threads;
     let mut output = Vec::new();
     output.try_reserve_exact(capacity).map_err(|_| {
         unsupported(
@@ -17464,6 +17517,88 @@ fn interleave_planes(
     }
 
     Ok(output)
+}
+
+/// The pixels of three planes of `S`-byte samples, each pixel the `P = 3 *
+/// S` bytes of its red, green and blue samples, for planes that the caller
+/// has checked hold `pixels` samples, in at most `threads` jobs of rayon's
+/// current pool.
+///
+/// The output is written once, never zeroed first, so that the first touch
+/// of its pages, which dominates a fresh allocation, is shared among the
+/// jobs.
+#[cfg(feature = "parallel")]
+fn interleave_three<const S: usize, const P: usize>(
+    planes: [&[u8]; 3],
+    pixels: usize,
+    threads: usize,
+) -> Result<Vec<u8>> {
+    use rayon::prelude::*;
+    debug_assert_eq!(P, 3 * S);
+    let [red, green, blue] = planes.map(|plane| &plane.as_chunks::<S>().0[..pixels]);
+    let mut output = Vec::<[u8; P]>::new();
+    output.try_reserve_exact(pixels).map_err(|_| {
+        unsupported(
+            UnsupportedFeature::ComponentLayout,
+            "interleaved output allocation could not be reserved",
+        )
+    })?;
+    red.par_iter()
+        .zip(green)
+        .zip(blue)
+        .with_min_len(pixels.div_ceil(threads).max(INTERLEAVE_JOB_PIXELS))
+        .map(|((red, green), blue)| {
+            let mut pixel = [0_u8; P];
+            pixel[..S].copy_from_slice(red);
+            pixel[S..2 * S].copy_from_slice(green);
+            pixel[2 * S..].copy_from_slice(blue);
+            pixel
+        })
+        .collect_into_vec(&mut output);
+    Ok(output.into_flattened())
+}
+
+/// The fewest pixels one parallel interleaving job writes.
+#[cfg(feature = "parallel")]
+const INTERLEAVE_JOB_PIXELS: usize = 1 << 16;
+
+#[cfg(all(test, feature = "parallel"))]
+mod interleave_tests {
+    use super::*;
+
+    /// Threaded interleaving equals the serial form byte for byte, for
+    /// images on either side of the size worth sharing, sample widths of one
+    /// and two bytes, and budgets of one thread to more than the pool has.
+    #[test]
+    fn threaded_interleaving_equals_the_serial_form() {
+        let mut state = 0x9e37_79b9_u32;
+        for (width, height) in [(1, 1), (127, 3), (509, 257), (1_031, 260)] {
+            for format in [SampleFormat::U8, SampleFormat::U16_LE] {
+                let bytes = usize::from(format.bits_per_sample.div_ceil(8));
+                let len = usize::try_from(width * height).unwrap() * bytes;
+                let planes = (0..3)
+                    .map(|_| {
+                        (0..len)
+                            .map(|_| {
+                                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                                state.to_be_bytes()[0]
+                            })
+                            .collect::<Vec<u8>>()
+                    })
+                    .collect::<Vec<_>>();
+                let serial = interleave_planes(&planes, width, height, format).unwrap();
+                assert_eq!(serial.len(), 3 * len);
+                for threads in [1, 2, 3, 8, 512] {
+                    assert_eq!(
+                        interleave_planes_on_threads(&planes, width, height, format, threads)
+                            .unwrap(),
+                        serial,
+                        "{width}x{height}, {format:?}, {threads} threads"
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn partial_decode_target_info(input: &[u8], options: &PartialDecodeOptions) -> Result<ImageInfo> {

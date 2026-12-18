@@ -929,11 +929,12 @@ impl<'a> Plan<'a> {
         }
         let data = match options.target_layout {
             ComponentLayout::Planar => ImageData::Planes(planes),
-            ComponentLayout::Interleaved => ImageData::Interleaved(interleave_planes(
+            ComponentLayout::Interleaved => ImageData::Interleaved(interleave_planes_on_threads(
                 &planes,
                 width,
                 height,
                 info.sample_format,
+                options.limits.decode_threads(),
             )?),
         };
         Ok(Image {

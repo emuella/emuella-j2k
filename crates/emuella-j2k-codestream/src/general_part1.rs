@@ -3966,14 +3966,25 @@ impl ComponentGeometry<'_> {
     /// whose wavelet transform is `transform`, set to `zero`. A plane spans
     /// the slot's retained resolution, [`Self::plane_extent`], at row stride
     /// [`Self::slot_stride`], or holds the bands that `layout` gives it.
-    fn allocate<T: Pooled>(
+    ///
+    /// The storage is taken or reserved on the calling thread, so that it
+    /// comes from that thread's allocator state as before; the planes are
+    /// then set on the threads their samples are worth, one plane to a
+    /// thread, so that the first touch of their pages is shared among them.
+    fn allocate<T: Pooled + Send + Sync>(
         &self,
+        threads: &Threads,
         layout: &TileLayout,
         slots: core::ops::Range<usize>,
         planes: &mut [Vec<T>],
         zero: T,
         transform: WaveletTransform,
     ) -> Result<()> {
+        let mut lens = Vec::new();
+        lens.try_reserve_exact(planes.len())
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        lens.resize(planes.len(), None);
+        let mut samples = 0_usize;
         for slot in slots {
             if self.style(slot)?.transform != transform {
                 continue;
@@ -3983,21 +3994,36 @@ impl ComponentGeometry<'_> {
                 None => usize::try_from(self.plane_samples(slot)?)
                     .map_err(|_| CodestreamError::SizeOverflow)?,
             };
-            let mut plane = match self.reuse.and_then(|reuse| reuse.take_plane(len)) {
-                Some(plane) => plane,
-                None => {
-                    let mut plane = Vec::new();
-                    plane
-                        .try_reserve_exact(len)
-                        .map_err(|_| CodestreamError::SizeOverflow)?;
-                    plane
-                }
-            };
+            let plane = planes.get_mut(slot).ok_or(CodestreamError::SizeOverflow)?;
+            *plane = self
+                .reuse
+                .and_then(|reuse| reuse.take_plane(len))
+                .unwrap_or_default();
             plane.clear();
-            plane.resize(len, zero);
-            *planes.get_mut(slot).ok_or(CodestreamError::SizeOverflow)? = plane;
+            plane
+                .try_reserve_exact(len)
+                .map_err(|_| CodestreamError::SizeOverflow)?;
+            lens[slot] = Some(len);
+            samples = samples.saturating_add(len);
         }
-        Ok(())
+        let mut parts = Vec::new();
+        parts
+            .try_reserve_exact(lens.iter().flatten().count())
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        parts.extend(
+            planes
+                .iter_mut()
+                .zip(lens)
+                .filter_map(|(plane, len)| Some((plane, len?))),
+        );
+        threads.for_each_part(
+            threads.for_samples(samples),
+            parts.into_iter(),
+            |(plane, len)| {
+                plane.resize(len, zero);
+                Ok::<_, CodestreamError>(())
+            },
+        )
     }
 
     /// Run `pass` for the slots whose wavelet transform is `transform`: once
@@ -4751,7 +4777,14 @@ fn reconstruct_reversible(
         })
     })?;
     geometry.for_each_pass(layout, contributions, transform, |pass| {
-        geometry.allocate(layout, pass.slots.clone(), &mut planes, 0_i32, transform)?;
+        geometry.allocate(
+            threads,
+            layout,
+            pass.slots.clone(),
+            &mut planes,
+            0_i32,
+            transform,
+        )?;
         let placed = Shared::new((&mut planes, &mut peaks, &mut *work));
         threads.for_each_code_block(
             pass.code_blocks,
@@ -4959,7 +4992,14 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
     })?;
     let mut scratch = Vec::new();
     geometry.for_each_pass(layout, contributions, transform, |pass| {
-        geometry.allocate(layout, pass.slots.clone(), &mut planes, T::ZERO, transform)?;
+        geometry.allocate(
+            threads,
+            layout,
+            pass.slots.clone(),
+            &mut planes,
+            T::ZERO,
+            transform,
+        )?;
         let placed = Shared::new((&mut planes, &mut peaks, &mut *work));
         threads.for_each_code_block(
             pass.code_blocks,
@@ -9968,18 +10008,24 @@ mod tests {
                                 assert!(threaded.shared_code_block_passes > 0, "{context}");
                                 if region.is_none() {
                                     assert!(threaded.shared_levels > 0, "{context}");
+                                    // Spare threads set the planes of
+                                    // several components to zero.
+                                    let fills = usize::from(formats.len() > 1);
                                     assert_eq!(
                                         threaded.shared_sample_passes,
-                                        if irreversible {
-                                            0
-                                        } else {
-                                            // Wider components pack serially.
-                                            formats
-                                                .iter()
-                                                .filter(|(bits, _)| *bits <= MAX_NARROW_PRECISION)
-                                                .count()
-                                                + usize::from(spec.component_transform)
-                                        },
+                                        fills
+                                            + if irreversible {
+                                                0
+                                            } else {
+                                                // Wider components pack serially.
+                                                formats
+                                                    .iter()
+                                                    .filter(|(bits, _)| {
+                                                        *bits <= MAX_NARROW_PRECISION
+                                                    })
+                                                    .count()
+                                                    + usize::from(spec.component_transform)
+                                            },
                                         "{context}"
                                     );
                                 }
