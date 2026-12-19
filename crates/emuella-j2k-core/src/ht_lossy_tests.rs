@@ -316,7 +316,6 @@ fn assert_reduced_u16_routes(
     height: u32,
     workspace: &mut Part1DecodeWorkspace,
 ) -> Image {
-    let retained_workspace_bytes = workspace.retained_heap_bytes();
     let request = reduced_u16_options(discard_levels);
     let info = decode_partial_info(raw, &request).unwrap();
     assert_eq!(
@@ -374,6 +373,7 @@ fn assert_reduced_u16_routes(
 
     let row_bytes = width as usize * 2;
     let stride = row_bytes + 7;
+    let mut retained = Vec::new();
     for sentinel in [0xa5, 0x6d] {
         let mut buffer = vec![sentinel; stride * height as usize + 5];
         {
@@ -407,10 +407,18 @@ fn assert_reduced_u16_routes(
                 .iter()
                 .all(|byte| *byte == sentinel)
         );
+        retained.push(workspace.retained_heap_bytes());
     }
-    assert_eq!(workspace.retained_heap_bytes(), retained_workspace_bytes);
+    // The general Part 1 path keeps its storage in the workspace and reuses
+    // it for the same request, and clearing the workspace keeps it. Under
+    // `parallel`, a repeat may also keep scratch for a worker that the first
+    // decode did not start.
+    assert!(retained[0] > 0);
+    #[cfg(not(feature = "parallel"))]
+    assert_eq!(retained[1], retained[0]);
+    assert!(retained[1] >= retained[0]);
     workspace.clear();
-    assert_eq!(workspace.retained_heap_bytes(), retained_workspace_bytes);
+    assert_eq!(workspace.retained_heap_bytes(), retained[1]);
     owned
 }
 
@@ -640,13 +648,8 @@ fn lossy_ht_all_native_formats_rates_raw_jph_owned_shape_and_padded_caller() {
                         ..options(ComponentLayout::Planar)
                     };
                     // The general Part 1 path serves a component subset of
-                    // the raw codestream that the native route declines.
-                    if input.starts_with(&[0xff, 0x4f]) {
-                        assert!(crate::general_part1_serves_decode(input, &subset));
-                    } else {
-                        assert!(decode(input, &subset).is_err());
-                        assert!(decode_shape(input, &subset).is_err());
-                    }
+                    // the raw codestream and of the JPH file alike.
+                    assert!(crate::general_part1_serves_decode(input, &subset));
                 }
             }
         }
@@ -876,11 +879,11 @@ fn lossy_ht_spatial_calibration_probe_is_public_encoder_output() {
     );
 }
 
-/// The lossy unsigned 16-bit greyscale partial route names itself for a
-/// spatial region and for a reduced whole image, and the lossy full route
-/// for a whole-image decode.
+/// The general Part 1 path serves a spatial region and a reduced whole image
+/// of a lossy unsigned 16-bit greyscale codestream, and its whole image,
+/// which the retired lossy HT partial and full routes served.
 #[test]
-fn lossy_ht_routes_name_themselves() {
+fn lossy_ht_requests_take_the_general_path() {
     let (_, raw) = try_encoded_u16_greyscale(193, 137, 0, 4.0).unwrap();
     let component_zero = PartialDecodeOptions {
         components: ComponentSelection::Indices(vec![0]),
@@ -900,7 +903,7 @@ fn lossy_ht_routes_name_themselves() {
         component_zero.with_resolution(ResolutionLevel::Reduced { discard_levels: 2 }),
     ] {
         let (image, route) = decode_partial_with_route(&raw, &request).unwrap();
-        assert_eq!(route, DecodeRoute::HtLossyPartial, "{request:?}");
+        assert_eq!(route, DecodeRoute::GeneralPart1, "{request:?}");
         assert_eq!(image, decode_partial(&raw, &request).unwrap());
     }
     let full = DecodeOptions {
@@ -910,7 +913,7 @@ fn lossy_ht_routes_name_themselves() {
     };
     assert_eq!(
         decode_with_route(&raw, &full).unwrap().1,
-        DecodeRoute::HtLossyFull
+        DecodeRoute::GeneralPart1
     );
 }
 
@@ -1128,22 +1131,7 @@ fn lossy_ht_spatial_public_failures_are_atomic_and_workspace_recovers() {
     };
     let request = spatial_u16_options(region, 1);
     let info = decode_partial_info(&raw, &request).unwrap();
-    let prepared = codestream::ht_lossy::prepare_lossy_ht_spatial_region(
-        &raw,
-        codestream::ht_lossy::LossyHtSpatialRegionRequest::new(
-            codestream::TileRegionRequest {
-                x: region.x,
-                y: region.y,
-                width: region.width,
-                height: region.height,
-            },
-            1,
-        ),
-    )
-    .unwrap();
     let mut workspace = Part1DecodeWorkspace::new();
-    let required = prepared.required_workspace_bytes();
-    workspace.set_lossy_ht_spatial_region_memory_limit(required - 1);
 
     let assert_atomic =
         |input: &[u8], options: &PartialDecodeOptions, workspace: &mut Part1DecodeWorkspace| {
@@ -1175,38 +1163,26 @@ fn lossy_ht_spatial_public_failures_are_atomic_and_workspace_recovers() {
             }
             assert!(caller.iter().all(|byte| *byte == 0x6d));
         };
-    assert_atomic(&raw, &request, &mut workspace);
-    workspace.set_lossy_ht_spatial_region_memory_limit(64 * 1024 * 1024);
+    // The lossy HT spatial-region memory limit bounded only the retired
+    // lossy HT partial route: the general Part 1 path serves the requests
+    // that a one-byte limit refused there.
+    workspace.set_lossy_ht_spatial_region_memory_limit(1);
+    assert_eq!(workspace.lossy_ht_spatial_region_memory_limit(), 1);
     assert_spatial_u16_routes(&raw, 257, 193, region, 1, &mut workspace);
-
-    // Retain an allocation, then prove that a small request's active-use
-    // ceiling is not confused with the workspace's existing capacity.
+    let retained = workspace.retained_heap_bytes();
+    assert!(retained > 0);
     let small_region = Region {
         x: 9,
         y: 11,
         width: 13,
         height: 15,
     };
-    let small_prepared = codestream::ht_lossy::prepare_lossy_ht_spatial_region(
-        &raw,
-        codestream::ht_lossy::LossyHtSpatialRegionRequest::new(
-            codestream::TileRegionRequest {
-                x: small_region.x,
-                y: small_region.y,
-                width: small_region.width,
-                height: small_region.height,
-            },
-            2,
-        ),
-    )
-    .unwrap();
-    let retained = workspace.retained_heap_bytes();
-    let small_active = small_prepared.required_workspace_bytes();
-    assert!(retained > 0);
-    assert!(small_active > 0);
-    workspace.set_lossy_ht_spatial_region_memory_limit(small_active);
     assert_spatial_u16_routes(&raw, 257, 193, small_region, 2, &mut workspace);
-    assert!(workspace.retained_heap_bytes() > 0);
+    // A smaller request reuses the retained storage without releasing it,
+    // and, but for `parallel` worker scratch, without growing it.
+    #[cfg(not(feature = "parallel"))]
+    assert_eq!(workspace.retained_heap_bytes(), retained);
+    assert!(workspace.retained_heap_bytes() >= retained);
     workspace.set_lossy_ht_spatial_region_memory_limit(64 * 1024 * 1024);
 
     let mut corrupt = raw.clone();
@@ -1340,9 +1316,10 @@ fn lossy_ht_spatial_public_rejects_geometry_layout_and_profile_neighbours() {
         assert!(decode_partial(&raw, &request).is_err(), "{request:?}");
     }
 
+    // The general Part 1 path serves the JPH and JP2 files, which the
+    // retired lossy HT partial route declined.
     let jph = wrapped_dimensions(&raw, 257, 193, 16, 1);
-    assert!(decode_partial_info(&jph, &admitted).is_err());
-    assert!(decode_partial(&jph, &admitted).is_err());
+    assert!(crate::general_part1_serves_partial(&jph, &admitted));
     let wrapper_info = ImageInfo::new(
         257,
         193,
@@ -1354,8 +1331,7 @@ fn lossy_ht_spatial_public_rejects_geometry_layout_and_profile_neighbours() {
     .unwrap();
     let mut jp2 = Vec::new();
     write_jp2_encode_output(&wrapper_info, &raw, &EncodeOptions::default(), &mut jp2).unwrap();
-    assert!(decode_partial_info(&jp2, &admitted).is_err());
-    assert!(decode_partial(&jp2, &admitted).is_err());
+    assert!(crate::general_part1_serves_partial(&jp2, &admitted));
     let (_, u8_raw) = encoded(8, 1, 2.0);
     let (_, rgb_raw) = encoded(16, 3, 2.0);
     // The general Part 1 path serves other raw codestream neighbours that the

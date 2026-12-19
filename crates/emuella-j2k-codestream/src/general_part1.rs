@@ -3166,13 +3166,32 @@ fn decode_tile(
     // The tile thread's synthesis storage, kept from one tile-component to
     // the next.
     let mut storage = Scratch::new(reuse);
-    let mut reversible = reconstruct_reversible(
+    // The selected reversible components of at most 16 bits outside the
+    // component transform may be packed as their code-blocks are placed.
+    let mut packable = Vec::new();
+    packable
+        .try_reserve_exact(decode_set.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    for (slot, (index, style)) in decode_set.iter().zip(styles).enumerate() {
+        let component = siz
+            .components
+            .get(usize::from(*index))
+            .ok_or(CodestreamError::SizeOverflow)?;
+        packable.push(
+            style.transform == WaveletTransform::Reversible53
+                && component.bits_per_sample <= MAX_NARROW_PRECISION
+                && selected.contains(index)
+                && !(component_transform && decode_set.starts_with(&[0, 1, 2]) && slot < 3),
+        );
+    }
+    let (mut reversible, mut packed) = reconstruct_reversible(
         &payload,
         siz,
         geometry,
         &layout,
         threads,
         &plan.contributions,
+        &packable,
         &mut storage,
         &mut work,
     )?;
@@ -3266,12 +3285,13 @@ fn decode_tile(
             reuse.give_plane::<f64>(wide);
         }
     };
-    for ((((index, style), reversible), irreversible), wide) in decode_set
+    for (((((index, style), reversible), irreversible), wide), packed) in decode_set
         .iter()
         .zip(styles)
         .zip(reversible)
         .zip(irreversible)
         .zip(wide)
+        .zip(packed.drain(..))
         .rev()
     {
         if selected.contains(index) {
@@ -3288,9 +3308,10 @@ fn decode_tile(
                         reversible.iter().map(|sample| Ok(i64::from(*sample))),
                     )?
                 }
-                WaveletTransform::Reversible53 => {
-                    reversible_component_samples_to_bytes(threads, component, &reversible)?
-                }
+                WaveletTransform::Reversible53 => match packed {
+                    Some(packed) => packed,
+                    None => reversible_component_samples_to_bytes(threads, component, &reversible)?,
+                },
                 WaveletTransform::Irreversible97 if wide_irreversible => {
                     wide_component_samples_to_bytes(
                         component,
@@ -3339,6 +3360,40 @@ fn reversible_component_samples_to_bytes(
         },
     )?;
     Ok(samples)
+}
+
+/// Packed samples of `samples` zero coefficients of a component of at most
+/// 16 bits, set in runs of samples shared among `threads`.
+fn zero_component_samples(
+    threads: &Threads,
+    component: &ComponentParameters,
+    samples: usize,
+) -> Result<Vec<u8>> {
+    let sample_bytes = sample_bytes(component);
+    let len = samples
+        .checked_mul(sample_bytes)
+        .ok_or(CodestreamError::SizeOverflow)?;
+    let mut zero = [0_u8; 2];
+    write_component_samples(
+        component.bits_per_sample,
+        component.signed,
+        &[0],
+        zero.get_mut(..sample_bytes)
+            .ok_or(CodestreamError::SizeOverflow)?,
+    )?;
+    let mut packed = alloc::vec![0_u8; len];
+    if zero != [0, 0] {
+        let wanted = threads.for_samples(samples);
+        let run = samples.div_ceil(wanted).max(1) * sample_bytes;
+        threads.for_each_part(wanted, packed.chunks_mut(run), |part| {
+            match sample_bytes {
+                1 => part.fill(zero[0]),
+                _ => part.as_chunks_mut::<2>().0.fill(zero),
+            }
+            Ok::<_, CodestreamError>(())
+        })?;
+    }
+    Ok(packed)
 }
 
 /// Apply the inverse reversible component transform (G.2.2) to three planes,
@@ -3605,6 +3660,18 @@ impl BandPlane {
         )
     }
 
+    /// Whether the slot holds the lowest resolution alone and `output` is
+    /// all of it, which [`Self::crop_lowest`] keeps as it is.
+    fn is_lowest(&self, output: Part1GridRect) -> bool {
+        matches!(
+            self.bands.as_slice(),
+            [band] if band.start == 0
+                && (band.x0, band.y0, band.x1, band.y1)
+                    == (output.x0, output.y0, output.x1, output.y1)
+                && band.extent().is_ok_and(|(_, _, storage)| storage.end == self.samples)
+        )
+    }
+
     /// Keep `output`, a window of the lowest resolution, the one band held.
     fn crop_lowest<T: Copy>(&self, output: Part1GridRect, plane: &mut Vec<T>) -> Result<()> {
         let [band] = self.bands.as_slice() else {
@@ -3685,9 +3752,64 @@ impl Place {
         coefficients: &[i32],
         sample: impl Fn(i32) -> T,
     ) -> Result<()> {
+        self.write_rows(
+            plane,
+            1,
+            contribution,
+            coefficients,
+            |destination, source| {
+                for (destination, coefficient) in destination.iter_mut().zip(source) {
+                    *destination = sample(*coefficient);
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// Write the held part of `contribution` into the slot's packed samples
+    /// of `component`, as [`reversible_component_samples_to_bytes`] packs
+    /// them from a plane.
+    fn write_packed(
+        &self,
+        packed: &mut [u8],
+        contribution: &PacketCodeBlockContribution,
+        coefficients: &[i32],
+        component: &ComponentParameters,
+    ) -> Result<()> {
+        self.write_rows(
+            packed,
+            sample_bytes(component),
+            contribution,
+            coefficients,
+            |destination, source| {
+                write_component_samples(
+                    component.bits_per_sample,
+                    component.signed,
+                    source,
+                    destination,
+                )
+            },
+        )
+    }
+
+    /// Run `row` on each held row of `contribution`'s `coefficients` and
+    /// the run of `plane` it is written to, of `units` elements a sample.
+    fn write_rows<T>(
+        &self,
+        plane: &mut [T],
+        units: usize,
+        contribution: &PacketCodeBlockContribution,
+        coefficients: &[i32],
+        mut row: impl FnMut(&mut [T], &[i32]) -> Result<()>,
+    ) -> Result<()> {
+        let scaled = |value: usize| {
+            value
+                .checked_mul(units)
+                .ok_or(CodestreamError::SizeOverflow)
+        };
         let plane = match &self.storage {
             Some(storage) => plane
-                .get_mut(storage.clone())
+                .get_mut(scaled(storage.start)?..scaled(storage.end)?)
                 .ok_or(CodestreamError::SizeOverflow)?,
             None => plane,
         };
@@ -3701,18 +3823,16 @@ impl Place {
                 .and_then(|offset| offset.checked_add(column))
                 .ok_or(CodestreamError::SizeOverflow)
         };
-        for row in 0..height {
-            let source = start(self.skip.1 + row, block_width, self.skip.0)?;
+        for index in 0..height {
+            let source = start(self.skip.1 + index, block_width, self.skip.0)?;
             let source = coefficients
                 .get(source..source + width)
                 .ok_or(CodestreamError::SizeOverflow)?;
-            let destination = start(self.origin.1 + row, self.stride, self.origin.0)?;
+            let destination = scaled(start(self.origin.1 + index, self.stride, self.origin.0)?)?;
             let destination = plane
-                .get_mut(destination..destination + width)
+                .get_mut(destination..destination + scaled(width)?)
                 .ok_or(CodestreamError::SizeOverflow)?;
-            for (destination, coefficient) in destination.iter_mut().zip(source) {
-                *destination = sample(*coefficient);
-            }
+            row(destination, source)?;
         }
         Ok(())
     }
@@ -3971,13 +4091,15 @@ impl ComponentGeometry<'_> {
     /// comes from that thread's allocator state as before; the planes are
     /// then set on the threads their samples are worth, one plane to a
     /// thread, so that the first touch of their pages is shared among them.
+    /// The planes of slots that `reserved` marks are reserved and left
+    /// empty.
     fn allocate<T: Pooled + Send + Sync>(
         &self,
         threads: &Threads,
         layout: &TileLayout,
         slots: core::ops::Range<usize>,
         planes: &mut [Vec<T>],
-        zero: T,
+        (zero, reserved): (T, &[bool]),
         transform: WaveletTransform,
     ) -> Result<()> {
         let mut lens = Vec::new();
@@ -4003,6 +4125,9 @@ impl ComponentGeometry<'_> {
             plane
                 .try_reserve_exact(len)
                 .map_err(|_| CodestreamError::SizeOverflow)?;
+            if reserved.get(slot).copied().unwrap_or(false) {
+                continue;
+            }
             lens[slot] = Some(len);
             samples = samples.saturating_add(len);
         }
@@ -4562,6 +4687,7 @@ impl ComponentGeometry<'_> {
 
 /// Decode one classic code-block into `coefficients`, which is resized to
 /// the code-block area.
+#[cfg(test)]
 fn decode_code_block(
     payload: &dyn PacketByteSource,
     coding_style: CodingStyleMarker,
@@ -4569,12 +4695,41 @@ fn decode_code_block(
     irreversible: bool,
     workspace: &mut Part1ComponentDecodeWorkspace,
 ) -> Result<()> {
+    decode_code_block_with_peak(
+        payload,
+        coding_style,
+        contribution,
+        irreversible,
+        false,
+        workspace,
+    )
+    .map(|_| ())
+}
+
+/// [`decode_code_block`], returning, with `peak`, for an HT code-block the
+/// largest magnitude among its coefficients, which [`largest_magnitude`]
+/// finds.
+fn decode_code_block_with_peak(
+    payload: &dyn PacketByteSource,
+    coding_style: CodingStyleMarker,
+    contribution: &PacketCodeBlockContribution,
+    irreversible: bool,
+    peak: bool,
+    workspace: &mut Part1ComponentDecodeWorkspace,
+) -> Result<Option<u32>> {
     #[cfg(test)]
     DECODED_CODE_BLOCKS.with(|blocks| blocks.set(blocks.get() + 1));
     if contribution.ht_coded {
         #[cfg(test)]
         DECODED_HT_CODE_BLOCKS.with(|blocks| blocks.set(blocks.get() + 1));
-        return decode_ht_code_block(payload, coding_style, contribution, irreversible, workspace);
+        return decode_ht_code_block(
+            payload,
+            coding_style,
+            contribution,
+            irreversible,
+            peak,
+            workspace,
+        );
     }
     // A classic code-block of a mixed tile-component takes its style from
     // SPcod/SPcoc bits 0 to 5 (ISO/IEC 15444-15 Table A.4, PDF page 38).
@@ -4631,7 +4786,7 @@ fn decode_code_block(
         )
     }
     .map_err(map_tier1_error)?;
-    Ok(())
+    Ok(None)
 }
 
 /// Decode one HT code-block (ISO/IEC 15444-15 clause 7) into the same
@@ -4643,15 +4798,18 @@ fn decode_code_block(
 /// the most bit-planes. A code-block without a set that carries bytes
 /// decodes to zero (Z_blk = 0). Reversible coefficients are halved from the
 /// doubled half-step values, exactly as the classic reversible path does.
+/// Returns, with `peak`, the largest magnitude among the coefficients.
 fn decode_ht_code_block(
     payload: &dyn PacketByteSource,
     coding_style: CodingStyleMarker,
     contribution: &PacketCodeBlockContribution,
     irreversible: bool,
+    peak: bool,
     workspace: &mut Part1ComponentDecodeWorkspace,
-) -> Result<()> {
+) -> Result<Option<u32>> {
     let count = usize::from(contribution.width) * usize::from(contribution.height);
-    workspace.coefficient_scratch.clear();
+    // The HT decoder writes every coefficient of a set it decodes, so only a
+    // code-block without one needs its coefficients cleared here.
     workspace.coefficient_scratch.resize(count, 0);
     // A set whose Cleanup pass lies below the sub-band's least significant
     // bit-plane codes no magnitude bit, so the last earlier set that does not
@@ -4670,7 +4828,8 @@ fn decode_ht_code_block(
         last = Some(set);
     }
     let Some(set) = last_above_lsb.or(last) else {
-        return Ok(());
+        workspace.coefficient_scratch.fill(0);
+        return Ok(peak.then_some(0));
     };
     let bytes =
         code_block_segment_from_source(payload, contribution, &mut workspace.segment_scratch)?;
@@ -4708,22 +4867,21 @@ fn decode_ht_code_block(
         vertically_causal: coding_style.code_block_style & 0x08 != 0,
     };
     let coefficients = &mut workspace.coefficient_scratch;
+    // Reversible coefficients are the doubled values halved toward zero.
+    let form = ht::HtSetForm {
+        halved: !irreversible,
+        peak,
+    };
     #[cfg(all(test, feature = "std"))]
-    let decoded = audited_ht_set(&request, coefficients, &mut workspace.ht_scratch);
+    let decoded = audited_ht_set(&request, coefficients, &mut workspace.ht_scratch, form);
     #[cfg(not(all(test, feature = "std")))]
-    let decoded = ht::decode_ht_set(&request, coefficients, &mut workspace.ht_scratch);
+    let decoded = ht::decode_ht_set_as(&request, coefficients, &mut workspace.ht_scratch, form);
     decoded.map_err(|error| match error.kind {
         ht::HtSetDecodeErrorKind::Invalid => invalid(None, None, error.message),
         ht::HtSetDecodeErrorKind::Unsupported => {
             general_unsupported(None, UnsupportedConstruct::HtBlockDecode, error.message)
         }
-    })?;
-    if !irreversible {
-        for coefficient in coefficients.iter_mut() {
-            *coefficient /= 2;
-        }
-    }
-    Ok(())
+    })
 }
 
 /// In tests, decode each HT set a second time with the project-authored
@@ -4734,9 +4892,10 @@ fn audited_ht_set(
     request: &ht::HtSetDecodeRequest<'_>,
     coefficients: &mut [i32],
     scratch: &mut ht::HtSetScratch,
-) -> core::result::Result<(), ht::HtSetDecodeError> {
+    form: ht::HtSetForm,
+) -> core::result::Result<Option<u32>, ht::HtSetDecodeError> {
     let (decoded, audit) =
-        ht::audit_ht_cleanup(|| ht::decode_ht_set(request, coefficients, scratch));
+        ht::audit_ht_cleanup(|| ht::decode_ht_set_as(request, coefficients, scratch, form));
     assert_eq!(
         audit.mismatches, 0,
         "the native HT cleanup kernel changed a {}x{} set",
@@ -4761,12 +4920,60 @@ fn reconstruct_reversible(
     layout: &TileLayout,
     threads: &Threads,
     contributions: &[PacketCodeBlockContribution],
+    packable: &[bool],
     storage: &mut Part1ComponentDecodeWorkspace,
     work: &mut GeneralPart1Work,
-) -> Result<Vec<Vec<i32>>> {
+) -> Result<(Vec<Vec<i32>>, Vec<Option<Vec<u8>>>)> {
     let transform = WaveletTransform::Reversible53;
     let plans = &layout.plans;
     let mut planes = empty_planes(geometry.decode_set.len())?;
+    // A `packable` slot whose output is all its coefficients, unsynthesised
+    // and uncropped, returns them as its samples, so its code-blocks are
+    // packed as they are placed. Its plane's storage is still taken and kept
+    // as an unpacked slot's would be, unset.
+    let mut direct = Vec::new();
+    direct
+        .try_reserve_exact(geometry.decode_set.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    for slot in 0..geometry.decode_set.len() {
+        let unsynthesised = || -> Result<bool> {
+            let output = geometry.output(slot)?;
+            Ok(match layout.bands(slot) {
+                Some(bands) => bands.is_lowest(output),
+                None => {
+                    let (width, height) = geometry.plane_extent(slot)?;
+                    (output.x0, output.y0, output.width(), output.height()) == (0, 0, width, height)
+                        && geometry.levels(slot)?.is_empty()
+                }
+            })
+        };
+        direct.push(
+            packable.get(slot).copied().unwrap_or(false)
+                && geometry.style(slot)?.transform == transform
+                && geometry.returns_samples(slot)?
+                && plans.get(slot).is_some_and(Option::is_none)
+                && unsynthesised()?,
+        );
+    }
+    let held = |slot: usize| -> Result<usize> {
+        match layout.bands(slot) {
+            Some(bands) => Ok(bands.samples),
+            None => usize::try_from(geometry.plane_samples(slot)?)
+                .map_err(|_| CodestreamError::SizeOverflow),
+        }
+    };
+    let mut packed: Vec<Option<Vec<u8>>> = Vec::new();
+    packed
+        .try_reserve_exact(geometry.decode_set.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    packed.resize_with(geometry.decode_set.len(), || None);
+    let component = |slot: usize| {
+        geometry
+            .decode_set
+            .get(slot)
+            .and_then(|index| siz.components.get(usize::from(*index)))
+            .ok_or(CodestreamError::SizeOverflow)
+    };
     // Every slot records its bands' magnitudes: they also choose the form of
     // its whole synthesis.
     let mut peaks = band_peaks(geometry.decode_set.len(), |slot| {
@@ -4782,10 +4989,19 @@ fn reconstruct_reversible(
             layout,
             pass.slots.clone(),
             &mut planes,
-            0_i32,
+            (0_i32, &direct),
             transform,
         )?;
-        let placed = Shared::new((&mut planes, &mut peaks, &mut *work));
+        for slot in pass.slots.clone() {
+            if direct[slot] {
+                packed[slot] = Some(zero_component_samples(
+                    threads,
+                    component(slot)?,
+                    held(slot)?,
+                )?);
+            }
+        }
+        let placed = Shared::new((&mut planes, &mut packed, &mut peaks, &mut *work));
         threads.for_each_code_block(
             pass.code_blocks,
             pass.indices(),
@@ -4800,28 +5016,50 @@ fn reconstruct_reversible(
                 }
                 geometry.stop.check()?;
                 geometry.check_decided(index)?;
-                decode_code_block(
+                // A packed slot is not synthesised, so its bands' magnitudes
+                // are not needed.
+                let shift = geometry.shift(slot)?;
+                let peak = decode_code_block_with_peak(
                     payload,
                     geometry.style(slot)?,
                     contribution,
                     false,
+                    !direct[slot] && shift.is_none(),
                     workspace,
                 )?;
-                if let Some(shift) = geometry.shift(slot)? {
+                if let Some(shift) = shift {
                     realign_bounded_maxshift_coefficients(
                         &mut workspace.coefficient_scratch,
                         shift,
                     )?;
                 }
-                let largest = largest_magnitude(contribution, &workspace.coefficient_scratch);
-                placed.with(|(planes, peaks, work)| {
-                    geometry.place(layout, slot, contribution)?.write(
-                        &mut planes[slot],
+                let largest = match peak {
+                    _ if direct[slot] => None,
+                    Some(peak) => Some(peak),
+                    None => Some(largest_magnitude(
                         contribution,
                         &workspace.coefficient_scratch,
-                        |coefficient| coefficient,
-                    )?;
-                    record_peak(&mut peaks[slot], contribution, largest, 1.0);
+                    )),
+                };
+                placed.with(|(planes, packed, peaks, work)| {
+                    let place = geometry.place(layout, slot, contribution)?;
+                    match &mut packed[slot] {
+                        Some(packed) => place.write_packed(
+                            packed,
+                            contribution,
+                            &workspace.coefficient_scratch,
+                            component(slot)?,
+                        )?,
+                        None => place.write(
+                            &mut planes[slot],
+                            contribution,
+                            &workspace.coefficient_scratch,
+                            |coefficient| coefficient,
+                        )?,
+                    }
+                    if let Some(largest) = largest {
+                        record_peak(&mut peaks[slot], contribution, largest, 1.0);
+                    }
                     work.code_block(contribution);
                     Ok(())
                 })
@@ -4835,6 +5073,10 @@ fn reconstruct_reversible(
             }
             if !geometry.returns_samples(slot)? {
                 plane.clear();
+                continue;
+            }
+            if direct[slot] {
+                work.whole(&[], geometry.retained_samples(slot)?, transform);
                 continue;
             }
             let stride = geometry
@@ -4958,14 +5200,19 @@ fn reconstruct_reversible(
             geometry.crop_output(slot, plane)?;
         }
         if layout.one_by_one {
-            // Only the output stays while the other slots decode.
-            for plane in &mut planes[pass.slots] {
-                plane.shrink_to_fit();
+            // Only the output stays while the other slots decode. A packed
+            // slot's storage is kept at the length its plane would have.
+            for slot in pass.slots {
+                if direct[slot] {
+                    planes[slot].shrink_to(held(slot)?);
+                } else {
+                    planes[slot].shrink_to_fit();
+                }
             }
         }
         Ok(())
     })?;
-    Ok(planes)
+    Ok((planes, packed))
 }
 
 /// Decode, dequantise and synthesise the slots coded with the irreversible
@@ -4997,7 +5244,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
             layout,
             pass.slots.clone(),
             &mut planes,
-            T::ZERO,
+            (T::ZERO, &[]),
             transform,
         )?;
         let placed = Shared::new((&mut planes, &mut peaks, &mut *work));
@@ -5035,14 +5282,16 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                 })?;
                 geometry.stop.check()?;
                 geometry.check_decided(index)?;
-                decode_code_block(
+                let shift = geometry.shift(slot)?;
+                let peak = decode_code_block_with_peak(
                     payload,
                     geometry.style(slot)?,
                     contribution,
                     true,
+                    shift.is_none(),
                     workspace,
                 )?;
-                if let Some(shift) = geometry.shift(slot)? {
+                if let Some(shift) = shift {
                     realign_irreversible_maxshift_coefficients(
                         &mut workspace.coefficient_scratch,
                         shift,
@@ -5052,7 +5301,10 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                 // half-step units with the E.1.1.2 reconstruction offset r = 1/2
                 // applied.
                 let scale = T::HALF * delta;
-                let largest = largest_magnitude(contribution, &workspace.coefficient_scratch);
+                let largest = match peak {
+                    Some(peak) => peak,
+                    None => largest_magnitude(contribution, &workspace.coefficient_scratch),
+                };
                 placed.with(|(planes, peaks, work)| {
                     geometry.place(layout, slot, contribution)?.write(
                         &mut planes[slot],

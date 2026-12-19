@@ -1,8 +1,9 @@
 //! The general Part 1 fallback of [`decode_htj2k_with_workspace`]: a
 //! component request that the native HTJ2K routes refuse as unsupported is
-//! decoded as [`decode`] decodes it, while every request a native route or
-//! the domain adapter serves, and every refusal the general path does not
-//! take, is unchanged.
+//! decoded as [`decode`] decodes it, while every request the domain adapter
+//! serves, and every refusal the general path does not take, is unchanged.
+//! The inputs of the retired lossless and irreversible HT routes are decoded
+//! as `decode` decodes them, on the general Part 1 path.
 use super::*;
 
 const WIDTH: u32 = 67;
@@ -101,48 +102,26 @@ fn subset_refusal() -> J2kError {
     )
 }
 
+/// The whole images that the retired lossless and irreversible HT routes
+/// served are decoded as `decode` decodes them, on the general Part 1 path,
+/// which does not use the workspace.
 #[test]
-fn native_routes_keep_the_requests_they_serve() {
+fn retired_route_inputs_decode_on_the_general_path() {
     let interleaved = components(&[], ComponentLayout::Interleaved);
-    for (name, input, options, route) in [
-        (
-            "lossless raw",
-            rgb(false, false),
-            planar(&[]),
-            DecodeRoute::HtLosslessNative,
-        ),
-        (
-            "lossless raw",
-            rgb(false, false),
-            interleaved.clone(),
-            DecodeRoute::HtLosslessNative,
-        ),
-        (
-            "lossless JPH",
-            rgb(false, true),
-            planar(&[]),
-            DecodeRoute::HtLosslessNative,
-        ),
-        (
-            "lossy raw",
-            rgb(true, false),
-            planar(&[]),
-            DecodeRoute::HtLossyFull,
-        ),
-        (
-            "lossy JPH",
-            rgb(true, true),
-            interleaved,
-            DecodeRoute::HtLossyFull,
-        ),
+    for (name, input, options) in [
+        ("lossless raw", rgb(false, false), planar(&[])),
+        ("lossless raw", rgb(false, false), interleaved.clone()),
+        ("lossless JPH", rgb(false, true), planar(&[])),
+        ("lossy raw", rgb(true, false), planar(&[])),
+        ("lossy raw", rgb(true, false), DecodeOptions::default()),
+        ("lossy JPH", rgb(true, true), interleaved),
     ] {
         let (image, served) = decode_with_route(&input, &options).unwrap();
-        assert_eq!(served, route, "{name} {options:?}");
+        assert_eq!(served, DecodeRoute::GeneralPart1, "{name} {options:?}");
         let mut workspace = Htj2kDecodeWorkspace::new();
         let decoded = decode_htj2k_with_workspace(&input, &options, &mut workspace).unwrap();
         assert_eq!(decoded, Some(image), "{name} {options:?}");
-        // The native routes retain their coefficients in the workspace.
-        assert_ne!(workspace.coefficient_len(), 0, "{name} {options:?}");
+        assert_eq!(workspace.coefficient_len(), 0, "{name} {options:?}");
     }
     // The domain adapter serves component zero of a high-component
     // codestream on the general path, which does not use the workspace.
@@ -173,8 +152,16 @@ fn refused_component_requests_decode_on_the_general_path_as_decode_does() {
     let high = high_component();
     let general = general_only();
     let interleaved = components(&[2, 0], ComponentLayout::Interleaved);
-    let cases: [(&str, &[u8], DecodeOptions); 15] = [
+    let cases: [(&str, &[u8], DecodeOptions); 19] = [
         ("lossy raw", &lossy, planar(&[0])),
+        ("lossy JPH", &lossy_jph, planar(&[0])),
+        ("lossless JPH", &lossless_jph, planar(&[1])),
+        ("lossless raw", &lossless, planar(&[0])),
+        (
+            "lossless raw",
+            &lossless,
+            components(&[2, 0], ComponentLayout::Interleaved),
+        ),
         ("lossy raw", &lossy, planar(&[1])),
         ("lossy raw", &lossy, interleaved.clone()),
         ("high component", &high, planar(&[1])),
@@ -222,58 +209,29 @@ fn refused_component_requests_decode_on_the_general_path_as_decode_does() {
 #[test]
 fn requests_the_general_path_does_not_serve_keep_the_native_refusal() {
     let lossless = rgb(false, false);
-    let lossless_jph = rgb(false, true);
-    let lossy = rgb(true, false);
     let lossy_jph = rgb(true, true);
-    let lossy_subset = unsupported(
-        UnsupportedFeature::ComponentLayout,
-        "full-image irreversible HT requires all native components; rendered and subset output are not admitted",
-    );
-    for (name, input, options, refusal) in [
-        // `decode` refuses a component subset of a wrapped lossy
-        // codestream, and the general path does not take a wrapped
-        // codestream that the native routes admit.
-        ("lossy JPH", &lossy_jph, planar(&[0]), lossy_subset.clone()),
-        // `decode` serves a component subset of a native lossless
-        // codestream, raw or wrapped, on the native lossless route, not the
-        // general path.
-        (
-            "lossless JPH",
-            &lossless_jph,
-            planar(&[1]),
-            subset_refusal(),
-        ),
-        ("lossless raw", &lossless, planar(&[0]), subset_refusal()),
-        (
-            "lossless raw",
-            &lossless,
-            components(&[2, 0], ComponentLayout::Interleaved),
-            subset_refusal(),
-        ),
+    let rendered_component = DecodeOptions {
+        requested_components: ComponentSelection::Indices(vec![0]),
+        ..DecodeOptions::default()
+    };
+    for (name, input, options) in [
         // Rendered requests are outside the fallback.
-        ("lossy raw", &lossy, DecodeOptions::default(), lossy_subset),
+        ("lossless raw", &lossless, rendered_component.clone()),
+        ("lossy JPH", &lossy_jph, rendered_component),
         // `decode` refuses a component index outside the image.
-        ("lossless raw", &lossless, planar(&[3]), subset_refusal()),
+        ("lossless raw", &lossless, planar(&[3])),
+        ("lossy JPH", &lossy_jph, planar(&[3])),
     ] {
         assert_eq!(
             native_only(input, &options),
-            Err(refusal.clone()),
+            Err(subset_refusal()),
             "{name} {options:?}"
         );
         assert_eq!(
             decode_htj2k_with_workspace(input, &options, &mut Htj2kDecodeWorkspace::new()),
-            Err(refusal),
+            Err(subset_refusal()),
             "{name} {options:?}"
         );
-    }
-    assert!(decode(&lossy_jph, &planar(&[0])).is_err());
-    for (input, options) in [
-        (&lossless_jph, planar(&[1])),
-        (&lossless, planar(&[0])),
-        (&lossless, components(&[2, 0], ComponentLayout::Interleaved)),
-    ] {
-        let (_, route) = decode_with_route(input, &options).unwrap();
-        assert_eq!(route, DecodeRoute::HtLosslessNative, "{options:?}");
     }
     assert!(!matches!(
         decode(&lossless, &planar(&[3])),
@@ -285,13 +243,7 @@ fn requests_the_general_path_does_not_serve_keep_the_native_refusal() {
 fn native_only(input: &[u8], options: &DecodeOptions) -> Result<Option<Image>> {
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     enforce_decode_limits(input, &metadata, options)?;
-    decode_native_htj2k_with_workspace(
-        input,
-        &metadata,
-        options,
-        &general,
-        &mut Htj2kDecodeWorkspace::new(),
-    )
+    decode_native_htj2k_with_workspace(input, &metadata, options, &general)
 }
 
 #[test]

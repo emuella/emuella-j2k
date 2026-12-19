@@ -273,7 +273,7 @@ set before it; a code-block with no such set decodes as zero. A set whose
 cleanup pass would lie below the sub-band's least significant bit-plane
 (ISO/IEC 15444-1:2024 E.1, equations E-7 and E-8, PDF pages 129–131) is
 refused as invalid input. With `std`, a set's cleanup pass is first decoded
-by the crate's native cleanup kernel, the one R7, R8 and R14 use with their
+by the crate's native cleanup kernel, the one the retired R7, R8 and R14 used, with its
 scalar, AVX2 and NEON backends, on a copy of the MagSgn prefix with the one
 `0xFF` byte that ISO/IEC 15444-15 clause 7.1.2 lets a decoder read past it. Its result is
 kept only where it is certainly that of the project-authored cleanup pass
@@ -387,8 +387,11 @@ naming `plane.sample_format` when a selected component differs.
   as for profile routes. This holds for `decode`, and for `decode_into` and
   `decode_into_with_workspace` unless the planar component write that the
   retired direct route served takes the request; that write has only the
-  256 Mi bound. A request with a region or a tile, and `decode_partial`
-  without either, has no bound on the component.
+  256 Mi bound. A single tile of the HTJ2K lossless profile, whose whole image
+  the retired `ht-lossless-native` route decoded at any size, also has only
+  the 256 Mi bound, and `decode_shape` and `decode_component_info` refuse the
+  requests on it that the bound refuses. A request with a region or a tile,
+  and `decode_partial` without either, has no bound on the component.
 - A tile-component's coefficient plane spans its retained resolution, so a
   reduced request holds no coefficient of the resolutions it discards. The
   tiles decoded at once are limited so that their whole planes stay within
@@ -767,8 +770,8 @@ multi-tile, subsampled, 9/7, MCT and JP2-wrapped inputs checks that the
 target description and the work plan succeed exactly when the decode does
 and match its output, component descriptors included, and the codestream
 tests check that the general work plan names exactly the tiles each decode
-reads. An HT battery does the same for the lossy HT spatial and reduced
-targets and the HT domain adapter, requiring each to serve at least one
+reads. An HT battery does the same for the HT reduced targets and the HT
+domain adapter, requiring each to serve at least one
 request. Further tests compare
 multi-tile, multi-component layer limits with a codestream truncated to its
 first layer, cull extreme 16-bit reversible components without overflow,
