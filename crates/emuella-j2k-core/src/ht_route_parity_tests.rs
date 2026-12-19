@@ -1866,6 +1866,9 @@ fn single_tile_lossless_requests_above_the_decoded_sample_bound_are_refused() {
         requested,
         maximum: 256 * 1024 * 1024,
     };
+    let raised = |options: DecodeOptions| {
+        options.with_limits(DecodeLimits::default().with_max_output_samples(1 << 31))
+    };
     let components = |indices: &[u16], layout| {
         DecodeOptions::default()
             .with_mode(DecodeMode::Components)
@@ -2001,6 +2004,11 @@ fn single_tile_lossless_requests_above_the_decoded_sample_bound_are_refused() {
         );
         let layers = components(&[], layout).with_max_quality_layers(Some(1));
         assert_refused("grey 17408", &grey, &layers, bound());
+        // A caller's raised limit does not lift the general path's bound,
+        // which every endpoint then names, for rendered output too.
+        for options in [rendered, components(&[], layout), components(&[0], layout)] {
+            assert_refused("grey 17408", &grey, &raised(options), bound());
+        }
     }
     // The bound is exact: 256 Mi samples are described, one row more is
     // refused.
@@ -2015,8 +2023,16 @@ fn single_tile_lossless_requests_above_the_decoded_sample_bound_are_refused() {
         16384
     );
     assert_eq!(decode_component_info(&at_bound, &planar).unwrap().len(), 1);
+    let rendered = raised(DecodeOptions::default());
+    assert_eq!(
+        decode_shape(&at_bound, &rendered)
+            .unwrap()
+            .output_components,
+        1
+    );
     let above = empty_single_tile_lossless(16384, 16385, 1, false);
     assert_refused("grey 16384x16385", &above, &planar, bound());
+    assert_refused("grey 16384x16385", &above, &rendered, bound());
 
     // Decisions 31 and 32: three transformed components of 9472 by 9472
     // samples, 269,156,352 in all. Every request needs the three.
@@ -2030,12 +2046,22 @@ fn single_tile_lossless_requests_above_the_decoded_sample_bound_are_refused() {
         }
         let rendered = DecodeOptions::default().with_target_layout(layout);
         assert_refused("rct 9472", &rct, &rendered, rendered_bound(3 * 9472 * 9472));
+        for options in [rendered, components(&[], layout), components(&[0], layout)] {
+            assert_refused("rct 9472", &rct, &raised(options), bound());
+        }
     }
 
     // Without the transform, the whole image is refused, and every subset
     // within the bound decodes to the subset (decision 11).
     let plain = empty_single_tile_lossless(9472, 9472, 3, false);
     assert_refused("plain 9472", &plain, &planar, bound());
+    assert_refused(
+        "plain 9472",
+        &plain,
+        &raised(DecodeOptions::default()),
+        bound(),
+    );
+    assert_refused("plain 9472", &plain, &raised(planar.clone()), bound());
     for indices in [&[0][..], &[2], &[0, 1]] {
         let options = components(indices, ComponentLayout::Planar);
         let shape = decode_shape(&plain, &options).unwrap();

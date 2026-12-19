@@ -701,6 +701,18 @@ fn hold_to_image_grid(
 
 /// The format of each rendered channel: the stored format, except for the
 /// channels converted from sYCC or through a restricted ICC profile.
+/// The codestream components that rendering `outputs` reconstructs, in
+/// ascending order.
+fn reconstructed_sources(outputs: &[Output]) -> Vec<u16> {
+    let mut sources = outputs
+        .iter()
+        .map(|output| output.source)
+        .collect::<Vec<_>>();
+    sources.sort_unstable();
+    sources.dedup();
+    sources
+}
+
 fn rendered_formats(outputs: &[Output], converted: Option<&Converted>) -> Vec<SampleFormat> {
     outputs
         .iter()
@@ -787,6 +799,23 @@ impl<'a> Plan<'a> {
             * outputs.len() as u64;
         options.limits.lowered_max_output_samples()?;
         check_output_sample_limit(Some(samples), options.limits.max_output_samples)?;
+        if !codestream::general_part1_components_are_bounded(&parsed.siz) {
+            // A single tile of the HTJ2K lossless profile with a component
+            // above 64 Mi samples has only the general path's bound of
+            // 256 Mi decoded samples per request, which a caller's raised
+            // `max_output_samples` does not lift: refuse here, as the
+            // decode would, so that `decode_shape` describes no rendered
+            // request every decode refuses (settled decisions 31 and 32).
+            codestream::check_general_part1_request(
+                &parsed,
+                &admission,
+                codestream::GeneralPart1Request {
+                    components: Some(&reconstructed_sources(&outputs)),
+                    ..codestream::GeneralPart1Request::default()
+                },
+            )
+            .map_err(map_codestream_error)?;
+        }
         Ok(Self {
             codestream,
             parsed,
@@ -822,13 +851,7 @@ impl<'a> Plan<'a> {
     }
 
     pub(crate) fn decode(self, options: &DecodeOptions) -> Result<Image> {
-        let mut sources = self
-            .outputs
-            .iter()
-            .map(|output| output.source)
-            .collect::<Vec<_>>();
-        sources.sort_unstable();
-        sources.dedup();
+        let sources = reconstructed_sources(&self.outputs);
         let decoded = codestream::decode_general_part1_planned(
             self.codestream,
             &self.parsed,
