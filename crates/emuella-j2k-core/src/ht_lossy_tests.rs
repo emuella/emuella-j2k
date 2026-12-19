@@ -409,8 +409,16 @@ fn assert_reduced_u16_routes(
         );
         retained.push(workspace.retained_heap_bytes());
     }
-    // The general Part 1 path keeps its storage in the workspace.
-    assert!(retained.iter().all(|bytes| *bytes > 0));
+    // The general Part 1 path keeps its storage in the workspace and reuses
+    // it for the same request, and clearing the workspace keeps it. Under
+    // `parallel`, a repeat may also keep scratch for a worker that the first
+    // decode did not start.
+    assert!(retained[0] > 0);
+    #[cfg(not(feature = "parallel"))]
+    assert_eq!(retained[1], retained[0]);
+    assert!(retained[1] >= retained[0]);
+    workspace.clear();
+    assert_eq!(workspace.retained_heap_bytes(), retained[1]);
     owned
 }
 
@@ -1161,7 +1169,8 @@ fn lossy_ht_spatial_public_failures_are_atomic_and_workspace_recovers() {
     workspace.set_lossy_ht_spatial_region_memory_limit(1);
     assert_eq!(workspace.lossy_ht_spatial_region_memory_limit(), 1);
     assert_spatial_u16_routes(&raw, 257, 193, region, 1, &mut workspace);
-    assert!(workspace.retained_heap_bytes() > 0);
+    let retained = workspace.retained_heap_bytes();
+    assert!(retained > 0);
     let small_region = Region {
         x: 9,
         y: 11,
@@ -1169,6 +1178,11 @@ fn lossy_ht_spatial_public_failures_are_atomic_and_workspace_recovers() {
         height: 15,
     };
     assert_spatial_u16_routes(&raw, 257, 193, small_region, 2, &mut workspace);
+    // A smaller request reuses the retained storage without releasing it,
+    // and, but for `parallel` worker scratch, without growing it.
+    #[cfg(not(feature = "parallel"))]
+    assert_eq!(workspace.retained_heap_bytes(), retained);
+    assert!(workspace.retained_heap_bytes() >= retained);
     workspace.set_lossy_ht_spatial_region_memory_limit(64 * 1024 * 1024);
 
     let mut corrupt = raw.clone();

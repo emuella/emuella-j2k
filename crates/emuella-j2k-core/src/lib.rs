@@ -8211,18 +8211,26 @@ enum GeneralPart1Inspection {
 }
 
 impl GeneralPart1Inspection {
-    /// The inspection as a whole-image decode of `codestream_bytes` sees it:
-    /// a codestream that [`general_part1_whole_image_is_bounded`] refuses is
-    /// refused there, since the general admission leaves the bound of a
-    /// decode to its request.
-    fn for_whole_image(self, codestream_bytes: Option<&[u8]>) -> Self {
-        match self {
-            Self::Admitted(admitted) | Self::Unpresentable(admitted)
-                if !general_part1_whole_image_is_bounded(codestream_bytes, &admitted.0) =>
-            {
-                Self::Refused
-            }
-            inspection => inspection,
+    /// The inspection as a whole-image decode of the codestream that
+    /// `codestream_bytes` returns sees it: a codestream that
+    /// [`general_part1_whole_image_is_bounded`] refuses is refused there,
+    /// since the general admission leaves the bound of a decode to its
+    /// request. `codestream_bytes` runs only for an admitted codestream with
+    /// a component above 64 Mi samples, so that no other request reports an
+    /// error of finding it.
+    fn for_whole_image<'a>(
+        self,
+        codestream_bytes: impl FnOnce() -> Result<Option<&'a [u8]>>,
+    ) -> Result<Self> {
+        let (Self::Admitted(admitted) | Self::Unpresentable(admitted)) = &self else {
+            return Ok(self);
+        };
+        if !self.admits_unbounded_components()
+            || general_part1_whole_image_is_bounded(codestream_bytes()?, &admitted.0)
+        {
+            Ok(self)
+        } else {
+            Ok(Self::Refused)
         }
     }
 
@@ -8241,6 +8249,16 @@ impl GeneralPart1Inspection {
                     .map(|admission| (parsed, admission)))
             }
         }
+    }
+
+    /// Whether the general admission accepted a codestream with a component
+    /// above 64 Mi samples.
+    fn admits_unbounded_components(&self) -> bool {
+        matches!(
+            self,
+            Self::Admitted(admitted) | Self::Unpresentable(admitted)
+                if !codestream::general_part1_components_are_bounded(&admitted.0.siz)
+        )
     }
 
     /// [`Self::into_admitted`] for a whole-image decode (see
@@ -8611,7 +8629,7 @@ fn inspect_full_decode_request_with(
     validate_max_quality_layers(options.mode, options.max_quality_layers)?;
 
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
-    let mut general = general.for_whole_image(primary_codestream_bytes(input, &metadata)?);
+    let mut general = general.for_whole_image(|| primary_codestream_bytes(input, &metadata))?;
     let mut layer_limit = false;
     if let Err(refusal) = validate_max_quality_layer_profile(input, &metadata, options) {
         if !general_layer_limit {
@@ -8656,7 +8674,7 @@ fn general_part1_layer_limit(
                 Some(admission) => GeneralPart1Inspection::Admitted(Box::new((parsed, admission))),
                 None => GeneralPart1Inspection::Refused,
             }
-            .for_whole_image(Some(codestream_bytes))
+            .for_whole_image(|| Ok(Some(codestream_bytes)))?
         }
         general => general,
     };
@@ -9255,7 +9273,7 @@ fn htj2k_component_request_fallback(
     }
     let admitted =
         general_part1_after_refusal(input, metadata, GeneralPart1Inspection::NotAttempted)?
-            .for_whole_image(Some(input));
+            .for_whole_image(|| Ok(Some(input)))?;
     Ok(matches!(admitted, GeneralPart1Inspection::Admitted(_)).then_some(admitted))
 }
 
@@ -9328,7 +9346,7 @@ pub fn decode_htj2k_with_workspace(
         });
     }
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
-    let general = general.for_whole_image(primary_codestream_bytes(input, &metadata)?);
+    let general = general.for_whole_image(|| primary_codestream_bytes(input, &metadata))?;
     enforce_decode_limits(input, &metadata, options)?;
     // No route that this entry point serves retains block workspace since
     // the native lossless and irreversible HT routes retired; the parameter
@@ -9512,18 +9530,25 @@ pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Ve
     }
     // A quality-layer limit that only the general path serves.
     if layer_limit {
-        return part1_component_info(
+        let component_info = part1_component_info(
             served_general_part1_codestream(input, &metadata, &general)?,
             &options.requested_components,
             None,
-        );
+        )?;
+        refuse_unbounded_general_part1_request(input, &metadata, options, &general)?;
+        return Ok(component_info);
     }
     if let Err(refusal) = established_decode_shape(input, &metadata, options, &general) {
         // The same fallback as the full decode.
         return match htj2k_component_request_fallback(
             input, &metadata, options, &general, &refusal,
         )? {
-            Some(_) => part1_component_info(input, &options.requested_components, None),
+            Some(general) => {
+                let component_info =
+                    part1_component_info(input, &options.requested_components, None)?;
+                refuse_unbounded_general_part1_request(input, &metadata, options, &general)?;
+                Ok(component_info)
+            }
             None => Err(refusal),
         };
     }
@@ -9534,7 +9559,10 @@ pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Ve
     }
     if general_part1_serves_full_decode(input, &metadata, options, &general)? {
         let codestream_bytes = served_general_part1_codestream(input, &metadata, &general)?;
-        return part1_component_info(codestream_bytes, &options.requested_components, None);
+        let component_info =
+            part1_component_info(codestream_bytes, &options.requested_components, None)?;
+        refuse_unbounded_general_part1_request(input, &metadata, options, &general)?;
+        return Ok(component_info);
     }
     Err(unsupported(
         UnsupportedFeature::ComponentLayout,
@@ -9548,8 +9576,9 @@ fn decode_shape_routed(input: &[u8], options: &DecodeOptions) -> Result<(DecodeS
     let (metadata, general, layer_limit) = inspect_full_decode(input, options)?;
     // A quality-layer limit that only the general path serves.
     if layer_limit {
-        return general_part1_fallback_decode_shape(input, &metadata, options, &general)
-            .map(|shape| (shape, false));
+        let shape = general_part1_fallback_decode_shape(input, &metadata, options, &general)?;
+        refuse_unbounded_general_part1_request(input, &metadata, options, &general)?;
+        return Ok((shape, false));
     }
     // The same fallback as the full decode.
     match established_decode_shape(input, &metadata, options, &general) {
@@ -9562,14 +9591,62 @@ fn decode_shape_routed(input: &[u8], options: &DecodeOptions) -> Result<(DecodeS
         Err(refusal) => {
             match htj2k_component_request_fallback(input, &metadata, options, &general, &refusal)? {
                 Some(general) => {
-                    general_part1_fallback_decode_shape(input, &metadata, options, &general)
-                        .map(|shape| (shape, false))
+                    let shape =
+                        general_part1_fallback_decode_shape(input, &metadata, options, &general)?;
+                    refuse_unbounded_general_part1_request(input, &metadata, options, &general)?;
+                    Ok((shape, false))
                 }
                 None => Err(refusal),
             }
         }
-        Ok(shape) => Ok((shape, false)),
+        Ok(shape) => {
+            if general.admits_unbounded_components()
+                && general_part1_serves_full_decode(input, &metadata, options, &general)?
+            {
+                refuse_unbounded_general_part1_request(input, &metadata, options, &general)?;
+            }
+            Ok((shape, false))
+        }
     }
+}
+
+/// Refuse a whole-image component request that the general Part 1 path
+/// serves when its decode refuses it before reading any packet for the
+/// general path's 256 Mi decoded-sample bound, with the decode's refusal,
+/// so that [`decode_shape`] and [`decode_component_info`] describe no
+/// request that every decode refuses. Only an image with a component above
+/// 64 Mi samples, which the general path decodes whole only as one tile of
+/// the HTJ2K lossless profile, can reach that bound here: its whole image
+/// above 256 Mi samples (settled decision 31), or a component subset whose
+/// inverse component transform needs more (settled decision 32). Callers
+/// check that the general path serves the request.
+fn refuse_unbounded_general_part1_request(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: &GeneralPart1Inspection,
+) -> Result<()> {
+    let (GeneralPart1Inspection::Admitted(admitted)
+    | GeneralPart1Inspection::Unpresentable(admitted)) = general
+    else {
+        return Ok(());
+    };
+    let (parsed, admission) = &**admitted;
+    if options.mode != DecodeMode::Components || !general.admits_unbounded_components() {
+        return Ok(());
+    }
+    let indices =
+        requested_codestream_component_indices(input, metadata, &options.requested_components)?;
+    codestream::check_general_part1_request(
+        parsed,
+        admission,
+        codestream::GeneralPart1Request {
+            components: Some(&indices),
+            max_layers: options.max_quality_layers,
+            ..codestream::GeneralPart1Request::default()
+        },
+    )
+    .map_err(map_codestream_error)
 }
 
 /// The shape on the established full-decode routes, in decode order.

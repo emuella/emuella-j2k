@@ -387,8 +387,11 @@ naming `plane.sample_format` when a selected component differs.
   as for profile routes. This holds for `decode`, and for `decode_into` and
   `decode_into_with_workspace` unless the planar component write that the
   retired direct route served takes the request; that write has only the
-  256 Mi bound. A request with a region or a tile, and `decode_partial`
-  without either, has no bound on the component.
+  256 Mi bound. A single tile of the HTJ2K lossless profile, whose whole image
+  the retired `ht-lossless-native` route decoded at any size, also has only
+  the 256 Mi bound, and `decode_shape` and `decode_component_info` refuse the
+  requests on it that the bound refuses. A request with a region or a tile,
+  and `decode_partial` without either, has no bound on the component.
 - A tile-component's coefficient plane spans its retained resolution, so a
   reduced request holds no coefficient of the resolutions it discards. The
   tiles decoded at once are limited so that their whole planes stay within

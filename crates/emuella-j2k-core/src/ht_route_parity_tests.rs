@@ -18,7 +18,9 @@
 //! dispatch reproduces each of them on the general path, except where a
 //! settled decision corrects the route: decision 11, a component subset
 //! that R8 answered with the whole image (emuella-j2k#219), and decision 20,
-//! R8's component descriptors at an image origin other than zero.
+//! R8's component descriptors at an image origin other than zero. Under
+//! decisions 31 and 32 the general path refuses the requests that R8 served
+//! above its bound of 256 Mi decoded samples per request.
 use super::prepared_family_parity_tests::{
     Difference, detail, info_difference, json_string, outcome_difference, sha256_hex,
 };
@@ -1794,6 +1796,264 @@ fn single_tile_lossless_images_above_the_component_bound_decode() {
             .with_limits(DecodeLimits::default().with_max_output_samples(8448 * 8192 - 1));
         assert!(decode(&input, &limited).is_err(), "level {levels}");
     }
+}
+
+/// A single-tile lossless HTJ2K codestream of `components` unsigned 8-bit
+/// components of `width` by `height` samples, without decomposition levels,
+/// with the reversible component transform when `transform`, whose packets
+/// are all empty: every sample is the level shift, 128. The retired R8 route
+/// admitted it.
+fn empty_single_tile_lossless(
+    width: u32,
+    height: u32,
+    components: u16,
+    transform: bool,
+) -> Vec<u8> {
+    // The transformed chroma components need one more bit than the samples.
+    let exponent: u8 = if transform { 9 } else { 8 };
+    let mut bytes = vec![0xff, 0x4f, 0xff, 0x51];
+    bytes.extend_from_slice(&(38 + 3 * components).to_be_bytes());
+    // Rsiz signals Part 15 capabilities.
+    bytes.extend_from_slice(&0x4000_u16.to_be_bytes());
+    for value in [width, height, 0, 0, width, height, 0, 0] {
+        bytes.extend_from_slice(&value.to_be_bytes());
+    }
+    bytes.extend_from_slice(&components.to_be_bytes());
+    for _ in 0..components {
+        bytes.extend_from_slice(&[7, 1, 1]);
+    }
+    // CAP with Ccap^15 bounding the magnitude bits by the exponent.
+    bytes.extend_from_slice(&[0xff, 0x50, 0, 8]);
+    bytes.extend_from_slice(&0x0002_0000_u32.to_be_bytes());
+    bytes.extend_from_slice(&u16::from(exponent.saturating_sub(8)).to_be_bytes());
+    // COD: LRCP, one layer, the transform, no levels, 64 by 64 code-blocks
+    // of the HT code-block style, the reversible 5/3 filter.
+    bytes.extend_from_slice(&[0xff, 0x52, 0, 12, 0, 0, 0, 1, u8::from(transform)]);
+    bytes.extend_from_slice(&[0, 4, 4, 0x40, 1]);
+    // QCD: one guard bit, no quantisation, one subband.
+    bytes.extend_from_slice(&[0xff, 0x5c, 0, 4, 0x20, exponent << 3]);
+    let sot = bytes.len();
+    bytes.extend_from_slice(&[0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 0xff, 0x93]);
+    // One empty packet per component.
+    bytes.extend(core::iter::repeat_n(0_u8, usize::from(components)));
+    let psot = u32::try_from(bytes.len() - sot).unwrap();
+    bytes[sot + 6..sot + 10].copy_from_slice(&psot.to_be_bytes());
+    bytes.extend_from_slice(&[0xff, 0xd9]);
+    bytes
+}
+
+/// Settled decisions 31 and 32: R8 decoded whole images of single-tile
+/// lossless codestreams above the general path's 256 Mi decoded samples per
+/// request, and, returning every component (emuella-j2k#219), component
+/// subsets of such images with the reversible component transform, whose
+/// inverse needs every transformed component. The general Part 1 path
+/// refuses them with a typed error before it allocates any sample storage,
+/// for rendered and component requests, through `decode`,
+/// `decode_htj2k_with_workspace` and the caller-owned writes, which leave
+/// the caller's storage unwritten; `decode_shape` and
+/// `decode_component_info` refuse them too. Subsets within the bound, and
+/// every subset of an image without the transform, decode to the subset.
+#[test]
+fn single_tile_lossless_requests_above_the_decoded_sample_bound_are_refused() {
+    let bound = || {
+        unsupported(
+            UnsupportedFeature::MarkerSegment,
+            "the general Part 1 path is bounded to 256 Mi decoded samples per request",
+        )
+    };
+    let rendered_bound = |requested| J2kError::LimitExceeded {
+        limit: "max_output_samples",
+        requested,
+        maximum: 256 * 1024 * 1024,
+    };
+    let components = |indices: &[u16], layout| {
+        DecodeOptions::default()
+            .with_mode(DecodeMode::Components)
+            .with_target_layout(layout)
+            .with_requested_components(if indices.is_empty() {
+                ComponentSelection::All
+            } else {
+                ComponentSelection::Indices(indices.to_vec())
+            })
+    };
+    // Every endpoint refuses `options` on `input` with `refusal`, and a
+    // caller-owned write of the request's size leaves its storage unwritten.
+    let assert_refused = |name: &str, input: &[u8], options: &DecodeOptions, refusal: J2kError| {
+        let place = format!("{name} {options:?}");
+        assert_eq!(
+            decode_with_route(input, options),
+            Err(refusal.clone()),
+            "{place}"
+        );
+        assert_eq!(
+            decode_shape(input, options),
+            Err(refusal.clone()),
+            "{place}"
+        );
+        if options.mode == DecodeMode::Components
+            && options.target_layout == ComponentLayout::Planar
+        {
+            assert_eq!(
+                decode_component_info(input, options),
+                Err(refusal.clone()),
+                "{place}"
+            );
+        }
+        // The HTJ2K workspace entry refuses subsets and layer limits itself.
+        let entry = decode_htj2k_with_workspace(input, options, &mut Htj2kDecodeWorkspace::new());
+        if matches!(options.requested_components, ComponentSelection::All)
+            && options.max_quality_layers.is_none()
+        {
+            assert_eq!(entry, Err(refusal.clone()), "{place}");
+        } else {
+            assert!(entry.is_err(), "{place}");
+        }
+        let parsed = codestream::parse(input).unwrap();
+        let (width, height) = (parsed.image_width(), parsed.image_height());
+        let count = match &options.requested_components {
+            ComponentSelection::Indices(indices) => indices.len(),
+            ComponentSelection::All => usize::from(parsed.siz.component_count()),
+        };
+        let plane = width as usize * height as usize;
+        let color_model = if options.mode == DecodeMode::Rendered && count == 3 {
+            ColorModel::Rgb
+        } else {
+            component_decode_color_model(
+                &options.requested_components,
+                u16::try_from(count).unwrap(),
+            )
+        };
+        let info = ImageInfo::new(
+            width,
+            height,
+            u16::try_from(count).unwrap(),
+            SampleFormat::U8,
+            color_model,
+            options.target_layout,
+        )
+        .unwrap();
+        // Zeroed storage that the refusal leaves unwritten, so untouched.
+        let mut storage = vec![0_u8; plane * count];
+        for workspace in [false, true] {
+            let result = match options.target_layout {
+                ComponentLayout::Planar => {
+                    let mut planes = storage
+                        .chunks_mut(plane)
+                        .map(|samples| {
+                            PlaneMut::new(samples, width, height, width as usize, SampleFormat::U8)
+                                .unwrap()
+                        })
+                        .collect::<Vec<_>>();
+                    let mut target = ImageViewMut::Planar {
+                        info: &info,
+                        planes: &mut planes,
+                    };
+                    if workspace {
+                        decode_into_with_workspace(
+                            input,
+                            &mut target,
+                            options,
+                            &mut Part1DecodeWorkspace::new(),
+                        )
+                    } else {
+                        decode_into(input, &mut target, options)
+                    }
+                }
+                ComponentLayout::Interleaved => {
+                    let mut target = ImageViewMut::Interleaved {
+                        info: &info,
+                        samples: &mut storage,
+                        stride_bytes: width as usize * count,
+                    };
+                    if workspace {
+                        decode_into_with_workspace(
+                            input,
+                            &mut target,
+                            options,
+                            &mut Part1DecodeWorkspace::new(),
+                        )
+                    } else {
+                        decode_into(input, &mut target, options)
+                    }
+                }
+            };
+            assert_eq!(
+                result,
+                Err(refusal.clone()),
+                "{place} workspace {workspace}"
+            );
+        }
+        assert!(storage.iter().all(|sample| *sample == 0), "{place}");
+    };
+
+    // Decision 31: a whole image of one component above 256 Mi samples.
+    let grey = empty_single_tile_lossless(17408, 17408, 1, false);
+    for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
+        for indices in [&[][..], &[0]] {
+            assert_refused("grey 17408", &grey, &components(indices, layout), bound());
+        }
+        let rendered = DecodeOptions::default().with_target_layout(layout);
+        assert_refused(
+            "grey 17408",
+            &grey,
+            &rendered,
+            rendered_bound(17408 * 17408),
+        );
+        let layers = components(&[], layout).with_max_quality_layers(Some(1));
+        assert_refused("grey 17408", &grey, &layers, bound());
+    }
+    // The bound is exact: 256 Mi samples are described, one row more is
+    // refused.
+    let planar = components(&[], ComponentLayout::Planar);
+    let at_bound = empty_single_tile_lossless(16384, 16384, 1, false);
+    assert_eq!(
+        decode_shape(&at_bound, &planar)
+            .unwrap()
+            .image_info()
+            .unwrap()
+            .width,
+        16384
+    );
+    assert_eq!(decode_component_info(&at_bound, &planar).unwrap().len(), 1);
+    let above = empty_single_tile_lossless(16384, 16385, 1, false);
+    assert_refused("grey 16384x16385", &above, &planar, bound());
+
+    // Decisions 31 and 32: three transformed components of 9472 by 9472
+    // samples, 269,156,352 in all. Every request needs the three.
+    let rct = empty_single_tile_lossless(9472, 9472, 3, true);
+    assert!(
+        codestream::signals_component_transform(&rct, &codestream::parse(&rct).unwrap()).unwrap()
+    );
+    for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
+        for indices in [&[][..], &[0, 1, 2], &[0], &[2], &[0, 1]] {
+            assert_refused("rct 9472", &rct, &components(indices, layout), bound());
+        }
+        let rendered = DecodeOptions::default().with_target_layout(layout);
+        assert_refused("rct 9472", &rct, &rendered, rendered_bound(3 * 9472 * 9472));
+    }
+
+    // Without the transform, the whole image is refused, and every subset
+    // within the bound decodes to the subset (decision 11).
+    let plain = empty_single_tile_lossless(9472, 9472, 3, false);
+    assert_refused("plain 9472", &plain, &planar, bound());
+    for indices in [&[0][..], &[2], &[0, 1]] {
+        let options = components(indices, ComponentLayout::Planar);
+        let shape = decode_shape(&plain, &options).unwrap();
+        assert_eq!(usize::from(shape.output_components), indices.len());
+        assert_eq!(
+            decode_component_info(&plain, &options).unwrap().len(),
+            indices.len()
+        );
+    }
+    let options = components(&[2], ComponentLayout::Planar);
+    let (image, route) = decode_with_route(&plain, &options).unwrap();
+    assert_eq!(route, DecodeRoute::GeneralPart1);
+    assert_eq!(image.info.components, 1);
+    let ImageData::Planes(planes) = &image.data else {
+        unreachable!()
+    };
+    assert_eq!(planes.len(), 1);
+    assert!(planes[0].iter().all(|sample| *sample == 128));
 }
 
 /// Crop the `region` of a planar component of `width` samples of
