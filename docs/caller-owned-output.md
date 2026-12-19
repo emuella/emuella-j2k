@@ -159,6 +159,6 @@ performance advantage. `decode_partial_into_with_workspace` keeps
 the [general Part 1 path's](general-part1-decode.md) coefficient planes and
 scratch in a `Part1DecodeWorkspace` between calls, and so does
 `decode_into_with_workspace` for component requests that path serves; rendered
-requests and native HTJ2K routes leave the workspace unused. This example needs no prepared
+requests leave the workspace unused. This example needs no prepared
 state or shared workspace. Keep any reuse, execution limits and source lifetime
 assumptions within the [positioned-source contract](part1-source-index.md).

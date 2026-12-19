@@ -32,7 +32,7 @@ use openjph_decoder::cleanup_bitplane_from_missing_msbs;
 pub use block_encoder::{HtCleanupEncodeError, HtCleanupEncodedBlock, encode_ht_cleanup_block};
 pub use code_block::{
     HT_SET_MAX_MAGNITUDE_BITPLANES, HtSetDecodeError, HtSetDecodeErrorKind, HtSetDecodeRequest,
-    HtSetScratch, decode_ht_set, validate_ht_refinement_segment,
+    HtSetForm, HtSetScratch, decode_ht_set, decode_ht_set_as, validate_ht_refinement_segment,
 };
 #[cfg(feature = "std")]
 #[doc(hidden)]
@@ -24515,6 +24515,21 @@ impl HtBlockLayout {
 #[cfg(feature = "std")]
 #[inline(always)]
 fn full_octet_magnitudes_fit(
+    codewords: [HtVlcQuadCodeword; 2],
+    u_values: [u16; 2],
+    cleanup_shift: u32,
+) -> bool {
+    // A slot's magnitude takes at most `u + 1` bits, so a quad pair whose
+    // larger `u` leaves room for that fits without a look at each slot.
+    u32::from(u_values[0].max(u_values[1])) + cleanup_shift <= 30
+        || slot_magnitudes_fit(codewords, u_values, cleanup_shift)
+}
+
+/// [`full_octet_magnitudes_fit`], slot by slot.
+#[cfg(feature = "std")]
+#[cold]
+#[inline(never)]
+fn slot_magnitudes_fit(
     codewords: [HtVlcQuadCodeword; 2],
     u_values: [u16; 2],
     cleanup_shift: u32,

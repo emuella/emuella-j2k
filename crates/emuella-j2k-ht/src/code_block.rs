@@ -171,12 +171,38 @@ pub fn decode_ht_set(
     output: &mut [i32],
     scratch: &mut HtSetScratch,
 ) -> Result<(), HtSetDecodeError> {
+    decode_ht_set_as(request, output, scratch, HtSetForm::default()).map(|_| ())
+}
+
+/// How [`decode_ht_set_as`] gives a set's samples.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HtSetForm {
+    /// Halve each sample toward zero, as a reversible path takes the
+    /// doubled half-step form to coefficients.
+    pub halved: bool,
+    /// Return the largest magnitude among the samples written.
+    pub peak: bool,
+}
+
+/// Decode one HT set into `output` as [`decode_ht_set`] does, in `form`.
+/// With [`HtSetForm::peak`], return the largest magnitude among the
+/// `width * height` samples written.
+pub fn decode_ht_set_as(
+    request: &HtSetDecodeRequest<'_>,
+    output: &mut [i32],
+    scratch: &mut HtSetScratch,
+    form: HtSetForm,
+) -> Result<Option<u32>, HtSetDecodeError> {
     let decoder = CleanupDecoder::for_build();
     #[cfg(feature = "std")]
-    if audit::active() {
-        return audit::decode(request, output, scratch, decoder);
-    }
-    decode_ht_set_with(request, output, scratch, decoder).map(|_| ())
+    let decoded = if audit::active() {
+        audit::decode(request, output, scratch, decoder, form)
+    } else {
+        decode_ht_set_with(request, output, scratch, decoder, form).map(|(_, peak)| peak)
+    };
+    #[cfg(not(feature = "std"))]
+    let decoded = decode_ht_set_with(request, output, scratch, decoder, form).map(|(_, peak)| peak);
+    decoded.map(|peak| form.peak.then_some(peak))
 }
 
 /// Which decoder [`decode_ht_set_with`] tries first for a cleanup pass.
@@ -222,7 +248,8 @@ fn decode_ht_set_with(
     output: &mut [i32],
     scratch: &mut HtSetScratch,
     decoder: CleanupDecoder,
-) -> Result<CleanupRoute, HtSetDecodeError> {
+    form: HtSetForm,
+) -> Result<(CleanupRoute, u32), HtSetDecodeError> {
     let width = usize::from(request.width);
     let height = usize::from(request.height);
     if request.width == 0
@@ -246,35 +273,48 @@ fn decode_ht_set_with(
             "HT code-block magnitude bit-planes exceed the coefficient store",
         ));
     }
-    output.fill(0);
+    // Every sample that a decode does not write is zero. The native kernel,
+    // where its result is accepted, writes every sample, so the output is
+    // cleared on every other path.
+    let refuse = |output: &mut [i32], message| {
+        output.fill(0);
+        Err(HtSetDecodeError::invalid(message))
+    };
 
     // Annex B.3: the number of coding passes the decoder processes.
     let passes = match (request.cleanup.len(), request.refinement.len()) {
-        (0, 0) => return Ok(CleanupRoute::Empty),
+        (0, 0) => {
+            output.fill(0);
+            return Ok((CleanupRoute::Empty, 0));
+        }
         (0, _) => {
-            return Err(HtSetDecodeError::invalid(
+            return refuse(
+                output,
                 "an HT refinement segment follows an empty HT cleanup segment",
-            ));
+            );
         }
         (_, 0) if (1..=3).contains(&request.coding_passes) => 1,
         (_, _) if (2..=3).contains(&request.coding_passes) => request.coding_passes,
         _ => {
-            return Err(HtSetDecodeError::invalid(
+            return refuse(
+                output,
                 "the HT set's coding passes do not match its segments",
-            ));
+            );
         }
     };
     if u16::from(request.skipped_bitplanes) + 1 > u16::from(request.magnitude_bitplanes) {
-        return Err(HtSetDecodeError::invalid(
+        return refuse(
+            output,
             "HT cleanup pass lies below the sub-band's least significant bit-plane",
-        ));
+        );
     }
     if passes > 1
         && u16::from(request.skipped_bitplanes) + 2 > u16::from(request.magnitude_bitplanes)
     {
-        return Err(HtSetDecodeError::invalid(
+        return refuse(
+            output,
             "HT refinement passes lie below the sub-band's least significant bit-plane",
-        ));
+        );
     }
 
     let quad_width = width.div_ceil(2);
@@ -284,17 +324,45 @@ fn decode_ht_set_with(
         height,
         stride: quad_width * 2,
     };
+    // The sample state's storage is reserved first, as resizing it would
+    // reserve it, so the scratch retains the same bytes on every path.
+    let samples = grid.stride * quad_height * 2;
     scratch.magnitudes.clear();
-    scratch.magnitudes.resize(grid.stride * quad_height * 2, 0);
+    scratch.magnitudes.reserve(samples);
     scratch.flags.clear();
-    scratch.flags.resize(grid.stride * quad_height * 2, 0);
+    scratch.flags.reserve(samples);
+    let prefix_len = cleanup_prefix_len(request.cleanup).inspect_err(|_| output.fill(0))?;
+    // A cleanup pass alone that the native kernel decodes needs no sample
+    // state: its coefficients become the doubled form in place. Where the
+    // kernel's result is not accepted, it would not be accepted below either,
+    // and where a sample exceeds `i32`, the general flow refuses the set, so
+    // the project-authored pass decodes it.
+    #[cfg(feature = "std")]
+    let decoder = match decoder {
+        CleanupDecoder::Native(dispatch) if passes == 1 => {
+            if let Some(peak) = native::try_decode_cleanup_only(
+                request,
+                prefix_len,
+                dispatch,
+                output,
+                &mut scratch.native,
+                form,
+            ) {
+                return Ok((CleanupRoute::Native, peak));
+            }
+            CleanupDecoder::ProjectAuthored
+        }
+        decoder => decoder,
+    };
+    output.fill(0);
+    scratch.magnitudes.resize(samples, 0);
+    scratch.flags.resize(samples, 0);
     let state = &mut SampleState {
         grid,
         magnitudes: &mut scratch.magnitudes,
         flags: &mut scratch.flags,
     };
 
-    let prefix_len = cleanup_prefix_len(request.cleanup)?;
     let route = match decoder {
         #[cfg(feature = "std")]
         CleanupDecoder::Native(dispatch)
@@ -333,6 +401,7 @@ fn decode_ht_set_with(
     // bit-plane Mb.
     let skipped = u32::from(request.skipped_bitplanes);
     let planes = u32::from(request.magnitude_bitplanes);
+    let mut peak = 0_u32;
     for y in 0..height {
         for x in 0..width {
             let index = grid.index(x, y);
@@ -351,14 +420,16 @@ fn decode_ht_set_with(
             let doubled = i32::try_from(doubled).map_err(|_| {
                 HtSetDecodeError::invalid("HT sample magnitude exceeds its bit-planes")
             })?;
+            let sample = if form.halved { doubled / 2 } else { doubled };
+            peak = peak.max(sample.unsigned_abs());
             output[y * width + x] = if flags & NEGATIVE != 0 {
-                -doubled
+                -sample
             } else {
-                doubled
+                sample
             };
         }
     }
-    Ok(route)
+    Ok((route, peak))
 }
 
 #[derive(Clone, Copy)]
@@ -1069,7 +1140,7 @@ fn decode_magref(bytes: &[u8], state: &mut SampleState<'_>) {
 /// finds, and that no codeword gives a significant sample no MagSgn bits.
 #[cfg(feature = "std")]
 mod native {
-    use super::{HtSetDecodeRequest, NEGATIVE, SIGNIFICANT, SampleState};
+    use super::{HtSetDecodeRequest, HtSetForm, NEGATIVE, SIGNIFICANT, SampleState};
     use crate::fast_cleanup::{PreparedHtCleanupBlock, PreparedMagSgnStorage};
     use crate::{HtBlockLayout, HtCleanupPassSegmentViews, HtCodeBlockDimensions};
     use alloc::vec::Vec;
@@ -1109,6 +1180,118 @@ mod native {
         accepted
     }
 
+    /// Decode a set of `request`'s cleanup pass alone with the native
+    /// kernel straight into `output` in the doubled form that
+    /// [`super::decode_ht_set_with`] writes, `±(2 mu + 1) << (M_b - 1 -
+    /// S_blk)`, in `form`, and return the largest magnitude written, or zero
+    /// without [`HtSetForm::peak`]. Return `None`, with `output` zero, where
+    /// [`try_decode_cleanup`] would not accept the kernel's result or where
+    /// a sample exceeds `i32`, which the project-authored pass refuses.
+    pub(super) fn try_decode_cleanup_only(
+        request: &HtSetDecodeRequest<'_>,
+        prefix_len: usize,
+        dispatch: Option<HtCleanupDispatch>,
+        output: &mut [i32],
+        scratch: &mut NativeCleanupScratch,
+        form: HtSetForm,
+    ) -> Option<u32> {
+        let samples = usize::from(request.width) * usize::from(request.height);
+        let converted = decode(request, prefix_len, dispatch, output, scratch).and_then(|()| {
+            let output = &mut output[..samples];
+            if form.peak {
+                convert::<true>(request, output, form.halved)
+            } else {
+                convert::<false>(request, output, form.halved)
+            }
+        });
+        if converted.is_none() {
+            output.fill(0);
+        }
+        converted
+    }
+
+    /// Convert the native kernel's `output` to the doubled form, halved
+    /// toward zero with `halve`, and return its largest magnitude with
+    /// `PEAK`, or else zero; `None` where [`store`] would refuse a sample or
+    /// a sample exceeds `i32`.
+    fn convert<const PEAK: bool>(
+        request: &HtSetDecodeRequest<'_>,
+        output: &mut [i32],
+        halve: bool,
+    ) -> Option<u32> {
+        let shift = 29 - u32::from(request.skipped_bitplanes);
+        let lowest_plane =
+            u32::from(request.magnitude_bitplanes) - 1 - u32::from(request.skipped_bitplanes);
+        let wrapped = 1_u32 << shift;
+        // `mu` is `(magnitude >> shift) >> 1`, so `2 mu + 1` is
+        // `(magnitude >> shift) | 1`; where no magnitude can carry that past
+        // `i32`, the samples convert without a check of each.
+        let largest_odd = (u64::from(1_u32 << 31) >> shift) | 1;
+        if largest_odd << lowest_plane > i32::MAX as u64 {
+            let mut wrap = false;
+            for coefficient in output.iter_mut() {
+                if *coefficient == 0 {
+                    continue;
+                }
+                let magnitude = coefficient.unsigned_abs();
+                wrap |= magnitude == wrapped;
+                let odd = u64::from((magnitude >> shift) | 1);
+                let sample = i32::try_from(odd << lowest_plane).ok()? >> u32::from(halve);
+                *coefficient = if *coefficient < 0 { -sample } else { sample };
+            }
+            return (!wrap).then(|| if PEAK { largest_magnitude(output) } else { 0 });
+        }
+        // Each sample is its magnitude's, given the sign of `sign`, all ones
+        // for a negative value: `(sample ^ sign) - sign`.
+        let (mut wraps, mut peak) = (0_u32, 0_i32);
+        if halve && lowest_plane == 0 {
+            // Halved toward zero, `2 mu + 1` is `mu`, and zero stays zero.
+            for coefficient in output.iter_mut() {
+                let sign = *coefficient >> 31;
+                let magnitude = (*coefficient ^ sign).wrapping_sub(sign) as u32;
+                wraps |= 0_u32.wrapping_sub(u32::from(magnitude == wrapped));
+                let sample = (magnitude >> (shift + 1)) as i32;
+                if PEAK {
+                    peak = peak.max(sample);
+                }
+                *coefficient = (sample ^ sign).wrapping_sub(sign);
+            }
+        } else {
+            let halving = u32::from(halve);
+            for coefficient in output.iter_mut() {
+                let sign = *coefficient >> 31;
+                let magnitude = (*coefficient ^ sign).wrapping_sub(sign) as u32;
+                wraps |= 0_u32.wrapping_sub(u32::from(magnitude == wrapped));
+                let sample = ((((magnitude >> shift) | 1) << lowest_plane) >> halving) as i32;
+                let sample = if magnitude == 0 { 0 } else { sample };
+                if PEAK {
+                    peak = peak.max(sample);
+                }
+                *coefficient = (sample ^ sign).wrapping_sub(sign);
+            }
+        }
+        (wraps == 0).then_some(peak.unsigned_abs())
+    }
+
+    /// The largest magnitude among `samples`.
+    fn largest_magnitude(samples: &[i32]) -> u32 {
+        samples
+            .iter()
+            .map(|sample| sample.unsigned_abs())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Whether a MagSgn prefix byte after `0xFF` has its stuffing bit set.
+    fn stuffing_bit_after_ff(prefix: &[u8]) -> bool {
+        let next = prefix.get(1..).unwrap_or_default();
+        let mut found = 0_u8;
+        for (&byte, &following) in prefix.iter().zip(next) {
+            found |= u8::from(byte == 0xff) & (following >> 7);
+        }
+        found != 0
+    }
+
     fn decode(
         request: &HtSetDecodeRequest<'_>,
         prefix_len: usize,
@@ -1117,10 +1300,7 @@ mod native {
         scratch: &mut NativeCleanupScratch,
     ) -> Option<()> {
         let (prefix, mel_vlc) = request.cleanup.split_at(prefix_len);
-        if prefix
-            .windows(2)
-            .any(|pair| pair[0] == 0xff && pair[1] & 0x80 != 0)
-        {
+        if stuffing_bit_after_ff(prefix) {
             return None;
         }
         scratch.magnitude_sign.clear();
@@ -1196,8 +1376,8 @@ mod native {
 #[cfg(feature = "std")]
 mod audit {
     use super::{
-        CleanupDecoder, CleanupRoute, HtSetDecodeError, HtSetDecodeRequest, HtSetScratch,
-        decode_ht_set_with,
+        CleanupDecoder, CleanupRoute, HtSetDecodeError, HtSetDecodeRequest, HtSetForm,
+        HtSetScratch, decode_ht_set_with,
     };
     use alloc::vec;
     use core::cell::Cell;
@@ -1244,19 +1424,21 @@ mod audit {
         output: &mut [i32],
         scratch: &mut HtSetScratch,
         decoder: CleanupDecoder,
-    ) -> Result<(), HtSetDecodeError> {
-        let result = decode_ht_set_with(request, output, scratch, decoder);
+        form: HtSetForm,
+    ) -> Result<u32, HtSetDecodeError> {
+        let result = decode_ht_set_with(request, output, scratch, decoder, form);
         let mut expected = vec![0; output.len()];
         let reference = decode_ht_set_with(
             request,
             &mut expected,
             &mut HtSetScratch::default(),
             CleanupDecoder::ProjectAuthored,
+            form,
         );
         let matches = match (&result, &reference) {
-            (Ok(_), Ok(_)) => {
+            (Ok((_, peak)), Ok((_, expected_peak))) => {
                 let samples = usize::from(request.width) * usize::from(request.height);
-                output[..samples] == expected[..samples]
+                output[..samples] == expected[..samples] && (!form.peak || peak == expected_peak)
             }
             (Err(error), Err(expected)) => error == expected,
             _ => false,
@@ -1264,17 +1446,17 @@ mod audit {
         AUDIT.with(|audit| {
             let mut counts = audit.get().unwrap_or_default();
             match result {
-                Ok(CleanupRoute::Native) => counts.native += 1,
-                Ok(CleanupRoute::ProjectAuthored) | Err(_) => counts.project_authored += 1,
-                Ok(CleanupRoute::Empty) => {}
+                Ok((CleanupRoute::Native, _)) => counts.native += 1,
+                Ok((CleanupRoute::ProjectAuthored, _)) | Err(_) => counts.project_authored += 1,
+                Ok((CleanupRoute::Empty, _)) => {}
             }
-            if !matches!(result, Ok(CleanupRoute::Empty)) {
+            if !matches!(result, Ok((CleanupRoute::Empty, _))) {
                 counts.sets += 1;
             }
             counts.mismatches += usize::from(!matches);
             audit.set(Some(counts));
         });
-        result.map(|_| ())
+        result.map(|(_, peak)| peak)
     }
 }
 
@@ -1791,38 +1973,63 @@ mod tests {
 
         /// Decode `request` with every native decoder and assert that each
         /// gives the project-authored decoder's output and refusal.
+        /// Halved, the outputs are also each the doubled output halved
+        /// toward zero, and each decode's peak, where it is asked for, is its
+        /// output's largest magnitude.
         fn assert_identical(request: &HtSetDecodeRequest<'_>, scratch: &mut HtSetScratch) -> Tally {
             let samples = usize::from(request.width) * usize::from(request.height);
-            let mut expected = vec![0x5a5a_5a5a; samples];
-            let reference = decode_ht_set_with(
-                request,
-                &mut expected,
-                &mut HtSetScratch::new(),
-                CleanupDecoder::ProjectAuthored,
-            );
             let mut tally = Tally::default();
-            for decoder in native_decoders() {
-                let mut output = vec![0x5a5a_5a5a; samples];
-                let result = decode_ht_set_with(request, &mut output, scratch, decoder);
-                let context = || {
-                    std::format!(
-                        "{decoder:?}, {}x{}, S_blk {}, segment {:02x?}",
-                        request.width,
-                        request.height,
-                        request.skipped_bitplanes,
-                        request.cleanup
-                    )
-                };
-                match (&reference, &result) {
-                    (Ok(_), Ok(route)) => {
-                        tally.decoded += 1;
-                        tally.native += usize::from(*route == CleanupRoute::Native);
-                    }
-                    (Err(expected), Err(error)) => assert_eq!(error, expected, "{}", context()),
-                    _ => panic!("{reference:?} became {result:?}: {}", context()),
+            let mut doubled: Option<Vec<i32>> = None;
+            for (halved, peak) in [(false, true), (true, true), (true, false)] {
+                let form = HtSetForm { halved, peak };
+                let mut expected = vec![0x5a5a_5a5a; samples];
+                let reference = decode_ht_set_with(
+                    request,
+                    &mut expected,
+                    &mut HtSetScratch::new(),
+                    CleanupDecoder::ProjectAuthored,
+                    form,
+                );
+                match (&reference, &doubled) {
+                    (Ok(_), Some(doubled)) => assert_eq!(
+                        expected,
+                        doubled
+                            .iter()
+                            .map(|sample| sample / 2)
+                            .collect::<Vec<i32>>()
+                    ),
+                    _ => doubled = reference.is_ok().then(|| expected.clone()),
                 }
-                assert_eq!(output, expected, "{}", context());
-                tally.decodes += 1;
+                for decoder in native_decoders() {
+                    let mut output = vec![0x5a5a_5a5a; samples];
+                    let result = decode_ht_set_with(request, &mut output, scratch, decoder, form);
+                    let context = || {
+                        std::format!(
+                            "{decoder:?}, {form:?}, {}x{}, S_blk {}, segment {:02x?}",
+                            request.width,
+                            request.height,
+                            request.skipped_bitplanes,
+                            request.cleanup
+                        )
+                    };
+                    match (&reference, &result) {
+                        (Ok((_, expected_peak)), Ok((route, peak))) => {
+                            if form.peak {
+                                let largest = output.iter().map(|sample| sample.unsigned_abs());
+                                assert_eq!(*peak, largest.max().unwrap_or(0), "{}", context());
+                                assert_eq!(peak, expected_peak, "{}", context());
+                            }
+                            tally.decoded += 1;
+                            tally.native += usize::from(*route == CleanupRoute::Native);
+                        }
+                        (Err(expected), Err(error)) => {
+                            assert_eq!(error, expected, "{}", context());
+                        }
+                        _ => panic!("{reference:?} became {result:?}: {}", context()),
+                    }
+                    assert_eq!(output, expected, "{}", context());
+                    tally.decodes += 1;
+                }
             }
             tally
         }
@@ -2080,7 +2287,14 @@ mod tests {
                 let mut scratch = HtSetScratch::new();
                 assert_eq!(scratch.retained_heap_bytes(), 0);
                 let mut output = vec![0; count];
-                decode_ht_set_with(&request, &mut output, &mut scratch, decoder).unwrap();
+                decode_ht_set_with(
+                    &request,
+                    &mut output,
+                    &mut scratch,
+                    decoder,
+                    HtSetForm::default(),
+                )
+                .unwrap();
                 let kept = scratch.retained_heap_bytes();
                 let expected = scratch.magnitudes.capacity() * 4
                     + scratch.flags.capacity()

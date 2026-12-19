@@ -48,6 +48,13 @@ promise to recover from every allocator failure in bounded entropy scratch.
 
 ## Native decoding
 
+The native full-image and partial routes this section describes, R7
+`ht-lossy-full` and R14 `ht-lossy-partial`, have retired: the general Part 1
+path serves their requests with the same output, and admits more
+([retired bounded routes](decoding-profiles.md#retired-bounded-routes)).
+`set_lossy_ht_spatial_region_memory_limit` is kept but bounds nothing. The
+rest of this section records the routes' contract.
+
 Use `DecodeMode::Components`, all components and full resolution. Ordinary
 `inspect`, `decode_shape`, `decode`, `decode_htj2k_with_workspace` and
 `decode_into` agree for raw output and its JPH wrapper, in planar and
