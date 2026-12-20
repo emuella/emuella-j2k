@@ -16,8 +16,20 @@ Pinned upstream commit: `2d0a033a135fb58dab87ea9551db8870e5b68548`
 | --- | --- | --- |
 | `src/block_encoder.rs` | Scalar HT cleanup encoder structure and coding logic | Safe Rust translation, checked coefficient representation, structured errors |
 | `src/ht_vlc_tables.rs` | Initial and non-initial HT cleanup VLC entries and packing logic | Typed Rust source entries and `const fn` lookup/encoder-table construction |
-| `src/openjph_decoder.rs` | 32-bit cleanup bitplane bound and sign-magnitude coefficient reconstruction | Checked arithmetic, structured errors, typed cleanup-coefficient input |
+| `src/openjph_decoder.rs` | 32-bit cleanup bitplane bound | Checked arithmetic, structured errors |
 | `src/openjph_fast_cleanup.rs` | MEL, VLC, and MagSgn reader architecture and prepared de-stuffing | Checked typed cursors, reusable prepared storage, backend dispatch, scalar fallbacks |
+
+### Removed derived material
+
+Approved maintainer decision 34 removed derived items that nothing used once
+the native HTJ2K decode routes were retired, each derived at commit
+`2d0a033a135fb58dab87ea9551db8870e5b68548`: the sign-magnitude and signed cleanup-coefficient
+reconstruction in `src/openjph_decoder.rs` (`src/core/coding/ojph_block_decoder32.cpp`
+and `src/core/coding/ojph_block_decoder64.cpp`), the public constant and type
+recording the upstream source of the tables in `src/ht_vlc_tables.rs`
+(`src/core/coding/table0.h` and `src/core/coding/table1.h`), and the Emuella
+helpers handing prepared MagSgn storage back from a decoded block in
+`src/openjph_fast_cleanup.rs` (`src/core/coding/ojph_block_decoder_avx2.cpp`).
 
 ### Upstream files consulted
 

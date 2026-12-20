@@ -699,8 +699,6 @@ fn hold_to_image_grid(
     Ok(held)
 }
 
-/// The format of each rendered channel: the stored format, except for the
-/// channels converted from sYCC or through a restricted ICC profile.
 /// The codestream components that rendering `outputs` reconstructs, in
 /// ascending order.
 fn reconstructed_sources(outputs: &[Output]) -> Vec<u16> {
@@ -713,6 +711,8 @@ fn reconstructed_sources(outputs: &[Output]) -> Vec<u16> {
     sources
 }
 
+/// The format of each rendered channel: the stored format, except for the
+/// channels converted from sYCC or through a restricted ICC profile.
 fn rendered_formats(outputs: &[Output], converted: Option<&Converted>) -> Vec<SampleFormat> {
     outputs
         .iter()

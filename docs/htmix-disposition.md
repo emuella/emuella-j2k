@@ -1,8 +1,8 @@
 # HTMIX architecture decision
 
 Status: superseded by the [HTMIX decoding decision](htmix-decoding.md), which
-decodes HTMIX on the general Part 1 path. The native HTJ2K routes keep the
-boundary below; the rest is kept as the record of the earlier decision.
+decodes HTMIX on the general Part 1 path. The native HTJ2K routes kept the
+boundary below until they retired; the rest is kept as the record of the earlier decision.
 
 ## Decision
 

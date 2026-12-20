@@ -56,6 +56,12 @@ std::thread_local! {
     pub(crate) static PARSED_PACKETS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     static DECODED_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     static DECODED_HT_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// Whether decodes on this thread pack a packable slot's code-blocks as
+    /// they are placed, so a test can compare that with packing the plane.
+    static PACK_AS_PLACED: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
+    /// Slots whose code-blocks a decode on this thread packed as it placed
+    /// them.
+    static PACKED_AS_PLACED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     /// HT sets whose cleanup pass the native cleanup kernel decoded.
     static NATIVE_HT_CLEANUPS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     /// Tile-components synthesised only over the window their output needs.
@@ -4905,6 +4911,18 @@ fn audited_ht_set(
     decoded
 }
 
+/// Whether a packable slot is packed as its code-blocks are placed: always,
+/// except in a test comparing that with packing the synthesised plane.
+#[cfg(not(test))]
+fn pack_as_placed() -> bool {
+    true
+}
+
+#[cfg(test)]
+fn pack_as_placed() -> bool {
+    PACK_AS_PLACED.with(core::cell::Cell::get)
+}
+
 /// Decode and synthesise the slots coded with the reversible 5-3 transform.
 ///
 /// Code-blocks are decoded on the calling thread and any of `threads`
@@ -4949,6 +4967,7 @@ fn reconstruct_reversible(
         };
         direct.push(
             packable.get(slot).copied().unwrap_or(false)
+                && pack_as_placed()
                 && geometry.style(slot)?.transform == transform
                 && geometry.returns_samples(slot)?
                 && plans.get(slot).is_some_and(Option::is_none)
@@ -4999,6 +5018,8 @@ fn reconstruct_reversible(
                     component(slot)?,
                     held(slot)?,
                 )?);
+                #[cfg(test)]
+                PACKED_AS_PLACED.with(|slots| slots.set(slots.get() + 1));
             }
         }
         let placed = Shared::new((&mut planes, &mut packed, &mut peaks, &mut *work));
@@ -10647,6 +10668,69 @@ mod tests {
             planar > 100 && interleaved_writes > 50,
             "{planar} {interleaved_writes}"
         );
+    }
+
+    /// Code-blocks packed as they are placed give the samples, and report
+    /// the work, that packing the plane gives: below 8 bits, 9 to 15 bits,
+    /// 16 bits and signed samples, a one-by-one image and the lowest band of
+    /// a reduction, for classic and HT code-blocks.
+    #[test]
+    fn packing_as_placed_equals_packing_the_plane() {
+        let mut whole = SyntheticSpec::new(37, 29);
+        whole.decomposition_levels = 0;
+        whole.code_block_exponents = (3, 2);
+        let mut single = whole.clone();
+        (single.width, single.height) = (1, 1);
+        let reduced = base();
+        let formats = [
+            (4, false),
+            (7, true),
+            (9, false),
+            (12, true),
+            (15, false),
+            (16, false),
+            (16, true),
+        ];
+        let mut compared = 0;
+        for style in [0, HT] {
+            for (spec, discard_levels) in [(&whole, 0), (&single, 0), (&reduced, 3)] {
+                let spec = with_style(spec, style);
+                for format in formats {
+                    let bytes = encode(&spec, &components(&spec, &[format]));
+                    let parsed = parse(&bytes).unwrap();
+                    let admission = plan_general_part1_codestream(&bytes, &parsed).unwrap();
+                    let request = GeneralPart1Request {
+                        discard_levels,
+                        ..GeneralPart1Request::default()
+                    };
+                    let decode = |pack: bool| {
+                        PACK_AS_PLACED.with(|cell| cell.set(pack));
+                        PACKED_AS_PLACED.with(|cell| cell.set(0));
+                        let decoded = decode_admitted_controlled(
+                            &bytes,
+                            &parsed,
+                            &admission.tiles,
+                            request,
+                            TilePayloads::Input,
+                            GeneralPart1Control::default().with_threads(1),
+                            None,
+                        );
+                        PACK_AS_PLACED.with(|cell| cell.set(true));
+                        (
+                            decoded.unwrap().unwrap(),
+                            PACKED_AS_PLACED.with(core::cell::Cell::get),
+                        )
+                    };
+                    let context = alloc::format!("{style} {discard_levels} {format:?} {spec:?}");
+                    let (as_placed, packed) = decode(true);
+                    let (from_plane, unpacked) = decode(false);
+                    assert_eq!((packed, unpacked), (1, 0), "{context}");
+                    assert_eq!(as_placed, from_plane, "{context}");
+                    compared += 1;
+                }
+            }
+        }
+        assert_eq!(compared, 42);
     }
 
     /// A target that does not hold the output exactly as the owned decode

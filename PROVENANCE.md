@@ -30,6 +30,11 @@ change the OpenJPH-derived file set or its pinned inputs requires prior explicit
 human approval and a new copyright, licence, provenance, and architectural
 review.
 
+Approved maintainer decision 34 removed OpenJPH-derived material that nothing
+used once the native HTJ2K decode routes were retired, including the whole
+`crates/emuella-j2k-codestream/src/openjph_transfer.rs`; `THIRD_PARTY.md`
+records each removed item with its upstream file at the pinned commit.
+
 Standards citations identify the normative authority behind implementation
 decisions without redistributing specification content. Public project
 artefacts may preserve exact interoperability identifiers and cite standards

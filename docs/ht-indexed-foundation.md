@@ -1,9 +1,12 @@
 # Indexed tiled HT exploration
 
-Status: historical two-level foundation. The current experimental depth and
-durable sparse index contract is in [ht-indexed-persistence.md](ht-indexed-persistence.md);
-its next composed candidate uses 512-pixel tiles and six levels. The observations
-below retain the original two-level calibration context.
+Status: historical two-level foundation. The `ht_indexed` module this record
+describes has been removed, together with the native HT decode it relied on;
+bounded regional reads now go through the facade's prepared decoder
+(`prepare_part1_decode` and `execute_prepared_part1_decode`). The later depth
+and durable sparse index record is
+[ht-indexed-persistence.md](ht-indexed-persistence.md). The observations below
+retain the original two-level calibration context.
 Source baseline: `aa7090c23cce62437cefe5b441e971b1bd4320b5`.
 
 The question is whether the existing project-authored lossy HT algorithms can

@@ -13,7 +13,8 @@ public contract for each admitted request lives in the
 `decode` tries the existing routes first, in their established order. The
 general path runs only when every one of them has declined the input, so
 existing routes, their admission and their outputs do not change. For HTJ2K
-these are the native HT routes and the HT domain adapter. It is reached for raw J2K and HTJ2K codestreams and for
+this is the HT domain adapter: the native HT routes have retired, and their
+decoders are deleted. It is reached for raw J2K and HTJ2K codestreams and for
 [JP2 and JPH files](jp2-presentation.md#component-mode) in
 `DecodeMode::Components`, and in `DecodeMode::Rendered` for raw codestreams
 and JP2 and JPH files through the
@@ -287,7 +288,17 @@ project-authored, and builds without `std` decode the cleanup pass with the
 project-authored pass alone. Of the native kernel's storage, a worker keeps
 only its copy of the MagSgn prefix between sets, counted by allocation
 capacity with the rest of its code-block storage; the kernel's prepared
-MagSgn storage is freed after each set. The decoded magnitudes then follow the same
+MagSgn storage is freed after each set. A set with a cleanup pass alone
+skips the sample state that SigProp and MagRef passes refine: the kernel's
+accepted result is converted in place to the doubled magnitudes that the
+project-authored pass writes, `±(2 mu + 1) << (M_b - 1 - S_blk)`, halved
+toward zero for 5-3 and with the set's largest magnitude only where
+synthesis needs it, under the same acceptance conditions. A slot of a
+reversible component of at most 16 bits that is selected, outside the
+component transform, unsynthesised and uncropped returns its coefficients
+as its samples, so each code-block is packed into the component's samples
+as it is placed, as packing the whole plane afterwards would pack it, and
+the plane stays unset. The decoded magnitudes then follow the same
 Maxshift realignment, dequantisation and synthesis as classic code-blocks.
 For 9-7, each coefficient is dequantised from the sub-band step size
 of equation E-3 with the reconstruction parameter one half (E.1.1, pages
@@ -585,6 +596,8 @@ naming `plane.sample_format` when a selected component differs.
 | P4.6 (route consolidation) | The prepared Part 1 family decoded on this path: the selective partial and discard forms, the planar whole-image `decode_into`, the prepared items and the C ABI decoders, with their public items kept; the bounded sYCC rendered partial renders a window of this path's decode; windowed synthesis applies while window storage is at most half of the plane, or twice the plane up to 512 Ki samples |
 | P4.9 (route consolidation) | Requests bounded by the window they decode, with a window's bands held in place of a large tile-component's whole plane, so that windows, reductions and prepared requests on images with components above 64 Mi samples decode on this path within the retired prepared family's bounds |
 | P5.3 (route consolidation) | The owned-baseline route decoded on this path: one needed tile's samples become the output planes without a copy, each component's coefficients are released once its samples are packed, the last component first, large components hold bands where that is smaller for all of them together, whole 5-3 synthesis is unchecked where magnitudes prove it safe, and spare threads share the reversible component transform and the packing of each reversible component |
+| P6.3 (route consolidation) | The HT routes R7, R8 and R14 decoded on this path: cleanup-only HT sets converted straight to their final form, and unsynthesised reversible components packed as their code-blocks are placed |
+| P6.4 (route consolidation) | The native HT decoders of `emuella-j2k-codestream`, `emuella-j2k-ht` and `emuella-j2k-core` deleted, with the uncalled OpenJPH-derived items; the HT set decoder and its native cleanup kernel unchanged |
 
 These stages are the component path. Rendered output, including JP2 and JPH
 presentation of HTJ2K codestreams, comes from the
@@ -652,9 +665,11 @@ Refusal tests cover styles a population does not permit, reserved style bits in
 mixed tile-components, CAP markers that also declare Part 2, HT or mixed style
 bits in a Part 1 codestream, sub-bands beyond the store, and damaged HT
 segments, including a MagSgn prefix that ends in `0xFF`. Core tests check that
-every native HT route keeps its output and that the neighbours they decline
-either decode through this path, agreeing with their descriptions, or still
-fail closed.
+every input of the retired native HT routes keeps its output on this path and
+that the neighbours those routes declined either decode through this path,
+agreeing with their descriptions, or still fail closed. A codestream unit test
+checks that code-blocks packed as they are placed give the samples that
+packing the synthesised plane gives.
 
 Further tests cover components of mixed precision and signedness through the
 public decode API, POC volumes that earlier volumes have fully scheduled, PPT

@@ -13,8 +13,7 @@ Pinned upstream commit: `2d0a033a135fb58dab87ea9551db8870e5b68548`
 
 The extension embeds the OpenJPH-derived files enumerated in the repository's
 root `THIRD_PARTY.md`, including the HT VLC tables, scalar encoder and decoder
-paths, prepared MEL/VLC/MagSgn readers, AVX2 cleanup kernel, and reversible
-code-block transfer. Those sources were translated and adapted to checked Rust
+paths, prepared MEL/VLC/MagSgn readers, and AVX2 cleanup kernel. Those sources were translated and adapted to checked Rust
 interfaces and isolated into BSD-2-Clause provenance-bearing modules.
 
 Upstream paths and SHA-256 values at the pinned commit:
@@ -28,7 +27,7 @@ Upstream paths and SHA-256 values at the pinned commit:
 | `src/core/coding/ojph_block_decoder32.cpp` | `6cc2ef065143c4fdc2e285010b5ebd51d082be695b7272b1d29af33b412abb49` |
 | `src/core/coding/ojph_block_decoder64.cpp` | `e4a480b4fece9b3b9969f9cb27d4af717886defb229a383536e1c7239c7c3870` |
 | `src/core/coding/ojph_block_decoder_avx2.cpp` | `11d9099ccd5a6b4a86a5f71f54b6dc417b9169ad7931b73d61940b7ccad71fd3` |
-| `src/core/codestream/ojph_codestream_gen.cpp` | `7a0a33d9cc5f9d52404ba4be3104c1c6a4b28d9f7e267e889d58450ba40afeb9` |
+| `src/core/codestream/ojph_codestream_gen.cpp` | `7a0a33d9cc5f9d52404ba4be3104c1c6a4b28d9f7e267e889d58450ba40afeb9` (reversible code-block transfer, since removed) |
 | `LICENSE` | `5ddf5177863dfc9ab65fa129d587db651241f00e21ed2427b218bea997591f98` |
 
 The applicable licence text and notices are reproduced in

@@ -8,8 +8,9 @@ The [general Part 1 path](general-part1-decode.md) decodes raw HTJ2K
 codestreams whose `Ccap^15` declares the HTDECLARED or MIXED code-block
 population, and tile-components whose SPcod or SPcoc signals mixed classic and
 HT code-blocks (`0xC0`), from ISO/IEC 15444-15 alone. The native HTJ2K routes
-are unchanged: they stay HTONLY, keep their outputs and decline everything
-else, so these codestreams reach only the general path. JP2 and JPH wrappers of
+stayed HTONLY and declined everything else, so these codestreams reached only
+the general path; those routes have since retired and their decoders are
+deleted, so the general path serves every HTJ2K codestream. JP2 and JPH wrappers of
 them stay unsupported until presentation covers them.
 
 At suite revision 25 the general path decodes every DS0 HTMIX point, of
@@ -111,8 +112,7 @@ the tests' tolerance for the irreversible 9-7 transform, in every progression
 order and with the general constructs, and they check that placeholders are
 replaced or dropped under every layer limit. Further tests cover each
 population and style pairing, the refusals above, and the below-LSB fallback.
-Core tests check that every native HTJ2K route still declines these
-codestreams, that their wrappers stay unsupported, and that raw codestreams
+Core tests check that their wrappers stay unsupported and that raw codestreams
 reach only the general path.
 
 ## Superseded boundary

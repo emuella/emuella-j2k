@@ -349,28 +349,6 @@ fn assert_reduced_u16_routes(
     assert_eq!(owned_planes[0].len(), width as usize * height as usize * 2);
     assert_eq!(decode_partial(raw, &request).unwrap(), owned);
 
-    let prepared = codestream::ht_lossy::prepare_reduced_component_decode(
-        raw,
-        codestream::Htj2kReducedComponentDecodeRequest {
-            component_index: 0,
-            discard_levels,
-        },
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(
-        (prepared.output_width(), prepared.output_height()),
-        (width, height)
-    );
-    let internal = codestream::decode_prepared_htj2k_reduced_component_owned_with_workspace(
-        &prepared,
-        &mut codestream::HtCodestreamDecodeWorkspace::new(),
-    )
-    .unwrap();
-    assert_eq!(internal.bits_per_sample, 16);
-    assert!(!internal.signed);
-    assert_eq!(internal.components[0].samples, owned_planes[0]);
-
     let row_bytes = width as usize * 2;
     let stride = row_bytes + 7;
     let mut retained = Vec::new();

@@ -1105,9 +1105,9 @@ style and continue to reject combinations outside their supported profiles.
 HT COC coding-method signalling follows ISO/IEC 15444-15:2019, Annex A, A.3.2
 and A.4, including Tables A.3–A.4, PDF pages 36–38. Bit 6 identifies an
 HT-capable tile-component; bit 7 in combination with bit 6 admits mixed classic
-and HT code-blocks. The parser retains both forms. The native HT decoder
-continues to admit only the homogeneous HT form without additional style flags;
-the general Part 1 path admits both. The canonical transcription consulted for
+and HT code-blocks. The parser retains both forms. The retired native HT decoder
+admitted only the homogeneous HT form without additional style flags; the
+general Part 1 path, which now decodes every HT code-block, admits both. The canonical transcription consulted for
 this boundary was retrieval revision
 `10baf9472429d52f5d6b5f9b7a892dbed395b1db`.
 
@@ -1717,6 +1717,10 @@ coefficients and refusals unchanged:
   difference in output or refusal fails the test.
 - `ht_cleanup_identity_tests.rs` in `emuella-j2k-core` decodes every HT
   route-parity fixture through the general path under the same audit.
+- The audit, `audit_ht_cleanup` and `HtCleanupAudit`, is built only with the
+  `test-support` feature of `emuella-j2k-ht`, which the codestream crate's
+  tests and its `test-fixtures` feature enable, so production builds carry
+  neither the hooks nor their lookup for each set.
 
 The realistic-input probe reads the Part 4 HTJ2K profile 0 and 1
 codestreams behind the DS0 and DS1 records, the JPH files, the

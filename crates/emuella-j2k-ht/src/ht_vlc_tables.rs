@@ -20,27 +20,6 @@
 
 use super::{HT_VLC_LOOKUP_ENTRY_COUNT, HtVlcLookupTable};
 
-/// Provenance for the built-in HT cleanup VLC lookup tables.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HtVlcTableProvenance {
-    pub source_name: &'static str,
-    pub source_url: &'static str,
-    pub source_commit: &'static str,
-    pub license: &'static str,
-    pub initial_source_entries: usize,
-    pub noninitial_source_entries: usize,
-}
-
-/// Built-in HT cleanup VLC table provenance.
-pub const HT_VLC_TABLE_PROVENANCE: HtVlcTableProvenance = HtVlcTableProvenance {
-    source_name: "OpenJPH HT cleanup VLC tables",
-    source_url: "https://github.com/aous72/OpenJPH/tree/2d0a033a135fb58dab87ea9551db8870e5b68548/src/core/coding",
-    source_commit: "2d0a033a135fb58dab87ea9551db8870e5b68548",
-    license: "BSD-2-Clause",
-    initial_source_entries: HT_VLC_INITIAL_SOURCE_ENTRIES.len(),
-    noninitial_source_entries: HT_VLC_NONINITIAL_SOURCE_ENTRIES.len(),
-};
-
 /// Built-in HT cleanup VLC table kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HtVlcStandardTableKind {

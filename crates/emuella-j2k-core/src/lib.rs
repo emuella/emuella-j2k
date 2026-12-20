@@ -5518,15 +5518,6 @@ mod jp2_header_validation_tests {
                     .unwrap()
                     .is_none()
             );
-            assert!(
-                decode_htj2k_cleanup_vlc_output_probe_with_workspace(
-                    &raw,
-                    &options,
-                    &mut workspace
-                )
-                .unwrap()
-                .is_none()
-            );
             // A JP2 or JPH file wrapping the codestream renders through the
             // general presentation (ISO/IEC 15444-15:2019 D.5), and its
             // component requests decode there too; damaged data fails closed.
@@ -5582,15 +5573,6 @@ mod jp2_header_validation_tests {
                     decode_htj2k_with_workspace(&input, &options, &mut workspace)
                         .unwrap()
                         .is_none()
-                );
-                assert!(
-                    decode_htj2k_cleanup_vlc_output_probe_with_workspace(
-                        &input,
-                        &options,
-                        &mut workspace
-                    )
-                    .unwrap()
-                    .is_none()
                 );
                 let mut storage = vec![0xa7; 10 * 8];
                 {
@@ -6423,7 +6405,20 @@ pub struct Part1DecodeWorkspace {
     /// between the decodes this workspace serves.
     general: codestream::GeneralPart1Storage,
     #[cfg(feature = "std")]
-    lossy_ht_spatial_region: codestream::ht_lossy::LossyHtSpatialRegionWorkspace,
+    lossy_ht_spatial_region_memory_limit: LossyHtSpatialRegionMemoryLimit,
+}
+
+/// The value of [`Part1DecodeWorkspace::set_lossy_ht_spatial_region_memory_limit`],
+/// 64 MiB until set, as the retired route's workspace defaulted.
+#[cfg(feature = "std")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LossyHtSpatialRegionMemoryLimit(u64);
+
+#[cfg(feature = "std")]
+impl Default for LossyHtSpatialRegionMemoryLimit {
+    fn default() -> Self {
+        Self(64 * 1024 * 1024)
+    }
 }
 
 impl Part1DecodeWorkspace {
@@ -6464,32 +6459,27 @@ impl Part1DecodeWorkspace {
     /// Capacity-based heap bytes retained by the complete workspace,
     /// including private parallel worker scratch.
     pub fn retained_heap_bytes(&self) -> u64 {
-        let retained = self.general.retained_bytes();
-        #[cfg(feature = "std")]
-        let retained = retained.saturating_add(self.lossy_ht_spatial_region.retained_heap_bytes());
-        retained
+        self.general.retained_bytes()
     }
 
     /// Clear logical scratch lengths while retaining allocation capacity.
-    pub fn clear(&mut self) {
-        #[cfg(feature = "std")]
-        self.lossy_ht_spatial_region.clear();
-    }
+    /// Kept for compatibility: the workspace holds no other scratch whose
+    /// length this clears.
+    pub fn clear(&mut self) {}
 
     /// Set the active-use ceiling of the retired lossy HT spatial-region
     /// route, kept for compatibility. The general Part 1 path serves those
     /// requests now, and the value bounds nothing.
     #[cfg(feature = "std")]
     pub fn set_lossy_ht_spatial_region_memory_limit(&mut self, maximum_bytes: u64) {
-        self.lossy_ht_spatial_region
-            .set_maximum_bytes(maximum_bytes);
+        self.lossy_ht_spatial_region_memory_limit = LossyHtSpatialRegionMemoryLimit(maximum_bytes);
     }
 
     /// The ceiling that `set_lossy_ht_spatial_region_memory_limit` last set,
     /// which bounds nothing.
     #[cfg(feature = "std")]
     pub fn lossy_ht_spatial_region_memory_limit(&self) -> u64 {
-        self.lossy_ht_spatial_region.maximum_bytes()
+        self.lossy_ht_spatial_region_memory_limit.0
     }
 }
 
@@ -6581,126 +6571,14 @@ impl<S: codestream::source::CodestreamSource> GeneralPart1RequestSource
     }
 }
 
-/// Reusable std workspace for algorithmic HTJ2K decode.
+/// Workspace of [`decode_htj2k_with_workspace`], kept for compatibility.
 ///
-/// This retains codestream-level HT scratch and coefficient storage across
-/// calls to [`decode_htj2k_with_workspace`].
+/// No route that entry point serves retains block storage since the native
+/// HTJ2K routes retired, so the workspace holds nothing.
 #[cfg(feature = "std")]
 #[derive(Debug, Default)]
 pub struct Htj2kDecodeWorkspace {
-    codestream: codestream::HtCodestreamDecodeWorkspace,
-}
-
-/// Diagnostic HTJ2K cleanup-output prefix traversal result.
-///
-/// This is a benchmark/provenance surface for the in-progress real HT parser.
-/// It reports cleanup-prefix parser progress only; it is not a decoded image and
-/// does not imply general HTJ2K decode support.
-#[doc(hidden)]
-#[cfg(feature = "std")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Htj2kCleanupVlcOutputProbe {
-    pub output_count: usize,
-    pub significant_output_count: usize,
-    pub significant_refinement_slot_mask_low64: u64,
-    pub first_significant_output: Option<Htj2kCleanupVlcSignificantOutput>,
-    pub coding_passes: u16,
-    pub packet_missing_most_significant_bitplanes: u8,
-    pub cleanup_bitplane: Option<u8>,
-    pub materialized_coefficient_count: usize,
-    pub materialized_coefficient_prefix: [i32; 4],
-    /// Unsigned HT cleanup sign-magnitude coefficient prefix.
-    ///
-    /// Bit 31 carries the sign and bits 0..30 carry the centered magnitude.
-    pub ht_sign_magnitude_coefficient_prefix: [u32; 4],
-    pub reversible_transfer_qcd_guard_bits: Option<u8>,
-    pub reversible_transfer_qcd_exponent: Option<u8>,
-    pub reversible_transfer_k_max: Option<u8>,
-    pub reversible_transfer_shift: Option<u8>,
-    pub reversible_transfer_coefficient_prefix: Option<[i32; 4]>,
-    pub reversible_transfer_sign_magnitude_coefficient_prefix: Option<[i32; 4]>,
-    pub reversible_transfer_sample_prefix: Option<[u8; 4]>,
-    pub reversible_transfer_nonzero_coefficient_slot_mask_low64: Option<u64>,
-    pub first_vlc_lookup: Htj2kCleanupVlcFirstLookup,
-    pub first_vlc_group: Htj2kCleanupVlcFirstGroup,
-    pub scratch_words: usize,
-    pub cleanup_progress: codestream::HtCodestreamVlcCleanupProgressSnapshot,
-    pub segment_bit_progress: codestream::HtCodestreamVlcCleanupSegmentBitProgressSnapshot,
-}
-
-/// First standard-table VLC lookup made by the current HTJ2K cleanup-output
-/// parser probe.
-#[doc(hidden)]
-#[cfg(feature = "std")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Htj2kCleanupVlcFirstLookup {
-    pub context: u8,
-    pub zero_context_mel_event: Option<bool>,
-    pub prefix_bits_lsb: u8,
-    pub table_word: u16,
-    pub gated_table_word: u16,
-    pub codeword_vlc_bits: u8,
-    pub significance_bits: u8,
-    pub embedded_magnitude_bits: u8,
-    pub magnitude_exponent_reduction_bits: u8,
-    pub u_offset: bool,
-    pub next_initial_context: u8,
-}
-
-/// First cleanup VLC quad-group step made by the current HTJ2K cleanup-output
-/// parser probe.
-#[doc(hidden)]
-#[cfg(feature = "std")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Htj2kCleanupVlcFirstGroup {
-    pub first_quad_present_count: usize,
-    pub first_quad_present_mask: u16,
-    pub second_quad_present: bool,
-    pub second_quad_present_count: usize,
-    pub first_context: u8,
-    pub first_zero_context_mel_event: Option<bool>,
-    pub first_prefix_bits_lsb: u8,
-    pub first_table_word: u16,
-    pub first_gated_table_word: u16,
-    pub first_codeword_vlc_bits: u8,
-    pub first_significance_bits: u8,
-    pub first_embedded_magnitude_bits: u8,
-    pub first_magnitude_exponent_reduction_bits: u8,
-    pub first_u_offset: bool,
-    pub second_context: Option<u8>,
-    pub second_zero_context_mel_event: Option<bool>,
-    pub second_prefix_bits_lsb: Option<u8>,
-    pub second_table_word: Option<u16>,
-    pub second_gated_table_word: Option<u16>,
-    pub second_codeword_vlc_bits: Option<u8>,
-    pub second_significance_bits: Option<u8>,
-    pub second_embedded_magnitude_bits: Option<u8>,
-    pub second_magnitude_exponent_reduction_bits: Option<u8>,
-    pub second_u_offset: Option<bool>,
-    pub paired_uvlc_both_offsets_mel_event: Option<bool>,
-    pub paired_uvlc_first: Option<u16>,
-    pub paired_uvlc_second: Option<u16>,
-    pub paired_uvlc_consumed_bits: Option<u8>,
-    pub single_tail_u_value: Option<u16>,
-}
-
-/// Compact description of one significant HTJ2K cleanup-output record.
-#[doc(hidden)]
-#[cfg(feature = "std")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Htj2kCleanupVlcSignificantOutput {
-    pub refinement_slot: usize,
-    pub quad_slot: u8,
-    pub magnitude_sign_bits: u16,
-    pub magnitude_sign_value: u16,
-    pub embedded_magnitude_bit: bool,
-    pub magnitude_exponent_reduction: bool,
-    /// Unsigned HT cleanup sign-magnitude coefficient, when materialized.
-    ///
-    /// Bit 31 carries the sign and bits 0..30 carry the centered magnitude.
-    pub ht_sign_magnitude_coefficient: Option<u32>,
-    pub reversible_transfer_coefficient: Option<i32>,
-    pub reversible_transfer_sample: Option<u8>,
+    _private: (),
 }
 
 /// Owned sample buffers.
@@ -7284,21 +7162,21 @@ fn validate_partial_quality_layer_profile(
 
 #[cfg(feature = "std")]
 impl Htj2kDecodeWorkspace {
-    /// Create an empty reusable algorithmic HTJ2K decode workspace.
+    /// Create the workspace.
     pub fn new() -> Self {
-        Self {
-            codestream: codestream::HtCodestreamDecodeWorkspace::new(),
-        }
+        Self::default()
     }
 
-    /// Number of reusable HT coefficient slots currently retained.
+    /// Number of HT coefficient slots retained: always zero, since the
+    /// workspace holds nothing.
     pub fn coefficient_len(&self) -> usize {
-        self.codestream.coefficient_len()
+        0
     }
 
-    /// Number of reusable HT side-buffer scratch words currently retained.
+    /// Number of HT side-buffer scratch words retained: always zero, since
+    /// the workspace holds nothing.
     pub fn scratch_len(&self) -> usize {
-        self.codestream.scratch_len()
+        0
     }
 }
 
@@ -9448,44 +9326,6 @@ fn htj2k_workspace_general_fallback(
         Ok((image, DecodeRoute::GeneralPart1)) => Ok(image),
         _ => Err(refusal),
     }
-}
-
-/// Run the real HTJ2K cleanup-output prefix parser for an admitted algorithmic
-/// HTJ2K profile using caller-retained workspace.
-///
-/// Returns `Ok(None)` when the input is outside that profile. This is diagnostic
-/// instrumentation for implementation and benchmark work, not a full-image
-/// decode path.
-#[doc(hidden)]
-#[cfg(feature = "std")]
-pub fn decode_htj2k_cleanup_vlc_output_probe_with_workspace(
-    input: &[u8],
-    options: &DecodeOptions,
-    workspace: &mut Htj2kDecodeWorkspace,
-) -> Result<Option<Htj2kCleanupVlcOutputProbe>> {
-    if input.is_empty() {
-        return Err(J2kError::TruncatedInput {
-            needed: 1,
-            remaining: 0,
-        });
-    }
-
-    if !matches!(options.requested_components, ComponentSelection::All) {
-        return Err(unsupported(
-            UnsupportedFeature::ComponentLayout,
-            "component-subset HTJ2K cleanup probing is not implemented",
-        ));
-    }
-
-    let metadata = inspect(input, &InspectOptions::default())?;
-    validate_max_quality_layers(options.mode, options.max_quality_layers)?;
-    validate_max_quality_layer_profile(input, &metadata, options)?;
-    if options.allow_best_effort_backend_decode {
-        validate_native_best_effort_decode_request(&metadata)?;
-    }
-    enforce_decode_limits(input, &metadata, options)?;
-    reject_unsupported_htj2k_entry_rendered_projection(input, &metadata, options)?;
-    decode_htj2k_cleanup_vlc_output_probe_from_metadata(input, &metadata, workspace)
 }
 
 /// Resolve the full-image output shape for a decode request without allocating
@@ -12458,10 +12298,10 @@ fn general_part1_domain_adapter(
 /// adapter: the general Part 1 path serves them as it serves any reduced
 /// request.
 #[cfg(feature = "std")]
-fn htj2k_reduced_component_admission<'a>(
-    input: &'a [u8],
+fn htj2k_reduced_component_admission(
+    input: &[u8],
     options: &PartialDecodeOptions,
-) -> Result<Option<codestream::Htj2kReducedComponentAdmission<'a>>> {
+) -> Result<Option<codestream::Htj2kReducedComponentAdmission>> {
     if !is_htj2k_reduced_component_request(options) || !input.starts_with(&[0xff, 0x4f]) {
         return Ok(None);
     }
@@ -16738,127 +16578,6 @@ fn decode_algorithmic_htj2k(
             });
     }
     Ok(None)
-}
-
-#[cfg(feature = "std")]
-fn decode_htj2k_cleanup_vlc_output_probe_from_metadata(
-    input: &[u8],
-    metadata: &Metadata,
-    workspace: &mut Htj2kDecodeWorkspace,
-) -> Result<Option<Htj2kCleanupVlcOutputProbe>> {
-    let Some(codestream_bytes) = primary_htj2k_codestream_bytes(input, metadata)? else {
-        return Ok(None);
-    };
-    if !metadata.support.permits_decode() {
-        return Ok(None);
-    }
-
-    workspace
-        .codestream
-        .decode_cleanup_vlc_output_probe(codestream_bytes)
-        .map_err(map_codestream_error)
-        .map(|outcome| {
-            outcome.map(|probe| Htj2kCleanupVlcOutputProbe {
-                output_count: probe.output_count,
-                significant_output_count: probe.significant_output_count,
-                significant_refinement_slot_mask_low64: probe
-                    .significant_refinement_slot_mask_low64,
-                first_significant_output: probe.first_significant_output.map(|output| {
-                    Htj2kCleanupVlcSignificantOutput {
-                        refinement_slot: output.refinement_slot,
-                        quad_slot: output.quad_slot,
-                        magnitude_sign_bits: output.magnitude_sign_bits,
-                        magnitude_sign_value: output.magnitude_sign_value,
-                        embedded_magnitude_bit: output.embedded_magnitude_bit,
-                        magnitude_exponent_reduction: output.magnitude_exponent_reduction,
-                        ht_sign_magnitude_coefficient: output.ht_sign_magnitude_coefficient,
-                        reversible_transfer_coefficient: output.reversible_transfer_coefficient,
-                        reversible_transfer_sample: output.reversible_transfer_sample,
-                    }
-                }),
-                coding_passes: probe.coding_passes,
-                packet_missing_most_significant_bitplanes: probe
-                    .packet_missing_most_significant_bitplanes,
-                cleanup_bitplane: probe.cleanup_bitplane,
-                materialized_coefficient_count: probe.materialized_coefficient_count,
-                materialized_coefficient_prefix: probe.materialized_coefficient_prefix,
-                ht_sign_magnitude_coefficient_prefix: probe.ht_sign_magnitude_coefficient_prefix,
-                reversible_transfer_qcd_guard_bits: probe.reversible_transfer_qcd_guard_bits,
-                reversible_transfer_qcd_exponent: probe.reversible_transfer_qcd_exponent,
-                reversible_transfer_k_max: probe.reversible_transfer_k_max,
-                reversible_transfer_shift: probe.reversible_transfer_shift,
-                reversible_transfer_coefficient_prefix: probe
-                    .reversible_transfer_coefficient_prefix,
-                reversible_transfer_sign_magnitude_coefficient_prefix: probe
-                    .reversible_transfer_sign_magnitude_coefficient_prefix,
-                reversible_transfer_sample_prefix: probe.reversible_transfer_sample_prefix,
-                reversible_transfer_nonzero_coefficient_slot_mask_low64: probe
-                    .reversible_transfer_nonzero_coefficient_slot_mask_low64,
-                first_vlc_lookup: Htj2kCleanupVlcFirstLookup {
-                    context: probe.first_vlc_lookup.context,
-                    zero_context_mel_event: probe.first_vlc_lookup.zero_context_mel_event,
-                    prefix_bits_lsb: probe.first_vlc_lookup.prefix_bits_lsb,
-                    table_word: probe.first_vlc_lookup.table_word,
-                    gated_table_word: probe.first_vlc_lookup.gated_table_word,
-                    codeword_vlc_bits: probe.first_vlc_lookup.codeword_vlc_bits,
-                    significance_bits: probe.first_vlc_lookup.significance_bits,
-                    embedded_magnitude_bits: probe.first_vlc_lookup.embedded_magnitude_bits,
-                    magnitude_exponent_reduction_bits: probe
-                        .first_vlc_lookup
-                        .magnitude_exponent_reduction_bits,
-                    u_offset: probe.first_vlc_lookup.u_offset,
-                    next_initial_context: probe.first_vlc_lookup.next_initial_context,
-                },
-                first_vlc_group: Htj2kCleanupVlcFirstGroup {
-                    first_quad_present_count: probe.first_vlc_group.first_quad_present_count,
-                    first_quad_present_mask: probe.first_vlc_group.first_quad_present_mask,
-                    second_quad_present: probe.first_vlc_group.second_quad_present,
-                    second_quad_present_count: probe.first_vlc_group.second_quad_present_count,
-                    first_context: probe.first_vlc_group.first_context,
-                    first_zero_context_mel_event: probe
-                        .first_vlc_group
-                        .first_zero_context_mel_event,
-                    first_prefix_bits_lsb: probe.first_vlc_group.first_prefix_bits_lsb,
-                    first_table_word: probe.first_vlc_group.first_table_word,
-                    first_gated_table_word: probe.first_vlc_group.first_gated_table_word,
-                    first_codeword_vlc_bits: probe.first_vlc_group.first_codeword_vlc_bits,
-                    first_significance_bits: probe.first_vlc_group.first_significance_bits,
-                    first_embedded_magnitude_bits: probe
-                        .first_vlc_group
-                        .first_embedded_magnitude_bits,
-                    first_magnitude_exponent_reduction_bits: probe
-                        .first_vlc_group
-                        .first_magnitude_exponent_reduction_bits,
-                    first_u_offset: probe.first_vlc_group.first_u_offset,
-                    second_context: probe.first_vlc_group.second_context,
-                    second_zero_context_mel_event: probe
-                        .first_vlc_group
-                        .second_zero_context_mel_event,
-                    second_prefix_bits_lsb: probe.first_vlc_group.second_prefix_bits_lsb,
-                    second_table_word: probe.first_vlc_group.second_table_word,
-                    second_gated_table_word: probe.first_vlc_group.second_gated_table_word,
-                    second_codeword_vlc_bits: probe.first_vlc_group.second_codeword_vlc_bits,
-                    second_significance_bits: probe.first_vlc_group.second_significance_bits,
-                    second_embedded_magnitude_bits: probe
-                        .first_vlc_group
-                        .second_embedded_magnitude_bits,
-                    second_magnitude_exponent_reduction_bits: probe
-                        .first_vlc_group
-                        .second_magnitude_exponent_reduction_bits,
-                    second_u_offset: probe.first_vlc_group.second_u_offset,
-                    paired_uvlc_both_offsets_mel_event: probe
-                        .first_vlc_group
-                        .paired_uvlc_both_offsets_mel_event,
-                    paired_uvlc_first: probe.first_vlc_group.paired_uvlc_first,
-                    paired_uvlc_second: probe.first_vlc_group.paired_uvlc_second,
-                    paired_uvlc_consumed_bits: probe.first_vlc_group.paired_uvlc_consumed_bits,
-                    single_tail_u_value: probe.first_vlc_group.single_tail_u_value,
-                },
-                scratch_words: probe.scratch_words,
-                cleanup_progress: probe.cleanup_progress,
-                segment_bit_progress: probe.segment_bit_progress,
-            })
-        })
 }
 
 fn unsupported_feature_from_construct(
