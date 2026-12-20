@@ -48,10 +48,16 @@ item was derived at commit `2d0a033a135fb58dab87ea9551db8870e5b68548`:
 | Public constant and type recording the tables' upstream source | `crates/emuella-j2k-ht/src/ht_vlc_tables.rs` | `src/core/coding/table0.h`, `src/core/coding/table1.h` |
 | Emuella helpers handing prepared MagSgn storage back from a decoded block | `crates/emuella-j2k-ht/src/openjph_fast_cleanup.rs` | `src/core/coding/ojph_block_decoder_avx2.cpp` |
 
-The removed file's upstream inputs stay listed below because the retained
-records still describe them. The `emuella-j2k-codestream` package keeps its
-licence declaration and BSD-2-Clause text; narrowing a package declaration is
-a licence change outside this removal.
+Approved maintainer decision 35 then narrowed the `emuella-j2k-codestream`
+package's declaration to `Apache-2.0` and removed its BSD-2-Clause licence
+file and the OpenJPH entry of its `NOTICE`, because no file of that package
+derives from OpenJPH. No retained file derives from the upstream input below,
+so it moved from the upstream files consulted to this history. The decision
+keeps the pinned commit and changes no retained derived file.
+
+| Removed upstream input | SHA-256 at the pinned commit | Former Emuella use |
+| --- | --- | --- |
+| `src/core/codestream/ojph_codestream_gen.cpp` | `7a0a33d9cc5f9d52404ba4be3104c1c6a4b28d9f7e267e889d58450ba40afeb9` | Reversible 32-bit code-block transfer in the removed `crates/emuella-j2k-codestream/src/openjph_transfer.rs` |
 
 ### Upstream files consulted
 
@@ -64,7 +70,6 @@ a licence change outside this removal.
 | `src/core/coding/ojph_block_decoder32.cpp` | `6cc2ef065143c4fdc2e285010b5ebd51d082be695b7272b1d29af33b412abb49` | Scalar 32-bit cleanup reconstruction and bitstream readers |
 | `src/core/coding/ojph_block_decoder64.cpp` | `e4a480b4fece9b3b9969f9cb27d4af717886defb229a383536e1c7239c7c3870` | 64-bit reservoir reader structure |
 | `src/core/coding/ojph_block_decoder_avx2.cpp` | `11d9099ccd5a6b4a86a5f71f54b6dc417b9169ad7931b73d61940b7ccad71fd3` | Prepared de-stuffing and AVX2 octet cleanup kernels |
-| `src/core/codestream/ojph_codestream_gen.cpp` | `7a0a33d9cc5f9d52404ba4be3104c1c6a4b28d9f7e267e889d58450ba40afeb9` | Reversible 32-bit code-block transfer, removed with `openjph_transfer.rs`; no retained use |
 | `LICENSE` | `5ddf5177863dfc9ab65fa129d587db651241f00e21ed2427b218bea997591f98` | BSD 2-Clause licence text |
 
 The Rust implementation changes language, type and memory model; uses checked
@@ -74,8 +79,7 @@ material into narrow provenance-bearing modules. These changes do not remove
 the upstream BSD attribution requirements.
 
 The complete upstream BSD 2-Clause text and applicable notices are reproduced
-in `LICENSES/OpenJPH-BSD-2-Clause.txt`. The `emuella-j2k-ht`,
-`emuella-j2k-accel`, and `emuella-j2k-codestream` packages declare
-`Apache-2.0 AND BSD-2-Clause`; the files named in the Emuella files table carry BSD-2-Clause SPDX
-headers, upstream copyright notices, pinned sources, and modification
-summaries.
+in `LICENSES/OpenJPH-BSD-2-Clause.txt`. The `emuella-j2k-ht` and
+`emuella-j2k-accel` packages declare `Apache-2.0 AND BSD-2-Clause`; the files
+named in the Emuella files table carry BSD-2-Clause SPDX headers, upstream
+copyright notices, pinned sources, and modification summaries.

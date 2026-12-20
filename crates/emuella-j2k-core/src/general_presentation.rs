@@ -77,11 +77,11 @@ fn channel_format(bits: u8, signed: bool) -> Result<SampleFormat> {
     SampleFormat::with_byte_order(bits, signed, (bits > 8).then_some(SampleEndian::Little))
 }
 
-/// Resolve a rendered request that every established route refused, for a
-/// JP2 or JPH file or raw codestream whose codestream the general Part 1
+/// Resolve a rendered request that the full decode refused as unsupported,
+/// both its kept admission predicates and the general Part 1 component path,
+/// for a JP2 or JPH file or raw codestream whose codestream the general Part 1
 /// admission accepts and whose components hold at most 64 Mi samples. Returns
-/// `None` when the general path does not apply, so the established refusal
-/// stands.
+/// `None` when the general path does not apply, so that refusal stands.
 pub(crate) fn for_request<'a>(
     input: &'a [u8],
     metadata: &Metadata,
@@ -211,7 +211,8 @@ pub(crate) fn classify_jp2(
 /// (ISO/IEC 15444-15:2019 D.5). Support classification already refuses a
 /// JPH file without an HTJ2K codestream as an unsupported input format.
 /// A wrapped codestream of the native HTJ2K component-grid profile keeps
-/// its established refusal: that route decodes only a raw codestream.
+/// its existing refusal: that profile's admission serves only a raw
+/// codestream.
 fn presents(
     container: &container::Container,
     bytes: &[u8],
@@ -223,8 +224,8 @@ fn presents(
         codestream::CodestreamKind::Htj2k => {
             !codestream::is_htj2k_native_component_grid_profile(bytes, parsed)
         }
-        // Without `std` no native HTJ2K route is built, the component-grid
-        // profile included, so no wrapped codestream has a native refusal to
+        // Without `std` the HTJ2K native component-grid admission is not
+        // built, so no wrapped codestream has a refusal of that admission to
         // keep and the general presentation presents every one.
         #[cfg(not(feature = "std"))]
         codestream::CodestreamKind::Htj2k => {

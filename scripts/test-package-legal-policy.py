@@ -68,16 +68,75 @@ class PackageLegalPolicyTests(unittest.TestCase):
         self.assertTrue(any("legal file hash differs" in error for error in errors))
         self.assertIn("THIRD_PARTY.md omits the pinned OpenJPH commit", errors)
 
+    def test_manifest_licences_match_canonical_policy(self) -> None:
+        workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())
+        inherited = workspace["workspace"]["package"]["license"]
+        for package_name, policy in PACKAGE_POLICY.items():
+            with self.subTest(package=package_name):
+                manifest = tomllib.loads(
+                    (ROOT / "crates" / package_name / "Cargo.toml").read_text()
+                )
+                declared = manifest["package"]["license"]
+                if declared == {"workspace": True}:
+                    declared = inherited
+                self.assertEqual(declared, policy.license_expression)
+
     def test_missing_upstream_path_is_rejected(self) -> None:
-        files = source_legal_files("emuella-j2k-codestream")
+        files = source_legal_files("emuella-j2k-python")
         replace(
             files,
             "THIRD_PARTY.md",
             b"src/core/codestream/ojph_codestream_gen.cpp",
             b"src/core/codestream/removed.cpp",
         )
-        errors = legal_content_errors("emuella-j2k-codestream", files)
+        errors = legal_content_errors("emuella-j2k-python", files)
         self.assertTrue(any("omits upstream source path" in error for error in errors))
+
+    def test_codestream_declares_apache_only_and_keeps_its_history(self) -> None:
+        policy = PACKAGE_POLICY["emuella-j2k-codestream"]
+        self.assertEqual(policy.license_expression, "Apache-2.0")
+        self.assertIsNone(policy.openjph)
+        self.assertNotIn("LICENSE-BSD-2-CLAUSE", policy.legal_file_sha256)
+        self.assertIsNotNone(policy.removed_openjph)
+
+    def test_reintroduced_codestream_bsd_licence_is_rejected(self) -> None:
+        files = source_legal_files("emuella-j2k-codestream")
+        files["LICENSE-BSD-2-CLAUSE"] = (
+            ROOT / "crates" / "emuella-j2k-ht" / "LICENSE-BSD-2-CLAUSE"
+        ).read_bytes()
+        errors = legal_content_errors("emuella-j2k-codestream", files)
+        self.assertIn("unexpected legal files: LICENSE-BSD-2-CLAUSE", errors)
+
+    def test_codestream_removed_history_is_required(self) -> None:
+        for old, expected in (
+            (
+                b"src/core/codestream/ojph_codestream_gen.cpp",
+                "THIRD_PARTY.md omits removed upstream source path: "
+                "src/core/codestream/ojph_codestream_gen.cpp",
+            ),
+            (
+                b"7a0a33d9cc5f9d52404ba4be3104c1c6a4b28d9f7e267e889d58450ba40afeb9",
+                "THIRD_PARTY.md omits removed upstream SHA-256: "
+                "src/core/codestream/ojph_codestream_gen.cpp",
+            ),
+            (
+                OPENJPH_COMMIT.encode(),
+                "THIRD_PARTY.md omits the removed items' OpenJPH commit",
+            ),
+        ):
+            with self.subTest(removed=old):
+                files = source_legal_files("emuella-j2k-codestream")
+                replace(files, "THIRD_PARTY.md", old, b"removed")
+                errors = legal_content_errors("emuella-j2k-codestream", files)
+                self.assertIn(expected, errors)
+
+    def test_codestream_openjph_notice_is_rejected(self) -> None:
+        files = source_legal_files("emuella-j2k-codestream")
+        files["NOTICE"] += b"\nThis product includes software derived from OpenJPH.\n"
+        errors = legal_content_errors("emuella-j2k-codestream", files)
+        self.assertIn(
+            "NOTICE attributes OpenJPH to a package without derived source", errors
+        )
 
     def test_missing_package_specific_holder_is_rejected(self) -> None:
         files = source_legal_files("emuella-j2k-accel")
