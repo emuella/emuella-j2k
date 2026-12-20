@@ -123,4 +123,4 @@ need. This decision meets them on the general path: the walker keeps an
 undecided method per code-block apart from its resolved contributions, keeps
 placeholder byte ownership explicit, and dispatches each resolved code-block
 to its own entropy decoder before the shared quantisation and transform
-stages. The native routes keep the earlier boundary.
+stages. The retired native routes kept the earlier boundary.

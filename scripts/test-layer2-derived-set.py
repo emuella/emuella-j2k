@@ -498,7 +498,7 @@ class WorkerAndAggregationTests(unittest.TestCase):
                     raise SystemExit(2)
                 peak = 3 if input_name == "reject.j2k" else 0
                 passed = peak == 0
-                print(f"component=0 route=ht-lossy-partial width=2 height=2 samples=4 peak_error={peak} "
+                print(f"component=0 route=general-part1-domain-adapter width=2 height=2 samples=4 peak_error={peak} "
                       "mean_squared_error=0 peak_error_limit=0 "
                       f"mean_squared_error_limit=0 passed={str(passed).lower()}")
                 raise SystemExit(0 if passed else 2)
@@ -545,7 +545,7 @@ class WorkerAndAggregationTests(unittest.TestCase):
 
                     general = "--general-only" in sys.argv
                     bounded = Path(sys.argv[2]).name == "bounded.j2k"
-                    route = "general-part1" if general and not bounded else "ht-lossy-partial"
+                    route = "general-part1" if general and not bounded else "general-part1-domain-adapter"
                     print(f"component=0 route={route} width=2 height=2 samples=4 peak_error=0 "
                           "mean_squared_error=0 peak_error_limit=0 "
                           "mean_squared_error_limit=0 passed=true")
@@ -561,7 +561,7 @@ class WorkerAndAggregationTests(unittest.TestCase):
                 codec, root, self.derived_case("pass.j2k"), capability(), 5.0,
                 general_only=True,
             )
-            self.assertEqual(established.aggregates[0][1].route, "ht-lossy-partial")
+            self.assertEqual(established.aggregates[0][1].route, "general-part1-domain-adapter")
             self.assertEqual(forced.outcome, "qualified")
             self.assertEqual(forced.aggregates[0][1].route, "general-part1")
             fallback = runner.run_derived_case(
@@ -660,7 +660,7 @@ class WorkerAndAggregationTests(unittest.TestCase):
 
     def test_output_has_deterministic_identity_diagnostic_and_aggregates(self) -> None:
         case = self.derived_case("pass.j2k")
-        result = runner.canary.ComparisonResult(0, 2, 2, 4, 0, 0.0, 0, 0.0, True, "ht-lossy-partial")
+        result = runner.canary.ComparisonResult(0, 2, 2, 4, 0, 0.0, 0, 0.0, True, "general-part1-domain-adapter")
         outcome = runner.CaseOutcome(case, "qualified", "in limit", (("scalar", result),))
         output = io.StringIO()
         with mock.patch("sys.stdout", output):
@@ -669,7 +669,7 @@ class WorkerAndAggregationTests(unittest.TestCase):
         for field in ("case=derived/case", "mode=HTONLY", "input=pass.j2k", "B_MAGB=11", "HTIRV=-", "outcome=qualified", "aggregate_errors="):
             self.assertIn(field, report)
         # Each aggregate names the decode route that produced it.
-        self.assertIn('"route":"ht-lossy-partial"', report)
+        self.assertIn('"route":"general-part1-domain-adapter"', report)
         self.assertNotIn("pixels", report)
 
 

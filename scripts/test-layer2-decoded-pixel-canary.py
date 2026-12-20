@@ -407,7 +407,7 @@ class WorkerTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         # Each `DecodeRoute::name` arm maps a variant to its record name.
         names = set(re.findall(r'=>\s*\{?\s*"([a-z0-9-]+)"', source))
-        self.assertEqual(len(names), 5)
+        self.assertEqual(len(names), 2)
         self.assertEqual(runner.DECODE_ROUTES, names)
         record = (
             "component=0 route={} width=2 height=2 samples=4 "
@@ -425,6 +425,9 @@ class WorkerTests(unittest.TestCase):
             "compatibility-crop",
             "owned-baseline",
             "part1-selective",
+            "ht-lossy-full",
+            "ht-lossless-native",
+            "ht-lossy-partial",
         ):
             with self.assertRaisesRegex(runner.RunnerError, "unknown decode route"):
                 runner.parse_worker_output(record.format(retired), comparison_case())
@@ -511,7 +514,7 @@ class WorkerTests(unittest.TestCase):
             runner.parse_worker_output(general, case, general_only=True).route,
             "general-part1",
         )
-        for bounded in ("general-part1-domain-adapter", "ht-lossless-native"):
+        for bounded in ("general-part1-domain-adapter",):
             self.assertEqual(
                 runner.parse_worker_output(record.format(bounded), case).route, bounded
             )
@@ -533,7 +536,7 @@ class WorkerTests(unittest.TestCase):
                         print("emuella-j2k: decode failed: general path refusal",
                               file=sys.stderr)
                         raise SystemExit(2)
-                    route = "general-part1" if "--general-only" in sys.argv else "ht-lossless-native"
+                    route = "general-part1" if "--general-only" in sys.argv else "general-part1-domain-adapter"
                     print(f"component=0 route={route} width=2 height=2 samples=4 "
                           "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
                           "mean_squared_error_limit=0 passed=true")
@@ -542,7 +545,9 @@ class WorkerTests(unittest.TestCase):
                 encoding="utf-8",
             )
             codec.chmod(0o755)
-            self.assertEqual(runner.run_case(codec, root, case, 5.0).route, "ht-lossless-native")
+            self.assertEqual(
+                runner.run_case(codec, root, case, 5.0).route, "general-part1-domain-adapter"
+            )
             self.assertEqual(
                 runner.run_case(codec, root, case, 5.0, general_only=True).route,
                 "general-part1",
@@ -630,7 +635,7 @@ class WorkerTests(unittest.TestCase):
                     elif "--before-component-transform" in sys.argv:
                         route = "general-part1-domain-adapter"
                     else:
-                        route = "ht-lossless-native"
+                        route = "unexpected-flags"
                     print(f"component=0 route={route} width=2 height=2 samples=4 "
                           "peak_error=0 mean_squared_error=0 peak_error_limit=0 "
                           "mean_squared_error_limit=0 passed=true")

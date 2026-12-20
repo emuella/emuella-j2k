@@ -211,6 +211,9 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(workflow.count("rust-version: 1.99.0"), 2)
         self.assertIn("env -u CARGO_TARGET_DIR -u CARGO_BUILD_BUILD_DIR sh scripts/check-c-api.sh", full)
         self.assertIn("python3 scripts/test-layer2-rendered-pixel.py", full)
+        # Every core feature together, so that the core work comparisons also
+        # run with parallel decoding (#243).
+        self.assertIn("python3 scripts/run-nextest.py core-all-features -p emuella-j2k-core --all-features --lib", full)
         self.assertIn("python3 scripts/run-nextest.py example-bypass-batch -p emuella-j2k-test-support --example lossless_bypass_batch", full)
 
     def test_failed_selected_command_cannot_complete(self):

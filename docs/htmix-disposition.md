@@ -2,7 +2,8 @@
 
 Status: superseded by the [HTMIX decoding decision](htmix-decoding.md), which
 decodes HTMIX on the general Part 1 path. The native HTJ2K routes kept the
-boundary below until they retired; the rest is kept as the record of the earlier decision.
+boundary below until they retired; the rest is kept as the record of the
+earlier decision.
 
 ## Decision
 
@@ -38,8 +39,8 @@ packet-dependent grammar. Conversely, a broader population declaration with
 homogeneous effective HT coding can have safely inspected HT packet metadata
 without receiving native decode admission.
 
-The [general Part 1 path](general-part1-decode.md), reached only after every
-native route declines, now reconstructs HTONLY codestreams, including actual
+The [general Part 1 path](general-part1-decode.md), which every request now
+reaches, reconstructs HTONLY codestreams, including actual
 additional HT sets. It refuses the HTDECLARED and MIXED declarations and every
 mixed-capable coding style, so this boundary is unchanged.
 

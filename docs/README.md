@@ -18,9 +18,10 @@ requests remain bounded while the project prepares its first release.
 - [Supported profiles](supported-profiles.md) maps inspection, decoding and
   encoding to containers, component formats, output modes and important limits.
 - [Decoder profile contracts](decoding-profiles.md) gives exact admission and
-  request boundaries for selected Part 1 and HTJ2K routes.
+  request boundaries for Part 1 and HTJ2K decoding on the general Part 1 path
+  and its domain adapter, and records the retired bounded routes.
 - [General Part 1 decode](general-part1-decode.md) records the design, limits
-  and staging of the construct-based decode path that follows the profile routes.
+  and staging of the construct-based decode path that serves every decode.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.
@@ -38,6 +39,11 @@ requests remain bounded while the project prepares its first release.
 - [Testing](testing.md) distinguishes the self-contained gate from opt-in
   corpus qualification and records selected evidence.
 - [Architecture](architecture.md) describes crate ownership and codec mechanisms.
+- Historical records keep the evidence of removed modules:
+  [indexed tiled HT exploration](ht-indexed-foundation.md),
+  [tiled HT depth calibration](ht-indexed-persistence.md),
+  [lossy HT spatial-region calibration](lossy-ht-spatial-region-calibration.md)
+  and the superseded [HTMIX disposition](htmix-disposition.md).
 - [Contributing](../CONTRIBUTING.md) provides setup, verification and
   documentation guidance; [release preparation](releasing.md) is separate from
   everyday development.

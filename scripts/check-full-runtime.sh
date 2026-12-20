@@ -16,6 +16,7 @@ python3 scripts/test-facade-public-api.py
 python3 scripts/check-facade-public-api.py
 cargo check -p emuella-j2k-codestream --features parallel
 python3 scripts/run-nextest.py workspace --workspace
+python3 scripts/run-nextest.py core-all-features -p emuella-j2k-core --all-features --lib
 cargo test --workspace --doc
 env -u CARGO_TARGET_DIR -u CARGO_BUILD_BUILD_DIR sh scripts/check-c-api.sh
 sh scripts/check-python-binding.sh

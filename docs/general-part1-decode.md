@@ -1,7 +1,6 @@
 # General Part 1 decode path
 
-The profile-scoped decoders admit codestreams that match a fixed, calibrated
-shape. The general Part 1 path decodes any classic Part 1 codestream, and any
+The general Part 1 path decodes any classic Part 1 codestream, and any
 HTJ2K codestream whose code-blocks are all HT code-blocks (ISO/IEC 15444-15),
 inside a construct-based admission envelope, deriving each behaviour from the
 standard rather than from a profile. This document is its design record. The
@@ -10,34 +9,33 @@ public contract for each admitted request lives in the
 
 ## Place in the decode route
 
-`decode` tries the existing routes first, in their established order. The
-general path runs only when every one of them has declined the input, so
-existing routes, their admission and their outputs do not change. For HTJ2K
-this is the HT domain adapter: the native HT routes have retired, and their
-decoders are deleted. It is reached for raw J2K and HTJ2K codestreams and for
-[JP2 and JPH files](jp2-presentation.md#component-mode) in
-`DecodeMode::Components`, and in `DecodeMode::Rendered` for raw codestreams
-and JP2 and JPH files through the
-[general presentation](jp2-presentation.md#general-presentation). One
-request skips the existing routes: a full-image `DecodeMode::Components`
-request with a quality-layer limit, for a raw J2K or HTJ2K codestream, or a
-JP2 or JPH file, whose codestream this path admits, goes straight to it,
-because the existing routes refuse such a limit or would not apply it.
-Rendered requests keep their existing layer-limit handling. Native component
-samples remain the compatibility anchor. `decode_partial`, its target and
-component information, `decode_partial_into`, `IncrementalDecoder` and partial
-work plans serve a raw codestream, or a JP2 or JPH file, whose codestream this
-path admits for any request that every profile-scoped partial route declines
-as unsupported, after those routes: the whole image,
-a region or a tile, at full or reduced resolution, for all or selected
-components, with or without a quality-layer limit. A reduction synthesises
-only the retained levels rather than cropping or resampling a full decode. A
-region or tile reads the packets of only the tiles it intersects and decodes,
-in them, only the code-blocks whose coefficients reach it through the
-synthesis filters (ISO/IEC 15444-1:2024 Annex F); no partial request is
-served by cropping a full decode. `decode_shape` and
-inspection support status use the same admission predicate, so a shape or a
-`Supported` status is only reported for a request the path can decode.
+Every decode runs on this path. `decode` first tests the admission predicates
+kept from the retired bounded routes: a request that one admits goes to the
+path's domain adapter, which returns codestream components before the inverse
+component transformation, and every other request goes to the path itself
+([retired bounded routes](decoding-profiles.md#retired-bounded-routes)). Their
+admission and outputs are those of the routes they replaced. The path is
+reached for raw J2K and HTJ2K codestreams and for [JP2 and JPH
+files](jp2-presentation.md#component-mode) in `DecodeMode::Components`, and in
+`DecodeMode::Rendered` for raw codestreams and JP2 and JPH files through the
+[general presentation](jp2-presentation.md#general-presentation). A full-image
+`DecodeMode::Components` request with a quality-layer limit, for a raw J2K or
+HTJ2K codestream, or a JP2 or JPH file, whose codestream this path admits,
+skips the domain adapter, whose admissions refuse such a limit. Rendered
+requests keep their existing layer-limit handling. Native component samples
+remain the compatibility anchor. `decode_partial`, its target and component
+information, `decode_partial_into`, `IncrementalDecoder` and partial work plans
+serve a raw codestream, or a JP2 or JPH file, whose codestream this path admits
+for any request that the domain adapter does not admit: the whole image, a
+region or a tile, at full or reduced resolution, for all or selected
+components, with or without a quality-layer limit. A reduction synthesises only
+the retained levels rather than cropping or resampling a full decode. A region
+or tile reads the packets of only the tiles it intersects and decodes, in them,
+only the code-blocks whose coefficients reach it through the synthesis filters
+(ISO/IEC 15444-1:2024 Annex F); no partial request is served by cropping a full
+decode. `decode_shape` and inspection support status use the same admission
+predicate, so a shape or a `Supported` status is only reported for a request
+the path can decode.
 
 ## Open-once source, cancellation and threading
 
@@ -70,7 +68,7 @@ threads, the calling thread and helper threads, counted by one budget that
 every level of the decode shares. A budget set with
 `DecodeLimits::with_max_threads`, or written to the field as a value other
 than one, is honoured exactly. Left at its default, which reads as one, the
-budget is the parallelism the other routes take from rayon: in a build with
+budget is the parallelism of rayon's current pool: in a build with
 the `parallel` feature, the number of threads in rayon's current pool (the
 global pool, or the pool whose `install` runs the call), and one otherwise,
 capped likewise. `DecodeLimits::decode_threads` reports it. Tile workers are
@@ -116,8 +114,8 @@ no thread starts a tile or code-block beyond the earliest failing one, so a
 threaded decode reports the error a serial decode reports; a 9-7 level
 refuses a non-finite sample, and a checked 5-3 level an overflow, with the
 same error whichever line meets it. `decode`, `decode_partial` and their
-caller-output forms honour it on the general path; other routes and builds
-without `std` decode serially.
+caller-output forms honour it on the general path and its domain adapter;
+builds without `std` decode serially.
 
 The transform crate's `full` module has its own parallel whole-plane
 synthesis, which this path does not reuse. It runs on rayon's global pool
@@ -775,7 +773,7 @@ the crop of the image-area decode. Core tests check that region, tile,
 layer-limited and reduced requests agree across `decode_partial`, its target
 and component information, `decode_partial_into` and the work plan, that a
 tile equals the region of its part of the image, and that requests the
-profile-scoped routes serve keep their routes. A core test checks that a
+domain adapter serves keep their route. A core test checks that a
 region or tile away from a tile coded at fewer levels decodes at a deeper
 reduction through every partial entry point and `SourceDecoder`, and equals
 the crop at that reduction of the same image coded at the deeper levels in

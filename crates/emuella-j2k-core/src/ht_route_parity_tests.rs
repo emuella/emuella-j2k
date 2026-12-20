@@ -124,10 +124,34 @@ fn authored_samples(
     bytes
 }
 
+/// The route that served a fixture's whole image in planar component output
+/// before R7 and R8 retired, with the stable name it reported. It records
+/// history: no decode reports these routes now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FormerRoute {
+    /// R7, the native two-level irreversible HTJ2K full decode.
+    HtLossyFull,
+    /// R8, the native lossless HTJ2K decode, including its parallel form.
+    HtLosslessNative,
+    /// The general Part 1 path, which already served the fixture.
+    GeneralPart1,
+}
+
+impl FormerRoute {
+    /// The name the route reported in records and logs.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::HtLossyFull => "ht-lossy-full",
+            Self::HtLosslessNative => "ht-lossless-native",
+            Self::GeneralPart1 => "general-part1",
+        }
+    }
+}
+
 /// The HTJ2K fixtures and the route that served each one's whole image in
 /// planar component output before R7 and R8 retired.
-pub(super) fn fixtures() -> Vec<(&'static str, Vec<u8>, DecodeRoute)> {
-    use DecodeRoute::{GeneralPart1, HtLosslessNative as R8, HtLossyFull as R7};
+pub(super) fn fixtures() -> Vec<(&'static str, Vec<u8>, FormerRoute)> {
+    use FormerRoute::{GeneralPart1, HtLosslessNative as R8, HtLossyFull as R7};
     let small = (67, 45);
     let large = (300, 260);
     let lossless = |levels| Htj2kEncodeOptions::default().with_decomposition_levels(levels);
@@ -785,7 +809,7 @@ const RENDERED_REFUSAL: &str =
 /// refuses samples above 8 bits or signed samples.
 fn kept_workspace_refusal(
     input: &[u8],
-    former: DecodeRoute,
+    former: FormerRoute,
     label: &str,
     difference: &Difference,
 ) -> bool {
@@ -793,7 +817,7 @@ fn kept_workspace_refusal(
         return false;
     };
     let format = image_of(input).sample_format;
-    (former == DecodeRoute::GeneralPart1 && detail == "declined as not HTJ2K")
+    (former == FormerRoute::GeneralPart1 && detail == "declined as not HTJ2K")
         || (label.starts_with("rendered")
             && (format.bits_per_sample > 8 || format.signed)
             && detail == RENDERED_REFUSAL)
@@ -803,7 +827,7 @@ fn kept_workspace_refusal(
 /// `decode_shape`, `decode_component_info`, `decode_into` and the HTJ2K
 /// workspace entry, each workspace reused across the whole survey.
 fn survey_full(
-    (name, input, former): (&str, &[u8], DecodeRoute),
+    (name, input, former): (&str, &[u8], FormerRoute),
     workspaces: &mut (Part1DecodeWorkspace, Htj2kDecodeWorkspace),
     survey: &mut Survey,
 ) {
@@ -1000,7 +1024,7 @@ fn partial_requests(
 /// `decode_partial`, `decode_partial_info`, `decode_partial_component_info`
 /// and `decode_partial_into`, one workspace reused across the whole survey.
 fn survey_partial(
-    (name, input, former): (&str, &[u8], DecodeRoute),
+    (name, input, former): (&str, &[u8], FormerRoute),
     workspace: &mut Part1DecodeWorkspace,
     survey: &mut Survey,
 ) {
@@ -1594,7 +1618,7 @@ fn general_path_reproduces_the_retired_ht_route_answers() {
     // Every fixture of R7 and R8 is recorded.
     for (name, _, former) in &fixtures {
         assert_eq!(
-            *former != DecodeRoute::GeneralPart1,
+            *former != FormerRoute::GeneralPart1,
             RECORDED.iter().any(|(recorded, ..)| recorded == name),
             "{name}"
         );
@@ -1609,7 +1633,7 @@ fn general_path_reproduces_the_retired_ht_route_answers() {
 fn component_subsets_of_retired_lossless_images_are_the_subsets() {
     let mut checked = 0;
     for (name, input, former) in fixtures() {
-        if former != DecodeRoute::HtLosslessNative || image_of(&input).components != 3 {
+        if former != FormerRoute::HtLosslessNative || image_of(&input).components != 3 {
             continue;
         }
         let whole = DecodeOptions::default()
@@ -1672,7 +1696,7 @@ fn retired_lossless_descriptors_take_the_image_origin() {
             .iter()
             .find(|(fixture, _, _)| *fixture == name)
             .unwrap();
-        assert_eq!(*former, DecodeRoute::HtLosslessNative);
+        assert_eq!(*former, FormerRoute::HtLosslessNative);
         let options = DecodeOptions::default()
             .with_mode(DecodeMode::Components)
             .with_target_layout(ComponentLayout::Planar);
@@ -2215,7 +2239,7 @@ fn general_work(input: &[u8], options: &PartialDecodeOptions) -> (Image, Part1De
 fn retired_ht_route_requests_are_counted_by_the_general_path() {
     let (mut counted, mut windowed) = (0, 0);
     for (name, input, former) in fixtures() {
-        if former == DecodeRoute::GeneralPart1 {
+        if former == FormerRoute::GeneralPart1 {
             continue;
         }
         let image = image_of(&input);

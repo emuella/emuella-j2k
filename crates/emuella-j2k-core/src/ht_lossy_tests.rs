@@ -1824,3 +1824,18 @@ fn lossy_ht_u16_greyscale_reduced_rejects_neighbours_atomically() {
         );
     }
 }
+
+/// Until set, the lossy HT spatial-region memory limit reads as the retired
+/// route's default of 64 MiB, which the compatibility setter kept.
+#[test]
+fn lossy_ht_spatial_region_memory_limit_defaults_to_64_mib() {
+    let workspace = Part1DecodeWorkspace::new();
+    assert_eq!(
+        workspace.lossy_ht_spatial_region_memory_limit(),
+        64 * 1024 * 1024
+    );
+    assert_eq!(
+        Part1DecodeWorkspace::default().lossy_ht_spatial_region_memory_limit(),
+        64 * 1024 * 1024
+    );
+}

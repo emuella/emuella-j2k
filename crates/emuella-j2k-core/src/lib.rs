@@ -6842,11 +6842,18 @@ pub enum UnsupportedFeature {
 ///
 /// A budget can only lower the decoder's built-in caps: a larger value is
 /// accepted, but the built-in caps still apply. [`Self::max_threads`] is the
-/// exception: it allows worker threads that the default of one does not.
-/// Each budget is checked from inspected headers and the request before
-/// decode work or output allocation begins. Start from `Default::default()`,
-/// which keeps the built-in bounds, and use the `with_<field>` setters; later
-/// releases may add budgets.
+/// exception: a thread budget is honoured exactly, up to
+/// [`Self::BUILT_IN_MAX_THREADS`], and so can allow more threads than the
+/// default as well as fewer. Each budget is checked from inspected headers
+/// and the request before decode work or output allocation begins. Start
+/// from `Default::default()`, which keeps the built-in bounds, and use the
+/// `with_<field>` setters; later releases may add budgets.
+///
+/// The derived [`PartialEq`] and [`Debug`] see whether
+/// [`Self::with_max_threads`] set the thread budget: limits with
+/// `with_max_threads(1)` differ from `Default::default()`, whose budget also
+/// reads as one, because they decode differently in a build with the
+/// `parallel` feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DecodeLimits {
@@ -6864,7 +6871,7 @@ pub struct DecodeLimits {
     /// in parallel, at most one thread per tile, and threads left spare also
     /// decode a tile's code-blocks and synthesise its whole-plane
     /// decomposition levels in parallel. Left at its default, a decode may
-    /// use the parallelism the other routes take from rayon: in a build with
+    /// use the parallelism of rayon's current pool: in a build with
     /// the `parallel` feature, as many threads as rayon's current pool has
     /// (the global pool, or the pool whose `install` runs the call), and
     /// otherwise one. A budget set with [`Self::with_max_threads`], or any
@@ -6885,8 +6892,8 @@ pub struct DecodeLimits {
     /// bounds for every request before decoding, and a thread sharing a
     /// tile's work adds only one code-block's scratch or two synthesis lines.
     /// A column pass shared among threads adds references to its level's
-    /// rows, at most a sixteenth of that level's bytes. Other routes, and
-    /// builds without the `std` feature, ignore it.
+    /// rows, at most a sixteenth of that level's bytes. Builds without the
+    /// `std` feature ignore it.
     pub max_threads: usize,
     /// Whether [`Self::with_max_threads`] set `max_threads`, so that a
     /// budget of one set there is told apart from the default.
@@ -8172,8 +8179,8 @@ impl GeneralPart1Inspection {
 /// Whether the general Part 1 path decodes the whole image of `parsed`, the
 /// parse of `codestream_bytes`: every component holds at most 64 Mi samples,
 /// or the codestream is a single tile of the HTJ2K lossless profile, whose
-/// whole image the retired `ht-lossless-native` route decoded at any size.
-/// That route's admission predicate is kept for this bound alone. A request
+/// whole image the retired native lossless HTJ2K route, R8, decoded at any
+/// size. That route's admission predicate is kept for this bound alone. A request
 /// stays bounded by its `DecodeLimits` and by the general path's 256 Mi
 /// decoded samples.
 fn general_part1_whole_image_is_bounded(
@@ -8185,7 +8192,7 @@ fn general_part1_whole_image_is_bounded(
 }
 
 /// Whether `parsed`, the parse of `codestream_bytes`, is one tile of the
-/// HTJ2K lossless profile that the retired `ht-lossless-native` route
+/// HTJ2K lossless profile that the retired native lossless HTJ2K route, R8,
 /// admitted.
 #[cfg(feature = "std")]
 fn single_tile_lossless_htj2k(codestream_bytes: &[u8], parsed: &codestream::Codestream) -> bool {
@@ -9280,9 +9287,9 @@ fn decode_native_htj2k_with_workspace(
     }
 }
 
-/// Whether the admission predicate of the retired `ht-lossless-native` or
-/// `ht-lossy-full` route accepts the HTJ2K codestream of a raw codestream or
-/// JPH file.
+/// Whether the admission predicate of a retired native full-image HTJ2K
+/// route, lossless R8 or irreversible R7, accepts the HTJ2K codestream of a
+/// raw codestream or JPH file.
 #[cfg(feature = "std")]
 fn retired_full_ht_route_admits(input: &[u8], metadata: &Metadata) -> Result<bool> {
     let Some(codestream_bytes) = primary_htj2k_codestream_bytes(input, metadata)? else {
@@ -11472,12 +11479,13 @@ fn decode_partial_routed(
     #[cfg(not(feature = "std"))]
     let ht_refusal = None;
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
-    // Only requests that every established route refuses as unsupported
-    // reach the general path, so a request served before keeps its route and
-    // output. A raw HTJ2K request that an HT route refused skips the
-    // profile-scoped routes, as it did when that refusal ended the request.
-    // A refusal of a request that the classic domain adapter admits is its
-    // answer: it is never handed to the image domain.
+    // Only requests that the domain adapter's admissions leave as
+    // unsupported reach the general path in the image domain, so a request
+    // keeps the route and output it had before. A raw HTJ2K request that an
+    // HT admission refused skips the classic admissions, as it did when that
+    // refusal ended the request. A refusal of a request that the classic
+    // domain adapter admits is its answer: it is never handed to the image
+    // domain.
     let ht_refused = ht_refusal.is_some();
     let established = match ht_refusal {
         Some(refusal) => Err(refusal),
@@ -17216,6 +17224,12 @@ fn partial_decode_target(input: &[u8], options: &PartialDecodeOptions) -> Result
 
 /// Mirror the route choice of [`decode_partial_routed`] after its HT routes
 /// declined the request, or refused it with `ht_refusal`.
+///
+/// It does not repeat that function's guard, which keeps the refusal of a
+/// request that the classic domain adapter answers
+/// ([`part1_reduced_mct_adapter_answers`]) from the general Part 1 path:
+/// [`profile_scoped_target_info`] describes the requests that the adapter
+/// serves instead. No request is known for which the two choose differently.
 fn partial_decode_target_after(
     input: &[u8],
     options: &PartialDecodeOptions,
@@ -26576,6 +26590,18 @@ mod source_decoder_tests {
             }
         }
         assert!(failures > 0);
+    }
+
+    #[test]
+    fn a_set_budget_of_one_differs_from_the_default() {
+        let set = DecodeLimits::default().with_max_threads(1);
+        assert_eq!(set.max_threads, DecodeLimits::default().max_threads);
+        assert_ne!(set, DecodeLimits::default());
+        assert_ne!(
+            alloc::format!("{set:?}"),
+            alloc::format!("{:?}", DecodeLimits::default())
+        );
+        assert_eq!(set.decode_threads(), 1);
     }
 
     #[test]

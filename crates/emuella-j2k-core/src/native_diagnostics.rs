@@ -1,24 +1,19 @@
 //! Route diagnostics; ordinary decode owns all behaviour.
 use super::*;
 
-/// Route of the established decode order that produced an image.
+/// Route that produced an image: the general Part 1 path or its domain
+/// adapter.
 ///
-/// [`decode`] tries the HTJ2K routes, then the domain adapter for the classic
-/// Part 1 component-zero admissions, and only then the general Part 1 path.
-/// [`decode_partial`] tries the HTJ2K partial routes and the HT domain
-/// adapter, then the classic domain adapter, and only then the general Part 1
-/// path. Each route, and the domain adapter, has its own variant and stable
-/// name, so that qualification records name the exact route; reporting it
+/// Every decode runs on the general Part 1 path. [`decode`] and
+/// [`decode_partial`] first test the admission predicates kept from retired
+/// routes: a request that one admits goes to the domain adapter, and every
+/// other request to the general path, with the general presentation for
+/// rendered output. [`decode_partial`] tests the HT predicates before the
+/// classic ones. Each has its own variant and stable name, so that
+/// qualification records name the path that served a request; reporting it
 /// does not change admission or output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeRoute {
-    /// The native two-level irreversible HTJ2K full decode.
-    HtLossyFull,
-    /// The native lossless HTJ2K decode, including its parallel form.
-    HtLosslessNative,
-    /// The native lossy HTJ2K unsigned 16-bit greyscale spatial and reduced
-    /// partial routes.
-    HtLossyPartial,
     /// The general Part 1 path, or the general presentation of its
     /// components.
     GeneralPart1,
@@ -34,9 +29,6 @@ impl DecodeRoute {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::HtLossyFull => "ht-lossy-full",
-            Self::HtLosslessNative => "ht-lossless-native",
-            Self::HtLossyPartial => "ht-lossy-partial",
             Self::GeneralPart1 => "general-part1",
             Self::GeneralPart1DomainAdapter => "general-part1-domain-adapter",
         }
@@ -69,8 +61,9 @@ pub fn decode_partial_with_route(
 }
 
 /// Decode a component request through the general Part 1 path alone, never
-/// trying a bounded route, so that qualification can compare the general
-/// path with whichever route [`decode_partial_with_route`] reports.
+/// trying the domain adapter's admissions, so that qualification can compare
+/// the general path with whichever route [`decode_partial_with_route`]
+/// reports.
 ///
 /// The request is the codestream of `input` (a raw J2K or HTJ2K codestream,
 /// or the first codestream of a JP2 or JPH file) admitted by
@@ -129,15 +122,15 @@ pub fn decode_partial_general_part1(input: &[u8], options: &PartialDecodeOptions
     decode_general_part1_plan(input, &metadata, plan, options)
 }
 
-/// Render a request through the general presentation alone, never trying a
-/// bounded route, so that qualification can compare the general
+/// Render a request through the general presentation alone, never trying the
+/// domain adapter's admissions, so that qualification can compare the general
 /// presentation with whichever route [`decode_with_route`] reports.
 ///
 /// The request is validated as [`decode`] validates it. The general
 /// presentation then renders the components that the general Part 1 path
 /// decodes from the input's codestream, as it does for a rendered request
-/// that every established route refuses. Where it does not render the input,
-/// the request fails; nothing falls back to another route.
+/// that [`decode`] otherwise refuses as unsupported. Where it does not render
+/// the input, the request fails; nothing falls back to another route.
 ///
 /// # Errors
 /// Returns `InvalidParameter` for a request outside [`DecodeMode::Rendered`],
@@ -203,13 +196,7 @@ mod route_name_tests {
     #[test]
     fn route_names_are_distinct_lowercase_tokens() {
         use DecodeRoute::*;
-        let routes = [
-            HtLossyFull,
-            HtLosslessNative,
-            HtLossyPartial,
-            GeneralPart1,
-            GeneralPart1DomainAdapter,
-        ];
+        let routes = [GeneralPart1, GeneralPart1DomainAdapter];
         let mut names = routes.map(DecodeRoute::name).to_vec();
         for name in &names {
             assert!(

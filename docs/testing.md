@@ -89,6 +89,7 @@ fuzz, documentation, source, dependency and package checks keep their own gates.
 | Configuration | Cargo build and test selection |
 |---|---|
 | `workspace` | Default scalar workspace unit/integration tests |
+| `core-all-features` | Core library with `--all-features` (`parallel` and `simd`), so that its work comparisons also run with parallel decoding |
 | `lossy-ht-matrix` | Core library, release, exact ignored complete matrix only |
 | `native-parallel` | Test-support with `emuella-j2k-core/parallel`; `native_planes`, `jp2_presentation`, `general_presentation`, `native_eight_components`, `default_thread_budget` |
 | `lossless-parallel-release` | Test-support with `parallel`, release; `lossless_parallel`, `lossless_bypass` |
@@ -600,9 +601,10 @@ diagnostic, without invoking the worker for them. It does not turn
 unsupported points into passes or required failures.
 
 The general Part 1 path decodes HTMIX ([HTMIX decoding](htmix-decoding.md)),
-and the lock claims it. Project-authored mixed signalling, packet admission and public route tests keep
-the native routes HTONLY independently of actual MULTIHT set multiplicity and
-the individually qualified HTONLY request envelopes.
+and the lock claims it. Project-authored mixed signalling, packet admission and
+public route tests keep the native routes HTONLY independently of actual
+MULTIHT set multiplicity and the individually qualified HTONLY request
+envelopes.
 
 The runner applies the same clean catalogue, exact lock, inventory, archive,
 complete-tree, codec checkout and executable-snapshot boundaries as the
@@ -680,13 +682,12 @@ error, mean squared error, limits, and pass/fail state; input, reference, and
 decoded pixel payloads are neither persisted nor printed. The route is the
 `DecodeRoute::name` that `emuella_j2k_core::decode_partial_with_route` reports
 for a request the partial decoder serves, or that
-`emuella_j2k_core::decode_with_route` reports for a full decode: one stable
-lowercase name for each bounded route, such as
-`ht-lossless-native`, which no request now reaches, `general-part1` for
-the general Part 1 path, and `general-part1-domain-adapter` for the domain
-adapter. The runner refuses a name the
-decoder does not define, and its self-test requires its list to equal the
-names in `crates/emuella-j2k-core/src/native_diagnostics.rs`.
+`emuella_j2k_core::decode_with_route` reports for a full decode:
+`general-part1` for the general Part 1 path, or
+`general-part1-domain-adapter` for its domain adapter. The runner refuses a
+name the decoder does not define, a retired route's name included, and its
+self-test requires its list to equal the names in
+`crates/emuella-j2k-core/src/native_diagnostics.rs`.
 
 With `--caller-owned-output` the runner passes the same flag to the worker,
 which serves each comparison that the partial decoder serves through
@@ -754,16 +755,16 @@ result transfers admission to the other coding mode or promises both choice
 alternatives, general full-image decode or rendered output.
 
 Scalar cases and choice-group alternatives admit zero through five discarded
-resolution levels. P0.14 exercises the two-level
-boundary: the single-tile unsigned 8-bit codestream signals a reversible MCT
-and five reversible 5/3 decomposition levels, while the component-mode oracle
-selects transformed component 0 before inverse RCT. The admission predicate of
-the retired bounded route is kept: the domain adapter decodes component 0 at
-13 × 13 on the general Part 1 path before inverse RCT, in either requested
-component domain. Rendered reduced-MCT output, other decomposition counts,
-progression changes, component overrides, packet relocation, ROI,
-registration and inline packet markers fall outside the predicate and receive
-the general path's answer in the requested domain. Annex C, C.2.1 and Table C.1 assign the component-0 reference and
+resolution levels. P0.14 exercises the two-level boundary: the single-tile
+unsigned 8-bit codestream signals a reversible MCT and five reversible 5/3
+decomposition levels, while the component-mode oracle selects transformed
+component 0 before inverse RCT. The admission predicate of the retired bounded
+route is kept: the domain adapter decodes component 0 at 13 × 13 on the general
+Part 1 path before inverse RCT, in either requested component domain. Rendered
+reduced-MCT output, other decomposition counts, progression changes, component
+overrides, packet relocation, ROI, registration and inline packet markers fall
+outside the predicate and receive the general path's answer in the requested
+domain. Annex C, C.2.1 and Table C.1 assign the component-0 reference and
 inclusive limits 0/0.
 
 P0.04 exercises the scalar three-level boundary: an origin-aligned, one-tile,
@@ -1105,10 +1106,10 @@ style and continue to reject combinations outside their supported profiles.
 HT COC coding-method signalling follows ISO/IEC 15444-15:2019, Annex A, A.3.2
 and A.4, including Tables A.3–A.4, PDF pages 36–38. Bit 6 identifies an
 HT-capable tile-component; bit 7 in combination with bit 6 admits mixed classic
-and HT code-blocks. The parser retains both forms. The retired native HT decoder
-admitted only the homogeneous HT form without additional style flags; the
-general Part 1 path, which now decodes every HT code-block, admits both. The canonical transcription consulted for
-this boundary was retrieval revision
+and HT code-blocks. The parser retains both forms. The retired native HT
+decoder admitted only the homogeneous HT form without additional style flags;
+the general Part 1 path, which now decodes every HT code-block, admits both.
+The canonical transcription consulted for this boundary was retrieval revision
 `10baf9472429d52f5d6b5f9b7a892dbed395b1db`.
 
 Part 15 signalling tests independently retain CPF values that identify a
@@ -1223,16 +1224,16 @@ one-level reduction uses it.
 
 P0.10 has a full-resolution component-zero admission, whose request the domain
 adapter, route `general-part1-domain-adapter`, serves on the general Part 1
-path. It admits one exact 256-by-256 reference grid split into four 128-by-128 tiles, with three unsigned
-8-bit components sampled 4 by 4. The main header contains only the exact COD
-and QCD defaults: two-layer LRCP, reversible 5/3, three decompositions, MCT
-signalling, default precincts and no inline packet markers. Nine empty-header
-tile parts form dense logical payloads for the four tiles, and each logical
-tile contains exactly 24 packets. The public output is only the transformed
-component-zero plane before inverse RCT, described on its native 64-by-64
-component grid. Rendered output, other component selections, quality-layer
-limits, regions, reductions, tile selection, marker overrides and other
-tile-part topologies remain excluded.
+path. It admits one exact 256-by-256 reference grid split into four 128-by-128
+tiles, with three unsigned 8-bit components sampled 4 by 4. The main header
+contains only the exact COD and QCD defaults: two-layer LRCP, reversible 5/3,
+three decompositions, MCT signalling, default precincts and no inline packet
+markers. Nine empty-header tile parts form dense logical payloads for the four
+tiles, and each logical tile contains exactly 24 packets. The public output is
+only the transformed component-zero plane before inverse RCT, described on its
+native 64-by-64 component grid. Rendered output, other component selections,
+quality-layer limits, regions, reductions, tile selection, marker overrides and
+other tile-part topologies remain excluded.
 
 The component sampling, MCT and coding-style rules follow ISO/IEC
 15444-1:2024, Annex A, A.5–A.6 and Tables A.9–A.20; packet progression and
@@ -1250,16 +1251,16 @@ embedding protected conformance bytes.
 
 P0.13 has a full-resolution component-zero admission, whose request the domain
 adapter, route `general-part1-domain-adapter`, serves on the general Part 1
-path. It admits one exact 1-by-1 raw codestream with 257 unsigned 8-bit unit-sampled components, thereby
-requiring the two-byte component-selector forms of COC, QCC, RGN and POC. The
-main header contains the exact component-two coding-style override,
-component-one and component-two quantisation overrides, component-three
-Maxshift assignment, and two POC records. Those records cover components
-0–127 in one RLCP volume and components 128–256 in one CPRL volume, for 514
-single-precinct packets. The public output is only transformed component zero
-before inverse RCT. Rendered output, other components, reductions, regions,
-tiles, quality-layer limits, altered marker placement and wider progression
-or ROI forms remain excluded.
+path. It admits one exact 1-by-1 raw codestream with 257 unsigned 8-bit
+unit-sampled components, thereby requiring the two-byte component-selector
+forms of COC, QCC, RGN and POC. The main header contains the exact
+component-two coding-style override, component-one and component-two
+quantisation overrides, component-three Maxshift assignment, and two POC
+records. Those records cover components 0–127 in one RLCP volume and components
+128–256 in one CPRL volume, for 514 single-precinct packets. The public output
+is only transformed component zero before inverse RCT. Rendered output, other
+components, reductions, regions, tiles, quality-layer limits, altered marker
+placement and wider progression or ROI forms remain excluded.
 
 The two-byte selector boundary and marker fields follow ISO/IEC
 15444-1:2024, Annex A, A.5–A.6 and Tables A.9–A.32; POC precedence and packet
@@ -1721,6 +1722,11 @@ coefficients and refusals unchanged:
   `test-support` feature of `emuella-j2k-ht`, which the codestream crate's
   tests and its `test-fixtures` feature enable, so production builds carry
   neither the hooks nor their lookup for each set.
+- Cargo unifies features across a `--workspace` build, so every crate of
+  such a build, a release build included, has the codestream crate's
+  `test-fixtures` feature and so the audit: `emuella-j2k-test-support`, a
+  workspace member, depends on that crate with the feature. A per-package
+  release build, such as `cargo build --release -p emuella-j2k`, has neither.
 
 The realistic-input probe reads the Part 4 HTJ2K profile 0 and 1
 codestreams behind the DS0 and DS1 records, the JPH files, the

@@ -73,8 +73,8 @@ planes.
 
 The [irreversible HT foundation](ht-lossy-foundations.md) shares the established
 analysis, HT cleanup, packet writing and irreversible reconstruction machinery.
-Its full-image native admission is a separate exact two-level profile; existing
-lossless and reduced-component boundaries remain independent. The additive
+Its outputs decode on the general Part 1 path, as every HTJ2K codestream
+does. The additive
 `Htj2kLossyEncodeOptions`, `encode_htj2k_lossy` and `encode_htj2k_lossy_jph`
 expose that same selected profile through checked `ImageView` adapters. The
 codestream owner supplies the shared format, geometry and rate preflight
@@ -86,51 +86,31 @@ last active byte. All plane metadata must agree with `ImageInfo`.
 The [public lossy contract](ht-lossy-public-api.md) records the fixed two-level,
 no-MCT, single-tile/layer profile, rate tolerance and resource envelope. Its
 JPH writer reserves the complete output fallibly, calls the raw encoder once
-and wraps its bytes with the existing container writer. Full native decoding
-requires `DecodeMode::Components` with all components, through either output
-layout; it does not add rendering. A separate raw greyscale U16 partial gate
-selects planar component zero. No-region requests admit discard one or two;
-one contained image-relative half-open region admits full, discard one or
-discard two.
+and wraps its bytes with the existing container writer. The native full-image
+and partial routes that once decoded these outputs, R7 and R14, are retired
+([retired bounded routes](decoding-profiles.md#retired-bounded-routes)); the
+general Part 1 path serves every request they served, with the same answers.
 
-The spatial preparer calls the exact lossy envelope and complete packet walker
-before selection. It independently ceiling-projects both region endpoints,
-rejects an empty projected rectangle, derives conservative finite 9/7 support,
-and retains only whole code blocks intersecting required LL/HL/LH/HH windows.
-Selected HT coefficients enter compact band windows; transform-owned bounded
-synthesis produces only the requested output with no public halo. There is no
-second packet, HT or transform implementation, full decode/crop, resampling,
-complete coefficient plane or full-resolution output plane for a small
-request.
-
-One prepared route supplies `decode_partial_info`, component descriptors and
-owned execution. The public `Part1DecodeWorkspace` retains its private lossy
-HT region workspace across growing, shrinking and relocated requests. Its
-capacity accounting includes retained segment, coefficient-window and
-synthesis storage. Selected-block HT entropy scratch is instead local to one
-call and is included conservatively in the deterministic active-work ceiling
-derived before reconstruction; previously retained capacity is not
-reclassified as per-call use. Caller-target geometry, stride, storage and
-padding are validated before execution. Entropy, synthesis, finite conversion,
-output extent and active-use limits all succeed in private storage before rows
-are copied, so every failure leaves active bytes, row padding and trailing
-storage unchanged and every success preserves padding. Unsupported request or
-codestream neighbours fail closed before fallback. JPH, other formats and
-broader irreversible HT remain outside this route; this is not general JPEG
-2000 or Part 15 conformance.
+The lossy HT spatial preparer, its region workspace and the prepared route
+that described and decoded those partial requests were removed in
+`d5be1ccf197f157e56126f472961ef10a394c2e4` (emuella-j2k#257), with the native
+HT decoders. `Part1DecodeWorkspace` keeps
+`set_lossy_ht_spatial_region_memory_limit` and its accessor for
+compatibility; the value bounds nothing. The
+[calibration record](lossy-ht-spatial-region-calibration.md) is historical.
 
 The [HTMIX decoding decision](htmix-decoding.md) records how the general
 Part 1 path admits each code-block population and discovers each mixed
 code-block's method from its packet contributions. It supersedes the
-[HTMIX disposition](htmix-disposition.md), whose boundary the native routes
-keep.
+[HTMIX disposition](htmix-disposition.md), which records the boundary of the
+retired native routes.
 
 The codestream parser retains SIZ, CAP, PRF and CPF as separate structural
 state. CPF identifies the profile of the corresponding Part 1 codestream used
 for reversible transcoding; it is not required to equal the profile field of
 the current HTJ2K codestream. Part 15 kind identification requires the mapped
-Rsiz and Pcap declaration, while native decode admission remains a later,
-narrower decision.
+Rsiz and Pcap declaration, while the admission predicates kept from retired
+routes are later, narrower decisions.
 
 Packet-level SINGLEHT checking is bounded: the validator skips every CAP
 `Mixed` declaration, even when effective COD/COC is homogeneous HT (`0x40`).
@@ -146,30 +126,32 @@ reads one length field per bridge segment, completes the preceding set's
 violations in the bridge remain validity errors. Well-formed bytes before the
 final set would need more than one retained set from one contribution, which
 the reader does not yet split (issue #157), so it rejects them as
-unsupported. HTMIX syntax remains outside native decode; the shared packet
-walker reads mixed tile-components only for the general Part 1 path, which
-distinguishes each mixed code-block from a classic Part 1 code-block first.
+unsupported. The shared packet walker reads mixed tile-components for the
+general Part 1 path, which distinguishes each mixed code-block from a classic
+Part 1 code-block first.
 
-Native HTONLY admission is deliberately later than both stages above. The
-profile classifier uses effective main-header COD/COC state and parsed packet
-contributions, rather than treating every `Ccap^15` permission bit as proof
-that its mechanism occurs. Declaration-only permission for multiple HT sets,
-ROI, heterogeneous state or irreversible coding can therefore retain the
-existing native route when the effective mechanisms are still one HT coding
-set per code-block, no RGN use, one supported coding style and reversible 5/3.
-The decoder and support classification share the effective packet-mechanism
-predicate for the common full-image route. Actual multiple sets, RGN use,
-heterogeneous state and irreversible coding are not admitted by that route.
-The native-grid, reduced, ROI, high-component and tile-progression admission
-predicates and inspection envelopes below have their own bounded
-effective-state and request contracts; their envelopes are not
-interchangeable. HTMIX/HT-declared population modes and a cleanup magnitude
-bound above 18 fail native admission across these envelopes. A later zero-byte Cleanup-set
-announcement counts as an actual second set once the first non-empty set has
-appeared; leading zero-byte placeholders do not. Native admission walks the
-complete packet source but retains only the first and latest set once this
-unsupported multiplicity is known. Packet contradictions are
-still validity errors before unsupported-mechanism admission.
+The admission predicates kept from the retired native HTONLY routes are
+deliberately later than both stages above. They use effective main-header
+COD/COC state and parsed packet contributions, rather than treating every
+`Ccap^15` permission bit as proof that its mechanism occurs, so
+declaration-only permission for multiple HT sets, ROI, heterogeneous state or
+irreversible coding does not by itself change their answer. They select no
+decoder: every request decodes on the general Part 1 path or its domain
+adapter. The full-image lossless and irreversible predicates decide which
+requests `decode_htj2k_with_workspace` declines with `Ok(None)`, and the
+lossless one keeps the whole-image bound of a single tile of that profile
+([general path limits](general-part1-decode.md#limits)). The native-grid,
+reduced and high-component predicates, and the ROI and tile-progression
+inspection envelopes, below have their own bounded effective-state and request
+contracts; their envelopes are not interchangeable, and a request that one of
+those predicates admits goes to the domain adapter. HTMIX and HT-declared
+population modes and a cleanup magnitude bound above 18 fail each of these
+predicates. A later zero-byte Cleanup-set announcement counts as an actual
+second set once the first non-empty set has appeared; leading zero-byte
+placeholders do not. Admission walks the complete packet source but retains
+only the first and latest set once this unsupported multiplicity is known.
+Packet contradictions are still validity errors before unsupported-mechanism
+admission.
 
 Inspection validates the packet signalling of two bounded HT envelopes whose
 own window route has been retired: the three-level, three-component, ROI-free
@@ -389,6 +371,11 @@ by ISO/IEC 15444-4:2024, B.2.3.1.2 and B.2.5 (pages 25–26), retrieval
 `725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7`.
 
 ### Classic reversible-MCT regional output
+
+Historical: this section describes the source-backed prepared engine that
+`53314605a6860af0a1493c2be7046ac4b3226539` (emuella-j2k#253) removed.
+Positioned sources now decode on the general Part 1 path
+([decoder profiles](decoding-profiles.md#classic-part-1-regional-output-with-reversible-mct)).
 
 The source-backed prepared route has a separate reversible-MCT permission
 within the existing classic Part 1 EPH envelope. It requires three matching

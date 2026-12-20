@@ -1,5 +1,11 @@
 # Lossy HT spatial-region calibration
 
+Status: historical. The lossy HT spatial-region workspace and the native
+partial route, R14 `ht-lossy-partial`, that this record calibrated were
+removed in `d5be1ccf197f157e56126f472961ef10a394c2e4` (emuella-j2k#257); the
+general Part 1 path serves those requests
+([retired bounded routes](decoding-profiles.md#retired-bounded-routes)).
+
 ## Question
 
 Can the existing packet-contribution metadata and transform-owned bounded 9/7

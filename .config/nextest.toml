@@ -47,6 +47,9 @@ inherits = "ci"
 [profile.example-bypass-batch]
 inherits = "ci"
 
+[profile.core-all-features]
+inherits = "ci"
+
 [profile.lossy-ht-matrix]
 inherits = "ci"
 
