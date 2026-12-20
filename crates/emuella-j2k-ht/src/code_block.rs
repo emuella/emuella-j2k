@@ -781,7 +781,7 @@ fn cleanup_prefix_len_unchecked(bytes: &[u8]) -> Result<usize, HtSetDecodeError>
 /// Clause 7.3: the HT cleanup pass, producing `mu`, sign and significance,
 /// from a segment that [`cleanup_prefix_len`] has checked.
 /// Magnitudes are bounded by `skipped_bitplanes`, `S_blk`, where it is
-/// given; `trace` sees every sample.
+/// given; `trace` sees every sample until it stops.
 fn decode_cleanup<T: CleanupTrace>(
     bytes: &[u8],
     prefix_len: usize,
@@ -1197,11 +1197,11 @@ pub struct HtCleanupSample {
 /// `skipped_bitplanes` must be below 30, that pass's cleanup bit-plane
 /// bound. Samples are reported until a refusal, which is returned.
 ///
-/// The trace stops, and reads no further MagSgn bits, at the first quad
-/// that marks a padding sample significant or the first sample that reads
-/// more than [`HT_CLEANUP_TRACE_MAX_MAGNITUDE_SIGN_BITS`] MagSgn bits. The
-/// pass still decodes its VLC and MEL symbols to the end, and a refusal
-/// among them is returned; otherwise the trace's end is.
+/// The trace stops at the first quad that marks a padding sample
+/// significant or the first sample that reads more than
+/// [`HT_CLEANUP_TRACE_MAX_MAGNITUDE_SIGN_BITS`] MagSgn bits, and returns
+/// that end. It decodes no further VLC, MEL or MagSgn symbols, so a refusal
+/// later in the segment is not reported.
 #[cfg(feature = "std")]
 pub fn trace_ht_cleanup(
     width: u16,
