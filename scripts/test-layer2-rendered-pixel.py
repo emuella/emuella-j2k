@@ -339,7 +339,7 @@ class ClaimTests(unittest.TestCase):
 class WorkerTests(unittest.TestCase):
     def test_accepts_only_the_deterministic_aggregate_record(self) -> None:
         output = (
-            "components=3 route=ht-lossless-native width=3 height=5 samples=45 peak=4 limit=4 passed=true"
+            "components=3 route=general-part1-domain-adapter width=3 height=5 samples=45 peak=4 limit=4 passed=true"
         )
         self.assertTrue(runner.parse_worker_output(output, rendered_case()).passed)
         for malformed in [
@@ -349,8 +349,8 @@ class WorkerTests(unittest.TestCase):
             output.replace("passed=true", "passed=false"),
             output.replace("peak=4", "peak=-1"),
             output.replace("peak=4", "peak=256").replace("passed=true", "passed=false"),
-            output.replace("route=ht-lossless-native ", ""),
-            output.replace("ht-lossless-native", "profile-scoped"),
+            output.replace("route=general-part1-domain-adapter ", ""),
+            output.replace("general-part1-domain-adapter", "profile-scoped"),
         ]:
             with self.assertRaises(runner.RunnerError):
                 runner.parse_worker_output(malformed, rendered_case())
@@ -375,7 +375,7 @@ class WorkerTests(unittest.TestCase):
                     assert sys.argv[3].endswith("reference.tif")
                     if "--timeout-probe" in sys.argv:
                         time.sleep(2)
-                    print("components=3 route=ht-lossless-native width=3 height=5 samples=45 peak=4 limit=4 passed=true")
+                    print("components=3 route=general-part1-domain-adapter width=3 height=5 samples=45 peak=4 limit=4 passed=true")
                     """
                 ),
                 encoding="utf-8",
@@ -423,7 +423,7 @@ class WorkerTests(unittest.TestCase):
             codec = root / "fake-codec"
             codec.write_text(
                 "#!/bin/sh\n"
-                "printf '%s\\n' 'components=3 route=ht-lossless-native width=3 height=5 samples=45 peak=5 limit=4 passed=false'\n"
+                "printf '%s\\n' 'components=3 route=general-part1-domain-adapter width=3 height=5 samples=45 peak=5 limit=4 passed=false'\n"
                 "printf '%s\\n' 'rendered samples exceed the comparison limit' >&2\n"
                 "exit 2\n",
                 encoding="utf-8",
@@ -454,9 +454,9 @@ class WorkerTests(unittest.TestCase):
         )
 
     def test_accepts_only_the_component_aggregate_record(self) -> None:
-        output = "component=2 route=ht-lossless-native width=3 height=5 samples=15 peak=0 limit=0 passed=true"
+        output = "component=2 route=general-part1-domain-adapter width=3 height=5 samples=15 peak=0 limit=0 passed=true"
         result = runner.parse_worker_output(output, self.component_case())
-        self.assertEqual(result, runner.RenderedResult(1, "ht-lossless-native", 3, 5, 15, 0, 0, True))
+        self.assertEqual(result, runner.RenderedResult(1, "general-part1-domain-adapter", 3, 5, 15, 0, 0, True))
         for malformed in [
             output.replace("component=2", "component=1"),
             output.replace("component=2", "components=1"),
@@ -492,7 +492,7 @@ class WorkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             codec = self.fake_codec(
-                root, "component=2 route=ht-lossless-native width=3 height=5 samples=15 peak=0 limit=0 passed=true", 0
+                root, "component=2 route=general-part1-domain-adapter width=3 height=5 samples=15 peak=0 limit=0 passed=true", 0
             )
             with self.assertRaisesRegex(runner.RunnerError, "exit state"):
                 runner.run_case(
@@ -517,7 +517,7 @@ class WorkerTests(unittest.TestCase):
 
     def test_general_only_reaches_both_workers_and_requires_the_general_route(self) -> None:
         general = "components=3 route=general-part1 width=3 height=5 samples=45 peak=0 limit=4 passed=true"
-        bounded = general.replace("general-part1", "ht-lossless-native")
+        bounded = general.replace("general-part1", "general-part1-domain-adapter")
         self.assertEqual(
             runner.parse_worker_output(general, rendered_case(), general_only=True).route,
             "general-part1",
@@ -594,7 +594,7 @@ class WorkerTests(unittest.TestCase):
             with self.assertRaisesRegex(runner.RunnerError, "does not block"):
                 runner.run_case(codec, *arguments, True)
             codec = self.fake_codec(
-                root, "components=3 route=ht-lossless-native width=3 height=5 samples=45 peak=0 limit=4 passed=true", 0
+                root, "components=3 route=general-part1-domain-adapter width=3 height=5 samples=45 peak=0 limit=4 passed=true", 0
             )
             with self.assertRaisesRegex(runner.RunnerError, "did not refuse"):
                 runner.run_case(codec, *arguments, True)
@@ -644,9 +644,9 @@ class ResolutionAndExecutionTests(unittest.TestCase):
                         raise SystemExit(2)
                     if sys.argv[1] == "compare-component-pgm":
                         assert sys.argv[2].endswith("input_b11.jph")
-                        print("component=0 route=ht-lossless-native width=3 height=5 samples=15 peak=0 limit=0 passed=true")
+                        print("component=0 route=general-part1-domain-adapter width=3 height=5 samples=15 peak=0 limit=0 passed=true")
                     else:
-                        print("components=3 route=ht-lossless-native width=3 height=5 samples=45 peak=4 limit=4 passed=true")
+                        print("components=3 route=general-part1-domain-adapter width=3 height=5 samples=45 peak=4 limit=4 passed=true")
                     """
                 ),
                 encoding="utf-8",
@@ -756,7 +756,7 @@ class ResolutionAndExecutionTests(unittest.TestCase):
             load_claim.assert_called_once_with(arguments.lock.resolve(), None)
             report = output.getvalue()
             self.assertIn(
-                "pack=pack@1 case=annex-g/project-authored components=3 route=ht-lossless-native width=3", report
+                "pack=pack@1 case=annex-g/project-authored components=3 route=general-part1-domain-adapter width=3", report
             )
             self.assertIn(
                 "pack=pack@1 case=annex-g/blocked status=blocked reason=restricted-icc",
@@ -767,7 +767,7 @@ class ResolutionAndExecutionTests(unittest.TestCase):
                 report,
             )
             self.assertIn(
-                "case=annex-g/jph/project-authored/component-0 b_magb=11 component=0 route=ht-lossless-native "
+                "case=annex-g/jph/project-authored/component-0 b_magb=11 component=0 route=general-part1-domain-adapter "
                 "width=3 height=5 samples=15 peak=0 limit=0 passed=true",
                 report,
             )

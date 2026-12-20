@@ -12,8 +12,8 @@ formats, requests and output modes do not inherit its support.
 
 The [general Part 1 path](general-part1-decode.md) decodes every classic
 Part 1 codestream that this decoder admits, raw or in a JP2 file, directly or
-through its [domain adapter](testing.md#equivalence-by-route). It may also
-decode raw HTJ2K codestreams that every native HT route declines, when their
+through its [domain adapter](testing.md#equivalence-by-route). It also
+decodes raw HTJ2K codestreams, and the codestreams of JPH files, whose
 CAP marker declares only Part 15. That includes the HTDECLARED and MIXED code-block
 populations and styles that let a code-block be classic or HT (HTMIX), whose
 code-blocks it discovers one by one (ISO/IEC 15444-15 A.3.2 and A.4, PDF pages
@@ -36,108 +36,94 @@ invalid input and decode through CPRL or the layer- and resolution-major
 orders. Full-image
 `DecodeMode::Components` requests are served, for all or selected components;
 for a raw J2K or HTJ2K codestream, or a JP2 or JPH file, whose codestream
-this path admits, they are served with a quality-layer limit as well, which
-the established routes refuse or do not apply, and so are component-mode
-partial requests that every profile-scoped partial route declines.
+this path admits, they are served with a quality-layer limit as well, and so
+are component-mode partial requests that the domain adapter does not admit.
 Full-image rendered requests for these raw codestreams and for JP2 files that
 wrap them are served by the
 [general presentation](jp2-presentation.md#general-presentation); rendered
 requests keep the existing single-layer rule for quality-layer limits.
 
-Since R7, R8 and R14 retired ([retired bounded routes](#retired-bounded-routes)),
-no native HT route serves a request, and the general path serves every HTJ2K
-request it admits; the rest of this paragraph records the earlier behaviour.
-Raw HTJ2K reached the general path at two points. At codestream admission it
-served every request for a codestream that no native HT route admitted. At
-request refusal, with the `std` feature, it also serves a component request
-for a codestream that a native HTJ2K route admits but whose request that
-route refuses as `Unsupported`, such as a reduction, a component selection or
-a window outside the route's profile: full-image `DecodeMode::Components`
-requests through `decode`, `decode_shape`, `decode_component_info`,
-`decode_into` and `IncrementalDecoder`, and partial requests through
-`decode_partial`, `decode_partial_into` and their descriptions. A request
-that a native route serves keeps its route and output; a refusal other than
-`Unsupported`, such as damaged data, still fails closed; and when the general
-path refuses the codestream as well, the native refusal stands. Full-image
-rendered requests do not fall back.
+Every decode runs on this path. A request that one of the admission
+predicates kept from retired routes admits goes to the domain adapter, route
+`general-part1-domain-adapter`, and every other request to the general path,
+route `general-part1`
+([retired bounded routes](#retired-bounded-routes)). With the `std` feature,
+a component request that an HT admission predicate admits but whose request
+the domain adapter refuses as `Unsupported`, such as a reduction, a component
+selection or a window outside the admitted shape, is served by the general
+path: full-image `DecodeMode::Components` requests through `decode`,
+`decode_shape`, `decode_component_info`, `decode_into` and
+`IncrementalDecoder`, and partial requests through `decode_partial`,
+`decode_partial_into` and their descriptions. A refusal other than
+`Unsupported`, such as damaged data, still fails closed, and when the general
+path refuses the codestream as well, the domain adapter's refusal stands.
 
 `decode_partial` serves component requests for these inputs, for the whole
 image, a `Region` or a `TileSelection`, at full resolution or at
 `ResolutionLevel::Reduced { discard_levels }`, with or without
-`max_quality_layers`, but only after every profile-scoped partial route has
-declined the request as unsupported, so a request those routes serve keeps
-its route and output. A reduction by d
+`max_quality_layers`, where the domain adapter does not admit the request, so a
+request that the adapter serves keeps its route and output. A reduction by d
 levels returns each selected component on its own grid with the reduced
 tile-component bounds ⌈tc / 2^d⌉ of ISO/IEC 15444-1:2024 B.5, equation B-14
 (pages 85–86), and `ImageInfo` reports the reduced image area; tiles and
-tile-components that hold no samples at that resolution contribute none.
-d may not exceed the fewest decomposition levels among the selected
-tile-components of the tiles the request reads: every tile for the whole
-image, and for a region or tile selection the tiles that hold a sample of a
-selected component inside it at full resolution. A larger d returns
-`Unsupported` with `PartialDecodeMode`. A region is image-relative at full
-resolution; each
+tile-components that hold no samples at that resolution contribute none. d may
+not exceed the fewest decomposition levels among the selected tile-components
+of the tiles the request reads: every tile for the whole image, and for a
+region or tile selection the tiles that hold a sample of a selected component
+inside it at full resolution. A larger d returns `Unsupported` with
+`PartialDecodeMode`. A region is image-relative at full resolution; each
 selected component returns the samples of its grid inside the region's
-projection at the requested resolution, columns ⌈(XOsiz + x) / (XRsiz ·
-2^d)⌉ up to but excluding ⌈(XOsiz + x + width) / (XRsiz · 2^d)⌉, and rows
-likewise (ISO/IEC 15444-1:2024 B.2 and B.5), and `ImageInfo` reports the
-region's reduced extent on the reference grid. A region whose projection holds
-no sample of a selected component, or of the reference grid, returns
-`InvalidParameter`. A tile selection is the region of that tile's part of the
-image area. A region equal to the whole image is the whole-image request.
-`decode_partial_info` describes exactly the image the decode returns,
-choosing its route: a multi-tile window is described by the profile-scoped
-route that serves it, and a partial request for a JP2 file whose codestream
-only the general path decodes is refused with the decode's `Unsupported`
-error. The same holds for the HT partial routes, a quality-layer limit and
-the native-subsampled profile. `decode_partial_component_info` matches the
-decode whenever it resolves descriptors. A partial request that no
-profile-scoped route serves, for example a whole-image request for every
-component of a single-tile 9/7 codestream with the irreversible component
-transform at a reduction of zero levels, goes to the general Part 1 path,
-which resolves them. Profile-scoped routes that do not resolve them refuse
-with `Unsupported`.
-Interleaved output needs every selected component to share one grid and
-sample format and otherwise returns `Unsupported` with `ComponentLayout`. A
-region decode reads only the tiles it intersects and equals the matching crop
-of the whole-image decode; it never crops a full decode. A quality-layer
-limit that leaves a code-block with coding passes but no codeword bytes
-returns `Unsupported`.
-The decoded-sample bound counts the window a request decodes at its
-resolution, so an image of any size admits a window or a reduction within the
-bound.
+projection at the requested resolution, columns ⌈(XOsiz + x) / (XRsiz · 2^d)⌉
+up to but excluding ⌈(XOsiz + x + width) / (XRsiz · 2^d)⌉, and rows likewise
+(ISO/IEC 15444-1:2024 B.2 and B.5), and `ImageInfo` reports the region's
+reduced extent on the reference grid. A region whose projection holds no sample
+of a selected component, or of the reference grid, returns `InvalidParameter`.
+A tile selection is the region of that tile's part of the image area. A region
+equal to the whole image is the whole-image request. `decode_partial_info`
+describes exactly the image the decode returns, choosing its route as the
+decode does, and refuses a request that the decode refuses with the decode's
+error. `decode_partial_component_info` matches the decode whenever it resolves
+descriptors. A partial request that the domain adapter does not admit, for
+example a whole-image request for every component of a single-tile 9/7
+codestream with the irreversible component transform at a reduction of zero
+levels, goes to the general Part 1 path, which resolves them. Interleaved
+output needs every selected component to share one grid and sample format and
+otherwise returns `Unsupported` with `ComponentLayout`. A region decode reads
+only the tiles it intersects and equals the matching crop of the whole-image
+decode; it never crops a full decode. A quality-layer limit that leaves a
+code-block with coding passes but no codeword bytes returns `Unsupported`. The
+decoded-sample bound counts the window a request decodes at its resolution, so
+an image of any size admits a window or a reduction within the bound.
 Components above 16 bits are returned as three- or four-byte little-endian
 samples, as `SampleFormat::bytes_per_sample` reports, and every sub-band must
-fit the classic Tier-1 and HT block stores of 30 magnitude bit-planes.
-One request is bounded to 256 Mi decoded samples, with every component
-counted twice when any is above 16 bits, and a whole-image decode also to
-components of 64 Mi samples, except on a single tile of the HTJ2K lossless
-profile, whose whole image has only the 256 Mi bound. A window of a tile
-whose whole planes exceed 256 Mi samples is also refused when synthesising
-one of its tile-components would hold more than 8 Gi samples, which only an
-irreversible window of a few rows or columns and tens of millions of samples
-long reaches
-([general path limits](general-part1-decode.md#limits)).
-Constructs outside that envelope return `Unsupported` naming the construct.
-A selected component is the reconstructed image component after any inverse
-RCT or ICT (ISO/IEC 15444-1:2024 G.2 and G.3, pages 154–155), so selecting a
-transformed component alone returns the plane that decoding every component
-returns. Several admissions below, each served by a named route or by the
-domain adapter, instead return the transformed codestream component zero,
-before the inverse transform, for an explicit selection of component zero;
-those outputs are unchanged. Those admissions refuse a
-quality-layer limit, so the general path serves the same selection with a
-limit and returns the reconstructed image component zero, which can differ
-from the unlimited request's output. A limit at or above the codestream's
-layer count, which selects every layer, is no exception: whether a limit is
-given, not how it compares with the layer count, decides which component
-zero is returned, so the meaning never depends on a count the caller may not
-know. Caller-owned planar output for
-a request that the general path serves follows each component's own
-descriptor: `decode_component_info` resolves the full-image descriptors and
-`decode_partial_component_info` the partial ones, so the selected components
-may differ in precision, signedness and sampling. Interleaved caller-owned
-output still needs one shared format and grid.
+fit the classic Tier-1 and HT block stores of 30 magnitude bit-planes. One
+request is bounded to 256 Mi decoded samples, with every component counted
+twice when any is above 16 bits, and a whole-image decode also to components of
+64 Mi samples, except on a single tile of the HTJ2K lossless profile, whose
+whole image has only the 256 Mi bound. A window of a tile whose whole planes
+exceed 256 Mi samples is also refused when synthesising one of its
+tile-components would hold more than 8 Gi samples, which only an irreversible
+window of a few rows or columns and tens of millions of samples long reaches
+([general path limits](general-part1-decode.md#limits)). Constructs outside
+that envelope return `Unsupported` naming the construct. A selected component
+is the reconstructed image component after any inverse RCT or ICT (ISO/IEC
+15444-1:2024 G.2 and G.3, pages 154–155), so selecting a transformed component
+alone returns the plane that decoding every component returns. Several
+admissions below, each served by the domain adapter, instead return the
+transformed codestream component zero, before the inverse transform, for an
+explicit selection of component zero; those outputs are unchanged. Those
+admissions refuse a quality-layer limit, so the general path serves the same
+selection with a limit and returns the reconstructed image component zero,
+which can differ from the unlimited request's output. A limit at or above the
+codestream's layer count, which selects every layer, is no exception: whether a
+limit is given, not how it compares with the layer count, decides which
+component zero is returned, so the meaning never depends on a count the caller
+may not know. Caller-owned planar output for a request that the general path
+serves follows each component's own descriptor: `decode_component_info`
+resolves the full-image descriptors and `decode_partial_component_info` the
+partial ones, so the selected components may differ in precision, signedness
+and sampling. Interleaved caller-owned output still needs one shared format and
+grid.
 
 `PartialDecodeOptions::component_domain` set to `ComponentDomain::Codestream`
 asks for codestream components before the inverse component transformation,
@@ -145,10 +131,10 @@ which Part 4 Class 0 compares (ISO/IEC 15444-4:2024 B.2.3.1.2, page 25). The
 default, `ComponentDomain::Image`, is the reconstructed image component. The
 transformation couples components zero to two only, so the domains coincide
 for other components and wherever no tile signals the transformation. Where
-a tile does, a codestream-domain request for component zero is served by one
-of the named routes below that reconstruct component zero alone or return it
-before the inverse transform, or else by the general path at full or reduced
-resolution, which then skips the inverse RCT or ICT for every tile.
+a tile does, a codestream-domain request for component zero is served by the
+domain adapter where one of the admissions below admits it, or else by the
+general path at full or reduced resolution, which then skips the inverse RCT
+or ICT for every tile.
 For a raw HTJ2K codestream, a whole-image, full-resolution, planar
 codestream-domain request for component zero alone, without a quality-layer
 limit, of an input that the
@@ -157,12 +143,12 @@ component grid with three transformed components
 (see [subsampled full native grids](#subsampled-full-native-grids)) admits is
 served by the domain adapter, route `general-part1-domain-adapter`. The image,
 its descriptions and caller-owned output equal those of the full decode's
-explicit component-zero selection. Other HTJ2K inputs keep their partial
-routes.
+explicit component-zero selection. Other HTJ2K codestream-domain requests
+are served as those of any other input.
 Codestream-domain requests for all components or for component one or two of
 such an input return `Unsupported` with `PartialDecodeMode`, because their
 transformed values can need one more bit than their signalled precision; so do
-the prepared Part 1 route and rendered partial output, which have no
+prepared Part 1 requests and rendered partial output, which have no
 codestream-domain form. `emuella_j2k_core::component_domains_differ` reports
 whether the two domains differ for a component selection of a raw or wrapped
 JPEG 2000 or HTJ2K codestream.
@@ -198,15 +184,14 @@ domain instead.
 
 ## Classic Part 1 regional output with reversible MCT
 
-The positioned-source regional route also admits reversible MCT within the
-classic Part 1 envelope: three matching unsigned 8–16-bit
-unit-sampled components, reversible 5/3, default-precinct LRCP packets with optional EPH and no SOP, and
-exactly one `TPsot=0` part per SIZ tile. `TNsot` may declare one part or leave
-the count unspecified; complete sequence validation must still prove the
-single part and reconcile SOT, any TLM, `Psot` and terminal EOC. Regional
-reconstruction retains all three RCT dependencies but publishes only requested
-native RGB components. Other tile-part counts, interleaving, reductions, layer
-limits and MCT shapes remain unsupported.
+Positioned sources decode on the general Part 1 path, so their regional
+requests of classic Part 1 codestreams with reversible MCT follow the
+[general Part 1 component decode](#general-part-1-component-decode) contract:
+regional reconstruction retains all three RCT dependencies but publishes only
+the requested components. The bounded positioned-source regional admission
+that once required three matching unsigned 8–16-bit unit-sampled components,
+default-precinct LRCP packets and one tile-part per tile is retired
+([retired bounded routes](#retired-bounded-routes)).
 
 See also the independent [native-plane publication contract](native-planes.md),
 [JP2 mapped presentation](jp2-presentation.md), and the mechanism description
@@ -214,46 +199,31 @@ in [architecture](architecture.md#classic-reversible-mct-regional-output).
 
 ## HTJ2K decoding and support admission
 
-Native HTJ2K decode has a separate staged HTONLY boundary. Structural Part 15
-parsing and packet-signalling validity run before support admission. A broader
-`Ccap^15` permission does not by itself make a codestream unsupported when the
-effective codestream still uses the implemented single-set, ROI-free,
-homogeneous, reversible HT path. Actual multiple HT sets, ROI, heterogeneous
-state, HTMIX and cleanup magnitude bounds above 18 remain unsupported in
-that full-image path; when every native route refuses a raw codestream, or a
-native route refuses one of its component requests as `Unsupported`, the
-[general Part 1 path](general-part1-decode.md) decodes it instead
-([general Part 1 component decode](#general-part-1-component-decode)).
-`decode_htj2k_with_workspace` follows `decode`: a `DecodeMode::Components`
-request for a raw HTJ2K codestream or JPH file that its native routes refuse
-as `Unsupported`, such as a component
-subset or a quality-layer limit, is decoded on the general path, without the
-workspace, exactly when `decode` serves the same request there, and the image
-is the one `decode` returns. Requests that its native routes serve keep their
-route and output. It keeps every other refusal and error unchanged, including
-those for rendered requests, and still returns `Ok(None)` for an
-all-component request that no native route admits. A
-separate [irreversible HT foundation](ht-lossy-foundations.md) admits the
-selected two-level, no-MCT, unsigned grey/RGB U8/U16_LE profile for full native component output from raw HT and JPH, including the additive
-lossy encoder outputs. Use `DecodeMode::Components`, all components, full
-resolution and either output layout; the default rendered mode is excluded.
-Other irreversible full-image profiles remain unsupported on the native
-route, as does rendered projection of the new irreversible profile. Supported full inputs continue
-through the existing HT packet, entropy, reconstruction and public image path;
-this is not general Part 15 or JPEG 2000 conformance.
+Structural Part 15 parsing and packet-signalling validity run before support
+admission. Every HTJ2K request that the decoder serves runs on the
+[general Part 1 path](general-part1-decode.md), or on its domain adapter for
+the codestream-component admissions below
+([general Part 1 component decode](#general-part-1-component-decode)); the
+native HTJ2K routes that once served selected HTONLY profiles are retired
+([retired bounded routes](#retired-bounded-routes)).
+`decode_htj2k_with_workspace` follows `decode`: a request that it serves
+returns the image that `decode` returns, without the workspace; it keeps every
+refusal and error of `decode` unchanged, including those for rendered
+requests, and still returns `Ok(None)` for an all-component request of the
+inputs that the retired routes never served. This is not general Part 15 or
+JPEG 2000 conformance.
 
-The native HTJ2K routes keep HTMIX unsupported, independently of MULTIHT
-permission and the HTONLY envelopes below; raw HTMIX codestreams decode only
-through the general Part 1 path ([HTMIX decoding](htmix-decoding.md)). The
-decoded-pixel claim covers both coding modes: every HTONLY and HTMIX point of
+HTMIX codestreams decode through the general Part 1 path
+([HTMIX decoding](htmix-decoding.md)), independently of MULTIHT permission
+and the HTONLY envelopes below. The decoded-pixel claim covers both coding
+modes: every HTONLY and HTMIX point of
 DS0 and DS1 at Classes 0 and 1 qualifies at suite revision 25
 ([derived-set results](testing.md#revision-25-derived-set-results)).
 
 The [bounded DS0 qualification summary](testing.md#bounded-ds0-result)
-records all sixteen selected HTONLY points and their distinct output routes.
-Those points do not imply general full-image, rendered or JPH decode support.
-Structural inspection also does not prove complete packet validity: the
-bounded SINGLEHT validator skips every CAP Mixed declaration, including
+records all sixteen selected HTONLY points and the routes that served them.
+Structural inspection does not prove complete packet validity: the bounded
+SINGLEHT validator skips every CAP Mixed declaration, including
 homogeneous-effective HT neighbours.
 
 ## JPH inspection
@@ -365,20 +335,15 @@ path now serves it.
 
 ### Raw lossy U16 greyscale partial output
 
-The lossy encoder's raw unsigned greyscale `U16_LE` output has an independent
-partial component-zero route. A no-region request admits exactly one or two
-discarded resolution levels. A spatial request must provide one contained,
-non-empty, image-relative half-open full-resolution region and may select full,
-discard-one or discard-two output. Each half-open endpoint is projected
-independently with ceiling division; `decode_partial_component_info` reports
-that projected origin and shape. The route validates the complete packet
-stream, entropy-decodes selected whole blocks only and reconstructs bounded
-coefficient and 9/7 synthesis windows without an application-visible halo,
-full decode/crop, resampling or a full-resolution output plane for small
-requests. Owned, reusable-workspace and padded caller output are byte-exact;
-caller bytes and padding remain unchanged on every failure. JPH, RGB, U8,
-signed, rendered or interleaved output, other component selections, tiles,
-layer limits and discard above two remain unsupported on this native route.
+The general Part 1 path decodes the partial requests of the lossy encoder's
+raw unsigned greyscale `U16_LE` output as it decodes any partial request:
+a region, tile or reduction, for any component selection it admits, in
+either layout, owned, into a reusable workspace or into padded caller
+output. The native route that once served component zero of this output at
+up to two discarded levels, `ht-lossy-partial` (R14), is retired; the
+general path returns the same samples, `ImageInfo` and component
+descriptors for every request it served
+([retired bounded routes](#retired-bounded-routes)).
 
 ### Irreversible transformed component at reduction three
 
@@ -446,6 +411,19 @@ retired routes returned different component descriptors:
 descriptors; and `ht-lossless-native`, whose descriptors placed every
 component at zero on an image with another origin, which the general path
 corrects.
+
+These corrections reach a consumer only when it repins to a codec that
+carries them. In particular, a consumer pinned to a codec before
+emuella-j2k#253 (`53314605a6860af0a1493c2be7046ac4b3226539`) keeps
+`owned-baseline`'s wrong planes for the sampled 9/7 components that the
+table below describes until it repins.
+
+`DecodeLimits` derives `PartialEq` and `Debug` over a private record of
+whether `DecodeLimits::with_max_threads` set the thread budget, so
+`DecodeLimits::default().with_max_threads(1)` compares unequal to, and
+prints differently from, `DecodeLimits::default()`, whose `max_threads` also
+reads as one. The two decode differently in a build with the `parallel`
+feature, where the default takes the parallelism of rayon's current pool.
 
 | Retired route | Points it served | Changed outcomes |
 |---|---|---|

@@ -1,7 +1,8 @@
 # Indexed tiled HT exploration
 
 Status: historical two-level foundation. The `ht_indexed` module this record
-describes has been removed, together with the native HT decode it relied on;
+describes was removed in `d5be1ccf197f157e56126f472961ef10a394c2e4`
+(emuella-j2k#257), together with the native HT decode it relied on;
 bounded regional reads now go through the facade's prepared decoder
 (`prepare_part1_decode` and `execute_prepared_part1_decode`). The later depth
 and durable sparse index record is

@@ -107,25 +107,23 @@ precision, resampling, registration, rendered partial/reduced output,
 JPH/HT presentation and multiple codestreams remain outside this profile.
 Additional colour descriptions are conservatively unsupported; the first
 `colr` is never replaced by a later supported description. Unused palette
-columns also remain subject to the U8 table restriction. The JPH/HT and
-native-grid routes retain their separate boundaries. This is not general JP2
-conformance or encoder expansion.
-The general presentation below serves some of these inputs once every
-established route has declined them.
+columns also remain subject to the U8 table restriction. The native-grid
+admission keeps its separate boundary. This is not general JP2 conformance or
+encoder expansion. The general presentation below renders the inputs that
+this profile admits.
 
 ## General presentation
 
-A rendered request that every established route declines as unsupported is
+A rendered request that the decoder's earlier checks leave as unsupported is
 served by the crate-private `general_presentation` module when the input is a
 raw J2K or HTJ2K codestream, a JP2 file, or a JPH file (ISO/IEC 15444-15:2019
 Annex D) whose codestream the [general Part 1 path](general-part1-decode.md)
 admits. A JP2 file may carry a Part 1 or an HTJ2K codestream; a JPH file
 carries an HTJ2K codestream (D.5). `decode_with_route` reports
-`DecodeRoute::GeneralPart1`. The established routes, their admission and their
-outputs are unchanged, and the inputs that the retired native HTJ2K routes
-admitted keep their outputs. The bounded profile above renders here with the samples, `ImageInfo`,
-component descriptors and caller-owned output that its retired route
-returned. `decode`, `decode_shape`, `decode_into` and
+`DecodeRoute::GeneralPart1`. The inputs that the retired native HTJ2K routes
+admitted keep their outputs. The bounded profile above renders here with the
+samples, `ImageInfo`, component descriptors and caller-owned output that its
+retired route returned. `decode`, `decode_shape`, `decode_into` and
 `decode_into_with_workspace` share one resolution, and inspection reports
 `Supported` for a JP2 or JPH file that only this presentation renders.
 
@@ -256,7 +254,7 @@ the `std` feature.
 The corpus holds neither IEC 61966-2-1 nor ISO 15076-1, so the conversion is
 the one J.8.3 states numerically rather than a reproduction of either. A
 profile that fails a check above is not rendered: inspection reports
-`Unsupported`, a rendered request returns the established routes' typed
+`Unsupported`, a rendered request returns the decoder's earlier typed
 `Unsupported` refusal as before this presentation (`ColorModel` for the
 three-component files of the tests), and component mode decodes the file.
 Signed colour channels return `Unsupported` (`ColorModel`), since a TRC's
@@ -264,7 +262,7 @@ input is an unsigned value divided by its maximum. Premultiplied opacity
 returns `Unsupported` (`ContainerBox`), as for sYCC, and subsampled channels
 `Unsupported` (`ComponentLayout`). A file with fewer channels than the
 profile's colours, or a channel definition associated with a colour beyond
-them, keeps the established routes' refusal.
+them, keeps the decoder's earlier refusal.
 
 ### Signed channels
 
@@ -329,26 +327,27 @@ correction or display scaling is applied.
 
 ### Component mode
 
-A component-mode request for a JP2 or JPH file that every established route
-declines decodes the file's codestream on the general path, with the same
-results as the raw codestream: `DecodeRoute::GeneralPart1`, native components
-in their own formats, subsets in requested order, and `decode_shape`,
+A component-mode request for a JP2 or JPH file that the domain adapter does not
+admit decodes the file's codestream on the general path, with the same results
+as the raw codestream: `DecodeRoute::GeneralPart1`, native components in their
+own formats, subsets in requested order, and `decode_shape`,
 `decode_component_info`, `decode_into` and `decode_into_with_workspace`
 agreeing. This includes files whose components differ in precision or
-signedness, for which inspection reports no single image description, and
-files whose colour specification the presentation does not render. Inspection
-still reports support for rendering, so such a file can be `Unsupported` while
-its components decode. A full-image request with a quality-layer limit is
-served there too. Partial requests try the established partial routes first,
-so a request that they decline, for a file whose codestream the general
-path admits, decodes on the general path as the codestream's request does:
-regions, tiles, reductions, component and layer selections, both component
-domains, caller-owned targets, `IncrementalDecoder` and partial work plans
-agree with `decode_partial`. A JPH file that inspection reports as supported
-and that the HTJ2K routes render as its components, with one codestream,
-enumerated greyscale or sRGB colour and no palette, component mapping or
-channel definition box, is admitted on the same terms. The file's presentation boxes do not apply to these component
-requests, and rendered partial requests stay refused.
+signedness, for which inspection reports no single image description, and files
+whose colour specification the presentation does not render. Inspection still
+reports support for rendering, so such a file can be `Unsupported` while its
+components decode. A full-image request with a quality-layer limit is served
+there too. Partial requests try the established partial routes first, so a
+request that they decline, for a file whose codestream the general path admits,
+decodes on the general path as the codestream's request does: regions, tiles,
+reductions, component and layer selections, both component domains,
+caller-owned targets, `IncrementalDecoder` and partial work plans agree with
+`decode_partial`. A JPH file that inspection reports as supported and that the
+HTJ2K routes render as its components, with one codestream, enumerated
+greyscale or sRGB colour and no palette, component mapping or channel
+definition box, is admitted on the same terms. The file's presentation boxes do
+not apply to these component requests, and rendered partial requests stay
+refused.
 
 ### Annex G qualification
 

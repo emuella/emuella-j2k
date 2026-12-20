@@ -803,7 +803,7 @@ fn whole_image_decodes_refuse_components_above_64_mi_samples() {
     assert!(planes(image.data) == [crop]);
 }
 
-/// The requests that the retired `owned-baseline` route served, on images
+/// The requests that the retired owned baseline route R11 served, on images
 /// above 64 Mi samples per component: `decode` refuses every mode, layout and
 /// quality-layer limit, `decode_shape` agrees with the caller-owned write,
 /// and `decode_partial` returns a window's samples in either layout with or

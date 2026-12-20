@@ -1,8 +1,9 @@
 # Tiled HT depth and durable sparse index calibration
 
 Status: historical. The calibration selected 512-pixel tiles and six levels
-for composed qualification; the `ht_indexed` module it measured has since been
-removed, together with the native HT decode it relied on. Bounded regional
+for composed qualification; the `ht_indexed` module it measured was removed in
+`d5be1ccf197f157e56126f472961ef10a394c2e4` (emuella-j2k#257), together with
+the native HT decode it relied on. Bounded regional
 reads now go through the facade's prepared decoder (`prepare_part1_decode` and
 `execute_prepared_part1_decode`).
 Source baseline: `41a43e388d30a8f495c8262f6e0135dcdb56def4`.

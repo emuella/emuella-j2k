@@ -44,15 +44,7 @@ ALL_COMPONENT_CLASSES = frozenset({"1", "1HF"})
 MAXIMUM_RESOLUTION_REDUCTION = 5
 # The codec worker names the decoder route that served each comparison, one
 # name per `DecodeRoute` of emuella-j2k-core.
-DECODE_ROUTES = frozenset(
-    {
-        "ht-lossy-full",
-        "ht-lossless-native",
-        "ht-lossy-partial",
-        "general-part1",
-        "general-part1-domain-adapter",
-    }
-)
+DECODE_ROUTES = frozenset({"general-part1", "general-part1-domain-adapter"})
 # The route of the general Part 1 path, which `--general-only` requires.
 GENERAL_ROUTE = "general-part1"
 EXPECTED_RESULT_KEYS = {

@@ -33,7 +33,8 @@ struct ComponentPgmContract {
     height: u32,
     peak_error_limit: u64,
     /// Decode through the general Part 1 path alone, failing where it
-    /// refuses the request, rather than through the established route order.
+    /// refuses the request, rather than trying the domain adapter's
+    /// admissions first.
     general_only: bool,
     /// The most threads the decode may use, as
     /// [`DecodeLimits::max_threads`] takes them; `None` keeps the default
@@ -56,8 +57,8 @@ struct RenderedComparisonContract {
     components: u16,
     peak_error_limit: u64,
     /// Render through the general presentation alone, failing where it does
-    /// not render the input, rather than through the established route
-    /// order.
+    /// not render the input, rather than trying the domain adapter's
+    /// admissions first.
     general_only: bool,
     /// The most threads the decode may use, as
     /// [`DecodeLimits::max_threads`] takes them; `None` keeps the default
@@ -112,8 +113,8 @@ struct ComparisonContract {
     caller_owned_output: bool,
     /// Decode through the general Part 1 path alone, with the comparison's
     /// components, component domain, resolution reduction and output
-    /// window, and fail where it refuses the request rather than fall back
-    /// to another route. It excludes `caller_owned_output`.
+    /// window, and fail where it refuses the request rather than try the
+    /// domain adapter. It excludes `caller_owned_output`.
     general_only: bool,
     /// The most threads the decode may use, as
     /// [`DecodeLimits::max_threads`] takes them; `None` keeps the default
