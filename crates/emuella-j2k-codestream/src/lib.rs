@@ -781,10 +781,6 @@ pub struct Part1ComponentDecodeWorkspace {
 }
 
 impl Part1ComponentDecodeWorkspace {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Coefficient slots retained for the largest selected code block.
     pub fn coefficient_capacity(&self) -> usize {
         self.coefficient_scratch.capacity()
@@ -833,27 +829,6 @@ impl Part1ComponentDecodeWorkspace {
         self.reversible_full_synthesis
             .capacity_samples()
             .max(self.irreversible_full_synthesis.capacity_samples())
-    }
-
-    /// Clear current logical lengths while preserving allocation capacity.
-    pub fn clear(&mut self) {
-        self.coefficient_scratch.clear();
-        self.tier1_scratch.clear();
-        self.segment_scratch.clear();
-        self.transform_scratch.clear();
-        self.irreversible_transform_scratch.clear();
-        if let Some(coefficients) = &mut self.reversible_window_coefficients {
-            coefficients.clear();
-        }
-        if let Some(coefficients) = &mut self.irreversible_window_coefficients {
-            coefficients.clear();
-        }
-        self.reversible_window_synthesis.clear();
-        self.irreversible_window_synthesis.clear();
-        self.reversible_full_coefficients.clear();
-        self.irreversible_full_coefficients.clear();
-        self.reversible_full_synthesis.clear();
-        self.irreversible_full_synthesis.clear();
     }
 
     /// Capacity-based heap bytes retained by this workspace. Allocator
@@ -30630,7 +30605,6 @@ fn ht_cleanup_pass_segment_layout_error(_error: ht::HtLayoutError) -> Codestream
 #[cfg(feature = "std")]
 #[derive(Debug, Clone, Copy, Default)]
 struct HtCleanupOctetAccumulator {
-    seen_mask: u8,
     significance_mask: u8,
     magnitude_sign_bits: u16,
     magnitude_sign_width_pattern: u64,
@@ -30643,67 +30617,47 @@ struct HtCleanupQuadAccumulator {
     u_value: Option<u16>,
 }
 
+/// The HT refusal of a code-block that the workload profile traces, as the
+/// profile reports it.
+#[cfg(feature = "std")]
+fn ht_cleanup_trace_error(_error: ht::HtSetDecodeError) -> CodestreamError {
+    ht_cleanup_pass_segment_layout_error(ht::HtLayoutError::SizeOverflow)
+}
+
+/// Accumulate the cleanup-pass `samples` of a `width` by `height`
+/// code-block, which [`ht::trace_ht_cleanup`] reported, into `profile`.
+/// Octets are two rows of four samples, quads two rows of two, and each
+/// line-pair two rows of the block.
 #[cfg(feature = "std")]
 fn accumulate_ht_cleanup_octet_workload(
-    block: ht::HtBlockLayout,
-    outputs: &[ht::HtVlcCleanupCoefficientOutput],
+    width: u16,
+    height: u16,
+    samples: &[ht::HtCleanupSample],
     profile: &mut Htj2kCleanupOctetWorkload,
 ) -> Result<()> {
-    let mut octets = vec![HtCleanupOctetAccumulator::default(); block.octet_count()];
-    let quad_columns = block.quad_columns();
-    let line_pair_count = block.line_pair_count();
-    let predictor_count = quad_columns
-        .checked_add(1)
-        .ok_or(CodestreamError::SizeOverflow)?;
-    let mut quads = vec![
-        HtCleanupQuadAccumulator::default();
-        line_pair_count
-            .checked_mul(quad_columns)
-            .ok_or(CodestreamError::SizeOverflow)?
-    ];
-    let mut south_predictors = vec![
-        0_u32;
-        line_pair_count
-            .checked_mul(predictor_count)
-            .ok_or(CodestreamError::SizeOverflow)?
-    ];
-    for output in outputs {
-        let octet = octets
-            .get_mut(output.position.octet_index)
-            .ok_or(CodestreamError::SizeOverflow)?;
-        let mask = u8::try_from(output.position.octet_mask())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
-        if octet.seen_mask & mask != 0 {
-            return Err(CodestreamError::SizeOverflow);
-        }
-        if output.magnitude_sign_bits > 16 {
-            return Err(CodestreamError::SizeOverflow);
-        }
-        octet.seen_mask |= mask;
-        octet.magnitude_sign_width_pattern |=
-            u64::from(output.magnitude_sign_bits) << (u32::from(output.position.octet_slot()) * 5);
-        if output.significant {
-            octet.significance_mask |= mask;
-            octet.magnitude_sign_bits = octet
-                .magnitude_sign_bits
-                .checked_add(output.magnitude_sign_bits)
-                .ok_or(CodestreamError::SizeOverflow)?;
+    let line_pair_count = usize::from(height).div_ceil(2);
+    let quad_columns = usize::from(width).div_ceil(2);
+    let octet_columns = usize::from(width).div_ceil(4);
+    let mut octets = vec![HtCleanupOctetAccumulator::default(); line_pair_count * octet_columns];
+    let predictor_count = quad_columns + 1;
+    let mut quads = vec![HtCleanupQuadAccumulator::default(); line_pair_count * quad_columns];
+    let mut south_predictors = vec![0_u32; line_pair_count * predictor_count];
+    for sample in samples {
+        let (x, y) = (usize::from(sample.x), usize::from(sample.y));
+        let (line_pair, quad_column) = (y / 2, x / 2);
+        let bits = u16::from(sample.magnitude_sign_bits);
+        let octet = &mut octets[line_pair * octet_columns + x / 4];
+        let octet_slot = (y & 1) * 4 + (x & 3);
+        octet.magnitude_sign_width_pattern |= u64::from(bits) << (octet_slot * 5);
+        if sample.significant {
+            octet.significance_mask |= 1 << octet_slot;
+            octet.magnitude_sign_bits += bits;
 
-            let quad_index = output
-                .position
-                .line_pair
-                .checked_mul(quad_columns)
-                .and_then(|base| base.checked_add(output.position.quad_column))
-                .ok_or(CodestreamError::SizeOverflow)?;
-            let quad = quads
-                .get_mut(quad_index)
-                .ok_or(CodestreamError::SizeOverflow)?;
-            quad.significance_mask |= 1_u8 << output.position.quad_slot();
+            let quad = &mut quads[line_pair * quad_columns + quad_column];
+            let quad_slot = (x & 1) * 2 + (y & 1);
+            quad.significance_mask |= 1 << quad_slot;
             // For every significant coefficient, m_n = u - exponent reduction.
-            let u_value = output
-                .magnitude_sign_bits
-                .checked_add(u16::from(output.magnitude_exponent_reduction))
-                .ok_or(CodestreamError::SizeOverflow)?;
+            let u_value = bits + u16::from(sample.exponent_reduction);
             if quad
                 .u_value
                 .replace(u_value)
@@ -30712,48 +30666,19 @@ fn accumulate_ht_cleanup_octet_workload(
                 return Err(CodestreamError::SizeOverflow);
             }
 
-            let slot = output.position.quad_slot();
-            if matches!(slot, 1 | 3) {
-                let explicit_mask = if output.magnitude_sign_bits == 16 {
-                    u16::MAX
-                } else {
-                    (1_u16 << output.magnitude_sign_bits) - 1
-                };
-                let mut predictor = u32::from(output.magnitude_sign_value & explicit_mask);
-                predictor |= u32::from(output.embedded_magnitude_bit)
-                    << u32::from(output.magnitude_sign_bits);
+            if matches!(quad_slot, 1 | 3) {
+                let mut predictor = u32::from(sample.magnitude_sign);
+                predictor |= u32::from(sample.known_one) << bits;
                 predictor |= 1;
-                let boundary = output
-                    .position
-                    .quad_column
-                    .checked_add(usize::from(slot == 3))
-                    .ok_or(CodestreamError::SizeOverflow)?;
-                let predictor_index = output
-                    .position
-                    .line_pair
-                    .checked_mul(predictor_count)
-                    .and_then(|base| base.checked_add(boundary))
-                    .ok_or(CodestreamError::SizeOverflow)?;
-                let target = south_predictors
-                    .get_mut(predictor_index)
-                    .ok_or(CodestreamError::SizeOverflow)?;
-                *target |= predictor;
+                let boundary = quad_column + usize::from(quad_slot == 3);
+                south_predictors[line_pair * predictor_count + boundary] |= predictor;
             }
         }
-        profile.embedded_magnitude_coefficient_count += u64::from(output.embedded_magnitude_bit);
-        profile.exponent_reduction_coefficient_count +=
-            u64::from(output.magnitude_exponent_reduction);
+        profile.embedded_magnitude_coefficient_count += u64::from(sample.known_one);
+        profile.exponent_reduction_coefficient_count += u64::from(sample.exponent_reduction);
     }
 
-    for group in block.octet_groups() {
-        let octet = octets
-            .get(group.octet_index)
-            .ok_or(CodestreamError::SizeOverflow)?;
-        let present_mask =
-            u8::try_from(group.present_mask()).map_err(|_| CodestreamError::SizeOverflow)?;
-        if octet.seen_mask != present_mask || octet.magnitude_sign_bits > 128 {
-            return Err(CodestreamError::SizeOverflow);
-        }
+    for octet in &octets {
         profile.octet_count = profile
             .octet_count
             .checked_add(1)
@@ -30772,24 +30697,14 @@ fn accumulate_ht_cleanup_octet_workload(
         let mut west_context = 0_u8;
         let mut first_u_offset = false;
         for quad_column in 0..quad_columns {
-            let quad_index = line_pair
-                .checked_mul(quad_columns)
-                .and_then(|base| base.checked_add(quad_column))
-                .ok_or(CodestreamError::SizeOverflow)?;
-            let quad = quads.get(quad_index).ok_or(CodestreamError::SizeOverflow)?;
+            let quad = quads[line_pair * quad_columns + quad_column];
             let significance_mask = quad.significance_mask;
             let (context, kappa) = if line_pair == 0 {
                 (west_context, 1_u16)
             } else {
-                let previous_predictor_base = (line_pair - 1)
-                    .checked_mul(predictor_count)
-                    .ok_or(CodestreamError::SizeOverflow)?;
-                let south_west = *south_predictors
-                    .get(previous_predictor_base + quad_column)
-                    .ok_or(CodestreamError::SizeOverflow)?;
-                let south_east = *south_predictors
-                    .get(previous_predictor_base + quad_column + 1)
-                    .ok_or(CodestreamError::SizeOverflow)?;
+                let previous_predictor_base = (line_pair - 1) * predictor_count;
+                let south_west = south_predictors[previous_predictor_base + quad_column];
+                let south_east = south_predictors[previous_predictor_base + quad_column + 1];
                 let context =
                     west_context | u8::from(south_west != 0) | (u8::from(south_east != 0) << 2);
                 let kappa = if significance_mask.count_ones() <= 1 {
@@ -30864,7 +30779,7 @@ pub fn htj2k_lossless_no_decomp_workload_profile(
     {
         return Ok(None);
     }
-    let Some(Ok(candidate)) = ht_decode_candidate(&codestream) else {
+    let Some(Ok(_)) = ht_decode_candidate(&codestream) else {
         return Ok(None);
     };
 
@@ -30895,7 +30810,8 @@ pub fn htj2k_lossless_no_decomp_workload_profile(
         embedded_magnitude_coefficient_count: 0,
         exponent_reduction_coefficient_count: 0,
     };
-    let mut cleanup_profile_scratch = ht::HtBlockScratchBuffer::new();
+    let mut cleanup_scratch = ht::HtSetScratch::new();
+    let mut cleanup_samples = Vec::new();
     let mut segment_scratch = Vec::new();
     let mut code_blocks = Vec::new();
     let scope = CodestreamPacketScope::new(input, &codestream, None);
@@ -30975,22 +30891,31 @@ pub fn htj2k_lossless_no_decomp_workload_profile(
             let active_dimensions =
                 ht::HtCodeBlockDimensions::new(contribution.width, contribution.height)
                     .map_err(ht_cleanup_pass_segment_layout_error)?;
-            let cleanup_request =
-                ht::HtCodeBlockDecodeRequest::new_with_active_dimensions_and_cleanup_pass_segment_layout(
-                    candidate.marker_candidate,
-                    active_dimensions,
-                    missing_most_significant_bitplanes,
-                    1,
-                    layout,
-                    cleanup_segment,
-                );
-            let outcome = cleanup_profile_scratch
-                .decode_code_block_cleanup_vlc_outputs_with_reusable_buffers(cleanup_request)
-                .map_err(ht_cleanup_pass_segment_layout_error)?
-                .ok_or(CodestreamError::SizeOverflow)?;
+            cleanup_samples.clear();
+            let end = ht::trace_ht_cleanup(
+                active_dimensions.width(),
+                active_dimensions.height(),
+                cleanup_segment,
+                missing_most_significant_bitplanes,
+                &mut cleanup_scratch,
+                |sample| cleanup_samples.push(sample),
+            )
+            .map_err(ht_cleanup_trace_error)?;
+            match end {
+                ht::HtCleanupTraceEnd::Complete => {}
+                ht::HtCleanupTraceEnd::PaddingSignificant => {
+                    return Err(CodestreamError::SizeOverflow);
+                }
+                ht::HtCleanupTraceEnd::WideMagnitudeSign => {
+                    return Err(ht_cleanup_pass_segment_layout_error(
+                        ht::HtLayoutError::SizeOverflow,
+                    ));
+                }
+            }
             accumulate_ht_cleanup_octet_workload(
-                outcome.block(),
-                outcome.outputs(),
+                contribution.width,
+                contribution.height,
+                &cleanup_samples,
                 &mut cleanup_octets,
             )?;
             let (ff_bytes, longest_non_ff_run) = byte_stuffing_profile(views.magnitude_sign);
@@ -36093,6 +36018,82 @@ mod part15_signalling_tests {
                 }
             }
         }
+    }
+
+    /// FNV-1a over the debug form of each workload-profile answer of
+    /// `inputs` and of every single-byte change and truncation of each.
+    fn workload_profile_fingerprint(inputs: &[Vec<u8>]) -> (u64, [usize; 3]) {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut outcomes = [0_usize; 3];
+        let mut answer = |bytes: &[u8]| {
+            let result = htj2k_lossless_no_decomp_workload_profile(bytes);
+            outcomes[match result {
+                Ok(Some(_)) => 0,
+                Ok(None) => 1,
+                Err(_) => 2,
+            }] += 1;
+            for byte in format!("{result:?}").bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for input in inputs {
+            answer(input);
+            let mut variant = input.clone();
+            for position in 0..input.len() {
+                for flip in [0xff_u8, 0x01, 0x80, 0x10] {
+                    variant[position] ^= flip;
+                    answer(&variant);
+                    variant[position] ^= flip;
+                }
+            }
+            for len in 0..input.len() {
+                answer(&input[..len]);
+            }
+        }
+        (hash, outcomes)
+    }
+
+    /// The workload profile traces each cleanup pass with the HT set
+    /// decoder's project-authored pass. Its answers, on these streams and
+    /// on every single-byte change and truncation of them, are those it gave
+    /// when a native cleanup pass of its own traced them (emuella-j2k at
+    /// `d0de80d`), damaged segments' refusals included.
+    #[test]
+    fn workload_profile_answers_are_pinned() {
+        let samples = |count: usize, seed: u32| {
+            (0..count)
+                .map(|index| {
+                    let value = (index as u32).wrapping_mul(2_654_435_761) ^ seed;
+                    (value >> 13) as u8 & if index % 5 == 0 { 0xff } else { 0x3f }
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut inputs = Vec::new();
+        for (width, height) in [(5_u32, 3_u32), (9, 7), (17, 4), (33, 2)] {
+            let grey = samples((width * height) as usize, width);
+            inputs.push(
+                encode_htj2k_grayscale_u8_no_decomp(GrayscaleU8Encode {
+                    width,
+                    height,
+                    samples: &grey,
+                    stride_bytes: width as usize,
+                })
+                .unwrap(),
+            );
+            let rgb = samples((width * height * 3) as usize, height);
+            inputs.push(
+                encode_htj2k_rgb_u8_no_decomp(RgbU8Encode {
+                    width,
+                    height,
+                    samples: &rgb,
+                    stride_bytes: width as usize * 3,
+                })
+                .unwrap(),
+            );
+        }
+        let (hash, outcomes) = workload_profile_fingerprint(&inputs);
+        println!("workload profile fingerprint {hash:#018x} {outcomes:?}");
+        assert_eq!((hash, outcomes), (0x3bef_5f31_9ae5_29eb, [4075, 168, 5505]));
     }
 }
 

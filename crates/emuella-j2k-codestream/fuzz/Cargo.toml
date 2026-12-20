@@ -18,7 +18,7 @@ cargo-fuzz = true
 [dependencies]
 emuella-j2k-codestream = { version = "0.1.0", path = ".." }
 emuella-j2k-container = { version = "0.1.0", path = "../../emuella-j2k-container" }
-emuella-j2k-ht = { version = "0.1.0", path = "../../emuella-j2k-ht" }
+emuella-j2k-ht = { version = "0.1.0", path = "../../emuella-j2k-ht", features = ["test-support"] }
 libfuzzer-sys = "0.4"
 
 [[bin]]
@@ -45,6 +45,13 @@ bench = false
 [[bin]]
 name = "general_part1_decode"
 path = "fuzz_targets/general_part1_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ht_set_decode"
+path = "fuzz_targets/ht_set_decode.rs"
 test = false
 doc = false
 bench = false

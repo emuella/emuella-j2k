@@ -8037,6 +8037,8 @@ fn inspect_with_general_part1(
     input: &[u8],
     options: &InspectOptions,
 ) -> Result<(Metadata, GeneralPart1Inspection)> {
+    #[cfg(all(test, feature = "std"))]
+    INSPECTIONS.with(|count| count.set(count.get() + 1));
     if input.is_empty() {
         return Err(J2kError::TruncatedInput {
             needed: 1,
@@ -8212,6 +8214,13 @@ std::thread_local! {
     /// General Part 1 admissions resolved on this thread, so that tests can
     /// check that one request admits a codestream at most once.
     static GENERAL_PART1_ADMISSIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// Inspections of a whole input run on this thread, so that tests can
+    /// check that one request inspects its input once.
+    static INSPECTIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// The complete general Part 1 admission of `parsed`, or `None` when the
@@ -8424,13 +8433,42 @@ pub fn decode(input: &[u8], options: &DecodeOptions) -> Result<Image> {
     decode_routed(input, options).map(|(image, _)| image)
 }
 
-/// Full decode that also names the route in the established order that
-/// produced the image. The order and every route's admission are those of
+/// Full decode that also names the route that produced the image: the
+/// domain adapter where a kept admission predicate sends the request there,
+/// and otherwise the general Part 1 path. Admission and output are those of
 /// [`decode`]; the name is only reported.
 fn decode_routed(input: &[u8], options: &DecodeOptions) -> Result<(Image, DecodeRoute)> {
-    let (metadata, mut general, layer_limit) = inspect_full_decode(input, options)?;
+    let (metadata, general, layer_limit) = inspect_full_decode(input, options)?;
+    decode_inspected_routed(input, &metadata, options, general, layer_limit)
+}
+
+/// [`decode_routed`] for an input that [`inspect_with_general_part1`]
+/// already inspected for the whole image, as [`decode_htj2k_with_workspace`]
+/// does: the request's checks are [`inspect_full_decode`]'s, in its order,
+/// and the inspection is not repeated.
+#[cfg(feature = "std")]
+fn decode_routed_after_inspection(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: GeneralPart1Inspection,
+) -> Result<(Image, DecodeRoute)> {
+    validate_full_decode_options(input, options)?;
+    let (general, layer_limit) =
+        validate_inspected_full_decode(input, metadata, options, general, true)?;
+    decode_inspected_routed(input, metadata, options, general, layer_limit)
+}
+
+/// The routes of [`decode_routed`] for an inspected request.
+fn decode_inspected_routed(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    mut general: GeneralPart1Inspection,
+    layer_limit: bool,
+) -> Result<(Image, DecodeRoute)> {
     if layer_limit {
-        return decode_general_part1(input, &metadata, options, &mut general)?
+        return decode_general_part1(input, metadata, options, &mut general)?
             .map(|image| (image, DecodeRoute::GeneralPart1))
             .ok_or_else(|| J2kError::InternalInvariant {
                 message: "the general Part 1 path refused an admitted quality-layer request".into(),
@@ -8438,13 +8476,13 @@ fn decode_routed(input: &[u8], options: &DecodeOptions) -> Result<(Image, Decode
     }
     // Whether classification kept a raw HTJ2K codestream on the native
     // routes, before those routes run.
-    let native_htj2k = htj2k_kept_on_native_routes(&metadata, &general);
-    match decode_established_routes(input, &metadata, options, &mut general) {
-        // Only rendered requests that every established route refuses as
+    let native_htj2k = htj2k_kept_on_native_routes(metadata, &general);
+    match decode_established_routes(input, metadata, options, &mut general) {
+        // Only rendered requests that the kept admissions refuse as
         // unsupported reach the general presentation, so a request that one
         // of them serves keeps its route and output.
         Err(refusal) if general_presentation_fallback(&refusal, options) => {
-            match general_presentation::for_request(input, &metadata, options, general)? {
+            match general_presentation::for_request(input, metadata, options, general)? {
                 Some(plan) => plan
                     .decode(options)
                     .map(|image| (image, DecodeRoute::GeneralPart1)),
@@ -8453,8 +8491,8 @@ fn decode_routed(input: &[u8], options: &DecodeOptions) -> Result<(Image, Decode
         }
         // A component request that a native HTJ2K route refused.
         Err(refusal) if native_htj2k => {
-            match htj2k_component_request_fallback(input, &metadata, options, &general, &refusal)? {
-                Some(mut general) => decode_general_part1(input, &metadata, options, &mut general)?
+            match htj2k_component_request_fallback(input, metadata, options, &general, &refusal)? {
+                Some(mut general) => decode_general_part1(input, metadata, options, &mut general)?
                     .map(|image| (image, DecodeRoute::GeneralPart1))
                     .ok_or(refusal),
                 None => Err(refusal),
@@ -8479,11 +8517,11 @@ fn inspect_full_decode_request(
 
 /// [`inspect_full_decode_request`] for a request of [`decode`],
 /// [`decode_shape`], [`decode_component_info`] or [`decode_into`], which
-/// also serves a quality-layer limit that the established routes refuse
-/// when the general Part 1 path admits the codestream (see
+/// also serves a quality-layer limit that the kept admissions refuse when
+/// the general Part 1 path admits the codestream (see
 /// [`general_part1_layer_limit`]). The flag reports such a request: it goes
-/// to the general path without trying the established routes, which would
-/// ignore the limit, and its inspection holds the admission.
+/// to the general path without testing the kept admissions, whose domain
+/// adapter would ignore the limit, and its inspection holds the admission.
 fn inspect_full_decode(
     input: &[u8],
     options: &DecodeOptions,
@@ -8496,6 +8534,17 @@ fn inspect_full_decode_request_with(
     options: &DecodeOptions,
     general_layer_limit: bool,
 ) -> Result<(Metadata, GeneralPart1Inspection, bool)> {
+    validate_full_decode_options(input, options)?;
+    let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
+    let general = general.for_whole_image(|| primary_codestream_bytes(input, &metadata))?;
+    let (general, layer_limit) =
+        validate_inspected_full_decode(input, &metadata, options, general, general_layer_limit)?;
+    Ok((metadata, general, layer_limit))
+}
+
+/// The checks of [`inspect_full_decode_request_with`] that precede its
+/// inspection: they read only the request.
+fn validate_full_decode_options(input: &[u8], options: &DecodeOptions) -> Result<()> {
     if input.is_empty() {
         return Err(J2kError::TruncatedInput {
             needed: 1,
@@ -8511,32 +8560,41 @@ fn inspect_full_decode_request_with(
             "component-subset full decode is available only in component mode",
         ));
     }
-    validate_max_quality_layers(options.mode, options.max_quality_layers)?;
+    validate_max_quality_layers(options.mode, options.max_quality_layers)
+}
 
-    let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
-    let mut general = general.for_whole_image(|| primary_codestream_bytes(input, &metadata))?;
+/// The checks of [`inspect_full_decode_request_with`] that follow its
+/// inspection of the whole image, returning the general Part 1 inspection
+/// and whether a quality-layer limit sends the request to the general path.
+fn validate_inspected_full_decode(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    mut general: GeneralPart1Inspection,
+    general_layer_limit: bool,
+) -> Result<(GeneralPart1Inspection, bool)> {
     let mut layer_limit = false;
-    if let Err(refusal) = validate_max_quality_layer_profile(input, &metadata, options) {
+    if let Err(refusal) = validate_max_quality_layer_profile(input, metadata, options) {
         if !general_layer_limit {
             return Err(refusal);
         }
-        general = general_part1_layer_limit(input, &metadata, options, general)?.ok_or(refusal)?;
+        general = general_part1_layer_limit(input, metadata, options, general)?.ok_or(refusal)?;
         layer_limit = true;
     }
-    validate_requested_components(input, &metadata, options)?;
+    validate_requested_components(input, metadata, options)?;
     if options.allow_best_effort_backend_decode {
-        validate_native_best_effort_decode_request(&metadata)?;
+        validate_native_best_effort_decode_request(metadata)?;
     }
-    enforce_decode_limits(input, &metadata, options)?;
-    Ok((metadata, general, layer_limit))
+    enforce_decode_limits(input, metadata, options)?;
+    Ok((general, layer_limit))
 }
 
 /// The general Part 1 admission of a full-image component request whose
 /// quality-layer limit [`validate_max_quality_layer_profile`] refuses,
 /// when the general path admits its codestream: a raw J2K or HTJ2K
 /// codestream, or the first codestream of a JP2 or JPH file; otherwise
-/// `None`. The established routes either refuse such a limit or do not
-/// apply it, so the general path, which decodes only the coding passes of
+/// `None`. The kept admissions either refuse such a limit or do not apply
+/// it, so the general path, which decodes only the coding passes of
 /// the retained layers, serves the request instead. A component request
 /// ignores a file's presentation boxes, so a JP2 or JPH file is served as
 /// its codestream is.
@@ -8570,14 +8628,14 @@ fn general_part1_layer_limit(
     .then_some(admitted))
 }
 
-/// Whether a refusal of the established routes leaves a rendered request to
-/// the general presentation.
+/// Whether a refusal of the kept admissions leaves a rendered request to the
+/// general presentation.
 fn general_presentation_fallback(refusal: &J2kError, options: &DecodeOptions) -> bool {
     options.mode == DecodeMode::Rendered && matches!(refusal, J2kError::Unsupported { .. })
 }
 
-/// The established full-decode routes, in order, ending with the general
-/// Part 1 component path.
+/// The kept admission predicates of a full decode, in order, and then the
+/// general Part 1 component path.
 fn decode_established_routes(
     input: &[u8],
     metadata: &Metadata,
@@ -8590,8 +8648,10 @@ fn decode_established_routes(
     }
 }
 
-/// The established full-decode routes before the general Part 1 component
-/// path, or `None` when every one of them declines the request.
+/// The kept admission predicates of a full decode, before the general
+/// Part 1 component path: the image of a request that one admits, from the
+/// domain adapter or, for a one-component native component-grid admission,
+/// from the general path, or `None` when none admits the request.
 #[cfg_attr(not(feature = "std"), allow(unused_variables))]
 fn decode_profile_routes(
     input: &[u8],
@@ -8610,8 +8670,8 @@ fn decode_profile_routes(
         .map(|image| (image, DecodeRoute::GeneralPart1DomainAdapter)))
 }
 
-/// The last established full-decode route: the general Part 1 component
-/// path, or the refusal that ends the routes.
+/// The general Part 1 component path of a full decode, or the refusal that
+/// ends the request.
 fn decode_general_route(
     input: &[u8],
     metadata: &Metadata,
@@ -8624,8 +8684,8 @@ fn decode_general_route(
     general_route_refusal(metadata, options)
 }
 
-/// The refusal that ends the established routes when the general Part 1
-/// path does not serve a request either.
+/// The refusal that ends a full decode when neither a kept admission nor the
+/// general Part 1 path serves the request.
 fn general_route_refusal<T>(metadata: &Metadata, options: &DecodeOptions) -> Result<T> {
     require_supported_metadata(metadata)?;
     Err(native_decode_unsupported(metadata, options))
@@ -8636,8 +8696,8 @@ fn general_route_refusal<T>(metadata: &Metadata, options: &DecodeOptions) -> Res
 /// accepts.
 ///
 /// The general path produces native component samples here; rendered
-/// requests that every established route refuses reach
-/// [`general_presentation`] instead.
+/// requests that the kept admissions refuse reach [`general_presentation`]
+/// instead.
 fn decode_general_part1(
     input: &[u8],
     metadata: &Metadata,
@@ -9237,11 +9297,53 @@ pub fn decode_htj2k_with_workspace(
     // the native lossless and irreversible HT routes retired; the parameter
     // is kept for compatibility.
     let _ = workspace;
+    // The routes below reuse this inspection rather than repeating it.
     match decode_native_htj2k_with_workspace(input, &metadata, options, &general) {
+        Ok(route) => route.image(input, &metadata, options, general),
         Err(refusal) => {
-            htj2k_workspace_general_fallback(input, &metadata, options, refusal).map(Some)
+            htj2k_workspace_general_fallback(input, &metadata, options, general, refusal).map(Some)
         }
-        served => served,
+    }
+}
+
+/// What the native HTJ2K routes of [`decode_htj2k_with_workspace`] make of
+/// a request that they do not refuse.
+#[cfg(feature = "std")]
+enum WorkspaceHtj2kRoute {
+    /// A native route decoded the request.
+    Served(Image),
+    /// No route of the entry point serves the input.
+    Declined,
+    /// The admission predicate of a retired native full-image route accepts
+    /// the input, which is decoded as [`decode`] decodes it.
+    RetiredFullRoute,
+}
+
+#[cfg(feature = "std")]
+impl WorkspaceHtj2kRoute {
+    /// The image of the request, decoded with `input`'s inspection where a
+    /// retired route's input is decoded as [`decode`] decodes it.
+    fn image(
+        self,
+        input: &[u8],
+        metadata: &Metadata,
+        options: &DecodeOptions,
+        general: GeneralPart1Inspection,
+    ) -> Result<Option<Image>> {
+        match self {
+            Self::Served(image) => Ok(Some(image)),
+            Self::Declined => Ok(None),
+            Self::RetiredFullRoute => {
+                match decode_routed_after_inspection(input, metadata, options, general)? {
+                    (image, DecodeRoute::GeneralPart1) => Ok(Some(image)),
+                    _ => Err(J2kError::InternalInvariant {
+                        message:
+                            "a retired HT route's input was served off the general Part 1 path"
+                                .into(),
+                    }),
+                }
+            }
+        }
     }
 }
 
@@ -9252,11 +9354,11 @@ fn decode_native_htj2k_with_workspace(
     metadata: &Metadata,
     options: &DecodeOptions,
     general: &GeneralPart1Inspection,
-) -> Result<Option<Image>> {
+) -> Result<WorkspaceHtj2kRoute> {
     let native_component_grid =
         validate_htj2k_native_component_grid_request(input, metadata, options)?;
     if let Some(image) = ht_high_component::decode(input, options)? {
-        return Ok(Some(image));
+        return Ok(WorkspaceHtj2kRoute::Served(image));
     }
     if native_component_grid.is_none()
         && !matches!(options.requested_components, ComponentSelection::All)
@@ -9270,20 +9372,16 @@ fn decode_native_htj2k_with_workspace(
     validate_max_quality_layer_profile(input, metadata, options)?;
     reject_unsupported_htj2k_entry_rendered_projection(input, metadata, options)?;
     if let Some((image, _)) = decode_algorithmic_htj2k(input, metadata, options, general)? {
-        return Ok(Some(image));
+        return Ok(WorkspaceHtj2kRoute::Served(image));
     }
     // The retired lossless and irreversible HT routes' admission predicates
     // are kept here, so that this entry point serves, on the general Part 1
     // path as `decode` does, exactly the inputs that those routes served and
     // declines the others with `Ok(None)` as before.
-    if !retired_full_ht_route_admits(input, metadata)? {
-        return Ok(None);
-    }
-    match decode_routed(input, options)? {
-        (image, DecodeRoute::GeneralPart1) => Ok(Some(image)),
-        _ => Err(J2kError::InternalInvariant {
-            message: "a retired HT route's input was served off the general Part 1 path".into(),
-        }),
+    if retired_full_ht_route_admits(input, metadata)? {
+        Ok(WorkspaceHtj2kRoute::RetiredFullRoute)
+    } else {
+        Ok(WorkspaceHtj2kRoute::Declined)
     }
 }
 
@@ -9319,6 +9417,7 @@ fn htj2k_workspace_general_fallback(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
+    general: GeneralPart1Inspection,
     refusal: J2kError,
 ) -> Result<Image> {
     if !matches!(
@@ -9329,7 +9428,7 @@ fn htj2k_workspace_general_fallback(
     {
         return Err(refusal);
     }
-    match decode_routed(input, options) {
+    match decode_routed_after_inspection(input, metadata, options, general) {
         Ok((image, DecodeRoute::GeneralPart1)) => Ok(image),
         _ => Err(refusal),
     }
@@ -11506,17 +11605,18 @@ fn decode_partial_routed(
     }
 }
 
-/// What the HTJ2K partial routes that [`decode_partial`] tries first make of
-/// a request.
+/// What the HTJ2K admission predicates that [`decode_partial`] tests first
+/// make of a request.
 #[cfg(feature = "std")]
 enum HtPartialRoute<T> {
-    /// A route serves the request.
+    /// A predicate admits the request, and the domain adapter serves it.
     Served(T),
-    /// Every route declines the request, leaving it to the Part 1 partial
-    /// routes.
+    /// No predicate admits the request, which is left to the Part 1
+    /// admission predicate.
     Declined,
-    /// A route refused a raw HTJ2K request as unsupported. Only the general
-    /// Part 1 path may still serve it.
+    /// A raw HTJ2K request was refused as unsupported, and the domain
+    /// adapter does not admit it. Only the general Part 1 path may still
+    /// serve it.
     Refused(J2kError),
 }
 
@@ -11553,8 +11653,9 @@ fn is_raw_htj2k_codestream(input: &[u8]) -> bool {
             .is_ok_and(|parsed| parsed.kind == codestream::CodestreamKind::Htj2k)
 }
 
-/// The HTJ2K partial routes that [`decode_partial`] tries first, in order:
-/// the domain adapter's admissions. A served request names its route.
+/// The HTJ2K admission predicates that [`decode_partial`] tests first, in
+/// order, with the domain adapter serving a request that one admits. A
+/// served request names its route.
 #[cfg(feature = "std")]
 fn decode_partial_ht_routes(
     input: &[u8],
@@ -11569,10 +11670,11 @@ fn decode_partial_ht_routes(
     Ok(None)
 }
 
-/// The Part 1 profile-scoped partial routes, in order. A served request
-/// names its route. A request that none serves is refused as unsupported,
-/// after the request checks below, which leaves it to the general Part 1
-/// path.
+/// The Part 1 partial admission predicate: the domain adapter serves a
+/// reduced multiple-component-transform request that it admits, naming its
+/// route. Every other request is refused as unsupported, after the request
+/// checks of [`refuse_profile_scoped_partial`], which leaves it to the
+/// general Part 1 path.
 fn decode_partial_profile_scoped(
     input: &[u8],
     metadata: &Metadata,
@@ -11585,9 +11687,9 @@ fn decode_partial_profile_scoped(
             .map(|image| (image, DecodeRoute::GeneralPart1DomainAdapter));
     }
     // The domain adapter above returns component zero before the inverse
-    // component transformation; the routes below can apply it, so a
+    // component transformation; the general Part 1 path can apply it, so a
     // codestream-domain request that the transformation reaches is refused
-    // here, leaving it to the general Part 1 path.
+    // here, leaving it to that path.
     if codestream_domain_reaches_component_transform(input, metadata, options)? {
         return Err(codestream_domain_refusal());
     }
@@ -11635,7 +11737,7 @@ fn refuse_profile_scoped_partial<T>(
     ))
 }
 
-/// Whether a refusal from the established routes gives way to the general
+/// Whether a refusal from the kept admissions gives way to the general
 /// Part 1 path. Only typed unsupported-request refusals do; invalid
 /// parameters and damaged data keep their own errors.
 fn general_part1_fallback(refusal: &J2kError) -> bool {
@@ -23226,6 +23328,59 @@ mod general_part1_tests {
             admissions(|| assert!(decode_shape(&refused, &planar).is_err())),
             1
         );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn htj2k_workspace_requests_inspect_their_input_once() {
+        // `decode_htj2k_with_workspace` decodes the input of a retired native
+        // route, and a component subset that its native routes refuse, as
+        // `decode` does, reusing its own inspection.
+        fn inspections<R>(request: impl FnOnce() -> R) -> (R, usize) {
+            let before = INSPECTIONS.with(core::cell::Cell::get);
+            let result = request();
+            (result, INSPECTIONS.with(core::cell::Cell::get) - before)
+        }
+        let samples = (0..24 * 16 * 3)
+            .map(|index| (index * 7 % 251) as u8)
+            .collect::<Vec<_>>();
+        let bytes = codestream::encode_htj2k_rgb_u8_no_decomp(codestream::RgbU8Encode {
+            width: 24,
+            height: 16,
+            samples: &samples,
+            stride_bytes: 24 * 3,
+        })
+        .unwrap();
+        let all = component_options(ComponentLayout::Planar);
+        let subset = DecodeOptions {
+            requested_components: ComponentSelection::Indices(vec![1]),
+            ..all.clone()
+        };
+        for options in [&all, &subset] {
+            let (image, count) = inspections(|| {
+                decode_htj2k_with_workspace(&bytes, options, &mut Htj2kDecodeWorkspace::new())
+            });
+            assert_eq!(count, 1);
+            assert_eq!(image.unwrap().unwrap(), decode(&bytes, options).unwrap());
+        }
+        assert!(matches!(
+            decode_native_htj2k_with_workspace(
+                &bytes,
+                &inspect(&bytes, &InspectOptions::default()).unwrap(),
+                &all,
+                &GeneralPart1Inspection::NotAttempted,
+            ),
+            Ok(WorkspaceHtj2kRoute::RetiredFullRoute)
+        ));
+        assert!(matches!(
+            decode_native_htj2k_with_workspace(
+                &bytes,
+                &inspect(&bytes, &InspectOptions::default()).unwrap(),
+                &subset,
+                &GeneralPart1Inspection::NotAttempted,
+            ),
+            Err(J2kError::Unsupported { .. })
+        ));
     }
 
     /// Decode `options` into caller-owned planes shaped by `component_info`,

@@ -243,7 +243,8 @@ fn requests_the_general_path_does_not_serve_keep_the_native_refusal() {
 fn native_only(input: &[u8], options: &DecodeOptions) -> Result<Option<Image>> {
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     enforce_decode_limits(input, &metadata, options)?;
-    decode_native_htj2k_with_workspace(input, &metadata, options, &general)
+    decode_native_htj2k_with_workspace(input, &metadata, options, &general)?
+        .image(input, &metadata, options, general)
 }
 
 #[test]

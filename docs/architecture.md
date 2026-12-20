@@ -570,7 +570,7 @@ and JP2 header boxes, and the header holds only the image header,
 bits-per-component and colour specification boxes. This excludes palettes,
 component mappings, channel definitions, alpha, ICC interpretation and
 additional colour specifications. The native codestream must satisfy the
-existing single-tile subsampled-component decoder gate, including zero image
+existing single-tile subsampled-component admission, including zero image
 and tile origins. CRG may be absent or may contain exactly one all-zero
 registration pair for each of the three components. Every nearby profile
 remains unsupported, including signed or higher-precision samples, different

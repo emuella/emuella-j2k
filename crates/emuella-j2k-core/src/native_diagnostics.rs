@@ -6,10 +6,15 @@ use super::*;
 ///
 /// Every decode runs on the general Part 1 path. [`decode`] and
 /// [`decode_partial`] first test the admission predicates kept from retired
-/// routes: a request that one admits goes to the domain adapter, and every
-/// other request to the general path, with the general presentation for
+/// routes: a request that one admits goes to the domain adapter, except that
+/// [`decode`] sends a one-component native HTJ2K component-grid admission,
+/// whose codestream and image domains coincide, to the general path. Every
+/// other request goes to the general path, with the general presentation for
 /// rendered output. [`decode_partial`] tests the HT predicates before the
-/// classic ones. Each has its own variant and stable name, so that
+/// classic ones. The predicates kept from the retired full-image HT routes R7
+/// and R8 send no request to the domain adapter: they only bound which
+/// requests `decode_htj2k_with_workspace` serves, as [`decode`] does, rather
+/// than declining. Each route has its own variant and stable name, so that
 /// qualification records name the path that served a request; reporting it
 /// does not change admission or output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
