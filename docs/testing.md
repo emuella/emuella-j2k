@@ -602,9 +602,9 @@ unsupported points into passes or required failures.
 
 The general Part 1 path decodes HTMIX ([HTMIX decoding](htmix-decoding.md)),
 and the lock claims it. Project-authored mixed signalling, packet admission and
-public route tests keep the native routes HTONLY independently of actual
-MULTIHT set multiplicity and the individually qualified HTONLY request
-envelopes.
+public API tests keep the HT admission predicates kept from retired routes
+HTONLY, independently of actual MULTIHT set multiplicity and of the
+individually qualified HTONLY request envelopes.
 
 The runner applies the same clean catalogue, exact lock, inventory, archive,
 complete-tree, codec checkout and executable-snapshot boundaries as the
@@ -1718,6 +1718,15 @@ coefficients and refusals unchanged:
   difference in output or refusal fails the test.
 - `ht_cleanup_identity_tests.rs` in `emuella-j2k-core` decodes every HT
   route-parity fixture through the general path under the same audit.
+- The `ht_set_decode` fuzz target of the codestream fuzz workspace decodes
+  arbitrary segments as HT sets of every code-block shape up to 64 by 64,
+  every `S_blk` below 32, including the values of 18 or more where the set
+  decoder uses the project-authored pass alone, zero to four coding passes,
+  either causal mode and each output form, under the same audit.
+- `workload_profile_answers_are_pinned` in `emuella-j2k-codestream` pins
+  the HTJ2K workload profile's answers, on eight encoder streams and on every
+  single-byte change and truncation of each, to those it gave before
+  `trace_ht_cleanup` replaced its native trace.
 - The audit, `audit_ht_cleanup` and `HtCleanupAudit`, is built only with the
   `test-support` feature of `emuella-j2k-ht`, which the codestream crate's
   tests and its `test-fixtures` feature enable, so production builds carry

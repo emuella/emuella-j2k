@@ -4146,7 +4146,8 @@ fn retired_compatibility_crop_outputs_are_reproduced() {
 fn native_only(input: &[u8], options: &DecodeOptions) -> Result<Option<Image>> {
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     enforce_decode_limits(input, &metadata, options)?;
-    decode_native_htj2k_with_workspace(input, &metadata, options, &general)
+    decode_native_htj2k_with_workspace(input, &metadata, options, &general)?
+        .image(input, &metadata, options, general)
 }
 
 /// The Python binding's request: every component in component mode. The

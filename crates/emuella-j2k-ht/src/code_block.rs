@@ -381,10 +381,11 @@ fn decode_ht_set_with(
             decode_cleanup(
                 request.cleanup,
                 prefix_len,
-                request.skipped_bitplanes,
+                Some(request.skipped_bitplanes),
                 quad_width,
                 quad_height,
                 state,
+                &mut Untraced,
             )?;
             CleanupRoute::ProjectAuthored
         }
@@ -493,6 +494,10 @@ struct MagSgnReader {
     bits: u32,
     value: u32,
     last: u32,
+    /// Read as a workload trace does (see [`trace_ht_cleanup`]): a set
+    /// stuffing bit is skipped, and the byte-stream continues past its end
+    /// as `0xFF` bytes.
+    tolerant: bool,
 }
 
 impl MagSgnReader {
@@ -501,12 +506,12 @@ impl MagSgnReader {
             self.bits = if self.last == 0xff { 7 } else { 8 };
             if self.position < cleanup.prefix_len {
                 self.value = cleanup.byte(self.position);
-                if self.value & (1 << self.bits) != 0 {
+                if self.value & (1 << self.bits) != 0 && !self.tolerant {
                     return Err(HtSetDecodeError::invalid(
                         "HT MagSgn byte-stream has a set stuffing bit",
                     ));
                 }
-            } else if self.position == cleanup.prefix_len {
+            } else if self.position == cleanup.prefix_len || self.tolerant {
                 self.value = 0xff;
             } else {
                 return Err(HtSetDecodeError::invalid(
@@ -531,33 +536,50 @@ struct MelDecoder {
     k: usize,
     run: u32,
     one: bool,
+    /// Read as a workload trace does (see [`trace_ht_cleanup`]): the
+    /// byte-stream ends before the segment's last byte and reads the one
+    /// before it with its `Scup` nibble set, and a byte above `0x8F` after
+    /// `0xFF` is refused.
+    tolerant: bool,
 }
 
 impl MelDecoder {
-    fn bit(&mut self, cleanup: &Cleanup<'_>) -> u32 {
+    fn bit(&mut self, cleanup: &Cleanup<'_>) -> Result<u32, HtSetDecodeError> {
         if self.bits == 0 {
-            self.bits = if self.value == 0xff { 7 } else { 8 };
-            if self.position < cleanup.bytes.len() {
+            let stuffed = self.value == 0xff;
+            self.bits = if stuffed { 7 } else { 8 };
+            let len = cleanup.bytes.len() - usize::from(self.tolerant);
+            if self.position < len {
                 self.value = cleanup.byte(self.position);
+                if self.tolerant {
+                    if self.position + 1 == len {
+                        self.value |= 0x0f;
+                    }
+                    if stuffed && self.value > 0x8f {
+                        return Err(HtSetDecodeError::invalid(
+                            "HT MEL byte-stream has a byte above 0x8F after 0xFF",
+                        ));
+                    }
+                }
                 self.position += 1;
             } else {
                 self.value = 0xff;
             }
         }
         self.bits -= 1;
-        (self.value >> self.bits) & 1
+        Ok((self.value >> self.bits) & 1)
     }
 
-    fn symbol(&mut self, cleanup: &Cleanup<'_>) -> bool {
+    fn symbol(&mut self, cleanup: &Cleanup<'_>) -> Result<bool, HtSetDecodeError> {
         if self.run == 0 && !self.one {
             let exponent = MEL_EXPONENTS[self.k];
-            if self.bit(cleanup) == 1 {
+            if self.bit(cleanup)? == 1 {
                 self.run = 1 << exponent;
                 self.k = (self.k + 1).min(12);
             } else {
                 self.run = 0;
                 for _ in 0..exponent {
-                    self.run = 2 * self.run + self.bit(cleanup);
+                    self.run = 2 * self.run + self.bit(cleanup)?;
                 }
                 self.k = self.k.saturating_sub(1);
                 self.one = true;
@@ -565,26 +587,30 @@ impl MelDecoder {
         }
         if self.run > 0 {
             self.run -= 1;
-            false
+            Ok(false)
         } else {
             self.one = false;
-            true
+            Ok(true)
         }
     }
 }
 
 /// Clause 7.1.4: the VLC byte-stream, read backwards from the end of the
 /// cleanup segment.
+#[derive(Clone, Copy)]
 struct VlcReader {
     /// The next byte to read, plus one; zero once the stream start is passed.
     next: usize,
     bits: u32,
     value: u32,
     last: u32,
+    /// Read as a workload trace does (see [`trace_ht_cleanup`]): `0xFF`
+    /// after a byte above `0x8F` is refused.
+    tolerant: bool,
 }
 
 impl VlcReader {
-    fn new(cleanup: &Cleanup<'_>) -> Self {
+    fn new(cleanup: &Cleanup<'_>, tolerant: bool) -> Self {
         let len = cleanup.bytes.len();
         let last = cleanup.byte(len - 2);
         let value = last >> 4;
@@ -593,6 +619,7 @@ impl VlcReader {
             bits: if value & 7 < 7 { 4 } else { 3 },
             value,
             last,
+            tolerant,
         }
     }
 
@@ -605,6 +632,11 @@ impl VlcReader {
             }
             self.next -= 1;
             self.value = cleanup.byte(self.next);
+            if self.tolerant && self.last > 0x8f && self.value == 0xff {
+                return Err(HtSetDecodeError::invalid(
+                    "HT VLC byte-stream has 0xFF after a byte above 0x8F",
+                ));
+            }
             self.bits = if self.last > 0x8f && self.value & 0x7f == 0x7f {
                 7
             } else {
@@ -634,6 +666,9 @@ impl VlcReader {
         context: HtVlcContext,
         cleanup: &Cleanup<'_>,
     ) -> Result<QuadCode, HtSetDecodeError> {
+        if self.tolerant {
+            self.check_lookahead(cleanup)?;
+        }
         let mut prefix = 0_u8;
         for len in 1..=7_u8 {
             prefix |= (self.bit(cleanup)? as u8) << (len - 1);
@@ -650,6 +685,22 @@ impl VlcReader {
         Err(HtSetDecodeError::invalid(
             "HT VLC bits match no CxtVLC codeword",
         ))
+    }
+
+    /// Refuse `0xFF` after a byte above `0x8F` among the next seven bits,
+    /// those a workload trace looks a codeword up with, as far as the
+    /// byte-stream goes.
+    fn check_lookahead(&self, cleanup: &Cleanup<'_>) -> Result<(), HtSetDecodeError> {
+        let mut lookahead = *self;
+        for _ in 0..7 {
+            if lookahead.bits == 0
+                && (lookahead.next == 0 || lookahead.next - 1 < cleanup.prefix_len)
+            {
+                break;
+            }
+            lookahead.bit(cleanup)?;
+        }
+        Ok(())
     }
 
     /// Clause 7.3.6 `decodeUPrefix`.
@@ -699,6 +750,19 @@ fn quad_sample(quad_x: usize, quad_y: usize, j: usize) -> (usize, usize) {
 /// Clause 7.1.1: check the cleanup segment's length, its `Scup` locator and
 /// the end of its MagSgn prefix, and return `Pcup`, the prefix length.
 fn cleanup_prefix_len(bytes: &[u8]) -> Result<usize, HtSetDecodeError> {
+    let prefix_len = cleanup_prefix_len_unchecked(bytes)?;
+    // Clause 7.1.1 (PDF page 12): a non-empty MagSgn prefix does not end in
+    // 0xFF, since its byte stream would otherwise continue into the suffix.
+    if prefix_len > 0 && bytes[prefix_len - 1] == 0xff {
+        return Err(HtSetDecodeError::invalid(
+            "HT cleanup MagSgn prefix ends in 0xFF",
+        ));
+    }
+    Ok(prefix_len)
+}
+
+/// [`cleanup_prefix_len`] without the check of the prefix's last byte.
+fn cleanup_prefix_len_unchecked(bytes: &[u8]) -> Result<usize, HtSetDecodeError> {
     let len = bytes.len();
     if !(2..65535).contains(&len) {
         return Err(HtSetDecodeError::invalid(
@@ -711,26 +775,21 @@ fn cleanup_prefix_len(bytes: &[u8]) -> Result<usize, HtSetDecodeError> {
             "HT cleanup suffix length Scup is outside its bounds",
         ));
     }
-    let prefix_len = len - suffix_len;
-    // Clause 7.1.1 (PDF page 12): a non-empty MagSgn prefix does not end in
-    // 0xFF, since its byte stream would otherwise continue into the suffix.
-    if prefix_len > 0 && bytes[prefix_len - 1] == 0xff {
-        return Err(HtSetDecodeError::invalid(
-            "HT cleanup MagSgn prefix ends in 0xFF",
-        ));
-    }
-    Ok(prefix_len)
+    Ok(len - suffix_len)
 }
 
 /// Clause 7.3: the HT cleanup pass, producing `mu`, sign and significance,
 /// from a segment that [`cleanup_prefix_len`] has checked.
-fn decode_cleanup(
+/// Magnitudes are bounded by `skipped_bitplanes`, `S_blk`, where it is
+/// given; `trace` sees every sample.
+fn decode_cleanup<T: CleanupTrace>(
     bytes: &[u8],
     prefix_len: usize,
-    skipped_bitplanes: u8,
+    skipped_bitplanes: Option<u8>,
     quad_width: usize,
     quad_height: usize,
     state: &mut SampleState<'_>,
+    trace: &mut T,
 ) -> Result<(), HtSetDecodeError> {
     let cleanup = Cleanup { bytes, prefix_len };
     let mut magsgn = MagSgnReader {
@@ -738,6 +797,7 @@ fn decode_cleanup(
         bits: 0,
         value: 0,
         last: 0,
+        tolerant: T::ACTIVE,
     };
     let mut mel = MelDecoder {
         position: cleanup.prefix_len,
@@ -746,9 +806,11 @@ fn decode_cleanup(
         k: 0,
         run: 0,
         one: false,
+        tolerant: T::ACTIVE,
     };
-    let mut vlc = VlcReader::new(&cleanup);
-    let magnitude_limit = 1_u64 << (u32::from(skipped_bitplanes) + 1);
+    let mut vlc = VlcReader::new(&cleanup, T::ACTIVE);
+    let magnitude_limit =
+        skipped_bitplanes.map_or(u64::MAX, |skipped| 1_u64 << (u32::from(skipped) + 1));
 
     for quad_y in 0..quad_height {
         let initial = quad_y == 0;
@@ -760,17 +822,18 @@ fn decode_cleanup(
         for pair_x in (0..quad_width).step_by(2) {
             let pair_len = (quad_width - pair_x).min(2);
             let mut codes = [QuadCode::default(); 2];
+            let mut padding = [false; 2];
             for (offset, code) in codes.iter_mut().enumerate().take(pair_len) {
                 let quad_x = pair_x + offset;
                 let context = quad_context(state, quad_x, quad_y, quad_width);
                 // Clause 7.3.5 `decodeSigEMB`: an all-zero context first asks
                 // the MEL whether the quad has any significant sample.
-                if context != 0 || mel.symbol(&cleanup) {
+                if context != 0 || mel.symbol(&cleanup)? {
                     let context = HtVlcContext::new(context)
                         .ok_or(HtSetDecodeError::invalid("HT quad context is out of range"))?;
                     *code = vlc.codeword(table, context, &cleanup)?;
                 }
-                mark_significance(state, quad_x, quad_y, *code)?;
+                padding[offset] = mark_significance(state, quad_x, quad_y, *code, T::ACTIVE)?;
             }
 
             // Clause 7.3.6: unsigned residuals, prefixes then suffixes then
@@ -778,7 +841,7 @@ fn decode_cleanup(
             let mut prefixes = [0_u32; 2];
             let mut both_offsets_bonus = 0;
             if initial && pair_len == 2 && codes[0].u_offset && codes[1].u_offset {
-                if mel.symbol(&cleanup) {
+                if mel.symbol(&cleanup)? {
                     both_offsets_bonus = 2;
                     prefixes[0] = vlc.u_prefix(&cleanup)?;
                     prefixes[1] = vlc.u_prefix(&cleanup)?;
@@ -811,6 +874,12 @@ fn decode_cleanup(
             }
 
             for offset in 0..pair_len {
+                if padding[offset] {
+                    trace.stop(HtCleanupTraceEnd::PaddingSignificant);
+                }
+                if trace.stopped() {
+                    return Ok(());
+                }
                 let quad_x = pair_x + offset;
                 decode_quad_magsgn(
                     state,
@@ -824,7 +893,11 @@ fn decode_cleanup(
                     codes[offset],
                     residuals[offset],
                     magnitude_limit,
+                    trace,
                 )?;
+                if trace.stopped() {
+                    return Ok(());
+                }
             }
         }
     }
@@ -861,26 +934,32 @@ fn quad_context(state: &SampleState<'_>, quad_x: usize, quad_y: usize, quad_widt
 }
 
 /// Record a quad's significance pattern, refusing significance in the
-/// padding that completes edge quads (clause 7.2).
+/// padding that completes edge quads (clause 7.2), or, for a `tolerant`
+/// trace, recording it too and returning whether there was any.
 fn mark_significance(
     state: &mut SampleState<'_>,
     quad_x: usize,
     quad_y: usize,
     code: QuadCode,
-) -> Result<(), HtSetDecodeError> {
+    tolerant: bool,
+) -> Result<bool, HtSetDecodeError> {
+    let mut padding = false;
     for j in 0..4 {
         if code.rho & (1 << j) == 0 {
             continue;
         }
         let (x, y) = quad_sample(quad_x, quad_y, j);
         if x >= state.grid.width || y >= state.grid.height {
-            return Err(HtSetDecodeError::invalid(
-                "HT cleanup marks a padding sample significant",
-            ));
+            if !tolerant {
+                return Err(HtSetDecodeError::invalid(
+                    "HT cleanup marks a padding sample significant",
+                ));
+            }
+            padding = true;
         }
         state.flags[state.grid.index(x, y)] |= SIGNIFICANT;
     }
-    Ok(())
+    Ok(padding)
 }
 
 #[derive(Clone, Copy)]
@@ -892,7 +971,8 @@ struct QuadPosition {
 
 /// Clauses 7.3.7 and 7.3.8: the exponent bound of a quad and its MagSgn
 /// values.
-fn decode_quad_magsgn(
+#[allow(clippy::too_many_arguments)]
+fn decode_quad_magsgn<T: CleanupTrace>(
     state: &mut SampleState<'_>,
     cleanup: &Cleanup<'_>,
     magsgn: &mut MagSgnReader,
@@ -900,8 +980,14 @@ fn decode_quad_magsgn(
     code: QuadCode,
     residual: u32,
     magnitude_limit: u64,
+    trace: &mut T,
 ) -> Result<(), HtSetDecodeError> {
     if code.rho == 0 {
+        if T::ACTIVE {
+            for j in 0..4 {
+                trace_sample(trace, state, position, code, j, 0, 0);
+            }
+        }
         return Ok(());
     }
     if code.exponent_reduction & !code.rho != 0 || code.known_one & !code.exponent_reduction != 0 {
@@ -931,10 +1017,17 @@ fn decode_quad_magsgn(
     let bound = predictor + residual;
     for j in 0..4 {
         if code.rho & (1 << j) == 0 {
+            if T::ACTIVE {
+                trace_sample(trace, state, position, code, j, 0, 0);
+            }
             continue;
         }
         let reduction = u32::from((code.exponent_reduction >> j) & 1);
         let bits = bound - reduction;
+        if T::ACTIVE && bits > u32::from(HT_CLEANUP_TRACE_MAX_MAGNITUDE_SIGN_BITS) {
+            trace.stop(HtCleanupTraceEnd::WideMagnitudeSign);
+            return Ok(());
+        }
         if bits > 32 {
             return Err(HtSetDecodeError::invalid(
                 "HT MagSgn value exceeds the code-block's magnitude bit-planes",
@@ -943,11 +1036,17 @@ fn decode_quad_magsgn(
         let (x, y) = quad_sample(quad_x, quad_y, j);
         let index = state.grid.index(x, y);
         if bits == 0 {
+            if T::ACTIVE {
+                trace_sample(trace, state, position, code, j, 0, 0);
+            }
             continue;
         }
         let mut value = 0_u64;
         for bit in 0..bits {
             value |= u64::from(magsgn.bit(cleanup)?) << bit;
+        }
+        if T::ACTIVE {
+            trace_sample(trace, state, position, code, j, bits, value);
         }
         value |= u64::from((code.known_one >> j) & 1) << bits;
         let mu = (value >> 1) + 1;
@@ -962,6 +1061,203 @@ fn decode_quad_magsgn(
         }
     }
     Ok(())
+}
+
+/// What [`decode_cleanup`] reports of each sample of a cleanup pass.
+trait CleanupTrace {
+    /// Whether the trace observes samples at all; a decode's does not.
+    const ACTIVE: bool;
+    fn sample(&mut self, sample: HtCleanupSample);
+    /// The trace reaches a sample that it cannot report, and reports no
+    /// further samples; the first such `end` is kept.
+    fn stop(&mut self, end: HtCleanupTraceEnd);
+    /// Whether the trace has stopped.
+    fn stopped(&self) -> bool;
+}
+
+/// The trace of a decode, which observes nothing.
+struct Untraced;
+
+impl CleanupTrace for Untraced {
+    const ACTIVE: bool = false;
+    fn sample(&mut self, _: HtCleanupSample) {}
+    fn stop(&mut self, _: HtCleanupTraceEnd) {}
+    fn stopped(&self) -> bool {
+        false
+    }
+}
+
+/// The trace of [`trace_ht_cleanup`]: its caller's sample sink, and how the
+/// trace ends.
+#[cfg(feature = "std")]
+struct Tracer<F> {
+    sink: F,
+    end: HtCleanupTraceEnd,
+}
+
+#[cfg(feature = "std")]
+impl<F: FnMut(HtCleanupSample)> CleanupTrace for Tracer<F> {
+    const ACTIVE: bool = true;
+    fn sample(&mut self, sample: HtCleanupSample) {
+        (self.sink)(sample);
+    }
+    fn stop(&mut self, end: HtCleanupTraceEnd) {
+        if self.end == HtCleanupTraceEnd::Complete {
+            self.end = end;
+        }
+    }
+    fn stopped(&self) -> bool {
+        self.end != HtCleanupTraceEnd::Complete
+    }
+}
+
+/// Report sample `j` of a quad to `trace`, unless it is padding: `bits`
+/// MagSgn bits holding `value`.
+fn trace_sample<T: CleanupTrace>(
+    trace: &mut T,
+    state: &SampleState<'_>,
+    position: QuadPosition,
+    code: QuadCode,
+    j: usize,
+    bits: u32,
+    value: u64,
+) {
+    let (x, y) = quad_sample(position.quad_x, position.quad_y, j);
+    if x >= state.grid.width || y >= state.grid.height {
+        return;
+    }
+    // Every sample of a code-block lies within 1024 samples, and a traced
+    // sample reads at most 16 MagSgn bits.
+    trace.sample(HtCleanupSample {
+        x: x as u16,
+        y: y as u16,
+        significant: code.rho & (1 << j) != 0,
+        magnitude_sign_bits: bits as u8,
+        magnitude_sign: value as u16,
+        known_one: (code.known_one >> j) & 1 != 0,
+        exponent_reduction: (code.exponent_reduction >> j) & 1 != 0,
+    });
+}
+
+/// The most MagSgn bits that a sample which [`trace_ht_cleanup`] reports
+/// reads.
+pub const HT_CLEANUP_TRACE_MAX_MAGNITUDE_SIGN_BITS: u8 = 16;
+
+/// How a [`trace_ht_cleanup`] trace ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HtCleanupTraceEnd {
+    /// The trace reported every sample of the pass.
+    Complete,
+    /// The pass marks a padding sample significant; the trace reported the
+    /// samples of the quads before its quad.
+    PaddingSignificant,
+    /// A sample reads more than [`HT_CLEANUP_TRACE_MAX_MAGNITUDE_SIGN_BITS`]
+    /// MagSgn bits; the trace reported the samples before it.
+    WideMagnitudeSign,
+}
+
+/// One sample of an HT cleanup pass, as [`trace_ht_cleanup`] reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HtCleanupSample {
+    /// Column of the sample in its code-block.
+    pub x: u16,
+    /// Row of the sample in its code-block.
+    pub y: u16,
+    /// Whether the cleanup pass makes the sample significant.
+    pub significant: bool,
+    /// The MagSgn bits that the sample reads, `m_n` of clause 7.3.7: zero
+    /// where it is not significant.
+    pub magnitude_sign_bits: u8,
+    /// Those bits, the first read least significant, which is the sign.
+    pub magnitude_sign: u16,
+    /// The sample's EMB bit `i_n` (clause 7.3.5): its magnitude's bit above
+    /// those it reads is known to be one.
+    pub known_one: bool,
+    /// The sample's EMB bit `k_n` (clause 7.3.5): its exponent is one below
+    /// its quad's bound.
+    pub exponent_reduction: bool,
+}
+
+/// Decode the cleanup segment `cleanup` of a `width` by `height` code-block
+/// with the project-authored cleanup pass and report each of its samples to
+/// `sample`, quad by quad in decode order, for workload profiles.
+///
+/// The pass is that of [`decode_ht_set`] for a set of `skipped_bitplanes`
+/// skipped bit-planes, with the answers that the workload profile of
+/// `emuella-j2k-codestream` gave when a native cleanup pass of its own
+/// traced it, so that a damaged segment keeps its verdict: magnitudes are
+/// not bounded by the sub-band, which a trace does not know; the MagSgn
+/// prefix may end in `0xFF`; a MagSgn stuffing bit is skipped unchecked and
+/// the MagSgn byte-stream continues past its end as `0xFF` bytes; the MEL
+/// byte-stream ends before the segment's last byte, reading the one before
+/// it with its `Scup` nibble set, and refuses a byte above `0x8F` after
+/// `0xFF`; and the VLC byte-stream refuses `0xFF` after a byte above `0x8F`,
+/// among the seven bits that a codeword is looked up with even where it is
+/// shorter.
+/// `skipped_bitplanes` must be below 30, that pass's cleanup bit-plane
+/// bound. Samples are reported until a refusal, which is returned.
+///
+/// The trace stops, and reads no further MagSgn bits, at the first quad
+/// that marks a padding sample significant or the first sample that reads
+/// more than [`HT_CLEANUP_TRACE_MAX_MAGNITUDE_SIGN_BITS`] MagSgn bits. The
+/// pass still decodes its VLC and MEL symbols to the end, and a refusal
+/// among them is returned; otherwise the trace's end is.
+#[cfg(feature = "std")]
+pub fn trace_ht_cleanup(
+    width: u16,
+    height: u16,
+    cleanup: &[u8],
+    skipped_bitplanes: u8,
+    scratch: &mut HtSetScratch,
+    sample: impl FnMut(HtCleanupSample),
+) -> Result<HtCleanupTraceEnd, HtSetDecodeError> {
+    let width = usize::from(width);
+    let height = usize::from(height);
+    if width == 0
+        || height == 0
+        || width > usize::from(MAX_CODE_BLOCK_DIMENSION)
+        || height > usize::from(MAX_CODE_BLOCK_DIMENSION)
+        || width * height > MAX_CODE_BLOCK_SAMPLES
+    {
+        return Err(HtSetDecodeError::invalid(
+            "HT code-block dimensions are outside the Part 1 code-block bounds",
+        ));
+    }
+    crate::cleanup_bitplane_from_missing_msbs(skipped_bitplanes).map_err(|_| {
+        HtSetDecodeError::unsupported("HT cleanup skipped bit-planes exceed the native bound")
+    })?;
+    let prefix_len = cleanup_prefix_len_unchecked(cleanup)?;
+    let quad_width = width.div_ceil(2);
+    let quad_height = height.div_ceil(2);
+    let grid = Grid {
+        width,
+        height,
+        stride: quad_width * 2,
+    };
+    let samples = grid.stride * quad_height * 2;
+    scratch.magnitudes.clear();
+    scratch.magnitudes.resize(samples, 0);
+    scratch.flags.clear();
+    scratch.flags.resize(samples, 0);
+    let state = &mut SampleState {
+        grid,
+        magnitudes: &mut scratch.magnitudes,
+        flags: &mut scratch.flags,
+    };
+    let mut tracer = Tracer {
+        sink: sample,
+        end: HtCleanupTraceEnd::Complete,
+    };
+    decode_cleanup(
+        cleanup,
+        prefix_len,
+        None,
+        quad_width,
+        quad_height,
+        state,
+        &mut tracer,
+    )?;
+    Ok(tracer.end)
 }
 
 /// Clause 7.1.5.

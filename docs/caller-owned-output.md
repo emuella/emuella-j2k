@@ -114,8 +114,8 @@ size a planar target from per-component descriptors instead of the shape.
 is every one for a classic Part 1 codestream that no domain adapter answers,
 including the
 [subsampled full native grids](decoding-profiles.md#subsampled-full-native-grids)
-and component zero of the native HTJ2K component grid, and `decode_partial_component_info` returns
-those of a partial request. Each descriptor gives that plane's width, height
+and component zero of the native HTJ2K component grid, and
+`decode_partial_component_info` returns those of a partial request. Each descriptor gives that plane's width, height
 and sample format; build each `PlaneMut` from its own descriptor and keep
 `ImageViewMut::Planar::info` equal to the shape's reference description.
 Each plane is checked against its descriptor before any sample is written.

@@ -47,7 +47,13 @@ Every decode runs on this path. A request that one of the admission
 predicates kept from retired routes admits goes to the domain adapter, route
 `general-part1-domain-adapter`, and every other request to the general path,
 route `general-part1`
-([retired bounded routes](#retired-bounded-routes)). With the `std` feature,
+([retired bounded routes](#retired-bounded-routes)). Two kinds of kept
+predicate send no request to the domain adapter: `decode` serves a
+one-component native HTJ2K component-grid admission on the general path, since
+that codestream has no component transformation, and the predicates of the
+retired full-image HT routes R7 and R8 only bound the requests that
+`decode_htj2k_with_workspace` serves, as `decode` does, rather than declining
+them with `Ok(None)`. With the `std` feature,
 a component request that an HT admission predicate admits but whose request
 the domain adapter refuses as `Unsupported`, such as a reduction, a component
 selection or a window outside the admitted shape, is served by the general

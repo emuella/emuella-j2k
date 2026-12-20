@@ -2684,10 +2684,6 @@ fn sample_bytes(component: &ComponentParameters) -> usize {
     usize::from(component.bits_per_sample.div_ceil(8))
 }
 
-/// Decode one tile and return the packed samples of each distinct selected
-/// component at the requested resolution inside `region`'s projection, in
-/// the order [`ReducedWindow::placement`] places them. Each component keeps
-/// its own effective coding style, quantisation and Maxshift value.
 /// What every tile of one request shares, so that tiles can be decoded on
 /// several threads.
 #[derive(Clone, Copy)]
@@ -2967,7 +2963,11 @@ impl SourceTilePayload {
     }
 }
 
-/// Decode one tile's selected components. A tile whose plan `reuse` kept
+/// Decode one tile and return the packed samples of each distinct selected
+/// component at the requested resolution inside `region`'s projection, in
+/// the order [`ReducedWindow::placement`] places them, with the work of
+/// decoding them. Each component keeps its own effective coding style,
+/// quantisation and Maxshift value. A tile whose plan `reuse` kept
 /// for this request's layers and components takes its coding styles,
 /// topologies and code-block contributions from that plan; it still reads
 /// the tile's whole payload, as a decode without the plan does, and decodes
@@ -11498,7 +11498,7 @@ mod tests {
                 ht_coded: true,
                 expanded_ht_coding_sets: Some(sets.into_boxed_slice()),
             };
-            let mut workspace = Part1ComponentDecodeWorkspace::new();
+            let mut workspace = Part1ComponentDecodeWorkspace::default();
             decode_code_block(
                 &ContiguousPacketSource { bytes: payload },
                 coding_style,

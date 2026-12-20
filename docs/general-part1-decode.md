@@ -13,7 +13,11 @@ Every decode runs on this path. `decode` first tests the admission predicates
 kept from the retired bounded routes: a request that one admits goes to the
 path's domain adapter, which returns codestream components before the inverse
 component transformation, and every other request goes to the path itself
-([retired bounded routes](decoding-profiles.md#retired-bounded-routes)). Their
+([retired bounded routes](decoding-profiles.md#retired-bounded-routes)). A
+one-component native HTJ2K component-grid admission goes to the path itself,
+since its codestream and image domains coincide, and the predicates kept from
+the retired full-image HT routes R7 and R8 only bound the requests that
+`decode_htj2k_with_workspace` serves. Their
 admission and outputs are those of the routes they replaced. The path is
 reached for raw J2K and HTJ2K codestreams and for [JP2 and JPH
 files](jp2-presentation.md#component-mode) in `DecodeMode::Components`, and in
@@ -596,6 +600,7 @@ naming `plane.sample_format` when a selected component differs.
 | P5.3 (route consolidation) | The owned-baseline route decoded on this path: one needed tile's samples become the output planes without a copy, each component's coefficients are released once its samples are packed, the last component first, large components hold bands where that is smaller for all of them together, whole 5-3 synthesis is unchecked where magnitudes prove it safe, and spare threads share the reversible component transform and the packing of each reversible component |
 | P6.3 (route consolidation) | The HT routes R7, R8 and R14 decoded on this path: cleanup-only HT sets converted straight to their final form, and unsynthesised reversible components packed as their code-blocks are placed |
 | P6.4 (route consolidation) | The native HT decoders of `emuella-j2k-codestream`, `emuella-j2k-ht` and `emuella-j2k-core` deleted, with the uncalled OpenJPH-derived items; the HT set decoder and its native cleanup kernel unchanged |
+| P7.2 (route consolidation) | The HTJ2K workload profile, Python's `workload_profile`, traced by the HT set decoder's project-authored cleanup pass, and the native cleanup pass that traced it deleted; its answers unchanged, refusals included, on every HT fixture and on every single-byte change and truncation of each; `decode_htj2k_with_workspace` inspects its input once |
 
 These stages are the component path. Rendered output, including JP2 and JPH
 presentation of HTJ2K codestreams, comes from the
