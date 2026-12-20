@@ -160,11 +160,6 @@ impl<'a> PreparedHtCleanupBlock<'a> {
             vlc: self.vlc.is_byte_aligned(),
         }
     }
-
-    #[cfg(feature = "std")]
-    pub(super) fn take_prepared_magsgn_storage(&mut self) -> Option<PreparedMagSgnStorage> {
-        self.magnitude_sign.take_prepared_magsgn_storage()
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -210,13 +205,6 @@ impl PreparedMagSgnAcceleration {
 pub(super) struct PreparedMagSgnStorage {
     bytes: Vec<u8>,
     stuffed_bit_offsets: Vec<usize>,
-}
-
-#[cfg(feature = "std")]
-impl PreparedMagSgnStorage {
-    pub(super) fn is_empty(&self) -> bool {
-        self.bytes.is_empty() && self.stuffed_bit_offsets.is_empty()
-    }
 }
 
 #[cfg(feature = "std")]
@@ -524,13 +512,6 @@ impl<'a> FastMagSgnReader<'a> {
         {
             prepared.bit_offset += count;
         }
-    }
-
-    #[cfg(feature = "std")]
-    fn take_prepared_magsgn_storage(&mut self) -> Option<PreparedMagSgnStorage> {
-        self.prepared_acceleration
-            .take()
-            .map(|prepared| prepared.storage)
     }
 
     #[cfg(test)]

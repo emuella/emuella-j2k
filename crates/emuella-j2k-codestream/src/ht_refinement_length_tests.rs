@@ -260,9 +260,7 @@ fn contributions(codestream: &[u8]) -> Result<Vec<PacketCodeBlockContribution>> 
 }
 
 fn decoded_samples(codestream: &[u8]) -> Vec<i32> {
-    let decoded = decode_htj2k_lossless_owned(codestream)
-        .unwrap()
-        .expect("native HT decode admits the fixture");
+    let decoded = decode_general_part1(codestream, None, None).unwrap();
     assert_eq!((decoded.width, decoded.height), (8, 8));
     decoded.components[0]
         .samples

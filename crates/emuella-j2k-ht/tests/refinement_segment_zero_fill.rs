@@ -11,26 +11,6 @@ use emuella_j2k_ht::*;
 
 const MAGNITUDE_BIT_DEPTH: u8 = 8;
 
-fn candidate(edge: u16) -> HtDecodeCandidate {
-    plan_decode_candidate(HtMarkerState {
-        has_cap_marker: true,
-        components: 1,
-        sample_precision_bits: 8,
-        all_components_same_sample_format: true,
-        all_components_unit_sampled: true,
-        single_tile: true,
-        has_tile_part: true,
-        packet_progression_supported: true,
-        reversible_transform: true,
-        sop_markers: false,
-        eph_markers: false,
-        precincts_declared: false,
-        code_block_width: Some(edge),
-        code_block_height: Some(edge),
-    })
-    .unwrap()
-}
-
 /// Sparse cleanup content: many insignificant coefficients border a
 /// significant one, so the SigProp pass reads well over one byte of bits.
 fn sparse_coefficients(edge: u16) -> Vec<i32> {
@@ -69,7 +49,7 @@ fn decode(
     coefficients: &[i32],
     coding_passes: u16,
     refinement: &[u8],
-) -> Result<(Vec<i32>, HtRefinementPassProgress), HtLayoutError> {
+) -> Result<Vec<i32>, HtSetDecodeError> {
     let encoded = encode_ht_cleanup_block(
         coefficients,
         edge,
@@ -79,33 +59,21 @@ fn decode(
     )
     .unwrap()
     .unwrap();
-    let cleanup = encoded.segment;
-    let layout = HtCleanupPassSegmentLayout::from_cleanup_pass_bytes(&cleanup).unwrap();
-    let mut segment = cleanup.clone();
-    segment.extend_from_slice(refinement);
-    let candidate = candidate(edge);
-    let request = HtCodeBlockDecodeRequest::new_with_active_dimensions_and_pass_segment_layout(
-        candidate,
-        candidate.block().dimensions(),
-        encoded.missing_most_significant_bitplanes,
+    let request = HtSetDecodeRequest {
+        width: edge,
+        height: edge,
+        cleanup: &encoded.segment,
+        refinement,
         coding_passes,
-        layout,
-        cleanup.len(),
-        &segment,
-    );
-    assert_eq!(
-        classify_code_block_decode_request(request),
-        HtCodeBlockDecodeRequestClass::DirectRefinementPasses
-    );
-    let mut output = vec![0; usize::from(edge) * usize::from(edge)];
-    let mut scratch = HtBlockScratchBuffer::new();
-    let (outcome, progress) =
-        scratch.decode_code_block_request_into_with_dispatch_progress(request, &mut output)?;
-    let HtCodeBlockDecodeOutcome::Decoded(decoded) = outcome else {
-        panic!("refinement request was not decoded");
+        // One bit-plane below the cleanup pass's, which the refinement passes
+        // code.
+        skipped_bitplanes: encoded.missing_most_significant_bitplanes,
+        magnitude_bitplanes: MAGNITUDE_BIT_DEPTH + 1,
+        vertically_causal: false,
     };
-    let coefficients = decoded.coefficients.to_vec();
-    Ok((coefficients, progress.refinement_pass_progress.unwrap()))
+    let mut output = vec![0; usize::from(edge) * usize::from(edge)];
+    decode_ht_set(&request, &mut output, &mut HtSetScratch::new())?;
+    Ok(output)
 }
 
 /// Zero padding long enough that no pass reads past the padded segment.
@@ -115,64 +83,63 @@ fn padding_len(edge: u16) -> usize {
     usize::from(edge) * usize::from(edge) * 2 / 8 + 2
 }
 
-fn assert_trimmed_sigprop_matches_padded(edge: u16) {
-    let coefficients = sparse_coefficients(edge);
-    let trimmed = [0x5a_u8];
-    let mut padded = trimmed.to_vec();
-    padded.resize(padding_len(edge), 0);
+/// Fill that is not zero, and has no byte that would need stuffing.
+const FILL: u8 = 0x55;
 
-    let (expected, padded_progress) = decode(edge, &coefficients, 2, &padded).unwrap();
-    let (actual, trimmed_progress) = decode(edge, &coefficients, 2, &trimmed)
-        .expect("a SigProp stream may end before its trailing zero bytes");
-
-    assert!(
-        padded_progress.significance_propagation_bits > trimmed.len() * 8,
-        "the fixture must read SigProp bits beyond the trimmed segment"
-    );
-    assert!(padded_progress.newly_significant_coefficients > 0);
-    assert_eq!(trimmed_progress, padded_progress);
-    assert_eq!(actual, expected);
+/// A SigProp segment `trimmed`, extended with `fill` to the padded length.
+fn sigprop_segment(edge: u16, trimmed: &[u8], fill: u8) -> Vec<u8> {
+    let mut segment = trimmed.to_vec();
+    segment.resize(padding_len(edge), fill);
+    segment
 }
 
-fn assert_trimmed_magref_matches_padded(edge: u16) {
-    let coefficients = dense_coefficients(edge);
-    // MagRef reads backwards from the last byte, so its trailing zero bytes
-    // are the ones at the start of the HT refinement segment.
-    let trimmed = [0xb6_u8];
-    let mut padded = vec![0; padding_len(edge) - 1];
-    padded.extend_from_slice(&trimmed);
+/// A MagRef segment `trimmed`, preceded by `fill` to the padded length:
+/// MagRef reads backwards from the last byte, so its trailing zero bytes are
+/// the ones at the start of the HT refinement segment.
+fn magref_segment(edge: u16, trimmed: &[u8], fill: u8) -> Vec<u8> {
+    let mut segment = vec![fill; padding_len(edge) - trimmed.len()];
+    segment.extend_from_slice(trimmed);
+    segment
+}
 
-    let (expected, padded_progress) = decode(edge, &coefficients, 3, &padded).unwrap();
-    let (actual, trimmed_progress) = decode(edge, &coefficients, 3, &trimmed)
-        .expect("a MagRef stream may end before its trailing zero bytes");
-
-    assert_eq!(padded_progress.significance_propagation_bits, 0);
-    assert!(
-        padded_progress.magnitude_refinement_bits > trimmed.len() * 8,
-        "the fixture must read MagRef bits before the trimmed segment start"
-    );
-    assert_eq!(trimmed_progress, padded_progress);
+/// The decode of `trimmed` equals that of the zero-padded segment, and the
+/// pass reads beyond `trimmed`: a fill that is not zero changes the result.
+fn assert_trimmed_matches_padded(
+    edge: u16,
+    coefficients: &[i32],
+    coding_passes: u16,
+    trimmed: &[u8],
+    pad: fn(u16, &[u8], u8) -> Vec<u8>,
+) {
+    let expected = decode(edge, coefficients, coding_passes, &pad(edge, trimmed, 0)).unwrap();
+    let actual = decode(edge, coefficients, coding_passes, trimmed)
+        .expect("a refinement stream may end before its zero bytes");
     assert_eq!(actual, expected);
+    let filled = decode(edge, coefficients, coding_passes, &pad(edge, trimmed, FILL)).unwrap();
+    assert_ne!(
+        filled, expected,
+        "the fixture must read bits beyond the trimmed segment"
+    );
 }
 
 #[test]
 fn trimmed_sigprop_segment_decodes_as_zero_padded_on_generic_block() {
-    assert_trimmed_sigprop_matches_padded(8);
+    assert_trimmed_matches_padded(8, &sparse_coefficients(8), 2, &[0x5a], sigprop_segment);
 }
 
 #[test]
 fn trimmed_sigprop_segment_decodes_as_zero_padded_on_full_64x64_block() {
-    assert_trimmed_sigprop_matches_padded(64);
+    assert_trimmed_matches_padded(64, &sparse_coefficients(64), 2, &[0x5a], sigprop_segment);
 }
 
 #[test]
 fn trimmed_magref_segment_decodes_as_zero_padded_on_generic_block() {
-    assert_trimmed_magref_matches_padded(8);
+    assert_trimmed_matches_padded(8, &dense_coefficients(8), 3, &[0xb6], magref_segment);
 }
 
 #[test]
 fn trimmed_magref_segment_decodes_as_zero_padded_on_full_64x64_block() {
-    assert_trimmed_magref_matches_padded(64);
+    assert_trimmed_matches_padded(64, &dense_coefficients(64), 3, &[0xb6], magref_segment);
 }
 
 #[test]
@@ -181,14 +148,13 @@ fn both_refinement_streams_read_zero_beyond_a_one_byte_segment() {
     // single byte and MagRef reads backwards past the same byte.
     let edge = 16;
     let coefficients = sparse_coefficients(edge);
-    let (output, progress) = decode(edge, &coefficients, 3, &[0x00]).unwrap();
-    let (padded_output, padded_progress) =
-        decode(edge, &coefficients, 3, &vec![0; padding_len(edge)]).unwrap();
-    assert!(progress.significance_propagation_bits > 8);
-    assert!(progress.magnitude_refinement_bits > 8);
-    assert_eq!(progress.newly_significant_coefficients, 0);
-    assert_eq!(progress, padded_progress);
-    assert_eq!(output, padded_output);
+    let output = decode(edge, &coefficients, 3, &[0x00]).unwrap();
+    let padded = decode(edge, &coefficients, 3, &vec![0; padding_len(edge)]).unwrap();
+    assert_eq!(output, padded);
+    for pad in [sigprop_segment, magref_segment] {
+        let filled = decode(edge, &coefficients, 3, &pad(edge, &[0x00], FILL)).unwrap();
+        assert_ne!(filled, output, "both streams must read beyond the byte");
+    }
 }
 
 #[test]
@@ -200,20 +166,7 @@ fn sigprop_stuffed_final_byte_continues_into_zero_fill() {
     // this pins that the conforming boundary is not rejected.
     let edge = 64;
     let coefficients = sparse_coefficients(edge);
-    let trimmed = [0x5a_u8, 0xff, 0x3c];
-    let mut padded = trimmed.to_vec();
-    padded.resize(padding_len(edge), 0);
-
-    let (expected, padded_progress) = decode(edge, &coefficients, 2, &padded).unwrap();
-    let (actual, trimmed_progress) = decode(edge, &coefficients, 2, &trimmed)
-        .expect("a SigProp stream may end after a stuffed byte");
-
-    assert!(
-        padded_progress.significance_propagation_bits > 8 + 8 + 7,
-        "the fixture must read SigProp bits beyond the stuffed final byte"
-    );
-    assert_eq!(trimmed_progress, padded_progress);
-    assert_eq!(actual, expected);
+    assert_trimmed_matches_padded(edge, &coefficients, 2, &[0x5a, 0xff, 0x3c], sigprop_segment);
 }
 
 #[test]
@@ -225,19 +178,5 @@ fn magref_stuffing_state_at_the_segment_start_carries_into_zero_fill() {
     // pins that the conforming boundary is not rejected.
     let edge = 16;
     let coefficients = dense_coefficients(edge);
-    let trimmed = [0x7f_u8, 0xa5];
-    let mut padded = vec![0; padding_len(edge) - trimmed.len()];
-    padded.extend_from_slice(&trimmed);
-
-    let (expected, padded_progress) = decode(edge, &coefficients, 3, &padded).unwrap();
-    let (actual, trimmed_progress) = decode(edge, &coefficients, 3, &trimmed)
-        .expect("a MagRef stream may reach its start in a stuffing state");
-
-    assert_eq!(padded_progress.significance_propagation_bits, 0);
-    assert!(
-        padded_progress.magnitude_refinement_bits > 8 + 7,
-        "the fixture must read MagRef bits before the segment start"
-    );
-    assert_eq!(trimmed_progress, padded_progress);
-    assert_eq!(actual, expected);
+    assert_trimmed_matches_padded(edge, &coefficients, 3, &[0x7f, 0xa5], magref_segment);
 }

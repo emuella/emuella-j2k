@@ -193,7 +193,6 @@ OPENJPH_COMMIT = "2d0a033a135fb58dab87ea9551db8870e5b68548"
 OPENJPH_DERIVED_RUST_PATHS = frozenset(
     {
         PurePosixPath("crates/emuella-j2k-accel/src/openjph_ht_cleanup.rs"),
-        PurePosixPath("crates/emuella-j2k-codestream/src/openjph_transfer.rs"),
         PurePosixPath("crates/emuella-j2k-ht/src/block_encoder.rs"),
         PurePosixPath("crates/emuella-j2k-ht/src/ht_vlc_tables.rs"),
         PurePosixPath("crates/emuella-j2k-ht/src/openjph_decoder.rs"),

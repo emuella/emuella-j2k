@@ -194,13 +194,13 @@ pub fn decode_ht_set_as(
     form: HtSetForm,
 ) -> Result<Option<u32>, HtSetDecodeError> {
     let decoder = CleanupDecoder::for_build();
-    #[cfg(feature = "std")]
+    #[cfg(feature = "test-support")]
     let decoded = if audit::active() {
         audit::decode(request, output, scratch, decoder, form)
     } else {
         decode_ht_set_with(request, output, scratch, decoder, form).map(|(_, peak)| peak)
     };
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(feature = "test-support"))]
     let decoded = decode_ht_set_with(request, output, scratch, decoder, form).map(|(_, peak)| peak);
     decoded.map(|peak| form.peak.then_some(peak))
 }
@@ -1372,8 +1372,9 @@ mod native {
 }
 
 /// A check, for tests, that the native cleanup kernel changes no set's
-/// output or refusal. See [`audit_ht_cleanup`].
-#[cfg(feature = "std")]
+/// output or refusal, built with the `test-support` feature. See
+/// [`audit_ht_cleanup`].
+#[cfg(feature = "test-support")]
 mod audit {
     use super::{
         CleanupDecoder, CleanupRoute, HtSetDecodeError, HtSetDecodeRequest, HtSetForm,
@@ -1460,7 +1461,7 @@ mod audit {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(feature = "test-support")]
 pub use audit::{HtCleanupAudit, audit_ht_cleanup};
 
 #[cfg(test)]
@@ -2377,6 +2378,7 @@ mod tests {
             }
         }
 
+        #[cfg(feature = "test-support")]
         #[test]
         fn the_audit_counts_native_sets_and_finds_no_mismatch() {
             let mu = [3_i32, -9, 0, 1, 0, 0, 12, 0, 0, 5, 0, 0, 0, 0, 0, 15];

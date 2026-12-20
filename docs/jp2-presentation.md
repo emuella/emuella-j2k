@@ -122,8 +122,8 @@ Annex D) whose codestream the [general Part 1 path](general-part1-decode.md)
 admits. A JP2 file may carry a Part 1 or an HTJ2K codestream; a JPH file
 carries an HTJ2K codestream (D.5). `decode_with_route` reports
 `DecodeRoute::GeneralPart1`. The established routes, their admission and their
-outputs are unchanged, and the native HTJ2K routes keep every input they
-admit. The bounded profile above renders here with the samples, `ImageInfo`,
+outputs are unchanged, and the inputs that the retired native HTJ2K routes
+admitted keep their outputs. The bounded profile above renders here with the samples, `ImageInfo`,
 component descriptors and caller-owned output that its retired route
 returned. `decode`, `decode_shape`, `decode_into` and
 `decode_into_with_workspace` share one resolution, and inspection reports

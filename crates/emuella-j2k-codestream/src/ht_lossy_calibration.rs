@@ -35,11 +35,8 @@ fn search(
     ht_lossy::search(width, height, bits, planes, budget).unwrap()
 }
 
-fn native(raw: &[u8]) -> Vec<Vec<u16>> {
-    let decoded =
-        ht_lossy::decode_owned_with_workspace(raw, &mut HtCodestreamDecodeWorkspace::new())
-            .unwrap()
-            .unwrap();
+fn decode(raw: &[u8]) -> Vec<Vec<u16>> {
+    let decoded = decode_general_part1(raw, None, None).unwrap();
     decoded
         .components
         .iter()
@@ -157,7 +154,7 @@ fn measure_irreversible_ht_probe() {
                     let now = std::time::Instant::now();
                     let (raw, coarseness, attempts) = search(width, height, bits, &planes, budget);
                     let millis = now.elapsed().as_millis();
-                    let decoded = native(&raw);
+                    let decoded = decode(&raw);
                     let sse: u128 = source
                         .iter()
                         .flatten()

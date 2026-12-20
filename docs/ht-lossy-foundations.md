@@ -147,8 +147,8 @@ alone makes no final product or general conformance claim.
 
 ## Experimental indexed tiling
 
-A separate implementation-facing module, `ht_indexed`, streams tile input into
-one codestream and retains packet/block metadata for repeated regional reads.
-Its [calibration contract](ht-indexed-foundation.md) documents the independent
-profile, per-tile rate allowance and current persistence/depth limits. The
-existing full-image facade and its resource admission remain unchanged.
+A separate implementation-facing module, `ht_indexed`, streamed tile input
+into one codestream and retained packet/block metadata for repeated regional
+reads. It has been removed, together with the native HT decode it relied on;
+its [calibration record](ht-indexed-foundation.md) remains as history. The
+facade's prepared decoder serves bounded regional reads.

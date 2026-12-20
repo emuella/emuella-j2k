@@ -433,12 +433,13 @@ fn decode(raw: &[u8], ht: bool, discard: u8) -> Observation {
     let reduced_specs = decomp_subband_specs(side, side, LEVELS - discard).unwrap();
     let mut planes =
         vec![vec![0.0; (side * side) as usize]; usize::from(parsed.siz.component_count())];
-    let candidate = ht.then(|| {
-        ht_decode_candidate_with_transform_permission(&parsed, true)
-            .unwrap()
-            .unwrap()
-    });
-    let mut ws = HtCodestreamBlockDecodeWorkspace::default();
+    let vertically_causal = parsed
+        .uniform_effective_coding_style()
+        .unwrap()
+        .code_block_style
+        & 0x08
+        != 0;
+    let mut ht_scratch = ht::HtSetScratch::default();
     let mut tws = tier1::CodeBlockDecodeScratch::new();
     let mut segment_scratch = Vec::new();
     let mut entropy = 0;
@@ -471,22 +472,19 @@ fn decode(raw: &[u8], ht: bool, discard: u8) -> Observation {
             let bytes = &segment[set.byte_offset..set.byte_offset + set.byte_len];
             entropy += bytes.len();
             passes += usize::from(set.coding_passes);
-            let input = HtCodestreamCodeBlockInput {
-                candidate: candidate.unwrap(),
-                active_dimensions: ht::HtCodeBlockDimensions::new(c.width, c.height).unwrap(),
-                missing_most_significant_bitplanes: set.missing_most_significant_bitplanes,
+            let (cleanup, refinement) = bytes.split_at(set.cleanup_byte_len);
+            let request = ht::HtSetDecodeRequest {
+                width: c.width,
+                height: c.height,
+                cleanup,
+                refinement,
                 coding_passes: set.coding_passes,
-                segment_layout: ht::HtCleanupPassSegmentLayout::from_cleanup_pass_bytes(bytes)
-                    .unwrap(),
-                segment: bytes,
+                skipped_bitplanes: set.missing_most_significant_bitplanes,
+                magnitude_bitplanes: c.available_bitplanes,
+                vertically_causal,
             };
-            assert!(
-                ws.decode_code_block_input_into_with_progress(input, &mut output)
-                    .unwrap()
-                    .0
-                    .is_some()
-            );
-            place_ht_irreversible_code_block_coefficients(
+            ht::decode_ht_set(&request, &mut output, &mut ht_scratch).unwrap();
+            place_irreversible_code_block_coefficients(
                 &mut planes[usize::from(c.component_index)],
                 side as usize,
                 &c,

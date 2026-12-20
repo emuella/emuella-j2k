@@ -83,7 +83,7 @@ PACKAGE_POLICY: Mapping[str, PackageLegalPolicy] = {
             "LICENSE-APACHE-2.0": APACHE_2_0_SHA256,
             "LICENSE-BSD-2-CLAUSE": "d0f04cb1604c54b27e8eac8a13b53f59d3502816ca78da95b0d8281d02519b87",
             "NOTICE": "2d399a5ffcfa3d50dbba64ececec46e9f43ee1b706e9d2df4e265a37b237fd87",
-            "THIRD_PARTY.md": "db4d157ee30a00fbb35cd867eb4df73963716fb75fc20426fd20450bb1ad4d02",
+            "THIRD_PARTY.md": "1980feea7fb01ef55d44f4baa6c531670f552675caa49a50c38c7e94885872d0",
         },
         openjph=OpenJphRequirements(
             licence_file="LICENSE-BSD-2-CLAUSE",
@@ -102,7 +102,7 @@ PACKAGE_POLICY: Mapping[str, PackageLegalPolicy] = {
             "LICENSE-APACHE-2.0": APACHE_2_0_SHA256,
             "LICENSE-BSD-2-CLAUSE": "cf85d9844ce5b731dc74042dd26339c2a910e1c4063c059059eb2cac0620b08d",
             "NOTICE": "230c99b40b1df0f10bbfbd6b2e9ec2950feadb889b1736c1d259831930de85f8",
-            "THIRD_PARTY.md": "a581741727d3cd8e620a551a9663c31631c8a26e86843ee1b7304a44b1c8cbea",
+            "THIRD_PARTY.md": "b9d5ebed8fd28d742d0c1de6822c5879a65b9bebc93e2f6f319dc61a58385024",
         },
         openjph=OpenJphRequirements(
             licence_file="LICENSE-BSD-2-CLAUSE",
@@ -116,7 +116,7 @@ PACKAGE_POLICY: Mapping[str, PackageLegalPolicy] = {
             "LICENSE-APACHE-2.0": APACHE_2_0_SHA256,
             "LICENSE-OPENJPH-BSD-2-CLAUSE": "cf85d9844ce5b731dc74042dd26339c2a910e1c4063c059059eb2cac0620b08d",
             "NOTICE": "09341dcd301814ca800cbc6d1596ebb95cc4a230d8b84bb9c2a89becbba5cc49",
-            "THIRD_PARTY.md": "3b08ee4efaca58aadd815759abefb8f7943a4b33fdc054d1ab6f407a9320ba75",
+            "THIRD_PARTY.md": "d56203f4d89106f15591256f4681c5873e63543f5e5020038cb8cc029dda3a44",
         },
         openjph=OpenJphRequirements(
             licence_file="LICENSE-OPENJPH-BSD-2-CLAUSE",

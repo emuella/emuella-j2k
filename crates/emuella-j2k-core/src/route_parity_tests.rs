@@ -1425,17 +1425,6 @@ fn htj2k_workspace_entry_points_still_decline_retired_high_precision_greyscale()
             ),
             "{name}"
         );
-        assert!(
-            matches!(
-                decode_htj2k_cleanup_vlc_output_probe_with_workspace(
-                    input,
-                    &options,
-                    &mut Htj2kDecodeWorkspace::new()
-                ),
-                Ok(None)
-            ),
-            "{name}"
-        );
     }
 
     // Neighbours outside the profile keep the rendered-projection refusal. The
@@ -1454,24 +1443,13 @@ fn htj2k_workspace_entry_points_still_decline_retired_high_precision_greyscale()
     assert_eq!(irreversible[cod + 13], 1);
     irreversible[cod + 13] = 0;
     for input in [subsampled, &irreversible] {
-        for refusal in [
-            decode_htj2k_with_workspace(input, &options, &mut Htj2kDecodeWorkspace::new())
-                .map(|_| ()),
-            decode_htj2k_cleanup_vlc_output_probe_with_workspace(
-                input,
-                &options,
-                &mut Htj2kDecodeWorkspace::new(),
-            )
-            .map(|_| ()),
-        ] {
-            assert!(matches!(
-                refusal,
-                Err(J2kError::Unsupported {
-                    feature: UnsupportedFeature::ColorModel,
-                    ref detail,
-                }) if detail.contains("high-bit-depth or signed")
-            ));
-        }
+        assert!(matches!(
+            decode_htj2k_with_workspace(input, &options, &mut Htj2kDecodeWorkspace::new()),
+            Err(J2kError::Unsupported {
+                feature: UnsupportedFeature::ColorModel,
+                ref detail,
+            }) if detail.contains("high-bit-depth or signed")
+        ));
     }
 }
 

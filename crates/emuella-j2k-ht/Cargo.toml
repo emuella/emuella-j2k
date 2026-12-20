@@ -17,6 +17,8 @@ std = [
   "emuella-j2k-accel/std",
   "emuella-j2k-accel/simd",
 ]
+# The HT cleanup audit, for the tests of crates that decode through this one.
+test-support = ["std"]
 
 [dependencies]
 emuella-j2k-accel.workspace = true

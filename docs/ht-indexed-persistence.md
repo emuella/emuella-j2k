@@ -1,6 +1,10 @@
 # Tiled HT depth and durable sparse index calibration
 
-Status: retain 512-pixel tiles and six levels for composed qualification.
+Status: historical. The calibration selected 512-pixel tiles and six levels
+for composed qualification; the `ht_indexed` module it measured has since been
+removed, together with the native HT decode it relied on. Bounded regional
+reads now go through the facade's prepared decoder (`prepare_part1_decode` and
+`execute_prepared_part1_decode`).
 Source baseline: `41a43e388d30a8f495c8262f6e0135dcdb56def4`.
 The implementation identities below bind this provisional observation before
 coordinator checkpointing. This component record does not claim final real-image,
