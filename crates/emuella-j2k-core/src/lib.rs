@@ -10950,10 +10950,11 @@ pub fn decode_into(
 
 /// Full decode into caller-owned buffers, as [`decode_into`] decodes.
 ///
-/// Component requests that decode on the general Part 1 path keep that
-/// path's coefficient planes and scratch in `workspace` for the next call.
-/// Rendered requests and native HTJ2K routes leave it unused. The output
-/// does not depend on what the workspace holds.
+/// Component requests that the general Part 1 path writes straight into
+/// `target` keep that path's coefficient planes and scratch in `workspace`
+/// for the next call. Other requests, rendered requests and those a kept
+/// admission predicate serves among them, leave it unused. The output does
+/// not depend on what the workspace holds.
 pub fn decode_into_with_workspace(
     input: &[u8],
     target: &mut ImageViewMut<'_>,

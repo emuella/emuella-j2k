@@ -46,10 +46,18 @@ class OpenJphRequirements:
 
 
 @dataclass(frozen=True)
+class RemovedOpenJphHistory:
+    """Removed-item history of a package that no longer holds derived source."""
+
+    upstream_sha256: Mapping[str, str]
+
+
+@dataclass(frozen=True)
 class PackageLegalPolicy:
     license_expression: str
     legal_file_sha256: Mapping[str, str]
     openjph: OpenJphRequirements | None = None
+    removed_openjph: RemovedOpenJphHistory | None = None
 
 
 def apache_only_policy() -> PackageLegalPolicy:
@@ -77,21 +85,25 @@ PACKAGE_POLICY: Mapping[str, PackageLegalPolicy] = {
         ),
     ),
     "emuella-j2k-cli": apache_only_policy(),
+    # Approved maintainer decision 35: no file of this package derives from
+    # OpenJPH, so it declares Apache-2.0 alone and keeps only the removed-item
+    # history of `src/openjph_transfer.rs`.
     "emuella-j2k-codestream": PackageLegalPolicy(
-        license_expression=COMBINED,
+        license_expression=APACHE,
         legal_file_sha256={
             "LICENSE-APACHE-2.0": APACHE_2_0_SHA256,
-            "LICENSE-BSD-2-CLAUSE": "d0f04cb1604c54b27e8eac8a13b53f59d3502816ca78da95b0d8281d02519b87",
-            "NOTICE": "2d399a5ffcfa3d50dbba64ececec46e9f43ee1b706e9d2df4e265a37b237fd87",
-            "THIRD_PARTY.md": "1980feea7fb01ef55d44f4baa6c531670f552675caa49a50c38c7e94885872d0",
+            "NOTICE": "7ec8c4e85df4313da9ebf33752fd2c9823fb79f64650c93cd2eeae54b1c895d7",
+            "THIRD_PARTY.md": "13ac5cea54802e25a8daa96d144bbea56659018deb6e6015d708d15429749953",
         },
-        openjph=OpenJphRequirements(
-            licence_file="LICENSE-BSD-2-CLAUSE",
-            required_upstream_paths=(
-                "src/core/coding/ojph_block_decoder32.cpp",
-                "src/core/codestream/ojph_codestream_gen.cpp",
-            ),
-            required_holders=COMMON_OPENJPH_HOLDERS,
+        removed_openjph=RemovedOpenJphHistory(
+            upstream_sha256={
+                "src/core/coding/ojph_block_decoder32.cpp": (
+                    "6cc2ef065143c4fdc2e285010b5ebd51d082be695b7272b1d29af33b412abb49"
+                ),
+                "src/core/codestream/ojph_codestream_gen.cpp": (
+                    "7a0a33d9cc5f9d52404ba4be3104c1c6a4b28d9f7e267e889d58450ba40afeb9"
+                ),
+            },
         ),
     ),
     "emuella-j2k-container": apache_only_policy(),
@@ -172,12 +184,24 @@ def legal_content_errors(
             if stale in lowered:
                 errors.append(f"stale {stale} attribution in {name}")
 
+    third_party = decoded.get("THIRD_PARTY.md", "")
+    expected_commit_record = f"Pinned upstream commit: `{OPENJPH_COMMIT}`"
+    history = policy.removed_openjph
+    if history is not None:
+        if expected_commit_record not in third_party:
+            errors.append("THIRD_PARTY.md omits the removed items' OpenJPH commit")
+        for path, digest in history.upstream_sha256.items():
+            if f"`{path}`" not in third_party:
+                errors.append(f"THIRD_PARTY.md omits removed upstream source path: {path}")
+            if f"`{digest}`" not in third_party:
+                errors.append(f"THIRD_PARTY.md omits removed upstream SHA-256: {path}")
+        if "OpenJPH" in decoded.get("NOTICE", ""):
+            errors.append("NOTICE attributes OpenJPH to a package without derived source")
+
     requirements = policy.openjph
     if requirements is None:
         return errors
 
-    third_party = decoded.get("THIRD_PARTY.md", "")
-    expected_commit_record = f"Pinned upstream commit: `{OPENJPH_COMMIT}`"
     if expected_commit_record not in third_party:
         errors.append("THIRD_PARTY.md omits the pinned OpenJPH commit")
     for path in requirements.required_upstream_paths:

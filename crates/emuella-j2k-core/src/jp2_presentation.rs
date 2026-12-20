@@ -241,10 +241,10 @@ impl Plan {
 }
 
 /// Hand a rendered request that the retired bounded JP2 presentation
-/// admitted to the general presentation, at that route's place in route
-/// order, by refusing it as unsupported on the established routes. Every
-/// caller that tries those routes falls back to the general presentation on
-/// such a refusal.
+/// admitted to the general presentation, by refusing it as unsupported
+/// before the kept admission predicates run, where that presentation ran.
+/// Every caller of those predicates, the full decode and its shape, falls
+/// back to the general presentation on such a refusal of a rendered request.
 pub(crate) fn hand_off_to_general_presentation(
     input: &[u8],
     metadata: &Metadata,

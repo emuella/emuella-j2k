@@ -1443,8 +1443,9 @@ mod native {
     use emuella_j2k_accel::HtCleanupDispatch;
 
     /// Storage the native kernel reuses from set to set. The prepared MagSgn
-    /// backends' de-stuffed copy is not kept: it is released after each set,
-    /// so everything kept here is counted by
+    /// backends' de-stuffed copy is not kept: where a backend makes one, the
+    /// general path allocates it for each set and releases it after that
+    /// set, so everything kept here is counted by
     /// [`NativeCleanupScratch::retained_heap_bytes`].
     #[derive(Debug, Default)]
     pub(super) struct NativeCleanupScratch {
@@ -1610,6 +1611,9 @@ mod native {
         let layout = HtBlockLayout::new(dimensions);
         let required = dimensions.coefficient_count();
         let decoded = if let Some(dispatch) = dispatch {
+            // Fresh prepared MagSgn storage for this set alone, filled only by
+            // a de-stuffing backend; it is dropped with `prepared` and never
+            // handed back for the next set.
             let mut prepared = PreparedHtCleanupBlock::new_for_block_with_magsgn_storage(
                 views,
                 required,

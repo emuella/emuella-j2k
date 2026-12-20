@@ -289,8 +289,11 @@ output and refusal is that pass's. The SigProp and MagRef passes are always
 project-authored, and builds without `std` decode the cleanup pass with the
 project-authored pass alone. Of the native kernel's storage, a worker keeps
 only its copy of the MagSgn prefix between sets, counted by allocation
-capacity with the rest of its code-block storage; the kernel's prepared
-MagSgn storage is freed after each set. A set with a cleanup pass alone
+capacity with the rest of its code-block storage. Where the kernel's backend
+de-stuffs the MagSgn bytes into prepared storage (AVX2 with BMI2, and NEON),
+the general path allocates that storage for each set and frees it after that
+set: it does not carry the storage from one set to the next, although the
+kernel's prepared type can take reused storage. A set with a cleanup pass alone
 skips the sample state that SigProp and MagRef passes refine: the kernel's
 accepted result is converted in place to the doubled magnitudes that the
 project-authored pass writes, `±(2 mu + 1) << (M_b - 1 - S_blk)`, halved

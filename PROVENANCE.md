@@ -34,6 +34,12 @@ Approved maintainer decision 34 removed OpenJPH-derived material that nothing
 used once the native HTJ2K decode routes were retired, including the whole
 `crates/emuella-j2k-codestream/src/openjph_transfer.rs`; `THIRD_PARTY.md`
 records each removed item with its upstream file at the pinned commit.
+Approved maintainer decision 35 then narrowed the `emuella-j2k-codestream`
+package's licence declaration to Apache-2.0, removed its BSD-2-Clause licence
+file and OpenJPH `NOTICE` entry, and moved the upstream input
+`src/core/codestream/ojph_codestream_gen.cpp`, from which no retained file
+derives, to the removed-item history in `THIRD_PARTY.md` with its pinned
+commit and SHA-256.
 
 Standards citations identify the normative authority behind implementation
 decisions without redistributing specification content. Public project
