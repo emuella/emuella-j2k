@@ -39,7 +39,10 @@ package's licence declaration to Apache-2.0, removed its BSD-2-Clause licence
 file and OpenJPH `NOTICE` entry, and moved the upstream input
 `src/core/codestream/ojph_codestream_gen.cpp`, from which no retained file
 derives, to the removed-item history in `THIRD_PARTY.md` with its pinned
-commit and SHA-256.
+commit and SHA-256. The maintainer's decision on emuella-j2k#265 made the same
+move in the `emuella-j2k-python` package's `THIRD_PARTY.md`; that package still
+embeds OpenJPH-derived files, so its licence declaration, BSD-2-Clause licence
+file and `NOTICE` are unchanged.
 
 Standards citations identify the normative authority behind implementation
 decisions without redistributing specification content. Public project
