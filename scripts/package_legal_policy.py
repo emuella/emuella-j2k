@@ -32,10 +32,7 @@ HT_UPSTREAM_PATHS = (
     "src/core/coding/ojph_block_decoder_avx2.cpp",
     "LICENSE",
 )
-PYTHON_UPSTREAM_PATHS = HT_UPSTREAM_PATHS[:-1] + (
-    "src/core/codestream/ojph_codestream_gen.cpp",
-    "LICENSE",
-)
+REMOVED_INPUTS_HEADING = "### Removed upstream inputs"
 
 
 @dataclass(frozen=True)
@@ -47,7 +44,12 @@ class OpenJphRequirements:
 
 @dataclass(frozen=True)
 class RemovedOpenJphHistory:
-    """Removed-item history of a package that no longer holds derived source."""
+    """Upstream inputs from which no source in the package derives any more.
+
+    A package that still holds derived source lists these inputs only under
+    `REMOVED_INPUTS_HEADING`. A package without derived source must not
+    attribute OpenJPH in its `NOTICE`.
+    """
 
     upstream_sha256: Mapping[str, str]
 
@@ -128,12 +130,19 @@ PACKAGE_POLICY: Mapping[str, PackageLegalPolicy] = {
             "LICENSE-APACHE-2.0": APACHE_2_0_SHA256,
             "LICENSE-OPENJPH-BSD-2-CLAUSE": "cf85d9844ce5b731dc74042dd26339c2a910e1c4063c059059eb2cac0620b08d",
             "NOTICE": "09341dcd301814ca800cbc6d1596ebb95cc4a230d8b84bb9c2a89becbba5cc49",
-            "THIRD_PARTY.md": "d56203f4d89106f15591256f4681c5873e63543f5e5020038cb8cc029dda3a44",
+            "THIRD_PARTY.md": "8f006a240e20aad4ea345d967bf21e14dd6c5c1c1e14b50378a90bb64e8e8e54",
         },
         openjph=OpenJphRequirements(
             licence_file="LICENSE-OPENJPH-BSD-2-CLAUSE",
-            required_upstream_paths=PYTHON_UPSTREAM_PATHS,
+            required_upstream_paths=HT_UPSTREAM_PATHS,
             required_holders=EXTENDED_OPENJPH_HOLDERS,
+        ),
+        removed_openjph=RemovedOpenJphHistory(
+            upstream_sha256={
+                "src/core/codestream/ojph_codestream_gen.cpp": (
+                    "7a0a33d9cc5f9d52404ba4be3104c1c6a4b28d9f7e267e889d58450ba40afeb9"
+                ),
+            },
         ),
     ),
     "emuella-j2k-test-support": apache_only_policy(),
@@ -186,6 +195,7 @@ def legal_content_errors(
 
     third_party = decoded.get("THIRD_PARTY.md", "")
     expected_commit_record = f"Pinned upstream commit: `{OPENJPH_COMMIT}`"
+    current_inputs = third_party.partition(REMOVED_INPUTS_HEADING)[0]
     history = policy.removed_openjph
     if history is not None:
         if expected_commit_record not in third_party:
@@ -195,7 +205,11 @@ def legal_content_errors(
                 errors.append(f"THIRD_PARTY.md omits removed upstream source path: {path}")
             if f"`{digest}`" not in third_party:
                 errors.append(f"THIRD_PARTY.md omits removed upstream SHA-256: {path}")
-        if "OpenJPH" in decoded.get("NOTICE", ""):
+            if policy.openjph is not None and f"`{path}`" in current_inputs:
+                errors.append(
+                    f"THIRD_PARTY.md lists a removed upstream input as current: {path}"
+                )
+        if policy.openjph is None and "OpenJPH" in decoded.get("NOTICE", ""):
             errors.append("NOTICE attributes OpenJPH to a package without derived source")
 
     requirements = policy.openjph
@@ -205,7 +219,7 @@ def legal_content_errors(
     if expected_commit_record not in third_party:
         errors.append("THIRD_PARTY.md omits the pinned OpenJPH commit")
     for path in requirements.required_upstream_paths:
-        if f"`{path}`" not in third_party:
+        if f"`{path}`" not in current_inputs:
             errors.append(f"THIRD_PARTY.md omits upstream source path: {path}")
 
     licence = decoded.get(requirements.licence_file, "")

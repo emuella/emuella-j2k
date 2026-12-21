@@ -86,11 +86,41 @@ class PackageLegalPolicyTests(unittest.TestCase):
         replace(
             files,
             "THIRD_PARTY.md",
-            b"src/core/codestream/ojph_codestream_gen.cpp",
-            b"src/core/codestream/removed.cpp",
+            b"src/core/coding/ojph_block_decoder64.cpp",
+            b"src/core/coding/removed.cpp",
         )
         errors = legal_content_errors("emuella-j2k-python", files)
         self.assertTrue(any("omits upstream source path" in error for error in errors))
+
+    def test_python_keeps_removed_input_in_its_history(self) -> None:
+        path = "src/core/codestream/ojph_codestream_gen.cpp"
+        digest = "7a0a33d9cc5f9d52404ba4be3104c1c6a4b28d9f7e267e889d58450ba40afeb9"
+        policy = PACKAGE_POLICY["emuella-j2k-python"]
+        self.assertEqual(policy.license_expression, "Apache-2.0 AND BSD-2-Clause")
+        self.assertNotIn(path, policy.openjph.required_upstream_paths)
+        for old, expected in (
+            (path, f"THIRD_PARTY.md omits removed upstream source path: {path}"),
+            (digest, f"THIRD_PARTY.md omits removed upstream SHA-256: {path}"),
+        ):
+            with self.subTest(removed=old):
+                files = source_legal_files("emuella-j2k-python")
+                replace(files, "THIRD_PARTY.md", old.encode(), b"removed")
+                errors = legal_content_errors("emuella-j2k-python", files)
+                self.assertIn(expected, errors)
+
+    def test_python_removed_input_listed_as_current_is_rejected(self) -> None:
+        path = "src/core/codestream/ojph_codestream_gen.cpp"
+        files = source_legal_files("emuella-j2k-python")
+        replace(
+            files,
+            "THIRD_PARTY.md",
+            b"| `LICENSE` |",
+            f"| `{path}` | since removed |\n| `LICENSE` |".encode(),
+        )
+        errors = legal_content_errors("emuella-j2k-python", files)
+        self.assertIn(
+            f"THIRD_PARTY.md lists a removed upstream input as current: {path}", errors
+        )
 
     def test_codestream_declares_apache_only_and_keeps_its_history(self) -> None:
         policy = PACKAGE_POLICY["emuella-j2k-codestream"]
