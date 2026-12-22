@@ -3462,9 +3462,10 @@ struct ComponentGeometry<'a> {
 /// output needs, where [`window_storage_allowance`] or
 /// [`ComponentGeometry::windows_are_smaller_together`] finds them worth it.
 /// A decode that keeps no storage holds those bands whatever the size of the
-/// plane, where [`window_storage_allowance`] alone finds them worth it and
-/// [`ComponentGeometry::declared_peaks`] prove the windowed synthesis safe:
-/// the slot would synthesise the same window beside its whole plane.
+/// plane, where [`window_storage_allowance`] alone finds them worth it: the
+/// slot would synthesise the same window beside its whole plane. Either
+/// holds them only where [`ComponentGeometry::declared_peaks`] prove the
+/// windowed synthesis safe, so that no refusal depends on the plane's size.
 const LARGE_PLANE_SAMPLES: u64 = 1 << 22;
 
 #[cfg(not(test))]
@@ -3534,6 +3535,22 @@ impl TileLayout {
     fn bands(&self, slot: usize) -> Option<&BandPlane> {
         self.bands.get(slot)?.as_ref()
     }
+
+    /// Why a slot that holds bands cannot synthesise its window from them.
+    /// A tile whose whole planes exceed the decode bound holds bands whatever
+    /// its coefficients, and theirs are too large. Any other slot's
+    /// coefficients were proved small enough before it held bands, so the
+    /// window's own storage could not be reserved.
+    fn window_refusal(&self) -> CodestreamError {
+        if self.one_by_one {
+            tile_planes_unsupported()
+        } else {
+            #[cfg(test)]
+            panic!("bands that may be a whole plane are held only where they suffice");
+            #[cfg(not(test))]
+            CodestreamError::SizeOverflow
+        }
+    }
 }
 
 /// A slot's storage when it holds a rectangle of each band instead of the
@@ -3542,8 +3559,6 @@ impl TileLayout {
 struct BandPlane {
     bands: Vec<BandRect>,
     samples: usize,
-    /// Whether the slot's whole plane may be held instead.
-    expandable: bool,
 }
 
 /// The half-open columns and rows of the whole plane that one band of a
@@ -3701,48 +3716,6 @@ impl BandPlane {
             (within(output.x0, band.x0)?, within(output.y0, band.y0)?),
             (within(output.x1, output.x0)?, within(output.y1, output.y0)?),
         )
-    }
-
-    /// Replace the bands in `plane` by the whole plane of `samples` samples
-    /// at row stride `stride`, zero outside them: the window's output depends
-    /// on no other coefficient. Refused when the tile's whole planes exceed
-    /// the decode bound.
-    fn expand<T: Pooled>(&self, plane: &mut Vec<T>, stride: usize, samples: u64) -> Result<()> {
-        if !self.expandable {
-            return Err(tile_planes_unsupported());
-        }
-        #[cfg(test)]
-        assert!(
-            samples > large_plane_samples(),
-            "a smaller plane's bands are held only where they always suffice"
-        );
-        let samples = usize::try_from(samples).map_err(|_| CodestreamError::SizeOverflow)?;
-        let mut whole = Vec::new();
-        whole
-            .try_reserve_exact(samples)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
-        whole.resize(samples, T::default());
-        for band in &self.bands {
-            let (width, height, storage) = band.extent()?;
-            if width == 0 || height == 0 {
-                continue;
-            }
-            let x = usize::try_from(band.x0).map_err(|_| CodestreamError::SizeOverflow)?;
-            let y = usize::try_from(band.y0).map_err(|_| CodestreamError::SizeOverflow)?;
-            let rows = plane
-                .get(storage)
-                .ok_or(CodestreamError::SizeOverflow)?
-                .chunks_exact(width);
-            for (row, values) in rows.enumerate() {
-                let start = (y + row) * stride + x;
-                whole
-                    .get_mut(start..start + width)
-                    .ok_or(CodestreamError::SizeOverflow)?
-                    .copy_from_slice(values);
-            }
-        }
-        *plane = whole;
-        Ok(())
     }
 }
 
@@ -4424,14 +4397,21 @@ impl ComponentGeometry<'_> {
                 || self.retained_resolution(slot)? == 0
                 || !self.returns_samples(slot)?;
             // What a decode keeps must not change how it synthesises, and so
-            // its work and refusals: only a large plane's slot may exceed the
-            // allowance, or hold bands that whole synthesis could replace.
+            // its work: only a large plane's slot may exceed the allowance.
             let worthwhile = if samples > large_plane_samples() {
                 allowed || together
-            } else if self.reuse.is_some() || !windowed || !allowed {
+            } else {
+                self.reuse.is_none() && allowed
+            };
+            // Nor may the size of a plane change what is refused: a slot whose
+            // coefficients could overflow whole synthesis holds them all for
+            // it, unless its tile's planes are too large to hold.
+            let held_as_bands = if !windowed {
                 false
-            } else if plan.is_none() {
+            } else if !whole_planes_fit {
                 true
+            } else if !worthwhile || plan.is_none() {
+                worthwhile
             } else {
                 if declared.is_none() {
                     declared = Some(self.declared_peaks(siz, contributions)?);
@@ -4445,9 +4425,9 @@ impl ComponentGeometry<'_> {
                     WaveletTransform::Irreversible97 => irreversible_synthesis_fits(peaks),
                 }
             };
-            bands.push(if windowed && (!whole_planes_fit || worthwhile) {
+            bands.push(if held_as_bands {
                 planes[slot] = 0;
-                let held = self.band_plane(slot, plan.as_ref(), whole_planes_fit)?;
+                let held = self.band_plane(slot, plan.as_ref())?;
                 let samples =
                     (held.samples as u64).saturating_add(plan.as_ref().map_or(0, window_storage));
                 if samples > MAX_GENERAL_PART1_WINDOW_SAMPLES {
@@ -4476,13 +4456,10 @@ impl ComponentGeometry<'_> {
     }
 
     /// Bounds, from the headers alone, on the magnitudes that
-    /// [`record_peak`] will record for each slot. A code-block's decoded
-    /// magnitudes, its reconstruction offset included, stay below two to the
-    /// power of its sub-band's bit-planes: the classic decoder codes no
-    /// higher plane, the HT decoder refuses a larger magnitude, and Maxshift
-    /// realignment only lowers them. Where these bounds prove that whole
-    /// synthesis cannot overflow, a slot's window is always synthesised from
-    /// its bands, and no refusal depends on a coefficient outside them.
+    /// [`record_peak`] will record for each slot, from
+    /// [`declared_magnitude`]. Where these bounds prove that whole synthesis
+    /// cannot overflow, a slot's window is always synthesised from its bands,
+    /// and no refusal depends on a coefficient outside them.
     fn declared_peaks(
         &self,
         siz: &SizMarker,
@@ -4498,9 +4475,7 @@ impl ComponentGeometry<'_> {
             if !self.retains(slot, contribution)? {
                 continue;
             }
-            let largest = 1_u32
-                .checked_shl(u32::from(contribution.available_bitplanes))
-                .unwrap_or(u32::MAX);
+            let largest = declared_magnitude(contribution.available_bitplanes, self.shift(slot)?);
             // An unusable step size leaves the band unbounded, and the
             // decode of its code-blocks to report it.
             let scale = match self.style(slot)?.transform {
@@ -4548,12 +4523,10 @@ impl ComponentGeometry<'_> {
     /// The storage of only the coefficients the slot's output needs: in each
     /// band, the region that `plan`, or the output of an unsynthesised
     /// lowest resolution, reads, whatever the code-blocks it lies in.
-    /// `expandable` says whether the tile's whole planes may be held.
     fn band_plane(
         &self,
         slot: usize,
         plan: Option<&transform::WindowSynthesisPlan>,
-        expandable: bool,
     ) -> Result<BandPlane> {
         let mut bands = Vec::new();
         if self.returns_samples(slot)? {
@@ -4603,11 +4576,7 @@ impl ComponentGeometry<'_> {
         }
         #[cfg(test)]
         BAND_PLANES.with(|count| count.set(count.get() + 1));
-        Ok(BandPlane {
-            bands,
-            samples,
-            expandable,
-        })
+        Ok(BandPlane { bands, samples })
     }
 
     /// Samples of the slot's whole coefficient plane.
@@ -5151,6 +5120,9 @@ fn reconstruct_reversible(
                         )?,
                     }
                     if let Some(largest) = largest {
+                        debug_assert!(
+                            largest <= declared_magnitude(contribution.available_bitplanes, shift)
+                        );
                         record_peak(&mut peaks[slot], contribution, largest, 1.0);
                     }
                     work.code_block(contribution);
@@ -5191,14 +5163,14 @@ fn reconstruct_reversible(
                 continue;
             }
             if let Some(bands) = bands {
-                if plans[slot].is_none() {
-                    // The output is a window of the lowest resolution alone,
-                    // which needs no synthesis.
-                    bands.crop_lowest(geometry.output(slot)?, plane)?;
-                    work.whole(&[], geometry.retained_samples(slot)?, transform);
-                    continue;
+                if plans[slot].is_some() {
+                    return Err(layout.window_refusal());
                 }
-                bands.expand(plane, stride, geometry.plane_samples(slot)?)?;
+                // The output is a window of the lowest resolution alone, which
+                // needs no synthesis.
+                bands.crop_lowest(geometry.output(slot)?, plane)?;
+                work.whole(&[], geometry.retained_samples(slot)?, transform);
+                continue;
             }
             let wide = geometry.wide(siz, slot)?;
             let levels = geometry.levels(slot)?;
@@ -5386,6 +5358,10 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                         &workspace.coefficient_scratch,
                         |coefficient| T::scaled(coefficient, scale),
                     )?;
+                    // In half steps.
+                    debug_assert!(
+                        largest / 2 <= declared_magnitude(contribution.available_bitplanes, shift)
+                    );
                     record_peak(&mut peaks[slot], contribution, largest, scale.magnitude());
                     work.code_block(contribution);
                     Ok(())
@@ -5415,14 +5391,14 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                 continue;
             }
             if let Some(bands) = bands {
-                if plans[slot].is_none() {
-                    // The output is a window of the lowest resolution alone,
-                    // which needs no synthesis.
-                    bands.crop_lowest(geometry.output(slot)?, plane)?;
-                    work.whole(&[], geometry.retained_samples(slot)?, transform);
-                    continue;
+                if plans[slot].is_some() {
+                    return Err(layout.window_refusal());
                 }
-                bands.expand(plane, stride, geometry.plane_samples(slot)?)?;
+                // The output is a window of the lowest resolution alone, which
+                // needs no synthesis.
+                bands.crop_lowest(geometry.output(slot)?, plane)?;
+                work.whole(&[], geometry.retained_samples(slot)?, transform);
+                continue;
             }
             let levels = geometry.levels(slot)?;
             for &(width, height, odd_x, odd_y) in &levels {
@@ -5555,6 +5531,21 @@ fn largest_magnitude(contribution: &PacketCodeBlockContribution, coefficients: &
         .map(|coefficient| coefficient.unsigned_abs())
         .max()
         .unwrap_or(0)
+}
+
+/// The bound, in quantiser steps, that the headers alone give the magnitudes
+/// of a code-block of `coded` bit-planes, decoded and, with a Maxshift value
+/// of `shift`, realigned.
+/// Decoded magnitudes, the reconstruction offset included, stay below two to
+/// the power of the sub-band's bit-planes: the classic decoder codes no higher
+/// plane, and the HT decoder refuses a larger magnitude. Realignment (H.1)
+/// leaves a coefficient below `2^shift` as it is and divides any other by
+/// `2^shift`.
+fn declared_magnitude(coded: u8, shift: Option<u8>) -> u32 {
+    let planes = shift.map_or(coded, |shift| {
+        coded.min(shift.max(coded.saturating_sub(shift)))
+    });
+    1_u32.checked_shl(u32::from(planes)).unwrap_or(u32::MAX)
 }
 
 /// Record `largest`, the largest magnitude of a placed code-block, whose
@@ -9535,45 +9526,113 @@ mod tests {
 
     /// A windowed decode refuses an overflow of whole synthesis by any
     /// coefficient of the code-blocks it decodes, those outside its window's
-    /// bands included, whether or not it keeps its storage. The bit-planes
-    /// that images of up to 16 bits declare prove that none can, so their
-    /// windows hold bands.
+    /// bands included, whatever the size of its plane (emuella-j2k#271) and
+    /// whether or not it keeps its storage. The bit-planes that images of up
+    /// to 16 bits declare prove that none can, so their windows hold bands.
     #[test]
-    fn small_planes_hold_bands_only_where_no_coefficient_can_overflow() {
+    fn windows_hold_bands_only_where_no_coefficient_can_overflow() {
         let request = GeneralPart1Request {
             region: Some(ReferenceGridRect::new(4, 4, 8, 8).unwrap()),
             ..GeneralPart1Request::default()
         };
-        for ht in [false, true] {
-            let mut spec = SyntheticSpec::new(64, 64);
-            spec.code_block_exponents = (6, 6);
-            spec.code_block_style = if ht { 0x40 } else { 0 };
-            for levels in 1..=3 {
-                spec.decomposition_levels = levels;
-                spec.oversized_band_corners = Some((1 << 30) - 1);
-                let bytes = encode(&spec, &components(&spec, &[(8, false)]));
-                let mut held = 0;
-                for storage in [None, Some(&GeneralPart1Storage::default())] {
-                    held += held_bands(|| {
-                        let error = decode_with_storage(&bytes, request, storage).unwrap_err();
-                        assert!(
-                            alloc::format!("{error}").contains("5-3 synthesis overflowed"),
-                            "{levels} {ht}: {error:?}"
-                        );
-                    });
+        // Planes up to the size that decodes keeping their storage hold
+        // whole, and larger ones.
+        for large in [false, true] {
+            let count = |run: &mut dyn FnMut()| {
+                if large {
+                    band_planes(run)
+                } else {
+                    held_bands(run)
                 }
-                assert_eq!(held, 0, "{levels} {ht}");
-            }
-            spec.oversized_band_corners = None;
-            for irreversible in [false, true] {
-                spec.irreversible = irreversible;
-                for (levels, bits) in [(1, 8), (5, 8), (5, 16)] {
+            };
+            for ht in [false, true] {
+                let mut spec = SyntheticSpec::new(64, 64);
+                spec.code_block_exponents = (6, 6);
+                spec.code_block_style = if ht { 0x40 } else { 0 };
+                for levels in 1..=3 {
                     spec.decomposition_levels = levels;
-                    let bytes = encode(&spec, &components(&spec, &[(bits, false)]));
-                    let held = held_bands(|| {
-                        decode_request(&bytes, request).unwrap();
-                    });
-                    assert_eq!(held, 1, "{levels} {bits} {ht} {irreversible}");
+                    spec.oversized_band_corners = Some((1 << 30) - 1);
+                    let bytes = encode(&spec, &components(&spec, &[(8, false)]));
+                    for storage in [None, Some(&GeneralPart1Storage::default())] {
+                        let held = count(&mut || {
+                            let error = decode_with_storage(&bytes, request, storage).unwrap_err();
+                            assert!(
+                                alloc::format!("{error}").contains("5-3 synthesis overflowed"),
+                                "{large} {levels} {ht}: {error:?}"
+                            );
+                        });
+                        assert_eq!(held, 0, "{large} {levels} {ht}");
+                    }
+                }
+                spec.oversized_band_corners = None;
+                for irreversible in [false, true] {
+                    spec.irreversible = irreversible;
+                    for (levels, bits) in [(1, 8), (5, 8), (5, 16)] {
+                        spec.decomposition_levels = levels;
+                        let bytes = encode(&spec, &components(&spec, &[(bits, false)]));
+                        for (storage, expected) in [
+                            (None, 1),
+                            (Some(&GeneralPart1Storage::default()), usize::from(large)),
+                        ] {
+                            let held = count(&mut || {
+                                decode_with_storage(&bytes, request, storage).unwrap();
+                            });
+                            let context =
+                                alloc::format!("{large} {levels} {bits} {ht} {irreversible}");
+                            assert_eq!(held, expected, "{context}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A Maxshift value adds its shift to the bit-planes of every code-block,
+    /// more than prove whole synthesis safe, but realignment leaves no
+    /// magnitude that needs them. The windows of such images hold bands.
+    #[test]
+    fn windows_of_maxshift_images_hold_bands() {
+        let region = ReferenceGridRect::new(20, 24, 40, 36).unwrap();
+        let mut spec = SyntheticSpec::new(128, 128);
+        spec.decomposition_levels = 5;
+        spec.rois = vec![roi(None, 0, 14)];
+        let bytes = encode(&spec, &components(&spec, &[(12, false)]));
+        let siz = parse(&bytes).unwrap().siz;
+        let whole = decode_request(&bytes, GeneralPart1Request::default()).unwrap();
+        let request = GeneralPart1Request {
+            region: Some(region),
+            ..GeneralPart1Request::default()
+        };
+        for large in [false, true] {
+            let mut part = None;
+            let run = || part = Some(decode_request(&bytes, request).unwrap());
+            let held = if large {
+                band_planes(run)
+            } else {
+                held_bands(run)
+            };
+            assert_eq!(held, 1, "{large}");
+            assert_eq!(part.unwrap(), crop(&siz, &whole, &[0], region, 0));
+        }
+    }
+
+    /// The bound that the headers give a realigned magnitude holds at both
+    /// sides of the shift: the largest background coefficient keeps its
+    /// value, and the largest coefficient of the region of interest is
+    /// divided.
+    #[test]
+    fn declared_magnitudes_bound_every_realigned_coefficient() {
+        for coded in 1..=30_u8 {
+            assert_eq!(declared_magnitude(coded, None), 1 << coded);
+            for shift in 0..=coded {
+                let bound = declared_magnitude(coded, Some(shift));
+                for magnitude in [(1_u32 << coded) - 1, (1 << shift) - 1, 1 << shift] {
+                    let magnitude = magnitude.min((1 << coded) - 1);
+                    let mut coefficients = [magnitude as i32, -(magnitude as i32)];
+                    realign_bounded_maxshift_coefficients(&mut coefficients, shift).unwrap();
+                    for coefficient in coefficients {
+                        assert!(coefficient.unsigned_abs() < bound, "{coded} {shift}");
+                    }
                 }
             }
         }
