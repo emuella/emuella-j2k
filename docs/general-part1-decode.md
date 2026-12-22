@@ -416,11 +416,21 @@ naming `plane.sample_format` when a selected component differs.
   one up to 512 Ki samples per thread, unless the tile-components hold bands
   in place of their planes and need less than those planes in all.
 - A windowed tile-component holds, in place of its whole plane, only the
-  rectangle of each band that the window's output depends on, when its plane
-  is above 4 Mi samples or the whole planes of its tile exceed 256 Mi
-  samples. In the second case the whole plane is never held: a decode that
-  can only synthesise whole, such as that of a reversible component above
-  16 bits, is refused.
+  rectangle of each band that the window's output depends on, when the decode
+  keeps no storage for later requests, when its plane is above 4 Mi samples,
+  or when the whole planes of its tile exceed 256 Mi samples. A decode with a
+  `SourceDecoder` or a `GeneralPart1Storage` keeps its storage, and holds
+  whole planes up to 4 Mi samples for later windows to reuse. A decode that
+  keeps none holds the bands of a smaller plane only where the window's
+  synthesis, below, would fit beside that plane, and where the bit-planes and
+  step sizes that the headers declare prove that no coefficient can overflow
+  whole synthesis, as those of images of up to 16 bits ordinarily do. So
+  what is kept changes neither the synthesis, the work counted nor a refusal.
+  Above 4 Mi samples, a tile-component whose coefficients turn out too large
+  for a windowed synthesis holds its bands beside its whole plane while it
+  copies them there. Above 256 Mi samples the
+  whole plane is never held: a decode that can only synthesise whole, such as
+  that of a reversible component above 16 bits, is refused.
 - Those rectangles follow the window, not the code-blocks they lie in. In a
   tile whose whole planes exceed 256 Mi samples, one component after another
   holds them with its windowed synthesis and then only its output. A compact
