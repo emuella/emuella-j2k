@@ -3167,7 +3167,7 @@ fn decode_tile(
                     || (style.transform == WaveletTransform::Irreversible97
                         && component.bits_per_sample > MAX_NARROW_PRECISION))
             })?;
-    let layout = geometry.layout(siz, wide_irreversible)?;
+    let layout = geometry.layout(siz, wide_irreversible, &plan.contributions)?;
     let mut work = GeneralPart1Work::default();
     // The tile thread's synthesis storage, kept from one tile-component to
     // the next.
@@ -3462,8 +3462,9 @@ struct ComponentGeometry<'a> {
 /// output needs, where [`window_storage_allowance`] or
 /// [`ComponentGeometry::windows_are_smaller_together`] finds them worth it.
 /// A decode that keeps no storage holds those bands whatever the size of the
-/// plane, where [`window_storage_allowance`] alone finds them worth it: the
-/// slot would synthesise the same window beside its whole plane.
+/// plane, where [`window_storage_allowance`] alone finds them worth it and
+/// [`ComponentGeometry::declared_peaks`] prove the windowed synthesis safe:
+/// the slot would synthesise the same window beside its whole plane.
 const LARGE_PLANE_SAMPLES: u64 = 1 << 22;
 
 #[cfg(not(test))]
@@ -3710,6 +3711,11 @@ impl BandPlane {
         if !self.expandable {
             return Err(tile_planes_unsupported());
         }
+        #[cfg(test)]
+        assert!(
+            samples > large_plane_samples(),
+            "a smaller plane's bands are held only where they always suffice"
+        );
         let samples = usize::try_from(samples).map_err(|_| CodestreamError::SizeOverflow)?;
         let mut whole = Vec::new();
         whole
@@ -4370,7 +4376,12 @@ impl ComponentGeometry<'_> {
     /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`] samples of whole
     /// planes, or more than [`MAX_GENERAL_PART1_WINDOW_SAMPLES`] for the
     /// window of one slot: the request is refused.
-    fn layout(&self, siz: &SizMarker, wide_irreversible: bool) -> Result<TileLayout> {
+    fn layout(
+        &self,
+        siz: &SizMarker,
+        wide_irreversible: bool,
+        contributions: &[PacketCodeBlockContribution],
+    ) -> Result<TileLayout> {
         let plans = self.window_plans(|slot| {
             Ok(match self.style(slot)?.transform {
                 // Components above 16 bits synthesise whole: their checked
@@ -4397,6 +4408,8 @@ impl ComponentGeometry<'_> {
         };
         let whole_planes_fit = weighted(&planes)? <= MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES;
         let together = self.windows_are_smaller_together(&plans, &planes)?;
+        // Found for the first slot that asks.
+        let mut declared = None;
         let mut bands = Vec::new();
         bands
             .try_reserve_exact(self.decode_set.len())
@@ -4407,16 +4420,31 @@ impl ComponentGeometry<'_> {
                 usize::try_from(samples)
                     .is_ok_and(|samples| window_storage(plan) <= window_storage_allowance(samples))
             });
-            // What a decode keeps must not change how it synthesises, and so
-            // its work: only a large plane's slot may exceed the allowance.
-            let worthwhile = if samples > large_plane_samples() {
-                allowed || together
-            } else {
-                allowed && self.reuse.is_none()
-            };
             let windowed = plan.is_some()
                 || self.retained_resolution(slot)? == 0
                 || !self.returns_samples(slot)?;
+            // What a decode keeps must not change how it synthesises, and so
+            // its work and refusals: only a large plane's slot may exceed the
+            // allowance, or hold bands that whole synthesis could replace.
+            let worthwhile = if samples > large_plane_samples() {
+                allowed || together
+            } else if self.reuse.is_some() || !windowed || !allowed {
+                false
+            } else if plan.is_none() {
+                true
+            } else {
+                if declared.is_none() {
+                    declared = Some(self.declared_peaks(siz, contributions)?);
+                }
+                let peaks = declared
+                    .as_ref()
+                    .and_then(|peaks| peaks.get(slot))
+                    .ok_or(CodestreamError::SizeOverflow)?;
+                match self.style(slot)?.transform {
+                    WaveletTransform::Reversible53 => reversible_synthesis_fits(peaks),
+                    WaveletTransform::Irreversible97 => irreversible_synthesis_fits(peaks),
+                }
+            };
             bands.push(if windowed && (!whole_planes_fit || worthwhile) {
                 planes[slot] = 0;
                 let held = self.band_plane(slot, plan.as_ref(), whole_planes_fit)?;
@@ -4445,6 +4473,45 @@ impl ComponentGeometry<'_> {
             bands,
             one_by_one: !whole_planes_fit,
         })
+    }
+
+    /// Bounds, from the headers alone, on the magnitudes that
+    /// [`record_peak`] will record for each slot. A code-block's decoded
+    /// magnitudes, its reconstruction offset included, stay below two to the
+    /// power of its sub-band's bit-planes: the classic decoder codes no
+    /// higher plane, the HT decoder refuses a larger magnitude, and Maxshift
+    /// realignment only lowers them. Where these bounds prove that whole
+    /// synthesis cannot overflow, a slot's window is always synthesised from
+    /// its bands, and no refusal depends on a coefficient outside them.
+    fn declared_peaks(
+        &self,
+        siz: &SizMarker,
+        contributions: &[PacketCodeBlockContribution],
+    ) -> Result<BandPeaks> {
+        let mut peaks = band_peaks(self.decode_set.len(), |slot| {
+            Ok(usize::from(self.retained_resolution(slot)?) + 1)
+        })?;
+        for contribution in contributions {
+            let Ok(slot) = self.decode_set.binary_search(&contribution.component_index) else {
+                continue;
+            };
+            if !self.retains(slot, contribution)? {
+                continue;
+            }
+            let largest = 1_u32
+                .checked_shl(u32::from(contribution.available_bitplanes))
+                .unwrap_or(u32::MAX);
+            // An unusable step size leaves the band unbounded, and the
+            // decode of its code-blocks to report it.
+            let scale = match self.style(slot)?.transform {
+                WaveletTransform::Reversible53 => 1.0,
+                WaveletTransform::Irreversible97 => {
+                    band_step_size::<f32>(siz, contribution).map_or(f64::INFINITY, f64::from)
+                }
+            };
+            record_peak(&mut peaks[slot], contribution, largest, scale);
+        }
+        Ok(peaks)
     }
 
     /// Whether the slots with a window plan and a plane above
@@ -5286,26 +5353,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                 if !geometry.retains(slot, contribution)? {
                     return Ok(());
                 }
-                let component = siz
-                    .components
-                    .get(usize::from(contribution.component_index))
-                    .ok_or(CodestreamError::SizeOverflow)?;
-                let step = contribution.irreversible_quantization_step.ok_or_else(|| {
-                    invalid(
-                        None,
-                        Some(Marker::Qcd),
-                        "the irreversible transform requires a scalar quantisation step \
-                     for every sub-band",
-                    )
-                })?;
-                let gain = match contribution.subband {
-                    PacketSubbandKind::LowLow => 0,
-                    PacketSubbandKind::HighLow | PacketSubbandKind::LowHigh => 1,
-                    PacketSubbandKind::HighHigh => 2,
-                };
-                let delta = T::delta(step, component.bits_per_sample, gain).map_err(|_| {
-                    invalid(None, Some(Marker::Qcd), "quantisation step is out of range")
-                })?;
+                let delta = band_step_size::<T>(siz, contribution)?;
                 geometry.stop.check()?;
                 geometry.check_decided(index)?;
                 let shift = geometry.shift(slot)?;
@@ -5445,6 +5493,32 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
         Ok(())
     })?;
     Ok(planes)
+}
+
+/// The E-3 step size of the irreversible sub-band `contribution` lies in.
+fn band_step_size<T: IrreversibleSample>(
+    siz: &SizMarker,
+    contribution: &PacketCodeBlockContribution,
+) -> Result<T> {
+    let component = siz
+        .components
+        .get(usize::from(contribution.component_index))
+        .ok_or(CodestreamError::SizeOverflow)?;
+    let step = contribution.irreversible_quantization_step.ok_or_else(|| {
+        invalid(
+            None,
+            Some(Marker::Qcd),
+            "the irreversible transform requires a scalar quantisation step \
+                     for every sub-band",
+        )
+    })?;
+    let gain = match contribution.subband {
+        PacketSubbandKind::LowLow => 0,
+        PacketSubbandKind::HighLow | PacketSubbandKind::LowHigh => 1,
+        PacketSubbandKind::HighHigh => 2,
+    };
+    T::delta(step, component.bits_per_sample, gain)
+        .map_err(|_| invalid(None, Some(Marker::Qcd), "quantisation step is out of range"))
 }
 
 /// Per slot, the largest magnitude of the coefficients placed in each band,
@@ -9455,6 +9529,52 @@ mod tests {
                 let context = alloc::format!("{count} {region:?} {discard_levels}, {irreversible}");
                 assert_eq!((held, kept_held), (expected, 0), "{context}");
                 assert!(once == kept, "{context}");
+            }
+        }
+    }
+
+    /// A windowed decode refuses an overflow of whole synthesis by any
+    /// coefficient of the code-blocks it decodes, those outside its window's
+    /// bands included, whether or not it keeps its storage. The bit-planes
+    /// that images of up to 16 bits declare prove that none can, so their
+    /// windows hold bands.
+    #[test]
+    fn small_planes_hold_bands_only_where_no_coefficient_can_overflow() {
+        let request = GeneralPart1Request {
+            region: Some(ReferenceGridRect::new(4, 4, 8, 8).unwrap()),
+            ..GeneralPart1Request::default()
+        };
+        for ht in [false, true] {
+            let mut spec = SyntheticSpec::new(64, 64);
+            spec.code_block_exponents = (6, 6);
+            spec.code_block_style = if ht { 0x40 } else { 0 };
+            for levels in 1..=3 {
+                spec.decomposition_levels = levels;
+                spec.oversized_band_corners = Some((1 << 30) - 1);
+                let bytes = encode(&spec, &components(&spec, &[(8, false)]));
+                let mut held = 0;
+                for storage in [None, Some(&GeneralPart1Storage::default())] {
+                    held += held_bands(|| {
+                        let error = decode_with_storage(&bytes, request, storage).unwrap_err();
+                        assert!(
+                            alloc::format!("{error}").contains("5-3 synthesis overflowed"),
+                            "{levels} {ht}: {error:?}"
+                        );
+                    });
+                }
+                assert_eq!(held, 0, "{levels} {ht}");
+            }
+            spec.oversized_band_corners = None;
+            for irreversible in [false, true] {
+                spec.irreversible = irreversible;
+                for (levels, bits) in [(1, 8), (5, 8), (5, 16)] {
+                    spec.decomposition_levels = levels;
+                    let bytes = encode(&spec, &components(&spec, &[(bits, false)]));
+                    let held = held_bands(|| {
+                        decode_request(&bytes, request).unwrap();
+                    });
+                    assert_eq!(held, 1, "{levels} {bits} {ht} {irreversible}");
+                }
             }
         }
     }

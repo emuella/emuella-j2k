@@ -254,6 +254,10 @@ pub struct SyntheticSpec {
     /// contributions decides its coding method (ISO/IEC 15444-15 clause
     /// B.3). The serial must name a classic code-block that codes passes.
     pub undecided_mixed_block: Option<usize>,
+    /// Replace the coefficients in the bottom-right corner of every
+    /// reversible sub-band, an eighth of its width and height, by this value,
+    /// however little the image's precision admits it.
+    pub oversized_band_corners: Option<i32>,
 }
 
 impl SyntheticSpec {
@@ -295,6 +299,7 @@ impl SyntheticSpec {
             part15_population: 0,
             mixed_classic_blocks: false,
             undecided_mixed_block: None,
+            oversized_band_corners: None,
         }
     }
 
@@ -1125,7 +1130,18 @@ fn tile_bands(
             if coding.irreversible {
                 TileComponentBands::Irreversible(forward_dwt(real, *rect, levels, analyse_9_7))
             } else {
-                TileComponentBands::Reversible(forward_dwt(plane, *rect, levels, analyse_5_3))
+                let mut bands = forward_dwt(plane, *rect, levels, analyse_5_3);
+                if let Some(value) = tile.oversized_band_corners {
+                    for band in &mut bands {
+                        let (width, height) = (band.rect.width(), band.rect.height());
+                        for (index, coefficient) in (0_u64..).zip(&mut band.data) {
+                            if index % width * 8 >= width * 7 && index / width * 8 >= height * 7 {
+                                *coefficient = value;
+                            }
+                        }
+                    }
+                }
+                TileComponentBands::Reversible(bands)
             }
         })
         .collect()

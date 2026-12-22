@@ -422,10 +422,13 @@ naming `plane.sample_format` when a selected component differs.
   `SourceDecoder` or a `GeneralPart1Storage` keeps its storage, and holds
   whole planes up to 4 Mi samples for later windows to reuse. A decode that
   keeps none holds the bands of a smaller plane only where the window's
-  synthesis, below, would fit beside that plane, so what is kept changes
-  neither the synthesis nor the work counted. A tile-component whose
-  coefficients turn out too large for a windowed synthesis holds its bands
-  beside its whole plane while it copies them there. Above 256 Mi samples the
+  synthesis, below, would fit beside that plane, and where the bit-planes and
+  step sizes that the headers declare prove that no coefficient can overflow
+  whole synthesis, as those of images of up to 16 bits ordinarily do. So
+  what is kept changes neither the synthesis, the work counted nor a refusal.
+  Above 4 Mi samples, a tile-component whose coefficients turn out too large
+  for a windowed synthesis holds its bands beside its whole plane while it
+  copies them there. Above 256 Mi samples the
   whole plane is never held: a decode that can only synthesise whole, such as
   that of a reversible component above 16 bits, is refused.
 - Those rectangles follow the window, not the code-blocks they lie in. In a
