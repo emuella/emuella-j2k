@@ -3456,10 +3456,14 @@ struct ComponentGeometry<'a> {
 }
 
 /// The largest whole coefficient plane, in samples, that a windowed slot
-/// holds when the whole planes of its tile fit the decode bound: those of a
-/// 2048 by 2048 tile-component. A slot with a larger plane holds only the
-/// bands its output needs, where [`window_storage_allowance`] or
+/// holds when its decode keeps its storage for later requests and the whole
+/// planes of its tile fit the decode bound: those of a 2048 by 2048
+/// tile-component. A slot with a larger plane holds only the bands its
+/// output needs, where [`window_storage_allowance`] or
 /// [`ComponentGeometry::windows_are_smaller_together`] finds them worth it.
+/// A decode that keeps no storage holds those bands whatever the size of the
+/// plane, where [`window_storage_allowance`] alone finds them worth it: the
+/// slot would synthesise the same window beside its whole plane.
 const LARGE_PLANE_SAMPLES: u64 = 1 << 22;
 
 #[cfg(not(test))]
@@ -4399,38 +4403,39 @@ impl ComponentGeometry<'_> {
             .map_err(|_| CodestreamError::SizeOverflow)?;
         for (slot, plan) in plans.iter().enumerate() {
             let samples = planes[slot];
-            let worthwhile = plan.as_ref().is_none_or(|plan| {
-                together
-                    || usize::try_from(samples).is_ok_and(|samples| {
-                        window_storage(plan) <= window_storage_allowance(samples)
-                    })
+            let allowed = plan.as_ref().is_none_or(|plan| {
+                usize::try_from(samples)
+                    .is_ok_and(|samples| window_storage(plan) <= window_storage_allowance(samples))
             });
+            // What a decode keeps must not change how it synthesises, and so
+            // its work: only a large plane's slot may exceed the allowance.
+            let worthwhile = if samples > large_plane_samples() {
+                allowed || together
+            } else {
+                allowed && self.reuse.is_none()
+            };
             let windowed = plan.is_some()
                 || self.retained_resolution(slot)? == 0
                 || !self.returns_samples(slot)?;
-            bands.push(
-                if windowed
-                    && (!whole_planes_fit || (samples > large_plane_samples() && worthwhile))
-                {
-                    planes[slot] = 0;
-                    let held = self.band_plane(slot, plan.as_ref(), whole_planes_fit)?;
-                    let samples = (held.samples as u64)
-                        .saturating_add(plan.as_ref().map_or(0, window_storage));
-                    if samples > MAX_GENERAL_PART1_WINDOW_SAMPLES {
-                        return Err(general_unsupported(
-                            Some(Marker::Siz),
-                            UnsupportedConstruct::PacketDecode,
-                            "the general Part 1 path synthesises a window of a tile-component \
+            bands.push(if windowed && (!whole_planes_fit || worthwhile) {
+                planes[slot] = 0;
+                let held = self.band_plane(slot, plan.as_ref(), whole_planes_fit)?;
+                let samples =
+                    (held.samples as u64).saturating_add(plan.as_ref().map_or(0, window_storage));
+                if samples > MAX_GENERAL_PART1_WINDOW_SAMPLES {
+                    return Err(general_unsupported(
+                        Some(Marker::Siz),
+                        UnsupportedConstruct::PacketDecode,
+                        "the general Part 1 path synthesises a window of a tile-component \
                              within 8 Gi samples",
-                        ));
-                    }
-                    #[cfg(test)]
-                    WINDOW_SAMPLES.with(|most| most.set(most.get().max(samples)));
-                    Some(held)
-                } else {
-                    None
-                },
-            );
+                    ));
+                }
+                #[cfg(test)]
+                WINDOW_SAMPLES.with(|most| most.set(most.get().max(samples)));
+                Some(held)
+            } else {
+                None
+            });
         }
         if weighted(&planes)? > MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES {
             return Err(tile_planes_unsupported());
@@ -8614,6 +8619,36 @@ mod tests {
         assert!(plan_general_part1_codestream(&no_transform, &parsed).is_ok());
     }
 
+    std::thread_local! {
+        /// Whether [`decode_request`] gives its decodes a storage to keep.
+        static KEEP_STORAGE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+
+    /// Decode `request` on one thread, keeping its storage in `storage` if
+    /// it names one, and return its work too.
+    fn decode_with_storage(
+        bytes: &[u8],
+        request: GeneralPart1Request<'_>,
+        storage: Option<&GeneralPart1Storage>,
+    ) -> Result<(DecodedImage, GeneralPart1Work)> {
+        let parsed = parse(bytes).unwrap();
+        let admission = plan_general_part1_codestream(bytes, &parsed).unwrap();
+        let control = GeneralPart1Control {
+            storage,
+            ..GeneralPart1Control::default().with_threads(1)
+        };
+        decode_admitted_controlled(
+            bytes,
+            &parsed,
+            &admission.tiles,
+            request,
+            TilePayloads::Input,
+            control,
+            None,
+        )
+        .map(|decoded| decoded.expect("nothing stops this decode"))
+    }
+
     /// Decode `bytes` as `request` asks, through one admission. A decode
     /// that succeeds must read exactly the tiles, in order, that
     /// [`general_part1_request_tiles`] names for the request.
@@ -8621,7 +8656,12 @@ mod tests {
         let parsed = parse(bytes).unwrap();
         let admission = plan_general_part1_codestream(bytes, &parsed).unwrap();
         DECODED_TILE_INDICES.with(|indices| indices.borrow_mut().clear());
-        let decoded = decode_general_part1_request(bytes, &parsed, &admission, request);
+        let decoded = if KEEP_STORAGE.with(core::cell::Cell::get) {
+            decode_with_storage(bytes, request, Some(&GeneralPart1Storage::default()))
+                .map(|(image, _)| image)
+        } else {
+            decode_general_part1_request(bytes, &parsed, &admission, request)
+        };
         if decoded.is_ok() {
             let read = DECODED_TILE_INDICES.with(|indices| indices.take());
             let named: Vec<u16> = general_part1_request_tiles(bytes, &parsed, &admission, request)
@@ -9284,24 +9324,33 @@ mod tests {
         }
     }
 
-    /// Run `run` with windowed slots holding bands instead of whole planes
-    /// whatever their size, and return how many did.
-    fn band_planes(run: impl FnOnce()) -> usize {
+    /// Run `run` and return how many slots held bands instead of whole
+    /// planes.
+    fn held_bands(run: impl FnOnce()) -> usize {
         BAND_PLANES.with(|count| count.set(0));
-        LARGE_PLANE.with(|samples| samples.set(0));
         run();
-        LARGE_PLANE.with(|samples| samples.set(LARGE_PLANE_SAMPLES));
         BAND_PLANES.with(core::cell::Cell::get)
     }
 
-    /// The region tests of this module hold when tiles hold the bands that
-    /// their windows need, as tiles with planes above 4 Mi samples do:
-    /// across tile grids, origins, subsampling, reductions to the lowest
+    /// [`held_bands`] with every plane as large as those that hold bands
+    /// whatever the decode keeps.
+    fn band_planes(run: impl FnOnce()) -> usize {
+        LARGE_PLANE.with(|samples| samples.set(0));
+        let held = held_bands(run);
+        LARGE_PLANE.with(|samples| samples.set(LARGE_PLANE_SAMPLES));
+        held
+    }
+
+    /// The region tests of this module hold however their tiles hold the
+    /// coefficients that their windows need: as bands, as decodes that keep
+    /// no storage and tiles with planes above 4 Mi samples do, and as the
+    /// smaller whole planes of decodes that keep their storage. They cover
+    /// tile grids, origins, subsampling, reductions to the lowest
     /// resolution, both transforms with and without their component
     /// transform, and samples whose windowed synthesis falls back to the
     /// whole plane.
     #[test]
-    fn regions_decoded_into_bands_equal_crops_of_the_whole_decode() {
+    fn regions_decoded_into_bands_or_planes_equal_crops_of_the_whole_decode() {
         for test in [
             regions_equal_crops_of_the_whole_decode_across_tile_grids_and_origins,
             regions_equal_crops_with_component_transforms_layers_and_domains,
@@ -9309,7 +9358,12 @@ mod tests {
             windowed_synthesis_stays_whole_where_it_has_no_exact_form,
             culled_regions_of_extreme_16_bit_reversible_components_equal_crops,
         ] {
+            assert!(held_bands(test) > 0);
             assert!(band_planes(test) > 0);
+            KEEP_STORAGE.with(|keep| keep.set(true));
+            let kept = held_bands(test);
+            KEEP_STORAGE.with(|keep| keep.set(false));
+            assert_eq!(kept, 0);
         }
         // Whole tiles never hold bands.
         let spec = base();
@@ -9358,6 +9412,49 @@ mod tests {
                     part.unwrap() == crop(&siz, &whole, &selected, region, 0),
                     "{context}"
                 );
+            }
+        }
+    }
+
+    /// A decode that keeps no storage holds bands in place of planes of any
+    /// size (emuella-j2k#256), and one that keeps its storage holds the
+    /// planes. Both synthesise the same slots windowed, and return the same
+    /// samples and work: the three components whose windows are smaller only
+    /// together stay whole in both.
+    #[test]
+    fn decodes_that_keep_no_storage_hold_the_bands_of_small_planes() {
+        let mut spec = SyntheticSpec::new(1024, 1024);
+        spec.decomposition_levels = 3;
+        spec.code_block_exponents = (6, 6);
+        let small = ReferenceGridRect::new(192, 192, 832, 832).unwrap();
+        let large = ReferenceGridRect::new(301, 270, 781, 750).unwrap();
+        for irreversible in [false, true] {
+            spec.irreversible = irreversible;
+            for (count, region, discard_levels, expected) in [
+                (1, small, 1, 1),
+                (3, small, 1, 3),
+                (1, small, 3, 1),
+                (1, large, 0, 0),
+                (3, large, 0, 0),
+            ] {
+                let bytes = encode(&spec, &components(&spec, &vec![(8, false); count]));
+                let request = GeneralPart1Request {
+                    region: Some(region),
+                    discard_levels,
+                    ..GeneralPart1Request::default()
+                };
+                let decode = |storage: Option<&GeneralPart1Storage>| {
+                    let mut decoded = None;
+                    let held = held_bands(|| {
+                        decoded = Some(decode_with_storage(&bytes, request, storage).unwrap());
+                    });
+                    (decoded.unwrap(), held)
+                };
+                let (once, held) = decode(None);
+                let (kept, kept_held) = decode(Some(&GeneralPart1Storage::default()));
+                let context = alloc::format!("{count} {region:?} {discard_levels}, {irreversible}");
+                assert_eq!((held, kept_held), (expected, 0), "{context}");
+                assert!(once == kept, "{context}");
             }
         }
     }
