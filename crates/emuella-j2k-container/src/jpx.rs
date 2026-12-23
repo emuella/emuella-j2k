@@ -526,7 +526,8 @@ pub enum JpxColorMethod<'a> {
         /// Its parameters.
         parameters: Cow<'a, [u8]>,
     },
-    /// By code points of Rec. ITU-T H.273.
+    /// By code points of Rec. ITU-T H.273, as the file has them. Whether that
+    /// text lists each value is not checked.
     Parameterized {
         /// ColourPrimaries.
         primaries: u16,
