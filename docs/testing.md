@@ -174,6 +174,8 @@ never invokes this live corpus journey.
 Run structural inspection as the independent command shown above. It proves
 only that the codec can parse and report the selected structures; it neither
 decodes nor compares pixels and is not decoded-pixel qualification evidence.
+The Annex H cohort holds codestreams that use Part 2 extensions: inspection
+accepts them and decoding refuses them ([Part 2 signalling](part2-signalling.md)).
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must
@@ -1782,7 +1784,8 @@ retirement's base revision: J2K Class 0 Profile 0 16 of 16, Class 0 Profile 1
 Profile 1 J2K and HTJ2K 3 of 3 each; DS0 Class 0 18 of 18 and Class 1 40 of
 40; DS1 Class 0 7 of 7 and Class 1 17 of 17; rendered 23 of 23 at the default
 `M_MAGB` and 15, 22 at 12 and 16 at 11; and an unchanged inspection table,
-whose three Annex H Part 2 rejections lie outside these claims. Every
+whose three Annex H Part 2 rejections, since resolved
+([Part 2 signalling](part2-signalling.md)), lie outside these claims. Every
 record keeps its verdict, peak error and MSE. Only DS0 Class 0 P0.03, P0.07
 and P0.15 change route, from `ht-roi-window` to `general-part1`, each at
 peak/MSE 0/0. With `--caller-owned-output`, DS0 Class 0 qualifies 18 of 18,
