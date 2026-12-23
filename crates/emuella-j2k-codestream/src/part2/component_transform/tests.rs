@@ -1319,3 +1319,46 @@ fn repeated_stages_and_tiles_have_a_bounded_plan() {
     assert_plans_are_bounded(254, |repeats| stream(repeats, 0));
     assert_plans_are_bounded(256, |tiles| stream(1, tiles as u16));
 }
+
+/// One coded component in many tiles, from which a stage makes many image
+/// components, most of them zero: those count towards the bound on tile-components.
+#[test]
+fn image_components_count_towards_the_tile_component_bound() {
+    let outcome = |tiles: u32, count: u16| {
+        let mut spec = SyntheticSpec::new(tiles, 1);
+        spec.decomposition_levels = 0;
+        spec.tile_size = Some((1, 1));
+        let coded = encode(
+            &spec,
+            &[SyntheticComponent {
+                bits_per_sample: 8,
+                signed: true,
+                samples: vec![1; tiles as usize],
+            }],
+        );
+        let outputs = (0..count).collect::<Vec<_>>();
+        let segments = main(
+            &vec![(8, true); outputs.len()],
+            &[
+                (MCC, mcc(1, &[Collection::null(&[0], &outputs)])),
+                (MCO, mco(&[1])),
+            ],
+        );
+        let bytes = with_component_transforms(&coded, &segments, &[]);
+        let bounded =
+            u64::from(tiles) * u64::from(count) <= crate::MAX_GENERAL_PART1_TILE_COMPONENTS;
+        if bounded {
+            open(&bytes).unwrap();
+        }
+        (!bounded).then(|| refused(&bytes))
+    };
+    let refusal = (
+        UnsupportedConstruct::PacketDecode,
+        "the general Part 1 path admits at most 4 Mi tile-components",
+    );
+    // 256 x 16,384 is the bound itself.
+    assert_eq!(outcome(256, 16_384), None);
+    assert_eq!(outcome(257, 16_384), Some(refusal));
+    assert_eq!(outcome(257, 16_320), None);
+    assert_eq!(outcome(257, 16_321), Some(refusal));
+}

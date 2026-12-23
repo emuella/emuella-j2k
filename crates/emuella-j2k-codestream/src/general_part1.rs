@@ -86,7 +86,9 @@ std::thread_local! {
 /// Largest tile count times component count the general Part 1 path admits.
 /// Admission resolves each tile-component's coding style and precinct
 /// topology, including tile-components that hold no samples, so this bounds
-/// that work independently of the decoded-sample bounds.
+/// that work independently of the decoded-sample bounds. Where Part 2
+/// component transforms make more image components than the codestream has,
+/// those count instead, because a decode visits each of them in every tile.
 pub const MAX_GENERAL_PART1_TILE_COMPONENTS: u64 = 1 << 22;
 
 /// Upper bound on the samples one request decodes, summed over the
@@ -1226,7 +1228,11 @@ fn admit_with_part2(
     let rects = tile_rects(codestream)?;
     // Admission resolves and validates every tile-component, including those
     // with no samples, which the sample bounds above do not count.
-    let tile_components = (rects.len() as u64).saturating_mul(u64::from(siz.component_count()));
+    let image_components = part2
+        .and_then(Part2Signalling::component_depths)
+        .map_or(0, <[_]>::len);
+    let components = siz.components.len().max(image_components);
+    let tile_components = (rects.len() as u64).saturating_mul(components as u64);
     if tile_components > MAX_GENERAL_PART1_TILE_COMPONENTS {
         return Err(general_unsupported(
             Some(Marker::Siz),

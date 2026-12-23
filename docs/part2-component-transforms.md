@@ -64,6 +64,7 @@ selects, because a stage may read any of them.
 | Requests for codestream components (`ComponentDomain::Codestream`) | The samples before the stages have no public description |
 | `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |
 | Image components above 32 bits | The limit of the general path |
+| More than 4 Mi tile-components, counting the components that CBD declares where they outnumber those of the codestream | Fails when the codestream is opened; see [Bounds](#bounds) |
 | A request above 2^38 multiply-adds and sample moves | Fails before any packet is decoded |
 | Transforms that take more than 64 MiB to describe, or more than 8 MiB of working storage for each thread | See [Bounds](#bounds) |
 | The cases that the next section marks as refused | The text does not settle the samples |
@@ -119,6 +120,11 @@ most 1,024 samples, shortens as the components and inputs grow. A codestream
 that would need more even with runs of 16 samples is refused when it is opened.
 J.2.3.1 (page 135) does not settle whether one collection may name an input
 twice, so repeated inputs are accepted, and each one counts towards the limit.
+
+A decode visits every image component in every tile, even where a tile holds no
+sample of it. The general path's limit of 4 Mi tile-components therefore counts
+whichever is larger, the components of the codestream or those that CBD
+declares.
 
 Reversible sums are evaluated in 64 bits when the samples allow it and in 128
 bits otherwise, and a sample beyond 2^61 is refused instead of wrapped.
