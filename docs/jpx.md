@@ -137,8 +137,9 @@ These are `J2kError::Unsupported`:
 No reference to another file, whether by path or by HTTP, is ever followed.
 
 `inspect`, `decode` and the other entry points refuse a file that lists only
-`jpx `, since it asks for its layers to be rendered. A file that also claims
-JP2 or JPH is read by them as before.
+`jpx `, since it asks for its layers to be rendered.
+[Departures](#departures) says what they do with a file of brand `jpx ` that also
+lists `jp2 ` or `jph `.
 
 Errors in the file are `J2kError::InvalidInput` or `J2kError::TruncatedInput`.
 They include headers that do not match the codestreams in number, a codestream
