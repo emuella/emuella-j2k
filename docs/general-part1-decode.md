@@ -189,7 +189,7 @@ transform. The current envelope is:
 
 | Construct | Admitted now |
 |---|---|
-| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36), with any code-block population and the classic, HT or mixed styles it permits ([HTMIX decoding](htmix-decoding.md)); a codestream whose only Part 2 extensions are the [component transforms](part2-component-transforms.md), the [point transforms](part2-point-transforms.md), and [variable DC offsets, variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md); one that uses another Part 2 extension refused by the extension's name ([Part 2 signalling](part2-signalling.md)); one that only declares Part 2 capabilities in SIZ refused likewise, unless it otherwise matches an algorithmic baseline profile |
+| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36), with any code-block population and the classic, HT or mixed styles it permits ([HTMIX decoding](htmix-decoding.md)); a codestream whose only Part 2 extensions are the [component transforms](part2-component-transforms.md), the [point transforms](part2-point-transforms.md), [variable DC offsets, variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md), and [trellis coded quantisation](part2-trellis-quantisation.md); one that uses another Part 2 extension refused by the extension's name ([Part 2 signalling](part2-signalling.md)); one that only declares Part 2 capabilities in SIZ refused likewise, unless it otherwise matches an algorithmic baseline profile |
 | Tiling | Any tile grid at any image and tile origin; any number of tile-parts per tile in TPsot order, interleaved between tiles, with TNsot exact or zero (A.4.2, pages 39–40) |
 | Components | Any count, any sampling separation, signed or unsigned, 1 to 32 bits (SIZ allows up to 38, A.5.1, page 47), with precision and signedness that may differ between components; a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
 | Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count |
@@ -443,7 +443,18 @@ naming `plane.sample_format` when a selected component differs.
   millions of samples long.
 - The packets of a tile are parsed whole, whatever the window, with state for
   each code-block of every component, as the retired prepared engine did. A
-  sub-band is bounded to 1 Mi code-blocks and a tile to 4 Mi packets.
+  sub-band is bounded to 1 Mi code-blocks and a tile to 4 Mi packets. A tile
+  is bounded besides to 64 Mi code-blocks, precincts and sub-bands in all of
+  its components, whose state takes about 3 GiB. They are counted from the
+  headers, and a tile above the bound is refused before any state is
+  allocated.
+- `inspect`, and a decode before it reads its request, walk the packets of an
+  HTJ2K codestream to refuse one that contradicts its Ccap^15. That walk sets
+  up state for at most 4 Mi code-blocks, precincts and sub-bands, and one more
+  for each byte of the codestream, over all tiles. It ends before the tile
+  that would exceed this, which takes headers that declare far more
+  code-blocks than the codestream has bytes. The decode of a tile checks that
+  tile's own packets for the same contradiction.
 - Admission is bounded to 4 Mi tile-components, counting those with no
   samples, which the sample bounds do not reach. Where a codestream uses the
   component transforms of ISO/IEC 15444-2, the components that its CBD marker

@@ -40,6 +40,7 @@ mod ht_lossy_calibration;
 pub mod ht_lossy_test_support;
 #[cfg(all(test, feature = "std"))]
 mod ht_quality_calibration;
+mod packet_state;
 pub mod part2;
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
@@ -18700,6 +18701,7 @@ fn parse_default_precinct_packets_in_scope(
             "packet count exceeds the bounded tile parser state",
         ));
     }
+    packet_state::check_tile(&component_topologies, &component_styles)?;
     let max_resolution_end = component_styles
         .iter()
         .map(|style| style.decomposition_levels)
@@ -32657,9 +32659,13 @@ pub fn htj2k_lossless_profile_unsupported_construct(
 /// This deliberately reports only contradictions of retained Part 15
 /// signalling. Other packet-parser failures remain native-admission
 /// diagnostics until packet decode is requested.
+///
+/// The codestream's length bounds the packet state that this sets up. Tiles
+/// beyond that bound, which only a header that declares far more code-blocks
+/// than its codestream has bytes reaches, are not checked here; decoding a
+/// tile checks its own packets.
 #[cfg(feature = "std")]
 pub fn validate_part15_packet_signalling(input: &[u8], codestream: &Codestream) -> Result<()> {
-    ht_lossy::preflight_packet_resources(input, codestream)?;
     if ht_tile_window::envelope(codestream) {
         return ht_tile_window::validate_signalling(input, codestream);
     }
@@ -32677,30 +32683,36 @@ pub fn validate_part15_packet_signalling(input: &[u8], codestream: &Codestream) 
         return Ok(());
     };
     let scope = CodestreamPacketScope::new(input, codestream, None);
-    // The organisation depends only on the codestream; resolve it once
-    // rather than re-evaluating every envelope for each tile.
-    let mut packet_organisation = None;
+    let packet_organisation = if ht_high_component::envelope(codestream) {
+        PacketOrganisationConfig::HT_HIGH_COMPONENT
+    } else if ht_reduced_roi::envelope(codestream) {
+        PacketOrganisationConfig::HT_REDUCED_ROI
+    } else if ht_roi::envelope(codestream) {
+        PacketOrganisationConfig::HT_ROI_WINDOW
+    } else if ht_six_level_reduced_envelope(codestream) {
+        PacketOrganisationConfig::HT_SIX_LEVEL_REDUCED
+    } else if ht_heterogeneous_reversible_reduced_envelope(codestream) {
+        PacketOrganisationConfig::HT_HETEROGENEOUS_REVERSIBLE_REDUCED
+    } else if ht_scalar_derived_reduced_envelope(codestream) {
+        PacketOrganisationConfig::HT_SCALAR_DERIVED_REDUCED
+    } else {
+        PacketOrganisationConfig::DEFAULT
+    };
+    // The packet parser takes these styles for every tile, and refuses each
+    // tile where they do not resolve.
+    let Ok(styles) = packet_component_styles(codestream, packet_organisation) else {
+        return Ok(());
+    };
+    let mut budget = packet_state::SignallingBudget::new(input.len());
     for tile_rect in tile_rects {
         let Ok(payload) = scope.tile_payload_spans(tile_rect) else {
             continue;
         };
-        let packet_organisation = *packet_organisation.get_or_insert_with(|| {
-            if ht_high_component::envelope(codestream) {
-                PacketOrganisationConfig::HT_HIGH_COMPONENT
-            } else if ht_reduced_roi::envelope(codestream) {
-                PacketOrganisationConfig::HT_REDUCED_ROI
-            } else if ht_roi::envelope(codestream) {
-                PacketOrganisationConfig::HT_ROI_WINDOW
-            } else if ht_six_level_reduced_envelope(codestream) {
-                PacketOrganisationConfig::HT_SIX_LEVEL_REDUCED
-            } else if ht_heterogeneous_reversible_reduced_envelope(codestream) {
-                PacketOrganisationConfig::HT_HETEROGENEOUS_REVERSIBLE_REDUCED
-            } else if ht_scalar_derived_reduced_envelope(codestream) {
-                PacketOrganisationConfig::HT_SCALAR_DERIVED_REDUCED
-            } else {
-                PacketOrganisationConfig::DEFAULT
-            }
-        });
+        match budget.take(&codestream.siz, tile_rect, &styles) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(_) => continue,
+        }
         if let Err(error) = parse_default_precinct_packets_in_scope(
             &scope,
             tile_rect,
@@ -33395,7 +33407,7 @@ fn parse_quantization_declaration(
             "quantization marker is truncated before its payload",
         )
     })?;
-    let part1 = part2::deadzone::part1_payload(siz.capabilities, payload);
+    let part1 = part2::quantiser::part1_payload(siz.capabilities, payload);
     let payload = part1.as_deref().unwrap_or(payload);
     let validated = parse_quantization_marker_payload(
         payload,

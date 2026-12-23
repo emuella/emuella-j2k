@@ -12,7 +12,7 @@ independent decoder or reference image has confirmed them.
   segments and `general_part1/offset_stage.rs` applies them.
 - The extended QCD and QCC styles pair each quantisation step with an
   adjustment of the deadzone (A.2.4, pages 31–33, and Annex C, pages 55–56).
-  `part2/deadzone.rs` resolves them, and `general_part1.rs` applies them where
+  `part2/quantiser.rs` resolves them, and `general_part1.rs` applies them where
   it dequantises a code-block.
 - RLT marker segments let a reader find a precinct without parsing the packets
   before it (pages 51–52). The decoder parses every packet of a tile that it
@@ -25,7 +25,8 @@ independent decoder or reference image has confirmed them.
   components of 1 to 32 bits and for 5-3 and 9-7 components. The offset follows
   the inverse Part 1 component transform.
 - Derived and expounded deadzone adjustments, with the QCD and QCC precedence
-  of Part 1, and beside segments of a Part 1 style.
+  of Part 1, and beside segments of a Part 1 or a
+  [trellis](part2-trellis-quantisation.md) style.
 - Any combination of these with one another, with the
   [point transforms](part2-point-transforms.md), which take the samples that the
   offsets give, and with everything that the general path admits. The
@@ -73,6 +74,7 @@ Page numbers are PDF pages of ISO/IEC 15444-2:2021.
 | Default offset (Equation B-2, page 53, informative) | Two to the power of the Ssiz field | Not used by the decoder | It is the Part 1 level shift only if Ssiz holds the depth less one and no sign bit, as in Part 1 |
 | Rounding and clipping (note of B.2, page 53) | Allowed, not specified | The sum is rounded to the nearest integer, ties to even, and clipped to the depth of the component | The general path rounds its other samples so. Another rounding differs by one at most |
 | Fractional offsets with the 5-3 transform | Integers are recommended | Accepted, and rounded in the same way | A recommendation does not make the segment invalid |
+| Least length of a DCO segment (A.3.1, pages 34–35) | Table A.20 gives 5, and Equation A-1 gives 4 for one component with an 8-bit offset | The length that the equation gives | Only the equation follows from the fields of the segment. Holding to the table would refuse the smallest segment that the text defines |
 | Precinct lengths against packet data (A.3.14, pages 51–52) | The segments together give the length of every precinct of the tile | Their sum must equal the packet data of the tile | Fails closed. Each length on its own is not compared with its precinct |
 
 The [signalling readings](part2-signalling.md#readings-of-the-text) cover the
@@ -87,7 +89,9 @@ own, and cancellation and the time limit are checked every 4,096 samples.
 
 Offsets beyond 2^42 in magnitude are applied as 2^42, which already takes a
 sample of any depth to an end of its range. Large integers are added apart
-from the fractions, so rounding a sum loses no bit of either.
+from the fractions, so a large offset or sample does not coarsen the rounding.
+The two fractions are added in 64-bit floating point, which can lose bits below
+2^-52 of their sum.
 
 In a release build on one thread, an offset added 3 to 5 ns for each sample to
 the decode of an image of 4 million empty samples. An adjustment of every

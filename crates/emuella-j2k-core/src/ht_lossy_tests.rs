@@ -728,10 +728,14 @@ fn lossy_ht_neighbour_support_shape_and_caller_admission_agree() {
     }
     assert_eq!(supported, [0, 2, 3, 4, 5]);
     assert_eq!(wrapped_supported, [0, 2, 3]);
-    // Each damaged neighbour that either form admits fails closed there.
+    // Each damaged neighbour that either form admits fails closed there. The
+    // last declares a subsampled component that its packets do not have.
     assert_eq!(
         (general, refused_data),
-        (vec![0, 0, 0, 0, 4], vec![2, 2, 2, 2, 3, 3, 3, 3])
+        (
+            vec![0, 0, 0, 0, 4],
+            vec![2, 2, 2, 2, 3, 3, 3, 3, 5, 5, 5, 5]
+        )
     );
     let image = decode(&raw, &options(ComponentLayout::Interleaved)).unwrap();
     let mut wrong_info = image.info.clone();

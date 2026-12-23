@@ -14,9 +14,10 @@ earlier `Htj2kCodec` class and `version()` function unchanged.
 `Decoder(data)` takes the whole input as `bytes`: a raw Part 1 or HTJ2K
 codestream, which may use the
 [Part 2 component transforms](part2-component-transforms.md),
-[point transforms](part2-point-transforms.md), and
+[point transforms](part2-point-transforms.md),
 [DC offsets, deadzone adjustments and precinct
-lengths](part2-offsets-and-deadzones.md), or a JP2 or JPH
+lengths](part2-offsets-and-deadzones.md), and
+[trellis coded quantisation](part2-trellis-quantisation.md), or a JP2 or JPH
 file. It copies the data and inspects it once.
 Damaged or truncated input fails closed with a typed exception, usually
 `InvalidInputError`, there or at the first request that reaches the damage.
