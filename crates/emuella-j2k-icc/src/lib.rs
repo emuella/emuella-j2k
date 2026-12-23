@@ -1,0 +1,38 @@
+//! Bounded ICC profile parsing and evaluation, from device values to the
+//! profile connection space (PCS).
+//!
+//! The authority is ICC.1:2010 (profile version 4.3). [`Profile::parse`]
+//! validates the header and tag table of a version 4 profile without
+//! allocating. [`Profile::grey_model`] and [`Profile::matrix_model`] then
+//! build the computational models of Annex F, which evaluate device values to
+//! a [`PcsColour`]. The package README states the design, the checks and what
+//! is refused.
+//!
+//! The crate is `no_std` with `alloc`, has no dependencies and evaluates with
+//! its own arithmetic, so its results do not depend on the platform.
+//!
+//! ```
+//! use emuella_j2k_icc::Curve;
+//!
+//! // A curveType element with two entries, 0 and 65535: a straight line.
+//! let element = b"curv\0\0\0\0\0\0\0\x02\0\0\xff\xff";
+//! let curve = Curve::parse(element)?;
+//! assert_eq!(curve.evaluate(0.25), 0.25);
+//! # Ok::<(), emuella_j2k_icc::Error>(())
+//! ```
+#![no_std]
+extern crate alloc;
+
+mod curve;
+mod element;
+mod error;
+mod header;
+mod math;
+mod model;
+mod profile;
+
+pub use curve::Curve;
+pub use error::{Error, Signature, UnsupportedFeature};
+pub use header::{ColourSpace, DeviceClass, Header, Pcs, RenderingIntent, Version};
+pub use model::{GreyModel, MatrixModel, PcsColour};
+pub use profile::Profile;
