@@ -26,7 +26,9 @@ mod pass_lengths;
 #[cfg(test)]
 mod pass_tests;
 
-pub use distortion::{CodeBlockDistortionScratch, code_block_pass_squared_errors};
+pub use distortion::{
+    CodeBlockDistortionScratch, code_block_pass_squared_errors, coefficient_squared_error,
+};
 pub use pass_lengths::{CodeBlockEncodeCut, CodeBlockEncodePass, end_code_block_after_cut};
 use pass_lengths::{Marks, PassLengths};
 

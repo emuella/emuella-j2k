@@ -9,7 +9,8 @@
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-use super::rate::{Choice, NO_LAYER, Weights, end_code_blocks, own_passes};
+use super::rate::{Choice, NO_LAYER, Slopes, Weights, assign, end_code_blocks, own_passes};
+use super::sets;
 use super::{
     CodedTile, Encoder, GeneralEncodeError, Part, Result, band_offset, numbered, reserve, to_usize,
 };
@@ -158,17 +159,17 @@ pub(super) fn quantiser_error(
 /// Assign the coding passes of all tiles to layers that each reach their
 /// target, and end the code-blocks after the last.
 ///
-/// What a pass is worth does not depend on the layers or on where its
-/// code-block ends, so each layer's choice stands by itself, and holds that of
-/// the layer before.
+/// What a pass of a classic code-block is worth does not depend on the layers
+/// or on where its code-block ends. That of an HT one depends on the layer
+/// before, but never is more than without it, so each layer's choice holds that
+/// of the layer before.
 pub(super) fn choose_layers<'e>(
     encoder: Encoder<'e>,
     targets: &[u32],
     tiles: &mut [CodedTile<'e>],
 ) -> Result<()> {
     let mut search = Search::new(encoder, tiles)?;
-    let mut choices = Vec::new();
-    reserve(&mut choices, targets.len())?;
+    let mut slopes = Slopes::default();
     let mut last = (Choice::NONE, search.error(Choice::NONE)?);
     for (&target, layer) in targets.iter().zip(0_u16..) {
         last = match target {
@@ -187,23 +188,8 @@ pub(super) fn choose_layers<'e>(
                     })
                 })?,
         };
-        choices.push(last.0);
-    }
-    let mut number = 0;
-    for tile in &mut *tiles {
-        for block in tile.blocks.iter() {
-            encoder.execution.check()?;
-            let own = own_passes(block);
-            for (segment, pass) in tile.segments[own.clone()].iter_mut().zip(&tile.cuts[own]) {
-                let layer = choices.partition_point(|choice| !choice.has(pass.slope, number));
-                segment.layer = if layer < choices.len() {
-                    layer as u16
-                } else {
-                    NO_LAYER
-                };
-            }
-            number += 1;
-        }
+        assign(encoder.execution, search.tiles, layer, last.0, last.0)?;
+        sets::rate_all(search.tiles, &mut slopes);
     }
     end_code_blocks(encoder.execution, tiles, |_, _| {})
 }
@@ -216,14 +202,14 @@ const WORTHY: Choice = Choice {
 
 struct Search<'s, 'e> {
     encoder: Encoder<'e>,
-    tiles: &'s [CodedTile<'e>],
+    tiles: &'s mut [CodedTile<'e>],
     blocks: u64,
     groups: Vec<Group>,
     samples: f64,
 }
 
 impl<'s, 'e> Search<'s, 'e> {
-    fn new(encoder: Encoder<'e>, tiles: &'s [CodedTile<'e>]) -> Result<Self> {
+    fn new(encoder: Encoder<'e>, tiles: &'s mut [CodedTile<'e>]) -> Result<Self> {
         let mut groups: Vec<Group> = Vec::new();
         reserve(&mut groups, encoder.image.components.len())?;
         let mut samples = 0.0;
@@ -248,28 +234,18 @@ impl<'s, 'e> Search<'s, 'e> {
                 ),
             });
         }
-        let mut search = Self {
-            encoder,
-            tiles,
-            blocks: tiles.iter().map(|tile| tile.blocks.len() as u64).sum(),
-            groups,
-            samples,
-        };
-        for tile in tiles {
+        for tile in &*tiles {
             for (index, component) in tile.components.iter().enumerate() {
-                let group = search.group(index);
-                search.groups[group].quantiser_error += component.quantiser_error;
+                groups[group(encoder, index)].quantiser_error += component.quantiser_error;
             }
         }
-        Ok(search)
-    }
-
-    /// The group of a component.
-    fn group(&self, component: usize) -> usize {
-        match self.encoder.options.component_transform {
-            true => component.saturating_sub(2),
-            false => component,
-        }
+        Ok(Self {
+            encoder,
+            blocks: tiles.iter().map(|tile| tile.blocks.len() as u64).sum(),
+            tiles,
+            groups,
+            samples,
+        })
     }
 
     /// The mean squared error of all samples, in fractions of their squared
@@ -279,22 +255,29 @@ impl<'s, 'e> Search<'s, 'e> {
             group.pass_error = 0.0;
         }
         let mut number = 0;
-        for tile in self.tiles {
+        for tile in &*self.tiles {
             let mut blocks = tile.blocks.iter().enumerate();
             let mut start = 0;
             for (index, component) in tile.components.iter().enumerate() {
                 let mut sum = 0.0;
                 for (place, block) in blocks.by_ref().take(component.end - start) {
                     self.encoder.execution.check()?;
-                    let passes = &tile.cuts[own_passes(block)];
-                    let held = passes.partition_point(|pass| choice.has(pass.slope, number));
+                    let own = own_passes(block);
+                    // Those that earlier layers have are of the choice, unless
+                    // the last of an HT set.
+                    let before =
+                        tile.segments[own.clone()].partition_point(|pass| pass.layer != NO_LAYER);
+                    let is_classic = !sets::is_high_throughput(&tile.cuts[own.clone()]);
+                    let held = before
+                        + tile.cuts[own][before..].partition_point(|pass| {
+                            choice.has(pass.slope, number) && (is_classic || pass.slope > 0)
+                        });
                     // One for each pass before, and one for none of each block.
                     sum += tile.errors[block.first_segment + place + held];
                     number += 1;
                 }
                 start = component.end;
-                let group = self.group(index);
-                self.groups[group].pass_error += sum;
+                self.groups[group(self.encoder, index)].pass_error += sum;
             }
         }
         Ok(self.groups.iter().map(Group::error).sum::<f64>() / self.samples)
@@ -344,6 +327,14 @@ impl<'s, 'e> Search<'s, 'e> {
             }
         }
         Ok(Some(best))
+    }
+}
+
+/// The group of a component.
+fn group(encoder: Encoder<'_>, component: usize) -> usize {
+    match encoder.options.component_transform {
+        true => component.saturating_sub(2),
+        false => component,
     }
 }
 

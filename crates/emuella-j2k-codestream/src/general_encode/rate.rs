@@ -15,6 +15,7 @@ use core::ops::Range;
 use super::distortion::{Energies, component_weight};
 use super::layers::Detail;
 use super::packet::FIRST_INDICATOR;
+use super::sets::{self, SetPass};
 use super::{
     CodeBlockDistortionScratch, CodeBlockEncodeCut, CodeBlockEncodeSpec, CodedBlock, CodedEnds,
     CodedTile, Demand, Encoder, Execution, GeneralEncodeError, GeneralEncodeMarkers,
@@ -53,6 +54,16 @@ impl Weight {
     /// component's samples.
     pub(super) fn in_samples(&self) -> f64 {
         self.error * self.range
+    }
+
+    /// The weighted error, in fractions of the range, of so many quarters of a
+    /// squared step.
+    pub(super) fn of(&self, error: u128) -> f64 {
+        error as f64 * self.error
+    }
+
+    pub(super) fn is_reversible(&self) -> bool {
+        self.reversible
     }
 }
 
@@ -102,14 +113,43 @@ impl Weights {
 /// One coding pass of a code-block that was coded in full.
 #[derive(Clone, Copy)]
 pub(super) struct RatedPass {
-    cut: CodeBlockEncodeCut,
+    pub(super) cut: Cut,
     /// How much error the pass takes away a byte: the logarithm to base 2, in
     /// steps of a 256th or finer, from an arbitrary zero. It never rises from
     /// pass to pass of a block, and is zero where no error is taken away.
     pub(super) slope: u16,
-    /// The error before and after it, weighted.
+    /// The error before and after it, weighted. For a pass of an HT set, that
+    /// of no pass and that after it.
     #[cfg(test)]
     errors: [f64; 2],
+}
+
+impl RatedPass {
+    /// A pass whose slope is still to be found.
+    pub(super) fn new(cut: Cut, #[cfg(test)] errors: [f64; 2]) -> Self {
+        Self {
+            cut,
+            slope: 0,
+            #[cfg(test)]
+            errors,
+        }
+    }
+}
+
+/// What it takes to end a code-block with a pass.
+#[derive(Clone, Copy)]
+pub(super) enum Cut {
+    Classic(CodeBlockEncodeCut),
+    HighThroughput(SetPass),
+}
+
+impl Cut {
+    fn classic(&self) -> Option<&CodeBlockEncodeCut> {
+        match self {
+            Self::Classic(cut) => Some(cut),
+            Self::HighThroughput(_) => None,
+        }
+    }
 }
 
 /// Storage used again from code-block to code-block.
@@ -118,8 +158,22 @@ pub(super) struct Workspace {
     cuts: Vec<CodeBlockEncodeCut>,
     errors: Vec<u128>,
     scratch: CodeBlockDistortionScratch,
-    slopes: Vec<u16>,
-    hull: Vec<Vertex>,
+    slopes: Slopes<u128>,
+}
+
+/// What [`find_slopes`] works with, and the slopes it found.
+pub(super) struct Slopes<E> {
+    pub(super) slopes: Vec<u16>,
+    hull: Vec<Vertex<E>>,
+}
+
+impl<E> Default for Slopes<E> {
+    fn default() -> Self {
+        Self {
+            slopes: Vec::new(),
+            hull: Vec::new(),
+        }
+    }
 }
 
 /// Code a block in full and append it to `coded`, whose storage has room.
@@ -162,8 +216,8 @@ pub(super) fn code(
         .chain(cuts.iter().map(|cut| cut.ended_len()));
     find_slopes(
         ends.zip(workspace.errors.iter().copied()),
+        |before, after| (before - after) as f64,
         weight.error,
-        &mut workspace.hull,
         &mut workspace.slopes,
     );
     if coded.detail == Detail::CutsAndErrors {
@@ -175,12 +229,14 @@ pub(super) fn code(
     let first_segment = coded.segments.len();
     coded.cuts.room(cuts.len())?;
     #[cfg_attr(not(test), allow(unused_variables))]
-    for (number, (&cut, &slope)) in cuts.iter().zip(&workspace.slopes).enumerate() {
+    for (number, (&cut, &slope)) in cuts.iter().zip(&workspace.slopes.slopes).enumerate() {
         coded.cuts.push(RatedPass {
-            cut,
             slope,
-            #[cfg(test)]
-            errors: [number, number + 1].map(|at| workspace.errors[at] as f64 * weight.error),
+            ..RatedPass::new(
+                Cut::Classic(cut),
+                #[cfg(test)]
+                [number, number + 1].map(|at| weight.of(workspace.errors[at])),
+            )
         });
         coded.segments.push(Segment {
             length: 0,
@@ -204,22 +260,24 @@ pub(super) fn code(
 
 /// A number of passes that lies on the convex hull of length and error.
 #[derive(Clone, Copy)]
-struct Vertex {
+struct Vertex<E> {
     passes: usize,
     length: usize,
-    error: u128,
+    error: E,
     /// Error taken away a byte since the vertex before.
     slope: f64,
 }
 
 /// Give each pass the slope of the convex hull's edge that it is under, given
-/// the length and the error after every number of passes from none.
-fn find_slopes(
-    points: impl Iterator<Item = (usize, u128)>,
+/// the length and the error after every number of passes from none. `fall` is
+/// how far one error is above another.
+pub(super) fn find_slopes<E: Copy + PartialOrd>(
+    points: impl Iterator<Item = (usize, E)>,
+    fall: impl Fn(E, E) -> f64,
     weight: f64,
-    hull: &mut Vec<Vertex>,
-    slopes: &mut Vec<u16>,
+    workspace: &mut Slopes<E>,
 ) {
+    let Slopes { slopes, hull } = workspace;
     hull.clear();
     slopes.clear();
     for (passes, (length, error)) in points.enumerate() {
@@ -230,12 +288,13 @@ fn find_slopes(
             let Some(last) = hull.last() else {
                 break f64::INFINITY;
             };
-            if error >= last.error {
+            // An HT set may do as well as a longer one before it.
+            if error > last.error || error == last.error && length >= last.length {
                 break 0.0;
             }
             let slope = match length.checked_sub(last.length) {
                 None | Some(0) => f64::INFINITY,
-                Some(bytes) => (last.error - error) as f64 / bytes as f64,
+                Some(bytes) => fall(last.error, error) / bytes as f64,
             };
             // The first vertex, of no passes, stays.
             if hull.len() == 1 || slope < last.slope {
@@ -596,7 +655,7 @@ pub(super) fn code_tiles<'e>(encoder: Encoder<'e>, demand: &Demand) -> Result<Ve
 
 /// Passes worth more than a slope, and in the first `blocks` code-blocks of
 /// the image also those worth just that.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Choice {
     pub(super) slope: u16,
     pub(super) blocks: u64,
@@ -626,6 +685,11 @@ impl Choice {
 /// headers than one, the ends are chosen again for fewer bytes. How many
 /// fewer is not to be told from the excess, so that number is searched for
 /// too, between the least that was too much and the most that was not.
+///
+/// An HT code-block may end with any set that it was coded in, so the last
+/// layer goes on to fill what the classic ones leave with sets of HT ones.
+/// Without classic code-blocks no end has to be chosen first, and each layer
+/// takes what fits it in order.
 pub(super) fn choose_layers<'e>(
     encoder: Encoder<'e>,
     sizes: &Sizes,
@@ -745,6 +809,10 @@ struct Search<'s, 'e> {
     sizes: &'s Sizes,
     tiles: &'s mut [CodedTile<'e>],
     blocks: u64,
+    /// Whether there are classic code-blocks and HT ones.
+    has_classic: bool,
+    has_sets: bool,
+    slopes: Slopes<f32>,
     /// Of each code-block.
     uncut: Vec<Uncut>,
     /// Of the layers chosen so far: their bytes, by tile and together, and
@@ -778,7 +846,17 @@ impl<'s, 'e> Search<'s, 'e> {
                     .map(|block| Uncut::new(block, &tile.data)),
             );
         }
+        let has = |kind: fn(&[RatedPass]) -> bool| {
+            let mut tiles = tiles.iter();
+            tiles.any(|tile| {
+                let mut blocks = tile.blocks.iter();
+                blocks.any(|block| kind(&tile.cuts[own_passes(block)]))
+            })
+        };
         Ok(Self {
+            has_classic: has(|own| !own.is_empty() && !sets::is_high_throughput(own)),
+            has_sets: has(sets::is_high_throughput),
+            slopes: Slopes::default(),
             encoder,
             sizes,
             tiles,
@@ -801,22 +879,30 @@ impl<'s, 'e> Search<'s, 'e> {
     /// it may have.
     fn try_layers(&mut self, most: u64, left: u64) -> Result<Fit> {
         self.restart();
-        let ended = self.end_blocks(most)?;
         let last = self.encoder.layers.count() - 1;
+        let (end, ended) = match self.has_classic {
+            true => self.end_blocks(most)?,
+            false => (Choice::NONE, 0),
+        };
         for layer in 0..last {
             let most = self.sizes.most[usize::from(layer)];
-            let size = self.fill_layer(layer, most.saturating_sub(left))?;
+            let none = (Choice::NONE, most);
+            let size = self.fill_layer(layer, most.saturating_sub(left), none, false)?;
             if size > most {
                 return Ok(Fit::EarlyExceeds(size - most));
             }
         }
-        self.choose(last, Choice::ALL)?;
-        let size = self.measure(last, true)?;
-        let size = self.sizes.size(last, &size);
-        Ok(match size.saturating_sub(self.last_target()) {
-            0 => Fit::All {
-                spare: self.last_target() - size,
-            },
+        let most = self.last_target();
+        self.choose(last, end, true)?;
+        let size = self.measure(last, !self.has_sets)?;
+        let mut size = self.sizes.size(last, &size);
+        if size <= most && self.has_sets {
+            size = self.fill_layer(last, most, (end, size), true)?;
+        }
+        Ok(match size.saturating_sub(most) {
+            0 => Fit::All { spare: most - size },
+            // No end of a classic code-block makes room.
+            excess if !self.has_classic => Fit::EarlyExceeds(excess),
             excess => Fit::LastExceeds { ended, excess },
         })
     }
@@ -837,39 +923,27 @@ impl<'s, 'e> Search<'s, 'e> {
                 uncut.restore(block, &mut tile.data);
             }
         }
+        if self.has_sets {
+            sets::rate_all(self.tiles, &mut self.slopes);
+        }
     }
 
-    /// Give `layer` those passes of `choice` that no earlier one has.
-    fn choose(&mut self, layer: u16, choice: Choice) -> Result<()> {
-        let mut number = 0;
-        for tile in &mut *self.tiles {
-            for block in tile.blocks.iter() {
-                self.encoder.execution.check()?;
-                let own = own_passes(block);
-                let passes = tile.segments[own.clone()].iter_mut();
-                for (segment, pass) in passes.zip(&tile.cuts[own]) {
-                    if segment.layer >= layer {
-                        segment.layer = if choice.has(pass.slope, number) {
-                            layer
-                        } else {
-                            NO_LAYER
-                        };
-                    }
-                }
-                number += 1;
-            }
-        }
-        Ok(())
+    /// Give `layer` those passes of `choice` that no earlier one has, or all of
+    /// classic code-blocks up to their ends if it is the `rest`.
+    fn choose(&mut self, layer: u16, choice: Choice, rest: bool) -> Result<()> {
+        let classic = if rest { Choice::ALL } else { choice };
+        assign(self.encoder.execution, self.tiles, layer, choice, classic)
     }
 
     /// End every code-block where one layer of at most `most` bytes ends it,
     /// if the packets of the layers after it were empty, and find the lengths
     /// that its passes then have. Returns the bytes of that one layer and the
-    /// empty packets.
-    fn end_blocks(&mut self, most: u64) -> Result<u64> {
+    /// empty packets, after the choice for it.
+    fn end_blocks(&mut self, most: u64) -> Result<(Choice, u64)> {
         let later = u64::from(self.encoder.layers.count() - 1);
-        let (choice, size) = self.best_choice(most, |search, choice| {
-            search.choose(0, choice)?;
+        let none = (Choice::NONE, most);
+        let (choice, size) = self.best_choice(most, none, |search, choice| {
+            search.choose(0, choice, false)?;
             search.set_whole_lengths()?;
             let mut totals = search.measure(0, false)?;
             search.sizes.add_empty_layers(later, &mut totals);
@@ -877,14 +951,14 @@ impl<'s, 'e> Search<'s, 'e> {
                 .sizes
                 .size(search.encoder.layers.count() - 1, &totals))
         })?;
-        self.choose(0, choice)?;
+        self.choose(0, choice, false)?;
         let mut uncut = self.uncut.iter_mut();
         end_code_blocks(self.encoder.execution, self.tiles, |block, data| {
             if let Some(uncut) = uncut.next() {
                 uncut.keep(block, data);
             }
         })?;
-        Ok(size)
+        Ok((choice, size))
     }
 
     /// Give the chosen passes of the first layer the lengths that they have
@@ -894,6 +968,10 @@ impl<'s, 'e> Search<'s, 'e> {
             for block in tile.blocks.iter() {
                 self.encoder.execution.check()?;
                 let own = own_passes(block);
+                if sets::is_high_throughput(&tile.cuts[own.clone()]) {
+                    // They have theirs from the choice.
+                    continue;
+                }
                 let segments = &mut tile.segments[own.clone()];
                 let kept = segments.partition_point(|pass| pass.layer == 0);
                 let mut length = 0;
@@ -902,11 +980,14 @@ impl<'s, 'e> Search<'s, 'e> {
                     if number > kept {
                         break;
                     }
-                    segment.terminated = number == kept || pass.cut.is_terminated();
+                    let Cut::Classic(cut) = pass.cut else {
+                        continue;
+                    };
+                    segment.terminated = number == kept || cut.is_terminated();
                     segment.length = 0;
                     if segment.terminated {
-                        segment.length = (pass.cut.ended_len() - length) as u32;
-                        length = pass.cut.ended_len();
+                        segment.length = (cut.ended_len() - length) as u32;
+                        length = cut.ended_len();
                     }
                 }
             }
@@ -915,23 +996,36 @@ impl<'s, 'e> Search<'s, 'e> {
     }
 
     /// Fill a layer with the passes that are worth most, up to `most` bytes of
-    /// the codestream, and go on from there. Returns its size.
-    fn fill_layer(&mut self, layer: u16, most: u64) -> Result<u64> {
-        let (choice, _) = self.best_choice(most, |search, choice| {
-            search.choose(layer, choice)?;
+    /// the codestream, and go on from there. Returns its size. `known` and
+    /// `rest` are as in [`best_choice`](Self::best_choice) and
+    /// [`choose`](Self::choose).
+    fn fill_layer(
+        &mut self,
+        layer: u16,
+        most: u64,
+        known: (Choice, u64),
+        rest: bool,
+    ) -> Result<u64> {
+        let (choice, _) = self.best_choice(most, known, |search, choice| {
+            search.choose(layer, choice, rest)?;
             Ok(search.sizes.size(layer, &search.measure(layer, false)?))
         })?;
-        self.choose(layer, choice)?;
+        self.choose(layer, choice, rest)?;
         let totals = self.measure(layer, true)?;
+        if self.has_sets {
+            sets::rate_all(self.tiles, &mut self.slopes);
+        }
         Ok(self.sizes.size(layer, &totals))
     }
 
     /// The choice of the lowest slope whose `size` is at most `most`, and its
-    /// size, or no pass at all if none is. Sizes all but ascend with falling
-    /// slopes, and no choice is made whose own size was not seen to fit.
+    /// size, or what is `known` if none lower is. Sizes all but ascend with
+    /// falling slopes, and no choice is made whose own size was not seen to
+    /// fit.
     fn best_choice(
         &mut self,
         most: u64,
+        known: (Choice, u64),
         size: impl Fn(&mut Self, Choice) -> Result<u64>,
     ) -> Result<(Choice, u64)> {
         let blocks = self.blocks;
@@ -941,7 +1035,7 @@ impl<'s, 'e> Search<'s, 'e> {
         if let Some(all) = fits(Choice::ALL)? {
             return Ok(all);
         }
-        let mut best = (Choice::NONE, most);
+        let mut best = known;
         let mut below = 0;
         while below < best.0.slope {
             let slope = below.midpoint(best.0.slope);
@@ -1037,26 +1131,71 @@ impl<'s, 'e> Search<'s, 'e> {
     }
 }
 
-/// End every code-block after its last pass that has a layer, and find the
-/// lengths that its passes then have. `before` sees each block, at its new
+/// Give `layer` those passes that no earlier one has: of `classic` those of
+/// classic code-blocks, and of `choice` those of HT ones.
+pub(super) fn assign(
+    execution: &Execution<'_>,
+    tiles: &mut [CodedTile<'_>],
+    layer: u16,
+    choice: Choice,
+    classic: Choice,
+) -> Result<()> {
+    let mut number = 0;
+    for tile in tiles {
+        for block in tile.blocks.iter_mut() {
+            execution.check()?;
+            let own = own_passes(block);
+            let segments = &mut tile.segments[own.clone()];
+            let passes = &tile.cuts[own];
+            if sets::is_high_throughput(passes) {
+                sets::assign(block, segments, passes, layer, |slope| {
+                    choice.has(slope, number)
+                });
+            } else {
+                for (segment, pass) in segments.iter_mut().zip(passes) {
+                    if segment.layer >= layer {
+                        segment.layer = if classic.has(pass.slope, number) {
+                            layer
+                        } else {
+                            NO_LAYER
+                        };
+                    }
+                }
+            }
+            number += 1;
+        }
+    }
+    Ok(())
+}
+
+/// End every classic code-block after its last pass that has a layer, and find
+/// the lengths that its passes then have. `before` sees each block, at its new
 /// length, and the data of its tile before that changes them.
 pub(super) fn end_code_blocks(
     execution: &Execution<'_>,
     tiles: &mut [CodedTile<'_>],
     mut before: impl FnMut(&CodedBlock, &[u8]),
 ) -> Result<()> {
-    let mut cuts = Vec::new();
+    let mut cuts: Vec<CodeBlockEncodeCut> = Vec::new();
     reserve(&mut cuts, u8::MAX.into())?;
     for tile in tiles {
         for block in tile.blocks.iter_mut() {
             execution.check()?;
             let own = own_passes(block);
+            if sets::is_high_throughput(&tile.cuts[own.clone()]) {
+                before(block, &tile.data);
+                continue;
+            }
             let kept = tile.segments[own.clone()].partition_point(|pass| pass.layer != NO_LAYER);
             let own = own.start..own.start + kept;
             block.segments = kept as u8;
             block.passes = kept as u8;
             cuts.clear();
-            cuts.extend(tile.cuts[own.clone()].iter().map(|pass| pass.cut));
+            cuts.extend(
+                tile.cuts[own.clone()]
+                    .iter()
+                    .filter_map(|pass| pass.cut.classic()),
+            );
             block.length = cuts.last().map_or(0, |cut| cut.ended_len() as u32);
             before(block, &tile.data);
             let mut length = 0;
