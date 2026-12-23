@@ -291,13 +291,12 @@ mod tests {
 
     #[test]
     fn reports_a_typed_refusal_apart_from_a_failure() {
-        // A variable DC offset of Part 2 for each component, declared by Rsiz
-        // and signalled after SIZ.
+        // Visual masking of Part 2, declared by Rsiz and signalled after SIZ.
         let mut codestream = codestream();
-        codestream[6..8].copy_from_slice(&0x8001_u16.to_be_bytes());
+        codestream[6..8].copy_from_slice(&0x8008_u16.to_be_bytes());
         let after_siz = 4 + usize::from(u16::from_be_bytes([codestream[4], codestream[5]]));
-        let offsets = [0xff, 0x70, 0, 9, 1, 0, 5, 0, 5, 0, 5];
-        codestream.splice(after_siz..after_siz, offsets);
+        let masking = [0xff, 0x71, 0, 9, 0xff, 0xff, 0x81, 4, 2, 90, 64];
+        codestream.splice(after_siz..after_siz, masking);
         let measured = measure(&codestream, 3, None, |index| Ok(reference(index)));
         assert!(
             matches!(measured, Ok(Measurement::Refused(..))),

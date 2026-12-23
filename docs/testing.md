@@ -176,8 +176,10 @@ only that the codec can parse and report the selected structures; it neither
 decodes nor compares pixels and is not decoded-pixel qualification evidence.
 The Annex H cohort holds codestreams that use Part 2 extensions: inspection
 accepts them ([Part 2 signalling](part2-signalling.md)). Decoding admits the
-[component transforms](part2-component-transforms.md) and the
-[point transforms](part2-point-transforms.md).
+[component transforms](part2-component-transforms.md), the
+[point transforms](part2-point-transforms.md), and
+[variable DC offsets, variable scalar quantisation and precinct
+lengths](part2-offsets-and-deadzones.md).
 
 ### Annex H measurements
 
@@ -229,8 +231,9 @@ that the components are in the right order. They show that each component is clo
 `mct3o` and `nlt1` had their file-number order before they were decoded.
 
 `nlt1` exercises a gamma curve after the Part 1 component transform. The other
-curves of [Part 2 point transforms](part2-point-transforms.md) have no case in
-Annex H.
+curves of [Part 2 point transforms](part2-point-transforms.md), and the
+extensions of [Part 2 offsets and deadzones](part2-offsets-and-deadzones.md),
+have no case in Annex H.
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must

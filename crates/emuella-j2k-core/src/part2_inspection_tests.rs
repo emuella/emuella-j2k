@@ -16,13 +16,17 @@ fn refusal<T: core::fmt::Debug>(outcome: Result<T>) -> String {
 }
 
 /// Every public decode entry point refuses each extension by its name,
-/// except the transforms that `part2_decode_tests` covers.
+/// except those that `part2_decode_tests` covers.
 #[test]
 fn every_decode_route_refuses_each_extension_by_name() {
     for (extension, headers) in fixture::extension_streams() {
         if matches!(
             extension,
-            Part2Extension::MultipleComponentTransform | Part2Extension::NonLinearPointTransform
+            Part2Extension::MultipleComponentTransform
+                | Part2Extension::NonLinearPointTransform
+                | Part2Extension::VariableDcOffset
+                | Part2Extension::VariableScalarQuantisation
+                | Part2Extension::PrecinctLengths
         ) {
             continue;
         }
@@ -122,19 +126,19 @@ fn every_decode_route_refuses_each_extension_by_name() {
 /// An HTJ2K codestream declares Part 15 and Part 2 in one CAP.
 #[test]
 fn an_htj2k_codestream_with_part_2_extensions_is_described_and_refused() {
-    let input = Headers::new(0xc001)
+    let input = Headers::new(0xc008)
         .main(fixture::CAP, [0, 2, 0, 0, 0, 0])
-        .main(fixture::DCO, [1, 0, 5, 0xff, 0xfb, 0, 0])
+        .main(fixture::VMS, [0xff, 0xff, 0x81, 4, 2, 90, 64])
         .main(fixture::COD, [0, 0, 0, 1, 0, 1, 4, 4, 0x40, 1])
         .bytes();
     let metadata = inspect(&input, &InspectOptions::default()).unwrap();
     assert_eq!(metadata.format, InputFormat::Htj2kCodestream);
     let info = metadata.codestream.unwrap();
     assert_eq!(info.entropy_coder, Some(EntropyCoder::HtBlockCoding));
-    assert_eq!(info.part2.unwrap().used, [Part2Extension::VariableDcOffset]);
+    assert_eq!(info.part2.unwrap().used, [Part2Extension::VisualMasking]);
     let options = DecodeOptions::default();
     let detail = refusal(decode(&input, &options));
-    assert!(detail.contains(Part2Extension::VariableDcOffset.name()));
+    assert!(detail.contains(Part2Extension::VisualMasking.name()));
     // This route hands an HTJ2K request on or refuses it, and does not decode.
     assert!(!matches!(
         decode_htj2k_with_workspace(&input, &options, &mut Htj2kDecodeWorkspace::new()),
@@ -149,10 +153,20 @@ fn inspection_describes_each_extension() {
         let metadata = inspect(&input, &InspectOptions::default()).unwrap();
         assert_eq!(metadata.format, InputFormat::J2kCodestream);
         // The general path reads the headers of a component transform, and
-        // refuses the quantisation of this one. It admits the point transform.
+        // refuses the quantisation of this one. It admits the others that it
+        // decodes.
         match &metadata.support {
             SupportStatus::Supported => {
-                assert_eq!(extension, Part2Extension::NonLinearPointTransform);
+                assert!(
+                    matches!(
+                        extension,
+                        Part2Extension::NonLinearPointTransform
+                            | Part2Extension::VariableDcOffset
+                            | Part2Extension::VariableScalarQuantisation
+                            | Part2Extension::PrecinctLengths
+                    ),
+                    "{extension}"
+                );
             }
             SupportStatus::Unsupported { detail, .. }
                 if extension == Part2Extension::MultipleComponentTransform =>
@@ -277,8 +291,9 @@ fn inspection_reports_the_decoded_components() {
 #[test]
 fn described_segments_are_bounded() {
     let mut headers = Headers::new(0x8000).main(fixture::COD, fixture::cod(0, 2, 0, 1, 1));
-    for _ in 0..1500 {
-        headers = headers.tile(fixture::RLT, [0x80, 0, 0, 0, 0, 1]);
+    // The tile holds one byte of packets.
+    for index in 0..1500 {
+        headers = headers.tile(fixture::RLT, [0x80, 0, 0, 0, 0, u8::from(index == 0)]);
     }
     let metadata = inspect(&headers.bytes(), &InspectOptions::default()).unwrap();
     let part2 = metadata.codestream.unwrap().part2.unwrap();

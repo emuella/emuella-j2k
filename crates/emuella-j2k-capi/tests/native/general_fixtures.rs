@@ -213,6 +213,38 @@ pub fn point_transform_fixture() -> GeneralFixture {
     }
 }
 
+/// A Part 2 codestream with variable DC offsets, adjusted deadzones and
+/// precinct lengths. It serves the cases that [`component_transform_fixture`]
+/// does.
+#[allow(dead_code)]
+pub fn offset_and_deadzone_fixture() -> GeneralFixture {
+    use emuella_j2k_codestream::ProgressionOrder;
+    use emuella_j2k_codestream::general_part1_fixture::{
+        SyntheticPacketLengths, SyntheticSpec, encode, synthetic_component,
+    };
+    use emuella_j2k_codestream::part2_fixture::{
+        Offsets, dco, with_dc_offsets, with_precinct_lengths,
+    };
+    let mut spec = SyntheticSpec::new(37, 29);
+    spec.tile_size = Some((16, 12));
+    spec.layers = 2;
+    spec.irreversible = true;
+    spec.deadzones = vec![20_000, -20_000, 9_000, 0, -32_768, 15_000, 32_767];
+    spec.progression = ProgressionOrder::Rpcl;
+    spec.packet_lengths = SyntheticPacketLengths::Plt;
+    let components = [(8, false), (12, true), (9, true)]
+        .into_iter()
+        .zip(51..)
+        .map(|((bits, signed), seed)| synthetic_component(bits, signed, 37, 29, seed))
+        .collect::<Vec<_>>();
+    let bytes = with_precinct_lengths(&encode(&spec, &components), 2, false);
+    let main = [dco(Offsets::F32(&[100.25, -300.0, 17.5]))];
+    GeneralFixture {
+        name: "offset-and-deadzone",
+        bytes: with_dc_offsets(&bytes, &main, &[]),
+    }
+}
+
 pub fn general_fixtures() -> [GeneralFixture; 2] {
     [general_part1_fixture(), general_ht_fixture()]
 }

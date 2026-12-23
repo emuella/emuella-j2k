@@ -198,6 +198,10 @@ pub struct SyntheticSpec {
     pub irreversible: bool,
     /// Quantisation style used with the irreversible transform.
     pub quantisation: SyntheticQuantisation,
+    /// The deadzone adjustments of ISO/IEC 15444-2 Annex C beside the steps
+    /// of the irreversible transform, in parts of 2^15 of a step: none for a
+    /// Part 1 quantiser, one for every sub-band, or one for each.
+    pub deadzones: Vec<i16>,
     /// Apply the component transform that matches the wavelet: the
     /// reversible transform with 5-3 and the irreversible one with 9-7.
     pub component_transform: bool,
@@ -280,6 +284,7 @@ impl SyntheticSpec {
             code_block_style: 0,
             irreversible: false,
             quantisation: SyntheticQuantisation::Expounded,
+            deadzones: Vec::new(),
             component_transform: false,
             component_qcc: false,
             redundant_coc: false,
@@ -318,6 +323,7 @@ impl SyntheticSpec {
         self.irreversible = coding.irreversible;
         self.precincts = coding.precincts.clone();
         self.quantisation = coding.quantisation;
+        self.deadzones = coding.deadzones.clone();
         self.guard_bits = coding.guard_bits;
     }
 
@@ -564,6 +570,7 @@ fn tile_plans(spec: &SyntheticSpec, component_count: usize) -> Vec<TilePlan> {
                 }
                 if entry.qcd || entry.qcc {
                     tile.quantisation = coding.quantisation;
+                    tile.deadzones = coding.deadzones.clone();
                     tile.guard_bits = coding.guard_bits;
                 }
                 if !entry.poc_segments.is_empty() {
@@ -1221,6 +1228,8 @@ struct Quantisation {
     style: u8,
     /// (exponent, mantissa) per sub-band in QCD order.
     steps: Vec<(u8, u16)>,
+    /// num_nz of ISO/IEC 15444-2 Annex C: none, one, or one per sub-band.
+    deadzones: Vec<i16>,
 }
 
 impl Quantisation {
@@ -1247,6 +1256,7 @@ impl Quantisation {
             guard_bits: self.guard_bits,
             style: self.style,
             steps,
+            deadzones: self.deadzones.clone(),
         }
     }
 }
@@ -1295,6 +1305,7 @@ fn irreversible_steps(spec: &SyntheticSpec, count: usize, precision: u8) -> Vec<
                 guard_bits: 0,
                 style: 1,
                 steps: vec![(base, 0x2a5)],
+                deadzones: Vec::new(),
             }
             .effective(count)
             .steps
@@ -1336,6 +1347,7 @@ fn resolve_marker(
                 .iter()
                 .map(|bits| ((bits + 1 - guard).max(2 - guard).max(0) as u8, 0))
                 .collect(),
+            deadzones: Vec::new(),
         };
         for (plan, component) in pairs {
             let TileComponentBands::Reversible(list) = &bands[*plan][*component] else {
@@ -1354,6 +1366,7 @@ fn resolve_marker(
         guard_bits: marker_spec.guard_bits,
         style,
         steps: irreversible_steps(marker_spec, count, precision),
+        deadzones: marker_spec.deadzones.clone(),
     };
     let mut results = Vec::new();
     for (plan, component) in pairs {
@@ -1363,18 +1376,24 @@ fn resolve_marker(
         let bits_per_sample = components[*component].bits_per_sample;
         let effective = marker.effective(list.len());
         let mut component_bands = Vec::new();
-        for (band, (exponent, mantissa)) in list.iter().zip(&effective.steps) {
+        for (index, (band, (exponent, mantissa))) in list.iter().zip(&effective.steps).enumerate() {
+            let deadzone = match effective.deadzones[..] {
+                [] => 0.0,
+                [single] => f64::from(single) / 32_768.0,
+                ref each => f64::from(each[index]) / 32_768.0,
+            };
             assert!(*exponent <= 31, "synthetic quantisation exponent");
             // E-3: the step from the nominal range R_I + gain_b.
             let power = i32::from(bits_per_sample) + i32::from(subband_gain(band.kind))
                 - i32::from(*exponent);
             let delta = 2_f64.powi(power) * (1.0 + f64::from(*mantissa) / 2048.0);
-            // E-2: sign-magnitude quantisation towards zero.
+            // E-2: sign-magnitude quantisation towards zero, which C-4 of
+            // Part 2 moves by the deadzone adjustment.
             let data: Vec<i32> = band
                 .data
                 .iter()
                 .map(|value| {
-                    let magnitude = (value.abs() / delta).floor() as i32;
+                    let magnitude = (value.abs() / delta + deadzone).floor().max(0.0) as i32;
                     if *value < 0.0 { -magnitude } else { magnitude }
                 })
                 .collect();
@@ -2408,6 +2427,9 @@ fn coding_parameters(spec: &SyntheticSpec) -> Vec<u8> {
 }
 
 fn quantisation_payload(quantisation: &Quantisation) -> Vec<u8> {
+    if !quantisation.deadzones.is_empty() {
+        return extended_quantisation_payload(quantisation);
+    }
     let mut payload = vec![(quantisation.guard_bits << 5) | quantisation.style];
     match quantisation.style {
         0 => payload.extend(quantisation.steps.iter().map(|(exponent, _)| exponent << 3)),
@@ -2421,6 +2443,30 @@ fn quantisation_payload(quantisation: &Quantisation) -> Vec<u8> {
             }
         }
     }
+    payload
+}
+
+/// Sqcd styles 3 to 5 of ISO/IEC 15444-2 Table A.12.
+fn extended_quantisation_payload(quantisation: &Quantisation) -> Vec<u8> {
+    let steps = quantisation
+        .steps
+        .iter()
+        .map(|(exponent, mantissa)| (u16::from(*exponent) << 11 | mantissa).to_be_bytes());
+    let deadzones = quantisation
+        .deadzones
+        .iter()
+        .map(|value| value.to_be_bytes());
+    let (style, words): (u8, Vec<[u8; 2]>) = match (quantisation.style, deadzones.len()) {
+        (1, 1) => (3, deadzones.chain(steps.take(1)).collect()),
+        (2, 1) => (4, deadzones.chain(steps).collect()),
+        (2, count) => {
+            assert_eq!(count, quantisation.steps.len(), "one deadzone per step");
+            (5, deadzones.zip(steps).flat_map(|(a, b)| [a, b]).collect())
+        }
+        _ => panic!("no quantisation style holds these deadzones"),
+    };
+    let mut payload = vec![quantisation.guard_bits << 5 | style];
+    payload.extend(words.concat());
     payload
 }
 
@@ -2591,7 +2637,9 @@ fn assemble(
     let (tile_width, tile_height) = spec.nominal_tile_size();
     let ht = coding_specs(spec).any(|coding| coding.code_block_style & HT_CODE_BLOCKS != 0);
     let mut siz = Vec::new();
-    siz.extend_from_slice(&(u16::from(ht) << 14).to_be_bytes());
+    let deadzones = coding_specs(spec).any(|coding| !coding.deadzones.is_empty());
+    let part2 = if deadzones { 0x8002 } else { 0 };
+    siz.extend_from_slice(&(u16::from(ht) << 14 | part2).to_be_bytes());
     for value in [
         image.x1 as u32,
         image.y1 as u32,

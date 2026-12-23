@@ -1,14 +1,16 @@
-//! Decoding of codestreams with multiple component transforms and non-linear
-//! point transforms through every public entry point.
+//! Decoding of codestreams with the Part 2 extensions that the general path
+//! decodes, through every public entry point.
 use super::*;
+use codestream::ProgressionOrder;
 use codestream::general_part1_fixture::{
-    SyntheticComponent, SyntheticSpec, encode, synthetic_component,
+    SyntheticComponent, SyntheticPacketLengths, SyntheticSpec, encode, synthetic_component,
 };
 use codestream::part2::Part2Extension;
 use codestream::part2_fixture::{
     CBD, COD, Collection, DECORRELATION, DEPENDENCY, Elements, MCC, MCO, MCT, NonLinearity, OFFSET,
-    Segment, cbd, component_transform, mcc, mco, mct, nlt, with_component_transforms,
-    with_point_transforms, with_selected_component_transforms,
+    Offsets, Segment, cbd, component_transform, dco, mcc, mco, mct, nlt, with_component_transforms,
+    with_dc_offsets, with_point_transforms, with_precinct_lengths,
+    with_selected_component_transforms,
 };
 
 const WIDTH: u32 = 37;
@@ -491,10 +493,10 @@ fn component_transforms_outside_the_service_are_refused_by_name() {
         .position(|marker| marker == COD.to_be_bytes())
         .unwrap();
     let mut both = input[..cod].to_vec();
-    both.extend([0xff, 0x70, 0, 9, 1, 0, 5, 0xff, 0xfb, 0, 0]);
+    both.extend([0xff, 0x71, 0, 9, 0xff, 0xff, 0x81, 4, 2, 90, 64]);
     both.extend(&input[cod..]);
-    both[6..8].copy_from_slice(&0x8201_u16.to_be_bytes());
-    let name = Part2Extension::VariableDcOffset.name();
+    both[6..8].copy_from_slice(&0x8208_u16.to_be_bytes());
+    let name = Part2Extension::VisualMasking.name();
     let detail = refusal(decode(&both, &components()));
     assert!(detail.contains(name), "{detail}");
     let support = inspect(&both, &InspectOptions::default()).unwrap().support;
@@ -686,4 +688,124 @@ fn point_transforms_outside_the_service_are_refused_by_name() {
         support,
         SupportStatus::Unsupported { detail: inspected, .. } if inspected == detail
     ));
+}
+
+/// Every entry point that takes components returns the planes of [`decode`],
+/// which this returns.
+#[track_caller]
+fn entry_points_agree(input: &[u8], ht: bool, used: &[Part2Extension]) -> Vec<Vec<u8>> {
+    let metadata = inspect(input, &InspectOptions::default()).unwrap();
+    assert_eq!(metadata.support, SupportStatus::Supported);
+    assert_eq!(metadata.codestream.unwrap().part2.unwrap().used, used);
+
+    let options = components();
+    let image = decode(input, &options).unwrap();
+    let expected = planes(&image);
+    let shape = decode_shape(input, &options).unwrap();
+    assert_eq!(shape.image_info().unwrap(), image.info);
+    let info = decode_component_info(input, &options).unwrap();
+    assert_eq!(info, image.component_info);
+    let written = into_planes(&image.info, &info, |target| {
+        decode_into(input, target, &options)
+    });
+    assert_eq!(written.unwrap(), expected);
+    let mut incremental = IncrementalDecoder::new();
+    incremental.feed(input);
+    assert_eq!(incremental.decode(&options).unwrap(), image);
+    let workspace = decode_htj2k_with_workspace(input, &options, &mut Htj2kDecodeWorkspace::new());
+    assert_eq!(workspace.unwrap(), ht.then(|| image.clone()));
+
+    let partial = PartialDecodeOptions::default().with_target_layout(ComponentLayout::Planar);
+    assert_eq!(planes(&decode_partial(input, &partial).unwrap()), expected);
+    assert_eq!(
+        decode_partial_info(input, &partial).unwrap().components,
+        image.info.components
+    );
+    let decoder = SourceDecoder::open(SliceSource::new(input)).unwrap();
+    assert_eq!(planes(&decoder.decode(&partial).unwrap()), expected);
+    let prepared = prepare_part1_decode(input, &partial).unwrap();
+    let written = into_planes(prepared.info(), &info, |target| {
+        let options = Part1ExecutionOptions::default();
+        let mut workspace = Part1DecodeWorkspace::new();
+        execute_prepared_part1_decode(&prepared, target, &mut workspace, &options).map(drop)
+    });
+    assert_eq!(written.unwrap(), expected);
+    let mut domain = partial;
+    domain.component_domain = ComponentDomain::Codestream;
+    let codestream_components = decode_partial(input, &domain);
+    if used.contains(&Part2Extension::VariableDcOffset) {
+        assert!(refusal(codestream_components).contains("DC offset"));
+    } else {
+        assert_eq!(planes(&codestream_components.unwrap()), expected);
+    }
+    expected.to_vec()
+}
+
+/// Precinct lengths alone, which no bit of Rsiz declares, and DC offsets.
+#[test]
+fn every_entry_point_decodes_offsets_and_precinct_lengths() {
+    for ht in [false, true] {
+        let mut spec = SyntheticSpec::new(WIDTH, HEIGHT);
+        spec.tile_size = Some((20, 16));
+        spec.progression = ProgressionOrder::Pcrl;
+        spec.packet_lengths = SyntheticPacketLengths::Plt;
+        spec.code_block_style = if ht { 0x40 } else { 0 };
+        let components = (0..3)
+            .map(|index| synthetic_component(7, true, WIDTH, HEIGHT, 7 + index))
+            .collect::<Vec<_>>();
+        let input = with_precinct_lengths(&encode(&spec, &components), 1, false);
+        let expected = |offsets: [i64; 3]| {
+            components
+                .iter()
+                .zip(offsets)
+                .map(|(component, offset)| {
+                    component
+                        .samples
+                        .iter()
+                        .map(|sample| (sample + offset).clamp(-64, 63) as u8)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            entry_points_agree(&input, ht, &[Part2Extension::PrecinctLengths]),
+            expected([0; 3])
+        );
+        let input = with_dc_offsets(&input, &[dco(Offsets::I16(&[10, -20, 0]))], &[]);
+        assert_eq!(
+            entry_points_agree(
+                &input,
+                ht,
+                &[
+                    Part2Extension::VariableDcOffset,
+                    Part2Extension::PrecinctLengths
+                ]
+            ),
+            expected([10, -20, 0])
+        );
+    }
+}
+
+/// Adjusted deadzones, whose fine steps bring every sample back within one.
+#[test]
+fn every_entry_point_decodes_adjusted_deadzones() {
+    for ht in [false, true] {
+        let mut spec = SyntheticSpec::new(WIDTH, HEIGHT);
+        spec.irreversible = true;
+        spec.deadzones = vec![20_000, -20_000, 9_000, 0, -32_768, 15_000, 32_767];
+        spec.code_block_style = if ht { 0x40 } else { 0 };
+        let components = (0..3)
+            .map(|index| synthetic_component(8, false, WIDTH, HEIGHT, 7 + index))
+            .collect::<Vec<_>>();
+        let input = encode(&spec, &components);
+        let decoded = entry_points_agree(&input, ht, &[Part2Extension::VariableScalarQuantisation]);
+        for (component, decoded) in components.iter().zip(&decoded) {
+            for (sample, decoded) in component.samples.iter().zip(decoded) {
+                assert!((sample - i64::from(*decoded)).abs() <= 1);
+            }
+        }
+        let image = decode(&input, &DecodeOptions::default()).unwrap();
+        assert_eq!(image.info.color_model, ColorModel::Rgb);
+        assert_eq!(planes(&image), decoded);
+    }
 }
