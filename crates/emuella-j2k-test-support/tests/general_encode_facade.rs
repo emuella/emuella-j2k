@@ -239,8 +239,82 @@ fn layers_of_a_target_size_come_through_the_facade() {
     assert!(
         matches!(
             refused,
-            Err(J2kError::LimitExceeded { limit: "quality_layers", requested, maximum: 100 })
-                if requested > 100
+            Err(J2kError::LayerTargetTooSmall { layer: 0, needed, target: 100 }) if needed > 100
+        ),
+        "{refused:?}"
+    );
+}
+
+/// Targets of quality, within limits, until stopped, and out of reach.
+#[test]
+fn layers_of_a_target_quality_come_through_the_facade() {
+    let planes = planes(WIDTH, HEIGHT);
+    let step = GeneralEncodeStep::new(16, 0).unwrap();
+    let components = components(&planes, WIDTH).into_iter().map(|component| {
+        component.with_quantization(GeneralEncodeQuantization::ScalarDerived(step))
+    });
+    let components: Vec<_> = components.collect();
+    let image = GeneralEncodeImage::new(WIDTH as u32, HEIGHT as u32, &components);
+    let options = GeneralEncodeOptions::default().with_component_transform(true);
+    let control = GeneralEncodeControl::default();
+    let markers =
+        |targets| markers().with_quality_layers(GeneralEncodeLayers::PsnrMillidecibels(targets));
+    let encoded =
+        |targets, control| encode_general_with(&image, &options, &markers(targets), &control);
+    let targets = [30_000, 40_000, 50_000];
+    let codestream = encoded(&targets, control).unwrap();
+    for (layers, target) in (1..).zip(targets) {
+        let request = DecodeOptions::default()
+            .with_mode(DecodeMode::Components)
+            .with_target_layout(ComponentLayout::Planar)
+            .with_max_quality_layers(Some(layers));
+        let ImageData::Planes(partial) = decode(&codestream, &request).unwrap().data else {
+            panic!("planes were asked for");
+        };
+        let samples = partial.concat();
+        let pairs = samples.as_chunks::<2>().0.iter();
+        let squares = pairs
+            .zip(planes.concat().as_chunks::<2>().0)
+            .map(|(one, other)| {
+                let difference = u16::from_le_bytes(*one).abs_diff(u16::from_le_bytes(*other));
+                (f64::from(difference) / 4095.0).powi(2)
+            })
+            .sum::<f64>();
+        let found = -10.0 * (squares / (3 * WIDTH * HEIGHT) as f64).log10();
+        assert!(
+            (found - f64::from(target) / 1000.0).abs() < 0.6,
+            "{layers}: {found}"
+        );
+    }
+
+    let needs = general_encode_requirements(&image, &options, &markers(&targets)).unwrap();
+    let within = |bytes| encoded(&targets, control.with_max_working_bytes(bytes));
+    let short = within(needs.working_bytes + codestream.len() as u64 / 2);
+    assert!(
+        matches!(
+            short,
+            Err(J2kError::LimitExceeded {
+                limit: "max_working_bytes",
+                ..
+            })
+        ),
+        "{short:?}"
+    );
+    assert!(within(needs.working_bytes + 12 * codestream.len() as u64) == Ok(codestream));
+
+    let stop = AtomicBool::new(true);
+    let stopped = encoded(&targets, control.with_stop(&stop));
+    assert_eq!(stopped, Err(J2kError::Cancelled));
+
+    let refused = encoded(&[30_000, 150_000], control);
+    assert!(
+        matches!(
+            refused,
+            Err(J2kError::LayerTargetTooHigh {
+                layer: 1,
+                reached: 50_000..150_000,
+                target: 150_000
+            })
         ),
         "{refused:?}"
     );
