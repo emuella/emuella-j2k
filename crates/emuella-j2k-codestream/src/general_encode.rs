@@ -14,7 +14,7 @@
 //! irreversible 9-7 transform with step sizes the caller sets, and its
 //! [`GeneralEncodeCoding`] may differ from the other components'.
 //! [`encode_with_markers`] adds progression order changes, quality layers of
-//! classic code-blocks by coding passes or by size
+//! classic code-blocks by coding passes, by size or by quality
 //! ([`GeneralEncodeLayers`]), comments, and the markers
 //! that point to packets or gather their headers, and [`encode_with_control`]
 //! limits, threads and a way to stop.
@@ -48,6 +48,7 @@ mod geometry;
 mod layers;
 mod markers;
 mod packet;
+mod quality;
 mod rate;
 
 use alloc::vec::Vec;
@@ -770,6 +771,16 @@ pub enum GeneralEncodeError {
         needed: u64,
         target: u64,
     },
+    /// The first `layer` + 1 quality layers cannot be as good as their target
+    /// asks: with every coding pass their PSNR is `reached`. Both are
+    /// thousandths of a decibel, as in
+    /// [`GeneralEncodeLayers::PsnrMillidecibels`]. An image whose components
+    /// are all reversible reaches every target.
+    LayerTargetTooHigh {
+        layer: u16,
+        reached: u32,
+        target: u32,
+    },
     /// Working or output storage could not be allocated.
     AllocationFailed { bytes: usize },
     /// The caller set the stop flag of its [`GeneralEncodeControl`].
@@ -813,6 +824,14 @@ impl fmt::Display for GeneralEncodeError {
             } => write!(
                 f,
                 "the codestream up to quality layer {layer} needs {needed} bytes for headers alone, more than its target of {target}"
+            ),
+            Self::LayerTargetTooHigh {
+                layer,
+                reached,
+                target,
+            } => write!(
+                f,
+                "quality layer {layer} reaches {reached} thousandths of a decibel with every coding pass, less than its target of {target}"
             ),
             Self::AllocationFailed { bytes } => {
                 write!(f, "could not allocate {bytes} bytes for encoding")
@@ -988,9 +1007,9 @@ pub struct GeneralEncodeRequirements {
     /// Code-blocks in all tile-components together.
     pub code_blocks: u64,
     /// The working bytes, on one thread, of planes, transforms, block coding,
-    /// packet order and the search for quality layers of a target size. The
-    /// coded data of one tile adds to them, or that of all tiles where the
-    /// layers have target sizes, so an encode needs a larger
+    /// packet order and the search for quality layers of a target size or
+    /// quality. The coded data of one tile adds to them, or that of all tiles
+    /// where the layers have targets, so an encode needs a larger
     /// [`max_working_bytes`](GeneralEncodeControl::max_working_bytes) than
     /// this.
     pub working_bytes: u64,
@@ -1055,8 +1074,8 @@ struct Demand {
     code_blocks: u64,
     /// Working bytes for any one tile, less its coded data and headers.
     working: usize,
-    /// Working bytes that quality layers of a target size take once for the
-    /// whole image, less its coded data.
+    /// Working bytes that quality layers of a target size or quality take once
+    /// for the whole image, less its coded data.
     rate: usize,
     /// Precincts in all tiles together, and in the tile that has the most.
     precincts: u64,
@@ -1129,9 +1148,13 @@ impl Demand {
         .try_fold(0_u64, u64::checked_add)
         .ok_or(GeneralEncodeError::SizeOverflow)
         .and_then(to_usize)?;
-        if let Layers::Rated { .. } = layers {
-            demand.rate = rate::search_bytes(&demand, layers.count(), grid.count())?;
-        }
+        demand.rate = match layers {
+            Layers::Rated { .. } => rate::search_bytes(&demand, layers.count(), grid.count())?,
+            Layers::Quality { .. } => {
+                quality::search_bytes(image.components.len(), layers.count(), grid.count())?
+            }
+            _ => 0,
+        };
         Ok(demand)
     }
 }
@@ -1877,8 +1900,13 @@ struct CodedTile<'e> {
     segments: Store<'e, Segment>,
     data: Store<'e, u8>,
     /// Where each of `segments` could end its block and what it is worth, for
-    /// [`Detail::Cuts`] alone.
+    /// [`Detail::Cuts`] and [`Detail::CutsAndErrors`] alone.
     cuts: Store<'e, RatedPass>,
+    /// The error left of each block with no pass, one and so on, in squared
+    /// units of the component's samples, for [`Detail::CutsAndErrors`] alone.
+    errors: Store<'e, f64>,
+    /// The components, for the same.
+    components: Store<'e, CodedComponent>,
     detail: Detail,
 }
 
@@ -1889,6 +1917,8 @@ impl<'e> CodedTile<'e> {
             segments: Store::new(execution),
             data: Store::new(execution),
             cuts: Store::new(execution),
+            errors: Store::new(execution),
+            components: Store::new(execution),
             detail,
         }
     }
@@ -1906,6 +1936,8 @@ impl<'e> CodedTile<'e> {
         self.segments.clear();
         self.data.clear();
         self.cuts.clear();
+        self.errors.clear();
+        self.components.clear();
     }
 
     /// Append what `other` holds from `start` to `end`.
@@ -1920,12 +1952,26 @@ impl<'e> CodedTile<'e> {
         }));
         self.segments
             .append(&other.segments[start.segments..end.segments])?;
-        if self.detail == Detail::Cuts {
+        if self.detail.has_cuts() {
             self.cuts
                 .append(&other.cuts[start.segments..end.segments])?;
         }
+        if self.detail == Detail::CutsAndErrors {
+            // One for each pass, and one for none of each block.
+            let errors = start.segments + start.blocks..end.segments + end.blocks;
+            self.errors.append(&other.errors[errors])?;
+        }
         self.data.append(&other.data[start.data..end.data])
     }
+}
+
+/// What a target of quality needs to know of one component of a tile.
+#[derive(Clone, Copy)]
+struct CodedComponent {
+    /// Where its code-blocks end among those of the tile.
+    end: usize,
+    /// The error that quantisation leaves with every pass.
+    quantiser_error: f64,
 }
 
 /// How far a [`CodedTile`] is filled.
@@ -2022,7 +2068,7 @@ impl<'e> TileCoder<'e> {
         let stride = to_usize(part.geometry.rect.width())?;
         let lines = &mut self.workspace.lines;
         forward_wavelet(&part.geometry, &mut plane, stride, lines, self.execution)?;
-        self.code_coefficients(part, &plane, stride)
+        self.code_coefficients(part, &plane, stride, 0.0)
     }
 
     fn code_irreversible(&mut self, part: &Part<'_>, mut plane: Vec<f64>) -> Result<()> {
@@ -2030,25 +2076,42 @@ impl<'e> TileCoder<'e> {
         let lines = &mut self.workspace.real_lines;
         forward_irreversible_wavelet(&part.geometry, &mut plane, stride, lines, self.execution)?;
         let coefficients = quantize(part, &plane, stride)?;
+        let error = match self.coded.detail {
+            Detail::CutsAndErrors => quality::quantiser_error(part, &plane, &coefficients, stride)?,
+            _ => 0.0,
+        };
         drop(plane);
-        self.code_coefficients(part, &coefficients, stride)
+        self.code_coefficients(part, &coefficients, stride, error)
     }
 
-    /// Code the code-blocks of one tile-component's coefficients.
-    fn code_coefficients(&mut self, part: &Part<'_>, plane: &[i32], stride: usize) -> Result<()> {
+    /// Code the code-blocks of one tile-component's coefficients, which
+    /// quantisation left with an error of `quantiser_error`.
+    fn code_coefficients(
+        &mut self,
+        part: &Part<'_>,
+        plane: &[i32],
+        stride: usize,
+        quantiser_error: f64,
+    ) -> Result<()> {
         if !part.quantization.holds(&part.geometry, plane, stride)? {
             return Err(GeneralEncodeError::MagnitudeOverflow {
                 component: part.index,
             });
         }
         let part = &Part {
-            weights: match self.coded.detail {
-                Detail::Cuts => Some(rate::Weights::new(part)?),
-                _ => None,
+            weights: match self.coded.detail.has_cuts() {
+                true => Some(rate::Weights::new(part)?),
+                false => None,
             },
             ..*part
         };
         let blocks = part.block_count()?;
+        if self.coded.detail == Detail::CutsAndErrors {
+            self.coded.components.append(&[CodedComponent {
+                end: self.coded.blocks.len() + blocks,
+                quantiser_error,
+            }])?;
+        }
         let threads = self.threads.min(plane.len() / THREAD_GRAIN).min(blocks);
         let threads = match threads {
             2.. => self.execution.affordable(CODER_BYTES, threads),
@@ -2804,7 +2867,7 @@ struct Encoder<'e> {
 impl<'e> Encoder<'e> {
     /// Make the checks that need all tiles' packets, and those of the quality
     /// layers' targets. Returns the main header, less what depends on the
-    /// coded data, and the sizes of layers that have targets.
+    /// coded data, and the sizes of layers that have target sizes.
     fn plan(self, demand: &Demand) -> Result<(Schedules<'e>, Store<'e, u8>, Option<Sizes>)> {
         let Self {
             image,
@@ -2836,18 +2899,23 @@ impl<'e> Encoder<'e> {
     /// already.
     fn write_codestream(self, demand: &Demand, output: &mut Store<'_, u8>) -> Result<()> {
         let (schedules, header, sizes) = self.plan(demand)?;
-        let Some(sizes) = sizes else {
+        if !self.layers.detail().has_cuts() {
             return self.write_planned(demand, schedules, &header, output);
-        };
+        }
         let start = output.len();
         let mut tiles = rate::code_tiles(self, demand)?;
-        rate::choose_layers(self, &sizes, &mut tiles)?;
+        if let Layers::Quality { targets, .. } = *self.layers {
+            quality::choose_layers(self, targets, &mut tiles)?;
+        }
+        if let Some(sizes) = &sizes {
+            rate::choose_layers(self, sizes, &mut tiles)?;
+        }
         let encoder = Encoder {
             coded: Some(&tiles),
             ..self
         };
         encoder.write_planned(demand, schedules, &header, output)?;
-        sizes.check_written(output.len() - start)
+        sizes.map_or(Ok(()), |sizes| sizes.check_written(output.len() - start))
     }
 
     fn write_planned(
