@@ -413,6 +413,10 @@ describes for an encoder, which the text leaves free.
    its target, the blocks are ended again for fewer bytes. How many fewer is
    searched for between a number that fits and one that does not, until the
    last layer is within 1/128 of its target or the two numbers are as close.
+   HT code-blocks have no end to choose first, since a set takes the place of
+   the one before. In a codestream with both kinds, if the last layer exceeds
+   its target even without a pass of its own, the layers before it are chosen
+   again to leave that much room.
 
 A pass that takes no error away is left out unless every pass fits, as with
 `u64::MAX` for the last layer, which stands for all passes. A smaller target
@@ -1209,16 +1213,17 @@ either is right, so the encoder is checked in layers.
 
 ## Independent readers
 
-A black-box matrix drew 24000 images at random from every parameter above
-except layers of a target size or quality: 1 to 140 samples a side, one to five
-components, 1 to 27 bits, signed or not, every kind of code-block, transform
-and marker, and settings of a component's or a tile's own. The encoder refused
-69 for their parameters, such as guard bits that do not hold the coefficients,
-and our decoder read the other 23931 as it should. OpenJPEG 2.5.4, FFmpeg 9.0.2
-and OpenJPH 0.32 then read them. A lossless image must come back as the input
-samples. A quantised one is compared with what our decoder gives, and counts as
-read when it is close: the text leaves the reconstruction point and arithmetic
-of a decoder open.
+A black-box matrix drew 24000 images at random from every parameter above except
+layers of HT code-blocks and of a target size or quality, which have a [matrix
+of their own](#quality-layers-raw-and-in-files): 1 to 140 samples a side, one to
+five components, 1 to 27 bits, signed or not, every kind of code-block,
+transform and marker, and settings of a component's or a tile's own. The encoder
+refused 69 for their parameters, such as guard bits that do not hold the
+coefficients, and our decoder read the other 23931 as it should. OpenJPEG 2.5.4,
+FFmpeg 9.0.2 and OpenJPH 0.32 then read them. A lossless image must come back as
+the input samples. A quantised one is compared with what our decoder gives, and
+counts as read when it is close: the text leaves the reconstruction point and
+arithmetic of a decoder open.
 
 **No codestream was found wrong.** Every image that a reader refused or read
 otherwise is accounted for by one of the causes below, but for a few refusals
@@ -1311,6 +1316,38 @@ What a reader leaves out or takes otherwise, with the images concerned:
   of three components unlike in coding or quantisation, though it read 485 such
   images. OpenJPEG read all 66 as we do.
 
+### Quality layers, raw and in files
+
+A second matrix drew one to six layers for each of 6000 images: a third by
+coding passes, a third of target sizes and a third of target qualities, up to
+100 samples a side, with every kind of code-block and all else as above. The
+encoder refused 19 for their parameters, and our decoder read the other 5981 as
+it should. The table counts the images that OpenJPEG and FFmpeg read as we do,
+to within one level where a lossless coding is cut short. OpenJPH takes one
+layer only and was not asked.
+
+| Code-blocks | Images | OpenJPEG | FFmpeg |
+|---|---:|---:|---:|
+| Classic alone | 2683 | 2567 | 1677 |
+| HT alone, one set each | 967 | 897 | 621 |
+| Classic components beside HT ones, one set each | 72 | 38 | 0 |
+| Both kinds in one component, one set each | 490 | 0 | 240 |
+| Any with HT, several sets declared | 1769 | 131 | 0 |
+
+**No codestream was found wrong** in the first four rows. The refusals and the
+samples that differ, 21 images in all, have the causes above, or for OpenJPEG
+cleanup and refinement passes in different layers. FFmpeg also refused 82 images
+in which components of both kinds stand beside others of one kind, which Part 15
+Table A.2 (page 36) does not rule out. The last row is no evidence for several
+sets: CAP says that there may be several, and where OpenJPEG read an image we
+did not look at whether there were.
+
+Of these images, 3232 have components that a greyscale or sRGB file can hold.
+They were wrapped as 1488 JP2 files and 1744 JPH files, of which 1267 and 1514
+have several layers. Either reader gave exactly the same samples for the file as
+for the raw codestream, or refused both. FFmpeg was told that the files are JPEG
+2000, since it does not recognise JPH by itself.
+
 ### What agreement shows
 
 - An OpenJPEG result checks the whole of a codestream but for the forms it
@@ -1323,9 +1360,10 @@ What a reader leaves out or takes otherwise, with the images concerned:
   with OpenJPEG the second one of HT code-blocks. It reads up to 16 bits.
 - None of them is known to act on what CAP says of the magnitude bound and of
   heterogeneous headers. Those fields are implemented from the text and
-  self-checked. So are PPT over several tile-parts of a tile, no guard bits at
-  all, image areas that end near 2^32 - 1, and components above 16 bits with
-  both kinds of code-block or a component transform over unlike levels.
+  self-checked. So are several HT sets in a code-block, PPT over several
+  tile-parts of a tile, no guard bits at all, image areas that end near
+  2^32 - 1, and components above 16 bits with both kinds of code-block or a
+  component transform over unlike levels.
 
 Agreement on quantised samples is an observation of these images and not a
 bound. At up to 13 bits OpenJPEG came within one level of our decoder, at 14 and
