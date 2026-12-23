@@ -3,8 +3,9 @@
 `read_jpx` reads the structure of a JPX file: its codestreams, the headers that
 describe them and the compositing layers, its reader requirements and its
 metadata. `read_jpx_codestream` gives the bytes of any one codestream, for the
-entry points that take a raw codestream. No compositing layer is rendered yet,
-nothing is composed or animated, and no JPX file is written.
+entry points that take a raw codestream. `decode_jpx_layer` renders one
+compositing layer. Layers are not composed or animated, and no JPX file is
+written.
 
 Clauses that name no part are of ISO/IEC 15444-2:2021 (Rec. ITU-T T.801),
 retrieval revision `cfb91bb6371f797e23b4a589faa555746fef4be6`. Those that name
@@ -27,11 +28,11 @@ Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 | `ihdr`, `bpcc` | M.11.5.1 and M.11.5.2, pages 188 to 190; Part 1 I.5.3.2 | Size, components, depths and compression type | Whether the depths are those of the codestream |
 | `pclr`, `cmap` | Part 1 I.5.3.4 and I.5.3.5 | The palette, and what each channel is made from | |
 | `cgrp`, `colr` | M.11.7.1 to M.11.7.3, pages 192 to 199 | Every specification, by any of the five methods | What an ICC profile, a vendor's method or an enumerated colourspace holds. Whether a `cgrp` box has a `colr` box of a method that is read |
-| `cdef` | M.11.7.5, pages 202 and 203 | The kind and association of each channel | Whether the channels exist |
-| `opct` | M.11.7.6, pages 203 and 204 | The kind of opacity, and the key colour | Whether the key fits the channels |
+| `cdef` | M.11.7.5, pages 202 and 203 | The kind and association of each channel | Whether the channels exist, until the layer is rendered |
+| `opct` | M.11.7.6, pages 203 and 204 | The kind of opacity, and the key colour | Whether the key fits the channels, until the layer is rendered |
 | `creg` | M.11.7.7, pages 204 to 206 | The codestreams of a layer, and where each lies on the layer's grid | |
 | `res `, `resc`, `resd` | Part 1 I.5.3.7 | As in a JP2 file, but other boxes can be beside `resc` and `resd` | |
-| `pxfm` | M.11.7.8, pages 206 and 207 | What the bits of each channel stand for | Whether each channel is there once |
+| `pxfm` | M.11.7.8, pages 206 and 207 | What the bits of each channel stand for | Whether each channel is there once. Rendering asks for each channel that it uses |
 | `comp` | M.11.10, pages 208 to 212 | At most one, at the top level. Only that it is there | Its contents |
 | `jclx` | M.11.21, pages 222 to 225 | Only the number of them. A `comp`, `jpch` and `jplh` box are before the first, and none after it | Its contents, and so the codestreams, headers and layers that it describes |
 | `j2cx`, `j2ci` | M.11.23 and M.11.24, pages 225 to 227 | The codestreams inside, after all of the top level, and before any `mdat` or `free` box in the same `j2cx` | The advised length in `j2ci` |
@@ -79,13 +80,69 @@ palette, channels, colour and registration that the file gives are not applied.
 The codestream must have the width and height of its `ihdr` box, and its number
 of components when it uses no Part 2 extension.
 
+## Rendering a compositing layer
+
+`decode_jpx_layer` renders one layer by itself. It gives no place on a page, no
+time and no other layer. What a composition does with these layers is not
+implemented.
+
+- **Channels.** The channels of the layer are those of its codestreams, one
+  after another, in the order of the `creg` box (M.5.1.2, page 164). In each,
+  a `cmap` box gives them, with columns of the codestream's own palette, or
+  they are its components. The `cdef`, `opct` and `pxfm` boxes speak of channels
+  by these numbers.
+- **Registration.** The `creg` box places the reference grid of each codestream
+  on the grid of the layer (M.11.7.7, pages 204 to 206), in fractional points.
+  The size of the layer is the area that all its codestreams cover, grown out to
+  whole points. Each point of the layer shows the nearest point of a codestream's
+  grid, or the earlier of two that are as near, and the sample that a component
+  has or holds there. The text gives the geometry and no filter, so taking the
+  nearest point is a choice of this decoder.
+- **Numbers.** Samples are signed or unsigned integers, or what the `pxfm` box
+  says: fixed-point numbers, floating-point numbers of any division into
+  exponent and mantissa, or a mantissa in one channel with an exponent in another
+  (M.11.7.8, pages 206 and 207). The nominal maximum of each (Table M.24bis, page
+  195) is the full intensity of its colour.
+- **Colour.** The table below. Of the colour specifications that apply to the
+  layer, the one of highest precedence that can be rendered with the layer's
+  channels and opacity is used, and the first of these when several have it. When
+  none can be, the refusal is that of the first choice. A specification that the
+  channels contradict, such as one with a colour that no channel has, is an
+  error, and is not passed over for the next.
+- **Opacity.** One channel for the whole image, or one shared by every colour,
+  straight or premultiplied, from a `cdef` or `opct` box. A chroma key becomes an
+  opacity plane of 0 and the greatest value.
+
+| Colourspace | Rendered as |
+|---|---|
+| Greyscale (17), sRGB (16) | `Grayscale` or `Rgb`, with the samples as they are |
+| Bi-level (0 and 15) | `Grayscale` of one bit, with white as 1 |
+| sYCC (18) | `Rgb`, as [JP2 files](jp2-presentation.md) are. Signed chroma samples are about 0 |
+| CMYK (12) | `Cmyk`: a label for the ink coverages of the file, with no conversion to RGB |
+| CIELab (14) with its parameters, for illuminant D50 | `Rgb`, by Equation M-18 (page 199), then as [ICC colour of D50](jp2-presentation.md#any-icc-profile) is converted to sRGB |
+| A restricted ICC profile | `Grayscale` or `Rgb`, as in JP2 files |
+| Any other ICC profile, when `DecodeOptions::any_icc_profile` is set | `Rgb`, as in JP2 files |
+
+With an opacity, the result is `Rgba` or `RgbaPremultiplied`, and grey is
+repeated into red, green and blue.
+
+Unsigned integers that need no conversion are given exactly, each channel at its
+own precision. When a colour channel is converted, or is signed, fixed-point or
+floating-point, all of them take the finest precision among them, where a number
+that is not an integer counts for 16 bits. CIELab and any-ICC colour have 8 bits
+at least. Numbers that are not integers are clipped to the nominal range before
+the conversion, and results are clipped to that of the image.
+
+What `decode` renders of a JP2 file, a layer with the same boxes and one colour
+specification gives alike.
+
 ## Departures
 
 Some files break a rule of Annex M in a way that leaves their structure clear.
 `read_jpx` describes such a file, and `JpxFile::departures` lists each rule that
 it breaks, once, with the position of the first box that does.
-`read_jpx_codestream` gives no codestream of such a file, and refuses it by the
-name of the rule.
+`read_jpx_codestream` and `decode_jpx_layer` give no samples of such a file, and
+refuse it by the name of the rule.
 
 The existing entry points for JP2 and JPH files do not look for departures. They
 still decode a file of brand `jpx ` that also lists `jp2 `, as the JP2 file that
@@ -122,7 +179,25 @@ an error of the reading.
 | M.11.26 and M.11.27, pages 227 and 228 | The types of these two boxes are given as `dxml` and `hxml`, and as hexadecimal values that spell `xmld` and `xmlh`. Table M.13 repeats both | Either is read, and `JpxMetadataBox::box_type` says which it was |
 | Table M.13, page 182 | It names the type of the Intellectual Property box as `ipr`, with the hexadecimal value of `jp2i` | `jp2i`, as Part 1 has it |
 
-No pixel depends on any of these readings yet.
+No sample depends on the readings above. The samples of a layer depend on these:
+
+| Text | Doubt | Reading and evidence |
+|---|---|---|
+| M.11.7.7, page 205 | The area that a codestream covers can end at its last grid point, or half a step or one step beyond it | One step beyond. Codestreams without offsets whose sizes match by their scales, such as one of half the size at twice the distance, then cover the same area. With the first reading a scale of two would cost the layer its last column, and with the second a scale of four would |
+| M.11.7.7, page 205 | The offset is to the centre of the first point of a reference grid. The point can be a place from which its sample is held to the next, or one about which its sample lies | About it, as a centre is. The nearest point is therefore shown, so that a codestream of half the size with an offset of half a point lies evenly over the other. For one of half the size without an offset, both readings show the same |
+| M.11.7.7, page 205 | The image area of a codestream need not begin there, and the text does not say that it moves the area | A layer with a `creg` box and such a codestream is refused. Without the box, the layer is the image area |
+| M.11.7.7, page 205 | Distances of 0 between grid points can be written | They are errors, since they give no scale |
+| M.11.7.8, page 206 | The channels of a `pxfm` box are numbered in one codestream, but the box is in the header of a layer | They are numbered in the layer, as those of a `cdef` box are. For one codestream the two are the same |
+| M.11.7.8, page 206 | The box is to have as many entries as there are channel definitions or components | An entry must be there for each channel that is used, and only one. The count itself is not compared |
+| M.11.7.8, page 207 | The mantissa's `Typ` and `Asoc` stand for the pair, and the `Typ` of the exponent is ignored | An exponent is only ever part of a number, whatever its `Typ`. An `Asoc` of 65535 matches no mantissa |
+| M.11.7.8 and Table M.24bis, pages 195 and 207 | The table has no row for a mantissa with an exponent | The pair is a floating-point number, so its nominal maximum is 1 |
+| Table M.24bis, note 1, page 195 | Numbers beyond the nominal range may be clipped before a conversion | Fixed-point and floating-point ones are clipped to 0 to 1, or -1 to 1 for signed samples. Signed integers cannot exceed their range by more than one step, and are not |
+| Table M.24bis, page 195 | A signed integer of one bit has a nominal maximum of 0 | It is refused as a colour |
+| M.11.7.6, page 204 | The key is compared with samples that a palette and a `pxfm` box may give another meaning | With the channel's value after the palette, as bits, before the pixel format is applied. The key's size is that of the channel's depth, which only that value has |
+| M.11.7.6, page 204 | The key's padding repeats the sign bit, and an unsigned value has none | Zeros for an unsigned channel. Other padding is an error |
+| M.11.7.2, page 194 | No order is given between specifications of the same precedence | The first in the file, since they are to describe one colourspace |
+| M.11.7.2, page 193 | A signed sample of 0 stands for no light or no colour, and the values of these are not given for sYCC | Its framework of 0 to 255 has them at 0 for lightness and 128 for chroma |
+| M.11.7.4.1, pages 199 and 200 | The equation cites a table for the nominal maximum that does not have it | Table M.24bis, which does |
 
 ## What is refused
 
@@ -130,9 +205,33 @@ These are `J2kError::Unsupported`:
 
 - a file whose `ftyp` box does not list `jpx `, and a raw codestream;
 - a `cref` box to another file;
-- superboxes of one kind more than 32 deep; and
-- on asking for a codestream, a file with a departure, a fragment in another
-  file, and a compression type other than JPEG 2000.
+- superboxes of one kind more than 32 deep;
+- on asking for a codestream or a layer, a file with a departure, a fragment in
+  another file, and a compression type other than JPEG 2000; and
+- on asking for a layer, what the next table lists, and whatever its codestreams
+  use that is not decoded.
+
+| What a layer has | Why it is refused |
+|---|---|
+| YCbCr(1) to YCbCr(3) (1, 3 and 4), YCCK (13) | The matrix is in Rec. ITU-R BT.601-5, and the primaries of the first in BT.709-4 |
+| PhotoYCC (9) | Photo CD documents define it |
+| CIEJab (19) | CIE Publication 131 defines it |
+| e-sRGB (20), e-sYCC (24) | PIMA 7667 defines them |
+| ROMM-RGB (21) | ISO 22028-2 defines it |
+| YPbPr (22 and 23) | Rec. ITU-R BT.709-3 defines them |
+| scRGB, in colour and grey (25 and 26) | IEC 61966-2-2 defines it |
+| CMY (11) | No conversion to another colourspace is stated, and there is no label for it |
+| CIELab without parameters, or for another illuminant than D50 | No default illuminant is stated here, and the white points of the others are not |
+| The vendor and parameterised methods | The first has no meaning that the file states. The second uses Rec. ITU-T H.273, and is not implemented |
+| A signed channel of CMYK or for an ICC profile | The value of 0 is not stated for the first, and the ICC does not define the second (page 193) |
+| CMYK with an opacity | There is no colour model for the two together |
+| Premultiplied opacity with colour that is converted, or with bi-level samples where 0 is white | The conversion is not of the premultiplied values |
+| Opacity that differs between colours, several channels of one colour, or a colour of the whole image | How to combine them is not stated for a rendered image |
+| A sample that is not a number, and a palette index beyond the table | They have no colour |
+| Components that a CRG marker segment moves | As in JP2 files |
+| A codestream that only a `jclx` box can describe | The box is not read |
+
+The texts that the table names are not at hand.
 
 No reference to another file, whether by path or by HTTP, is ever followed.
 
@@ -145,7 +244,10 @@ Errors in the file are `J2kError::InvalidInput` or `J2kError::TruncatedInput`.
 They include headers that do not match the codestreams in number, a codestream
 without an `ihdr` box, a palette without a mapping, `opct` beside `cdef`, `creg`
 boxes in some layers and not in others or for codestreams that are not at the
-top level, and any count or length that its box does not bear out.
+top level, and any count or length that its box does not bear out. In a layer,
+so are a colour without a channel, a definition, pixel format or key that does
+not fit the channels, bi-level samples of more than one bit, signed integer
+opacity, and components of another format than the file states.
 
 ## Bounds
 
@@ -157,7 +259,14 @@ file can refer to the same bytes many times, so `JpxLimits` bounds the work:
 - `max_bytes`, 256 MiB by default, counts the bytes that references and defaults
   cause to be read again. It also bounds a codestream that has to be joined.
 
-Past either, the result is `J2kError::LimitExceeded`. A cross-reference cannot
+For a layer, `max_bytes` bounds all of its codestreams that have to be joined,
+together. `DecodeLimits::max_output_samples` bounds the points of the layer times
+its channels or planes, whichever are more, and the samples of all the components
+that it uses. Both are compared before anything is decoded. A component is
+decoded once, however many channels it makes. The bound on
+[ICC colour](jp2-presentation.md#any-icc-profile) counts the points of the layer.
+
+Past any of these, the result is `J2kError::LimitExceeded`. A cross-reference cannot
 stand for another one directly, and one that leads back to itself runs into the
 depth or the box limit.
 
@@ -171,3 +280,15 @@ bytes, and state hostile sizes, counts, depths and references. The tests in
 `crates/emuella-j2k-core/src/jpx_tests.rs` decode Part 2 codestreams from one
 piece, from fragments and from a `j2cx` box, and compare every sample with that
 of the codestream alone.
+
+Layers are self-checked too. The tests in
+`crates/emuella-j2k-core/src/jpx/layer/tests.rs` build files of one and several
+codestreams, and compare each layer with samples worked by hand from the clauses:
+registration with scales, offsets and cut areas, palettes and definitions across
+codestreams, each kind of opacity, each pixel format, and each colourspace of the
+table above. The expected CIELab colours come from a separate calculation from
+the published primaries and white points. Files that JP2 readers open too are
+compared with `decode`, which covers sYCC with and without subsampling, ICC
+profiles and opacity at 8 and 12 bits. A layer with two codestreams, a palette, definitions, pixel formats and
+registration is cut at every byte, and has each byte changed. No Annex H file of
+ISO/IEC 15444-4 has been decoded for this.
