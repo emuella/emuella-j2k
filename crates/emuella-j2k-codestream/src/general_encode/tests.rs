@@ -1069,6 +1069,10 @@ const HT_CLEANUP: GeneralEncodeBlockCoder =
     GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Cleanup);
 const HT_REFINEMENT: GeneralEncodeBlockCoder =
     GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Refinement);
+const MIXED_CLEANUP: GeneralEncodeBlockCoder =
+    GeneralEncodeBlockCoder::Mixed(GeneralEncodeHtPasses::Cleanup);
+const MIXED_REFINEMENT: GeneralEncodeBlockCoder =
+    GeneralEncodeBlockCoder::Mixed(GeneralEncodeHtPasses::Refinement);
 
 /// Rsiz, CAP, COD and COC of HT code-blocks, written out by hand from Part 1
 /// A.5 and Part 15 A.2 to A.4. CAP comes right after SIZ. The sub-bands of
@@ -1119,6 +1123,30 @@ fn high_throughput_header_fields_follow_annex_a() {
     let codestream = header(&[base.with_coding(&classic), base]);
     assert_eq!(codestream[4..8], [0, 44, 0x40, 0]);
     assert_eq!(coding_segments(&codestream, 2), expected);
+
+    // With a component of both kinds the first two bits of Ccap15 are set,
+    // whatever the others have, and so are the last two of its style. The
+    // samples are all zero, so what is declared is not what was coded.
+    let styles = GeneralEncodeCodeBlockStyle::RESET_CONTEXTS
+        .with(GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL)
+        .with(GeneralEncodeCodeBlockStyle::PREDICTABLE_TERMINATION)
+        .with(GeneralEncodeCodeBlockStyle::SEGMENTATION_SYMBOLS);
+    let mixed = options
+        .coding()
+        .with_block_coder(MIXED_REFINEMENT)
+        .with_code_block_style(styles);
+    #[rustfmt::skip]
+    let expected = [
+        0xff, 0x50, 0, 8, 0, 2, 0, 0, 0xc0, 3,
+        0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1,
+        0xff, 0x5c, 0, 7, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
+        0xff, 0x53, 0, 9, 1, 0, 1, 4, 4, 0xfa, 1,
+        0xff, 0x53, 0, 9, 2, 0, 1, 4, 4, 0x40, 1,
+    ];
+    let components = [base.with_coding(&classic), base.with_coding(&mixed), base];
+    let codestream = header(&components);
+    assert_eq!(codestream[4..8], [0, 47, 0x40, 0]);
+    assert_eq!(coding_segments(&codestream, 3), expected);
 
     // Without HT code-blocks nothing says that there could be any.
     let codestream = header(&[base.with_coding(&classic)]);
@@ -1195,6 +1223,13 @@ fn high_throughput_capabilities_follow_what_is_written() {
     ];
     assert_eq!(capability(&mixed, 5, &none), 1 << 15 | 3);
 
+    // Those of both kinds count for every field, as their blocks may be HT.
+    let both = classic.with_block_coder(MIXED_CLEANUP);
+    let mixed = [base, deep.with_coding(&both), coarse.with_coding(&classic)];
+    assert_eq!(capability(&mixed, 5, &none), 0b11 << 14 | 11);
+    let mixed = [base, coarse.with_coding(&both)];
+    assert_eq!(capability(&mixed, 5, &none), 0b11 << 14 | 1 << 5 | 3);
+
     // Progression changes in the main header leave tile-part headers alone,
     // as do packet headers there.
     let volumes = [GeneralEncodeVolume::new(ProgressionOrder::Rlcp)];
@@ -1237,6 +1272,170 @@ fn high_throughput_blocks_refuse_the_styles_of_classic_ones() {
             }
         }
     }
+}
+
+/// Part 15 A.4 leaves a component of both kinds the styles that put a classic
+/// code-block in one codeword segment.
+#[test]
+fn components_of_both_kinds_refuse_styles_of_several_segments() {
+    let samples = [0; 4];
+    let image = [grey(&samples, 2)];
+    let image = GeneralEncodeImage::new(2, 2, &image);
+    for block_coder in [MIXED_CLEANUP, MIXED_REFINEMENT] {
+        let options = GeneralEncodeOptions::default().with_block_coder(block_coder);
+        for chosen in 0..64 {
+            let style = STYLES
+                .into_iter()
+                .enumerate()
+                .filter(|(bit, _)| chosen >> bit & 1 != 0)
+                .fold(GeneralEncodeCodeBlockStyle::NONE, |styles, (_, style)| {
+                    styles.with(style)
+                });
+            let options = options.with_code_block_style(style);
+            if chosen & 0b101 == 0 {
+                assert!(encode(&image, &options).is_ok(), "{style:?}");
+                continue;
+            }
+            assert_eq!(refusal(&image, &options), ("code_block_style", None));
+            let own = options.coding();
+            let components = [grey(&samples, 2), grey(&samples, 2).with_coding(&own)];
+            assert_eq!(
+                refusal(
+                    &GeneralEncodeImage::new(2, 2, &components),
+                    &GeneralEncodeOptions::default()
+                ),
+                ("code_block_style", Some(1))
+            );
+        }
+    }
+}
+
+/// Every code-block that the packets of a one-tile codestream hold, as they
+/// describe it, with its bytes.
+fn packet_blocks(codestream: &[u8]) -> Vec<(crate::PacketCodeBlockContribution, Vec<u8>)> {
+    use crate::PacketByteSource;
+
+    let parsed = crate::parse(codestream).unwrap();
+    let scope = crate::CodestreamPacketScope::new(codestream, &parsed, None);
+    let [tile] = crate::tile_rects(&parsed).unwrap()[..] else {
+        panic!("one tile was coded");
+    };
+    let payload = scope.tile_payload_spans(tile).unwrap();
+    let packets = crate::parse_default_precinct_packets_in_scope(
+        &scope,
+        tile,
+        &payload,
+        None,
+        None,
+        None,
+        crate::PacketOrganisationConfig::GENERAL_PART1,
+        crate::HtCodingSetRetention::Complete,
+    )
+    .unwrap();
+    assert_eq!(packets.undecided_mixed, []);
+    let blocks = packets.contributions.into_iter().map(|mut block| {
+        let start = core::mem::take(&mut block.payload_offset);
+        assert_eq!(block.segment_ranges, []);
+        let bytes = payload.contiguous_slice(start, block.codeword_len);
+        let bytes = bytes.unwrap().to_vec();
+        (block, bytes)
+    });
+    blocks.collect()
+}
+
+/// The packets of a component of both kinds of code-block hold, block by
+/// block, the shorter of what they hold when every block is of one kind, and
+/// the HT one of two alike. The kind of each is read from the packet headers
+/// alone.
+#[test]
+fn components_of_both_kinds_keep_the_shorter_of_each_block() {
+    let (width, height) = (61, 47);
+    let mut state = 1_u32;
+    let mut noise = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state >> 8
+    };
+    // From the top, noise of all the bits, then of fewer, then a slope.
+    let mut plane = |bits: u32| -> Vec<u8> {
+        (0..width * height)
+            .flat_map(|index| {
+                let (x, y) = (index % width, index / width);
+                let level = noise() & ((1 << bits) - 1);
+                let level = match y / 12 {
+                    0 => level,
+                    1 => level >> (bits / 2),
+                    2 => level >> (bits - 1),
+                    _ => (x + y) >> 3,
+                };
+                level
+                    .to_le_bytes()
+                    .into_iter()
+                    .take(bits.div_ceil(8) as usize)
+            })
+            .collect()
+    };
+    let (shallow, deep) = (plane(8), plane(16));
+    let deep = GeneralEncodeComponent::new(16, false, &deep, 2 * width as usize);
+    let components = [
+        grey(&shallow, width as usize),
+        deep,
+        deep.with_quantization(GeneralEncodeQuantization::ScalarDerived(step(14, 77))),
+    ];
+    let image = GeneralEncodeImage::new(width, height, &components);
+
+    // How many blocks were shorter as HT ones, alike, and shorter as classic.
+    let mut outcomes = [0; 3];
+    for passes in [
+        GeneralEncodeHtPasses::Cleanup,
+        GeneralEncodeHtPasses::Refinement,
+    ] {
+        for (exponents, own_style) in [
+            ((2, 2), GeneralEncodeCodeBlockStyle::NONE),
+            ((3, 2), GeneralEncodeCodeBlockStyle::RESET_CONTEXTS),
+            ((2, 4), GeneralEncodeCodeBlockStyle::PREDICTABLE_TERMINATION),
+            ((3, 3), GeneralEncodeCodeBlockStyle::SEGMENTATION_SYMBOLS),
+            ((6, 6), GeneralEncodeCodeBlockStyle::NONE),
+        ] {
+            for causal in [
+                GeneralEncodeCodeBlockStyle::NONE,
+                GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL,
+            ] {
+                let coded = |coder, style| {
+                    let options = GeneralEncodeOptions::default()
+                        .with_decomposition_levels(2)
+                        .with_code_block_exponents(exponents.0, exponents.1)
+                        .with_code_block_style(style)
+                        .with_block_coder(coder);
+                    packet_blocks(&encode(&image, &options).unwrap())
+                };
+                let classic = coded(GeneralEncodeBlockCoder::Classic, own_style.with(causal));
+                let high_throughput =
+                    coded(GeneralEncodeBlockCoder::HighThroughput(passes), causal);
+                let mixed = coded(
+                    GeneralEncodeBlockCoder::Mixed(passes),
+                    own_style.with(causal),
+                );
+                assert_eq!(classic.len(), mixed.len());
+                assert_eq!(high_throughput.len(), mixed.len());
+                for ((classic, high_throughput), mixed) in
+                    classic.iter().zip(&high_throughput).zip(&mixed)
+                {
+                    assert!(!classic.0.ht_coded && high_throughput.0.ht_coded);
+                    let order = high_throughput.1.len().cmp(&classic.1.len());
+                    outcomes[(order as i8 + 1) as usize] += 1;
+                    let kept = if order.is_le() {
+                        high_throughput
+                    } else {
+                        classic
+                    };
+                    assert_eq!(mixed, kept);
+                }
+            }
+        }
+    }
+    assert!(outcomes.iter().all(|&count| count > 50), "{outcomes:?}");
 }
 
 const STYLES: [GeneralEncodeCodeBlockStyle; 6] = [
@@ -1297,6 +1496,9 @@ fn coded_block(
         }
         GeneralEncodeBlockCoder::HighThroughput(passes) => {
             block.code_high_throughput(passes, coefficients, width, &mut workspace, &mut coded)
+        }
+        GeneralEncodeBlockCoder::Mixed(passes) => {
+            block.code_smaller(passes, coefficients, width, &mut workspace, &mut coded)
         }
     }
     .unwrap();

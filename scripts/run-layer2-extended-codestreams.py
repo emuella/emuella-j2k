@@ -8,6 +8,11 @@ reports the peak absolute and the mean-squared error of every component and
 nothing else: it has no limit to pass, and its results support no conformance
 claim. A case that the codec refuses as unsupported is reported as refused.
 
+Annex H states no order of the references either. Each case records how the
+catalogue ordered its own, and the report repeats that. A case whose order was
+inferred from decoded samples cannot show that a decoder puts its output
+components in the right order.
+
 The run exits 0 when every selected case was measured or refused, 1 when a
 decode or comparison failed, and 2 when nothing could be run.
 """
@@ -43,6 +48,7 @@ PLAN_KEYS = {
     "retrieval_commit",
     "normative_status",
     "stated_error_bounds",
+    "stated_reference_order",
     "acceptance",
     "cases",
 }
@@ -51,6 +57,7 @@ PLAN_KEYS = {
 MEASURED_ONLY = {
     "normative_status": "informative",
     "stated_error_bounds": "none",
+    "stated_reference_order": "none",
     "acceptance": "measured-only",
 }
 CASE_KEYS = {
@@ -58,6 +65,7 @@ CASE_KEYS = {
     "coding_extension",
     "input",
     "codestream_components",
+    "reference_order",
     "references",
     "width",
     "height",
@@ -66,6 +74,13 @@ CASE_KEYS = {
 }
 CODING_EXTENSIONS = frozenset(
     {"multiple-component-transformation", "non-linear-transformation"}
+)
+REFERENCE_ORDERS = frozenset(
+    {
+        "file-number",
+        "inferred-from-decoded-samples-by-component",
+        "inferred-from-decoded-samples-by-component-triple",
+    }
 )
 RESULT_KEYS = {
     "component",
@@ -96,6 +111,8 @@ class ExtendedCase:
     coding_extension: str
     input: str
     codestream_components: int
+    # How the catalogue ordered the references; Annex H does not say.
+    reference_order: str
     references: tuple[str, ...]
     # What every output component and its reference must have.
     width: int
@@ -216,8 +233,11 @@ def load_extended_cases(
         record = exact_keys(record, CASE_KEYS, "extended-codestream case")
         case_id = require_name(record["id"], "extended-codestream case ID")
         extension = record["coding_extension"]
-        if extension not in CODING_EXTENSIONS:
+        if not isinstance(extension, str) or extension not in CODING_EXTENSIONS:
             raise RunnerError(f"{case_id} exercises an unknown coding extension")
+        reference_order = record["reference_order"]
+        if not isinstance(reference_order, str) or reference_order not in REFERENCE_ORDERS:
+            raise RunnerError(f"{case_id} names an unknown reference order")
         references = record["references"]
         if type(record["signed"]) is not bool:
             raise RunnerError(f"{case_id} signed is not a boolean")
@@ -232,6 +252,7 @@ def load_extended_cases(
                 MAX_COMPONENTS,
                 f"{case_id} codestream_components",
             ),
+            reference_order,
             tuple(
                 inventory_file(reference, ".pgx", paths, f"{case_id} reference")
                 for reference in references
@@ -289,6 +310,7 @@ def component_errors(line: str, component: int, case: ExtendedCase) -> Component
         errors.component != component
         or errors.samples < 1
         or errors.samples != errors.width * errors.height
+        or not 1 <= errors.bits_per_sample <= MAX_BITS_PER_SAMPLE
         or not 0 <= errors.peak_error < 1 << errors.bits_per_sample
         or not math.isfinite(errors.mean_squared_error)
         or not square / errors.samples * (1 - 1e-12)
@@ -357,7 +379,8 @@ def print_outcome(outcome: CaseOutcome) -> None:
     print(
         f"case={case.id} coding_extension={case.coding_extension} input={case.input} "
         f"declared_codestream_components={case.codestream_components} "
-        f"output_components={len(case.references)} outcome={outcome.outcome}"
+        f"output_components={len(case.references)} "
+        f"reference_order={case.reference_order} outcome={outcome.outcome}"
         + (
             f" diagnostic={json.dumps(outcome.diagnostic, ensure_ascii=True)}"
             if outcome.diagnostic
@@ -393,6 +416,10 @@ def execute(arguments: argparse.Namespace) -> int:
         f"({byte_count} bytes); tree SHA-256 {lock.tree_sha256}"
     )
     print("measured only: Annex H states no error bounds, so no result is a pass")
+    print(
+        "Annex H states no reference order: a case whose order was inferred from "
+        "decoded samples cannot show that output components are in the right order"
+    )
     outcomes: list[CaseOutcome] = []
     with common.snapshot_codec(codec_identity) as codec_snapshot:
         common.print_codec_identity(codec_identity, codec_snapshot)

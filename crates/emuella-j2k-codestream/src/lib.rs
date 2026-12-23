@@ -2081,7 +2081,7 @@ fn scan_part1_source_headers_with_limits(
                 let parsed = parse_siz(segment, marker_offset)?;
                 if parsed.capabilities & part2::PART2_RSIZ_BIT != 0 {
                     if general {
-                        part2 = part2::admit_component_transforms(source, limits)?;
+                        part2 = part2::admit_transforms(source, limits)?;
                     } else {
                         part2::refuse_used_extensions(source, limits)?;
                     }

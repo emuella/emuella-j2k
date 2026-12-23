@@ -1,14 +1,14 @@
-//! Decoding of codestreams with multiple component transforms through
-//! every public entry point.
+//! Decoding of codestreams with multiple component transforms and non-linear
+//! point transforms through every public entry point.
 use super::*;
 use codestream::general_part1_fixture::{
     SyntheticComponent, SyntheticSpec, encode, synthetic_component,
 };
 use codestream::part2::Part2Extension;
 use codestream::part2_fixture::{
-    CBD, COD, Collection, DECORRELATION, DEPENDENCY, Elements, MCC, MCO, MCT, NLT, OFFSET, Segment,
-    cbd, component_transform, gamma_nlt, mcc, mco, mct, with_component_transforms,
-    with_selected_component_transforms,
+    CBD, COD, Collection, DECORRELATION, DEPENDENCY, Elements, MCC, MCO, MCT, NonLinearity, OFFSET,
+    Segment, cbd, component_transform, mcc, mco, mct, nlt, with_component_transforms,
+    with_point_transforms, with_selected_component_transforms,
 };
 
 const WIDTH: u32 = 37;
@@ -484,20 +484,17 @@ fn component_transforms_outside_the_service_are_refused_by_name() {
         }
     }
 
-    // Another extension beside the transforms names the ones in use.
-    let (input, _) = stream(false, &[(8, false); 3]);
+    // Another extension beside a transform is named.
+    let (input, _) = point_stream(false);
     let cod = input
         .windows(2)
         .position(|marker| marker == COD.to_be_bytes())
         .unwrap();
-    let nlt = gamma_nlt();
     let mut both = input[..cod].to_vec();
-    both.extend(NLT.to_be_bytes());
-    both.extend(u16::try_from(nlt.len() + 2).unwrap().to_be_bytes());
-    both.extend(&nlt);
+    both.extend([0xff, 0x70, 0, 9, 1, 0, 5, 0xff, 0xfb, 0, 0]);
     both.extend(&input[cod..]);
-    both[6..8].copy_from_slice(&0x8300_u16.to_be_bytes());
-    let name = Part2Extension::NonLinearPointTransform.name();
+    both[6..8].copy_from_slice(&0x8201_u16.to_be_bytes());
+    let name = Part2Extension::VariableDcOffset.name();
     let detail = refusal(decode(&both, &components()));
     assert!(detail.contains(name), "{detail}");
     let support = inspect(&both, &InspectOptions::default()).unwrap().support;
@@ -607,4 +604,188 @@ fn icc_files_with_component_transforms_are_refused_by_name() {
             }
         }
     }
+}
+
+/// The negative of an 8-bit component.
+const NEGATIVE: NonLinearity<'static> = NonLinearity::LookUpTable(0, u32::MAX, 8, &[255, 0]);
+
+/// The coded components, and those that point transforms make of them: the
+/// first is converted from binary complement, and the second gets eight more
+/// bits, from a table of two points that adds half of the range.
+fn point_stream(ht: bool) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let (bytes, components) = coded(ht);
+    let line = NonLinearity::LookUpTable(0, u32::MAX, 1, &[0, 1]);
+    let main = [
+        nlt(None, (7, true), NonLinearity::SignMagnitude),
+        nlt(Some(1), (14, false), line),
+        nlt(Some(2), (7, true), NonLinearity::None),
+    ];
+    let planes = vec![
+        components[0]
+            .samples
+            .iter()
+            .map(|sample| (if *sample < 0 { -65 - sample } else { *sample }) as u8)
+            .collect(),
+        // 16383 is 127 times 129.
+        components[1]
+            .samples
+            .iter()
+            .flat_map(|sample| (((sample + 64) * 129) as u16).to_le_bytes())
+            .collect(),
+        components[2]
+            .samples
+            .iter()
+            .map(|sample| *sample as u8)
+            .collect(),
+    ];
+    (with_point_transforms(&bytes, &main, &[]), planes)
+}
+
+/// Every entry point returns the transformed samples at the depths of NLT.
+#[test]
+fn every_entry_point_decodes_point_transforms() {
+    let depths = [(7, true), (14, false), (7, true)];
+    for ht in [false, true] {
+        let (input, expected) = point_stream(ht);
+        let metadata = inspect(&input, &InspectOptions::default()).unwrap();
+        assert_eq!(metadata.support, SupportStatus::Supported);
+        let part2 = metadata.codestream.unwrap().part2.unwrap();
+        assert_eq!(part2.used, [Part2Extension::NonLinearPointTransform]);
+        assert_eq!(part2.reconstructed_components, None);
+
+        let options = components();
+        let image = decode(&input, &options).unwrap();
+        assert_eq!(planes(&image), expected);
+        let shape = decode_shape(&input, &options).unwrap();
+        assert_eq!(shape.image_info().unwrap(), image.info);
+        let info = decode_component_info(&input, &options).unwrap();
+        assert_eq!(info, image.component_info);
+        let formats = info
+            .iter()
+            .map(|component| component.sample_format)
+            .map(|format| (format.bits_per_sample, format.signed));
+        assert_eq!(formats.collect::<Vec<_>>(), depths);
+        let written = into_planes(&image.info, &info, |target| {
+            decode_into(&input, target, &options)
+        });
+        assert_eq!(written.unwrap(), expected);
+        let mut incremental = IncrementalDecoder::new();
+        incremental.feed(&input);
+        assert_eq!(incremental.decode(&options).unwrap(), image);
+        let workspace =
+            decode_htj2k_with_workspace(&input, &options, &mut Htj2kDecodeWorkspace::new());
+        assert_eq!(workspace.unwrap(), ht.then(|| image.clone()));
+
+        // Only the first and last components share a format.
+        let selected = components()
+            .with_requested_components(ComponentSelection::Indices(vec![2, 0]))
+            .with_target_layout(ComponentLayout::Interleaved);
+        let interleaved = expected[2]
+            .iter()
+            .zip(&expected[0])
+            .flat_map(|(first, second)| [*first, *second])
+            .collect::<Vec<_>>();
+        let image = decode(&input, &selected).unwrap();
+        assert_eq!(image.data, ImageData::Interleaved(interleaved.clone()));
+        let mut samples = vec![0; interleaved.len()];
+        let mut target = ImageViewMut::Interleaved {
+            info: &image.info,
+            samples: &mut samples,
+            stride_bytes: WIDTH as usize * 2,
+        };
+        decode_into(&input, &mut target, &selected).unwrap();
+        assert_eq!(samples, interleaved);
+        assert!(
+            refusal(decode(
+                &input,
+                &components().with_target_layout(ComponentLayout::Interleaved)
+            ))
+            .contains("share one grid and sample format")
+        );
+    }
+}
+
+#[test]
+fn partial_entry_points_decode_point_transforms() {
+    let (input, expected) = point_stream(false);
+    let window = PartialDecodeOptions::default()
+        .with_target_layout(ComponentLayout::Planar)
+        .with_components(ComponentSelection::Indices(vec![1, 0]))
+        .with_region(Some(Region {
+            x: 11,
+            y: 6,
+            width: 18,
+            height: 15,
+        }));
+    let cropped = [1, 0].map(|index: usize| {
+        let bytes = expected[index].len() / (WIDTH * HEIGHT) as usize;
+        expected[index]
+            .chunks_exact(WIDTH as usize * bytes)
+            .skip(6)
+            .take(15)
+            .flat_map(|row| row[11 * bytes..][..18 * bytes].to_vec())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(planes(&decode_partial(&input, &window).unwrap()), cropped);
+    let reduced = window
+        .clone()
+        .with_region(None)
+        .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 });
+    let decoder = SourceDecoder::open(SliceSource::new(&input)).unwrap();
+    for options in [&window, &reduced] {
+        let image = decode_partial(&input, options).unwrap();
+        assert_eq!(decoder.decode(options).unwrap(), image);
+        assert_eq!(decode_partial_info(&input, options).unwrap(), image.info);
+        let info = decode_partial_component_info(&input, options).unwrap();
+        assert_eq!(info, image.component_info);
+        let written = into_planes(&image.info, &info, |target| {
+            decode_partial_into(&input, target, options)
+        });
+        assert_eq!(written.unwrap(), planes(&image));
+        let prepared = prepare_part1_decode(&input, options).unwrap();
+        let mut workspace = Part1DecodeWorkspace::new();
+        let written = into_planes(prepared.info(), &info, |target| {
+            let options = Part1ExecutionOptions::default();
+            execute_prepared_part1_decode(&prepared, target, &mut workspace, &options).map(drop)
+        });
+        assert_eq!(written.unwrap(), planes(&image));
+    }
+    let inspected = inspect_part1_source(&SliceSource::new(&input)).unwrap();
+    assert_eq!(inspected.components[1].sample_format.bits_per_sample, 14);
+
+    let mut domain = window;
+    domain.component_domain = ComponentDomain::Codestream;
+    let detail = refusal(decode_partial(&input, &domain));
+    assert!(detail.contains("point transform"), "{detail}");
+    assert_eq!(refusal(decode_partial_info(&input, &domain)), detail);
+    assert_eq!(refusal(decoder.info(&domain)), detail);
+}
+
+/// Three components of one depth render as RGB after a component transform
+/// and a point transform.
+#[test]
+fn point_transforms_follow_component_transforms_in_a_rendered_image() {
+    let (input, mut expected) = stream(false, &[(8, false); 3]);
+    let input = with_point_transforms(&input, &[nlt(None, (8, false), NEGATIVE)], &[]);
+    for sample in expected.iter_mut().flatten() {
+        *sample = 255 - *sample;
+    }
+    let image = decode(&input, &DecodeOptions::default()).unwrap();
+    assert_eq!(image.info.color_model, ColorModel::Rgb);
+    assert_eq!(planes(&image), expected);
+}
+
+/// A gamma transform of a signed component is refused with one detail.
+#[test]
+fn point_transforms_outside_the_service_are_refused_by_name() {
+    let (bytes, _) = coded(false);
+    let gamma = NonLinearity::Gamma([0x2_0000, 0x1_0000, 0, 0x1_0000, 0]);
+    let input = with_point_transforms(&bytes, &[nlt(None, (8, false), gamma)], &[]);
+    let detail = refusal(decode(&input, &components()));
+    assert!(detail.contains("gamma"), "{detail}");
+    let support = inspect(&input, &InspectOptions::default()).unwrap().support;
+    assert!(matches!(
+        support,
+        SupportStatus::Unsupported { detail: inspected, .. } if inspected == detail
+    ));
 }

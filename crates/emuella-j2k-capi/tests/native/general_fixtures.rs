@@ -184,6 +184,35 @@ pub fn component_transform_fixture() -> GeneralFixture {
     }
 }
 
+/// A Part 2 codestream whose three components each take a non-linear point
+/// transform: a gamma curve and a table that change the depth, and the
+/// conversion to sign-magnitude. It serves the cases that
+/// [`component_transform_fixture`] does.
+#[allow(dead_code)]
+pub fn point_transform_fixture() -> GeneralFixture {
+    use emuella_j2k_codestream::general_part1_fixture::{SyntheticSpec, encode, synthetic_component};
+    use emuella_j2k_codestream::part2_fixture::{NonLinearity, nlt, with_point_transforms};
+    let mut spec = SyntheticSpec::new(37, 29);
+    spec.tile_size = Some((16, 12));
+    spec.layers = 2;
+    let components = [(8, false), (12, true), (9, true)]
+        .into_iter()
+        .zip(31..)
+        .map(|((bits, signed), seed)| synthetic_component(bits, signed, 37, 29, seed))
+        .collect::<Vec<_>>();
+    let gamma = NonLinearity::Gamma([0x2_0000, 0x4_0000, 0x1000, 0x1_1000, 0x1000]);
+    let table = NonLinearity::LookUpTable(1 << 28, 3 << 30, 10, &[1000, 700, 30, 500]);
+    let main = [
+        nlt(Some(0), (12, false), gamma),
+        nlt(Some(1), (8, true), table),
+        nlt(None, (9, true), NonLinearity::SignMagnitude),
+    ];
+    GeneralFixture {
+        name: "point-transform",
+        bytes: with_point_transforms(&encode(&spec, &components), &main, &[]),
+    }
+}
+
 pub fn general_fixtures() -> [GeneralFixture; 2] {
     [general_part1_fixture(), general_ht_fixture()]
 }

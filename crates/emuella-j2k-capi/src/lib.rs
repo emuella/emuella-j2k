@@ -4555,7 +4555,7 @@ unsafe { decoder(&mut source) };
         };
         for fixture in general_fixtures()
             .into_iter()
-            .chain([component_transform_fixture()])
+            .chain([component_transform_fixture(), point_transform_fixture()])
         {
             for options in [None, Some(&explicit)] {
                 let mut source = general_source(&fixture.bytes);
@@ -4567,9 +4567,9 @@ unsafe { decoder(&mut source) };
                     let label = format!("{} case {index}", fixture.name);
                     let request = general_request_for(case);
                     let expected = emuella_j2k::decode_partial(&fixture.bytes, &case.options());
-                    // Under a Part 2 component transform the facade refuses
-                    // codestream components, and so does each call.
-                    if fixture.name == "component-transform" && case.codestream_domain {
+                    // Under a Part 2 transform the facade refuses codestream
+                    // components, and so does each call.
+                    if fixture.name.ends_with("-transform") && case.codestream_domain {
                         assert!(matches!(expected, Err(J2kError::Unsupported { .. })));
                         // SAFETY: The decoder and source stay live for these calls.
                         let (status, inspection) =

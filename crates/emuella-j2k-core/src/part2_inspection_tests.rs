@@ -16,11 +16,14 @@ fn refusal<T: core::fmt::Debug>(outcome: Result<T>) -> String {
 }
 
 /// Every public decode entry point refuses each extension by its name,
-/// except the component transforms that `part2_decode_tests` covers.
+/// except the transforms that `part2_decode_tests` covers.
 #[test]
 fn every_decode_route_refuses_each_extension_by_name() {
     for (extension, headers) in fixture::extension_streams() {
-        if extension == Part2Extension::MultipleComponentTransform {
+        if matches!(
+            extension,
+            Part2Extension::MultipleComponentTransform | Part2Extension::NonLinearPointTransform
+        ) {
             continue;
         }
         let input = headers.bytes();
@@ -119,22 +122,19 @@ fn every_decode_route_refuses_each_extension_by_name() {
 /// An HTJ2K codestream declares Part 15 and Part 2 in one CAP.
 #[test]
 fn an_htj2k_codestream_with_part_2_extensions_is_described_and_refused() {
-    let input = Headers::new(0xc200)
+    let input = Headers::new(0xc001)
         .main(fixture::CAP, [0, 2, 0, 0, 0, 0])
-        .main(fixture::NLT, fixture::gamma_nlt())
+        .main(fixture::DCO, [1, 0, 5, 0xff, 0xfb, 0, 0])
         .main(fixture::COD, [0, 0, 0, 1, 0, 1, 4, 4, 0x40, 1])
         .bytes();
     let metadata = inspect(&input, &InspectOptions::default()).unwrap();
     assert_eq!(metadata.format, InputFormat::Htj2kCodestream);
     let info = metadata.codestream.unwrap();
     assert_eq!(info.entropy_coder, Some(EntropyCoder::HtBlockCoding));
-    assert_eq!(
-        info.part2.unwrap().used,
-        [Part2Extension::NonLinearPointTransform]
-    );
+    assert_eq!(info.part2.unwrap().used, [Part2Extension::VariableDcOffset]);
     let options = DecodeOptions::default();
     let detail = refusal(decode(&input, &options));
-    assert!(detail.contains(Part2Extension::NonLinearPointTransform.name()));
+    assert!(detail.contains(Part2Extension::VariableDcOffset.name()));
     // This route hands an HTJ2K request on or refuses it, and does not decode.
     assert!(!matches!(
         decode_htj2k_with_workspace(&input, &options, &mut Htj2kDecodeWorkspace::new()),
@@ -148,17 +148,22 @@ fn inspection_describes_each_extension() {
         let input = headers.bytes();
         let metadata = inspect(&input, &InspectOptions::default()).unwrap();
         assert_eq!(metadata.format, InputFormat::J2kCodestream);
-        assert!(!metadata.support.permits_decode());
-        let SupportStatus::Unsupported { feature, detail } = &metadata.support else {
-            panic!("{extension}: {:?}", metadata.support);
-        };
         // The general path reads the headers of a component transform, and
-        // refuses the quantisation of this one.
-        if extension == Part2Extension::MultipleComponentTransform {
-            assert!(detail.contains("QCD"), "{detail}");
-        } else {
-            assert_eq!(*feature, UnsupportedFeature::MarkerSegment);
-            assert!(detail.contains(extension.name()), "{detail}");
+        // refuses the quantisation of this one. It admits the point transform.
+        match &metadata.support {
+            SupportStatus::Supported => {
+                assert_eq!(extension, Part2Extension::NonLinearPointTransform);
+            }
+            SupportStatus::Unsupported { detail, .. }
+                if extension == Part2Extension::MultipleComponentTransform =>
+            {
+                assert!(detail.contains("QCD"), "{detail}");
+            }
+            SupportStatus::Unsupported { feature, detail } => {
+                assert_eq!(*feature, UnsupportedFeature::MarkerSegment);
+                assert!(detail.contains(extension.name()), "{detail}");
+            }
+            other => panic!("{extension}: {other:?}"),
         }
         let info = metadata.codestream.unwrap();
         assert_eq!(info.kind, CodestreamKind::J2k);

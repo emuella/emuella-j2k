@@ -7,7 +7,7 @@
 //! every precinct and code-block size, every classic code-block style and all
 //! five progressions, with or without the component transform, each tile in
 //! one tile-part or several. A component's code-blocks are the classic ones of
-//! Part 1 or the high-throughput (HT) ones of Part 15, as its
+//! Part 1, the high-throughput (HT) ones of Part 15 or some of each, as its
 //! [`GeneralEncodeBlockCoder`] says.
 //! Each component's [`GeneralEncodeQuantization`] chooses between the
 //! reversible 5-3 transform, which decodes to the samples given, and the
@@ -192,6 +192,15 @@ pub enum GeneralEncodeBlockCoder {
     /// they may take is
     /// [`GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL`].
     HighThroughput(GeneralEncodeHtPasses),
+    /// Whichever of the two gives fewer bytes, block by block: each is coded
+    /// both ways, as a high-throughput one with these passes, and that is kept
+    /// when the two are the same length. The packet header's few bits a block
+    /// do not count. The codestream needs a decoder that takes both kinds in
+    /// one component. Neither [`GeneralEncodeCodeBlockStyle::BYPASS`] nor
+    /// [`GeneralEncodeCodeBlockStyle::TERMINATE_EACH_PASS`] is allowed; of the
+    /// other styles, high-throughput blocks take the vertically causal one
+    /// alone.
+    Mixed(GeneralEncodeHtPasses),
 }
 
 /// The coding passes of a high-throughput code-block. Neither choice changes
@@ -823,16 +832,29 @@ fn check_coding(component: Option<u16>, coding: &GeneralEncodeCoding) -> Result<
             "each exponent must be 1 to 15, or 0 at the lowest resolution level",
         );
     }
-    if coding.block_coder != GeneralEncodeBlockCoder::Classic
-        && !GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL.contains(coding.code_block_style)
-    {
+    let style = coding.code_block_style;
+    match coding.block_coder {
         // Part 15 A.4, Table A.3 (PDF page 37).
-        return refuse(
-            "code_block_style",
-            "high-throughput code-blocks allow no style but the vertically causal one",
-        );
+        GeneralEncodeBlockCoder::HighThroughput(_)
+            if !GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL.contains(style) =>
+        {
+            refuse(
+                "code_block_style",
+                "high-throughput code-blocks allow no style but the vertically causal one",
+            )
+        }
+        // Part 15 A.4 (PDF page 38).
+        GeneralEncodeBlockCoder::Mixed(_)
+            if style.contains(GeneralEncodeCodeBlockStyle::BYPASS)
+                || style.contains(GeneralEncodeCodeBlockStyle::TERMINATE_EACH_PASS) =>
+        {
+            refuse(
+                "code_block_style",
+                "a component of both kinds of code-block allows neither bypass nor termination on each pass",
+            )
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Check the image area and its tiles, before the components that both count.
@@ -1645,6 +1667,9 @@ fn code_coefficients(
                         GeneralEncodeBlockCoder::HighThroughput(passes) => {
                             block.code_high_throughput(passes, plane, stride, workspace, coded)?;
                         }
+                        GeneralEncodeBlockCoder::Mixed(passes) => {
+                            block.code_smaller(passes, plane, stride, workspace, coded)?;
+                        }
                     }
                 }
             }
@@ -1865,6 +1890,7 @@ impl BlockToCode<'_> {
             segments: (coded.segments.len() - first_segment) as u8,
             passes,
             zero_planes: block.missing_bitplanes,
+            told_apart: false,
         });
         Ok(())
     }
@@ -1946,7 +1972,41 @@ impl BlockToCode<'_> {
             segments: (coded.segments.len() - first_segment) as u8,
             passes,
             zero_planes: self.bitplanes - if refinement.is_some() { 2 } else { 1 },
+            told_apart: false,
         });
+        Ok(())
+    }
+
+    /// Code the block as [`code`](Self::code) and as
+    /// [`code_high_throughput`](Self::code_high_throughput) do, and leave in
+    /// `coded` the one of fewer bytes, or the second of two alike.
+    fn code_smaller(
+        &self,
+        passes: GeneralEncodeHtPasses,
+        plane: &[i32],
+        stride: usize,
+        workspace: &mut Tier1Workspace,
+        coded: &mut CodedTile,
+    ) -> Result<()> {
+        const NOT_CODED: GeneralEncodeError = GeneralEncodeError::Internal {
+            message: "a coded code-block was not recorded",
+        };
+        self.code(plane, stride, workspace, coded)?;
+        let classic = coded.blocks.pop().ok_or(NOT_CODED)?;
+        let (data, segments) = (coded.data.len(), coded.segments.len());
+        self.code_high_throughput(passes, plane, stride, workspace, coded)?;
+        let block = coded.blocks.last_mut().ok_or(NOT_CODED)?;
+        if block.length <= classic.length {
+            coded.data.drain(classic.offset..data);
+            coded.segments.drain(classic.first_segment..segments);
+            block.offset = classic.offset;
+            block.first_segment = classic.first_segment;
+            block.told_apart = true;
+        } else {
+            coded.data.truncate(data);
+            coded.segments.truncate(segments);
+            *block = classic;
+        }
         Ok(())
     }
 }
@@ -2343,22 +2403,29 @@ fn write_main_header(
     put_comments(output, markers.comments)
 }
 
-/// Ccap15 of Part 15 A.3 (PDF pages 35 to 37) for a codestream with HT
-/// code-blocks, or `None` without any. There is one HT set in each and no
-/// region of interest.
+/// Ccap15 of Part 15 A.3 (PDF pages 35 to 37) for a codestream that may have
+/// HT code-blocks, or `None` where no component asks for any. There is one HT
+/// set in each and no region of interest.
 fn high_throughput_capability(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
     markers: &GeneralEncodeMarkers<'_>,
 ) -> Option<u16> {
+    let coder = |component: &GeneralEncodeComponent<'_>| component.coding(options).block_coder;
     let is_classic = |component: &GeneralEncodeComponent<'_>| {
-        component.coding(options).block_coder == GeneralEncodeBlockCoder::Classic
+        coder(component) == GeneralEncodeBlockCoder::Classic
+    };
+    let is_mixed = |component: &GeneralEncodeComponent<'_>| {
+        matches!(coder(component), GeneralEncodeBlockCoder::Mixed(_))
     };
     if image.components.iter().all(is_classic) {
         return None;
     }
     let mut capability = 0;
-    if image.components.iter().any(is_classic) {
+    if image.components.iter().any(is_mixed) {
+        // A tile-component may have both kinds, whether or not one does.
+        capability |= 0b11 << 14;
+    } else if image.components.iter().any(is_classic) {
         // Each tile-component is of one kind, but not all are HT.
         capability |= 1 << 15;
     }
@@ -2421,12 +2488,13 @@ impl CodingFields {
     }
 
     /// The code-block style: Table A.19 (PDF page 49) and, for HT
-    /// code-blocks, Table A.3 of Part 15 (PDF page 37).
+    /// code-blocks, Tables A.3 and A.4 of Part 15 (PDF page 37).
     fn block_style(&self) -> u8 {
         let style = self.coding.code_block_style.0;
         match self.coding.block_coder {
             GeneralEncodeBlockCoder::Classic => style,
             GeneralEncodeBlockCoder::HighThroughput(_) => style | 1 << 6,
+            GeneralEncodeBlockCoder::Mixed(_) => style | 0b11 << 6,
         }
     }
 
