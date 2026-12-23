@@ -6,10 +6,10 @@ writes that structure or refuses it with a typed error. It is the encoding
 counterpart of the [general Part 1 decode path](general-part1-decode.md).
 
 It is staged. This document records the design for the whole encoder and what
-each stage admits. The first three stages are implemented: any image area and
+each stage admits. The first four stages are implemented: any image area and
 tile grid, one quality layer, the reversible 5-3 and irreversible 9-7
-transforms, precincts, tile-parts and classic code-blocks. The module is a
-lower-level API of the codestream crate; the `emuella-j2k` facade does not
+transforms, precincts, tile-parts, progression order changes, the optional
+marker segments and classic code-blocks. The module is a lower-level API of the codestream crate; the `emuella-j2k` facade does not
 offer it yet.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
@@ -32,6 +32,7 @@ does not come from production code.
 | File | Content |
 |---|---|
 | `general_encode.rs` | Parameters, admission, packet order, tile coding, markers |
+| `general_encode/markers.rs` | Progression order volumes, comments, and the pointer and packed-header series |
 | `general_encode/geometry.rs` | Annex B tiles, rectangles, precincts and code-blocks on absolute coordinates |
 | `general_encode/packet.rs` | Packet headers: bit stuffing, tag trees and codes |
 
@@ -64,6 +65,13 @@ the 9-7 transform with one step for LL or a step for every sub-band. It belongs
 to the component, as QCD and QCC do. The transform is declared once for the
 image in COD, so all components must agree on it until COC is written.
 
+`GeneralEncodeMarkers` holds progression order changes, for the image or for a
+tile, and the markers a codestream may do without: SOP, EPH, TLM, PLT, comments,
+and where the packet headers go. `encode_with_markers` takes it beside the
+options, and `encode` writes none of them. The two types are apart because
+volumes and comments are lists that the caller owns: markers borrow them, while
+options stay plain values without a lifetime.
+
 Steps are the exponents and mantissas of the marker segment rather than sizes
 in sample units, so nothing is rounded on the caller's behalf. There is no
 default step: what loss is acceptable is the caller's to say, and choosing
@@ -71,8 +79,7 @@ steps for a rate or a quality target is separate work.
 
 Later stages add to this model along these lines:
 
-- **Per image**: progression order changes, marker choices, and the coding
-  technology (classic, HT or mixed).
+- **Per image**: the coding technology (classic, HT or mixed).
 - **Per component**: decompositions, code-block size and wavelet transform,
   where COC lets them differ.
 - **Quality layers, rate control and region of interest** divide or reorder
@@ -97,13 +104,19 @@ Later stages add to this model along these lines:
 | Magnitude bit-planes | 1 to 30 in every sub-band, by equation E-2 (page 129) |
 | Code-blocks | Every size of A.6.1: exponents 2 to 10, sum at most 12; style 0 |
 | Progression | All five; RPCL and PCRL only when every separation is a power of two (B.12.1.3 and B.12.1.4, page 97) |
+| Progression order changes | Any number of volumes that fit one POC marker segment, 9361 up to 256 components and 7281 beyond, in the main header and in the first tile-part header of any tile |
 | Precincts | Exponents 1 to 15 on each axis for each resolution level, or 0 at the lowest (Table A.21, page 49); 15 unless set |
 | Tile-parts | One a tile, or a new one wherever the resolution level or the component of the packets changes, to 255 a tile |
+| Packet framing | SOP and EPH, each alone or both, on every packet |
+| Pointers | TLM for every tile-part, PLT for every packet |
+| Packet headers | In the bit stream, or all in PPM or all in PPT marker segments |
+| Comments | Any number of 1 to 65531 bytes, binary or ISO/IEC 8859-15, in the main header |
 | Layers | One |
 
 The codestream is SOC, SIZ, COD, QCD, a QCC for each component whose
-quantisation differs from component 0's, the tile-parts and EOC. `Rsiz` is
-zero. COD lists precinct sizes only when one in use is below the maximum. A
+quantisation differs from component 0's, any POC, COM, TLM and PPM in that
+order, the tile-parts and EOC. A tile-part header is SOT, any POC, PLT and PPT,
+and SOD. `Rsiz` is zero. COD lists precinct sizes only when one in use is below the maximum. A
 packet none of whose code-blocks holds a non-zero coefficient is written as an
 empty one.
 
@@ -126,6 +139,42 @@ A line of one sample is not filtered. At an even coordinate it is a low-pass
 coefficient of the same value; at an odd one it is a high-pass coefficient of
 twice its value (F.4.6, page 150), which the synthesis halves (F.3.6, page
 140). Odd origins and tiles one sample wide reach the second case.
+
+### Progression order changes
+
+A volume (`GeneralEncodeVolume`) is a range of resolution levels and a range of
+components in one progression. Volumes are written in the order given, and may
+overlap: a packet goes with the first volume that covers it, as B.12.2 (page
+98) has it. A volume that finds nothing left to place adds nothing. Together
+the volumes must cover every packet of each tile they serve, or the image is
+refused.
+
+A tile's own volumes replace the image's for that tile (A.6.6, page 54). Both
+replace the progression of the options, which COD still declares. RPCL and PCRL
+in any volume need separations that are powers of two, in every component.
+
+An end may lie past the image's last level or component. A component end past
+the last is written as the number of components; the packets are the same, and
+OpenJPEG misreads the larger values.
+
+### Optional markers
+
+SOP segments number a tile's packets from zero across its tile-parts, and start
+again after 65535 (Table A.40, page 61). EPH ends each packet header wherever
+the header is written.
+
+PLT lengths count what the bit stream holds of a packet: its SOP segment, its
+header with any EPH, and its data. A header packed into PPM or PPT is not
+counted (A.7.3, page 59).
+
+PPM, PPT and PLT series put as much in each segment as fits and restart their
+index in each header. No packet header, and no packet length, is divided
+between two segments. TLM is written with the smallest fields that hold its
+tile indices and lengths, and without indices when each tile has one tile-part.
+
+Four choices of the text are not offered, because nothing here needs them yet:
+PLM, which repeats PLT in the main header; CRG; comments in tile-part headers;
+and POC in a tile-part after the first. The encoder adds no comment of its own.
 
 ### Exponents and guard bits
 
@@ -188,11 +237,15 @@ about 15 bits. No step size recovers it.
 | Error | Cause |
 |---|---|
 | `InvalidParameter` | A value or combination outside the table above, or a plane shorter than its component; names the parameter and component |
-| `LimitExceeded` | More than 65535 tiles, 2^22 tile-components, 2^22 packets or 255 tile-parts in a tile, or 2^20 code-blocks in a sub-band of a tile |
+| `LimitExceeded` | More than 65535 tiles, 2^22 tile-components, 2^22 packets or 255 tile-parts in a tile, or 2^20 code-blocks in a sub-band of a tile; more volumes than a POC marker segment holds, 256 marker segments in a TLM, PLT, PPM or PPT series, or a packet header too long for one PPM or PPT segment |
 | `SampleOutOfRange` | A sample that its declared precision cannot hold; names its place in the component's plane |
 | `MagnitudeOverflow` | Coefficients that the guard bits do not hold, as above |
 | `AllocationFailed`, `SizeOverflow` | Storage that cannot be had, or a tile-part over 2^32 - 1 bytes |
 | `Internal` | A failed invariant; no input is meant to reach it |
+
+The room that TLM, PPM and PPT need depends on the coded data, so those refusals
+come after coding. A packed header of under 64 KiB is about 1600 code-blocks at
+the worst, and precincts keep a packet below that.
 
 Samples are never clamped or masked: a value outside the declared precision is
 an error in the caller's description, and would not round trip.
@@ -215,7 +268,10 @@ component transform:
 | 9-7 | 8, and 4 more in one component at a time |
 
 To that add a record for each code-block and packet of the tile, and its coded
-data besides the output. The coded data and the output grow by doubling, so
+data besides the output. The packet headers of a tile-part are held apart until
+it is written, those for PPM until the end, and TLM takes eight bytes a
+tile-part; PPM and TLM segments are then inserted after the main header, in the
+output's own storage. The coded data and the output grow by doubling, so
 either may hold up to about twice its content, and three times while it moves
 to a larger buffer. Coefficients, tables and output are reserved fallibly.
 
@@ -262,7 +318,15 @@ either is right, so the encoder is checked in layers.
   progression, from the grid's origin and off it, are compared with values
   worked out by hand from the clauses, with inputs of our own. The tiles
   of a cut grid are listed in the same way, and one small codestream of several
-  tiles and tile-parts is written out by hand whole.
+  tiles and tile-parts is written out by hand whole. So are others that hold
+  every optional marker, in each place for the packet headers. The forms of
+  TLM, packet lengths of one to five bytes, the division of a series into
+  segments and the order that overlapping volumes give are also worked by hand.
+- **Against the emitted bytes.** A test walks finished codestreams with a
+  parser of its own and compares what the markers say with what is there: TLM
+  with each tile-part's index and length, PLT with the span of each packet, SOP
+  numbers with a count, and PPM and PPT with the headers that the same image
+  has in its bit stream.
 - **Round trips.** `crates/emuella-j2k-test-support/tests/general_encode.rs`
   encodes and decodes through the public `decode`, comparing every sample.
   Without quantisation the comparison is exact:
@@ -276,7 +340,12 @@ either is right, so the encoder is checked in layers.
   component transforms in tiles; an image that ends at 2^32 - 1; and 65535
   tiles. Regions, single tiles and reductions of tiled images are compared with
   crops of the input, and lossless reductions with a 5-3 low-pass filter
-  written out in the test.
+  written out in the test. Every combination of the optional markers, places
+  for the packet headers, tile-part divisions and progressions round trips,
+  with volumes for the image, for a tile and for both. Partial decodes, which
+  may follow the pointers, match those of the same image without markers.
+  Longer series cover 65792 packets in a tile, 65535 tiles, and volumes over
+  16384 components.
 - **Error bounds.** With quantisation the same file holds every sample to the
   largest error that its steps allow, computed from equations E-3 to E-9 and
   the response of a synthesis filter written out in the test, tile by tile. The
@@ -310,7 +379,25 @@ either is right, so the encoder is checked in layers.
   reduced decodes. OpenJPEG accepted every codestream in which each tile held a
   sample of each component at the resolution asked for, decoded the lossless
   ones exactly, and came within one level of our decoder up to 12 bits and
-  three at 16. Where a tile-component was empty it refused about half.
+  three at 16. Where a tile-component was empty it refused about half. In the
+  fourth, about 870 random codestreams of up to 8 bits were made for each of a
+  dozen choices of volumes and of a place for the packet headers, with SOP,
+  EPH, TLM, PLT and comments at random. With volumes that do not overlap,
+  given for the image or for tiles, and with PPM, the outcome was as before
+  but for these cases, all of which our decoder reads exactly:
+
+  - It refused every codestream whose PPT index restarts in a tile's second
+    tile-part, as the text has it do: the index is of one header (A.7.5, page
+    60).
+  - It refused some images with a tile-part that holds packed headers and no
+    data.
+  - With volumes for the image and others for one of its tiles it refused or
+    misread some, where the text lets the tile's replace the image's.
+  - Where volumes overlap and a component transform is used it refused 5 of
+    870, reporting tiles of unlike dimensions.
+
+PPT over several tile-parts of a tile, and a tile's volumes in place of the
+image's, are thus implemented from the text and self-checked.
 
 Components of 25 to 27 bits, with either transform, have been read by our own
 decoder alone: they are implemented from the text and self-checked. So are
@@ -326,7 +413,7 @@ packets, and a hand-written codestream covers that reading.
 | 1 | One tile, one layer, reversible 5-3, classic code-blocks (implemented) |
 | 2 | Irreversible 9-7 and its component transform; derived and expounded quantisation with caller-set steps; guard bits 0 to 7 (implemented) |
 | 3 | Image and tile origins, tile grids, precincts, tile-parts by resolution or component (implemented) |
-| 4 | Progression order changes, SOP, EPH, COM, TLM, PLT, PPM and PPT |
+| 4 | Progression order changes, SOP, EPH, COM, TLM, PLT, PPM and PPT (implemented) |
 | 5 | Every classic code-block style, with its terminations |
 | 6 | HT code-blocks with cleanup and refinement passes, CAP and Rsiz |
 | 7 | Mixed classic and HT code-blocks |
