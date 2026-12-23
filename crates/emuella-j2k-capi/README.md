@@ -163,7 +163,7 @@ rules, with `mode` in place of the reserved byte:
   premultiplied RGBA output. The image window, no reduction and the image
   component domain request the whole rendered image; the facade refuses an
   explicit component selection there. A region, tile or reduction goes to the
-  facade's rendered partial decode, which may refuse it.
+  facade's rendered partial decode, which serves the files that it renders whole.
 
 `emuella_j2k_container_decoder_describe` describes component-mode output
 without decoding. Rendered channels have no descriptors before decode, so a

@@ -26,7 +26,7 @@ holds one component, so several are written to NAME_0.pgx, NAME_1.pgx and so on.
 
 options:
   --format FORMAT              pnm, pgx or png, whatever OUTPUT's name
-  --force                      replace files that exist
+  --force                      replace files that exist, keeping their mode
   --components all|N,N,...     write stored components, counted from 0
   --region X,Y,WIDTH,HEIGHT    decode a rectangle of the full-size image
   --tile X,Y                   decode one tile, by its column and row from 0
@@ -38,9 +38,6 @@ options:
   --max-output-samples N       refuse an image of more samples
   --max-threads N              use at most N threads
   --help                       show this help
-
---tile, --reduce and --layers need --components in this version. So does
---region, but for the sYCC 4:2:0 files that the guide describes.
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,7 +54,7 @@ struct Request {
 enum Source {
     Components(PartialDecodeOptions),
     Rendered(DecodeOptions),
-    /// A rendered window or reduction.
+    /// A rendered part, resolution or quality.
     RenderedPartial(PartialDecodeOptions),
 }
 
@@ -175,14 +172,16 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
         None => format_of(&output)?,
     };
 
-    let window = region.is_some() || tile.is_some() || reduce.is_some_and(|levels| levels != 0);
+    let part = region.is_some()
+        || tile.is_some()
+        || layers.is_some()
+        || reduce.is_some_and(|levels| levels != 0);
     if compensation.is_some() && intent.is_none() {
         return Err("--black-point-compensation needs --icc-intent".to_owned());
     }
-    if intent.is_some() && (window || components.is_some()) {
+    if intent.is_some() && components.is_some() {
         return Err(
-            "--icc-intent renders the whole image at full size; it takes no --region, --tile, --reduce or --components"
-                .to_owned(),
+            "--icc-intent renders colours, and --components asks for what is stored".to_owned(),
         );
     }
     let mut limits = DecodeLimits::default();
@@ -204,11 +203,14 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
         .with_limits(limits);
     let source = match components {
         Some(components) => Source::Components(partial.with_components(components)),
-        None if window => Source::RenderedPartial(partial),
+        None if part => Source::RenderedPartial(
+            partial
+                .with_any_icc_profile(intent)
+                .with_icc_black_point_compensation(compensation.is_some()),
+        ),
         None => Source::Rendered(
             DecodeOptions::default()
                 .with_mode(DecodeMode::Rendered)
-                .with_max_quality_layers(layers)
                 .with_target_layout(ComponentLayout::Planar)
                 .with_any_icc_profile(intent)
                 .with_icc_black_point_compensation(compensation.is_some())
@@ -243,24 +245,26 @@ fn format_of(output: &Path) -> Result<Format, String> {
 
 /// Decode a request, and tell whether its colours are those of sRGB.
 fn decode_image(bytes: &[u8], source: &Source) -> Result<(Image, bool), String> {
-    let rendered = match source {
+    let (rendered, intent) = match source {
         Source::Components(options) => {
             return decode_partial(bytes, options)
                 .map(|image| (image, false))
                 .map_err(|error| error.to_string());
         }
-        Source::Rendered(options) => decode(bytes, options),
-        Source::RenderedPartial(options) => decode_rendered_partial(bytes, options),
+        Source::Rendered(options) => (decode(bytes, options), options.any_icc_profile),
+        Source::RenderedPartial(options) => (
+            decode_rendered_partial(bytes, options),
+            options.any_icc_profile,
+        ),
     };
     let color = inspect_file_color(bytes);
     let image = rendered.map_err(|error| match error {
         J2kError::Unsupported { .. } => {
             let any_profile = matches!(color, Ok(Some(FileColorInfo::AnyIccProfile)));
-            let hint = match source {
-                Source::Rendered(options) if any_profile && options.any_icc_profile.is_none() => {
-                    "--icc-intent renders through the file's ICC profile"
-                }
-                _ => "--components all decodes the components as they are stored",
+            let hint = if any_profile && intent.is_none() {
+                "--icc-intent renders through the file's ICC profile"
+            } else {
+                "--components all decodes the components as they are stored"
             };
             format!("{error}; {hint}")
         }
@@ -372,7 +376,8 @@ struct Target<'a> {
 
 /// Write every picture, or none: the files that this call made are removed when
 /// one fails, and a file that `--force` replaces stays whole until every
-/// picture is written beside it.
+/// picture is written beside it. The files are then replaced one by one, so a
+/// failure there leaves those before it replaced.
 fn write_files(pictures: &[(PathBuf, Picture<'_>)], request: &Request) -> Result<(), String> {
     for (path, _) in pictures {
         if !request.force && path.symlink_metadata().is_ok() {
@@ -383,8 +388,9 @@ fn write_files(pictures: &[(PathBuf, Picture<'_>)], request: &Request) -> Result
         }
     }
     let mut targets = Vec::new();
+    let mut temporary_names = 0..=u32::from(u16::MAX);
     let mut result = pictures.iter().try_for_each(|(path, picture)| {
-        let (file, target) = open(path, request.force)?;
+        let (file, target) = open(path, request.force, &mut temporary_names)?;
         targets.push(target);
         let mut out = BufWriter::new(file);
         picture::write(picture, request.format, &mut out)
@@ -414,15 +420,25 @@ fn write_files(pictures: &[(PathBuf, Picture<'_>)], request: &Request) -> Result
 }
 
 /// Open a file for the picture that `path` is to hold, never one that exists
-/// unless it is a device or a pipe.
-fn open(path: &Path, force: bool) -> Result<(File, Target<'_>), String> {
+/// unless it is a device, a pipe or a standard stream. `temporary_names` has the
+/// numbers of temporary files that this call has not tried.
+fn open<'a>(
+    path: &'a Path,
+    force: bool,
+    temporary_names: &mut impl Iterator<Item = u32>,
+) -> Result<(File, Target<'a>), String> {
     let mut options = OpenOptions::new();
     options.write(true);
     let existing = if force { fs::metadata(path).ok() } else { None };
-    if existing.is_some_and(|metadata| !metadata.is_file()) {
-        let file = options
-            .open(path)
-            .map_err(|error| cannot_write(path, error))?;
+    let direct = match &existing {
+        // The name leads to a file that this program was started with, such
+        // as /dev/stdout, so replacing the name would not reach it.
+        Some(metadata) if metadata.is_file() => standard_stream(metadata).map(Ok),
+        Some(_) => Some(options.open(path)),
+        None => None,
+    };
+    if let Some(file) = direct {
+        let file = file.map_err(|error| cannot_write(path, error))?;
         let target = Target {
             path,
             temporary: None,
@@ -447,27 +463,72 @@ fn open(path: &Path, force: bool) -> Result<(File, Target<'_>), String> {
         };
         return Ok((file, target));
     }
-    let mut number = 0_u32;
-    loop {
+    for number in temporary_names {
         let name = format!(".emuella-j2k-{}-{number}.tmp", std::process::id());
         let temporary = path.with_file_name(name);
-        match options.open(&temporary) {
-            Ok(file) => {
-                let target = Target {
-                    path,
-                    temporary: Some(temporary),
-                    made: true,
-                };
-                return Ok((file, target));
-            }
-            Err(error)
-                if error.kind() == ErrorKind::AlreadyExists && number < u32::from(u16::MAX) =>
-            {
-                number += 1;
-            }
+        let file = match options.open(&temporary) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(cannot_write(path, error)),
+        };
+        if let Some(metadata) = &existing
+            && let Err(error) = keep_mode(&file, metadata)
+        {
+            // The first error is the one to report.
+            let _ = fs::remove_file(temporary);
+            return Err(cannot_write(path, error));
         }
+        let target = Target {
+            path,
+            temporary: Some(temporary),
+            made: true,
+        };
+        return Ok((file, target));
     }
+    Err(cannot_write(
+        path,
+        "every name for a temporary file beside it is taken",
+    ))
+}
+
+/// The standard output or error stream, when it is the file of `metadata`. It
+/// is written from where the stream stands, or at the end of one that appends.
+#[cfg(unix)]
+fn standard_stream(metadata: &fs::Metadata) -> Option<File> {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
+    let (output, error) = (std::io::stdout(), std::io::stderr());
+    [output.as_fd(), error.as_fd()]
+        .into_iter()
+        .filter_map(|stream| stream.try_clone_to_owned().ok())
+        .map(File::from)
+        .find(|stream| {
+            stream.metadata().is_ok_and(|stream| {
+                (stream.dev(), stream.ino()) == (metadata.dev(), metadata.ino())
+            })
+        })
+}
+
+#[cfg(not(unix))]
+fn standard_stream(_: &fs::Metadata) -> Option<File> {
+    None
+}
+
+/// Let those read and write `file` who could the file that it replaces.
+#[cfg(unix)]
+fn keep_mode(file: &File, replaced: &fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |metadata: &fs::Metadata| metadata.permissions().mode() & 0o777;
+    // Some file systems have one mode for every file and take no other.
+    if mode(&file.metadata()?) == mode(replaced) {
+        return Ok(());
+    }
+    file.set_permissions(fs::Permissions::from_mode(mode(replaced)))
+}
+
+#[cfg(not(unix))]
+fn keep_mode(_: &File, _: &fs::Metadata) -> std::io::Result<()> {
+    Ok(())
 }
 
 fn cannot_write(path: &Path, error: impl std::fmt::Display) -> String {
@@ -546,8 +607,38 @@ mod tests {
                 }))
             )
         );
+        for (option, part) in [
+            (
+                "--tile 1,2",
+                PartialDecodeOptions::default().with_tile(Some(TileSelection {
+                    tile_x: 1,
+                    tile_y: 2,
+                })),
+            ),
+            (
+                "--reduce 1",
+                PartialDecodeOptions::default()
+                    .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 }),
+            ),
+            (
+                "--layers 2",
+                PartialDecodeOptions::default().with_max_quality_layers(Some(2)),
+            ),
+        ] {
+            assert_eq!(
+                request(&format!(
+                    "{option} --icc-intent saturation --black-point-compensation a b.png"
+                ))
+                .unwrap()
+                .source,
+                Source::RenderedPartial(
+                    part.with_any_icc_profile(Some(IccRenderingIntent::Saturation))
+                        .with_icc_black_point_compensation(true)
+                )
+            );
+        }
         assert_eq!(
-            request("--icc-intent relative --black-point-compensation a b.png")
+            request("--reduce 0 --icc-intent relative --black-point-compensation a b.png")
                 .unwrap()
                 .source,
             Source::Rendered(
@@ -576,10 +667,9 @@ mod tests {
             ("a b.png --max-threads 0", "at least one"),
             ("a b.png --icc-intent vivid", "is not perceptual"),
             ("a b.png --black-point-compensation", "needs --icc-intent"),
-            ("a b.png --icc-intent absolute --reduce 1", "whole image"),
             (
                 "a b.png --icc-intent absolute --components all",
-                "whole image",
+                "what is stored",
             ),
         ] {
             let error = request(line).unwrap_err();

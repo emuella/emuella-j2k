@@ -6,8 +6,8 @@ use emuella_j2k_core::{
     GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers,
     GeneralEncodeMarkers, GeneralEncodeOptions, GridResolution, IccRenderingIntent, Image,
     ImageData, PartialDecodeOptions, ProgressionOrder, Region, ResolutionInfo, ResolutionLevel,
-    TileSelection, decode, decode_partial, encode_general, encode_general_file,
-    encode_general_with,
+    TileSelection, decode, decode_partial, decode_rendered_partial, encode_general,
+    encode_general_file, encode_general_with,
 };
 use std::ffi::OsStr;
 use std::fs;
@@ -348,6 +348,19 @@ fn any_icc_profile_is_rendered_when_an_intent_is_given() {
             )
         );
     }
+    // So is a part of it.
+    let error = fail(&folder, "decode in.jph b.png --region 2,3,8,4");
+    assert!(error.contains("--icc-intent renders"), "{error}");
+    succeed(
+        &folder,
+        "decode in.jph b.ppm --region 2,3,8,4 --icc-intent relative",
+    );
+    let relative = DecodeOptions::default()
+        .with_any_icc_profile(Some(IccRenderingIntent::MediaRelativeColorimetric));
+    assert_eq!(
+        pixmap(&folder.join("b.ppm"), "P6", 8, 4),
+        part_of(&rendered(relative), 2, 3, 8, 4)
+    );
     // The stored samples are not those of the rendering.
     succeed(&folder, "decode in.jph a.pgm --components all");
     assert_eq!(
@@ -466,11 +479,75 @@ fn output_that_cannot_be_written_is_an_error_and_a_device_is_kept() {
     assert!(succeed(&folder, "decode --force --format pnm in.jp2 /dev/null").is_empty());
 }
 
+/// `--force` onto standard output reaches the file that the shell opened,
+/// where its text stands, and puts no other in its place.
+#[cfg(target_os = "linux")]
 #[test]
-fn part_of_a_picture_is_rendered_only_where_the_guide_says() {
-    let folder = folder("rendered-parts");
+fn a_picture_for_standard_output_goes_to_its_file() {
+    use std::io::Write;
+    let folder = folder("standard-output");
     fs::write(folder.join("in.jp2"), srgb_file()).unwrap();
-    fs::write(folder.join("in.j2k"), layered_codestream()).unwrap();
+    std::os::unix::fs::symlink("/dev/stdout", folder.join("link.ppm")).unwrap();
+    succeed(&folder, "decode in.jp2 a.ppm");
+    let picture = fs::read(folder.join("a.ppm")).unwrap();
+    for output in ["/dev/stdout", "link.ppm", "out"] {
+        let path = folder.join("out");
+        let mut out = fs::File::create(&path).unwrap();
+        out.write_all(b"before").unwrap();
+        let status = Command::new(env!("CARGO_BIN_EXE_emuella-j2k"))
+            .args(["decode", "--force", "--format", "pnm", "in.jp2", output])
+            .current_dir(&folder)
+            .stdout(out)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{output}");
+        let written = fs::read(&path).unwrap();
+        assert!(written == [b"before", &picture[..]].concat(), "{output}");
+        assert_eq!(names(&folder), ["a.ppm", "in.jp2", "link.ppm", "out"]);
+    }
+    assert!(Path::new("/dev/stdout").is_symlink());
+    assert!(folder.join("link.ppm").is_symlink());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_file_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = folder("modes");
+    fs::write(folder.join("in.jp2"), srgb_file()).unwrap();
+    for name in ["a_0.pgx", "a_1.pgx", "a_2.pgx"] {
+        fs::write(folder.join(name), "mine").unwrap();
+    }
+    let modes = [0o600, 0o444, 0o666];
+    for (index, mode) in modes.into_iter().enumerate() {
+        let path = folder.join(format!("a_{index}.pgx"));
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    succeed(&folder, "decode --force in.jp2 a.pgx");
+    for (index, mode) in modes.into_iter().enumerate() {
+        let path = folder.join(format!("a_{index}.pgx"));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+            mode
+        );
+        assert!(fs::read(path).unwrap().starts_with(b"PG ML"));
+    }
+}
+
+/// The part of `pixels`, of rows of 40 and three samples each, that is in a
+/// region.
+fn part_of(pixels: &[u8], x: usize, y: usize, width: usize, height: usize) -> Vec<u8> {
+    let rows = pixels.as_chunks::<{ WIDTH * 3 }>().0;
+    rows[y..y + height]
+        .iter()
+        .flat_map(|row| &row[x * 3..(x + width) * 3])
+        .copied()
+        .collect()
+}
+
+#[test]
+fn part_of_a_picture_is_rendered_as_in_the_whole() {
+    let folder = folder("rendered-parts");
     let small = |seed: usize| {
         let plane = plane(seed);
         let rows = plane.as_chunks::<WIDTH>().0.iter().step_by(2);
@@ -485,47 +562,69 @@ fn part_of_a_picture_is_rendered_only_where_the_guide_says() {
     ];
     let sycc = encode_general_file(
         &GeneralEncodeImage::new(WIDTH as u32, HEIGHT as u32, &components),
-        &options(),
-        &GeneralEncodeMarkers::default(),
+        &options().with_tile_size(16, 16),
+        &GeneralEncodeMarkers::default()
+            .with_quality_layers(GeneralEncodeLayers::Passes(&[7, 255])),
         &GeneralEncodeControl::default(),
         &FileWriteOptions::new(FileFormat::Jp2, FileColor::Sycc),
     )
     .unwrap();
-    fs::write(folder.join("sycc.jp2"), sycc).unwrap();
-    let before = names(&folder);
-    for input in ["in.jp2", "in.j2k", "sycc.jp2"] {
-        for option in [
-            "--tile 0,0",
-            "--reduce 1",
-            "--layers 1",
-            "--region 3,5,8,6 --layers 1",
-            "--region 3,5,8,6",
-        ] {
-            if (input, option) == ("sycc.jp2", "--region 3,5,8,6") {
-                continue;
-            }
-            let error = fail(&folder, &format!("decode {input} a.ppm {option}"));
-            assert!(
-                error.contains("--components all decodes"),
-                "{input} {option}: {error}"
+    for (input, bytes) in [
+        ("in.jp2", srgb_file()),
+        ("in.j2k", layered_codestream()),
+        ("sycc.jp2", sycc),
+    ] {
+        fs::write(folder.join(input), &bytes).unwrap();
+        succeed(&folder, &format!("decode {input} whole.ppm --force"));
+        let whole = pixmap(&folder.join("whole.ppm"), "P6", WIDTH as u32, HEIGHT as u32);
+        succeed(
+            &folder,
+            &format!("decode {input} a.ppm --force --region 3,5,9,6"),
+        );
+        assert_eq!(
+            pixmap(&folder.join("a.ppm"), "P6", 9, 6),
+            part_of(&whole, 3, 5, 9, 6),
+            "{input}"
+        );
+        if input != "in.jp2" {
+            succeed(&folder, &format!("decode {input} a.ppm --force --tile 1,1"));
+            assert_eq!(
+                pixmap(&folder.join("a.ppm"), "P6", 16, 8),
+                part_of(&whole, 16, 16, 16, 8),
+                "{input}"
             );
         }
+        let half = ResolutionLevel::Reduced { discard_levels: 1 };
+        let base = PartialDecodeOptions::default().with_target_layout(ComponentLayout::Interleaved);
+        for (option, options, (width, height)) in [
+            ("--reduce 1", base.clone().with_resolution(half), (20, 12)),
+            (
+                "--layers 1",
+                base.clone().with_max_quality_layers(Some(1)),
+                (40, 24),
+            ),
+            (
+                "--reduce 1 --layers 1 --region 3,5,9,6",
+                base.with_resolution(half)
+                    .with_max_quality_layers(Some(1))
+                    .with_region(Some(Region {
+                        x: 3,
+                        y: 5,
+                        width: 9,
+                        height: 6,
+                    })),
+                (4, 3),
+            ),
+        ] {
+            let image = decode_rendered_partial(&bytes, &options).unwrap();
+            let ImageData::Interleaved(expected) = image.data else {
+                panic!("pixels were asked for");
+            };
+            succeed(&folder, &format!("decode {input} a.ppm --force {option}"));
+            let written = pixmap(&folder.join("a.ppm"), "P6", width, height);
+            assert_eq!(written, expected, "{input} {option}");
+        }
     }
-    assert_eq!(names(&folder), before);
-    // The window is that of the whole picture.
-    succeed(&folder, "decode sycc.jp2 whole.ppm");
-    succeed(&folder, "decode sycc.jp2 part.ppm --region 3,5,8,6");
-    let whole = pixmap(&folder.join("whole.ppm"), "P6", WIDTH as u32, HEIGHT as u32);
-    let window = whole
-        .as_chunks::<{ WIDTH * 3 }>()
-        .0
-        .iter()
-        .skip(5)
-        .take(6)
-        .flat_map(|row| &row[9..33])
-        .copied()
-        .collect::<Vec<_>>();
-    assert_eq!(pixmap(&folder.join("part.ppm"), "P6", 8, 6), window);
 }
 
 #[test]
@@ -581,6 +680,9 @@ fn a_refused_request_leaves_no_file() {
             "cannot decode",
         ),
         ("decode in.jp2 a.png --layers 0", "cannot decode"),
+        ("decode in.jp2 a.png --region 39,0,2,1", "cannot decode"),
+        ("decode in.jp2 a.png --tile 1,0", "cannot decode"),
+        ("decode in.jp2 a.png --reduce 3", "cannot decode"),
         ("decode in.jp2 a.png --max-output-samples 2879", "2879"),
         ("decode mixed.j2k a.png --components all", "differ in size"),
         ("decode signed.j2k a.png --components 0", "signed"),

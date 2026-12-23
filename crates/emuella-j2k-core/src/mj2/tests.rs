@@ -490,22 +490,51 @@ fn a_rendered_part_is_that_part_of_the_rendered_picture() {
                 }
             }
         }
+        let tile = PartialDecodeOptions::default().with_tile(Some(TileSelection {
+            tile_x: 0,
+            tile_y: 0,
+        }));
+        fields.frame(|frame| {
+            let part = frame.decode_rendered_partial(Mj2Picture::FirstField, &tile);
+            assert_eq!(
+                part,
+                frame.decode(Mj2Picture::FirstField, &DecodeOptions::default())
+            );
+            assert_unsupported(
+                frame.decode_rendered_partial(Mj2Picture::Frame, &tile),
+                "own tiles",
+            );
+        });
         whole_film.frame(|frame| {
-            for refused in [
-                PartialDecodeOptions::default()
-                    .with_region(Some(region(0, 0, 4, 4)))
-                    .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 }),
-                PartialDecodeOptions::default()
-                    .with_region(Some(region(0, 0, 4, 4)))
-                    .with_component_domain(ComponentDomain::Codestream),
-                PartialDecodeOptions::default().with_tile(Some(TileSelection {
-                    tile_x: 0,
-                    tile_y: 0,
-                })),
-            ] {
-                let result = frame.decode_rendered_partial(Mj2Picture::Frame, &refused);
-                assert_unsupported(result, "");
-            }
+            let rendered = frame
+                .decode(Mj2Picture::Frame, &DecodeOptions::default())
+                .unwrap();
+            assert_eq!(
+                frame.decode_rendered_partial(Mj2Picture::Frame, &tile),
+                Ok(rendered)
+            );
+            // Two samples each way are the least of a reduced image that show
+            // an offset, a wrong extent or a missing line.
+            let reduced = PartialDecodeOptions::default()
+                .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 });
+            let half = frame
+                .decode_rendered_partial(Mj2Picture::Frame, &reduced)
+                .unwrap();
+            assert_eq!((half.info.width, half.info.height), (11, 7), "{name}");
+            let part = frame
+                .decode_rendered_partial(
+                    Mj2Picture::Frame,
+                    &reduced.with_region(Some(region(5, 4, 4, 4))),
+                )
+                .unwrap();
+            assert_eq!(planes(&part), cut(&half, region(3, 2, 2, 2)), "{name}");
+            let codestream = PartialDecodeOptions::default()
+                .with_region(Some(region(0, 0, 4, 4)))
+                .with_component_domain(ComponentDomain::Codestream);
+            assert_unsupported(
+                frame.decode_rendered_partial(Mj2Picture::Frame, &codestream),
+                "codestream-domain",
+            );
             for outside in [region(20, 0, 2, 1), region(0, 0, 0, 1), region(0, 13, 1, 1)] {
                 let options = PartialDecodeOptions::default().with_region(Some(outside));
                 let result = frame.decode_rendered_partial(Mj2Picture::Frame, &options);

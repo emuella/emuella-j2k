@@ -14,6 +14,10 @@
 use crate::*;
 use alloc::vec;
 
+mod partial;
+
+pub(crate) use partial::PartialPlan;
+
 /// One rendered output channel.
 struct Output {
     /// Image component that supplies the samples or the palette indices.
@@ -96,9 +100,37 @@ pub(crate) fn for_request<'a>(
         return Ok(None);
     }
     let general = general.for_whole_image(|| primary_codestream_bytes(input, metadata))?;
+    let any_icc = options.any_icc_profile.map(|intent| icc::Request {
+        intent,
+        black_point_compensation: options.icc_black_point_compensation,
+    });
+    let Some(plan) = resolve(input, metadata, any_icc, general, |bytes, parsed| {
+        general_part1_whole_image_is_bounded(Some(bytes), parsed)
+    })?
+    else {
+        return Ok(None);
+    };
+    plan.check_whole_image(options)?;
+    Ok(Some(plan))
+}
+
+/// The channels, colour and codestream of a rendered request for any part of
+/// `input`, or `None` when the general path does not render it. `bounded` is
+/// whether the request may decode a codestream, given with its parse, that
+/// inspection has not admitted; the admission itself sets no bound on it.
+fn resolve<'a>(
+    input: &'a [u8],
+    metadata: &Metadata,
+    any_icc: Option<icc::Request>,
+    general: GeneralPart1Inspection,
+    bounded: impl Fn(&[u8], &codestream::Codestream) -> bool,
+) -> Result<Option<Plan<'a>>> {
     match metadata.format {
         InputFormat::J2kCodestream | InputFormat::Htj2kCodestream => {
-            let Some((parsed, admission)) = general.into_admitted_whole_image(input)? else {
+            let Some((parsed, admission)) = general
+                .into_admitted(input)?
+                .filter(|(parsed, _)| bounded(input, parsed))
+            else {
                 return Ok(None);
             };
             let count = parsed.siz.component_count();
@@ -111,16 +143,7 @@ pub(crate) fn for_request<'a>(
             } else {
                 ColorModel::Rgb
             };
-            Plan::new(
-                input,
-                parsed,
-                admission,
-                outputs,
-                color_model,
-                None,
-                options,
-            )
-            .map(Some)
+            Plan::new(input, parsed, admission, outputs, color_model, None).map(Some)
         }
         InputFormat::Jp2 | InputFormat::Jph => {
             let container = container::parse(input).map_err(map_container_error)?;
@@ -139,7 +162,7 @@ pub(crate) fn for_request<'a>(
                 // stands, unless the caller asked for any ICC profile, which
                 // inspection does not consider.
                 GeneralPart1Inspection::Unpresentable(admitted) => {
-                    if options.any_icc_profile.is_none()
+                    if any_icc.is_none()
                         && resolve_jp2(input, &container, &admitted.0, None).is_err()
                     {
                         return Ok(None);
@@ -148,32 +171,18 @@ pub(crate) fn for_request<'a>(
                 }
                 GeneralPart1Inspection::NotAttempted => {
                     let parsed = codestream::parse(bytes).map_err(map_codestream_error)?;
-                    (general_part1_whole_image_is_bounded(Some(bytes), &parsed)
-                        && presents(&container, bytes, &parsed))
-                    .then(|| admit_general_part1_codestream(bytes, &parsed))
-                    .flatten()
-                    .map(|admission| (parsed, admission))
+                    (bounded(bytes, &parsed) && presents(&container, bytes, &parsed))
+                        .then(|| admit_general_part1_codestream(bytes, &parsed))
+                        .flatten()
+                        .map(|admission| (parsed, admission))
                 }
             };
             let Some((parsed, admission)) = admitted else {
                 return Ok(None);
             };
-            let any_icc = options.any_icc_profile.map(|intent| icc::Request {
-                intent,
-                black_point_compensation: options.icc_black_point_compensation,
-            });
             let (outputs, color_model, converted) =
                 resolve_jp2(input, &container, &parsed, any_icc)?;
-            Plan::new(
-                bytes,
-                parsed,
-                admission,
-                outputs,
-                color_model,
-                converted,
-                options,
-            )
-            .map(Some)
+            Plan::new(bytes, parsed, admission, outputs, color_model, converted).map(Some)
         }
         _ => Ok(None),
     }
@@ -672,6 +681,13 @@ impl Axis {
         self.samples
     }
 
+    /// The reference-grid coordinate of the component's sample `index`, below
+    /// the image's end.
+    fn coordinate(self, index: usize) -> u64 {
+        let first = u64::from(self.origin.div_ceil(self.separation));
+        (first + index as u64) * u64::from(self.separation)
+    }
+
     /// The component sample that image position `position` (from the image
     /// origin) shows: the sample at or before its reference-grid
     /// coordinate, so that each sample is held over the reference-grid
@@ -708,43 +724,66 @@ fn component_axes(parsed: &codestream::Codestream, source: u16) -> Result<(Axis,
     ))
 }
 
-/// Bring a channel plane of a subsampled component to the image grid by
-/// sample and hold: each image position takes the component sample at or
-/// before it on the reference grid (B.2), and positions before a
-/// component's first sample take that sample. ISO/IEC 15444-4:2024 G.3
+/// Which decoded samples of one component a rendered area shows, by its
+/// position on each axis: sample and hold gives each position the component
+/// sample at or before it on the reference grid (B.2), and a position before
+/// the component's first sample takes that sample. ISO/IEC 15444-4:2024 G.3
 /// leaves the interpolation method outside the standard's scope; holding
-/// each sample is the policy the bounded sYCC rendered partial applies.
-fn hold_to_image_grid(
-    plane: Vec<u8>,
-    bytes: usize,
-    (horizontal, vertical): (Axis, Axis),
-    width: u32,
-    height: u32,
-) -> Result<Vec<u8>> {
-    let (image_width, image_height) = (
-        usize::try_from(width).map_err(|_| sample_size_overflow())?,
-        usize::try_from(height).map_err(|_| sample_size_overflow())?,
-    );
-    if (horizontal.samples, vertical.samples) == (image_width, image_height) {
-        return Ok(plane);
-    }
-    let columns = (0..width).map(|x| horizontal.sample(x)).collect::<Vec<_>>();
-    let mut held = Vec::new();
-    held.try_reserve_exact(
-        image_width
-            .checked_mul(image_height)
-            .and_then(|pixels| pixels.checked_mul(bytes))
-            .ok_or_else(sample_size_overflow)?,
-    )
-    .map_err(|_| sample_size_overflow())?;
-    for y in 0..height {
-        let row = vertical.sample(y) * horizontal.samples;
-        for &column in &columns {
-            let start = (row + column) * bytes;
-            held.extend_from_slice(&plane[start..start + bytes]);
+/// each sample is this presentation's policy.
+struct Held {
+    /// The width and height of the component's decoded samples.
+    decoded: (usize, usize),
+    columns: Vec<usize>,
+    rows: Vec<usize>,
+}
+
+impl Held {
+    /// The samples that the whole image of `width` by `height` shows.
+    fn whole((horizontal, vertical): (Axis, Axis), width: u32, height: u32) -> Self {
+        Self {
+            decoded: (horizontal.samples, vertical.samples),
+            columns: (0..width).map(|x| horizontal.sample(x)).collect(),
+            rows: (0..height).map(|y| vertical.sample(y)).collect(),
         }
     }
-    Ok(held)
+
+    /// The shown samples of a decoded plane of `bytes` to a sample. A
+    /// component on the image grid shows each of its samples, in place.
+    fn show<'a>(&self, plane: &'a [u8], bytes: usize) -> Result<Cow<'a, [u8]>> {
+        let (width, height) = self.decoded;
+        let expected = width
+            .checked_mul(height)
+            .and_then(|samples| samples.checked_mul(bytes))
+            .ok_or_else(sample_size_overflow)?;
+        if expected == 0 || plane.len() != expected {
+            return Err(J2kError::InternalInvariant {
+                message: "general rendered reconstruction disagrees with the component grid".into(),
+            });
+        }
+        let in_place = |shown: &[usize], decoded: usize| {
+            shown.len() == decoded && shown.iter().enumerate().all(|(at, sample)| at == *sample)
+        };
+        if in_place(&self.columns, width) && in_place(&self.rows, height) {
+            return Ok(Cow::Borrowed(plane));
+        }
+        let mut shown = Vec::new();
+        shown
+            .try_reserve_exact(
+                self.columns
+                    .len()
+                    .checked_mul(self.rows.len())
+                    .and_then(|pixels| pixels.checked_mul(bytes))
+                    .ok_or_else(sample_size_overflow)?,
+            )
+            .map_err(|_| sample_size_overflow())?;
+        for row in &self.rows {
+            for column in &self.columns {
+                let start = (row * width + column) * bytes;
+                shown.extend_from_slice(&plane[start..start + bytes]);
+            }
+        }
+        Ok(Cow::Owned(shown))
+    }
 }
 
 /// The codestream components that rendering `outputs` reconstructs, in
@@ -795,8 +834,22 @@ fn check_grid(
                 component.vertical_separation,
             )?;
         }
+        let axes = component_axes(parsed, output.source)?;
+        refuse_empty(axes)?;
     }
     refuse_registration(codestream, parsed)
+}
+
+/// Refuse a component without a sample in the rendered image, which leaves
+/// nothing to hold.
+fn refuse_empty((horizontal, vertical): (Axis, Axis)) -> Result<()> {
+    if horizontal.samples != 0 && vertical.samples != 0 {
+        return Ok(());
+    }
+    Err(unsupported(
+        UnsupportedFeature::ComponentLayout,
+        "a rendered component has no sample in the image at this resolution",
+    ))
 }
 
 /// Refuse a raw codestream that has no rendering as greyscale or RGB.
@@ -857,14 +910,30 @@ impl<'a> Plan<'a> {
         outputs: Vec<Output>,
         color_model: ColorModel,
         converted: Option<Converted<'a>>,
-        options: &DecodeOptions,
     ) -> Result<Self> {
         check_grid(codestream, &parsed, &outputs, upsamples(converted.as_ref()))?;
-        let formats = rendered_formats(&outputs, converted.as_ref());
+        Ok(Self {
+            codestream,
+            parsed,
+            admission,
+            outputs,
+            color_model,
+            converted,
+        })
+    }
+
+    /// Refuse an area of `width` by `height` that `layout` cannot hold or
+    /// that is above `limits` or the work bound of an ICC conversion.
+    fn check_area(
+        &self,
+        width: u32,
+        height: u32,
+        layout: ComponentLayout,
+        limits: &DecodeLimits,
+    ) -> Result<()> {
+        let formats = rendered_formats(&self.outputs, self.converted.as_ref());
         let first = *formats.first().ok_or_else(sample_size_overflow)?;
-        if options.target_layout == ComponentLayout::Interleaved
-            && formats.iter().any(|format| *format != first)
-        {
+        if layout == ComponentLayout::Interleaved && formats.iter().any(|format| *format != first) {
             return Err(unsupported(
                 UnsupportedFeature::ComponentLayout,
                 "interleaved rendered output requires one sample format across its channels; use planar output",
@@ -872,19 +941,32 @@ impl<'a> Plan<'a> {
         }
         // Every rendered channel is a plane on the image grid, and so is every
         // device channel, of which an ICC profile may take more.
-        let pixels = u64::from(parsed.image_width()) * u64::from(parsed.image_height());
-        let samples = pixels * outputs.len().max(formats.len()) as u64;
-        options.limits.lowered_max_output_samples()?;
-        check_output_sample_limit(Some(samples), options.limits.max_output_samples)?;
+        let pixels = u64::from(width) * u64::from(height);
+        let samples = pixels * self.outputs.len().max(formats.len()) as u64;
+        limits.lowered_max_output_samples()?;
+        check_output_sample_limit(Some(samples), limits.max_output_samples)?;
         if let Some(Converted {
             conversion: Conversion::AnyIcc(transform),
             ..
-        }) = &converted
+        }) = &self.converted
         {
             icc::check_work(transform, pixels)?;
         }
-        if outputs.len() > formats.len()
-            || !codestream::general_part1_components_are_bounded(&parsed.siz)
+        Ok(())
+    }
+
+    /// Refuse a whole image that the decode would refuse before it reads a
+    /// packet.
+    fn check_whole_image(&self, options: &DecodeOptions) -> Result<()> {
+        self.check_area(
+            self.parsed.image_width(),
+            self.parsed.image_height(),
+            options.target_layout,
+            &options.limits,
+        )?;
+        let rendered = rendered_formats(&self.outputs, self.converted.as_ref()).len();
+        if self.outputs.len() > rendered
+            || !codestream::general_part1_components_are_bounded(&self.parsed.siz)
         {
             // Components that an ICC profile converts to fewer channels may
             // pass the general path's bound on decoded samples, which the
@@ -897,23 +979,16 @@ impl<'a> Plan<'a> {
             // decode would, so that `decode_shape` describes no rendered
             // request every decode refuses (settled decisions 31 and 32).
             codestream::check_general_part1_request(
-                &parsed,
-                &admission,
+                &self.parsed,
+                &self.admission,
                 codestream::GeneralPart1Request {
-                    components: Some(&reconstructed_sources(&outputs)),
+                    components: Some(&reconstructed_sources(&self.outputs)),
                     ..codestream::GeneralPart1Request::default()
                 },
             )
             .map_err(map_codestream_error)?;
         }
-        Ok(Self {
-            codestream,
-            parsed,
-            admission,
-            outputs,
-            color_model,
-            converted,
-        })
+        Ok(())
     }
 
     /// Whether the rendered channels differ in sample format, which
@@ -924,12 +999,21 @@ impl<'a> Plan<'a> {
     }
 
     pub(crate) fn shape(&self, layout: ComponentLayout) -> DecodeShape {
+        self.area_shape(
+            self.parsed.image_width(),
+            self.parsed.image_height(),
+            layout,
+        )
+    }
+
+    /// [`Self::shape`] of an area of `width` by `height`.
+    fn area_shape(&self, width: u32, height: u32, layout: ComponentLayout) -> DecodeShape {
         let formats = rendered_formats(&self.outputs, self.converted.as_ref());
         let count = formats.len() as u16;
         let sample_format = formats[0];
         DecodeShape {
-            width: self.parsed.image_width(),
-            height: self.parsed.image_height(),
+            width,
+            height,
             codestream_components: self.parsed.siz.component_count(),
             colour_channels: count,
             output_components: count,
@@ -951,8 +1035,39 @@ impl<'a> Plan<'a> {
             None,
         )
         .map_err(map_codestream_error)?;
-        let width = self.parsed.image_width();
-        let height = self.parsed.image_height();
+        let (width, height) = (self.parsed.image_width(), self.parsed.image_height());
+        self.render(
+            decoded,
+            |source| {
+                Ok(Held::whole(
+                    component_axes(&self.parsed, source)?,
+                    width,
+                    height,
+                ))
+            },
+            Region {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            options.target_layout,
+            &options.limits,
+        )
+    }
+
+    /// The image of the rendered `area`, from the decoded samples of the
+    /// [`reconstructed_sources`] of its channels, of which `held` gives those
+    /// that the area shows for a component.
+    fn render(
+        &self,
+        decoded: codestream::DecodedImage,
+        held: impl Fn(u16) -> Result<Held>,
+        area: Region,
+        layout: ComponentLayout,
+        limits: &DecodeLimits,
+    ) -> Result<Image> {
+        let sources = reconstructed_sources(&self.outputs);
         if decoded.components.len() != sources.len() {
             return Err(J2kError::InternalInvariant {
                 message: "general rendered reconstruction returned an unexpected component count"
@@ -964,44 +1079,36 @@ impl<'a> Plan<'a> {
             let position = sources
                 .binary_search(&output.source)
                 .map_err(|_| sample_size_overflow())?;
-            let native = &decoded.components[position].samples;
             let component = &self.parsed.siz.components[usize::from(output.source)];
             let native_bytes = usize::from(component.bits_per_sample).div_ceil(8);
-            let axes = component_axes(&self.parsed, output.source)?;
-            let pixels = axes
-                .0
-                .samples
-                .checked_mul(axes.1.samples)
-                .ok_or_else(sample_size_overflow)?;
-            if pixels == 0 || native.len() != pixels * native_bytes {
-                return Err(J2kError::InternalInvariant {
-                    message: "general rendered reconstruction disagrees with the component grid"
-                        .into(),
-                });
-            }
+            let native =
+                held(output.source)?.show(&decoded.components[position].samples, native_bytes)?;
+            let Some(table) = &output.table else {
+                planes.push(native.into_owned());
+                continue;
+            };
             let bytes = output.format.bytes_per_sample();
             let mut plane = Vec::new();
             plane
-                .try_reserve_exact(pixels.checked_mul(bytes).ok_or_else(sample_size_overflow)?)
+                .try_reserve_exact(
+                    (native.len() / native_bytes)
+                        .checked_mul(bytes)
+                        .ok_or_else(sample_size_overflow)?,
+                )
                 .map_err(|_| sample_size_overflow())?;
-            match &output.table {
-                None => plane.extend_from_slice(native),
-                Some(table) => {
-                    for sample in native.chunks_exact(native_bytes) {
-                        let index = native_value(sample, component.signed);
-                        let value = usize::try_from(index)
-                            .ok()
-                            .and_then(|index| table.get(index))
-                            .ok_or_else(|| {
-                                unsupported_presentation(
-                                    "palette index is outside the table; rendered sample is indeterminate (no clamping or substitution)",
-                                )
-                            })?;
-                        plane.extend_from_slice(&value.to_le_bytes()[..bytes]);
-                    }
-                }
+            for sample in native.chunks_exact(native_bytes) {
+                let index = native_value(sample, component.signed);
+                let value = usize::try_from(index)
+                    .ok()
+                    .and_then(|index| table.get(index))
+                    .ok_or_else(|| {
+                        unsupported_presentation(
+                            "palette index is outside the table; rendered sample is indeterminate (no clamping or substitution)",
+                        )
+                    })?;
+                plane.extend_from_slice(&value.to_le_bytes()[..bytes]);
             }
-            planes.push(hold_to_image_grid(plane, bytes, axes, width, height)?);
+            planes.push(plane);
         }
         match &self.converted {
             Some(Converted {
@@ -1052,23 +1159,26 @@ impl<'a> Plan<'a> {
             }
             None => {}
         }
-        let shape = self.shape(options.target_layout);
-        let info = shape.image_info()?;
+        let info = self
+            .area_shape(area.width, area.height, layout)
+            .image_info()?;
         let mut component_info = uniform_component_info(&info, false);
         for (descriptor, format) in component_info
             .iter_mut()
             .zip(rendered_formats(&self.outputs, self.converted.as_ref()))
         {
             descriptor.sample_format = format;
+            descriptor.x_origin = area.x;
+            descriptor.y_origin = area.y;
         }
-        let data = match options.target_layout {
+        let data = match layout {
             ComponentLayout::Planar => ImageData::Planes(planes),
             ComponentLayout::Interleaved => ImageData::Interleaved(interleave_planes_on_threads(
                 &planes,
-                width,
-                height,
+                area.width,
+                area.height,
                 info.sample_format,
-                options.limits.decode_threads(),
+                limits.decode_threads(),
             )?),
         };
         Ok(Image {
@@ -1079,151 +1189,6 @@ impl<'a> Plan<'a> {
     }
 }
 
-/// The reference-grid span of a window's image positions `start..end` on
-/// one axis, widened so that it holds, for every component, the samples
-/// that sample and hold shows at those positions: the sample at or before
-/// each position's coordinate, or a component's first sample for positions
-/// before it (B.2).
-fn held_span(start: u32, end: u32, axes: &[Axis]) -> (u32, u32) {
-    let (mut low, mut high) = (start, end);
-    for axis in axes {
-        let first = axis.origin.div_ceil(axis.separation);
-        let shown = |coordinate: u32| (coordinate / axis.separation).max(first) * axis.separation;
-        low = low.min(shown(start));
-        high = high.max(shown(end - 1) + 1);
-    }
-    (low, high)
-}
-
-/// The index, in a window decoded from reference-grid coordinate
-/// `window_start`, of the component sample that sample and hold shows at
-/// reference-grid coordinate `coordinate`.
-fn held_index(axis: Axis, window_start: u32, coordinate: u32) -> usize {
-    let first = axis.origin.div_ceil(axis.separation);
-    let shown = (coordinate / axis.separation).max(first);
-    (shown - window_start.div_ceil(axis.separation)) as usize
-}
-
-/// Render `region`, image-relative and at full resolution, of an enumerated
-/// sYCC image whose first three components are Y, Cb and Cr, as 8-bit R, G
-/// and B planes: the general Part 1 path decodes only the reference-grid
-/// area the window's samples come from, and the window is then held to the
-/// image grid and converted as the general presentation of the whole image
-/// is, so that it equals the same window of that presentation. Returns the
-/// planes and the decode's work; `Ok(None)` when `control` stopped the
-/// decode.
-pub(crate) fn render_sycc_window(
-    codestream: &[u8],
-    parsed: &codestream::Codestream,
-    admission: &codestream::GeneralPart1Admission,
-    region: Region,
-    control: codestream::GeneralPart1Control<'_>,
-) -> Result<Option<([Vec<u8>; 3], codestream::GeneralPart1Work)>> {
-    const SOURCES: [u16; 3] = [0, 1, 2];
-    let axes = SOURCES
-        .iter()
-        .map(|&source| component_axes(parsed, source))
-        .collect::<Result<Vec<_>>>()?;
-    let stored = SOURCES
-        .iter()
-        .map(|&source| direct_output(parsed, source).map(|output| output.format))
-        .collect::<Result<Vec<_>>>()?;
-    let (x0, y0) = (
-        parsed
-            .siz
-            .image_origin_x
-            .checked_add(region.x)
-            .ok_or_else(sample_size_overflow)?,
-        parsed
-            .siz
-            .image_origin_y
-            .checked_add(region.y)
-            .ok_or_else(sample_size_overflow)?,
-    );
-    let (x1, y1) = (
-        x0.checked_add(region.width)
-            .ok_or_else(sample_size_overflow)?,
-        y0.checked_add(region.height)
-            .ok_or_else(sample_size_overflow)?,
-    );
-    if region.width == 0
-        || region.height == 0
-        || x1 > parsed.siz.reference_grid_width
-        || y1 > parsed.siz.reference_grid_height
-    {
-        return Err(J2kError::InternalInvariant {
-            message: "rendered sYCC window lies outside the image".into(),
-        });
-    }
-    let horizontal = axes.iter().map(|axes| axes.0).collect::<Vec<_>>();
-    let vertical = axes.iter().map(|axes| axes.1).collect::<Vec<_>>();
-    let (area_x0, area_x1) = held_span(x0, x1, &horizontal);
-    let (area_y0, area_y1) = held_span(y0, y1, &vertical);
-    let area = codestream::geometry::ReferenceGridRect::new(area_x0, area_y0, area_x1, area_y1)
-        .map_err(map_codestream_error)?;
-    let Some((decoded, work)) = codestream::decode_general_part1_controlled_with_work(
-        codestream,
-        parsed,
-        admission,
-        codestream::GeneralPart1Request {
-            components: Some(&SOURCES),
-            region: Some(area),
-            ..codestream::GeneralPart1Request::default()
-        },
-        control,
-    )
-    .map_err(map_codestream_error)?
-    else {
-        return Ok(None);
-    };
-    if decoded.components.len() != SOURCES.len() {
-        return Err(J2kError::InternalInvariant {
-            message: "general rendered reconstruction returned an unexpected component count"
-                .into(),
-        });
-    }
-    let (width, height) = (
-        usize::try_from(region.width).map_err(|_| sample_size_overflow())?,
-        usize::try_from(region.height).map_err(|_| sample_size_overflow())?,
-    );
-    let pixels = width.checked_mul(height).ok_or_else(sample_size_overflow)?;
-    let mut planes: [Vec<u8>; 3] = Default::default();
-    for (index, plane) in planes.iter_mut().enumerate() {
-        let (horizontal, vertical) = axes[index];
-        let bytes = stored[index].bytes_per_sample();
-        let window_width = (area_x1.div_ceil(horizontal.separation)
-            - area_x0.div_ceil(horizontal.separation)) as usize;
-        let window_height = (area_y1.div_ceil(vertical.separation)
-            - area_y0.div_ceil(vertical.separation)) as usize;
-        let native = &decoded.components[index].samples;
-        if native.len() != window_width * window_height * bytes {
-            return Err(J2kError::InternalInvariant {
-                message: "general rendered reconstruction disagrees with the window grid".into(),
-            });
-        }
-        let columns = (x0..x1)
-            .map(|x| held_index(horizontal, area_x0, x))
-            .collect::<Vec<_>>();
-        plane
-            .try_reserve_exact(pixels.checked_mul(bytes).ok_or_else(sample_size_overflow)?)
-            .map_err(|_| sample_size_overflow())?;
-        for y in y0..y1 {
-            let row = held_index(vertical, area_y0, y) * window_width;
-            for &column in &columns {
-                let start = (row + column) * bytes;
-                plane.extend_from_slice(&native[start..start + bytes]);
-            }
-        }
-    }
-    let [y, cb, cr] = &mut planes;
-    convert_sycc(
-        [y, cb, cr],
-        [stored[0], stored[1], stored[2]],
-        SampleFormat::U8,
-    )?;
-    Ok(Some((planes, work)))
-}
-
 /// Convert unsigned Y, Cb and Cr planes in place to R, G and B planes of
 /// `format`.
 ///
@@ -1232,7 +1197,7 @@ pub(crate) fn render_sycc_window(
 /// I.10), so that 8-bit channels are used as stored. Chroma is centred on
 /// 128 there, and the luma and chroma are combined with the coefficients of
 /// the inverse irreversible component transform (G.3, Equations G-12 to
-/// G-14), the same projection the bounded sYCC rendered partial applies. Each
+/// G-14). Each
 /// result is scaled to the output precision, rounded to the nearest
 /// integer, halves upwards, and clipped to its range.
 fn convert_sycc(
@@ -1248,8 +1213,7 @@ fn convert_sycc(
         });
     }
     let scale = stored.map(|format| 255.0 / maximum(format.bits_per_sample));
-    // Exactly one for eight-bit output, which then matches the bounded sYCC
-    // rendered partial sample for sample.
+    // Exactly one for eight-bit output.
     let output_scale = maximum(format.bits_per_sample) / 255.0;
     let output_bytes = format.bytes_per_sample();
     let mut rgb: [Vec<u8>; 3] = Default::default();

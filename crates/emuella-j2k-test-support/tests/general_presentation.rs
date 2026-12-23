@@ -19,6 +19,9 @@ use emuella_j2k_codestream::general_part1_fixture::{
 use emuella_j2k_core::*;
 use emuella_j2k_test_support::native_planes::jp2_box;
 
+#[path = "general_presentation/parts.rs"]
+mod parts;
+
 const W: u32 = 13;
 const H: u32 = 7;
 
@@ -234,8 +237,8 @@ fn interleave(planes: &[Plane]) -> Vec<u8> {
 }
 
 /// The input renders through the general Part 1 path as `model` with the
-/// expected planes, in both layouts when the formats agree, and its shape
-/// and caller-owned output agree with the owned image.
+/// expected planes, in both layouts when the formats agree, and its shape,
+/// caller-owned output and parts agree with the owned image.
 #[track_caller]
 fn renders(input: &[u8], model: ColorModel, expected: &[Plane]) {
     assert_eq!(
@@ -324,6 +327,7 @@ fn renders_with(input: &[u8], base: &DecodeOptions, model: ColorModel, expected:
         }
     }
     caller(input, base, model, expected);
+    parts::agree(input, base);
 }
 
 /// Caller-owned output is written for one sample format across the
@@ -2562,8 +2566,19 @@ fn decodes_components(input: &[u8], components: &[&SyntheticComponent]) {
             .unwrap();
         }
         assert_eq!(ImageData::Planes(buffers), image.data);
+        // A rendered part has every channel, and a file is rendered in part
+        // when it is rendered whole.
+        let everything = partial.clone().with_components(ComponentSelection::All);
+        let whole = decode(input, &DecodeOptions::default());
+        assert_eq!(
+            decode_rendered_partial(input, &everything).is_ok(),
+            whole.is_ok()
+        );
         assert!(matches!(
-            decode_rendered_partial(input, &partial),
+            decode_rendered_partial(
+                input,
+                &everything.with_components(ComponentSelection::Indices(vec![0]))
+            ),
             Err(J2kError::Unsupported { .. })
         ));
     }
