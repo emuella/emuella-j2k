@@ -26,6 +26,7 @@ use core::sync::atomic::AtomicBool;
 
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_container as container;
+mod coding_info;
 mod file_writer;
 mod general_encode;
 mod general_presentation;
@@ -42,6 +43,9 @@ mod part2_inspection;
 mod restricted_icc;
 mod source_file;
 
+pub use coding_info::{
+    CodingInfo, ComponentCodingInfo, FileColorInfo, inspect_coding, inspect_file_color,
+};
 pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_container::jpx::{
     JpxChannelDefinition, JpxChannelFormat, JpxChannelSource, JpxCodestream, JpxCodestreamHeader,

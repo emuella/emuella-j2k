@@ -11,4 +11,5 @@ python3 scripts/test-verification-routing.py
 python3 scripts/documentation-route/test_documentation_route.py
 python3 scripts/documentation-route/test_adopt.py
 python3 scripts/audit-public-tree.py
+python3 scripts/test-binary-dependency-notices.py
 python3 scripts/generate-binary-dependency-notices.py --check
