@@ -1,0 +1,13 @@
+[package]
+name = "emuella-j2k-icc"
+description = "Bounded ICC profile parsing and device to profile connection space evaluation for emuella-j2k."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+
+[lints]
+workspace = true

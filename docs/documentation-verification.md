@@ -63,8 +63,8 @@ new API/contract guides remain full-only; adding a consumer does not make its
 path eligible. Policy and wiring changes themselves require full verification.
 
 Source inventory does not qualify `.crate` archives. Actual archive/distribution
-qualification stays in [release preparation](releasing.md). JPIP/C API use their
-own README; acceleration/Python/test-support do not inherit the root README.
+qualification stays in [release preparation](releasing.md). JPIP, ICC and C API use
+their own README; acceleration/Python/test-support do not inherit the root README.
 The existing all-member legal-source audit covers them. No publication runs.
 
 ## Full gate, cache and ownership
