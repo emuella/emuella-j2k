@@ -272,3 +272,46 @@ pub fn trellis_fixture() -> GeneralFixture {
 pub fn general_fixtures() -> [GeneralFixture; 2] {
     [general_part1_fixture(), general_ht_fixture()]
 }
+
+/// A Part 2 codestream with an arbitrary decomposition: DFS splits its second
+/// level across alone, and in one tile ADS splits HL of the first down. It
+/// serves the cases that [`component_transform_fixture`] does.
+#[allow(dead_code)]
+pub fn decomposition_fixture() -> GeneralFixture {
+    use emuella_j2k_codestream::general_part1_fixture::SyntheticBand::{
+        Across, Coded, Down, Joint,
+    };
+    use emuella_j2k_codestream::general_part1_fixture::{
+        SyntheticSpec, SyntheticTileOverride, encode, synthetic_component,
+    };
+    use emuella_j2k_codestream::part2_fixture::{ADS, DFS};
+    let mut spec = SyntheticSpec::new(37, 29);
+    spec.tile_size = Some((16, 12));
+    spec.layers = 2;
+    // Two-bit elements: d_R is 1 and 2.
+    spec.decomposition_segments = vec![(DFS, vec![1, 2, 0x60])];
+    spec.decompose(0x81, vec![Joint(vec![Coded; 3]), Across(vec![Coded])]);
+    let mut coding = spec.clone();
+    // d_theta is 2 and 1, and d_S 0, 0 and 3.
+    coding.decomposition_segments = vec![(ADS, vec![2, 2, 0x90, 3, 0x0c])];
+    coding.decompose(
+        0x82,
+        vec![
+            Joint(vec![Down(vec![Coded, Coded]), Coded, Coded]),
+            Across(vec![Coded]),
+        ],
+    );
+    let mut tile = SyntheticTileOverride::new(4, coding);
+    tile.cod = true;
+    tile.qcd = true;
+    spec.tile_overrides = vec![tile];
+    let components = [(8, false), (12, true), (9, true)]
+        .into_iter()
+        .zip(81..)
+        .map(|((bits, signed), seed)| synthetic_component(bits, signed, 37, 29, seed))
+        .collect::<Vec<_>>();
+    GeneralFixture {
+        name: "decomposition",
+        bytes: encode(&spec, &components),
+    }
+}

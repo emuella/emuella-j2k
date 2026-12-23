@@ -1,0 +1,140 @@
+# Part 2 arbitrary decomposition
+
+Status: decoded, from raw J2K and HTJ2K codestreams. Self-checked only: no
+independent decoder or reference image has confirmed these samples.
+
+Part 1 splits a tile-component into four at each decomposition level and
+splits the low part again. With ISO/IEC 15444-2:2021 Annex F a level can split
+one direction alone, and can go on to split its high parts into as many as
+three sub-levels. A DFS marker segment gives the first split of each level,
+and an ADS marker segment gives the sub-levels. COD and COC name either one by
+index in place of the number of levels.
+`crates/emuella-j2k-codestream/src/part2/decomposition.rs` resolves them to
+the list of sub-bands of each tile-component. The general decoding path plans
+packets, dequantises and synthesises from that list.
+
+## What is decoded
+
+- DFS marker segments of the main header, and ADS marker segments of the main
+  header and of first tile-part headers.
+- One to 32 levels, each with one to three sub-levels, in any structure that
+  the strings can describe.
+- The 5-3 and 9-7 transforms, classic, HT and mixed code-blocks, every
+  progression, precincts, and every quantisation style. Derived steps need the
+  structures described below.
+- Any combination with regions of interest, quality layers, the other decoded
+  Part 2 extensions, and everything that the general path admits.
+
+## What callers see
+
+The requests of the
+[component transforms](part2-component-transforms.md#what-callers-see) serve
+these codestreams too. A request for codestream components is served as it is
+under Part 1.
+
+A reduction by *n* levels is served when the first *n* levels, from the
+highest resolution, split both directions of every component that the request
+decodes. Their sub-levels do not matter. A reduction past a level that splits
+one direction would scale the two directions differently, which
+`discard_levels` cannot express, so it is refused by name.
+
+A region or a selected tile gives the same samples as the whole image does.
+The decoder reads only the tiles that the region touches, but it synthesises
+each of them whole.
+
+## Refused by name
+
+| Case | Reason |
+|---|---|
+| Another Part 2 extension that is not decoded | Not implemented; the refusal names the other extension |
+| A reduction past a level that splits one direction | The request has one number for both directions |
+| Derived quantisation (Equation E-5) where a sub-band is not a whole number of levels deep, or the lowest one is less deep than the number of levels | The equation gives no exponent, or one that the text does not settle |
+| A code-block at least as large as its precinct in a direction that a level leaves whole | Two readings give different code-blocks; see below |
+| An ADS level depth of zero | No structure is defined for it |
+| Headers that count more than 32 Mi sub-bands | A bound of this decoder |
+| JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
+| `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |
+
+These are invalid input:
+
+- an index that no applicable header defines, or a DFS marker segment in use
+  with no levels or more than 32;
+- a string of sub-level splits that ends inside a level, or that has elements
+  which no level reads;
+- a number of precinct sizes other than one more than the number of levels;
+- a precinct exponent less than the sub-levels of its resolution level;
+- fewer quantisation steps than sub-bands.
+
+## Readings of the text
+
+Page numbers are PDF pages of ISO/IEC 15444-2:2021.
+
+| Subject | Text | Reading in use | Reason, and the other readings |
+|---|---|---|---|
+| Number of levels under an index (Tables A.7 and A.9, pages 28–30) | The field that counts levels in Part 1 holds an index, and nothing else counts them | The number of elements of the DFS marker segment. Precinct sizes, if present, must agree with it | A.3.3 gives one element to each level. The precinct sizes alone are optional |
+| Which marker segment an index names (A.3.3 and A.3.4, pages 36–38) | DFS and ADS indices share the field | A main-header COD or COC names a DFS, and one in a tile-part header an ADS | The tables assign the two by header. An ADS of the tile comes before one of the main header with the same index, as tile-part segments do in Part 1 |
+| First splits under an ADS (A.3.4, pages 37–38) | ADS has neither a number of levels nor first splits | Both come from the main header: from the DFS that the component's COC names, or else its COD, or else as many joint levels as that style counts | ADS describes the sub-levels alone. One tile COD can then give components different numbers of levels |
+| A plain count in a tile-part header | Not described for a main header that names a DFS | The decomposition of Part 1 with that many levels | The tile-part style replaces the whole main-header style, as in Part 1 |
+| End of the sub-level string (F.2.5 and Figure F.11, pages 78–80) | The printed comparisons would rewind the index while elements remain | When the string is used up at the end of a level, the next level starts where that level did | The printed comparisons would leave most strings partly unread. The reading in use gives the sub-bands that Table F.5 (page 83) lists for its sample strings |
+| A string that ends inside a level, or has unread elements | Not described | Invalid | No level can complete the one, and no encoder has a use for the other |
+| An empty sub-level string (F.2.5, page 78) | Every level splits to its full depth | Both ways at each sub-level | The clause states it |
+| Sizes of the parts of a split (Table F.2, page 78) | The rounding of some high parts is printed as that of the low parts | Low parts round halves up and high parts round halves down | Otherwise the parts of an odd length hold more samples than their whole. This is the rounding of Equation B-15 of Part 1 |
+| Levels between a sub-band and the tile-component (n_b, Table F.2, page 78) | A sum of the splits in both directions, over two | A split in one direction counts one half | Part 1 defines n_b for whole levels only, so derived steps with a half are refused |
+| Order of sub-bands (F.2.4 and Figures F.4 to F.7, pages 75–77) | An order for the list of sub-bands, with packets and quantisation left to refer to it | One order for packets, quantisation steps and synthesis: the lowest band, then the bands of each resolution level, each split's parts from low to high and depth first | For the decomposition of Part 1 this is HL, LH, HH |
+| Contexts of zero coding (Table F.1, page 74) | By the orientation of the first sub-level | HL and HX use the contexts of HL, HH those of HH, and every other sub-band those of LL and LH | HT code-blocks do not use the orientation |
+| Precincts of a sub-band | Part 1 halves the precinct once in each direction | The precinct is halved once for each split of that direction in the resolution level | The precincts of a resolution level then cover the same samples in each of its sub-bands |
+| Bound of a precinct on a code-block (Equations B-17 and B-18 of Part 1) | Part 1 halves the precinct before it bounds the code-block | Halved once for each split of that direction | In a direction that a level leaves whole, the literal equations would still halve it. The two differ only when a code-block is at least as large as the precinct, which is refused by name |
+| Use of ADS for the decomposition of Part 1 (A.3.4, page 37) | Barred | Accepted | It has one meaning, and refusing it would serve nobody |
+
+DFS and ADS fields whose widths the text gives in two ways are in
+[Part 2 signalling](part2-signalling.md#readings-of-the-text).
+
+## Bounds
+
+A few bytes can describe 1,537 sub-bands and give them to each of many
+tile-components. The headers are therefore resolved without listing them: the
+strings are kept once, and a bound of 32 Mi applies to the sub-bands that the
+headers of one codestream count. The sub-bands are listed when a tile is
+decoded, once for each structure among its components. They count towards the
+bound on the packet state of a tile
+([general decoding limits](general-part1-decode.md#limits)) and towards the
+storage of resolved plans.
+
+These tile-components take a separate synthesis. It covers the whole
+tile-component, checks 5-3 arithmetic for overflow, and handles levels that
+split one direction on one thread.
+
+MEASUREMENTS
+
+A codestream without a DFS or ADS marker segment takes no work beyond the check
+for one.
+
+## Evidence
+
+Streams are built in this repository from project-chosen structures. The test
+encoder takes the tree of splits that a test writes out, never the strings of
+the marker segments, so that it and the decoder reach the structure by
+different routes. The bounds, layout, gain and depth of the 15 sub-bands of one
+structure are worked by hand from the equations of Annex F, on a tile-component
+that does not start at zero.
+
+The tests cover structures with each kind of split at each depth, repeated and
+empty strings, 48 generated structures, both transforms and block coders,
+progressions, precincts, tiles, subsampled components and images one sample
+wide or high. They also cover regions, reductions, quality layers, thread
+counts, each level of precedence, derived and expounded steps, the other
+decoded extensions, each rejection, and altered headers and packets.
+
+The C ABI and the Python binding decode one such codestream and must match the
+Rust facade.
+
+What remains unproved is agreement with an independent implementation: no
+optional corpus codestream uses this extension.
+
+## References
+
+ISO/IEC 15444-2:2021, retrieval revision
+`cfb91bb6371f797e23b4a589faa555746fef4be6`: A.2.3 (PDF pages 28–30), A.3.3 and
+A.3.4 (pages 36–38) and Annex F (pages 72–96). ISO/IEC 15444-1:2024, retrieval
+revision `34e5d1639b9f121807e620c001893ca9d2c8f977`: B.5 to B.7, B.12, E.1 and
+Annex F.

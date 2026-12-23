@@ -93,6 +93,14 @@ std::thread_local! {
     static ROI_RECONSTRUCTION_AT_ZERO: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
+/// The HT and the classic code-blocks that this thread decoded since the last
+/// call.
+#[cfg(test)]
+pub(crate) fn decoded_code_blocks() -> (usize, usize) {
+    let ht = DECODED_HT_CODE_BLOCKS.take();
+    (ht, DECODED_CODE_BLOCKS.take() - ht)
+}
+
 /// Largest tile count times component count the general Part 1 path admits.
 /// Admission resolves each tile-component's coding style and precinct
 /// topology, including tile-components that hold no samples, so this bounds

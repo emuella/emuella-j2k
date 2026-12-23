@@ -1428,10 +1428,14 @@ fn resolve_marker(
         .map(|(plan, component)| bands[*plan][*component].gains())
         .max_by_key(Vec::len)
         .unwrap_or_else(|| {
-            let levels = usize::from(marker_spec.decomposition_levels);
-            let mut gains = vec![0];
-            gains.extend([1, 1, 2].repeat(levels));
-            gains
+            let unit = Rect {
+                x0: 0,
+                y0: 0,
+                x1: 1,
+                y1: 1,
+            };
+            let bands = marker_spec.forward(&[0.0], unit, analyse_9_7);
+            bands.iter().map(|band| band.gain).collect()
         });
     if !marker_spec.irreversible {
         let guard = i32::from(marker_spec.guard_bits);

@@ -30,8 +30,6 @@ use super::{
 pub(crate) mod component_transform;
 pub(crate) mod dc_offset;
 pub(crate) mod decomposition;
-#[cfg(test)]
-mod decomposition_tests;
 mod describe;
 pub(crate) mod point_transform;
 pub(crate) mod precinct_length;
@@ -174,7 +172,7 @@ impl Part2Extension {
                 "Part 2 visual masking (ISO/IEC 15444-2 Annex E) is not implemented"
             }
             Self::ArbitraryDecomposition => {
-                "a Part 2 arbitrary decomposition style (ISO/IEC 15444-2 Annex F) is not implemented"
+                "a Part 2 arbitrary decomposition style (ISO/IEC 15444-2 Annex F) is decoded from a raw codestream by the general path alone"
             }
             Self::WholeSampleSymmetricKernel => {
                 "a Part 2 whole-sample symmetric transformation kernel (ISO/IEC 15444-2 Annex G) is not implemented"

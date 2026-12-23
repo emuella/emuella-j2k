@@ -1,14 +1,16 @@
 //! Decoding of raw codestreams that use the extensions of ISO/IEC
 //! 15444-2:2021 which the general source path decodes: the variable DC
-//! offsets, variable scalar quantisation, trellis coded quantisation, multiple
-//! component transformations and non-linear point transformations of Annexes
-//! B, C, D, J and K, and precinct lengths.
+//! offsets, variable scalar quantisation, trellis coded quantisation,
+//! arbitrary decomposition styles, multiple component transformations and
+//! non-linear point transformations of Annexes B, C, D, F, J and K, and
+//! precinct lengths.
 //!
 //! The Part 1 parse that the other routes start with refuses every Part 2
 //! extension by name, so each entry point asks [`open`] first and hands such
 //! a codestream to the general source path. See
 //! `docs/part2-offsets-and-deadzones.md`,
-//! `docs/part2-trellis-quantisation.md`, `docs/part2-component-transforms.md`
+//! `docs/part2-trellis-quantisation.md`,
+//! `docs/part2-arbitrary-decomposition.md`, `docs/part2-component-transforms.md`
 //! and `docs/part2-point-transforms.md`.
 
 use super::*;

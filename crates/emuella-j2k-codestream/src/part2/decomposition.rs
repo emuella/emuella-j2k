@@ -969,3 +969,7 @@ impl<'a> TileDecompositions<'a> {
         Ok(Some(built))
     }
 }
+
+#[cfg(test)]
+#[path = "decomposition_tests.rs"]
+mod tests;
