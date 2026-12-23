@@ -703,6 +703,11 @@ impl Choice {
 /// layer goes on to fill what the classic ones leave with sets of HT ones.
 /// Without classic code-blocks no end has to be chosen first, and each layer
 /// takes what fits it in order.
+///
+/// The packets of a later layer may cost more than its own bytes, because the
+/// lengths before them need wider fields or more marker segments. Fewer bytes
+/// for the ends of classic code-blocks would only give HT ones more in the
+/// layers before, so there those layers are to leave room.
 pub(super) fn choose_layers<'e>(
     encoder: Encoder<'e>,
     sizes: &Sizes,
@@ -710,8 +715,9 @@ pub(super) fn choose_layers<'e>(
 ) -> Result<()> {
     let mut search = Search::new(encoder, sizes, tiles)?;
     // The bytes that block ends are chosen for: a number that leads to layers
-    // that fit, and a higher one that does not. No bytes mean no pass at all,
-    // which `Sizes::set_targets` has seen to fit.
+    // that fit, and a higher one that does not. No bytes mean no classic pass,
+    // and HT ones only as far as they fit: `Sizes::set_targets` has seen that
+    // the layers do without any pass.
     let (mut fits, mut exceeds) = (0, u64::MAX);
     let mut most = search.last_target();
     // What every layer but the last is to leave free for those after it.
@@ -720,22 +726,33 @@ pub(super) fn choose_layers<'e>(
     let doubled = |excess: u64, times: u32| excess.saturating_mul(1 << times.min(63));
     loop {
         let mut step = 0;
-        match search.try_layers(most, left)? {
+        let fit = search.try_layers(most, left)?;
+        let no_less = match fit {
+            Fit::All { .. } => false,
+            Fit::EarlyExceeds(_) => left == u64::MAX,
+            Fit::LastExceeds { .. } => most == 0,
+        };
+        if no_less {
+            return Err(GeneralEncodeError::Internal {
+                message: "packets without a pass are larger than they were measured",
+            });
+        }
+        match fit {
             Fit::All { spare } => {
                 if failures == 0 || spare <= search.last_target() / CLOSE {
                     return Ok(());
                 }
                 fits = most;
             }
-            _ if most == 0 => {
-                return Err(GeneralEncodeError::Internal {
-                    message: "packets without a pass are larger than they were measured",
-                });
-            }
             Fit::EarlyExceeds(excess) => {
                 left = left.saturating_add(doubled(excess, overflows));
                 overflows += 1;
                 fits = 0;
+                if search.has_sets {
+                    // What was too much may fit now.
+                    (exceeds, failures) = (u64::MAX, 0);
+                    most = search.last_target();
+                }
                 continue;
             }
             Fit::LastExceeds { ended, excess } => {
@@ -906,6 +923,13 @@ impl<'s, 'e> Search<'s, 'e> {
             }
         }
         let most = self.last_target();
+        if self.has_classic && self.has_sets {
+            self.choose(last, Choice::NONE, false)?;
+            let empty = self.sizes.size(last, &self.measure(last, false)?);
+            if empty > most {
+                return Ok(Fit::EarlyExceeds(empty - most));
+            }
+        }
         self.choose(last, end, true)?;
         let size = self.measure(last, !self.has_sets)?;
         let mut size = self.sizes.size(last, &size);
