@@ -1110,8 +1110,8 @@ Containers stay outside: a raw codestream is what the encoder returns, and the
 core crate's [file writer](file-writing.md) wraps it.
 
 The [C ABI](../crates/emuella-j2k-capi/README.md#encoding) takes the same
-parameters but for regions of interest and the digital cinema profiles, for
-codestreams and files, and returns the same bytes.
+parameters for codestreams and files and returns the same bytes. A cancellation
+handle in place of the flag stops an encode from any thread.
 
 ## Testing
 

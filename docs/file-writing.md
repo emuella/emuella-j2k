@@ -8,7 +8,8 @@ code is `file_writer` in `emuella-j2k-core`.
 
 The other encoders that write JP2 or JPH, listed in the
 [profile guide](supported-profiles.md#i-want-to-encode-an-image), keep their
-own code and output bytes.
+own code and output bytes. So does the writer of
+[JPX files](jpx.md#writing-a-file), which admits the same ICC profiles.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
 revision `34e5d1639b9f121807e620c001893ca9d2c8f977`. Those that name Part 15
@@ -243,7 +244,15 @@ as the same `FileMetadata`, borrowed from the file. `FileMetadataBox::place`
 says whether a box is at the top level or in the JP2 Header box. It finds boxes
 after the codestream too, but not in the superboxes of ISO/IEC 15444-2.
 
+`read_source_file_metadata` reads the same boxes through a positioned source,
+and passes over the contents of every other box but those of the signature, File
+Type and JP2 Header boxes. Its result owns the contents, and gives the same
+`FileMetadataBox` values. It reads each box header before it judges any box, so
+a file with two faults may be refused for the other one.
+
 `FileMetadataLimits` bounds the number of boxes and the bytes of their contents.
+Over a positioned source it also counts the boxes that are passed over, and the
+bytes of the three that are read.
 The defaults are the writer's own bounds. Past either, the reading is
 `J2kError::LimitExceeded` before more is stored.
 

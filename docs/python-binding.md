@@ -77,9 +77,8 @@ validates every other combination and refuses it with a typed exception.
 
 The ICC arguments are the facade's
 [`any_icc_profile` and `icc_black_point_compensation`](rust-api.md) options.
-They apply to rendering the whole image. As in the facade, a component-mode
-request, or a rendered request for a region, tile or reduction, does not use
-them.
+They apply to every rendered request, for the whole image or for a region, tile
+or reduction. As in the facade, a component-mode request does not use them.
 
 ### Results
 
@@ -119,8 +118,8 @@ window = decoder.decode(region=(40_000, 25_000, 1024, 1024), max_threads=4)
 | `retained_bytes`, `release_retained()` | the same names | the bytes of plans and storage kept for later requests, and their release |
 
 Requests take the arguments of `Decoder` but `mode` and the ICC arguments,
-because the facade reads native components alone in this way. `cancel` takes a
-`CancelFlag`, whose `cancel()` from another thread stops the decode with
+because the facade's `SourceDecoder` gives native components alone. `cancel`
+takes a `CancelFlag`, whose `cancel()` from another thread stops the decode with
 `CancelledError`. An opening limit that the codestream exceeds raises
 `UnsupportedError`, as the facade refuses it.
 

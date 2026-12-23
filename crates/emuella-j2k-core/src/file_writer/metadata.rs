@@ -43,7 +43,9 @@ use alloc::vec::Vec;
 /// Input that has no boxes and is not a raw codestream is not told from a
 /// damaged file. It is [`J2kError::TruncatedInput`] where it is shorter than a
 /// box header, or than the box length that its first bytes read as, and
-/// [`J2kError::InvalidInput`] otherwise.
+/// [`J2kError::InvalidInput`] otherwise. A sound first box makes no difference
+/// where what follows it is cut short: that is [`J2kError::TruncatedInput`] too,
+/// whatever the boxes before it lack.
 pub fn read_file_metadata<'a>(
     input: &'a [u8],
     limits: &FileMetadataLimits,

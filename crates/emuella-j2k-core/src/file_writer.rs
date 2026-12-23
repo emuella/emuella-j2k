@@ -7,7 +7,7 @@
 //! `10baf9472429d52f5d6b5f9b7a892dbed395b1db`).
 
 mod channels;
-mod icc_admission;
+pub(crate) mod icc_admission;
 mod metadata;
 
 pub use channels::{

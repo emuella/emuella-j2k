@@ -300,7 +300,7 @@ pub(crate) fn partial_options(
         .with_limits(limits))
 }
 
-/// The rendering of a whole image, with the facade's options for ICC profiles.
+/// A rendering with the facade's options for ICC profiles.
 fn rendered_options(
     any_icc_profile: Option<&str>,
     icc_black_point_compensation: bool,
@@ -322,8 +322,8 @@ fn rendered_options(
         .with_icc_black_point_compensation(icc_black_point_compensation))
 }
 
-/// Choose the facade's operation for `partial` in `mode`. Only the rendering
-/// of the whole image takes the options of `rendered`.
+/// Choose the facade's operation for `partial` in `mode`. A rendering of the
+/// whole image or of a part takes the options of `rendered`.
 fn request(
     mode: &str,
     partial: PartialDecodeOptions,
@@ -334,7 +334,11 @@ fn request(
         && partial.resolution == ResolutionLevel::Full;
     match mode {
         "components" => Ok(Request::Components(partial)),
-        "rendered" if !whole => Ok(Request::RenderedPartial(partial)),
+        "rendered" if !whole => Ok(Request::RenderedPartial(
+            partial
+                .with_any_icc_profile(rendered.any_icc_profile)
+                .with_icc_black_point_compensation(rendered.icc_black_point_compensation),
+        )),
         "rendered" if partial.component_domain != ComponentDomain::Image => Err(invalid(
             "a whole-image rendered request uses the image component domain",
         )),

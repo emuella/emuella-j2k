@@ -6,6 +6,8 @@ requests remain bounded while the project prepares its first release.
 
 ## Choose an operation
 
+- [Command line](command-line.md) describes the program that prints what a file
+  holds, as text or JSON, and decodes it to PNM, PGX or PNG files.
 - [Rust application API](rust-api.md) maps entry points, options, outputs,
   features and specialised layers, and gives local Rustdoc instructions.
 - [Getting started with the Rust facade](getting-started.md) demonstrates
@@ -55,8 +57,8 @@ requests remain bounded while the project prepares its first release.
   editions of the text, and what is refused.
 - [JPX files](jpx.md) lists every box that the reader of JPX files uses, how a
   caller takes one codestream to decode, renders one compositing layer or plays
-  the pictures that the layers make together, the rules that a file may break and
-  still be described, and what is refused.
+  the pictures that the layers make together, how such files are written, the
+  rules that a file may break and still be described, and what is refused.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.

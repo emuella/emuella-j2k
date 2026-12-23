@@ -1,4 +1,4 @@
-//! Putting the lines of two fields together, and taking part of an image.
+//! Putting the lines of two fields together.
 
 use crate::*;
 use alloc::vec::Vec;
@@ -187,51 +187,5 @@ pub(super) fn check_region(region: Region, width: u32, height: u32) -> Result<()
     Err(J2kError::InvalidParameter {
         parameter: "region",
         message: "partial decode region must be non-empty and inside the image",
-    })
-}
-
-/// The part of a rendered image that is in `region`. Every channel of one is
-/// on the grid of the image.
-pub(super) fn crop(image: &Image, region: Region) -> Result<Image> {
-    check_region(region, image.info.width, image.info.height)?;
-    // Each fits, since the image was decoded in memory.
-    let [width, left, columns, first, rows] = [
-        image.info.width,
-        region.x,
-        region.width,
-        region.y,
-        region.height,
-    ]
-    .map(|value| value as usize);
-    let part = |samples: &[u8]| -> Result<Vec<u8>> {
-        let row = row_bytes(samples, image.info.height)?;
-        let pixel = row / width;
-        let mut part = Vec::new();
-        part.try_reserve_exact(rows * columns * pixel)
-            .map_err(|_| sample_size_overflow())?;
-        for line in samples.chunks_exact(row).skip(first).take(rows) {
-            part.extend_from_slice(&line[left * pixel..(left + columns) * pixel]);
-        }
-        Ok(part)
-    };
-    let mut info = image.info.clone();
-    (info.width, info.height) = (region.width, region.height);
-    let mut component_info = image.component_info.clone();
-    for channel in &mut component_info {
-        (channel.width, channel.height) = (region.width, region.height);
-        (channel.x_origin, channel.y_origin) = (region.x, region.y);
-    }
-    Ok(Image {
-        info,
-        component_info,
-        data: match &image.data {
-            ImageData::Planes(planes) => ImageData::Planes(
-                planes
-                    .iter()
-                    .map(|plane| part(plane))
-                    .collect::<Result<_>>()?,
-            ),
-            ImageData::Interleaved(pixels) => ImageData::Interleaved(part(pixels)?),
-        },
     })
 }

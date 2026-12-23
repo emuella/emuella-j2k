@@ -138,14 +138,20 @@ class FacadeParity(unittest.TestCase):
     def test_manifest_covers_the_icc_options(self):
         cases = [case for fixture in self.manifest["fixtures"] for case in fixture["cases"]]
         planes = {}
+        parts = 0
         for case in cases:
             options = icc_kwargs(case["request"])
-            if options and case["request"]["mode"] == "rendered":
+            if options and case["request"]["region"] is not None:
+                # Such a part is refused when its options are lost.
+                self.assertIn("planes", case["decode"])
+                parts += 1
+            elif options and case["request"]["mode"] == "rendered":
                 intent = options.get("any_icc_profile")
                 rendered = case["decode"].get("planes")
                 planes[intent, options["icc_black_point_compensation"]] = (
                     rendered and (self.root / rendered).read_bytes()
                 )
+        self.assertEqual(parts, 2)
         self.assertEqual(len(planes), 10)
         self.assertIsNone(planes[None, False])
         # Each intent and compensation gives other samples, so a comparison

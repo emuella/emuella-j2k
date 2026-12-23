@@ -184,6 +184,71 @@ fn encode_palette() -> Vec<u8> {
     .unwrap()
 }
 
+/// 37 by 29 samples of two components, one with a rectangle and one with a mask
+/// as its region of interest.
+fn encode_regions() -> Vec<u8> {
+    use emuella_j2k as j2k;
+    let samples = [0, 1].map(|c| -> Vec<u8> {
+        (0..29)
+            .flat_map(|y| (0..37).map(move |x| encode_sample(c, x, y) as u8))
+            .collect()
+    });
+    let mask: Vec<u8> = (0..29)
+        .flat_map(|y| (0..40).map(move |x| u8::from(x > y)))
+        .collect();
+    let regions = [
+        j2k::GeneralEncodeRegion::Rectangle {
+            x: 5,
+            y: 6,
+            width: 12,
+            height: 7,
+        },
+        j2k::GeneralEncodeRegion::Mask {
+            samples: &mask,
+            stride_bytes: 40,
+        },
+    ];
+    let components = [0, 1].map(|c| {
+        j2k::GeneralEncodeComponent::new(8, false, &samples[c], 37).with_region(regions[c])
+    });
+    j2k::encode_general(
+        &j2k::GeneralEncodeImage::new(37, 29, &components),
+        &j2k::GeneralEncodeOptions::default(),
+    )
+    .unwrap()
+}
+
+/// 80 by 50 samples of 12 bits under the 2K digital cinema profile.
+fn encode_cinema() -> Vec<u8> {
+    use emuella_j2k as j2k;
+    let samples = [0, 1, 2].map(|c| -> Vec<u8> {
+        (0..50)
+            .flat_map(|y| (0..80).map(move |x| encode_sample(c, x, y) as u16))
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    });
+    let components = samples
+        .each_ref()
+        .map(|plane| j2k::GeneralEncodeComponent::new(12, false, plane, 160));
+    let mut precincts = [(8, 8); 33];
+    precincts[0] = (7, 7);
+    j2k::encode_general_with(
+        &j2k::GeneralEncodeImage::new(80, 50, &components),
+        &j2k::GeneralEncodeOptions::default()
+            .with_decomposition_levels(2)
+            .with_code_block_exponents(5, 5)
+            .with_precinct_exponents(precincts)
+            .with_progression(j2k::ProgressionOrder::Cprl)
+            .with_tile_parts(j2k::GeneralEncodeTileParts::ByComponent)
+            .with_profile(j2k::GeneralEncodeProfile::Cinema2k(
+                j2k::GeneralEncodeFrameRate::new(24, 1),
+            )),
+        &j2k::GeneralEncodeMarkers::default().with_tile_part_lengths(true),
+        &j2k::GeneralEncodeControl::default(),
+    )
+    .unwrap()
+}
+
 /// Every image that `encode.h` describes, and the first of them in a file.
 pub fn encode_fixtures() -> Vec<EncodeFixture> {
     let gray = encode_gray();
@@ -201,6 +266,8 @@ pub fn encode_fixtures() -> Vec<EncodeFixture> {
         ("encode-ht", encode_ht()),
         ("encode-palette", encode_palette()),
         ("encode-wrapped", wrapped),
+        ("encode-regions", encode_regions()),
+        ("encode-cinema", encode_cinema()),
     ]
     .map(|(name, bytes)| EncodeFixture { name, bytes })
     .into()

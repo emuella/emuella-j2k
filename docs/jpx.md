@@ -6,7 +6,8 @@ metadata. `read_jpx_codestream` gives the bytes of any one codestream, for the
 entry points that take a raw codestream. `decode_jpx_layer` renders one
 compositing layer. `compose_jpx` composes and animates the layers by the
 Composition box, one picture at a time, and `compose_jpx_thread` goes on with
-the instructions of Compositing Layer Extensions boxes. No JPX file is written.
+the instructions of Compositing Layer Extensions boxes. `write_jpx`
+[writes a file](#writing-a-file) with any of this.
 
 Clauses that name no part are of ISO/IEC 15444-2:2021 (Rec. ITU-T T.801),
 retrieval revision `cfb91bb6371f797e23b4a589faa555746fef4be6`. Those that name
@@ -246,6 +247,135 @@ first repetition, then those of the second, and so on.
   layer of the top level uses count.
 - **Repetition.** `JpxComposition::repeats` counts for the thread as a whole.
 
+## Writing a file
+
+`write_jpx` writes the file that a `JpxContents` describes, and `write_jpx_into`
+writes it in a buffer. The description has the types that `read_jpx` gives, each
+with a `new` and the parts that `with_` methods add. The code is `jpx::write` in
+the container crate, which writes the boxes, and in the core crate, which finds
+what the boxes have to say and checks it.
+
+`JpxContents::new` takes codestreams and a colour, and each codestream is then a
+layer. A codestream comes from the [general encoder](general-encode.md) or from
+anywhere else, and its bytes are kept. Everything else is optional: palettes and
+component mappings, layer headers, a composition, layer extensions, codestreams
+in pieces or in groups, and metadata in any box that can have some.
+
+### What the file is
+
+The boxes have one order: `jP  `, `ftyp`, `rreq`, `jp2h`, `jpch`, `jplh`, `comp`,
+`jclx`, the metadata of the top level, `jp2c` or `ftbl` for each codestream,
+`j2cx`, and an `mdat` box with the pieces of the codestreams that are in some. In
+a header, the labels come first, then the boxes that describe it, and then its
+other metadata. In a `jclx` box, metadata comes after the last group.
+
+These are filled in:
+
+- the `ihdr` and `bpcc` boxes. The JP2 Header box has those of the first
+  codestream unless the caller gives others, and a codestream that they do not
+  describe has its own in its `jpch` box. The flag for intellectual property says
+  whether there is a `jp2i` box for the codestream (M.11.5.1, page 189);
+- the counts of the `jlxi` boxes, and those of the `j2ci` boxes, with the common
+  length that these advise when there is one (M.11.24, pages 226 and 227); and
+- the `rreq` box.
+
+An instruction set has only the parameters that one of its instructions has
+otherwise than by default (Table M.38, page 210).
+
+### Reader requirements
+
+The features (Table M.14, pages 183 to 185) are found from the contents:
+
+| Feature | When it is listed |
+|---|---|
+| 2 | There is more than one layer |
+| 4, 5 | A codestream is of Profile 1; or of neither Profile 0 nor Profile 1 |
+| 6, 72, 84 | A codestream uses Part 2, other than for a nonlinear point transformation alone; for that alone; with extended block coding |
+| 86 | A codestream has high-throughput code-blocks |
+| 9, 10, 11 | A layer has opacity, premultiplied opacity or a chroma key |
+| 13, 14 | A codestream is in pieces, in order or out of order |
+| 17, 23 | There is a composition of several layers; and they have no colour in common |
+| 21, 32 | A layer has several codestreams; or one that is not at the scale of its grid |
+| 25, 26 | The composition has times; and its first instruction does not cover the picture |
+| 28, 30, 33 | An instruction uses a layer again, does not persist, or scales a layer |
+| 34, 35, 41, 39, 40 | There is a `roid`, a `jp2i`, or a `drep` box; or a `chck` box with a signature or with a digest |
+| 44, 47 to 61, 71, 73, 74, 83, 85 | A colour that JP2 does not have |
+| 62 | The two directions of a resolution differ |
+| 80, 81, 82 | A channel is of fixed point, floating point, or a mantissa or an exponent |
+
+`JpxContents::stated_features` adds 36, 37, 38 and 67, which say what metadata is
+about, and `vendor_features` those of vendors. A colour that a vendor defines
+needs one of these.
+
+Each feature has a column in the masks. Understanding the whole file needs all of
+them, and displaying it those that any of its layers or pictures needs. When a
+layer has several colours, any one of them is enough to display it, and they
+share one more column. That is left out when one of them is a colour that every
+reader of JP2 files knows. Metadata is not needed for display, nor is a codestream
+that no layer is of. A composition of more than 1,048,576 instructions is listed
+with feature 33 without a search for one that scales.
+
+### The baseline
+
+With `JpxContents::baseline`, the `ftyp` box lists `jpxb`, or `jhxb` when the
+first codestream is an HTONLY one, and the file is refused unless a reader of that
+baseline can display its first layer (M.9.2, pages 175 to 177). Two things that
+the text allows are refused: a codestream with the irreversible array-based
+decorrelation, and a first `jpch` or `jplh` box with anything but opacity, a
+registration and metadata, though the `jp2h` box has nothing of that kind. That
+layer has no chroma key, and no pixel format but that of integers. The baseline
+names neither, and nothing outside it may change what its reader shows (M.9.2.9).
+
+### What is not written
+
+A description is refused if the file would break a rule of the text. The file is
+read again before it is returned, so everything that `read_jpx` refuses and every
+[departure](#departures) is refused here. What is read is compared with the
+description: headers, instructions, the contents and place of all metadata, and
+the bytes of each codestream. These are checked too:
+
+- each codestream is one whole codestream that `inspect` can describe. An `ihdr`,
+  `bpcc` or `cmap` box that a caller gives must fit it;
+- each layer has a colour, of a method and with parameters that the text lists,
+  and an ICC profile is one that [JP2 or JPH files](file-writing.md) can have by
+  that method. Its channels exist, have a colour of that colourspace and are of
+  one format each, opacity is unsigned, and a bi-level colour has unsigned samples
+  of one bit. Whatever the colour is, a chroma key has a value for each channel
+  that its precision holds, a fraction or a mantissa fits in its samples, and a
+  channel of mantissas has one of exponents;
+- there is a codestream at the top level for each layer that no `jclx` box has. In
+  a file with registrations, those that its `jplh` boxes at the top level name are
+  there (M.11.23, page 225);
+- all codestreams of a registration have the scale and the place that the text
+  allows, and every codestream header and layer header is for something;
+- an instruction has a layer to use, and times come with a tick;
+- a number in an `nlst` box is that of a codestream or a layer. In a second
+  `jclx` box, it is not one of those that the text gives two meanings;
+- metadata is where the text allows it, `lbl ` and `nlst` boxes have what they
+  describe beside them, and `dxml` and `hxml` boxes are in an association with
+  XML; and
+- a `chck` box has a digest or signature of the length that its type has. One of
+  a range of bytes is of whole boxes, from one that is beside it to the end of
+  another there or of the file (M.11.17, pages 220 and 221). Offsets are those of
+  the finished file, so write it twice, and find the boxes in the first. At the top
+  level, give the signature a range of 0 and 0 at first. In another box that range
+  is refused, since nothing beside the signature begins at 0. At first, put an
+  `xml ` box of the same length there, and add a `chck` box with a range of 0 and 0
+  as the last metadata of the top level. The Reader Requirements box, which says
+  that there is a signature, then has its final length, and the boxes beside the
+  signature are where they will be without the added one. No digest is computed or
+  compared, here or in reading.
+
+An error names the field of `JpxContents`, or the rule. `cref` and `dtbl` boxes
+are never written, nor pieces in other files, codestreams of another compression
+type, or a last `jclx` box that does not say how often it is repeated. Two layers
+that one instruction would have to use again are `J2kError::Unsupported`.
+
+These are the caller's word: what is in a metadata box other than `lbl `, `nlst`
+and the ones named above, how many pictures the threads of a `jclx` box have, that
+a crop is within its layer, and the code points of a parameterised colour, which
+are written as they are.
+
 ## Departures
 
 Some files break a rule of Annex M in a way that leaves their structure clear.
@@ -279,7 +409,8 @@ an error of the reading.
 | Text | Doubt | Reading |
 |---|---|---|
 | M.8, page 175 | The minor version is said to be 1 beside a rule on files whose brand is `jpx `, without saying whether it is for others too | It is for that brand. A file of another brand has the version that its own standard gives |
-| M.5.1.1, page 164, and M.11.23, page 225 | Without `creg` boxes, each codestream is a layer. The other text wants a codestream at the top level for each layer that no `jclx` box describes | Without `creg` and `jclx` boxes, `layers` counts every codestream, those in `j2cx` boxes too. `jplh` boxes may not outnumber the codestreams of the top level. With a `jclx` box, each layer has a `jplh` box, and without `creg` boxes they may not outnumber the codestreams |
+| M.5.1.1, page 164, and M.11.23, page 225 | Without `creg` boxes, each codestream is a layer. The other text wants a codestream at the top level for each layer that no `jclx` box describes | Without `creg` and `jclx` boxes, `layers` counts every codestream, those in `j2cx` boxes too. `jplh` boxes may not outnumber the codestreams of the top level. With a `jclx` box, each layer has a `jplh` box, and without `creg` boxes they may not outnumber the codestreams. Writing keeps the other text: without `creg` boxes there may not be more layers outside `jclx` boxes than codestreams at the top level |
+| M.11.7.8, page 207 | A mantissa has the exponent of the same colour or of the whole image. A channel of no colour, or that no definition names, has neither | Such a channel of mantissas is written only with an exponent of the whole image |
 | M.11.12, page 214 | It describes `nlst` as part of an association, and does not say that it is nowhere else | It is an error outside `asoc` and `grp ` boxes |
 | M.11.7.2, page 195 | The values of APPROX that are legal are for files of brand `jpx ` | In a file of another brand, any value is read |
 | M.11.7.2, pages 194 and 195 | Table M.22 lists the parameterised method, 5, and Table M.24 has methods 1 to 4 only | It is read, as M.11.7.3.4 defines its contents |
@@ -290,9 +421,15 @@ an error of the reading.
 | M.11.10 and M.11.10.2, pages 208 and 209 | The figure of the Composition box labels its instruction sets otherwise than the clause that states their type | `inst`, the stated type |
 | M.11.4, page 188, and the note of M.11.25, page 227 | The note speaks of `cref` in a `grp ` box, which the rule does not name | It is read there without a departure, since a group's boxes are as if they were beside it |
 | M.11.1, pages 182 to 185 | The list of features is accurate as far as the writer knows, and a note admits an empty one | A writer knows how it fragments a codestream, so a missing 13 or 14 is a departure. No other feature is compared |
+| M.11.1, pages 182 to 185, and M.6, pages 168 to 174 | A feature mask can combine features in many ways, and the text asks for no one of them | A written file has one column for each feature, and one for each choice between colours |
+| Table M.14, pages 183 to 185 | It has no feature for a parameterised colour, or for one that a vendor defines | Neither is listed. A vendor's colour needs a vendor feature, and a layer with a parameterised colour and others lists those of the others |
+| Table M.14, page 183 | It names features for Profile 0 and Profile 1, and one for a codestream that is not restricted | Profile 0 is of every JP2 reader and is not listed. A codestream of any other profile of Part 1 is not restricted, as far as the table goes |
+| M.11.5.1, page 189 | A `jp2i` box at the top level is not said to be of one codestream or another | It is of every one, and all `ihdr` boxes say that there is one |
 | M.11.5.2, page 190, and Part 1 I.5.3.2, page 171 | Part 1 has no `bpcc` box for components that are all the same. Part 2 calls the box optional then | It is read, and must agree with the `ihdr` box |
 | M.11.7.6, pages 203 and 204 | The conditions of Table M.34 are the reverse of the text and of Table M.33 | The text and Table M.33: the key colour is there for type 2 only |
 | M.11.8 and M.11.23, pages 208 and 225 | One has `jp2c` at the top level only, and the other puts it in `j2cx` | It is read in both |
+| M.11.17, page 221 | The OFF field is said to be absent when the source type is 1. Tables M.51 and M.52 have it, and LEN, for that type and not for 0 | The tables. Without the fields, nothing would state the range |
+| M.11.17, page 221 | A range begins with a box at the same level as the signature, and has whole boxes only. The level could be a depth in the file or one superbox, and the end of the file is not the end of a box beside a signature that is in a superbox | In the same superbox, both for the first box and for the end. A range that ends with the file is accepted at any level, since every box is whole there |
 | M.11.26 and M.11.27, pages 227 and 228 | The types of these two boxes are given as `dxml` and `hxml`, and as hexadecimal values that spell `xmld` and `xmlh`. Table M.13 repeats both | Either is read, and `JpxMetadataBox::box_type` says which it was |
 | Table M.13, page 182 | It names the type of the Intellectual Property box as `ipr`, with the hexadecimal value of `jp2i` | `jp2i`, as Part 1 has it |
 | M.11.21, page 224 | It counts repetitions, headers and layers from 1 in places, and codestreams and layers from 0 | All of them from 0, as M.11.6 and M.11.7 number the headers of the top level (pages 191 and 192) |
@@ -438,8 +575,9 @@ work and what is kept for each picture:
 - `max_frame_instructions`, 65536 by default, counts the instructions executed,
   those that show nothing included;
 - `max_frame_samples`, 2^30 by default, counts the samples that are decoded,
-  rendered and drawn, the bytes of codestreams and ICC profiles, and a picture's
-  samples for each one that is left out before it; and
+  rendered and drawn, the bytes of codestreams and ICC profiles, the channels and
+  the colour specifications of each layer, and a picture's samples for each one
+  that is left out before it; and
 - `max_held_samples`, 2^28 by default, counts the samples of the layers that are
   kept for a later instruction. A layer is decoded once for as long as it is
   kept.
@@ -454,9 +592,9 @@ depth or the box limit.
 
 ## Evidence
 
-This is implemented from the text and self-checked: no other program has read
-the test files. The tests in `crates/emuella-j2k-container/src/jpx/tests.rs`
-build files box by box and compare what is read with values worked by hand. They
+This is implemented from the text and self-checked, but for what
+[other programs](#as-read-by-other-programs) could read. The tests in
+`crates/emuella-j2k-container/src/jpx/tests.rs` build files box by box and compare what is read with values worked by hand. They
 cut a file that has every kind of superbox at every byte, change each of its
 bytes, and state hostile sizes, counts, depths and references. The tests in
 `crates/emuella-j2k-core/src/jpx_tests.rs` decode Part 2 codestreams from one
@@ -494,5 +632,57 @@ every picture of several threads, with its start and its time: groups that follo
 their repetitions, boxes with fewer threads than others, pictures that a later
 box shortens or leaves out, and threads without an end. Both cut a file at every
 byte and change its bytes.
+
+Writing is implemented from the text and self-checked. The tests in
+`crates/emuella-j2k-core/src/jpx/write/tests.rs` compare whole files, byte for
+byte, with ones worked by hand from the text: the least that a file can have,
+every box that describes a codestream or a layer, each colour method, a
+composition with two extensions and metadata in every place, codestreams in pieces
+and in nested groups, and the baseline. Each file is then read, and some are
+rendered and composed. Those in `tests/refusals.rs` make one change at a time to
+a description that is written, and check that the rule it breaks is the one that
+is named. They cut a codestream at every byte and change each of its bits.
+
+Two fuzz targets are in the codestream fuzz workspace:
+
+- `jpx_read` takes any bytes as a file. Of a file that is read, it takes the
+  first and the last codestreams, layers and threads. A codestream must be the
+  bytes that the file says. A layer must be of codestreams that are there, and be
+  whole planes within their precision. The pictures of a thread must be of one
+  form, and none may start before the one before it has ended. The numbers of an
+  `nlst` box must be there for each repetition and no other, and no error may be
+  `J2kError::InternalInvariant`.
+- `jpx_write_round_trip` describes files of its input's choosing: codestreams of
+  either block coder in one piece, several or groups, palettes, opacity,
+  registrations, a composition, an extension with its threads, and metadata. Every
+  one of these must be written. It compares the samples of the layers, and when
+  each picture of an extension is shown, with an account of its own. Then it
+  changes the description, which must be refused by a rule or give a file that is
+  read, damages the file, and does as `jpx_read` does.
+
+### As read by other programs
+
+As a check from outside, not kept in the repository, the installed programs were
+given 22 files of the writer. None of them set what a result should be.
+
+| Program | What it did |
+|---|---|
+| OpenJPEG 2.5.4, and ImageMagick 7.1.2 by way of it | Read 20 as JP2 files, each as its first codestream with the colour, palette and channel definitions of the `jp2h` box. The greyscale, sRGB, palette and opacity samples are those of the first layer here, and sYCC is within 1 of it. Its colours for CMYK and CIELab were not compared |
+| FFmpeg 9.0.2 | Read the same 20, each codestream as a picture of its own. The samples of greyscale and sRGB are those of the codestreams, those of 12 bits shifted up to 16 |
+| OpenJPH 0.32.0 | Read the file whose codestream has high-throughput blocks, with the same samples |
+| `file` | Named all 22 as JPX files |
+
+The files were greyscale, sRGB of 8 and 12 bits, sYCC, CMYK and CIELab, with
+opacity by a `cdef` or an `opct` box, a palette, the baseline brand, metadata,
+resolutions, two layers, two registered codestreams of the same and of half the
+size, compositions with offsets and turned layers, an extension, and a codestream
+in a `j2cx` box. The two that nothing read have a codestream in pieces, in order
+and out of order: no installed program looks for an `ftbl` box.
+
+So other programs have checked the structure of the written files up to their
+codestreams, and the colour, palette and `cdef` boxes in `jp2h`. None of them
+reads a `jplh`, `creg`, `comp` or `jclx` box, or writes a JPX file. Registration,
+composition, threads, pieces and every reading above on the samples of a layer or
+a picture remain implemented from the text and self-checked.
 
 No Annex H file of ISO/IEC 15444-4 has been decoded for this.
