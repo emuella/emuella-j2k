@@ -19,7 +19,7 @@ inspection; see [JPH inspection](decoding-profiles.md#jph-inspection) and the
 
 Inspection also reads the headers of raw codestreams that use ISO/IEC 15444-2
 extensions and names each one ([Part 2 signalling](part2-signalling.md)). Only
-the array-based component transform is decoded, from raw codestreams; see
+the multiple component transforms are decoded, from raw codestreams; see
 [Part 2 component transforms](part2-component-transforms.md).
 
 ## I want to decode pixels

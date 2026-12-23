@@ -1,4 +1,4 @@
-//! Decoding of codestreams with array-based component transforms through
+//! Decoding of codestreams with multiple component transforms through
 //! every public entry point.
 use super::*;
 use codestream::general_part1_fixture::{

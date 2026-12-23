@@ -175,9 +175,34 @@ Run structural inspection as the independent command shown above. It proves
 only that the codec can parse and report the selected structures; it neither
 decodes nor compares pixels and is not decoded-pixel qualification evidence.
 The Annex H cohort holds codestreams that use Part 2 extensions: inspection
-accepts them ([Part 2 signalling](part2-signalling.md)). Decoding admits only the
-array-based component transform, and no suite compares its samples with that
-cohort yet ([Part 2 component transforms](part2-component-transforms.md)).
+accepts them ([Part 2 signalling](part2-signalling.md)). Decoding admits the
+multiple component transforms
+([Part 2 component transforms](part2-component-transforms.md)).
+
+### Annex H measurements
+
+The suite's `extended_codestream_comparison` table binds the Annex H
+codestreams to one PGX reference for each output component. Annex H is
+informative and states no error bounds, so the runner measures and gives no
+verdict:
+
+```sh
+cargo build -p emuella-j2k-cli
+python3 scripts/run-layer2-extended-codestreams.py \
+  --testdata /path/to/emuella-testdata \
+  --case annex-h/extended/mct1
+```
+
+Repeat `--case` for more cases, or leave it out for all of them. The runner
+makes the checks of the inspection runner above, and refuses a table that sets
+a limit or is not marked as measured only. The codec's `measure-pgx` command
+then decodes a case once, with every component, and compares component `i` with
+reference `i`, which must agree in size, precision and signedness. The report
+gives the peak absolute and the mean-squared error of each component. A case
+that the codec refuses as unsupported is reported as `refused`; only a failed
+decode or comparison fails the run. An error measured this way must not become
+a limit: a limit needs a derivation of its own, fixed before any result is
+consulted.
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must
@@ -292,8 +317,8 @@ the repository.
 
 #### Bounded DS0 result
 
-The locked `layer2/conformance-jpeg-2000` suite revision 25 (first qualified
-at revision 20) and `jpeg-2000/conformance@15444-4-2024-ed4` pack qualify all
+The `layer2/conformance-jpeg-2000` suite at revision 25 (first qualified at
+revision 20) and `jpeg-2000/conformance@15444-4-2024-ed4` pack qualify all
 sixteen selected Profile-0/Class-0 HTONLY points and, since P5 increment 4b,
 its two HTMIX points, so the default run qualifies 18 of 18. The declared
 `M_MAGB=27` and HTIRV `M_MAGB=26` select the same `B_MAGB` variants as the

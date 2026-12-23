@@ -1,27 +1,28 @@
-//! The array-based inverse multiple component transformation (ISO/IEC
-//! 15444-2:2021 Annex J), resolved from parsed signalling and applied to the
-//! spatially reconstructed components of a tile.
+//! The inverse multiple component transformations (ISO/IEC 15444-2:2021
+//! Annex J), array-based and wavelet-based, resolved from parsed signalling
+//! and applied to the spatially reconstructed components of a tile.
 //!
 //! [`Resolver`] turns the CBD, MCT, MCC, MCO and COD
 //! segments in force for each tile into a [`TransformPlan`]: stages of
 //! component collections whose arrays are checked once and shared between
-//! tiles. [`TransformPlan::evaluate`] evaluates a plan in short runs of samples,
-//! because each output sample depends only on the samples at its own position.
+//! tiles. [`ComponentTransforms::select`] finds the parts of the plans that a
+//! request depends on, and [`TransformPlan::evaluate`] evaluates those in
+//! short runs of samples, because each output sample depends only on the
+//! samples at its own position.
 //!
-//! The dependency transform (J.3.1.2) and the wavelet-based transforms
-//! (J.3.2) are refused by name where a tile uses them. The readings chosen
-//! where Annex J misprints an equation or is silent are recorded in
-//! `docs/part2-component-transforms.md`.
+//! A wavelet kernel that ATK defines is refused by name where a tile uses it.
+//! The readings chosen where Annex J misprints an equation or is silent are
+//! recorded in `docs/part2-component-transforms.md`.
 
+use alloc::collections::BTreeMap;
 use alloc::collections::btree_map::Entry;
-use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use super::segments::{
     CBD, MCC, MCO, MCT, Part2ArrayKind, Part2ComponentTransform, Part2Elements, Part2McCollection,
-    Part2McOperator, Part2SegmentContent,
+    Part2McOperator, Part2SegmentContent, Part2WaveletReference,
 };
 use super::{Part2Header, Part2Signalling};
 use crate::general_part1::round_ties_even_f64_to_i64;
@@ -29,6 +30,15 @@ use crate::{
     CodestreamError, ComponentParameters, Marker, Result, SizMarker, UnsupportedConstruct, invalid,
     unsupported,
 };
+
+mod lifting;
+mod selection;
+mod wavelet;
+
+use lifting::{DEPENDENCY_COUNT, Layout, Lifting, dependency_elements, dependency_row};
+use selection::{CollectionSelection, Masks, Steps, on};
+pub(crate) use selection::{Selection, Selections};
+use wavelet::Wavelet;
 
 /// The bytes that the plans of a codestream may take together. MCO can name a
 /// collection up to 255 times and every tile can override it, so the plans may
@@ -40,7 +50,7 @@ const MAX_PLAN_BYTES: usize = 64 << 20;
 const ALLOCATION_BYTES: usize = 32;
 
 /// The operations that the transforms of one request may cost
-/// ([`TransformPlan::operations`]). A full matrix over the largest admitted
+/// ([`Selection::operations`]). A full matrix over the largest admitted
 /// request reaches it at about 1,000 components.
 pub(crate) const MAX_COMPONENT_TRANSFORM_OPERATIONS: u64 = 1 << 38;
 
@@ -79,10 +89,8 @@ pub(crate) struct TransformPlan {
     /// What each codestream component holds.
     inputs: Vec<Row>,
     stages: Vec<Stage>,
-    /// The operations that one sample position costs on every grid, and those
-    /// that it costs on the grid of each sampling.
-    common_operations: u64,
-    operations: BTreeMap<(u8, u8), u64>,
+    /// The working storage that every thread needs.
+    shape: StorageShape,
 }
 
 /// What one intermediate component holds.
@@ -124,24 +132,38 @@ enum Operator {
     IntegerOffsets(Vec<i64>),
     /// Equation J-2. A null transformation array is an identity.
     Matrix {
-        matrix: Option<Arc<Vec<f64>>>,
+        matrix: Option<Array>,
         offsets: Option<Vec<f64>>,
     },
-    /// Equations J-4 to J-6.
+    /// Equations J-11 and J-12, whose offsets precede the transform.
+    Dependency {
+        array: Array,
+        offsets: Option<Vec<f64>>,
+    },
+    /// Equations J-4 to J-6, whose offsets follow the transform, and
+    /// Equations J-13 to J-15, whose offsets precede it.
     Lifting {
         steps: Arc<Lifting>,
         offsets: Option<Vec<i64>>,
     },
+    /// Equations J-17 to J-21, whose offsets follow the transform.
+    Wavelet { wavelet: Wavelet, offsets: Offsets },
 }
 
-/// The checked array of a reversible decorrelation transform.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Lifting {
-    components: usize,
-    /// `components + 1` rows of `components` elements.
-    elements: Vec<i64>,
-    /// For each row, the sum of its magnitudes without the adjusted element.
-    magnitudes: Vec<u64>,
+/// The elements of an irreversible array, and where each row holds non-zero
+/// ones.
+#[derive(Debug, Clone, PartialEq)]
+struct Array {
+    elements: Arc<Vec<f64>>,
+    masks: Arc<Masks>,
+}
+
+/// The offsets of a wavelet-based transform, in the type of its samples.
+#[derive(Debug, Clone, PartialEq)]
+enum Offsets {
+    None,
+    Integers(Vec<i64>),
+    Reals(Vec<f64>),
 }
 
 /// Whether `marker` starts a segment that Annex A adds for component
@@ -233,6 +255,23 @@ impl<'a, 'b> InForce<'a, 'b> {
     }
 }
 
+/// The kinds of component transform that a COD selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Kinds {
+    array: bool,
+    wavelet: bool,
+}
+
+/// The arrays converted so far, by the offset of the marker segment that
+/// holds each, so that every tile and collection that names one shares it.
+#[derive(Default)]
+struct Arrays {
+    reals: BTreeMap<usize, Arc<Vec<f64>>>,
+    /// The masks of an array for each count of columns that it is read with.
+    masks: BTreeMap<(usize, usize), Arc<Masks>>,
+    liftings: BTreeMap<usize, Arc<Lifting>>,
+}
+
 /// Resolves plans for the tiles of one codestream.
 pub(crate) struct Resolver<'a> {
     siz: &'a SizMarker,
@@ -244,11 +283,11 @@ pub(crate) struct Resolver<'a> {
     /// Whether the reconstructed components are described exactly as the
     /// codestream components, so that a tile may go untransformed.
     image_is_coded: bool,
-    /// The plans of tiles without definitions of their own, by the kind of
-    /// samples that each codestream component holds.
-    shared: BTreeMap<Vec<bool>, u32>,
-    matrices: BTreeMap<usize, Arc<Vec<f64>>>,
-    liftings: BTreeMap<usize, Arc<Lifting>>,
+    /// The plans of tiles without definitions of their own, by the kinds of
+    /// transform that COD selects and the kind of samples that each codestream
+    /// component holds.
+    shared: BTreeMap<Kinds, BTreeMap<Vec<bool>, u32>>,
+    arrays: Arrays,
     plans: Vec<TransformPlan>,
     /// The sampling factors of each image component, once a plan sets them.
     sampled: bool,
@@ -313,8 +352,7 @@ impl<'a> Resolver<'a> {
             common_sampling,
             image_is_coded,
             shared: BTreeMap::new(),
-            matrices: BTreeMap::new(),
-            liftings: BTreeMap::new(),
+            arrays: Arrays::default(),
             plans: Vec::new(),
             sampled: false,
             plan_bytes: 0,
@@ -335,19 +373,23 @@ impl<'a> Resolver<'a> {
             Some(Marker::Cod),
             "COD is required in the main header",
         ))?;
-        let array = match coding {
-            Part2ComponentTransform::None | Part2ComponentTransform::Part1 => false,
-            Part2ComponentTransform::Array => true,
-            Part2ComponentTransform::Wavelet | Part2ComponentTransform::ArrayAndWavelet => {
-                return Err(refused(offset, Marker::Cod, WAVELET_REFUSAL));
-            }
+        let kinds = Kinds {
+            array: matches!(
+                coding,
+                Part2ComponentTransform::Array | Part2ComponentTransform::ArrayAndWavelet
+            ),
+            wavelet: matches!(
+                coding,
+                Part2ComponentTransform::Wavelet | Part2ComponentTransform::ArrayAndWavelet
+            ),
         };
+        let transformed = kinds.array || kinds.wavelet;
         let order = in_force.get(|header| header.order);
-        if array && order.is_none() {
+        if transformed && order.is_none() {
             return Err(malformed(
                 offset,
                 Marker::Cod,
-                "COD selects array-based component transforms, but no MCO marker segment applies to the tile",
+                "COD selects Part 2 component transforms, but no MCO marker segment applies to the tile",
             ));
         }
         let Some((offset, order)) = order.filter(|(_, order)| !order.is_empty()) else {
@@ -367,21 +409,22 @@ impl<'a> Resolver<'a> {
             self.place(offset, Marker::Cod, samplings)?;
             return Ok(None);
         };
-        if !array {
+        if !transformed {
             return Err(refused(
                 offset,
                 MCO,
-                "transformation stages for a tile whose COD selects no array-based component transform are ambiguous",
+                "transformation stages for a tile whose COD selects no Part 2 component transform are ambiguous",
             ));
         }
         let overrides = own.as_ref().is_some_and(Definitions::transforms);
-        if !overrides && let Some(plan) = self.shared.get(irreversible) {
+        let shared = self.shared.get(&kinds);
+        if !overrides && let Some(plan) = shared.and_then(|plans| plans.get(irreversible)) {
             return Ok(Some(*plan));
         }
         let mut builder = Builder {
             in_force,
-            matrices: &mut self.matrices,
-            liftings: &mut self.liftings,
+            kinds,
+            arrays: &mut self.arrays,
             plan_bytes: &mut self.plan_bytes,
         };
         let inputs = self
@@ -402,7 +445,10 @@ impl<'a> Resolver<'a> {
         let index = u32::try_from(self.plans.len()).map_err(|_| CodestreamError::SizeOverflow)?;
         self.plans.push(plan);
         if !overrides {
-            self.shared.insert(irreversible.to_vec(), index);
+            self.shared
+                .entry(kinds)
+                .or_default()
+                .insert(irreversible.to_vec(), index);
         }
         Ok(Some(index))
     }
@@ -447,19 +493,18 @@ impl<'a> Resolver<'a> {
     }
 }
 
-const WAVELET_REFUSAL: &str =
-    "the Part 2 wavelet-based component transformation (ISO/IEC 15444-2 J.3.2) is not implemented";
-const DEPENDENCY_REFUSAL: &str =
-    "the Part 2 dependency transformation (ISO/IEC 15444-2 J.3.1.2) is not implemented";
+const KERNEL_REFUSAL: &str = "a wavelet-based component transform with a wavelet kernel that ATK defines (ISO/IEC 15444-2 J.3.2) is not implemented";
+const KIND_REFUSAL: &str =
+    "a transformation stage of a kind that the COD of its tile does not select is ambiguous";
 
 struct Builder<'a, 'b> {
     in_force: InForce<'a, 'b>,
-    matrices: &'b mut BTreeMap<usize, Arc<Vec<f64>>>,
-    liftings: &'b mut BTreeMap<usize, Arc<Lifting>>,
+    kinds: Kinds,
+    arrays: &'b mut Arrays,
     plan_bytes: &'b mut usize,
 }
 
-impl Builder<'_, '_> {
+impl<'a> Builder<'a, '_> {
     /// Account for storage before it is allocated: `elements` of `size` bytes
     /// each, in `allocations`.
     fn charge(&mut self, allocations: usize, elements: usize, size: usize) -> Result<()> {
@@ -485,9 +530,8 @@ impl Builder<'_, '_> {
         order: &[u8],
         image_components: usize,
     ) -> Result<TransformPlan> {
-        // The plan in a vector that may grow to twice its length, a node of
-        // its map of operations, its stages, and its inputs, whose kinds may
-        // also be the key that shares it.
+        // The plan in a vector that may grow to twice its length, its stages,
+        // and its inputs, whose kinds may also be the key that shares it.
         self.charge(4, 2, size_of::<TransformPlan>())?;
         self.charge(1, order.len(), size_of::<Stage>())?;
         self.charge(2, inputs.len(), size_of::<Row>() + size_of::<bool>())?;
@@ -519,15 +563,19 @@ impl Builder<'_, '_> {
             let stage = self.stage(*offset, collections, available, outputs)?;
             stages.push(stage);
         }
-        let plan = TransformPlan::new(inputs, stages);
-        if plan.storage_shape().run_length().is_none() {
+        let shape = StorageShape::of(&inputs, &stages);
+        if shape.run_length().is_none() {
             return Err(refused(
                 order_offset,
                 MCO,
                 "the component transforms of a tile need more working storage than the decoder allows a thread",
             ));
         }
-        Ok(plan)
+        Ok(TransformPlan {
+            inputs,
+            stages,
+            shape,
+        })
     }
 
     /// One MCC marker segment as a stage from `available` to `outputs`
@@ -553,8 +601,7 @@ impl Builder<'_, '_> {
             .try_reserve_exact(collections.len())
             .map_err(|_| CodestreamError::SizeOverflow)?;
         for collection in collections {
-            // Its inputs, outputs and offsets, and its entry in the map of
-            // operations.
+            // Its inputs, outputs and offsets.
             self.charge(3, collection.inputs.len(), size_of::<u16>())?;
             self.charge(
                 1,
@@ -595,8 +642,9 @@ impl Builder<'_, '_> {
                 *row = Some(Row {
                     sampling,
                     real: match &operator {
-                        Operator::Matrix { .. } => true,
+                        Operator::Matrix { .. } | Operator::Dependency { .. } => true,
                         Operator::IntegerOffsets(_) | Operator::Lifting { .. } => false,
+                        Operator::Wavelet { wavelet, .. } => !wavelet.reversible,
                         Operator::Copy => collection
                             .inputs
                             .get(position)
@@ -635,7 +683,7 @@ impl Builder<'_, '_> {
     }
 
     /// The transform of one collection, whose inputs hold real samples where
-    /// `real` (J.3.1).
+    /// `real` (J.3).
     fn operator(
         &mut self,
         offset: usize,
@@ -649,48 +697,26 @@ impl Builder<'_, '_> {
             Part2McOperator::Dependency { array, reversible } => {
                 (Part2ArrayKind::Dependency, array, reversible)
             }
-            Part2McOperator::Wavelet { .. } => {
-                return Err(refused(offset, MCC, WAVELET_REFUSAL));
-            }
+            Part2McOperator::Wavelet {
+                wavelet,
+                levels,
+                origin,
+            } => return self.wavelet(offset, collection, real, wavelet, levels, origin),
         };
         if array.is_none() && collection.offsets.is_none() {
             return Ok(Operator::Copy);
         }
-        if array.is_some() && kind == Part2ArrayKind::Dependency {
-            return Err(refused(offset, MCC, DEPENDENCY_REFUSAL));
+        if !self.kinds.array {
+            return Err(refused(offset, MCC, KIND_REFUSAL));
         }
         if reversible && real {
-            return Err(refused(
-                offset,
-                MCC,
-                "a reversible component transform of irreversibly transformed samples is not defined",
-            ));
+            return Err(refused(offset, MCC, REVERSIBLE_REFUSAL));
         }
-        let in_force = self.in_force;
-        let find = |kind, index| {
-            in_force
-                .get(|header| header.arrays.get(&(kind as u8, index)).copied())
-                .ok_or(malformed(
-                    offset,
-                    MCC,
-                    "a component collection names an array that no MCT marker segment defines for the tile",
-                ))
-        };
         let (inputs, outputs) = (collection.inputs.len(), collection.outputs.len());
-        let offsets = collection
-            .offsets
-            .map(|index| find(Part2ArrayKind::Offset, index))
+        let offsets = self.offsets(offset, collection)?;
+        let array = array
+            .map(|index| self.find(offset, kind, index))
             .transpose()?;
-        if let Some((at, elements)) = offsets
-            && elements.len() != outputs
-        {
-            return Err(malformed(
-                at,
-                MCT,
-                "an offset array must hold one element for each output of its collection",
-            ));
-        }
-        let array = array.map(|index| find(kind, index)).transpose()?;
         // An array is converted once, however many collections name it.
         if reversible {
             let offsets = offsets
@@ -699,15 +725,19 @@ impl Builder<'_, '_> {
             let Some((at, elements)) = array else {
                 return Ok(offsets.map_or(Operator::Copy, Operator::IntegerOffsets));
             };
-            let steps = match self.liftings.entry(at) {
-                Entry::Occupied(entry) => Arc::clone(entry.get()),
-                Entry::Vacant(entry) => {
-                    Arc::clone(entry.insert(Arc::new(Lifting::new(at, elements, inputs)?)))
-                }
+            let layout = match kind {
+                Part2ArrayKind::Dependency => Layout::Dependency,
+                _ => Layout::Decorrelation,
             };
-            if steps.components != inputs || inputs != outputs {
-                return Err(malformed(at, MCT, LIFTING_COUNT));
+            if !self.arrays.liftings.contains_key(&at) {
+                self.charge(1, Lifting::mask_bytes(inputs), 1)?;
+                let lifting = Lifting::new(at, elements, layout, inputs)?;
+                self.arrays.liftings.insert(at, Arc::new(lifting));
             }
+            let steps = Arc::clone(&self.arrays.liftings[&at]);
+            steps
+                .fits(layout, inputs)
+                .map_err(|message| malformed(at, MCT, message))?;
             return Ok(Operator::Lifting { steps, offsets });
         }
         let offsets = offsets
@@ -719,6 +749,15 @@ impl Builder<'_, '_> {
                 offsets,
             });
         };
+        if kind == Part2ArrayKind::Dependency {
+            if Some(elements.len()) != dependency_elements(inputs) {
+                return Err(malformed(at, MCT, DEPENDENCY_COUNT));
+            }
+            return Ok(Operator::Dependency {
+                array: self.array(at, elements, inputs, inputs, dependency_row)?,
+                offsets,
+            });
+        }
         if Some(elements.len()) != inputs.checked_mul(outputs) {
             return Err(malformed(
                 at,
@@ -726,16 +765,117 @@ impl Builder<'_, '_> {
                 "an irreversible decorrelation array must hold one element for each pair of an output and an input",
             ));
         }
-        let matrix = match self.matrices.entry(at) {
-            Entry::Occupied(entry) => Arc::clone(entry.get()),
-            Entry::Vacant(entry) => Arc::clone(entry.insert(Arc::new(reals(at, elements)?))),
-        };
         Ok(Operator::Matrix {
-            matrix: Some(matrix),
+            matrix: Some(self.array(at, elements, outputs, inputs, |elements, row| {
+                &elements[row * inputs..][..inputs]
+            })?),
             offsets,
         })
     }
+
+    /// The wavelet-based transform of one collection (J.3.2).
+    fn wavelet(
+        &mut self,
+        offset: usize,
+        collection: &Part2McCollection,
+        real: bool,
+        wavelet: Part2WaveletReference,
+        levels: u8,
+        origin: u32,
+    ) -> Result<Operator> {
+        if !self.kinds.wavelet {
+            return Err(refused(offset, MCC, KIND_REFUSAL));
+        }
+        let reversible = match wavelet {
+            Part2WaveletReference::Irreversible97 => false,
+            Part2WaveletReference::Reversible53 => true,
+            Part2WaveletReference::Kernel(_) => {
+                return Err(refused(offset, MCC, KERNEL_REFUSAL));
+            }
+        };
+        if reversible && real {
+            return Err(refused(offset, MCC, REVERSIBLE_REFUSAL));
+        }
+        let offsets = match self.offsets(offset, collection)? {
+            None => Offsets::None,
+            Some((at, elements)) if reversible => Offsets::Integers(integers(at, elements)?),
+            Some((at, elements)) => Offsets::Reals(reals(at, elements)?),
+        };
+        self.charge(1, collection.inputs.len(), size_of::<u16>())?;
+        Ok(Operator::Wavelet {
+            wavelet: Wavelet::new(reversible, levels, origin, collection.inputs.len())?,
+            offsets,
+        })
+    }
+
+    /// The array that `index` names for a collection of the stage at
+    /// `offset`, with the offset of its marker segment.
+    fn find(
+        &self,
+        offset: usize,
+        kind: Part2ArrayKind,
+        index: u8,
+    ) -> Result<(usize, &'a Part2Elements)> {
+        self.in_force
+            .get(|header| header.arrays.get(&(kind as u8, index)).copied())
+            .ok_or(malformed(
+                offset,
+                MCC,
+                "a component collection names an array that no MCT marker segment defines for the tile",
+            ))
+    }
+
+    /// The offset array of a collection, one element for each output.
+    fn offsets(
+        &self,
+        offset: usize,
+        collection: &Part2McCollection,
+    ) -> Result<Option<(usize, &'a Part2Elements)>> {
+        let Some(index) = collection.offsets else {
+            return Ok(None);
+        };
+        let (at, elements) = self.find(offset, Part2ArrayKind::Offset, index)?;
+        if elements.len() != collection.outputs.len() {
+            return Err(malformed(
+                at,
+                MCT,
+                "an offset array must hold one element for each output of its collection",
+            ));
+        }
+        Ok(Some((at, elements)))
+    }
+
+    /// The real elements of the array at `at`, read as `rows` rows of up to
+    /// `columns` elements that `row` finds.
+    fn array(
+        &mut self,
+        at: usize,
+        elements: &Part2Elements,
+        rows: usize,
+        columns: usize,
+        row: impl Fn(&[f64], usize) -> &[f64],
+    ) -> Result<Array> {
+        let elements = match self.arrays.reals.entry(at) {
+            Entry::Occupied(entry) => Arc::clone(entry.get()),
+            Entry::Vacant(entry) => Arc::clone(entry.insert(Arc::new(reals(at, elements)?))),
+        };
+        if !self.arrays.masks.contains_key(&(at, columns)) {
+            self.charge(1, Masks::bytes(rows, columns), 1)?;
+            let mut masks = Masks::new(columns);
+            for index in 0..rows {
+                masks.push(row(&elements, index).iter().map(|element| *element != 0.0));
+            }
+            self.arrays.masks.insert((at, columns), Arc::new(masks));
+        }
+        Ok(Array {
+            elements,
+            masks: Arc::clone(&self.arrays.masks[&(at, columns)]),
+        })
+    }
 }
+
+const REVERSIBLE_REFUSAL: &str =
+    "a reversible component transform of irreversibly transformed samples is not defined";
 
 /// One more than the largest component that a stage reads (Equation J-1).
 fn read_components(collections: &[Part2McCollection]) -> usize {
@@ -767,7 +907,8 @@ fn reals(at: usize, elements: &Part2Elements) -> Result<Vec<f64>> {
     Ok(elements)
 }
 
-/// The integer elements that a reversible transform needs (J.3.1.1.3).
+/// The integer elements that a reversible transform needs (J.3.1.1.3 and
+/// J.3.1.2.3).
 fn integers(at: usize, elements: &Part2Elements) -> Result<Vec<i64>> {
     match elements {
         Part2Elements::I16(elements) => Ok(elements.iter().copied().map(i64::from).collect()),
@@ -777,117 +918,6 @@ fn integers(at: usize, elements: &Part2Elements) -> Result<Vec<i64>> {
             MCT,
             "a reversible component transform needs integer array elements",
         )),
-    }
-}
-
-const LIFTING_COUNT: &str = "a reversible decorrelation array must hold one row more than its collection has components, and as many columns";
-
-impl Lifting {
-    /// Check the elements against the number of components (J.3.1.1.3): each
-    /// step divides by a positive power of two, and the last one also by the
-    /// negative of one.
-    fn new(at: usize, elements: &Part2Elements, components: usize) -> Result<Self> {
-        if Some(elements.len()) != components.checked_mul(components + 1) {
-            return Err(malformed(at, MCT, LIFTING_COUNT));
-        }
-        let elements = integers(at, elements)?;
-        let mut magnitudes = Vec::with_capacity(components + 1);
-        for (step, row) in elements.chunks_exact(components).enumerate() {
-            let target = Self::target(components, step);
-            let divisor = row[target];
-            let size = if step == components {
-                divisor.unsigned_abs()
-            } else {
-                u64::try_from(divisor).unwrap_or(0)
-            };
-            if !size.is_power_of_two() {
-                return Err(malformed(
-                    at,
-                    MCT,
-                    "a reversible decorrelation step must divide by a power of two",
-                ));
-            }
-            magnitudes.push(
-                row.iter()
-                    .map(|element| element.unsigned_abs())
-                    .sum::<u64>()
-                    - size,
-            );
-        }
-        Ok(Self {
-            components,
-            elements,
-            magnitudes,
-        })
-    }
-
-    /// The component that `step` adjusts: the last to the first, then the
-    /// last again.
-    fn target(components: usize, step: usize) -> usize {
-        if step == components {
-            components - 1
-        } else {
-            components - 1 - step
-        }
-    }
-
-    /// Apply Equations J-4 and J-5 to `run` samples of each component, in
-    /// `rows` of `stride` samples. `largest` bounds every magnitude in them.
-    fn apply(
-        &self,
-        rows: &mut [i64],
-        stride: usize,
-        run: usize,
-        mut largest: u64,
-        sums: &mut [i64],
-    ) -> Result<()> {
-        for (step, (elements, magnitude)) in self
-            .elements
-            .chunks_exact(self.components)
-            .zip(&self.magnitudes)
-            .enumerate()
-        {
-            let target = Self::target(self.components, step);
-            let shift = elements[target].unsigned_abs().trailing_zeros();
-            // Half of a divisor of one leaves the floor of an integer sum.
-            let half = (1_i64 << shift) >> 1;
-            let negate = elements[target] < 0;
-            let fits = u128::from(*magnitude) * u128::from(largest) + half.unsigned_abs() as u128
-                <= u128::from(MAX_REVERSIBLE_MAGNITUDE);
-            if fits {
-                let sums = &mut sums[..run];
-                sums.fill(half);
-                for (component, element) in elements.iter().enumerate() {
-                    if component != target && *element != 0 {
-                        let row = &rows[component * stride..][..run];
-                        for (sum, sample) in sums.iter_mut().zip(row) {
-                            *sum += element * sample;
-                        }
-                    }
-                }
-                let row = &mut rows[target * stride..][..run];
-                for (sample, sum) in row.iter_mut().zip(sums) {
-                    let adjusted = *sample - (*sum >> shift);
-                    *sample = if negate { -adjusted } else { adjusted };
-                }
-            } else {
-                for position in 0..run {
-                    let mut sum = i128::from(half);
-                    for (component, element) in elements.iter().enumerate() {
-                        if component != target {
-                            sum += i128::from(*element)
-                                * i128::from(rows[component * stride + position]);
-                        }
-                    }
-                    let sample = &mut rows[target * stride + position];
-                    let adjusted = i128::from(*sample) - (sum >> shift);
-                    *sample = i64::try_from(if negate { -adjusted } else { adjusted })
-                        .map_err(|_| reversible_overflow())?;
-                }
-            }
-            largest = largest.max(largest_magnitude(&rows[target * stride..][..run])?);
-        }
-        Ok(())
     }
 }
 
@@ -916,9 +946,8 @@ fn largest_magnitude(samples: &[i64]) -> Result<u64> {
 /// The reconstructed codestream components of one tile.
 #[derive(Clone, Copy)]
 pub(crate) struct CodedPlanes<'a> {
-    /// The sorted indices of the components that the planes hold.
-    pub(crate) components: &'a [u16],
-    /// The samples of each component that the 5-3 transform reconstructs.
+    /// The samples of each component that the 5-3 transform reconstructs, in
+    /// the order of [`Selection::coded`].
     pub(crate) reversible: &'a [Vec<i32>],
     /// The samples of each component that the 9-7 transform reconstructs.
     pub(crate) irreversible: &'a [Vec<f64>],
@@ -961,7 +990,7 @@ impl Rows {
 }
 
 /// The runs of samples that a thread holds at once to evaluate a plan.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct StorageShape {
     /// The most components that any stage reads or writes.
     rows: usize,
@@ -970,12 +999,35 @@ struct StorageShape {
     integer: bool,
     real: bool,
     /// The most inputs, repeated ones included, that a reversible and an
-    /// irreversible array transform gather.
+    /// irreversible transform gather.
     lifted: usize,
     multiplied: usize,
 }
 
 impl StorageShape {
+    /// What the `stages` of a plan with the components `inputs` need.
+    fn of(inputs: &[Row], stages: &[Stage]) -> Self {
+        let mut shape = Self::default();
+        for rows in core::iter::once(inputs).chain(stages.iter().map(|stage| &stage.rows[..])) {
+            shape.rows = shape.rows.max(rows.len());
+            for row in rows {
+                shape.real |= row.real;
+                shape.integer |= !row.real;
+            }
+        }
+        for collection in stages.iter().flat_map(|stage| &stage.collections) {
+            let gathered = match &collection.operator {
+                Operator::Matrix { .. } | Operator::Dependency { .. } => &mut shape.multiplied,
+                Operator::Lifting { .. } => &mut shape.lifted,
+                Operator::Wavelet { wavelet, .. } if wavelet.reversible => &mut shape.lifted,
+                Operator::Wavelet { .. } => &mut shape.multiplied,
+                Operator::Copy | Operator::IntegerOffsets(_) => continue,
+            };
+            *gathered = collection.inputs.len().max(*gathered);
+        }
+        shape
+    }
+
     /// The runs that [`Self::reserve`] allocates: every component before and
     /// after a stage in each number type in use, the gathered inputs, and the
     /// sums of a reversible step.
@@ -1015,7 +1067,7 @@ impl StorageShape {
 }
 
 /// All that one thread allocates to evaluate a plan.
-struct Storage {
+pub(crate) struct Storage {
     /// The samples of a run.
     stride: usize,
     current: Rows,
@@ -1042,27 +1094,6 @@ impl ComponentTransforms {
             .get(usize::try_from(index).map_err(|_| CodestreamError::SizeOverflow)?)
             .ok_or(CodestreamError::SizeOverflow)
     }
-
-    /// The codestream components that share their sampling factors with one of
-    /// the image components `selected`, whose transforms read no other. `siz`
-    /// is the codestream's own.
-    pub(crate) fn coded_components(&self, siz: &SizMarker, selected: &[u16]) -> Vec<u16> {
-        let samplings = self.samplings(selected);
-        (0..siz.component_count())
-            .zip(&siz.components)
-            .filter(|(_, component)| samplings.contains(&factors(component)))
-            .map(|(index, _)| index)
-            .collect()
-    }
-
-    /// The distinct sampling factors of the image components `selected`.
-    pub(crate) fn samplings(&self, selected: &[u16]) -> BTreeSet<(u8, u8)> {
-        selected
-            .iter()
-            .filter_map(|index| self.image_siz.components.get(usize::from(*index)))
-            .map(factors)
-            .collect()
-    }
 }
 
 impl TransformPlan {
@@ -1072,124 +1103,60 @@ impl TransformPlan {
             .map_or(self.inputs.as_slice(), |stage| stage.rows.as_slice())
     }
 
-    fn new(inputs: Vec<Row>, stages: Vec<Stage>) -> Self {
-        let mut common = 0_u64;
-        let mut operations = BTreeMap::new();
-        for stage in &stages {
-            // A run passes over every collection, though it transforms only
-            // those on its own grid.
-            let passed = stage.collections.len() + stage.nulls.len();
-            common = common.saturating_add(u64::try_from(passed).unwrap_or(u64::MAX));
-            for collection in &stage.collections {
-                let elements = match &collection.operator {
-                    Operator::Matrix {
-                        matrix: Some(matrix),
-                        ..
-                    } => matrix.len(),
-                    Operator::Lifting { steps, .. } => steps.elements.len(),
-                    _ => 0,
-                };
-                let cost = elements
-                    .saturating_add(collection.inputs.len())
-                    .saturating_add(collection.outputs.len());
-                let sum = match collection.sampling {
-                    Some(sampling) => operations.entry(sampling).or_insert(0),
-                    None => &mut common,
-                };
-                *sum = sum.saturating_add(u64::try_from(cost).unwrap_or(u64::MAX));
-            }
-        }
-        Self {
-            inputs,
-            stages,
-            common_operations: common,
-            operations,
-        }
+    /// The storage of one thread that transforms `samples` positions.
+    pub(crate) fn storage(&self, samples: usize) -> Result<Storage> {
+        self.shape.reserve(samples)
     }
 
-    /// The operations that transforming `samples` positions of components
-    /// with `sampling` costs in one tile: a multiply-add for each array
-    /// element, one operation for each component moved, and the storage of
-    /// every intermediate component once.
-    pub(crate) fn operations(&self, sampling: (u8, u8), samples: u64) -> u64 {
-        if samples == 0 {
-            return 0;
-        }
-        let rows = u64::try_from(self.rows()).unwrap_or(u64::MAX);
-        self.operations
-            .get(&sampling)
-            .map_or(0, |cost| *cost)
-            .saturating_add(self.common_operations)
-            .saturating_mul(samples)
-            .saturating_add(self.common_operations)
-            .saturating_add(rows)
-    }
-
-    /// The most components that any stage reads or writes.
-    fn rows(&self) -> usize {
-        self.stages
-            .iter()
-            .map(|stage| stage.rows.len())
-            .fold(self.inputs.len(), usize::max)
-    }
-
-    /// The working storage that every thread needs.
-    fn storage_shape(&self) -> StorageShape {
-        let mut shape = StorageShape {
-            rows: self.rows(),
-            ..StorageShape::default()
-        };
-        let stages = self.stages.iter().flat_map(|stage| &stage.rows);
-        for row in self.inputs.iter().chain(stages) {
-            shape.real |= row.real;
-            shape.integer |= !row.real;
-        }
-        for collection in self.stages.iter().flat_map(|stage| &stage.collections) {
-            let gathered = match collection.operator {
-                Operator::Matrix { .. } => &mut shape.multiplied,
-                Operator::Lifting { .. } => &mut shape.lifted,
-                Operator::Copy | Operator::IntegerOffsets(_) => continue,
-            };
-            *gathered = collection.inputs.len().max(*gathered);
-        }
-        shape
+    /// The samples that [`Self::storage`] clears.
+    pub(crate) fn storage_samples(&self, samples: usize) -> usize {
+        self.shape
+            .run_length()
+            .map_or(0, |length| length.min(samples) * self.shape.runs())
     }
 
     /// Transform `samples` positions, from `start`, of the components that
     /// have `sampling` into the image components of `outputs`, which must all
-    /// have it too. `check` runs before each short run and stops the
-    /// transform when it fails.
+    /// have it too and belong to `selection`. `check` runs before each short
+    /// run and stops the transform when it fails.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate(
         &self,
+        selection: &Selection,
         sampling: (u8, u8),
         coded: CodedPlanes<'_>,
         start: usize,
         samples: usize,
         outputs: &mut [ImageRun<'_>],
+        storage: &mut Storage,
         check: &impl Fn() -> Result<()>,
     ) -> Result<()> {
         let Storage {
             stride,
-            mut current,
-            mut next,
-            mut scratch,
-        } = self.storage_shape().reserve(samples)?;
+            current,
+            next,
+            scratch,
+        } = storage;
         let mut position = 0;
         while position < samples {
             check()?;
-            let run = stride.min(samples - position);
-            self.load(sampling, coded, start + position, run, &mut current)?;
+            let run = (*stride).min(samples - position);
+            let inputs = on(&selection.inputs, Some(sampling), |input| input.0);
+            self.load(inputs, coded, start + position, run, current)?;
             let mut available = self.inputs.as_slice();
-            for stage in &self.stages {
-                for null in &stage.nulls {
-                    next.integer(*null, run).fill(0);
+            for (stage, selected) in self.stages.iter().zip(&selection.stages) {
+                for null in &selected.nulls {
+                    next.integer(usize::from(*null), run).fill(0);
                 }
-                for collection in &stage.collections {
-                    if collection.on(sampling) {
-                        collection.apply(available, &mut current, &mut next, run, &mut scratch)?;
+                // Collections of null components alone contribute to every
+                // grid.
+                for sampling in [None, Some(sampling)] {
+                    for selected in on(&selected.collections, sampling, |own| own.sampling) {
+                        stage.collections[selected.collection]
+                            .apply(selected, available, current, next, run, scratch)?;
                     }
                 }
-                core::mem::swap(&mut current, &mut next);
+                core::mem::swap(current, next);
                 available = &stage.rows;
             }
             for output in &mut *outputs {
@@ -1221,22 +1188,21 @@ impl TransformPlan {
         Ok(())
     }
 
-    /// Copy one run of the codestream components with `sampling`.
+    /// Copy one run of the codestream components `inputs`, each with its
+    /// slot in `coded`.
     fn load(
         &self,
-        sampling: (u8, u8),
+        inputs: &[(Sampling, u16, u16)],
         coded: CodedPlanes<'_>,
         start: usize,
         run: usize,
         rows: &mut Rows,
     ) -> Result<()> {
-        for (index, row) in self.inputs.iter().enumerate() {
-            if row.sampling != Some(sampling) {
-                continue;
-            }
-            let slot = u16::try_from(index)
-                .ok()
-                .and_then(|index| coded.components.binary_search(&index).ok())
+        for (_, component, slot) in inputs {
+            let (index, slot) = (usize::from(*component), usize::from(*slot));
+            let row = self
+                .inputs
+                .get(index)
                 .ok_or(CodestreamError::SizeOverflow)?;
             if row.real {
                 let plane = coded
@@ -1288,15 +1254,59 @@ struct CollectionScratch {
     sums: Vec<i64>,
 }
 
-impl Collection {
-    /// Whether the collection contributes to components with `sampling`. One
-    /// with null inputs alone contributes to all.
-    fn on(&self, sampling: (u8, u8)) -> bool {
-        self.sampling.is_none_or(|own| own == sampling)
+impl CollectionScratch {
+    /// Copy one run of the integer inputs in `components` of `current`, each
+    /// to the row that goes with it. Return the largest magnitude.
+    fn gather_integers(
+        &mut self,
+        components: impl Iterator<Item = (usize, usize)>,
+        current: &mut Rows,
+        run: usize,
+    ) -> Result<u64> {
+        let stride = current.stride;
+        let mut largest = 0;
+        for (row, component) in components {
+            let samples = current.integer(component, run);
+            largest = largest.max(largest_magnitude(samples)?);
+            self.integers[row * stride..][..run].copy_from_slice(samples);
+        }
+        Ok(largest)
     }
 
+    /// The same for the inputs of an irreversible transform.
+    fn gather_reals(
+        &mut self,
+        components: impl Iterator<Item = (usize, usize)>,
+        available: &[Row],
+        current: &mut Rows,
+        run: usize,
+    ) {
+        for (row, component) in components {
+            let gathered = &mut self.reals[row * current.stride..][..run];
+            if available[component].real {
+                gathered.copy_from_slice(current.real(component, run));
+            } else {
+                for (gathered, sample) in gathered.iter_mut().zip(current.integer(component, run)) {
+                    *gathered = *sample as f64;
+                }
+            }
+        }
+    }
+}
+
+/// Copy each integer of `samples` plus `offset` to `output`.
+fn shift_integers(output: &mut [i64], samples: &[i64], offset: i64) -> Result<()> {
+    for (output, sample) in output.iter_mut().zip(samples) {
+        *output = sample + offset;
+    }
+    largest_magnitude(output).map(|_| ())
+}
+
+impl Collection {
+    /// Write the outputs of `selected` for one run.
     fn apply(
         &self,
+        selected: &CollectionSelection,
         available: &[Row],
         current: &mut Rows,
         next: &mut Rows,
@@ -1304,10 +1314,18 @@ impl Collection {
         scratch: &mut CollectionScratch,
     ) -> Result<()> {
         let stride = current.stride;
+        // The positions that the request needs, each with its component.
+        let inputs = selected.inputs.iter().map(|position| {
+            let position = usize::from(*position);
+            (position, usize::from(self.inputs[position]))
+        });
+        let outputs = selected.outputs.iter().map(|position| {
+            let position = usize::from(*position);
+            (position, usize::from(self.outputs[position]))
+        });
         match &self.operator {
             Operator::Copy => {
-                for (position, output) in self.outputs.iter().enumerate() {
-                    let output = usize::from(*output);
+                for (position, output) in outputs {
                     match self.inputs.get(position).map(|input| usize::from(*input)) {
                         Some(input) if available[input].real => next
                             .real(output, run)
@@ -1320,35 +1338,15 @@ impl Collection {
                 }
             }
             Operator::IntegerOffsets(offsets) => {
-                for ((input, output), offset) in self.inputs.iter().zip(&self.outputs).zip(offsets)
-                {
-                    let output = next.integer(usize::from(*output), run);
-                    let input = current.integer(usize::from(*input), run);
-                    for (output, input) in output.iter_mut().zip(input) {
-                        *output = *input + offset;
-                    }
-                    largest_magnitude(output)?;
+                for (position, output) in outputs {
+                    let input = current.integer(usize::from(self.inputs[position]), run);
+                    shift_integers(next.integer(output, run), input, offsets[position])?;
                 }
             }
             Operator::Matrix { matrix, offsets } => {
-                for (input, gathered) in self
-                    .inputs
-                    .iter()
-                    .map(|input| usize::from(*input))
-                    .zip(scratch.reals.chunks_exact_mut(stride))
-                {
-                    if available[input].real {
-                        gathered[..run].copy_from_slice(current.real(input, run));
-                    } else {
-                        for (gathered, sample) in
-                            gathered.iter_mut().zip(current.integer(input, run))
-                        {
-                            *gathered = *sample as f64;
-                        }
-                    }
-                }
-                for (position, output) in self.outputs.iter().enumerate() {
-                    let output = next.real(usize::from(*output), run);
+                scratch.gather_reals(inputs, available, current, run);
+                for (position, output) in outputs {
+                    let output = next.real(output, run);
                     output.fill(offsets.as_ref().map_or(0.0, |offsets| offsets[position]));
                     let mut add = |input: usize, element: f64| {
                         let input = &scratch.reals[input * stride..][..run];
@@ -1359,10 +1357,11 @@ impl Collection {
                     match matrix {
                         Some(matrix) => {
                             let columns = self.inputs.len();
-                            let elements = &matrix[position * columns..][..columns];
-                            for (input, element) in elements.iter().enumerate() {
-                                if *element != 0.0 {
-                                    add(input, *element);
+                            let elements = &matrix.elements[position * columns..][..columns];
+                            for input in &selected.inputs {
+                                let element = elements[usize::from(*input)];
+                                if element != 0.0 {
+                                    add(usize::from(*input), element);
                                 }
                             }
                         }
@@ -1371,32 +1370,95 @@ impl Collection {
                     }
                 }
             }
+            Operator::Dependency { array, offsets } => {
+                scratch.gather_reals(inputs, available, current, run);
+                // W_j = Y_j + sum of t_ji W_i over i < j, where Y_j is the input
+                // plus its offset.
+                for position in &selected.inputs {
+                    let position = usize::from(*position);
+                    let (earlier, rest) = scratch.reals.split_at_mut(position * stride);
+                    let row = &mut rest[..run];
+                    if let Some(offsets) = offsets {
+                        row.iter_mut()
+                            .for_each(|sample| *sample += offsets[position]);
+                    }
+                    let elements = dependency_row(&array.elements, position);
+                    for (element, input) in elements.iter().zip(earlier.chunks_exact(stride)) {
+                        if *element != 0.0 {
+                            for (sample, input) in row.iter_mut().zip(input) {
+                                *sample += element * input;
+                            }
+                        }
+                    }
+                }
+                for (position, output) in outputs {
+                    next.real(output, run)
+                        .copy_from_slice(&scratch.reals[position * stride..][..run]);
+                }
+            }
             Operator::Lifting { steps, offsets } => {
-                let mut largest = 0;
-                for (input, gathered) in self
-                    .inputs
-                    .iter()
-                    .zip(scratch.integers.chunks_exact_mut(stride))
-                {
-                    let samples = current.integer(usize::from(*input), run);
-                    largest = largest.max(largest_magnitude(samples)?);
-                    gathered[..run].copy_from_slice(samples);
+                let Steps::Lifting(needed) = &selected.steps else {
+                    return Err(CodestreamError::SizeOverflow);
+                };
+                let mut largest = scratch.gather_integers(inputs, current, run)?;
+                let offset =
+                    |position: usize| offsets.as_ref().map_or(0, |offsets| offsets[position]);
+                let before = steps.layout() == Layout::Dependency;
+                if before {
+                    for position in &selected.inputs {
+                        let position = usize::from(*position);
+                        let row = &mut scratch.integers[position * stride..][..run];
+                        row.iter_mut()
+                            .for_each(|sample| *sample += offset(position));
+                        largest = largest.max(largest_magnitude(row)?);
+                    }
                 }
                 steps.apply(
+                    needed,
                     &mut scratch.integers,
                     stride,
                     run,
                     largest,
                     &mut scratch.sums,
                 )?;
-                for (position, output) in self.outputs.iter().enumerate() {
-                    let output = next.integer(usize::from(*output), run);
-                    let offset = offsets.as_ref().map_or(0, |offsets| offsets[position]);
-                    let lifted = &scratch.integers[position * stride..][..run];
-                    for (output, sample) in output.iter_mut().zip(lifted) {
-                        *output = sample + offset;
+                for (position, output) in outputs {
+                    let samples = &scratch.integers[position * stride..][..run];
+                    let after = if before { 0 } else { offset(position) };
+                    shift_integers(next.integer(output, run), samples, after)?;
+                }
+            }
+            Operator::Wavelet { wavelet, offsets } => {
+                let Steps::Wavelet(ranks) = &selected.steps else {
+                    return Err(CodestreamError::SizeOverflow);
+                };
+                let coefficients =
+                    inputs.map(|(input, component)| (wavelet.position(input), component));
+                if wavelet.reversible {
+                    scratch.gather_integers(coefficients, current, run)?;
+                    wavelet.apply_integer(ranks, &mut scratch.integers, stride, run)?;
+                } else {
+                    scratch.gather_reals(coefficients, available, current, run);
+                    wavelet.apply_real(ranks, &mut scratch.reals, stride, run);
+                }
+                for (position, output) in outputs {
+                    let samples = position * stride..position * stride + run;
+                    if wavelet.reversible {
+                        let offset = match offsets {
+                            Offsets::Integers(offsets) => offsets[position],
+                            _ => 0,
+                        };
+                        let samples = &scratch.integers[samples];
+                        shift_integers(next.integer(output, run), samples, offset)?;
+                    } else {
+                        let offset = match offsets {
+                            Offsets::Reals(offsets) => offsets[position],
+                            _ => 0.0,
+                        };
+                        let output = next.real(output, run);
+                        for (output, sample) in output.iter_mut().zip(&scratch.reals[samples]) {
+                            *output = sample + offset;
+                        }
                     }
-                    largest_magnitude(output)?;
                 }
             }
         }

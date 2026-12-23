@@ -26,7 +26,7 @@ requests remain bounded while the project prepares its first release.
   ISO/IEC 15444-2 extensions, how decoding refuses them, and the readings chosen
   where the text is unclear.
 - [Part 2 component transforms](part2-component-transforms.md) describes the
-  array-based transforms between components that are decoded, their limits, the
+  transforms between components that are decoded, their limits, the
   readings chosen and the evidence.
 - [General encoding](general-encode.md) records the design, limits and staging
   of the construct-based encoder, which the facade does not offer yet.

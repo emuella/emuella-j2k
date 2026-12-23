@@ -1,7 +1,7 @@
 # Part 2 signalling
 
 Status: headers are parsed and inspected. Raw codestreams whose only extension
-is the array-based component transform are decoded
+is a multiple component transform are decoded
 ([Part 2 component transforms](part2-component-transforms.md)); every other
 extension is refused.
 

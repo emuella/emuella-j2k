@@ -15,7 +15,7 @@ use general_part1::{
 /// A raw codestream behind a positioned source, opened once for the general
 /// Part 1 path.
 ///
-/// It also admits the array-based multiple component transformation of ISO/IEC
+/// It also admits the multiple component transformation of ISO/IEC
 /// 15444-2 Annex J, which a whole-codestream parse refuses. Requests then
 /// select the components of [`GeneralPart1Admission::image_siz`].
 ///
