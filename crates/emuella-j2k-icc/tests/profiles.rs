@@ -5,26 +5,9 @@ use emuella_j2k_icc::{
     ColourSpace, Curve, DeviceClass, Error, Pcs, PcsColour, Profile, RenderingIntent, Signature,
     UnsupportedFeature, Version,
 };
+use support::{assert_close, assert_components, curv, fixed, is_malformed, is_truncated, para};
 
-/// An s15Fixed16Number (4.6).
-fn fixed(value: f64) -> [u8; 4] {
-    ((value * 65536.0).round() as i32).to_be_bytes()
-}
-
-fn curv(entries: &[u16]) -> Vec<u8> {
-    let mut element = b"curv\0\0\0\0".to_vec();
-    element.extend((entries.len() as u32).to_be_bytes());
-    element.extend(entries.iter().flat_map(|entry| entry.to_be_bytes()));
-    element
-}
-
-fn para(function: u16, parameters: &[f64]) -> Vec<u8> {
-    let mut element = b"para\0\0\0\0".to_vec();
-    element.extend(function.to_be_bytes());
-    element.extend([0; 2]);
-    element.extend(parameters.iter().flat_map(|value| fixed(*value)));
-    element
-}
+mod support;
 
 fn xyz(value: [f64; 3]) -> Vec<u8> {
     let mut element = b"XYZ \0\0\0\0".to_vec();
@@ -91,29 +74,6 @@ fn grey_profile(class: &[u8; 4], pcs: &[u8; 4]) -> Vec<u8> {
 
 fn curve(element: &[u8]) -> Curve {
     Curve::parse(element).expect("the curve is valid")
-}
-
-#[track_caller]
-fn assert_close(actual: f64, expected: f64) {
-    assert!(
-        (actual - expected).abs() < 1e-12,
-        "{actual} is not {expected}"
-    );
-}
-
-#[track_caller]
-fn assert_components(actual: [f64; 3], expected: [f64; 3]) {
-    for (actual, expected) in actual.into_iter().zip(expected) {
-        assert_close(actual, expected);
-    }
-}
-
-fn is_malformed<T>(result: Result<T, Error>) -> bool {
-    matches!(result, Err(Error::Malformed { .. }))
-}
-
-fn is_truncated<T>(result: Result<T, Error>) -> bool {
-    matches!(result, Err(Error::Truncated { .. }))
 }
 
 fn refused_feature<T>(result: Result<T, Error>) -> Option<UnsupportedFeature> {

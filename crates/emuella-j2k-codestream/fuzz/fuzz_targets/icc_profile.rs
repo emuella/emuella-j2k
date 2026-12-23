@@ -1,6 +1,6 @@
 #![no_main]
 
-use emuella_j2k_icc::{Curve, PcsColour, Profile};
+use emuella_j2k_icc::{Curve, Lut, PcsColour, Profile};
 use libfuzzer_sys::fuzz_target;
 
 const DEVICE: [f64; 7] = [-1.0, 0.0, 0.04, 0.5, 1.0, 2.0, f64::NAN];
@@ -11,6 +11,9 @@ fuzz_target!(|data: &[u8]| {
             assert!((0.0..=1.0).contains(&curve.evaluate(x)));
         }
     }
+    lut(data);
+    multi_function(data);
+    a_to_b(data);
     models(data);
     // The same bytes as the tag table and elements after a valid header, so
     // that they reach the models without the fuzzer finding that header.
@@ -32,6 +35,131 @@ fuzz_target!(|data: &[u8]| {
     profile.extend_from_slice(body);
     models(&profile);
 });
+
+fn lut(element: &[u8]) {
+    let Ok(lut) = Lut::parse(element) else {
+        return;
+    };
+    for x in DEVICE {
+        let device: Vec<f64> = (0..lut.inputs())
+            .map(|channel| x / (channel + 1) as f64)
+            .collect();
+        let values = lut.evaluate(&device).expect("one value for each input");
+        assert!(values.iter().all(|value| (0.0..=1.0).contains(value)));
+    }
+}
+
+/// The bytes as the tables of a lut8Type or lut16Type with a valid header and
+/// the length that it needs, repeated to fill it.
+fn multi_function(data: &[u8]) {
+    let [choice, inputs, size, entries, rest @ ..] = data else {
+        return;
+    };
+    let [inputs, size] = [inputs % 16, size % 34].map(usize::from);
+    let words = choice & 1 == 1;
+    let (signature, width, entries) = if words {
+        (b"mft2", 2, usize::from(*entries))
+    } else {
+        (b"mft1", 1, 256)
+    };
+    let grid = size.saturating_pow(inputs as u32).saturating_mul(3);
+    let length = ((inputs + 3) * entries)
+        .saturating_add(grid)
+        .saturating_mul(width);
+    if length > 1 << 18 || rest.is_empty() {
+        return;
+    }
+    let mut element = signature.to_vec();
+    element.extend([0, 0, 0, 0, inputs as u8, 3, size as u8, 0]);
+    for index in 0..9 {
+        element.extend(if index % 4 == 0 { [0, 1, 0, 0] } else { [0; 4] });
+    }
+    if words {
+        element.extend([(entries as u16).to_be_bytes(); 2].concat());
+    }
+    element.extend(rest.iter().cycle().take(length));
+    lut(&element);
+}
+
+/// The bytes as the parts of a lutAToBType, each with a valid layout.
+fn a_to_b(data: &[u8]) {
+    let [choice, inputs, rest @ ..] = data else {
+        return;
+    };
+    if rest.is_empty() {
+        return;
+    }
+    let mut bytes = rest.iter().copied().cycle();
+    let mut take = |count: usize| bytes.by_ref().take(count).collect::<Vec<u8>>();
+    let (with_grid, with_matrix) = (choice & 1 == 1, choice & 2 == 2);
+    let inputs = if with_grid {
+        usize::from(inputs % 16)
+    } else {
+        3
+    };
+    let mut parts = [const { Vec::new() }; 5];
+    parts[0] = curves(3, &mut take);
+    if with_matrix {
+        parts[1] = take(48);
+        parts[2] = curves(3, &mut take);
+    }
+    if with_grid {
+        let mut sizes = take(inputs);
+        for size in &mut sizes {
+            *size = 2 + *size % if inputs > 6 { 1 } else { 4 };
+        }
+        let width = 1 + (choice >> 2 & 1);
+        let points: usize = sizes.iter().copied().map(usize::from).product();
+        sizes.resize(16, 0);
+        parts[3] = [
+            sizes,
+            vec![width, 0, 0, 0],
+            take(points * 3 * usize::from(width)),
+        ]
+        .concat();
+        parts[4] = curves(inputs, &mut take);
+    }
+    let mut element = b"mAB \0\0\0\0".to_vec();
+    element.extend([inputs as u8, 3, 0, 0]);
+    element.resize(32, 0);
+    for (index, part) in parts.iter().enumerate() {
+        if !part.is_empty() {
+            element.resize(element.len().next_multiple_of(4), 0);
+            let offset = element.len() as u32;
+            element[12 + 4 * index..16 + 4 * index].copy_from_slice(&offset.to_be_bytes());
+            element.extend(part);
+        }
+    }
+    lut(&element);
+}
+
+/// `count` curves whose types, parameters and entries come from `take`.
+fn curves(count: usize, take: &mut impl FnMut(usize) -> Vec<u8>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for _ in 0..count {
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        let choice = take(1)[0];
+        let low = choice & 3;
+        if choice & 4 == 0 {
+            bytes.extend(b"curv\0\0\0\0\0\0\0");
+            bytes.push(low);
+            bytes.extend(take(2 * usize::from(low)));
+        } else {
+            bytes.extend(b"para\0\0\0\0\0");
+            bytes.extend([low, 0, 0]);
+            // Small positive exponents and slopes, so that most are defined.
+            for index in 0..[1, 3, 4, 5][usize::from(low)] {
+                let [a, b] = [take(1)[0], take(1)[0]];
+                bytes.extend(if index < 2 {
+                    [0, a & 3, b, 1]
+                } else {
+                    [0, 0, a, b]
+                });
+            }
+        }
+    }
+    bytes
+}
 
 fn models(bytes: &[u8]) {
     let Ok(profile) = Profile::parse(bytes) else {

@@ -5,8 +5,9 @@
 //! validates the header and tag table of a version 4 profile without
 //! allocating. [`Profile::grey_model`] and [`Profile::matrix_model`] then
 //! build the computational models of Annex F, which evaluate device values to
-//! a [`PcsColour`]. The package README states the design, the checks and what
-//! is refused.
+//! a [`PcsColour`]. [`Lut::parse`] reads one lookup-table element, which gives
+//! encoded PCS values. The package README states the design, the checks and
+//! what is refused.
 //!
 //! The crate is `no_std` with `alloc`, has no dependencies and evaluates with
 //! its own arithmetic, so its results do not depend on the platform.
@@ -27,6 +28,7 @@ mod curve;
 mod element;
 mod error;
 mod header;
+mod lut;
 mod math;
 mod model;
 mod profile;
@@ -34,5 +36,6 @@ mod profile;
 pub use curve::Curve;
 pub use error::{Error, Signature, UnsupportedFeature};
 pub use header::{ColourSpace, DeviceClass, Header, Pcs, RenderingIntent, Version};
+pub use lut::{Lut, LutType};
 pub use model::{GreyModel, MatrixModel, PcsColour};
 pub use profile::Profile;
