@@ -3,9 +3,9 @@
 use emuella_j2k_codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError,
-    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeTileParts,
-    GeneralEncodeVolume, encode_with_control, requirements,
+    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeQuantization,
+    GeneralEncodeTileParts, GeneralEncodeVolume, encode_with_control, requirements,
 };
 use emuella_j2k_codestream::transform::IrreversibleQuantizationStep;
 use emuella_j2k_codestream::{ProgressionOrder, decode_general_part1};
@@ -93,8 +93,9 @@ struct Described {
 // The general encoder over small images: the first bytes choose the image, its
 // components, their coding, the markers and the threads, and the rest are the
 // samples, repeated. An encode may refuse a choice, but not for its limits.
-// What it writes must decode, to the samples given where nothing is quantised,
-// and must not depend on the threads.
+// What it writes must decode, to the samples given where nothing is quantised or
+// left out, and must not depend on the threads. The first quality layers of it
+// must decode as one layer of their coding passes does.
 fuzz_target!(|data: &[u8]| {
     let mut choices = Choices(data);
     let size = [1, 1].map(|least| least + u32::from(choices.below(48)));
@@ -128,10 +129,24 @@ fuzz_target!(|data: &[u8]| {
     }
     let comments = [GeneralEncodeComment::Binary(&data[..data.len().min(16)])];
     let volumes = [
-        GeneralEncodeVolume::new(choices.progression()).with_resolutions(0, 1 + choices.below(8)),
+        GeneralEncodeVolume::new(choices.progression())
+            .with_resolutions(0, 1 + choices.below(8))
+            .with_end_layer(1 + u16::from(choices.below(6))),
         GeneralEncodeVolume::new(choices.progression()),
     ];
+    // Up to five layers, only a few of which refuse the block coder.
+    let mut passes = [(); 5].map(|()| choices.byte());
+    passes.sort_unstable();
+    let layers = &passes[..usize::from(choices.below(6))];
+    if !layers.is_empty() && choices.below(8) != 0 {
+        options.block_coder = GeneralEncodeBlockCoder::Classic;
+    }
     let markers = GeneralEncodeMarkers::default()
+        .with_quality_layers(if layers.is_empty() {
+            GeneralEncodeLayers::One
+        } else {
+            GeneralEncodeLayers::Passes(layers)
+        })
         .with_start_of_packet(choices.flag())
         .with_end_of_packet_header(choices.flag())
         .with_tile_part_lengths(choices.flag())
@@ -238,17 +253,17 @@ fuzz_target!(|data: &[u8]| {
     let control = GeneralEncodeControl::default()
         .with_max_working_bytes(WORKING_BYTES)
         .with_max_output_bytes(OUTPUT_BYTES);
-    let encode = |threads| {
+    let encode = |markers: &GeneralEncodeMarkers<'_>, threads| {
         encode_with_control(
             &image,
             &options,
-            &markers,
+            markers,
             &control.with_max_threads(threads),
         )
     };
-    let encoded = encode(1);
+    let encoded = encode(&markers, 1);
     assert_eq!(
-        encode(threads),
+        encode(&markers, threads),
         encoded,
         "{threads} threads changed the result"
     );
@@ -270,8 +285,20 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(decoded.components.len(), native.len());
     for (index, (component, (_, plane))) in decoded.components.iter().zip(&native).enumerate() {
         assert_eq!(component.samples.len(), plane.len(), "component {index}");
-        if described[index].step.is_none() {
+        let whole = layers.last().is_none_or(|&passes| passes == u8::MAX);
+        if whole && described[index].step.is_none() {
             assert!(component.samples == *plane, "component {index} differs");
+        }
+    }
+    for (count, passes) in (1..).zip(layers) {
+        let passes = [*passes];
+        let single = markers.with_quality_layers(GeneralEncodeLayers::Passes(&passes));
+        let single = encode(&single, 1).expect("one layer of an encoded image has less");
+        let single = decode_general_part1(&single, None, None).expect("one layer decodes");
+        let first = decode_general_part1(&codestream, None, Some(count));
+        let first = first.expect("the first layers decode");
+        for (single, first) in single.components.iter().zip(&first.components) {
+            assert!(single.samples == first.samples, "the first {count} layers");
         }
     }
 });

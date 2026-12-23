@@ -9,9 +9,9 @@ use emuella_j2k_codestream::general_encode::{self as encoder, GeneralEncodeError
 pub use emuella_j2k_codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeTileParts,
-    GeneralEncodeTileProgression, GeneralEncodeVolume,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRequirements,
+    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume,
 };
 pub use emuella_j2k_codestream::transform::{IrreversibleQuantizationStep, TransformError};
 

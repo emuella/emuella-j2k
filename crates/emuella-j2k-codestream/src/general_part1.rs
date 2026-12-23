@@ -489,12 +489,14 @@ pub struct GeneralPart1Control<'a> {
     /// independent and each is computed exactly as on one thread, so the
     /// output does not depend on this value. A thread the operating system
     /// refuses lowers the parallelism rather than failing the decode.
-    /// Only as many tiles decode at once as keep the sum of their
+    /// Only as many tiles decode at once as keep both the sum of their
     /// coefficient planes within
-    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]; a thread sharing a
-    /// tile's work adds only one
-    /// code-block's scratch or two synthesis lines, so threads do not raise
-    /// the decode's memory bound.
+    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`] and the state of their
+    /// packets within the 2 GiB that bound it for one tile, so threads raise
+    /// neither bound. A decode of small tiles does hold more on more threads:
+    /// the planes and packet state of each tile decoded at once. A thread
+    /// sharing a tile's work adds only one code-block's scratch or two
+    /// synthesis lines.
     pub threads: usize,
     /// Where the decode takes its coefficient planes and code-block and
     /// synthesis scratch from, and returns them to for the next decode: for
@@ -3145,9 +3147,11 @@ impl TileDecode<'_> {
     /// Each worker holds one tile's working set at a time, and
     /// [`Self::worker_limit`] holds the whole coefficient planes of the tiles
     /// decoded at once to [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]; a
-    /// tile that holds bands instead holds no more than them. A tile whose
-    /// whole planes exceed the bound is decoded with no other, and holds the
-    /// bands of one component's window at a time, within
+    /// tile that holds bands instead holds no more than them. It holds the
+    /// state of their packets, which each tile keeps while they are parsed,
+    /// to the bound of one tile, `packet_state::MAX_PACKET_STATE_BYTES`. A
+    /// tile whose whole planes exceed the bound is decoded with no other, and
+    /// holds the bands of one component's window at a time, within
     /// [`MAX_GENERAL_PART1_WINDOW_SAMPLES`]. Beyond that a tile worker adds
     /// only its packet scope, its code-block scratch and the storage of at
     /// most one windowed synthesis, which
@@ -3173,14 +3177,14 @@ impl TileDecode<'_> {
         threads: &Threads,
         mut stitch: impl FnMut(GeneralPart1Tile, TileSamples) -> Result<()> + Send,
     ) -> Result<()> {
+        let scope = CodestreamPacketScope::new(self.input, self.codestream, None);
         #[cfg(feature = "std")]
         if tiles.len() > 1 {
-            let workers = threads.acquire(self.worker_limit(tiles)? - 1);
+            let workers = threads.acquire(self.worker_limit(&scope, threads, tiles)? - 1);
             if workers > 0 {
-                return self.run_threaded(tiles, threads, workers, stitch);
+                return self.run_threaded(&scope, tiles, threads, workers, stitch);
             }
         }
-        let scope = CodestreamPacketScope::new(self.input, self.codestream, None);
         for tile in tiles {
             self.stop.check()?;
             stitch(*tile, self.tile(&scope, threads, *tile)?)?;
@@ -3190,9 +3194,42 @@ impl TileDecode<'_> {
 
     /// The most of `tiles`, at least one, to decode at once, so that the
     /// whole coefficient planes held at once stay within
-    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`].
+    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`] and the state of their
+    /// packets within `packet_state::MAX_PACKET_STATE_BYTES`. A tile whose
+    /// plan a source has kept parses no packets, but counts all the same.
+    /// Packet state is counted only where `threads` has a thread for another
+    /// tile.
     #[cfg(feature = "std")]
-    fn worker_limit(&self, tiles: &[GeneralPart1Tile]) -> Result<usize> {
+    fn worker_limit(
+        &self,
+        scope: &CodestreamPacketScope<'_>,
+        threads: &Threads,
+        tiles: &[GeneralPart1Tile],
+    ) -> Result<usize> {
+        let limit = self.plane_worker_limit(tiles)?;
+        if limit == 1 || !threads.any_spare() {
+            return Ok(limit);
+        }
+        let siz = &self.codestream.siz;
+        Ok(limit.min(super::packet_state::tile_workers(
+            siz,
+            tiles.iter().map(|tile| tile.rect),
+            |tile| {
+                // A decode told to stop counts no further, and stops at its
+                // first tile.
+                self.stop.check()?;
+                let state = &scope.effective_headers()?.state;
+                Ok((
+                    tile_component_styles(state, siz.component_count(), tile.tile_index)?,
+                    TileDecompositions::new(state.decompositions.as_ref(), tile.tile_index),
+                ))
+            },
+        )))
+    }
+
+    /// The part of [`Self::worker_limit`] that the coefficient planes set.
+    #[cfg(feature = "std")]
+    fn plane_worker_limit(&self, tiles: &[GeneralPart1Tile]) -> Result<usize> {
         let (mut total, mut largest) = (0_u64, 1_u64);
         for tile in tiles {
             let samples = weighted_decode_samples(
@@ -3234,11 +3271,12 @@ impl TileDecode<'_> {
             .clamp(1, tiles.len()))
     }
 
-    /// Decode `tiles` on the calling thread and `workers` tile workers,
-    /// already taken from `threads`.
+    /// Decode `tiles` on the calling thread, which uses `scope`, and
+    /// `workers` tile workers, already taken from `threads`.
     #[cfg(feature = "std")]
     fn run_threaded(
         self,
+        scope: &CodestreamPacketScope<'_>,
         tiles: &[GeneralPart1Tile],
         threads: &Threads,
         workers: usize,
@@ -3254,8 +3292,7 @@ impl TileDecode<'_> {
         let next = AtomicUsize::new(0);
         let earliest_failure = AtomicUsize::new(usize::MAX);
         let failure = Mutex::new(None::<(usize, CodestreamError)>);
-        let work = || {
-            let scope = CodestreamPacketScope::new(self.input, self.codestream, None);
+        let work = |packets: &CodestreamPacketScope<'_>| {
             loop {
                 let position = next.fetch_add(1, Ordering::SeqCst);
                 if position >= tiles.len() || position > earliest_failure.load(Ordering::SeqCst) {
@@ -3265,7 +3302,7 @@ impl TileDecode<'_> {
                 let result = self
                     .stop
                     .check()
-                    .and_then(|()| self.tile(&scope, threads, tile))
+                    .and_then(|()| self.tile(packets, threads, tile))
                     .and_then(|samples| {
                         (stitch.lock().unwrap_or_else(PoisonError::into_inner))(tile, samples)
                     });
@@ -3281,7 +3318,14 @@ impl TileDecode<'_> {
                 }
             }
         };
-        std::thread::scope(|scope| {
+        let work_alone = || {
+            work(&CodestreamPacketScope::new(
+                self.input,
+                self.codestream,
+                None,
+            ))
+        };
+        std::thread::scope(|threads_scope| {
             // The calling thread is one of the workers. A thread the
             // operating system refuses only lowers the parallelism: no
             // further thread is requested and the workers already running,
@@ -3289,12 +3333,12 @@ impl TileDecode<'_> {
             // no tile left returns its thread at once, so that the workers
             // still decoding may share their tiles' work on it.
             for started in 0..workers {
-                if !threads.spawn_returning(scope, work) {
+                if !threads.spawn_returning(threads_scope, work_alone) {
                     threads.release(workers - started);
                     break;
                 }
             }
-            work();
+            work(scope);
         });
         match failure.into_inner().unwrap_or_else(PoisonError::into_inner) {
             Some((_, error)) => Err(error),
@@ -10793,28 +10837,75 @@ mod tests {
             (32_768, &[(8, false)][..], 1),
         ] {
             let bytes = large_headers(tile, 2, formats);
-            let parsed = parse(&bytes).unwrap();
-            let admission = plan_general_part1_codestream(&bytes, &parsed).unwrap();
             let selected = (0..formats.len() as u16).collect::<Vec<_>>();
-            let request = GeneralPart1Request::default();
-            let limit = TileDecode {
-                input: &bytes,
-                codestream: &parsed,
-                payloads: TilePayloads::Input,
-                transforms: None,
-                points: None,
-                offsets: None,
-                quantisers: None,
-                selections: &Selections::default(),
-                stop: &Stop::new(None),
-                selected: &selected,
-                request,
-                region: parsed.siz.image_reference_rect().unwrap(),
-                reuse: TileReuse::default(),
-            }
-            .worker_limit(&admission.tiles)
-            .unwrap();
+            let limit = worker_limit(&bytes, &selected, GeneralPart1Request::default(), 4);
             assert_eq!(limit, expected, "{tile} {formats:?}");
+        }
+    }
+
+    /// The most of a codestream's tiles that decode at once for `request` on
+    /// `threads` threads.
+    fn worker_limit(
+        bytes: &[u8],
+        selected: &[u16],
+        request: GeneralPart1Request<'_>,
+        threads: usize,
+    ) -> usize {
+        let source = crate::GeneralPart1Source::open(
+            crate::source::SliceSource::new(bytes),
+            crate::Part1SourceIndexLimits::default(),
+        )
+        .unwrap();
+        let (bytes, parsed) = (source.header_bytes(), source.codestream());
+        TileDecode {
+            input: bytes,
+            codestream: parsed,
+            payloads: TilePayloads::Input,
+            transforms: None,
+            points: None,
+            offsets: None,
+            quantisers: None,
+            selections: &Selections::default(),
+            stop: &Stop::new(None),
+            selected,
+            request,
+            region: parsed.siz.image_reference_rect().unwrap(),
+            reuse: TileReuse::default(),
+        }
+        .worker_limit(
+            &CodestreamPacketScope::new(bytes, parsed, None),
+            &Threads::new(threads),
+            &source.admission().tiles,
+        )
+        .unwrap()
+    }
+
+    /// The packet state of the tiles decoded at once also limits them. It
+    /// covers every component of a tile, whatever the request selects and
+    /// however small its planes are.
+    #[test]
+    fn packet_state_lowers_the_tile_workers() {
+        let request = GeneralPart1Request {
+            discard_levels: 1,
+            ..GeneralPart1Request::default()
+        };
+        for (blocks, components, expected) in [(6, 1, 4), (6, 12, 4), (2, 1, 4), (2, 12, 1)] {
+            let mut bytes = large_headers(8192, 2, &vec![(8, false); components]);
+            let cod = first_marker(&bytes, 0xff52);
+            bytes[cod + 10..cod + 12].fill(blocks - 2);
+            assert_eq!(
+                worker_limit(&bytes, &[0], request, 4),
+                expected,
+                "{blocks} {components}"
+            );
+            // One thread decodes one tile at a time without a limit.
+            assert_eq!(worker_limit(&bytes, &[0], request, 1), 4);
+        }
+        // With the sub-bands of Part 1 the last tiles would take a sixteenth,
+        // and decode at once.
+        for (components, expected) in [(100, 4), (2000, 2), (4000, 1)] {
+            let bytes = crate::part2::decomposition::tests::empty_tiles(4, components, false);
+            assert_eq!(worker_limit(&bytes, &[0], request, 4), expected);
         }
     }
 

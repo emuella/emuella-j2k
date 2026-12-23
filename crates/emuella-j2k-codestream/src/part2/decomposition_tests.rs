@@ -959,6 +959,123 @@ fn sub_bands_are_counted_against_one_bound() {
     assert!(fits > 1 << 14, "one structure for every component");
 }
 
+/// `tiles` tiles of `components` components without a coded sample. Every
+/// component of a tile has one sample or none, and 1,537 sub-bands in 32
+/// levels.
+pub(crate) fn empty_tiles(tiles: u8, components: u16, ht: bool) -> Vec<u8> {
+    let style = |index| {
+        let mut style = cod(0, 0, 0, index, 1);
+        style[8] = if ht { 0x40 } else { 0 };
+        style
+    };
+    let mut headers = Headers::new(if ht { 0xc020 } else { 0x8020 });
+    headers.components = vec![7; usize::from(components)];
+    if ht {
+        headers = headers.main(0xff50, [0, 2, 0, 0, 0x08, 9]);
+    }
+    let (dfs, ads) = (dfs(1, &[1; 32]), ads(3, &[3], &[]));
+    let mut bytes = headers
+        .main(COD, style(0x81))
+        .main(fixture::QCD, join(&[0x40], &[72; 1537]))
+        .main(dfs.0, dfs.1)
+        .main(ads.0, ads.1)
+        .tile(COD, style(0x83))
+        .bytes();
+    // A column of tiles of one sample in place of the image.
+    let siz = 2;
+    for (at, value) in [(6, 1), (10, u32::from(tiles)), (22, 1), (26, 1)] {
+        bytes[siz + at..siz + at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    let sot = bytes
+        .windows(4)
+        .position(|marker| marker == [0xff, 0x90, 0, 10])
+        .unwrap();
+    // Every resolution level of the first tile has one packet.
+    let mut tile_part = bytes[sot..bytes.len() - 3].to_vec();
+    tile_part.extend(vec![0; 33 * usize::from(components)]);
+    let length = tile_part.len() as u32;
+    tile_part[6..10].copy_from_slice(&length.to_be_bytes());
+    bytes.truncate(sot);
+    for tile in 0..tiles {
+        tile_part[5] = tile;
+        bytes.extend(&tile_part);
+    }
+    bytes.extend([0xff, 0xd9]);
+    bytes
+}
+
+/// The bound on a tile's packet state covers every sub-band: a tile that it
+/// refuses would be within it with the sub-bands of Part 1.
+#[test]
+fn packet_state_is_bounded_by_the_sub_bands_of_the_structure() {
+    let request = GeneralPart1Request {
+        components: Some(&[1]),
+        ..GeneralPart1Request::default()
+    };
+    for ht in [false, true] {
+        for threads in [1, 2] {
+            let decode =
+                |components| decode_request(&empty_tiles(1, components, ht), request, threads);
+            assert_eq!(decode(2).unwrap(), [[128]]);
+            let refusal = decode(1 << 13).unwrap_err();
+            assert!(
+                matches!(
+                    refusal,
+                    CodestreamError::Unsupported { message, .. }
+                        if message == "a tile's packet state is bounded to 2 GiB"
+                ),
+                "{refusal:?}"
+            );
+        }
+    }
+}
+
+/// The walks that classify an HTJ2K codestream do not enter one with an
+/// arbitrary decomposition, whether a tile uses it or only the main header
+/// describes it, so its sub-bands cost them nothing.
+#[test]
+fn classification_leaves_the_packets_to_the_decode() {
+    let mut style = cod(0, 0, 0, 0x81, 1);
+    style[8] = 0x40;
+    let main = Headers::new(0xc020)
+        .main(0xff50, [0, 2, 0, 0, 0, 9])
+        .main(COD, style)
+        .main(DFS_CODE, dfs(1, &[1, 1]).1)
+        .main(fixture::QCD, join(&[0x40], &[72; 7]));
+    for input in [main.bytes(), empty_tiles(1, 1 << 13, true)] {
+        let source = open(&input).unwrap();
+        let parsed = source.codestream();
+        crate::validate_part15_packet_signalling(&input, parsed).unwrap();
+        assert!(!crate::is_htj2k_native_component_grid_profile(
+            &input, parsed
+        ));
+        let (construct, _) =
+            crate::htj2k_lossless_profile_unsupported_construct(&input, parsed).unwrap();
+        assert_eq!(construct, crate::UnsupportedConstruct::Part2Capabilities);
+    }
+
+    // Packets with two HT sets, where Ccap^15 allows one. The walk finds them
+    // until a DFS segment joins them, and the decode finds them then too.
+    let mut input = crate::encode_htj2k_two_layer_multiple_set_test_fixture(true).unwrap();
+    let parsed = crate::parse(&input).unwrap();
+    assert!(crate::validate_part15_packet_signalling(&input, &parsed).is_err());
+    input[6..8].copy_from_slice(&0xc020_u16.to_be_bytes());
+    let qcd = input.windows(2).position(|two| two == [0xff, 0x5c]);
+    input.splice(
+        qcd.unwrap()..qcd.unwrap(),
+        [0xff, 0x72, 0, 5, 1, 1, 0b0100_0000],
+    );
+    let source = open(&input).unwrap();
+    crate::validate_part15_packet_signalling(&input, source.codestream()).unwrap();
+    assert!(matches!(
+        decode_request(&input, GeneralPart1Request::default(), 1),
+        Err(CodestreamError::InvalidMarker {
+            marker: Some(crate::Marker::Cap),
+            ..
+        })
+    ));
+}
+
 /// Altered headers and packets decode or fail, within the time of a test.
 #[test]
 fn altered_codestreams_do_not_panic() {

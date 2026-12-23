@@ -42,17 +42,18 @@ mod restricted_icc;
 pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_icc::RenderingIntent as IccRenderingIntent;
 pub use file_writer::{
-    FileColor, FileFormat, FileImageHeader, FileWriteOptions, encode_general_file,
+    FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
+    FileFormat, FileImageHeader, FilePalette, FileWriteOptions, encode_general_file,
     encode_general_file_into, wrap_codestream, wrap_codestream_into,
 };
 pub use general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeTileParts,
-    GeneralEncodeTileProgression, GeneralEncodeVolume, IrreversibleQuantizationStep,
-    TransformError, encode_general, encode_general_into, encode_general_with,
-    general_encode_components, general_encode_requirements,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRequirements,
+    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume,
+    IrreversibleQuantizationStep, TransformError, encode_general, encode_general_into,
+    encode_general_with, general_encode_components, general_encode_requirements,
 };
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 
@@ -6730,6 +6731,21 @@ pub struct ResolutionInfo {
     pub default_display: Option<GridResolution>,
 }
 
+impl ResolutionInfo {
+    /// Describe the grid resolutions of a file to be written, which needs at
+    /// least one.
+    #[must_use]
+    pub const fn new(
+        capture: Option<GridResolution>,
+        default_display: Option<GridResolution>,
+    ) -> Self {
+        Self {
+            capture,
+            default_display,
+        }
+    }
+}
+
 /// A grid resolution as stored, in reference grid points per metre:
 /// vertically `vertical_numerator / vertical_denominator *
 /// 10^vertical_exponent`, and horizontally likewise (ISO/IEC 15444-1
@@ -6746,6 +6762,20 @@ pub struct GridResolution {
 }
 
 impl GridResolution {
+    /// Describe a grid resolution in reference grid points per metre. Each
+    /// direction is a numerator, a denominator and a power of ten.
+    #[must_use]
+    pub const fn new(vertical: (u16, u16, i8), horizontal: (u16, u16, i8)) -> Self {
+        Self {
+            vertical_numerator: vertical.0,
+            vertical_denominator: vertical.1,
+            horizontal_numerator: horizontal.0,
+            horizontal_denominator: horizontal.1,
+            vertical_exponent: vertical.2,
+            horizontal_exponent: horizontal.2,
+        }
+    }
+
     fn from_container(grid: container::GridResolution) -> Self {
         Self {
             vertical_numerator: grid.vertical_numerator,
@@ -6904,10 +6934,11 @@ pub struct DecodeLimits {
     /// does, should set a budget. A thread the operating
     /// system refuses lowers the parallelism rather than failing the decode.
     /// Threaded output equals serial output bit for bit, and a failing
-    /// threaded decode reports the error the serial decode reports. Threads
-    /// do not raise the decode's memory bound: concurrent workers hold the
-    /// working sets of distinct needed tiles, whose sum the general path
-    /// bounds for every request before decoding, and a thread sharing a
+    /// threaded decode reports the error the serial decode reports. Tiles
+    /// decoded at once each hold their working set, so more threads may hold
+    /// more memory, but no number of them raises the bounds on it: only as
+    /// many tiles decode at once as keep their coefficient planes and their
+    /// packet state within the general path's bounds, and a thread sharing a
     /// tile's work adds only one code-block's scratch or two synthesis lines.
     /// A column pass shared among threads adds references to its level's
     /// rows, at most a sixteenth of that level's bytes. Builds without the

@@ -100,10 +100,15 @@ A few bytes can describe 1,537 sub-bands and give them to each of many
 tile-components. The headers are therefore resolved without listing them: the
 strings are kept once, and a bound of 32 Mi applies to the sub-bands that the
 headers of one codestream count. The sub-bands are listed when a tile is
-decoded, once for each structure among its components. They count towards the
-bound on the packet state of a tile
-([general decoding limits](general-part1-decode.md#limits)) and towards the
-storage of resolved plans.
+decoded, once for each structure among its components. Every sub-band counts
+towards the 2 GiB that bound the packet state of a tile, and of the tiles
+decoded at once ([general decoding limits](general-part1-decode.md#limits)),
+and towards the storage of resolved plans.
+
+`inspect` does not check the packets of an HTJ2K codestream that holds a DFS or
+ADS marker segment against its Ccap^15, so it can report such a codestream as
+supported although its packets contradict it. The decode of a tile checks that
+tile's packets, and refuses the contradiction as invalid.
 
 These tile-components take a separate synthesis. It covers the whole
 tile-component, checks 5-3 arithmetic for overflow, and handles levels that
@@ -114,10 +119,8 @@ and are not a performance contract.
 
 | Codestream | Result |
 |---|---|
-| 1.7 KB, one 4096 × 4096 component without data, 32 levels of 48 sub-bands | Decoded in 0.6 to 0.9 s on one thread |
-| 0.6 MB, 16,384 components of one sample, 1,537 sub-bands each, empty packets | Inspected in 0.6 s and decoded in 2.2 s, with a peak of 353 MB |
-| 0.7 MB, 1,000 tiles of 20 such components, without packets for them | Headers accepted within the bound; rejected in 1.1 s |
-| 0.8 MB, 1,000 tiles of 22 such components | Refused at the bound in 0.4 s |
+| 1.7 KB, one 4096 × 4096 component without data, 32 levels of 48 sub-bands | Decoded in 0.6 to 1.1 s on one thread |
+| Headers of up to 0.8 MB that give as many sub-bands to many components, in one tile or many, below and above the bounds | Decoded or refused in less than 2 s on 1 or 8 threads, holding at most 115 MB |
 
 A 2048 × 2048 image with busy samples took 2 to 4% longer than under Part 1
 with the 5-3 transform when a DFS marker segment described the same sub-bands,

@@ -483,6 +483,17 @@ pub(crate) fn is_kernel_segment(marker: Marker) -> bool {
     marker == segments::ATK
 }
 
+/// Whether `codestream` signals Part 2 and holds a DFS or ADS marker segment,
+/// so that its sub-bands may differ from those of Part 1. Only the path that
+/// decodes such a codestream knows its packets.
+pub(crate) fn may_use_decompositions(codestream: &crate::Codestream) -> bool {
+    codestream.siz.capabilities & PART2_RSIZ_BIT != 0
+        && codestream
+            .markers
+            .iter()
+            .any(|segment| is_decomposition_segment(segment.marker))
+}
+
 /// Whether COD may select the component transforms of Table A.8, which it can
 /// only when Rsiz declares them.
 pub(crate) fn declares_component_transforms(rsiz: u16) -> bool {
