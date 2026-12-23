@@ -41,6 +41,13 @@ tracks, their timing, and where each frame's codestreams are. It shares the
 JP2 Header box reader with JP2 and JPH files and decodes nothing. The core
 crate and the facade do not use it yet.
 
+Its `jpx` module reads the structure of [JPX files](jpx.md) in the same way:
+their codestreams, headers, defaults, reader requirements and metadata. The core
+crate maps its errors, and the facade offers it as `read_jpx` and
+`read_jpx_codestream`. The entry points for raw codestreams decode what these
+give. One function in the module refuses the codestreams of files that break a
+rule of the text.
+
 The experimental [`emuella-j2k-capi`](c-abi-safety-contract.md) adapter sits
 above the safe public facade in a separate crate. It contains the
 foreign-language unsafe boundary. Over positioned raw codestreams it offers

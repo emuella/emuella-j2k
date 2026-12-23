@@ -20,6 +20,7 @@
 //! | Choose the structure of a raw Part 1 or HTJ2K codestream | [`encode_general`], [`encode_general_with`], [`encode_general_into`], [`general_encode_components`], [`general_encode_requirements`] | [`GeneralEncodeImage`], [`GeneralEncodeOptions`], [`GeneralEncodeMarkers`], [`GeneralEncodeControl`] |
 //! | Write a JP2 or JPH file, with its colour, channels, palette, resolution and metadata, round a codestream or an image | [`wrap_codestream`], [`wrap_codestream_into`], [`encode_general_file`], [`encode_general_file_into`] | [`FileWriteOptions`], [`FileFormat`], [`FileColor`], [`FilePalette`], [`FileChannelDefinition`], [`ResolutionInfo`], [`FileMetadata`], [`FileImageHeader`] |
 //! | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file | [`read_file_metadata`] | [`FileMetadataBox`], [`FileMetadata`], [`FileMetadataLimits`] |
+//! | Describe a JPX file, and take any of its codestreams to decode | [`read_jpx`], [`read_jpx_codestream`] | [`JpxFile`], [`JpxLimits`], [`JpxRule`] |
 //!
 //! [`DecodeMode::Components`] preserves native sample meaning; rendered output
 //! has separate colour, mapping and alpha admission. Inspection success and
@@ -134,6 +135,16 @@ pub use emuella_j2k_core::{
     FileFormat, FileImageHeader, FileMetadata, FileMetadataBox, FileMetadataLimits,
     FileMetadataPlace, FilePalette, FileWriteOptions, encode_general_file,
     encode_general_file_into, read_file_metadata, wrap_codestream, wrap_codestream_into,
+};
+
+// JPX files.
+pub use emuella_j2k_core::{
+    JpxChannelDefinition, JpxChannelFormat, JpxChannelSource, JpxCodestream, JpxCodestreamHeader,
+    JpxColorMethod, JpxColorSpecification, JpxDeparture, JpxEntity, JpxFile, JpxFragment,
+    JpxGridResolution, JpxImageHeader, JpxLayerHeader, JpxLimits, JpxMetadata, JpxMetadataBox,
+    JpxMetadataPlace, JpxOpacity, JpxPalette, JpxPixelFormat, JpxRegisteredCodestream,
+    JpxRegistration, JpxRequirement, JpxRequirements, JpxResolution, JpxRule, JpxSampleFormat,
+    JpxVendorRequirement, read_jpx, read_jpx_codestream,
 };
 
 // Resource-bounded lossless encode.

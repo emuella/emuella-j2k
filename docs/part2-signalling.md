@@ -49,8 +49,9 @@ every decode route.
 | Reserved capabilities | Table A.2 (page 27) | Rsiz bits 12 and 13 | Nothing: the text gives them no meaning |
 
 Two limits hold for every extension. JP2 and JPH files that hold a codestream
-using one are refused, since they declare Part 1 or Part 15 codestreams, and JPX
-files are not parsed. The encoder writes no Part 2 codestream.
+using one are refused, since they declare Part 1 or Part 15 codestreams. A
+[JPX file](jpx.md) may hold one, and a caller takes its codestreams one by one
+to decode. The encoder writes no Part 2 codestream.
 
 ## What callers see
 

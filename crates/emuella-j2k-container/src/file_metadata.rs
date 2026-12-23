@@ -283,7 +283,7 @@ fn parse_uuid_list<'a>(input: &'a [u8], record: &BoxRecord) -> crate::Result<&'a
 }
 
 /// Read `VERS`, `FLAG` and `LOC` (I.7.3.2, PDF page 183).
-fn parse_url<'a>(input: &'a [u8], record: &BoxRecord) -> crate::Result<&'a str> {
+pub(crate) fn parse_url<'a>(input: &'a [u8], record: &BoxRecord) -> crate::Result<&'a str> {
     let contents = checked_slice(input, record.data_offset, record.data_len)?;
     if contents.len() < 4 || read_u32(input, record.data_offset)? != URL_VERSION_AND_FLAGS {
         return Err(invalid_box(

@@ -22,6 +22,9 @@ when deciding whether a particular input and output request is covered.
 
 - Inspect raw J2K and HTJ2K codestreams or JP2 and JPH containers, including
   metadata and a decode-support classification.
+- Describe the structure of a
+  [JPX file](https://github.com/emuella/emuella-j2k/blob/main/docs/jpx.md), and
+  decode any one of its codestreams. Its compositing layers are not rendered.
 - Decode selected classic Part 1 and HTJ2K (HTONLY and HTMIX) profiles as
   rendered pixels or native components, according to the input and request.
   For enumerated greyscale, sRGB and sYCC JP2 and JPH files, palettes,
