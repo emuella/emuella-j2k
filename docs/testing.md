@@ -176,8 +176,8 @@ only that the codec can parse and report the selected structures; it neither
 decodes nor compares pixels and is not decoded-pixel qualification evidence.
 The Annex H cohort holds codestreams that use Part 2 extensions: inspection
 accepts them ([Part 2 signalling](part2-signalling.md)). Decoding admits the
-multiple component transforms
-([Part 2 component transforms](part2-component-transforms.md)).
+[component transforms](part2-component-transforms.md) and the
+[point transforms](part2-point-transforms.md).
 
 ### Annex H measurements
 
@@ -198,39 +198,39 @@ makes the checks of the inspection runner above, and refuses a table that sets
 a limit or is not marked as measured only. The codec's `measure-pgx` command
 then decodes a case once, with every component, and compares component `i` with
 reference `i`, which must agree in size, precision and signedness; the runner
-holds both to the values that the case declares. The report
+holds both to the values that the case declares. Annex H does not say which
+reference belongs to which component, so the report repeats how the catalogue
+ordered those of a case. It also
 gives the peak absolute and the mean-squared error of each component. A case
 that the codec refuses as unsupported is reported as `refused`; only a failed
 decode or comparison fails the run. An error measured this way must not become
 a limit: a limit needs a derivation of its own, fixed before any result is
 consulted.
 
-At codec revision `b20ad25` (pull request #285) and catalogue revision `86f6c98` the runner measured
-the component-transform cases as follows. No result is a pass.
+At codec revision `9264a61` (pull request #288) and catalogue revision `eb68396`
+the runner measured every case as follows. No result is a pass.
 
-| Case | Components | Peak absolute error | Mean-squared error |
-|---|---|---|---|
-| `mct1` | 60 | 1 for component 0; 111 to 255 for the others | 0.468 for component 0; 62.7 to 9,976 for the others |
-| `mct2` | 180 | 1 for components 0 to 2; 107 to 255 for the others | 0.412 to 0.460 for components 0 to 2; 37.2 to 11,212 for the others |
-| `mct3o` | 3 | 1 | 0.066 to 0.158 |
+| Case | Components | Reference order | Peak absolute error | Mean-squared error |
+|---|---|---|---|---|
+| `mct1` | 60 | Inferred from decoded samples, by component | 1 | 0.456 to 0.483 |
+| `mct2` | 180 | Inferred from decoded samples, by group of three components | 1 | 0.409 to 0.484 |
+| `mct3o` | 3 | File number | 1 | 0.066 to 0.158 |
+| `nlt1` | 3 | File number | 2 | 0.456 to 0.527 |
 
-The large errors come from the pairing. The catalogue pairs component `i` with
-the reference that has `i` in its name, but the numbers of the `mct1` and `mct2`
-references are not component numbers. Measured against every reference, each
-component of `mct1` is closest to a different one, with a mean-squared error below
-0.49, and those are the references in the order of their file names: 0, 10 to 19, 1, 20 to 29, 2, and so on. In `mct2` the
-same order holds for the 60 groups of three consecutive components. With the
-references given to `measure-pgx` in that order, every component has a peak error
-of 1:
+Each figure is the range over the components of a case; the peak errors are the
+same for all of them.
 
-| Case | Mean-squared error in file-name order |
-|---|---|
-| `mct1` | 0.456 to 0.483 |
-| `mct2` | 0.409 to 0.484 |
+The catalogue orders the `mct1` and `mct2` references as a sort of their file
+names that ignores punctuation does: 0, 10 to 19, 1, 20 to 29, 2, and so on, for
+the components of `mct1` and for the groups of three components of `mct2`. Annex H
+does not state this order. It was inferred from the samples that this decoder
+gives for `mct1` and then tried on `mct2`. Those two cases therefore cannot show
+that the components are in the right order. They show that each component is close to a reference of its own.
+`mct3o` and `nlt1` had their file-number order before they were decoded.
 
-This order was inferred from the samples of `mct1` and then tried on `mct2`;
-Annex H does not state it. The correction belongs to the catalogue, so the
-runner keeps the pairing that the catalogue declares.
+`nlt1` exercises a gamma curve after the Part 1 component transform. The other
+curves of [Part 2 point transforms](part2-point-transforms.md) have no case in
+Annex H.
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must
@@ -948,6 +948,12 @@ P7 increment 4 repinned the lock to suite revision 26 (catalogue
 revision only adds the [Annex H table](#annex-h-measurements). The inspection
 run, all four derived sets, the records above for both decoder families and the
 rendered comparisons give the counts of revision 25.
+
+P7 increment 5 repinned the lock to suite revision 27 (catalogue
+`eb683963cd35dc0ade1a1a9bc865d68cc41632cd`; the pack is unchanged). That
+revision only orders the references of the Annex H table anew and records the
+order of each case. The inspection run, all four derived sets and the rendered
+comparisons give the same counts again.
 
 ### Mapped JP2 presentation
 

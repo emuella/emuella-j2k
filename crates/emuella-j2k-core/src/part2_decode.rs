@@ -1,34 +1,37 @@
 //! Decoding of raw codestreams that use the multiple component
-//! transformations of ISO/IEC 15444-2:2021 Annex J.
+//! transformations or the non-linear point transformations of ISO/IEC
+//! 15444-2:2021 Annexes J and K.
 //!
 //! The Part 1 parse that the other routes start with refuses every Part 2
 //! extension by name. Only the general source path resolves these
 //! transformations, so each entry point asks [`open`] first and hands such a
-//! codestream to it. See `docs/part2-component-transforms.md`.
+//! codestream to it. See `docs/part2-component-transforms.md` and
+//! `docs/part2-point-transforms.md`.
 
 use super::*;
 use crate::codestream::part2::{self, Part2Extension};
 
-/// Bits 15 and 8 of Rsiz: a Part 2 codestream that declares multiple
-/// component transformations (Table A.2).
-const RSIZ: u16 = 0x8100;
+/// Bits 8 and 9 of Rsiz, which beside bit 15 declare multiple component
+/// transformations and non-linear point transformations (Table A.2).
+const TRANSFORMS: u16 = 0x0300;
 
-/// Whether SIZ declares multiple component transformations.
-pub(super) fn declares(siz: &codestream::SizMarker) -> bool {
-    siz.capabilities & RSIZ == RSIZ
+/// Whether the capabilities `rsiz` declare a transformation that this module
+/// decodes.
+pub(super) fn declares(rsiz: u16) -> bool {
+    rsiz & 0x8000 != 0 && rsiz & TRANSFORMS != 0
 }
 
-/// A codestream with multiple component transformations, open for decoding.
+/// A codestream with component or point transformations, open for decoding.
 pub(super) struct Part2Decoder<'a>(pub(super) codestream::GeneralPart1Source<SliceSource<'a>>);
 
-/// Open `input` when it is a raw codestream whose only Part 2 extension is
-/// multiple component transformations, and otherwise return `None`, which
-/// leaves it to the established routes and their refusals. Without the two
-/// bits of Rsiz this reads no further than SIZ.
+/// Open `input` when it is a raw codestream whose only Part 2 extensions are
+/// multiple component transformations and non-linear point transformations,
+/// and otherwise return `None`, which leaves it to the established routes and
+/// their refusals. Unless Rsiz declares one of them this reads no further
+/// than SIZ.
 pub(super) fn open(input: &[u8]) -> Result<Option<Part2Decoder<'_>>> {
     let declared = input.get(..8).is_some_and(|start| {
-        start[..4] == [0xff, 0x4f, 0xff, 0x51]
-            && u16::from_be_bytes([start[6], start[7]]) & RSIZ == RSIZ
+        start[..4] == [0xff, 0x4f, 0xff, 0x51] && declares(u16::from_be_bytes([start[6], start[7]]))
     });
     if !declared {
         return Ok(None);
@@ -44,10 +47,13 @@ pub(super) fn open_signalled<'a>(
     input: &'a [u8],
     signalling: &part2::Part2Signalling,
 ) -> Result<Option<Part2Decoder<'a>>> {
-    if !matches!(
-        signalling.uses.as_slice(),
-        [used] if used.extension == Part2Extension::MultipleComponentTransform
-    ) {
+    let decoded = |used: &part2::Part2Use| {
+        matches!(
+            used.extension,
+            Part2Extension::MultipleComponentTransform | Part2Extension::NonLinearPointTransform
+        )
+    };
+    if signalling.uses.is_empty() || !signalling.uses.iter().all(decoded) {
         return Ok(None);
     }
     codestream::GeneralPart1Source::open(SliceSource::new(input), Part1SourceIndexLimits::default())

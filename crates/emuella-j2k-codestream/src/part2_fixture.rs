@@ -367,6 +367,89 @@ pub fn with_selected_component_transforms(
     main: &[Segment],
     tiles: &[(u16, Vec<Segment>)],
 ) -> Vec<u8> {
+    let mut output = with_segments(bytes, 0x81, main, tiles);
+    let mut at = 2;
+    while output[at..at + 2] != COD.to_be_bytes() {
+        at += 2 + usize::from(u16::from_be_bytes([output[at + 2], output[at + 3]]));
+    }
+    output[at + 8] = selected;
+    output
+}
+
+/// Turn the Part 1 codestream `bytes`, or one with component transforms, into
+/// one that declares non-linear point transformations, and add the segments
+/// of `main` and `tiles` as [`with_component_transforms`] does.
+///
+/// # Panics
+///
+/// Panics as [`with_component_transforms`] does.
+#[must_use]
+pub fn with_point_transforms(
+    bytes: &[u8],
+    main: &[Segment],
+    tiles: &[(u16, Vec<Segment>)],
+) -> Vec<u8> {
+    with_segments(bytes, 0x82, main, tiles)
+}
+
+/// The transformation of an NLT marker segment (Table A.44).
+#[derive(Debug, Clone, Copy)]
+pub enum NonLinearity<'a> {
+    None,
+    /// E, S, T, A and B, each with 16 fraction bits.
+    Gamma([u32; 5]),
+    /// Dmin, Dmax, PTval and the table values.
+    LookUpTable(u32, u32, u8, &'a [u32]),
+    SignMagnitude,
+}
+
+/// An NLT segment for `component`, or for all components, whose output has
+/// `bits` bits and may be signed.
+#[must_use]
+pub fn nlt(
+    component: Option<u16>,
+    (bits, signed): (u8, bool),
+    transform: NonLinearity<'_>,
+) -> Segment {
+    let mut payload = component.unwrap_or(0xffff).to_be_bytes().to_vec();
+    payload.push((bits - 1) | (u8::from(signed) << 7));
+    match transform {
+        NonLinearity::None => payload.push(0),
+        NonLinearity::Gamma(parameters) => {
+            payload.push(1);
+            for parameter in parameters {
+                payload.extend(&parameter.to_be_bytes()[1..]);
+            }
+        }
+        NonLinearity::LookUpTable(minimum, maximum, precision, values) => {
+            payload.push(2);
+            payload.extend((values.len() as u16 - 1).to_be_bytes());
+            payload.extend(minimum.to_be_bytes());
+            payload.extend(maximum.to_be_bytes());
+            payload.push(precision);
+            let bytes = match precision {
+                ..=8 => 1,
+                9..=16 => 2,
+                _ => 4,
+            };
+            for value in values {
+                payload.extend(&value.to_be_bytes()[4 - bytes..]);
+            }
+        }
+        NonLinearity::SignMagnitude => payload.push(3),
+    }
+    (NLT, payload)
+}
+
+/// Set the bits of `capabilities` in the high byte of Rsiz and add `main` to
+/// the main header and each entry of `tiles` to the first tile-part header of
+/// its tile.
+fn with_segments(
+    bytes: &[u8],
+    capabilities: u8,
+    main: &[Segment],
+    tiles: &[(u16, Vec<Segment>)],
+) -> Vec<u8> {
     let word = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
     let mut output = bytes[..2].to_vec();
     let mut at = 2;
@@ -374,10 +457,8 @@ pub fn with_selected_component_transforms(
         let end = at + 2 + usize::from(word(at + 2));
         let start = output.len();
         output.extend(&bytes[at..end]);
-        match word(at) {
-            0xff51 => output[start + 4] |= 0x81,
-            COD => output[start + 8] = selected,
-            _ => {}
+        if word(at) == 0xff51 {
+            output[start + 4] |= capabilities;
         }
         at = end;
     }

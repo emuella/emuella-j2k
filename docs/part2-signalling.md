@@ -1,9 +1,10 @@
 # Part 2 signalling
 
-Status: headers are parsed and inspected. Raw codestreams whose only extension
-is a multiple component transform are decoded
-([Part 2 component transforms](part2-component-transforms.md)); every other
-extension is refused.
+Status: headers are parsed and inspected. Raw codestreams whose only extensions
+are multiple component transforms
+([Part 2 component transforms](part2-component-transforms.md)) and non-linear
+point transforms ([Part 2 point transforms](part2-point-transforms.md)) are
+decoded; every other extension is refused.
 
 A codestream that uses ISO/IEC 15444-2 sets bit 15 of Rsiz. The parser in
 `crates/emuella-j2k-codestream/src/part2.rs` then reads every header of the
@@ -25,7 +26,7 @@ and depths come from CBD and the main-header NLT when they apply
 components differ in depth or signedness.
 
 Decoding, partial decoding, source indexing and prepared requests refuse a
-codestream that uses any extension but component transforms, with
+codestream that uses any extension but component and point transforms, with
 `J2kError::Unsupported` and `UnsupportedFeature::MarkerSegment`. The detail names
 the first such extension in the order of `Part2Extension`. The refusal precedes any packet work and leaves caller storage unwritten.
 
@@ -56,7 +57,9 @@ anchors of Annex I.
 
 These checks concern signalling. Rules that need the transform itself belong to
 the decoder of each extension: the element counts of Annex J to the
-[component transforms](part2-component-transforms.md#refused-by-name), and the
+[component transforms](part2-component-transforms.md#refused-by-name), the
+tables and depths of Annex K to the
+[point transforms](part2-point-transforms.md#refused-by-name), and the
 precinct count of an arbitrary decomposition to a later one. So do these,
 which the parser does not check: the total byte count that an RLT index
 declares, the filter category of an ATK against the kernel that Rsiz declares,
@@ -101,11 +104,13 @@ segment and extended field, one stream for each extension on every decode route,
 truncation at every byte, wrong lengths, and byte mutation. The
 `codestream_marker_parser` fuzz target drives the same parser.
 
-The Layer 2 inspection journey reads `mct1.j2k`, `mct2.j2k` and `mct3o.j2k`
+The Layer 2 inspection journey reads `mct1.j2k`, `mct2.j2k`, `mct3o.j2k` and
+`nlt1.j2k`
 ([optional corpus verification](testing.md#optional-corpus-verification)).
 It proves that their headers parse, and nothing about their pixels. The
 evidence for decoding is with
-[Part 2 component transforms](part2-component-transforms.md#evidence).
+[Part 2 component transforms](part2-component-transforms.md#evidence) and
+[Part 2 point transforms](part2-point-transforms.md#evidence).
 
 ## References
 
