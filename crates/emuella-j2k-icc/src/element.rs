@@ -49,7 +49,12 @@ pub(crate) fn type_signature(element: &[u8]) -> Result<[u8; 4]> {
 }
 
 /// The one XYZNumber of an XYZType element (10.29) that holds a matrix column
-/// or the media white point, whose tristimulus values must be non-negative.
+/// or the media white point.
+///
+/// ICC.1:2010 10.29 requires tristimulus values to be non-negative. A matrix
+/// column may have negative ones all the same: ICC.1:2022 10.31 (PDF page 93)
+/// has no such rule, and its foreword (PDF page 4) says that PCSXYZ values can
+/// be negative.
 pub(crate) fn xyz_element(element: &[u8]) -> Result<[f64; 3]> {
     if type_signature(element)? != *b"XYZ " {
         return Err(malformed(
@@ -62,9 +67,6 @@ pub(crate) fn xyz_element(element: &[u8]) -> Result<[f64; 3]> {
         return Err(malformed(
             "a matrix column or white point tag does not hold exactly one XYZNumber",
         ));
-    }
-    if value.iter().any(|component| *component < 0.0) {
-        return Err(malformed("an XYZType element holds a negative value"));
     }
     Ok(value)
 }

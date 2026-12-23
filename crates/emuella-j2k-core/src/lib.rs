@@ -29,12 +29,16 @@ use emuella_j2k_container as container;
 mod general_presentation;
 #[cfg(feature = "std")]
 mod ht_high_component;
+mod icc;
 mod jp2_presentation;
 mod native_planes;
 mod part1_component_zero;
 mod part2_decode;
 mod part2_inspection;
 mod restricted_icc;
+
+pub use emuella_j2k_icc::RenderingIntent as IccRenderingIntent;
+pub use icc::apply_icc_profile;
 
 #[cfg(test)]
 mod htj2k_encode_tests {
@@ -7019,6 +7023,19 @@ pub struct DecodeOptions {
     /// Caller resource budgets, checked before decode work begins. Shape
     /// discovery applies them too, so it agrees with execution.
     pub limits: DecodeLimits,
+    /// Render a JP2 or JPH file through an ICC profile that Part 1 does not
+    /// admit, with this rendering intent.
+    ///
+    /// Part 1 admits only the restricted ICC classes: grey and matrix RGB input
+    /// and display profiles with the XYZ profile connection space. `None`, the
+    /// default, leaves a file whose governing colour specification carries any
+    /// other profile [`J2kError::Unsupported`], and [`inspect`] always reports
+    /// it so. Any value also renders the other profiles that the
+    /// `emuella-j2k-icc` package converts, such as CMYK, L\*a\*b\* and
+    /// lookup-table RGB, as sRGB planes with any opacity after them. A file that
+    /// renders without this option renders the same with it, whatever the
+    /// intent. It has no effect on [`DecodeMode::Components`].
+    pub any_icc_profile: Option<IccRenderingIntent>,
 }
 
 impl DecodeOptions {
@@ -7066,6 +7083,13 @@ impl DecodeOptions {
         self.limits = limits;
         self
     }
+
+    /// Returns these options with `any_icc_profile` replaced.
+    #[must_use]
+    pub fn with_any_icc_profile(mut self, any_icc_profile: Option<IccRenderingIntent>) -> Self {
+        self.any_icc_profile = any_icc_profile;
+        self
+    }
 }
 
 impl Default for DecodeOptions {
@@ -7077,6 +7101,7 @@ impl Default for DecodeOptions {
             max_quality_layers: None,
             target_layout: ComponentLayout::Planar,
             limits: DecodeLimits::default(),
+            any_icc_profile: None,
         }
     }
 }
@@ -7569,7 +7594,8 @@ mod option_setter_tests {
             .with_max_quality_layers(Some(3))
             .with_target_layout(ComponentLayout::Interleaved)
             .with_allow_best_effort_backend_decode(true)
-            .with_limits(DecodeLimits::default().with_max_output_samples(11));
+            .with_limits(DecodeLimits::default().with_max_output_samples(11))
+            .with_any_icc_profile(Some(IccRenderingIntent::Saturation));
         assert_eq!(
             options,
             DecodeOptions {
@@ -7583,6 +7609,7 @@ mod option_setter_tests {
                     max_threads: 1,
                     threads_set: false,
                 },
+                any_icc_profile: Some(IccRenderingIntent::Saturation),
             }
         );
         assert_eq!(

@@ -109,7 +109,7 @@ impl<'a> Model<'a> {
         Self::without_lut(profile).map_err(|error| match error {
             Error::MissingTag { .. } if has_floating_point_transform(profile) => unsupported(
                 UnsupportedFeature::FloatingPointTransform,
-                "the profile's only transforms are its DToB0Tag to DToB3Tag",
+                "the profile has no transform for the intent apart from floating-point DToB tags",
             ),
             error => error,
         })
@@ -163,6 +163,9 @@ fn has_floating_point_transform(profile: &Profile<'_>) -> bool {
 /// The factors of Equations 4 to 6 (6.3.2.2).
 fn absolute_scale(profile: &Profile<'_>) -> Result<[f64; 3]> {
     let white = xyz_element(profile.required(b"wtpt")?)?;
+    if white.iter().any(|component| *component < 0.0) {
+        return Err(malformed("the media white point has a negative value"));
+    }
     if profile.header().class == DeviceClass::Display && !is_d50(white) {
         return Err(malformed(
             "a display profile's media white point is not the PCS illuminant",

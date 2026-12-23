@@ -1,5 +1,6 @@
 //! Curves, models and refusals, checked against values worked from the text
-//! of ICC.1:2010 with hand-built elements and profiles.
+//! of ICC.1:2010, and of ICC.1:2022 for parametric function type 4, with
+//! hand-built elements and profiles.
 
 use emuella_j2k_icc::{
     ColourSpace, Curve, DeviceClass, Error, Pcs, PcsColour, Profile, RenderingIntent, Signature,
@@ -59,8 +60,8 @@ fn sampled_curves_follow_their_entry_count() {
         (0x0200, 0.25, 0.0625),
         (0x0080, 0.25, 0.5),
         (0x0180, 0.25, 0.125),
-        (0x0100, 0.3, 0.3),
-        (0x0000, 0.3, 1.0),
+        (0x0300, 0.5, 0.125),
+        (0x0040, 0.0625, 0.5),
     ] {
         assert_close(curve(&curv(&[entry])).evaluate(x), expected);
     }
@@ -81,12 +82,12 @@ fn sampled_curves_follow_their_entry_count() {
     }
 }
 
-/// 10.16 and Table 65: both pieces of function types 0 to 3, at, above and
-/// below the threshold.
+/// 10.16 and Table 65, and ICC.1:2022 Table 68 for function type 4: both
+/// pieces of each function type, at, above and below the threshold.
 #[test]
 fn parametric_curves_follow_both_pieces() {
     type Case<'a> = (u16, &'a [f64], &'a [(f64, f64)]);
-    let cases: [Case; 5] = [
+    let cases: [Case; 8] = [
         (0, &[2.0], &[(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)]),
         // The threshold -b/a is 1/4.
         (
@@ -115,6 +116,30 @@ fn parametric_curves_follow_both_pieces() {
             3,
             &[1.0, 4.0, 0.0, -1.0, 0.25],
             &[(0.125, 0.0), (0.25, 1.0), (0.5, 1.0)],
+        ),
+        // Each piece has its own slope and offset: c = 1/4, e = 1/8, f = 1/16.
+        (
+            4,
+            &[2.0, 0.5, 0.25, 0.25, 0.5, 0.125, 0.0625],
+            &[(0.0, 0.0625), (0.25, 0.125), (0.5, 0.375), (1.0, 0.6875)],
+        ),
+        // Negative offsets, and both pieces outside the range.
+        (
+            4,
+            &[1.0, 2.0, 0.0, 2.0, 0.5, -0.5, -0.25],
+            &[
+                (0.0, 0.0),
+                (0.125, 0.0),
+                (0.25, 0.25),
+                (0.5, 0.5),
+                (1.0, 1.0),
+            ],
+        ),
+        // The threshold is above the domain, so only the lower piece applies.
+        (
+            4,
+            &[2.0, 1.0, 0.0, 0.5, 1.5, 0.25, 0.25],
+            &[(0.0, 0.25), (0.5, 0.5), (1.0, 0.75)],
         ),
     ];
     for (function, parameters, points) in cases {
@@ -196,7 +221,7 @@ fn a_curve_must_match_its_element_exactly() {
 #[test]
 fn undefined_parametric_curves_are_refused() {
     let step = 1.0 / 65536.0;
-    let refused: [(u16, &[f64]); 8] = [
+    let refused: [(u16, &[f64]); 11] = [
         (0, &[0.0]),
         (0, &[-1.0]),
         (1, &[0.0, 1.0, 0.0]),
@@ -206,6 +231,9 @@ fn undefined_parametric_curves_are_refused() {
         (3, &[1.0, 0.0, 0.0, 0.0, 0.0]),
         // d is one step below -b/a = 1/4.
         (3, &[1.0, 2.0, -0.5, 0.0, 0.25 - step]),
+        (4, &[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        (4, &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        (4, &[1.0, 2.0, -0.5, 0.0, 0.25 - step, 0.0, 0.0]),
     ];
     for (function, parameters) in refused {
         assert!(
@@ -215,11 +243,15 @@ fn undefined_parametric_curves_are_refused() {
     }
     assert!(Curve::parse(&para(0, &[step])).is_ok());
     assert!(Curve::parse(&para(3, &[1.0, 2.0, -0.5, 0.0, 0.25])).is_ok());
+    let type_4 = [1.0, 2.0, -0.5, 0.0, 0.25, 0.0, 0.0];
+    assert!(Curve::parse(&para(4, &type_4)).is_ok());
+    // All seven parameters must be present.
+    assert!(is_truncated(Curve::parse(&para(4, &type_4[..6]))));
 }
 
 #[test]
-fn unstated_parametric_functions_are_refused_by_name() {
-    for function in [4, 5, 0xFFFF] {
+fn unknown_parametric_functions_are_refused_by_name() {
+    for function in [5, 0xFFFF] {
         let element = para(function, &[1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
         assert_eq!(
             refused_feature(Curve::parse(&element)),
@@ -236,10 +268,19 @@ fn extreme_parameters_stay_in_range() {
         let parameters: Vec<f64> = (0..5)
             .map(|place| extremes[choice / 4_usize.pow(place) % 4])
             .collect();
-        if let Ok(curve) = Curve::parse(&para(3, &parameters)) {
-            evaluated += 1;
-            for x in [0.0, 1.0 / 65536.0, 0.5, 1.0] {
-                assert!((0.0..=1.0).contains(&curve.evaluate(x)), "{parameters:?}");
+        // Function type 4 adds the same extremes as offsets.
+        for offsets in [
+            &[][..],
+            &[extremes[0], extremes[3]],
+            &[extremes[3], extremes[0]],
+        ] {
+            let function = if offsets.is_empty() { 3 } else { 4 };
+            let parameters = [&parameters[..], offsets].concat();
+            if let Ok(curve) = Curve::parse(&para(function, &parameters)) {
+                evaluated += 1;
+                for x in [0.0, 1.0 / 65536.0, 0.5, 1.0] {
+                    assert!((0.0..=1.0).contains(&curve.evaluate(x)), "{parameters:?}");
+                }
             }
         }
     }
@@ -317,30 +358,23 @@ fn the_header_is_reported() {
     assert_eq!(profile.tag(Signature(*b"none")), Ok(None));
 }
 
-/// Table 19.
 #[test]
 fn every_data_colour_space_has_its_channels() {
-    for (signature, channels) in [
-        (b"XYZ ", 3),
-        (b"Lab ", 3),
-        (b"Luv ", 3),
-        (b"YCbr", 3),
-        (b"Yxy ", 3),
-        (b"RGB ", 3),
-        (b"GRAY", 1),
-        (b"HSV ", 3),
-        (b"HLS ", 3),
-        (b"CMYK", 4),
-        (b"CMY ", 3),
-        (b"2CLR", 2),
-        (b"3CLR", 3),
-        (b"9CLR", 9),
-        (b"ACLR", 10),
-        (b"FCLR", 15),
-    ] {
+    let channels = |signature: &[u8; 4]| {
         let bytes = profile(b"spac", signature, b"Lab ", &[]);
         let profile = Profile::parse(&bytes).expect("the colour space is permitted");
-        assert_eq!(profile.header().colour_space.channels(), channels);
+        profile.header().colour_space.channels()
+    };
+    assert_eq!(channels(b"GRAY"), 1);
+    assert_eq!(channels(b"CMYK"), 4);
+    for signature in [
+        b"CMY ", b"HLS ", b"HSV ", b"Lab ", b"Luv ", b"RGB ", b"XYZ ", b"YCbr", b"Yxy ",
+    ] {
+        assert_eq!(channels(signature), 3);
+    }
+    for count in 2..=15 {
+        let digit = b"0123456789ABCDEF"[count];
+        assert_eq!(channels(&[digit, b'C', b'L', b'R']), count);
     }
     for signature in [b"1CLR", b"0CLR", b"GCLR", b"aCLR", b"rgb ", b"\0\0\0\0"] {
         assert!(is_malformed(Profile::parse(&profile(
@@ -501,14 +535,8 @@ fn a_model_is_refused_where_the_text_does_not_offer_it() {
 #[test]
 fn invalid_matrix_columns_are_refused() {
     let two = [xyz([0.1; 3]), vec![0; 12]].concat();
-    let negative = xyz([0.1, -1.0 / 65536.0, 0.1]);
     let short = xyz([0.1; 3])[..16].to_vec();
-    for (element, truncated) in [
-        (two, false),
-        (negative, false),
-        (curv(&[]), false),
-        (short, true),
-    ] {
+    for (element, truncated) in [(two, false), (curv(&[]), false), (short, true)] {
         let mut tags = matrix_tags();
         tags[1].1 = element;
         let bytes = profile(b"mntr", b"RGB ", b"XYZ ", &tags);
@@ -519,6 +547,22 @@ fn invalid_matrix_columns_are_refused() {
             is_malformed(result)
         });
     }
+}
+
+/// ICC.1:2022 10.31, which does not require non-negative values. ICC.1:2010
+/// 10.29 does.
+#[test]
+fn matrix_columns_can_be_negative() {
+    let mut tags = matrix_tags();
+    tags[1].1 = xyz([0.25, -0.5, -0.125]);
+    let bytes = profile(b"mntr", b"RGB ", b"XYZ ", &tags);
+    let model = Profile::parse(&bytes)
+        .and_then(|profile| profile.matrix_model())
+        .expect("a matrix column can be negative");
+    let PcsColour::Xyz(value) = model.evaluate([0.0, 0.5, 0.0]) else {
+        panic!("the PCS is PCSXYZ");
+    };
+    assert_components(value, [0.125, -0.25, -0.0625]);
 }
 
 /// Every truncation is refused, and no single changed byte makes a panic or a

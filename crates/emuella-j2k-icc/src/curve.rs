@@ -1,5 +1,6 @@
 //! One-dimensional curves: curveType (ICC.1:2010 10.5) and
-//! parametricCurveType (10.16).
+//! parametricCurveType (10.16), whose function type 4 is read from
+//! ICC.1:2022 10.18 (PDF page 85) instead.
 
 use alloc::vec::Vec;
 
@@ -23,15 +24,16 @@ enum Kind {
 }
 
 /// A parametricCurveType function. At and above `threshold` it is
-/// `(a X + b)^g + offset`; below, it is `slope X + offset`.
+/// `(a X + b)^g + power_offset`; below, it is `slope X + linear_offset`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Parametric {
     g: f64,
     a: f64,
     b: f64,
     threshold: Threshold,
+    power_offset: f64,
     slope: f64,
-    offset: f64,
+    linear_offset: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,9 +49,7 @@ impl Curve {
     ///
     /// # Errors
     ///
-    /// Any [`Error`] except [`Error::MissingTag`]. Function type 4 of
-    /// parametricCurveType is [`UnsupportedFeature::CurveFunction`]; the
-    /// package README gives the reason.
+    /// Any [`Error`] except [`Error::MissingTag`].
     pub fn parse(element: &[u8]) -> Result<Self> {
         let (curve, length) = Self::read(element)?;
         if length != element.len() {
@@ -102,9 +102,9 @@ impl Parametric {
             Threshold::At(d) => x >= d,
         };
         if above {
-            power(base, self.g) + self.offset
+            power(base, self.g) + self.power_offset
         } else {
-            self.slope * x + self.offset
+            self.slope * x + self.linear_offset
         }
     }
 }
@@ -154,7 +154,7 @@ fn table(entries: impl ExactSizeIterator<Item = u16>) -> Result<Kind> {
 }
 
 /// A parametricCurveType element's curve and length in bytes (Tables 64 and
-/// 65).
+/// 65, and Table 68 of ICC.1:2022 for function type 4).
 fn parametric(element: &[u8]) -> Result<(Kind, usize)> {
     const PARAMETERS: usize = 12;
     let short = || truncated("a parametricCurveType element ends within its parameters");
@@ -169,49 +169,51 @@ fn parametric(element: &[u8]) -> Result<(Kind, usize)> {
         1 => 3,
         2 => 4,
         3 => 5,
-        4 => {
-            return Err(unsupported(
-                UnsupportedFeature::CurveFunction,
-                "ICC.1:2010 Table 65 does not state parametric function type 4 consistently",
-            ));
-        }
+        4 => 7,
         _ => {
             return Err(unsupported(
                 UnsupportedFeature::CurveFunction,
-                "the parametric function type is not one of ICC.1:2010 Table 65",
+                "the parametric function type is not 0 to 4",
             ));
         }
     };
-    let mut units = [0_i32; 5];
+    let mut units = [0_i32; 7];
     for (index, parameter) in units[..count].iter_mut().enumerate() {
         *parameter = s15_fixed16_at(element, PARAMETERS + 4 * index).ok_or_else(short)?;
     }
-    let [g, a, b, c, d] = units;
+    let [g, a, b, c, d, e, f] = units;
     // The note to 10.16 leaves these curves undefined. The last comparison is
     // d < -b/a multiplied by a positive a, exactly, in units of 2^-32.
     if g <= 0
         || (function != 0 && a <= 0)
-        || (function == 3 && i64::from(a) * i64::from(d) + (i64::from(b) << 16) < 0)
+        || (function >= 3 && i64::from(a) * i64::from(d) + (i64::from(b) << 16) < 0)
     {
         return Err(malformed(
             "a parametric curve's parameters leave it undefined",
         ));
     }
-    let [g, a, b, c, d] = [g, a, b, c, d].map(fixed_value);
+    let [g, a, b, c, d, e, f] = [g, a, b, c, d, e, f].map(fixed_value);
     let mut curve = Parametric {
         g,
         a,
         b,
         threshold: Threshold::BaseNonNegative,
+        power_offset: 0.0,
         slope: 0.0,
-        offset: 0.0,
+        linear_offset: 0.0,
     };
     match function {
         0 => curve.a = 1.0,
-        2 => curve.offset = c,
-        3 => {
-            curve.slope = c;
+        2 => {
+            curve.power_offset = c;
+            curve.linear_offset = c;
+        }
+        // Function type 3 leaves e and f at zero.
+        3 | 4 => {
             curve.threshold = Threshold::At(d);
+            curve.power_offset = e;
+            curve.slope = c;
+            curve.linear_offset = f;
         }
         _ => {}
     }
