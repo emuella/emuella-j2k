@@ -216,8 +216,11 @@ to its own hold together, so the values never fall. The last limits the whole.
 - `--rate BITS,...` allows so many bits for each sample of every component, with
   up to three decimals. One bit a sample is three bits a pixel in RGB.
 - `--bytes N,...` allows so many bytes.
-- `--psnr DB,...` asks for at least such a peak signal-to-noise ratio in
-  decibels, with up to three decimals.
+- `--psnr DB,...` aims at such a peak signal-to-noise ratio in decibels, with up
+  to three decimals. The ratio is the encoder's
+  [estimate](general-encode.md#layers-of-a-target-quality) and not a promise: a
+  decoded picture can fall short of it, very smooth ones by several decibels.
+  Where the number matters, decode the file and measure it.
 - `--passes N,...` takes so many coding passes of each code-block.
 
 `all` as the last value of any but `--rate` keeps everything that quantisation

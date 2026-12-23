@@ -42,7 +42,8 @@ files:
 quality layers, with one value each and the last for the whole; at most one of
   --rate BITS,...              at most so many bits for each sample
   --bytes N|all,...            at most so many bytes
-  --psnr DB|all,...            at least such a peak signal-to-noise ratio
+  --psnr DB|all,...            aim at such a peak signal-to-noise ratio, by the
+                               encoder's estimate and without a promise
   --passes N|all,...           so many coding passes of each code-block
 
 coding, of every component, or after --component of that one alone:
