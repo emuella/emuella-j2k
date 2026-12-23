@@ -25,6 +25,17 @@ struct Features {
     choices: BTreeSet<BTreeSet<u16>>,
 }
 
+impl Features {
+    /// Those of a codestream, which is `displayed` when a layer is of it.
+    fn of_codestream(&mut self, displayed: bool) -> &mut BTreeSet<u16> {
+        if displayed {
+            &mut self.display
+        } else {
+            &mut self.understand
+        }
+    }
+}
+
 /// The features that `file`, the outline of a file of `coded` that is as
 /// `contents` describes, needs.
 pub(super) fn requirements(
@@ -34,13 +45,19 @@ pub(super) fn requirements(
     layers: &BTreeMap<usize, Shape>,
 ) -> Result<JpxRequirements> {
     let mut features = Features::default();
-    for one in coded {
-        features.display.extend(&one.features);
+    let mut displayed = BTreeSet::new();
+    for &layer in layers.keys() {
+        displayed
+            .extend(container::jpx::layer_codestreams(file, layer).map_err(crate::jpx::map_error)?);
+    }
+    for (codestream, one) in coded.iter().enumerate() {
+        let needed = features.of_codestream(displayed.contains(&codestream));
+        needed.extend(&one.features);
     }
     if file.layer_count() > 1 {
         features.display.insert(2);
     }
-    fragments(contents, &mut features)?;
+    fragments(contents, &displayed, &mut features)?;
     for &layer in layers.keys() {
         layer_features(file, layer, &mut features)?;
     }
@@ -51,8 +68,12 @@ pub(super) fn requirements(
 }
 
 /// 13 for a codestream whose pieces are in order in the file, and 14 for one
-/// whose pieces are not.
-fn fragments(contents: &JpxContents<'_>, features: &mut Features) -> Result<()> {
+/// whose pieces are not. Layers are of those that are `displayed`.
+fn fragments(
+    contents: &JpxContents<'_>,
+    displayed: &BTreeSet<usize>,
+    features: &mut Features,
+) -> Result<()> {
     let all = super::boxes::all_codestreams(contents).map_err(super::map_write_error)?;
     let mut last = BTreeMap::new();
     let mut mixed = BTreeSet::new();
@@ -67,7 +88,8 @@ fn fragments(contents: &JpxContents<'_>, features: &mut Features) -> Result<()> 
     for (codestream, source) in all.iter().enumerate() {
         if !source.pieces.is_empty() {
             let feature = if mixed.contains(&codestream) { 14 } else { 13 };
-            features.display.insert(feature);
+            let needed = features.of_codestream(displayed.contains(&codestream));
+            needed.insert(feature);
         }
     }
     Ok(())

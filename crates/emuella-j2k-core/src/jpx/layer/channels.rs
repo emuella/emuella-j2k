@@ -287,20 +287,25 @@ pub(super) enum Opacity {
 /// A channel description, or the one that applies without a Channel Definition
 /// box.
 #[derive(Clone, Copy)]
-struct Entry {
-    channel: usize,
-    kind: u16,
-    association: u16,
+pub(super) struct Entry {
+    pub(super) channel: usize,
+    pub(super) kind: u16,
+    pub(super) association: u16,
 }
 
-/// Which channels carry the `colours` colours and the opacity of `layer`.
-pub(super) fn meaning(
+impl Entry {
+    /// Whether the channel is of a colour, or of all of them.
+    pub(super) fn is_colour(&self) -> bool {
+        self.kind == 0 && self.association != NO_COLOUR
+    }
+}
+
+/// What `layer` says of `channels`, each of which it has.
+pub(super) fn entries(
     file: &JpxFile<'_>,
     layer: usize,
     channels: &[Channel<'_>],
-    colours: usize,
-    used: &mut Used,
-) -> Result<Meaning> {
+) -> Result<Vec<Entry>> {
     // Without definitions channel `i` is colour `i + 1`.
     let ordered = |count: usize| {
         (0..count)
@@ -312,7 +317,7 @@ pub(super) fn meaning(
             .collect::<Vec<_>>()
     };
     let opacity = file.opacity(layer);
-    let entries = match opacity {
+    let entries: Vec<_> = match opacity {
         Some(JpxOpacity::LastChannel | JpxOpacity::PremultipliedLastChannel) => {
             let last = channels.len().saturating_sub(1);
             let mut entries = ordered(last);
@@ -345,6 +350,19 @@ pub(super) fn meaning(
             "a channel definition is of a channel that the layer does not have",
         ));
     }
+    Ok(entries)
+}
+
+/// Which channels carry the `colours` colours and the opacity of `layer`.
+pub(super) fn meaning(
+    file: &JpxFile<'_>,
+    layer: usize,
+    channels: &[Channel<'_>],
+    colours: usize,
+    used: &mut Used,
+) -> Result<Meaning> {
+    let entries = entries(file, layer, channels)?;
+    let opacity = file.opacity(layer);
     let numbers = Numbers::new(file.pixel_formats(layer), channels, &entries)?;
     let roles = Roles::new(&entries, &numbers, colours)?;
     let colours = roles
@@ -446,7 +464,7 @@ impl Roles {
 }
 
 /// How the samples of each channel are numbers.
-struct Numbers<'a> {
+pub(super) struct Numbers<'a> {
     channels: &'a [Channel<'a>],
     /// By channel, when the layer has a Pixel Format box.
     formats: Option<Vec<Option<JpxChannelFormat>>>,
@@ -455,7 +473,7 @@ struct Numbers<'a> {
 }
 
 impl<'a> Numbers<'a> {
-    fn new(
+    pub(super) fn new(
         stated: Option<&[JpxPixelFormat]>,
         channels: &'a [Channel<'a>],
         entries: &[Entry],
@@ -487,6 +505,38 @@ impl<'a> Numbers<'a> {
         Ok(numbers)
     }
 
+    /// Check that the samples of each channel can be numbers in its format, and
+    /// that each channel of mantissas has one of exponents (M.11.7.8, page 207).
+    /// `entries` are those that the numbers are made with.
+    pub(super) fn check(&self, entries: &[Entry]) -> Result<()> {
+        for (channel, stated) in self.formats.iter().flatten().enumerate() {
+            let Some(stated) = *stated else { continue };
+            fits(stated, self.channels[channel].format)?;
+            if stated != JpxChannelFormat::Mantissa {
+                continue;
+            }
+            let own = entries.iter().filter(|entry| entry.channel == channel);
+            let mut associations: Vec<_> = own.map(|entry| entry.association).collect();
+            if associations.is_empty() {
+                associations.push(NO_COLOUR);
+            }
+            for association in associations {
+                match self.exponent(association) {
+                    Ok(_) | Err(J2kError::Unsupported { .. }) => {}
+                    Err(other) => return Err(other),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the samples of `channel` are the integers that they are coded as.
+    pub(super) fn is_integer(&self, channel: usize) -> bool {
+        self.formats
+            .as_ref()
+            .is_none_or(|formats| formats[channel] == Some(JpxChannelFormat::Integer))
+    }
+
     fn is_exponent(&self, channel: usize) -> bool {
         self.formats
             .as_ref()
@@ -495,32 +545,23 @@ impl<'a> Numbers<'a> {
 
     fn number(&self, entry: &Entry, used: &mut Used) -> Result<Number> {
         let format = self.channels[entry.channel].format;
-        let bits = u16::from(format.bits_per_sample);
         let stated = match &self.formats {
             None => JpxChannelFormat::Integer,
             Some(formats) => formats[entry.channel].ok_or_else(|| {
                 invalid("the Pixel Format box has no entry for a channel that the layer uses")
             })?,
         };
+        fits(stated, format)?;
         let slot = used.slot(entry.channel);
         let kind = match stated {
             JpxChannelFormat::Integer => Kind::Integer,
             JpxChannelFormat::Mantissa => {
                 Kind::Mantissa(used.slot(self.exponent(entry.association)?))
             }
-            JpxChannelFormat::FixedPoint { fraction_bits } if fraction_bits <= bits => {
-                Kind::Fixed { fraction_bits }
-            }
-            JpxChannelFormat::FloatingPoint { mantissa_bits } if mantissa_bits + 1 < bits => {
-                Kind::Floating {
-                    mantissa_bits: mantissa_bits.into(),
-                }
-            }
-            JpxChannelFormat::FixedPoint { .. } | JpxChannelFormat::FloatingPoint { .. } => {
-                return Err(invalid(
-                    "a pixel format needs more bits than the samples of its channel have",
-                ));
-            }
+            JpxChannelFormat::FixedPoint { fraction_bits } => Kind::Fixed { fraction_bits },
+            JpxChannelFormat::FloatingPoint { mantissa_bits } => Kind::Floating {
+                mantissa_bits: mantissa_bits.into(),
+            },
             _ => {
                 return Err(unsupported_presentation(
                     "a pixel format that is not known has no rendered meaning",
@@ -551,14 +592,39 @@ impl<'a> Numbers<'a> {
     }
 }
 
-/// The value of each channel in the colour that is transparent (M.11.7.6, page
-/// 204), which is compared with the samples before they stand for numbers.
+/// Check that samples of `format` have the fraction or the mantissa that
+/// `stated` gives them (Table M.35bis, page 207).
+fn fits(stated: JpxChannelFormat, format: JpxSampleFormat) -> Result<()> {
+    let bits = u32::from(format.bits_per_sample);
+    let least = match stated {
+        JpxChannelFormat::FixedPoint { fraction_bits } => u32::from(fraction_bits),
+        // A sign and one bit of exponent at least.
+        JpxChannelFormat::FloatingPoint { mantissa_bits } => u32::from(mantissa_bits) + 2,
+        _ => 0,
+    };
+    if bits < least {
+        return Err(invalid(
+            "a pixel format needs more bits than the samples of its channel have",
+        ));
+    }
+    Ok(())
+}
+
+/// The values of [`key_values`], by the places of the channels in `used`.
 fn chroma_key(
     channels: &[Channel<'_>],
     count: u8,
     values: &[u8],
     used: &mut Used,
 ) -> Result<Vec<(usize, i64)>> {
+    let values = key_values(channels, count, values)?;
+    let places = (0..channels.len()).map(|channel| used.slot(channel));
+    Ok(places.zip(values).collect())
+}
+
+/// The value of each channel in the colour that is transparent (M.11.7.6, page
+/// 204), which is compared with the samples before they stand for numbers.
+pub(super) fn key_values(channels: &[Channel<'_>], count: u8, values: &[u8]) -> Result<Vec<i64>> {
     if usize::from(count) != channels.len() {
         return Err(invalid(
             "a chroma key does not have one value for each channel of the layer",
@@ -566,7 +632,7 @@ fn chroma_key(
     }
     let mut key = Vec::new();
     let mut rest = values;
-    for (index, channel) in channels.iter().enumerate() {
+    for channel in channels {
         let bytes = usize::from(channel.format.bits_per_sample.div_ceil(8));
         let (value, after) = rest
             .split_at_checked(bytes)
@@ -579,7 +645,7 @@ fn chroma_key(
                 "a chroma key has a value that its channel's precision does not hold",
             ));
         }
-        key.push((used.slot(index), number));
+        key.push(number);
     }
     if !rest.is_empty() {
         return Err(invalid(

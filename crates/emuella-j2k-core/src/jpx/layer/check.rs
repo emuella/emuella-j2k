@@ -1,7 +1,7 @@
 //! What a compositing layer is that a file to be written describes, and
 //! whether it can be.
 
-use super::channels::{Channel, Used, layer_channels, meaning};
+use super::channels::{Channel, Numbers, Used, entries, key_values, layer_channels, meaning};
 use super::{Member, disagreement, invalid, members};
 use crate::file_writer::icc_admission;
 use crate::jpx::map_error;
@@ -105,13 +105,10 @@ fn check_channels(
     };
     match file.opacity(layer) {
         Some(JpxOpacity::ChromaKey {
-            channels: count, ..
+            channels: count,
+            values,
         }) => {
-            if usize::from(*count) != channels.len() {
-                return Err(invalid(
-                    "a chroma key does not have one value for each channel of the layer",
-                ));
-            }
+            key_values(channels, *count, values)?;
         }
         Some(_) => opacity(channels.len().saturating_sub(1))?,
         None => {}
@@ -137,6 +134,28 @@ fn check_channels(
                 "a Pixel Format box has one entry for each channel of the layer",
             ));
         }
+    }
+    let entries = entries(file, layer, channels)?;
+    let numbers = Numbers::new(file.pixel_formats(layer), channels, &entries)?;
+    numbers.check(&entries)?;
+    // Table M.25 (page 196).
+    let two_levels = |color: &JpxColorSpecification<'_>| {
+        matches!(
+            color.method,
+            JpxColorMethod::Enumerated { space: 0 | 15, .. }
+        )
+    };
+    let one_bit = |channel: usize| {
+        let format = channels[channel].format;
+        numbers.is_integer(channel) && !format.signed && format.bits_per_sample == 1
+    };
+    let mut colours = entries.iter().filter(|entry| entry.is_colour());
+    if file.color_specifications(layer).iter().any(two_levels)
+        && !colours.all(|entry| one_bit(entry.channel))
+    {
+        return Err(invalid(
+            "a bi-level layer has samples that are not unsigned integers of one bit",
+        ));
     }
     Ok(())
 }

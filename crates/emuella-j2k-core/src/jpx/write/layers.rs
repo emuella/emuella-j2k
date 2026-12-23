@@ -15,6 +15,14 @@ pub(super) fn check(
     codestreams: &[&JpxCodestreamSource<'_>],
     contents: &JpxContents<'_>,
 ) -> Result<BTreeMap<usize, Shape>> {
+    // M.11.23 (page 225). The reader has the rule for a file with registrations.
+    if file.registration(0).is_none() && file.layers > file.top_level_codestreams {
+        return refuse(
+            "codestream_groups",
+            "without registrations, each layer that no extension has needs a codestream that is \
+             in no group",
+        );
+    }
     let bytes: Vec<&[u8]> = codestreams.iter().map(|source| &*source.bytes).collect();
     let extended = file.extensions.iter().flat_map(|extension| {
         let repetitions = if extension.codestream_headers.is_empty() {
@@ -107,12 +115,28 @@ pub(super) fn check_baseline(
             own.color_specifications.is_some()
                 || own.channel_definitions.is_some()
                 || own.resolution.is_some()
+                || own.pixel_formats.is_some()
         })
     {
         return refuse(
             parameter,
             "the JP2 Header box of a baseline file describes its first codestream and layer, and \
              not their own headers",
+        );
+    }
+    // M.9.2.8 and M.9.2.9 (page 177): what is not of the baseline does not
+    // change what its reader shows.
+    let integer = |one: &JpxPixelFormat| one.format == JpxChannelFormat::Integer;
+    if !file
+        .pixel_formats(0)
+        .unwrap_or_default()
+        .iter()
+        .all(integer)
+        || matches!(file.opacity(0), Some(JpxOpacity::ChromaKey { .. }))
+    {
+        return refuse(
+            parameter,
+            "the first layer of a baseline file has samples that are integers, and no chroma key",
         );
     }
     Ok(only)

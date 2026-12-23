@@ -308,14 +308,20 @@ Each feature has a column in the masks. Understanding the whole file needs all o
 them, and displaying it those that any of its layers or pictures needs. When a
 layer has several colours, any one of them is enough to display it, and they
 share one more column. That is left out when one of them is a colour that every
-reader of JP2 files knows. Metadata is not needed for display.
+reader of JP2 files knows. Metadata is not needed for display, nor is a codestream
+that no layer is of. A composition of more than 1,048,576 instructions is listed
+with feature 33 without a search for one that scales.
 
 ### The baseline
 
 With `JpxContents::baseline`, the `ftyp` box lists `jpxb`, or `jhxb` when the
 first codestream is an HTONLY one, and the file is refused unless a reader of that
-baseline can display its first layer (M.9.2, pages 175 to 177). A codestream with
-the irreversible array-based decorrelation is refused, though the baseline has it.
+baseline can display its first layer (M.9.2, pages 175 to 177). Two things that
+the text allows are refused: a codestream with the irreversible array-based
+decorrelation, and a first `jpch` or `jplh` box with anything but opacity, a
+registration and metadata, though the `jp2h` box has nothing of that kind. That
+layer has no chroma key, and no pixel format but that of integers. The baseline
+names neither, and nothing outside it may change what its reader shows (M.9.2.9).
 
 ### What is not written
 
@@ -328,8 +334,13 @@ read again before it is returned, so everything that `read_jpx` refuses and ever
 - each layer has a colour, of a method and with parameters that the text lists,
   and an ICC profile is one that [JP2 or JPH files](file-writing.md) can have by
   that method. Its channels exist, have a colour of that colourspace and are of
-  one format each, opacity is unsigned, and a chroma key has a value for each
-  colour;
+  one format each, opacity is unsigned, and a bi-level colour has unsigned samples
+  of one bit. Whatever the colour is, a chroma key has a value for each channel
+  that its precision holds, a fraction or a mantissa fits in its samples, and a
+  channel of mantissas has one of exponents;
+- there is a codestream at the top level for each layer that no `jclx` box has. In
+  a file with registrations, those that its `jplh` boxes at the top level name are
+  there (M.11.23, page 225);
 - all codestreams of a registration have the scale and the place that the text
   allows, and every codestream header and layer header is for something;
 - an instruction has a layer to use, and times come with a tick;
@@ -382,7 +393,8 @@ an error of the reading.
 | Text | Doubt | Reading |
 |---|---|---|
 | M.8, page 175 | The minor version is said to be 1 beside a rule on files whose brand is `jpx `, without saying whether it is for others too | It is for that brand. A file of another brand has the version that its own standard gives |
-| M.5.1.1, page 164, and M.11.23, page 225 | Without `creg` boxes, each codestream is a layer. The other text wants a codestream at the top level for each layer that no `jclx` box describes | Without `creg` and `jclx` boxes, `layers` counts every codestream, those in `j2cx` boxes too. `jplh` boxes may not outnumber the codestreams of the top level. With a `jclx` box, each layer has a `jplh` box, and without `creg` boxes they may not outnumber the codestreams |
+| M.5.1.1, page 164, and M.11.23, page 225 | Without `creg` boxes, each codestream is a layer. The other text wants a codestream at the top level for each layer that no `jclx` box describes | Without `creg` and `jclx` boxes, `layers` counts every codestream, those in `j2cx` boxes too. `jplh` boxes may not outnumber the codestreams of the top level. With a `jclx` box, each layer has a `jplh` box, and without `creg` boxes they may not outnumber the codestreams. Writing keeps the other text: without `creg` boxes there may not be more layers outside `jclx` boxes than codestreams at the top level |
+| M.11.7.8, page 207 | A mantissa has the exponent of the same colour or of the whole image. A channel of no colour, or that no definition names, has neither | Such a channel of mantissas is written only with an exponent of the whole image |
 | M.11.12, page 214 | It describes `nlst` as part of an association, and does not say that it is nowhere else | It is an error outside `asoc` and `grp ` boxes |
 | M.11.7.2, page 195 | The values of APPROX that are legal are for files of brand `jpx ` | In a file of another brand, any value is read |
 | M.11.7.2, pages 194 and 195 | Table M.22 lists the parameterised method, 5, and Table M.24 has methods 1 to 4 only | It is read, as M.11.7.3.4 defines its contents |

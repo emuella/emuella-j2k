@@ -22,6 +22,14 @@ fn refused(contents: &JpxContents<'_>, named: &str) {
     assert_eq!(other_than(contents, named), None);
 }
 
+/// Of a colour of which no text at hand says how many channels it has.
+const PARAMETERISED: JpxColorMethod<'static> = JpxColorMethod::Parameterized {
+    primaries: 1,
+    transfer: 1,
+    matrix: 0,
+    full_range: true,
+};
+
 type Change = (&'static str, fn(&mut JpxContents<'_>));
 
 /// Make each change to what `contents` gives alone, and find it refused.
@@ -230,6 +238,113 @@ fn headers_that_say_what_is_not_so_are_refused() {
     other.default_codestream_header.image = Some(header);
     let error = write_jpx(&other).unwrap_err();
     assert!(matches!(error, J2kError::Unsupported { .. }), "{error}");
+}
+
+/// The key and the pixel formats have to fit the channels whatever is known of
+/// the colours (M.11.7.6 and M.11.7.8, pages 204 and 207).
+#[test]
+fn channels_that_do_not_fit_are_refused_with_any_colour() {
+    let stream = Stream::new((1, 1), &[plane(8, &[1]), plane(8, &[2]), plane(8, &[3])]);
+    let methods = [
+        enumerated(16, &[]),
+        PARAMETERISED,
+        JpxColorMethod::Vendor {
+            id: [1; 16],
+            parameters: vec![].into(),
+        },
+    ];
+    let format = |c: &mut JpxContents<'_>, formats: [JpxChannelFormat; 3]| {
+        let formats = [0, 1, 2].map(|one| JpxPixelFormat::new(one, formats[usize::from(one)]));
+        c.default_layer_header.pixel_formats = Some(formats.into());
+    };
+    let key = |values: &[u8]| {
+        let mut header = JpxLayerHeader::default();
+        header.opacity = Some(JpxOpacity::ChromaKey {
+            channels: 3,
+            values: values.to_vec().into(),
+        });
+        vec![header]
+    };
+    let integer = JpxChannelFormat::Integer;
+    for method in methods {
+        let contents = || {
+            let color = JpxColorSpecification::new(method.clone());
+            let mut contents = JpxContents::new(vec![source(&stream)], color);
+            contents.vendor_features = vec![JpxVendorFeature::new([1; 16], true)];
+            contents
+        };
+        let mut changed = contents();
+        changed.layer_headers = key(&[1, 2, 3]);
+        write_jpx(&changed).unwrap();
+        changed.layer_headers = key(&[1, 2]);
+        refused(&changed, "length of the opct box");
+        changed.layer_headers = key(&[1, 2, 3, 4]);
+        refused(&changed, "more bytes");
+
+        let fixed = |fraction_bits| JpxChannelFormat::FixedPoint { fraction_bits };
+        let floating = |mantissa_bits| JpxChannelFormat::FloatingPoint { mantissa_bits };
+        let mut changed = contents();
+        format(&mut changed, [fixed(8), floating(6), integer]);
+        write_jpx(&changed).unwrap();
+        for one in [fixed(9), floating(7), floating(23)] {
+            format(&mut changed, [integer, one, integer]);
+            refused(&changed, "more bits than the samples");
+        }
+        format(&mut changed, [integer, JpxChannelFormat::Mantissa, integer]);
+        refused(&changed, "no channel of exponents");
+    }
+
+    // One exponent for all of the image, and a channel of 12 bits.
+    let stream = Stream::new((1, 1), &[plane(8, &[1]), plane(8, &[2]), plane(12, &[3])]);
+    let mut contents = JpxContents::new(vec![source(&stream)], color(17));
+    contents.default_layer_header.channel_definitions = Some(vec![
+        JpxChannelDefinition::new(0, 0, 1),
+        JpxChannelDefinition::new(1, 0, 0),
+    ]);
+    let (mantissa, exponent) = (JpxChannelFormat::Mantissa, JpxChannelFormat::Exponent);
+    format(&mut contents, [mantissa, exponent, integer]);
+    write_jpx(&contents).unwrap();
+    // The third channel, which nothing defines, has no exponent of its own.
+    format(&mut contents, [mantissa, integer, mantissa]);
+    refused(&contents, "no channel of exponents");
+    // Without definitions each channel is of a colour of its own, so this
+    // exponent is not for the first one.
+    contents.default_layer_header.channel_definitions = None;
+    first_color(&mut contents).method = PARAMETERISED;
+    format(&mut contents, [mantissa, integer, exponent]);
+    refused(&contents, "no channel of exponents");
+    contents.default_layer_header.pixel_formats = None;
+    first_color(&mut contents).method = enumerated(16, &[]);
+    contents.layer_headers = key(&[1, 2, 3]);
+    refused(&contents, "fewer bytes");
+    contents.layer_headers = key(&[1, 2, 0x10, 3]);
+    refused(&contents, "precision does not hold");
+}
+
+/// Table M.25 (page 196).
+#[test]
+fn bi_level_samples_are_of_one_bit() {
+    let written = |space, planes: &[_]| {
+        let stream = Stream::new((1, 1), planes);
+        let mut contents = JpxContents::new(vec![source(&stream)], color(space));
+        write_jpx(&contents)?;
+        // With one more colour, which says nothing of the samples.
+        let colors = contents.default_layer_header.color_specifications.as_mut();
+        colors
+            .unwrap()
+            .push(JpxColorSpecification::new(PARAMETERISED));
+        write_jpx(&contents)
+    };
+    for space in [0, 15] {
+        written(space, &[plane(1, &[1])]).unwrap();
+        for wrong in [plane(8, &[1]), signed(1, &[-1]), plane(2, &[1])] {
+            let error = written(space, &[wrong]).unwrap_err();
+            assert!(
+                std::format!("{error}").contains("integers of one bit"),
+                "{error}"
+            );
+        }
+    }
 }
 
 /// An image header is completed, and says that a box states rights in the image
@@ -529,6 +644,7 @@ fn codestreams_that_cannot_be_placed_are_refused() {
         contents.codestreams[0].pieces = vec![1, length - 1];
         let one = JpxCodestreamItem::Codestream(source(&stream));
         contents.codestream_groups = vec![JpxCodestreamGroup::new(vec![one])];
+        contents.layer_headers = vec![registered(&[0])];
         contents
     };
     all_refused(
@@ -551,6 +667,13 @@ fn codestreams_that_cannot_be_placed_are_refused() {
                 }
             }),
             ("that no group has", |c| c.codestreams.clear()),
+            ("is in no group", |c| c.layer_headers.clear()),
+            ("is in no group", |c| {
+                c.layer_headers = vec![JpxLayerHeader::default()];
+            }),
+            ("names a codestream that is not there", |c| {
+                c.layer_headers = vec![registered(&[1])];
+            }),
         ],
     );
 }
@@ -566,23 +689,31 @@ fn a_file_that_a_baseline_reader_cannot_show_does_not_claim_it() {
         contents.layer_headers = vec![JpxLayerHeader::default(); 2];
         contents
     };
-    let registered = |numbers: &[u16]| {
-        let numbers = numbers.iter();
-        let ones = numbers.map(|&one| JpxRegisteredCodestream::new(one, (1, 1), (0, 0)));
-        let mut header = JpxLayerHeader::default();
-        header.registration = Some(JpxRegistration::new((1, 1), ones.collect()));
-        header
-    };
     all_refused(
         contents,
         &[
             ("out of order", |c| c.piece_order = vec![(0, 1), (0, 0)]),
             ("a colour that the baseline lists", |c| {
-                *first_color(c) = color(0);
+                first_color(c).method = PARAMETERISED;
             }),
             ("approximated", |c| first_color(c).approximation = 4),
             ("not their own headers", |c| {
                 c.layer_headers[0].color_specifications = Some(vec![color(17)]);
+            }),
+            ("not their own headers", |c| {
+                let format = JpxPixelFormat::new(0, JpxChannelFormat::Integer);
+                c.layer_headers[0].pixel_formats = Some(vec![format]);
+            }),
+            ("samples that are integers", |c| {
+                let format = JpxChannelFormat::FixedPoint { fraction_bits: 8 };
+                let formats = vec![JpxPixelFormat::new(0, format)];
+                c.default_layer_header.pixel_formats = Some(formats);
+            }),
+            ("no chroma key", |c| {
+                c.layer_headers[0].opacity = Some(JpxOpacity::ChromaKey {
+                    channels: 1,
+                    values: vec![1].into(),
+                });
             }),
         ],
     );

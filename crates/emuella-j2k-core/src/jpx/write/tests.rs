@@ -45,6 +45,15 @@ fn greys<'a>(streams: impl IntoIterator<Item = &'a Stream>) -> JpxContents<'a> {
     JpxContents::new(streams.into_iter().map(source).collect(), color(17))
 }
 
+/// The header of a layer of whole codestreams, all at one place.
+fn registered(numbers: &[u16]) -> JpxLayerHeader<'static> {
+    let ones = numbers.iter();
+    let ones = ones.map(|&one| JpxRegisteredCodestream::new(one, (1, 1), (0, 0)));
+    let mut header = JpxLayerHeader::default();
+    header.registration = Some(JpxRegistration::new((1, 1), ones.collect()));
+    header
+}
+
 fn read(file: &[u8]) -> JpxFile<'_> {
     read_jpx(file, &JpxLimits::default()).unwrap()
 }
@@ -687,6 +696,8 @@ fn codestreams_are_in_pieces_and_in_groups() {
         JpxCodestreamGroup::new(vec![pair(), pair(), JpxCodestreamItem::Codestream(last)]),
     ];
     contents.piece_order = vec![(9, 0), (1, 1), (1, 0)];
+    // Two layers, as only codestreams at the top level can be layers here.
+    contents.layer_headers = vec![registered(&[0]), registered(&[1])];
 
     let whole = |stream: &Stream| boxed(b"jp2c", &stream.bytes);
     let table = |pieces: &[(u64, u32)]| {
@@ -707,10 +718,10 @@ fn codestreams_are_in_pieces_and_in_groups() {
         let (first, second) = (at + u64::from(length), at + 2 * u64::from(length) - 10);
         let header = [&alike.image[..], &space(17)].concat();
         // Features 2, 5, 13 and 14: the last codestream has its pieces in
-        // order, and the second one does not.
+        // order, and no layer is of it. The second one does not.
         #[rustfmt::skip]
         let requirements = [
-            1, 0xf0, 0xf0, 0, 4,
+            1, 0xf0, 0xd0, 0, 4,
             0, 2, 0x80, 0, 5, 0x40, 0, 13, 0x20, 0, 14, 0x10, 0, 0,
         ];
         let own = |stream: &Stream, differs: bool| {
@@ -719,6 +730,10 @@ fn codestreams_are_in_pieces_and_in_groups() {
         let mut file = vec![start(&[], &requirements), boxed(b"jp2h", &header)];
         let differs = [0, 1, 0, 0, 1, 0, 0, 0, 0, 1].map(|one| one == 1);
         file.extend(differs.map(|differs| own(&split, differs)));
+        file.extend([0, 1].map(|codestream| {
+            let registration = [0, 1, 0, 1, 0, codestream, 1, 1, 0, 0];
+            boxed(b"jplh", &boxed(b"creg", &registration))
+        }));
         file.extend([
             whole(&alike),
             table(&[(second, 10), (first, length - 10)]),
