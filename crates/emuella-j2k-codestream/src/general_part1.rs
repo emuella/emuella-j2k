@@ -39,14 +39,16 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 mod component_stages;
+mod point_stage;
 mod reuse;
 mod threads;
 
-use crate::part2::Part2Signalling;
 use crate::part2::component_transform::{
     self, CodedPlanes, ComponentTransforms, MAX_COMPONENT_TRANSFORM_OPERATIONS, Selections,
     TransformPlan,
 };
+use crate::part2::point_transform::PointTransforms;
+use crate::part2::{Part2Signalling, is_transform_segment};
 
 pub(crate) use reuse::SourceReuse;
 pub use reuse::{GENERAL_PART1_RETAINED_PLAN_BYTES, GENERAL_PART1_RETAINED_WORKSPACE_BYTES};
@@ -266,22 +268,27 @@ pub fn admit_general_part1_codestream(input: &[u8], codestream: &Codestream) -> 
     admit(Some(input), codestream).map(|_| ())
 }
 
-/// Admitted tiles, with the Part 2 component transforms that they name.
+/// Admitted tiles, with the Part 2 component and point transforms that they
+/// name.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AdmittedTiles<'a> {
     pub(crate) tiles: &'a [GeneralPart1Tile],
     pub(crate) transforms: Option<&'a ComponentTransforms>,
+    pub(crate) points: Option<&'a PointTransforms>,
 }
 
 impl<'a> AdmittedTiles<'a> {
     /// SIZ with the components that a decode returns: the codestream's own,
-    /// or those that CBD declares for Part 2 component transforms.
+    /// or those that CBD declares for Part 2 component transforms, with the
+    /// depths that NLT gives them.
     fn image_siz<'b>(&self, codestream: &'b Codestream) -> &'b SizMarker
     where
         'a: 'b,
     {
-        self.transforms
-            .map_or(&codestream.siz, ComponentTransforms::image_siz)
+        self.points
+            .map(PointTransforms::image_siz)
+            .or(self.transforms.map(ComponentTransforms::image_siz))
+            .unwrap_or(&codestream.siz)
     }
 
     /// What the Part 2 component transforms of `tiles` do for the image
@@ -325,6 +332,8 @@ pub struct GeneralPart1Admission {
     tiles: Vec<GeneralPart1Tile>,
     /// The Part 2 component transforms, for a source that admits them.
     transforms: Option<Arc<ComponentTransforms>>,
+    /// The Part 2 point transforms, for a source that admits them.
+    points: Option<Arc<PointTransforms>>,
     /// What the admission was resolved from, so that a decode can refuse an
     /// admission of another codestream.
     siz: SizMarker,
@@ -344,16 +353,17 @@ pub fn plan_general_part1_codestream(
 }
 
 /// [`plan_general_part1_codestream`] for a codestream whose headers use the
-/// multiple component transformation of `part2`.
+/// component or point transformations of `part2`.
 pub(crate) fn plan_with_part2(
     input: &[u8],
     codestream: &Codestream,
     part2: Option<&Part2Signalling>,
 ) -> Result<GeneralPart1Admission> {
-    admit_with_part2(Some(input), codestream, part2).map(|(tiles, transforms)| {
+    admit_with_part2(Some(input), codestream, part2).map(|(tiles, transforms, points)| {
         GeneralPart1Admission {
             tiles,
             transforms: transforms.map(Arc::new),
+            points: points.map(Arc::new),
             siz: codestream.siz.clone(),
             input_len: input.len(),
             marker_segments: codestream.markers.len(),
@@ -932,6 +942,7 @@ pub(crate) fn decode_admitted_controlled_into(
         codestream,
         payloads,
         transforms: tiles.transforms,
+        points: tiles.points,
         stop: &stop,
         selections: &resolved.selections,
         selected: &resolved.selected,
@@ -962,6 +973,7 @@ impl GeneralPart1Admission {
         AdmittedTiles {
             tiles: &self.tiles,
             transforms: self.transforms.as_deref(),
+            points: self.points.as_deref(),
         }
     }
 
@@ -969,10 +981,17 @@ impl GeneralPart1Admission {
     /// component transformation of ISO/IEC 15444-2, its components are the
     /// reconstructed image components of CBD (J.2.1), which a request
     /// selects and a decode returns, instead of the codestream components.
+    /// Where it uses non-linear point transformations, they have the depths
+    /// that those give them (K.1.3).
     pub fn image_siz(&self) -> &SizMarker {
-        self.transforms
+        self.points
             .as_ref()
-            .map_or(&self.siz, |transforms| transforms.image_siz())
+            .map(|points| points.image_siz())
+            .or(self
+                .transforms
+                .as_ref()
+                .map(|transforms| transforms.image_siz()))
+            .unwrap_or(&self.siz)
     }
 
     /// True when some tile's COD selects a multiple component transform.
@@ -1156,6 +1175,7 @@ pub fn decode_general_part1(
         AdmittedTiles {
             tiles: &tiles,
             transforms: None,
+            points: None,
         },
         GeneralPart1Request {
             components,
@@ -1171,16 +1191,20 @@ pub fn decode_general_part1(
 /// Admit a codestream tile by tile. With `input`, tile-header markers are
 /// resolved; without it, they are refused.
 fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPart1Tile>> {
-    admit_with_part2(input, codestream, None).map(|(tiles, _)| tiles)
+    admit_with_part2(input, codestream, None).map(|(tiles, ..)| tiles)
 }
 
-/// [`admit`], resolving the multiple component transformation of `part2` for
+/// [`admit`], resolving the component and point transformations of `part2` for
 /// each tile. Without `part2` a codestream that uses one is refused.
 fn admit_with_part2(
     input: Option<&[u8]>,
     codestream: &Codestream,
     part2: Option<&Part2Signalling>,
-) -> Result<(Vec<GeneralPart1Tile>, Option<ComponentTransforms>)> {
+) -> Result<(
+    Vec<GeneralPart1Tile>,
+    Option<ComponentTransforms>,
+    Option<PointTransforms>,
+)> {
     // An HTJ2K codestream is admitted when its CAP marker declares Part 15
     // alone. Ccap^15 bits 14 and 15 then declare the code-block population:
     // HTONLY, HTDECLARED or MIXED (ISO/IEC 15444-15 clauses 8.2 and A.3.2,
@@ -1291,7 +1315,10 @@ fn admit_with_part2(
         }
     };
 
-    let mut transforms = part2.map(component_transform::Resolver::new).transpose()?;
+    let mut transforms = part2
+        .filter(|part2| part2.uses_component_transforms())
+        .map(component_transform::Resolver::new)
+        .transpose()?;
     let mut tiles = Vec::new();
     tiles
         .try_reserve_exact(rects.len())
@@ -1334,7 +1361,18 @@ fn admit_with_part2(
             array_transform,
         });
     }
-    Ok((tiles, transforms.map(component_transform::Resolver::finish)))
+    let transforms = transforms.map(component_transform::Resolver::finish);
+    let points = match part2 {
+        Some(part2) => PointTransforms::resolve(
+            part2,
+            transforms
+                .as_ref()
+                .map_or(siz, ComponentTransforms::image_siz),
+            tiles.len(),
+        )?,
+        None => None,
+    };
+    Ok((tiles, transforms, points))
 }
 
 /// True when the component transform that COD selects applies to components 0
@@ -1871,7 +1909,7 @@ pub(crate) fn tile_component_quantization(
 fn reject_unadmitted_markers(
     codestream: &Codestream,
     tile_headers_readable: bool,
-    component_transforms: bool,
+    part2_transforms: bool,
 ) -> Result<()> {
     let first_tile_offset = codestream
         .markers
@@ -1917,7 +1955,7 @@ fn reject_unadmitted_markers(
                 "capability and profile declarations are outside the general Part 1 path",
             )),
             Marker::Unknown(code) if Marker::Unknown(code).is_reserved_parameterless() => None,
-            marker if component_transforms && component_transform::is_segment(marker) => None,
+            marker if part2_transforms && is_transform_segment(marker) => None,
             Marker::Unknown(_) => Some((
                 UnsupportedConstruct::MarkerSegment,
                 "unknown marker segments are outside the general Part 1 path",
@@ -2080,6 +2118,13 @@ fn resolve_request(
             Some(Marker::Cod),
             UnsupportedConstruct::Transform,
             "codestream components are not returned before a Part 2 component transform",
+        ));
+    }
+    if request.before_component_transform && tiles.points.is_some() {
+        return Err(general_unsupported(
+            Some(Marker::Cod),
+            UnsupportedConstruct::Transform,
+            "codestream components are not returned before a Part 2 point transform",
         ));
     }
 
@@ -2384,6 +2429,7 @@ fn decode_admitted_with_work(
         codestream,
         payloads,
         transforms: tiles.transforms,
+        points: tiles.points,
         stop,
         selections: &selections,
         selected: &selected,
@@ -2902,6 +2948,7 @@ struct TileDecode<'a> {
     codestream: &'a Codestream,
     payloads: TilePayloads<'a>,
     transforms: Option<&'a ComponentTransforms>,
+    points: Option<&'a PointTransforms>,
     selections: &'a Selections,
     stop: &'a Stop<'a>,
     selected: &'a [u16],
@@ -3098,7 +3145,7 @@ impl TileDecode<'_> {
         threads: &Threads,
         tile: GeneralPart1Tile,
     ) -> Result<TileSamples> {
-        decode_tile(
+        let (mut samples, work) = decode_tile(
             scope,
             self.payloads,
             self.transforms,
@@ -3110,7 +3157,17 @@ impl TileDecode<'_> {
             self.request,
             self.region,
             self.reuse,
-        )
+        )?;
+        if let Some(points) = self.points {
+            point_stage::apply(
+                points,
+                tile.rect.tile_index,
+                &mut samples,
+                threads,
+                self.stop,
+            )?;
+        }
+        Ok((samples, work))
     }
 }
 
@@ -10154,6 +10211,7 @@ mod tests {
                 codestream: &parsed,
                 payloads: TilePayloads::Input,
                 transforms: None,
+                points: None,
                 selections: &Selections::default(),
                 stop: &Stop::new(None),
                 selected: &selected,

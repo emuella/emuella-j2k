@@ -36,6 +36,7 @@ def case_record(name: str, references: int) -> dict[str, object]:
         "coding_extension": "multiple-component-transformation",
         "input": f"files/{name}.j2k",
         "codestream_components": 2,
+        "reference_order": "file-number",
         "references": [f"files/{name}-{index}.pgx" for index in range(references)],
         "width": 4,
         "height": 2,
@@ -53,6 +54,7 @@ def suite_record() -> dict[str, object]:
             "retrieval_commit": "3" * 40,
             "normative_status": "informative",
             "stated_error_bounds": "none",
+            "stated_reference_order": "none",
             "acceptance": "measured-only",
             "cases": [case_record("first", 2), case_record("second", 3)],
         }
@@ -95,6 +97,7 @@ class PlanTests(unittest.TestCase):
         cases = runner.load_extended_cases(self.suite, self.inventory, LOCK)
         self.assertEqual([case.id for case in cases], [FIRST, SECOND])
         self.assertEqual(cases[0].references, ("files/first-0.pgx", "files/first-1.pgx"))
+        self.assertEqual(cases[0].reference_order, "file-number")
         self.assertEqual(runner.select_cases(cases, None), cases)
         self.assertEqual(runner.select_cases(cases, [SECOND]), cases[1:])
         self.assertEqual(runner.select_cases(cases, [SECOND, FIRST]), cases)
@@ -115,6 +118,11 @@ class PlanTests(unittest.TestCase):
                 lambda suite: suite[plan].update(stated_error_bounds="1"),
                 "stated_error_bounds is not",
             ),
+            (
+                lambda suite: suite[plan].update(stated_reference_order="file-number"),
+                "stated_reference_order is not",
+            ),
+            (lambda suite: suite[plan].pop("stated_reference_order"), "plan is not a table"),
             (lambda suite: suite[plan].update(peak_error_limit=1), "plan is not a table"),
             (lambda suite: suite[plan].update(cases=[]), "no cases"),
         ]
@@ -130,6 +138,9 @@ class PlanTests(unittest.TestCase):
             ({"id": "Has Space"}, "not a plain name"),
             ({"id": SECOND}, "repeats a case ID"),
             ({"coding_extension": "other"}, "unknown coding extension"),
+            ({"coding_extension": []}, "unknown coding extension"),
+            ({"reference_order": "other"}, "unknown reference order"),
+            ({"reference_order": ["file-number"]}, "unknown reference order"),
             ({"codestream_components": 0}, "codestream_components is not an integer"),
             ({"codestream_components": True}, "codestream_components is not an integer"),
             ({"width": 0}, "width is not an integer"),
@@ -211,7 +222,9 @@ class WorkerTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             runner.print_outcome(outcome)
         report = output.getvalue()
-        self.assertIn("output_components=2 outcome=measured", report)
+        self.assertIn(
+            "output_components=2 reference_order=file-number outcome=measured", report
+        )
         self.assertIn(
             "component=0 reference=files/first-0.pgx route=general-part1", report
         )
@@ -251,6 +264,10 @@ class WorkerTests(unittest.TestCase):
             [record(0), record(1, signed="no")],
             [record(0), record(1, peak_error=256, mean_squared_error="9000.0")],
             [record(0), record(1, peak_error=-1)],
+            [record(0), record(1, bits_per_sample=-1)],
+            [record(0), record(1, bits_per_sample=0, peak_error=0, mean_squared_error=0)],
+            [record(0), record(1, bits_per_sample=33)],
+            [record(0), record(1, bits_per_sample=10**12)],
             [record(0), record(1, mean_squared_error="nan")],
             # Above the square of the peak, and below the peak's own share.
             [record(0), record(1, mean_squared_error="4.1")],
@@ -361,6 +378,7 @@ class ExecuteTests(unittest.TestCase):
         )
         self.assertTrue(output.endswith("measured=1 refused=1 failed=0\n"))
         self.assertIn("no result is a pass", output)
+        self.assertIn("states no reference order", output)
 
     def test_a_failure_fails_the_run(self) -> None:
         self.assertEqual(self.execute({SECOND: "failed"})[0], 1)

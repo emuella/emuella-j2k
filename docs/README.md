@@ -28,6 +28,8 @@ requests remain bounded while the project prepares its first release.
 - [Part 2 component transforms](part2-component-transforms.md) describes the
   transforms between components that are decoded, their limits, the
   readings chosen and the evidence.
+- [Part 2 point transforms](part2-point-transforms.md) does the same for the
+  non-linear curves applied to each decoded sample.
 - [General encoding](general-encode.md) records the design, limits and staging
   of the construct-based encoder, which the facade does not offer yet.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)

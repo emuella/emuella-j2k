@@ -291,12 +291,13 @@ mod tests {
 
     #[test]
     fn reports_a_typed_refusal_apart_from_a_failure() {
-        // A non-linear point transformation of Part 2, declared by Rsiz and
-        // signalled for the first component after SIZ.
+        // A variable DC offset of Part 2 for each component, declared by Rsiz
+        // and signalled after SIZ.
         let mut codestream = codestream();
-        codestream[6..8].copy_from_slice(&0x8200_u16.to_be_bytes());
+        codestream[6..8].copy_from_slice(&0x8001_u16.to_be_bytes());
         let after_siz = 4 + usize::from(u16::from_be_bytes([codestream[4], codestream[5]]));
-        codestream.splice(after_siz..after_siz, [0xff, 0x76, 0, 6, 0, 0, 7, 3]);
+        let offsets = [0xff, 0x70, 0, 9, 1, 0, 5, 0, 5, 0, 5];
+        codestream.splice(after_siz..after_siz, offsets);
         let measured = measure(&codestream, 3, None, |index| Ok(reference(index)));
         assert!(
             matches!(measured, Ok(Measurement::Refused(..))),
