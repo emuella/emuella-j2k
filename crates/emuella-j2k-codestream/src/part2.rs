@@ -221,6 +221,45 @@ impl Part2Extension {
     }
 }
 
+impl Part2Extension {
+    /// The refusal of a codestream whose Rsiz declares this extension first
+    /// and whose headers use none.
+    fn unused_refusal(self) -> &'static str {
+        macro_rules! unused {
+            ($name:literal) => {
+                concat!(
+                    "Rsiz declares the Part 2 extension ",
+                    $name,
+                    " and no marker segment uses it: such a codestream is decoded only where it has the structure of a Part 1 baseline profile"
+                )
+            };
+        }
+        match self {
+            Self::MultipleComponentTransform => unused!("multiple component transformation"),
+            Self::NonLinearPointTransform => unused!("non-linear point transformation"),
+            Self::VariableDcOffset => unused!("variable DC offset"),
+            Self::VariableScalarQuantisation => unused!("variable scalar quantisation"),
+            Self::TrellisCodedQuantisation => unused!("trellis coded quantisation"),
+            Self::VisualMasking => unused!("visual masking"),
+            Self::ArbitraryDecomposition => unused!("arbitrary decomposition style"),
+            Self::WholeSampleSymmetricKernel => {
+                unused!("whole-sample symmetric transformation kernel")
+            }
+            Self::ArbitraryKernel => unused!("arbitrary transformation kernel"),
+            Self::SingleSampleOverlap => unused!("single sample overlap"),
+            Self::CodeBlockAnchor => unused!("code-block anchor placement"),
+            Self::ArbitraryRegionOfInterest => unused!("arbitrarily shaped region of interest"),
+            Self::PrecinctDependentQuantisation => unused!("precinct-dependent quantisation"),
+            Self::BlockCoderExtensions => unused!("block coder extensions"),
+            Self::PrclProgression => {
+                unused!("position-resolution level-component-layer progression")
+            }
+            Self::PrecinctLengths => unused!("precinct length marker segments"),
+            Self::ReservedCapability => unused!("reserved Rsiz capability"),
+        }
+    }
+}
+
 /// The extensions that `rsiz` declares, whether or not the headers use them.
 pub(crate) fn declared_extensions(rsiz: u16) -> impl Iterator<Item = Part2Extension> {
     let signalled = rsiz & PART2_RSIZ_BIT != 0;
@@ -549,11 +588,12 @@ pub(crate) fn declares_component_transforms(rsiz: u16) -> bool {
     rsiz & declared == declared
 }
 
-/// Refuse, by name, the first extension that `rsiz` declares.
+/// Refuse, by name, the first extension that `rsiz` declares, for a codestream
+/// that uses none.
 pub(crate) fn declared_refusal(rsiz: u16) -> &'static str {
     declared_extensions(rsiz).min().map_or(
         "Part 2 capabilities are outside the general Part 1 path",
-        Part2Extension::refusal,
+        Part2Extension::unused_refusal,
     )
 }
 

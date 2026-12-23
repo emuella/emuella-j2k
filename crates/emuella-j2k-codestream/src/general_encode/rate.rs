@@ -94,7 +94,7 @@ impl Weights {
         // Errors count in fractions of the component's range, so that a
         // component of many bits does not outweigh one of few. Every power of
         // two here is exact.
-        let range = (1_u64 << part.component.bits_per_sample) as f64;
+        let range = (1_u64 << part.coded.depth.bits_per_sample) as f64;
         let range = range * range;
         let mut component = 0.25 / range;
         if part.transformed {
@@ -652,6 +652,7 @@ pub(super) fn code_tiles<'e>(encoder: Encoder<'e>, demand: &Demand) -> Result<Ve
     let Encoder {
         image,
         options,
+        markers,
         grid,
         execution,
         ..
@@ -662,7 +663,7 @@ pub(super) fn code_tiles<'e>(encoder: Encoder<'e>, demand: &Demand) -> Result<Ve
     tiles.resize_with(count, || CodedTile::new(execution, encoder.layers.detail()));
     let (threads, run) = encoder.tile_threads(demand, count);
     let code = |coder: &mut TileCoder<'e>, tile| {
-        coder.code(image, options, grid, tile)?;
+        coder.code(image, options, markers.part2, grid, tile)?;
         let mut own = CodedTile::new(execution, encoder.layers.detail());
         if count == 1 {
             core::mem::swap(&mut own, &mut coder.coded);

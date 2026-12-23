@@ -125,9 +125,11 @@ pub use emuella_j2k_core::{
 // General encode.
 pub use emuella_j2k_core::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
-    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeDcOffsets,
+    GeneralEncodeDeadzone, GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
+    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeProfile,
     GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements, GeneralEncodeStep,
     GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
     GeneralEncodeVolume, encode_general, encode_general_into, encode_general_with,

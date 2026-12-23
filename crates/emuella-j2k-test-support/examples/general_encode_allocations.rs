@@ -17,7 +17,8 @@ mod allocation_meter;
 use emuella_j2k::{
     GeneralEncodeBlockCoder as Coder, GeneralEncodeCodeBlockStyle as Style, GeneralEncodeComponent,
     GeneralEncodeControl, GeneralEncodeHtPasses as Passes, GeneralEncodeImage, GeneralEncodeLayers,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
+    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
     GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts,
     J2kError, encode_general_into, encode_general_with, general_encode_requirements,
 };
@@ -125,6 +126,13 @@ fn run() -> Result<u64, J2kError> {
     let rated = pointers.with_quality_layers(GeneralEncodeLayers::MillibitsPerSample(&most));
     let qualities: Vec<u32> = (1..=60).map(|layer| 800 * layer).collect();
     let good = none.with_quality_layers(GeneralEncodeLayers::PsnrMillidecibels(&qualities));
+    // A table of 2^16 samples, which only the larger image has, takes as much
+    // as a plane of those.
+    let point = GeneralEncodePointTable::new(16, &[0, 1000, 65535], 12);
+    let point = [GeneralEncodePart2Component::default()
+        .with_point_transform(GeneralEncodePointTransform::Table(point)); 3];
+    let transformed =
+        |count| none.with_part2(GeneralEncodePart2::default().with_components(&point[..count]));
     let mut spare = u64::MAX;
     println!("case,side,components,bits,required,counted,held,spare");
     let cases = [
@@ -282,6 +290,24 @@ fn run() -> Result<u64, J2kError> {
         ("high-throughput", 384, 1, 16, reversible, refinement, none),
         ("both kinds", 384, 1, 16, reversible, mixed, none),
         ("quantised colour", 256, 3, 16, derived, colour, none),
+        (
+            "point transform",
+            384,
+            1,
+            16,
+            reversible,
+            base,
+            transformed(1),
+        ),
+        (
+            "point transforms and tiles",
+            384,
+            3,
+            16,
+            derived,
+            colour.with_tile_size(256, 256),
+            transformed(3),
+        ),
         (
             "tiles",
             256,
