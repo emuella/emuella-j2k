@@ -448,7 +448,9 @@ naming `plane.sample_format` when a selected component differs.
   2 GiB. Its bytes, those of every sub-band, precinct, tag tree and
   code-block and of the packet schedule, are worked out from the headers with
   the allocator's own overhead, and a tile above the bound is refused before
-  any state is allocated. A tile of 256 Mi samples, in components of at least
+  any state of its precincts and code-blocks is allocated. The sub-bands of an
+  [arbitrary decomposition](part2-arbitrary-decomposition.md#bounds) are listed
+  first, within the bound of 32 Mi on those that the headers count. A tile of 256 Mi samples, in components of at least
   4096 samples a side with five decomposition levels, takes about 3 MiB of it
   in 64 by 64 code-blocks, about 0.7 GiB in 4 by 4 code-blocks, and at most
   1.9 GiB in square code-blocks of any size where its precincts are at least

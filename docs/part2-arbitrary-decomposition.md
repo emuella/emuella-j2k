@@ -115,7 +115,9 @@ tile-component, checks 5-3 arithmetic for overflow, and handles levels that
 split one direction on one thread.
 
 Release builds on one host gave these figures. They are from single local runs
-and are not a performance contract.
+and are not a performance contract. They hold for components that share one
+structure. Components with different structures take more time and memory,
+within the same bounds.
 
 | Codestream | Result |
 |---|---|

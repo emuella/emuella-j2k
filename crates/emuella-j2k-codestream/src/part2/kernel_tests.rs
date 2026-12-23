@@ -882,37 +882,49 @@ fn headers_that_name_no_usable_kernel_are_rejected() {
 /// component replaces.
 #[test]
 fn a_tile_needs_the_kernels_that_its_components_use() {
-    let (_, valid) = wide_reversible().segment(SyntheticNumbers::I8);
-    let mut faulty = wide_reversible();
-    faulty.index = 9;
-    faulty.steps[0].coefficients = vec![-3.0, 1.0];
-    let (_, faulty) = faulty.segment(SyntheticNumbers::I8);
-    let segments = [valid, faulty];
+    let segments = |last: f64| {
+        let mut ninth = wide_reversible();
+        ninth.index = 9;
+        *ninth.steps[0].coefficients.last_mut().unwrap() += last;
+        [wide_reversible(), ninth].map(|kernel| kernel.segment(SyntheticNumbers::I8).1)
+    };
     let coc = |component, index| vec![component, 0, 2, 4, 4, 0, index];
-    let headers = |main: u8, tile: &[(u8, u8)]| {
-        let headers = headers(0x8080, &segments).main(COC, coc(2, main));
+    let headers = |last: f64, main: u8, tile: &[(u8, u8)]| {
+        let headers = headers(0x8080, &segments(last)).main(COC, coc(2, main));
         tile.iter()
             .fold(headers, |headers, (component, index)| {
                 headers.tile(COC, coc(*component, *index))
             })
             .bytes()
     };
-    for (main, tile) in [
-        (2, &[][..]),
-        (1, &[(0, 2), (2, 1)]),
-        (9, &[(2, 2)]),
-        (9, &[(0, 1), (1, 1), (2, 1)]),
+    for (main, tile, usable) in [
+        (2, &[][..], true),
+        (1, &[(0, 2), (2, 1)], true),
+        (9, &[(2, 2)], true),
+        (9, &[(0, 1), (1, 1), (2, 1)], true),
+        (9, &[], false),
+        (9, &[(0, 1), (1, 1)], false),
+        (2, &[(0, 9)], false),
+        (2, &[(0, 1), (1, 1), (2, 9)], false),
     ] {
-        assert!(open(&headers(main, tile)).is_ok(), "{main} {tile:?}");
-    }
-    for (main, tile) in [
-        (9, &[][..]),
-        (9, &[(0, 1), (1, 1)]),
-        (2, &[(0, 9)]),
-        (2, &[(0, 1), (1, 1), (2, 9)]),
-    ] {
-        let message = rejected(&headers(main, tile));
-        assert!(message.contains("normalisation"), "{message}");
+        let bytes = headers(1.0, main, tile);
+        if usable {
+            assert!(open(&bytes).is_ok(), "{main} {tile:?}");
+        } else {
+            let message = rejected(&bytes);
+            assert!(message.contains("normalisation"), "{message}");
+        }
+        // The check of a whole tile finds the same as those of its
+        // components. The markers are those of the headers without the fault.
+        let sound = headers(0.0, main, tile);
+        let source = open(&sound).unwrap();
+        let codestream = source.codestream();
+        let kernels = Kernels::resolve(&bytes, &codestream.siz, &codestream.markers)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kernels.check_tile(0).is_ok(), usable, "{main} {tile:?}");
+        let each = (0..3).all(|component| kernels.get(Some(0), Some(component)).is_ok());
+        assert_eq!(each, usable, "{main} {tile:?}");
     }
 }
 
