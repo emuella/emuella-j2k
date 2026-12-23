@@ -119,8 +119,8 @@ window = decoder.decode(region=(40_000, 25_000, 1024, 1024), max_threads=4)
 | `retained_bytes`, `release_retained()` | the same names | the bytes of plans and storage kept for later requests, and their release |
 
 Requests take the arguments of `Decoder` but `mode` and the ICC arguments,
-because the facade reads native components alone in this way. `cancel` takes a
-`CancelFlag`, whose `cancel()` from another thread stops the decode with
+because the facade's `SourceDecoder` gives native components alone. `cancel`
+takes a `CancelFlag`, whose `cancel()` from another thread stops the decode with
 `CancelledError`. An opening limit that the codestream exceeds raises
 `UnsupportedError`, as the facade refuses it.
 

@@ -8,7 +8,9 @@ crate="$repository_root/crates/emuella-j2k-capi"
 python3 "$repository_root/scripts/audit-c-api-unsafe.py"
 python3 "$repository_root/scripts/test-c-api-unsafe-audit.py"
 if grep -rE 'unsafe (impl|trait)|transmute|static mut|extern "C-unwind"|from_raw_parts_mut' \
-  "$crate/src" --include='*.rs' || grep from_raw_parts "$crate/src/lib.rs"; then
+  "$crate/src" --include='*.rs' \
+  || grep -rl from_raw_parts "$crate/src" --include='*.rs' --exclude=tests.rs \
+    | grep -v '/src/encode\.rs$'; then
   echo "prohibited unsafe construct in C API boundary" >&2
   exit 1
 fi

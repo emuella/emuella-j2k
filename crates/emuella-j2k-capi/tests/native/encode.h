@@ -21,7 +21,7 @@ ASSERT_OFFSET(EmuellaJ2kEncodeCodingV0, block_coder, 20);
 ASSERT_OFFSET(EmuellaJ2kEncodeCodingV0, ht_passes, 21);
 ASSERT_OFFSET(EmuellaJ2kEncodeCodingV0, precinct_count, 22);
 ASSERT_OFFSET(EmuellaJ2kEncodeCodingV0, precincts, 24);
-ASSERT_LAYOUT(EmuellaJ2kEncodeComponentV0, 80, 8);
+ASSERT_LAYOUT(EmuellaJ2kEncodeComponentV0, 128, 8);
 ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, struct_size, 0);
 ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, abi_version, 8);
 ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, reserved, 12);
@@ -41,6 +41,15 @@ ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, quantization, 73);
 ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, has_guard_bits, 74);
 ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, guard_bits, 75);
 ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, reserved_word, 76);
+ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, region_mask, 80);
+ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, region_mask_bytes, 88);
+ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, region_mask_stride_bytes, 96);
+ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, region_x, 104);
+ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, region_y, 108);
+ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, region_width, 112);
+ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, region_height, 116);
+ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, region, 120);
+ASSERT_OFFSET(EmuellaJ2kEncodeComponentV0, region_reserved_bytes, 121);
 ASSERT_LAYOUT(EmuellaJ2kEncodeImageV0, 48, 8);
 ASSERT_OFFSET(EmuellaJ2kEncodeImageV0, struct_size, 0);
 ASSERT_OFFSET(EmuellaJ2kEncodeImageV0, abi_version, 8);
@@ -52,7 +61,7 @@ ASSERT_OFFSET(EmuellaJ2kEncodeImageV0, y_origin, 28);
 ASSERT_OFFSET(EmuellaJ2kEncodeImageV0, components, 32);
 ASSERT_OFFSET(EmuellaJ2kEncodeImageV0, component_count, 40);
 ASSERT_OFFSET(EmuellaJ2kEncodeImageV0, reserved_word, 44);
-ASSERT_LAYOUT(EmuellaJ2kEncodeOptionsV0, 48, 8);
+ASSERT_LAYOUT(EmuellaJ2kEncodeOptionsV0, 64, 8);
 ASSERT_OFFSET(EmuellaJ2kEncodeOptionsV0, struct_size, 0);
 ASSERT_OFFSET(EmuellaJ2kEncodeOptionsV0, abi_version, 8);
 ASSERT_OFFSET(EmuellaJ2kEncodeOptionsV0, reserved, 12);
@@ -65,6 +74,10 @@ ASSERT_OFFSET(EmuellaJ2kEncodeOptionsV0, progression, 40);
 ASSERT_OFFSET(EmuellaJ2kEncodeOptionsV0, component_transform, 41);
 ASSERT_OFFSET(EmuellaJ2kEncodeOptionsV0, tile_parts, 42);
 ASSERT_OFFSET(EmuellaJ2kEncodeOptionsV0, reserved_bytes, 43);
+ASSERT_OFFSET(EmuellaJ2kEncodeOptionsV0, frame_rate_frames, 48);
+ASSERT_OFFSET(EmuellaJ2kEncodeOptionsV0, frame_rate_seconds, 52);
+ASSERT_OFFSET(EmuellaJ2kEncodeOptionsV0, profile, 56);
+ASSERT_OFFSET(EmuellaJ2kEncodeOptionsV0, profile_reserved_bytes, 57);
 ASSERT_LAYOUT(EmuellaJ2kEncodeVolumeV0, 12, 2);
 ASSERT_OFFSET(EmuellaJ2kEncodeVolumeV0, progression, 0);
 ASSERT_OFFSET(EmuellaJ2kEncodeVolumeV0, first_resolution, 1);
@@ -626,11 +639,113 @@ static void test_encode_wrap(const char *directory) {
   free(codestream);
 }
 
+static void test_encode_regions(const char *directory) {
+  uint8_t samples[2][29 * 37];
+  uint8_t mask[29 * 40];
+  for (uint32_t y = 0; y < 29; ++y)
+    for (uint32_t x = 0; x < 37; ++x) {
+      for (uint32_t c = 0; c < 2; ++c) samples[c][y * 37 + x] = (uint8_t)encode_sample(c, x, y);
+      mask[y * 40 + x] = x > y;
+    }
+  EmuellaJ2kEncodeComponentV0 components[2];
+  for (uint32_t c = 0; c < 2; ++c) {
+    ENCODE_INIT(components[c]);
+    components[c].samples = samples[c];
+    components[c].sample_bytes = sizeof(samples[c]);
+    components[c].stride_bytes = 37;
+    components[c].bits_per_sample = 8;
+  }
+  components[0].region = EMUELLA_J2K_REGION_RECTANGLE;
+  components[0].region_x = 5;
+  components[0].region_y = 6;
+  components[0].region_width = 12;
+  components[0].region_height = 7;
+  components[1].region = EMUELLA_J2K_REGION_MASK;
+  components[1].region_mask = mask;
+  components[1].region_mask_bytes = sizeof(mask);
+  components[1].region_mask_stride_bytes = 40;
+  EmuellaJ2kEncodeImageV0 image;
+  ENCODE_INIT(image);
+  image.width = 37;
+  image.height = 29;
+  image.components = components;
+  image.component_count = 2;
+
+  /* The same call, but asked to stop. */
+  EmuellaJ2kCancel *cancel = NULL;
+  EmuellaJ2kEncoded *encoded = NULL;
+  EmuellaJ2kError *error = NULL;
+  assert(emuella_j2k_cancel_create(&cancel, NULL) == EMUELLA_J2K_STATUS_OK);
+  assert(emuella_j2k_cancel_request(cancel) == EMUELLA_J2K_STATUS_OK);
+  assert(emuella_j2k_encode_cancellable(&image, NULL, NULL, NULL, NULL, cancel, &encoded,
+                                        &error) == EMUELLA_J2K_STATUS_CANCELLED);
+  assert(encoded == NULL && error != NULL);
+  emuella_j2k_error_destroy(error);
+  error = NULL;
+  assert(emuella_j2k_cancel_reset(cancel) == EMUELLA_J2K_STATUS_OK);
+  assert(emuella_j2k_encode_cancellable(&image, NULL, NULL, NULL, NULL, cancel, &encoded,
+                                        &error) == EMUELLA_J2K_STATUS_OK);
+  assert(error == NULL);
+  emuella_j2k_cancel_destroy(cancel);
+  encode_compare(encoded, directory, "encode-regions.bin");
+}
+
+static void test_encode_cinema(const char *directory) {
+  uint8_t samples[3][2 * 50 * 80];
+  EmuellaJ2kEncodeComponentV0 components[3];
+  for (uint32_t c = 0; c < 3; ++c) {
+    for (uint32_t y = 0; y < 50; ++y)
+      for (uint32_t x = 0; x < 80; ++x) {
+        uint32_t value = encode_sample(c, x, y);
+        samples[c][2 * (y * 80 + x)] = (uint8_t)value;
+        samples[c][2 * (y * 80 + x) + 1] = (uint8_t)(value >> 8);
+      }
+    ENCODE_INIT(components[c]);
+    components[c].samples = samples[c];
+    components[c].sample_bytes = sizeof(samples[c]);
+    components[c].stride_bytes = 160;
+    components[c].bits_per_sample = 12;
+  }
+  EmuellaJ2kEncodeImageV0 image;
+  ENCODE_INIT(image);
+  image.width = 80;
+  image.height = 50;
+  image.components = components;
+  image.component_count = 3;
+  static const EmuellaJ2kPrecinctV0 precincts[3] = {{7, 7}, {8, 8}, {8, 8}};
+  EmuellaJ2kEncodeCodingV0 coding;
+  ENCODE_INIT(coding);
+  coding.decomposition_levels = 2;
+  coding.code_block_width_exponent = 5;
+  coding.code_block_height_exponent = 5;
+  coding.precincts = precincts;
+  coding.precinct_count = 3;
+  EmuellaJ2kEncodeOptionsV0 options;
+  ENCODE_INIT(options);
+  options.coding = &coding;
+  options.progression = EMUELLA_J2K_PROGRESSION_CPRL;
+  options.tile_parts = EMUELLA_J2K_TILE_PARTS_BY_COMPONENT;
+  options.profile = EMUELLA_J2K_PROFILE_CINEMA_2K;
+  options.frame_rate_frames = 24;
+  options.frame_rate_seconds = 1;
+  EmuellaJ2kEncodeMarkersV0 markers;
+  ENCODE_INIT(markers);
+  markers.tile_part_lengths = 1;
+  EmuellaJ2kEncoded *encoded = NULL;
+  EmuellaJ2kError *error = NULL;
+  assert(emuella_j2k_encode(&image, &options, &markers, NULL, NULL, &encoded, &error) ==
+         EMUELLA_J2K_STATUS_OK);
+  assert(error == NULL);
+  encode_compare(encoded, directory, "encode-cinema.bin");
+}
+
 static void test_encode(const char *directory) {
   test_encode_gray(directory);
   test_encode_rgba(directory);
   test_encode_ht(directory);
   test_encode_palette(directory);
   test_encode_wrap(directory);
+  test_encode_regions(directory);
+  test_encode_cinema(directory);
   emuella_j2k_encoded_destroy(NULL);
 }

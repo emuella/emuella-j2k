@@ -521,6 +521,9 @@ pub(crate) fn icc_profile() -> Vec<u8> {
         (b"rXYZ", xyz([0.5, 0.25, 0.0])),
         (b"gXYZ", xyz([0.25, 0.5, 0.125])),
         (b"bXYZ", xyz([0.125, 0.125, 0.5])),
+        (b"wtpt", xyz([0.9642, 1.0, 0.8249])),
+        (b"desc", b"desc\0\0\0\0\0\0\0\0\0\0\0\0".to_vec()),
+        (b"cprt", b"text\0\0\0\0none".to_vec()),
     ];
     let mut profile = vec![0; 128];
     profile[8] = 2;
