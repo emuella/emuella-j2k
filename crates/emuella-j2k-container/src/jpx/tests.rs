@@ -1575,28 +1575,19 @@ fn a_file_without_its_required_boxes_is_refused() {
     );
 }
 
-/// The rules that `input` breaks. A file that breaks any is described and
-/// gives no codestream, and one that breaks none gives its first.
+/// The rules that `input` breaks, all of which leave its pictures certain, so
+/// that it gives its first codestream: that of `stream(4, 3, 1, &[])`.
 #[track_caller]
 fn broken(input: &[u8]) -> Vec<JpxRule> {
     let file = read(input).unwrap();
-    let rules: Vec<_> = file.departures().iter().map(|one| one.rule).collect();
+    assert!(file.departures().iter().all(|one| one.doubt.is_none()));
     assert!(file.image_header(0).is_some());
-    match rules.first() {
-        None => assert!(read_codestream(&file, 0).is_ok()),
-        Some(rule) => assert_eq!(
-            refusal(read_codestream(&file, 0)),
-            format!(
-                "unsupported: {rule}, against ISO/IEC 15444-2:2021 {}",
-                rule.clause()
-            )
-        ),
-    }
-    rules
+    assert_eq!(read_codestream(&file, 0).unwrap(), stream(4, 3, 1, &[]));
+    file.departures().iter().map(|one| one.rule).collect()
 }
 
 #[test]
-fn a_file_that_breaks_a_rule_is_described_but_not_decoded() {
+fn a_rule_that_leaves_the_pictures_certain_is_reported() {
     let whole = stream(4, 3, 1, &[]);
     let own = boxed(b"jp2c", &whole);
     let rest = [grey_header(), own.clone()].concat();
@@ -1680,15 +1671,92 @@ fn a_file_that_breaks_a_rule_is_described_but_not_decoded() {
     ));
     let at = file.departures()[0].offset as usize;
     assert_eq!(&grouped[at + 4..at + 8], b"cref");
+}
 
-    let options = &copt(4)[8..];
-    let referred = with_data(options, |at| {
-        let options = cref(b"copt", &[(at, options.len(), 0)]);
-        vec![superbox(b"comp", &[options, inst(&[0; 8], &[])])]
+/// M.11.4 (page 188) has no `cref` box in a `comp` box, and no text says that
+/// what it refers to is of the composition. What a reader skips changes nothing.
+#[test]
+fn a_rule_that_leaves_a_picture_in_doubt_keeps_the_samples() {
+    let options = copt(4);
+    let set = inst(&[0; 8], &[]);
+    let data = [&options[8..], &set[8..]].concat();
+    let split = options.len() - 8;
+    let file = |kinds: &[&[u8; 4]]| {
+        with_data(&data, |at| {
+            let boxes = kinds.iter().map(|kind| match *kind {
+                b"copt" => cref(b"copt", &[(at, split, 0)]),
+                b"inst" => cref(b"inst", &[(at + split, set.len() - 8, 0)]),
+                b"OPTS" => options.clone(),
+                b"INST" => set.clone(),
+                kind => cref(kind, &[(at, 1, 0)]),
+            });
+            vec![superbox(b"comp", &boxes.collect::<Vec<_>>())]
+        })
+    };
+    for skipped in [b"free", b"abcd"] {
+        let input = file(&[b"OPTS", b"INST", skipped]);
+        assert_eq!(broken(&input), [JpxRule::CrossReferencePlace]);
+    }
+    // The second has a first `cref` box that is no doubt.
+    for (kinds, doubtful) in [
+        (&[b"copt", b"INST"][..], 0),
+        (&[b"OPTS", b"abcd", b"inst"], 1),
+        (&[b"copt", b"inst"], 0),
+    ] {
+        let input = file(kinds);
+        let file = read(&input).unwrap();
+        let composition = file.composition.as_ref().unwrap();
+        assert_eq!((composition.width, composition.repeats), (6, Some(4)));
+        let places = input.windows(4).enumerate();
+        let places = places.filter(|(_, kind)| kind == b"cref");
+        let places = places.map(|(at, _)| at as u64 - 4).collect::<Vec<_>>();
+        let expected = JpxDeparture {
+            rule: JpxRule::CrossReferencePlace,
+            offset: places[0],
+            doubt: Some(places[doubtful]),
+        };
+        assert_eq!(file.departures(), [expected]);
+        for refused in [
+            admit_samples(&file).err(),
+            read_codestream(&file, 0).err(),
+            read_codestreams(&file, &[0]).err(),
+        ] {
+            let Some(JpxError::Container(ContainerError::Unsupported {
+                offset, message, ..
+            })) = refused
+            else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(offset.map(|at| at as u64), expected.doubt);
+            assert!(message.contains("M.11.4") && message.contains("in doubt"));
+        }
+    }
+}
+
+/// A box that is in pieces has no place of its own in the file. A rule that is
+/// broken inside it is reported where the reference to it is.
+#[test]
+fn a_departure_in_pieces_has_a_position_in_the_file() {
+    let color = &enumerated(16)[8..];
+    let input = with_data(color, |at| {
+        // A `cref` box to the colour, whose first bytes are apart from the rest.
+        let inner = cref(b"colr", &[(at, color.len(), 0)]);
+        let pieces = |from: usize| [(from + 8, 11, 0), (from + 27, inner.len() - 11, 0)];
+        let from = at + color.len();
+        let data = [&inner[..11], &[0; 8], &inner[11..]].concat();
+        vec![
+            boxed(b"mdat", &data),
+            superbox(b"jplh", &[cref(b"cgrp", &pieces(from))]),
+        ]
     });
-    assert_eq!(broken(&referred), [JpxRule::CrossReferencePlace]);
-    let composition = read(&referred).unwrap().composition.unwrap();
-    assert_eq!((composition.width, composition.repeats), (6, Some(4)));
+    assert_eq!(broken(&input), [JpxRule::CrossReferencePlace]);
+    let file = read(&input).unwrap();
+    assert!(matches!(
+        file.color_specifications(0)[0].method,
+        JpxColorMethod::Enumerated { space: 16, .. }
+    ));
+    let header = input.windows(4).position(|kind| kind == b"jplh").unwrap() as u64;
+    assert_eq!(file.departures()[0].offset, header + 4);
 }
 
 #[test]

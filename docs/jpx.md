@@ -381,28 +381,39 @@ are written as they are.
 Some files break a rule of Annex M in a way that leaves their structure clear.
 `read_jpx` describes such a file, and `JpxFile::departures` lists each rule that
 it breaks, once, with the position of the first box that does.
+
 `read_jpx_codestream`, `decode_jpx_layer`, `compose_jpx` and
-`compose_jpx_thread` give no samples of such a file, and refuse it by the name of
-the rule.
+`compose_jpx_thread` give the samples of a file that breaks rules when all of the
+breaks leave every picture certain. The samples are those of the same file without
+the breaks. These functions take the `JpxFile` that lists the rules, and do not
+say again that one is broken, so look at `JpxFile::departures` before using the
+samples. A break that leaves a picture in doubt sets `JpxDeparture::doubt` to the
+position of the first box that does so. The functions then refuse the whole file
+by the name of the rule.
+
+| `JpxRule` | Text | The rule | What a break leaves of the pictures |
+|---|---|---|---|
+| `MinorVersion` | M.8, page 175; Part 1 I.5.2, page 167 | The minor version is 1 when the brand is `jpx ` | Certain. A reader goes on whatever the minor version is, and no box has another meaning for another version |
+| `RequirementsAfterFileType` | M.11.1, page 182 | `rreq` follows `ftyp` immediately | Certain. There is still exactly one `rreq` box. It says what a reader needs, and nothing in it depends on where it is |
+| `FragmentsListed` | M.11.1, pages 182 to 185 | `rreq` lists feature 13 or 14 for codestreams in fragments that are in order or out of order in this file | Certain. The `flst` box gives the place, length and order of every fragment (M.11.3.1, pages 186 and 187). The feature only announces it |
+| `BaselineFragmentOrder` | M.9.2.5, page 177 | In a file that lists `jpxb`, or `jhxb`, whose rules are the same (M.9.2, page 175), the first layer's fragments are in this file and in order | Certain. The rule limits what a baseline reader has to do. The `flst` box still gives the order. A fragment in another file is refused as one |
+| `BaselineHeaderPosition` | M.9.2.7, page 177 | In such a file, `jp2h` is before the first `jp2c`, `ftbl`, `mdat`, `jpch` and `jplh` box | Certain. In any other file it can be anywhere at the top level, and its boxes are defaults for the whole file wherever it is (M.5.2.1, page 165; M.11.5, page 188) |
+| `CrossReferencePlace` | M.11.4, pages 187 and 188 | `cref` is only in `jpch`, `jplh` and `asoc` boxes | It depends on the file. In a `cgrp` box, certain: that box is in a `jplh` box, and what a header refers to is as if it were stored in it (M.5.2.2, page 165). In a `comp` box, in doubt when it refers to a `copt` or `inst` box: nothing says that a composition by reference is one. Certain when it refers to anything else, which a `comp` box gives no meaning |
+| `ExtensionMetadataPlace` | M.11.21, page 223 | In a `jclx` box, metadata is after the last group | Certain. Each group begins with a `jplh` box, and each but the last has an `inst` box, so the order of these alone says where a group ends. The counts of the `jlxi` box have to agree with it. Metadata has a place in the box, and changes no picture |
+
+The judgement of each is from the clauses that it names. No rule is passed over in
+silence, and `write_jpx` writes no file that breaks one.
 
 The existing entry points for JP2 and JPH files do not look for departures. They
 still decode a file of brand `jpx ` that also lists `jp2 `, as the JP2 file that
 it says it is, when it breaks one of these rules. That stays, so that what they
-give for a file does not change. When such a file lists `jph `, they refuse it as
-before, since a JPH file has that brand itself.
-
-| `JpxRule` | Text | The rule |
-|---|---|---|
-| `MinorVersion` | M.8, page 175 | The minor version is 1 when the brand is `jpx ` |
-| `RequirementsAfterFileType` | M.11.1, page 182 | `rreq` follows `ftyp` immediately |
-| `FragmentsListed` | M.11.1, pages 182 to 185 | `rreq` lists feature 13 or 14 for codestreams in fragments that are in order or out of order in this file |
-| `BaselineFragmentOrder` | M.9.2.5, page 177 | In a file that lists `jpxb`, or `jhxb`, whose rules are the same (M.9.2, page 175), the first layer's fragments are in this file and in order |
-| `BaselineHeaderPosition` | M.9.2.7, page 177 | In such a file, `jp2h` is before the first `jp2c`, `ftbl`, `mdat`, `jpch` and `jplh` box |
-| `CrossReferencePlace` | M.11.4, page 188 | `cref` is only in `jpch`, `jplh` and `asoc` boxes |
-| `ExtensionMetadataPlace` | M.11.21, page 223 | In a `jclx` box, metadata is after the last group |
+give for a file does not change, and `read_jpx` says which rules it breaks. When
+such a file lists `jph `, they refuse it as before, since a JPH file has that
+brand itself.
 
 The other rules of the baselines are not checked. An error of any other kind is
-an error of the reading.
+an error of the reading. A file that is damaged or cut short is one of those, and
+gives no samples.
 
 ## Readings of doubtful text
 
@@ -416,8 +427,8 @@ an error of the reading.
 | M.11.7.2, pages 194 and 195 | Table M.22 lists the parameterised method, 5, and Table M.24 has methods 1 to 4 only | It is read, as M.11.7.3.4 defines its contents |
 | M.11.7.1, pages 192 and 193 | It says which methods a layer can have once and which more than once, and does not name the parameterised one | Any number are read |
 | Table M.28bis, page 199 | The last seven bits of the parameterised method are reserved, without a value | They are ignored |
-| M.11.4, page 188 | A `cref` box in a `cgrp` box is not directly in one of the boxes that the rule names, but a `cgrp` box is itself in a `jplh` box | The strict one: it is a departure. The colour is still read |
-| M.11.4, page 188 | A `cref` box in a `comp` box is in a box that the rule does not name | It is a departure. What it refers to is still read |
+| M.11.4, page 188 | A `cref` box in a `cgrp` box is not directly in one of the boxes that the rule names, but a `cgrp` box is itself in a `jplh` box | The strict one: it is a departure. The colour is still read, and used, since the `cref` box is in a `jplh` box all the same |
+| M.11.4, page 188 | A `cref` box in a `comp` box is in a box that the rule does not name | It is a departure. What it refers to is still read, but a file that has a `copt` or `inst` box by reference there gives no samples |
 | M.11.10 and M.11.10.2, pages 208 and 209 | The figure of the Composition box labels its instruction sets otherwise than the clause that states their type | `inst`, the stated type |
 | M.11.4, page 188, and the note of M.11.25, page 227 | The note speaks of `cref` in a `grp ` box, which the rule does not name | It is read there without a departure, since a group's boxes are as if they were beside it |
 | M.11.1, pages 182 to 185 | The list of features is accurate as far as the writer knows, and a note admits an empty one | A writer knows how it fragments a codestream, so a missing 13 or 14 is a departure. No other feature is compared |
@@ -435,7 +446,7 @@ an error of the reading.
 | M.11.21, page 224 | It counts repetitions, headers and layers from 1 in places, and codestreams and layers from 0 | All of them from 0, as M.11.6 and M.11.7 number the headers of the top level (pages 191 and 192) |
 | M.11.21, pages 223 to 225 | The figure of the box names the types of some boxes otherwise than the clauses that define them | The types that those clauses and Table M.13 state |
 | M.11.21, page 224, and M.11.4, page 188 | One admits a `cref` box directly in a `jclx` box, which the rule of the other does not name | It is read there without a departure, for metadata. The headers, the instructions and `jlxi` are themselves in the box |
-| M.11.21, page 223 | Nothing is before the `jpch` boxes but `jlxi`. The groups follow those boxes, and `inst` boxes follow the `jplh` boxes of their group, immediately. No place is named for metadata, nor for a box between two `jplh` or two `inst` boxes of a group | Metadata is after the last group, and a `free` box anywhere, by M.11.20 (page 222). Metadata between the `jpch` boxes and the end of the last group is a departure. It is still read, and does not end a group |
+| M.11.21, page 223 | Nothing is before the `jpch` boxes but `jlxi`. The groups follow those boxes, and `inst` boxes follow the `jplh` boxes of their group, immediately. No place is named for metadata, nor for a box between two `jplh` or two `inst` boxes of a group | Metadata is after the last group, and a `free` box anywhere, by M.11.20 (page 222). Metadata between the `jpch` boxes and the end of the last group is a departure. It is still read, and does not end a group, so the pictures are certain |
 | M.11.21, page 224 | A `creg` box in a second `jclx` box is to name codestreams of the top level or of its own. The range that is stated for its own begins at the first of them. The mapping to a repetition takes numbers that begin after the top level | The two are the same when no box before it has `jpch` boxes. Otherwise a number of the top level is certain, and a layer with another that either admits is refused. A number that neither admits is an error |
 | M.11.21, pages 224 and 225 | The numbers of an `nlst` box follow the same mapping, with no range stated | The mapping, for every number that is not of the top level |
 
@@ -497,8 +508,9 @@ These are `J2kError::Unsupported`:
 - a file whose `ftyp` box does not list `jpx `, and a raw codestream;
 - a `cref` box to another file;
 - superboxes of one kind more than 32 deep;
-- on asking for a codestream, a layer or a composition, a file with a departure,
-  a fragment in another file, and a compression type other than JPEG 2000;
+- on asking for a codestream, a layer or a composition, a file with a
+  [departure](#departures) that leaves a picture in doubt, a fragment in another
+  file, and a compression type other than JPEG 2000;
 - on asking for a layer, what the next table lists, and whatever its codestreams
   use that is not decoded; and
 - on composing the layers, a layer in CMYK, two that are kept for one

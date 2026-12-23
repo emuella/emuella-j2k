@@ -7,8 +7,9 @@
 //! read, the readings chosen where the text is unclear, and what is refused.
 //!
 //! [`read_jpx`] walks the boxes once and decodes nothing. A file that breaks
-//! one of the rules of [`JpxRule`] is still described. [`read_codestream`]
-//! gives the bytes of one codestream, and refuses such a file.
+//! one of the rules of [`JpxRule`] is still described, with a list of them.
+//! [`read_codestream`] gives the bytes of one codestream, unless a broken rule
+//! leaves a picture of the file in doubt.
 
 use crate::{
     BoxRecord, ContainerError, FileTypeBox, FourCc, ResolutionBox, boxes, checked_slice,
@@ -184,8 +185,8 @@ impl Default for JpxLimits {
 }
 
 /// A rule of ISO/IEC 15444-2:2021 that a file can break and still be
-/// described. [`JpxFile::departures`] lists those that it breaks, and no
-/// codestream of such a file is given.
+/// described. [`JpxFile::departures`] lists those that it breaks, and says of
+/// each whether it leaves a picture in doubt. `docs/jpx.md` has the reasons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum JpxRule {
@@ -248,7 +249,9 @@ impl fmt::Display for JpxRule {
             Self::BaselineHeaderPosition => {
                 "the JP2 Header box is too late in the file for a JPX baseline file"
             }
-            Self::CrossReferencePlace => "a Cross-Reference box is in a Colour Group box",
+            Self::CrossReferencePlace => {
+                "a Cross-Reference box is in a Colour Group or Composition box"
+            }
             Self::ExtensionMetadataPlace => {
                 "metadata is before or among the groups of a Compositing Layer Extensions box"
             }
@@ -264,6 +267,11 @@ pub struct JpxDeparture {
     pub rule: JpxRule,
     /// The position in the file of the first box that breaks it.
     pub offset: u64,
+    /// The position of the first box that breaks it in a way that leaves a
+    /// picture in doubt, because the text admits readings that give different
+    /// ones. No codestream and no picture of such a file is given. `None` when
+    /// every picture is certain in spite of the departure.
+    pub doubt: Option<u64>,
 }
 
 /// The structure of a JPX file, borrowed from its bytes.
@@ -1582,22 +1590,23 @@ fn check_fragments(reader: &mut Reader<'_>, file: &JpxFile<'_>, items: &[Item<'_
 }
 
 /// The one place that keeps samples from a file that breaks a rule of
-/// [`JpxRule`]. What is read as a JPX file gives its codestreams only through
-/// [`read_codestream`], which asks here first. A file that is also JP2 or JPH
-/// and is read as one does not come here.
+/// [`JpxRule`] in a way that leaves a picture in doubt. What is read as a JPX
+/// file gives its codestreams only through [`read_codestream`], which asks here
+/// first. A file that is also JP2 or JPH and is read as one does not come here.
 ///
 /// # Errors
-/// [`ContainerError::Unsupported`], with the first of
-/// [`JpxFile::departures`], when there is any.
+/// [`ContainerError::Unsupported`], with the first of [`JpxFile::departures`]
+/// that has a [`JpxDeparture::doubt`], when there is any.
 pub fn admit_samples(file: &JpxFile<'_>) -> Result<()> {
-    let Some(departure) = file.departures.first() else {
+    let doubt = |one: &JpxDeparture| Some((*one, one.doubt?));
+    let Some((departure, offset)) = file.departures.iter().find_map(doubt) else {
         return Ok(());
     };
     Err(ContainerError::Unsupported {
-        offset: usize::try_from(departure.offset).ok(),
+        offset: usize::try_from(offset).ok(),
         box_type: None,
         message: format!(
-            "{}, against ISO/IEC 15444-2:2021 {}",
+            "{}, against ISO/IEC 15444-2:2021 {}, which leaves a picture in doubt",
             departure.rule,
             departure.rule.clause()
         ),
@@ -1609,8 +1618,8 @@ pub fn admit_samples(file: &JpxFile<'_>) -> Result<()> {
 /// fragments that do not follow one another.
 ///
 /// # Errors
-/// [`ContainerError::Unsupported`] for a file that [`JpxFile::departures`] says
-/// breaks a rule, for a codestream with a fragment in another file, and for one
+/// [`ContainerError::Unsupported`] for a file that breaks a rule in a way that
+/// leaves a picture in doubt ([`JpxDeparture::doubt`]), for a codestream with a fragment in another file, and for one
 /// that is not of JPEG 2000. [`ContainerError::InvalidBox`] when there is no
 /// such codestream, or when it is not one of the size and the number of
 /// components that its Image Header box states. The number is not compared for a

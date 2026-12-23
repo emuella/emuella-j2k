@@ -1359,6 +1359,7 @@ pub const fn emuella_j2k::JpxCrop::new(x: u32, y: u32, width: u32, height: u32) 
 #[non_exhaustive] pub struct emuella_j2k::JpxDeparture
 pub emuella_j2k::JpxDeparture::rule: emuella_j2k::JpxRule
 pub emuella_j2k::JpxDeparture::offset: u64
+pub emuella_j2k::JpxDeparture::doubt: core::option::Option<u64>
 impl core::clone::Clone for emuella_j2k::JpxDeparture
 impl core::cmp::Eq for emuella_j2k::JpxDeparture
 impl core::cmp::PartialEq for emuella_j2k::JpxDeparture
