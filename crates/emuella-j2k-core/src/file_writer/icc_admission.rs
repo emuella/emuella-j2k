@@ -3,8 +3,10 @@
 //! The clauses and PDF pages of ICC are those of ICC.1:2010 (retrieval
 //! revision `f5cfea6325d627acd80467b4193ebdde46bf055c`), on which ISO 15076-1
 //! is based. Table I.11 of ISO/IEC 15444-1:2024 (PDF page 173) also cites the
-//! 1998 edition, whose profiles are of major version 2; the header fields, tag
-//! table and tag types read here are common to both.
+//! 1998 edition, whose profiles are of major version 2. What is read here is
+//! common to both versions but for `parametricCurveType` and the `D2B0` to
+//! `D2B3` tags, which version 2 does not define: see "Version 2" in the README
+//! of `emuella-j2k-icc`.
 //!
 //! The checks are of a profile's kind and structure, not of its colour. See
 //! docs/file-writing.md for what they leave unsaid.
@@ -73,10 +75,10 @@ const RGB_COLUMNS: [(&[u8; 4], &str); 3] = [
 ];
 
 /// Transforms to the profile connection space that take precedence over the
-/// curves and matrix (8.10.2, PDF page 47).
-const OVERRIDING_TRANSFORMS: [&[u8; 4]; 7] = [
-    b"A2B0", b"A2B1", b"A2B2", b"D2B0", b"D2B1", b"D2B2", b"D2B3",
-];
+/// curves and matrix (8.10.2, PDF page 47). The `D2B` tags are of version 4
+/// only.
+const OVERRIDING_TABLES: [&[u8; 4]; 3] = [b"A2B0", b"A2B1", b"A2B2"];
+const OVERRIDING_ELEMENTS: [&[u8; 4]; 4] = [b"D2B0", b"D2B1", b"D2B2", b"D2B3"];
 
 fn refuse<T>(message: &'static str) -> Result<T> {
     Err(J2kError::InvalidParameter {
@@ -91,6 +93,7 @@ fn refuse<T>(message: &'static str) -> Result<T> {
 /// I.3.2 and Table I.9, PDF pages 162, 163 and 172).
 pub(super) fn restricted(profile: &[u8]) -> Result<Channels> {
     let tags = structure(profile)?;
+    let version_2 = profile[8] == 2;
     match &profile[12..16] {
         b"scnr" | b"mntr" => {}
         b"prtr" => {
@@ -131,17 +134,23 @@ pub(super) fn restricted(profile: &[u8]) -> Result<Channels> {
     require(&tags, &COMMON_TAGS)?;
     // Such a tag, where present, is the profile's transform, so the profile
     // does not limit that to curves and a matrix as I.3.2 asks.
-    if OVERRIDING_TRANSFORMS
-        .iter()
-        .any(|signature| tags.contains(signature))
+    let present = |signature: &&[u8; 4]| tags.contains(signature);
+    if OVERRIDING_TABLES.iter().any(present)
+        || (!version_2 && OVERRIDING_ELEMENTS.iter().any(present))
     {
         return refuse(
-            "the restricted method admits no ICC profile with a transform tag (`A2B0` to `A2B2`, `D2B0` to `D2B3`), which overrides its curves and matrix",
+            "the restricted method admits no ICC profile with a transform tag (`A2B0` to `A2B2`, or `D2B0` to `D2B3` in version 4), which overrides its curves and matrix",
         );
     }
     let curves: &[_] = if monochrome { &GREY_CURVE } else { &RGB_CURVES };
     for (signature, missing) in curves {
-        if !is_curve(find(&tags, signature, missing)?) {
+        let data = find(&tags, signature, missing)?;
+        if version_2 && data.starts_with(b"para") {
+            return refuse(
+                "an ICC profile of major version 2 has no parametricCurveType, and this one has it for a tone reproduction curve",
+            );
+        }
+        if !is_curve(data) {
             return refuse(
                 "a tone reproduction curve tag of the ICC profile is neither a whole curveType nor a whole parametricCurveType",
             );

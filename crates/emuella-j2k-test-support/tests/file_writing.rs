@@ -587,6 +587,16 @@ fn a_format_holds_its_own_kind_of_codestream() {
         write(jph).unwrap(),
         wrap_codestream(&codestream, &jph).unwrap()
     );
+
+    // So do components that mix the two kinds of code-block.
+    let picture = Picture::new(80, 72, &[8, 8, 8]);
+    let mixed = classic().with_block_coder(GeneralEncodeBlockCoder::Mixed(
+        GeneralEncodeHtPasses::Refinement,
+    ));
+    refuses(&picture, &mixed, &jp2, ("format", "write a JPH file"));
+    let file = picture.file(&mixed, &jph).unwrap();
+    let (_, samples) = rendered(&file, &DecodeOptions::default());
+    assert_eq!(samples, picture.samples());
 }
 
 #[test]
@@ -767,6 +777,14 @@ fn the_restricted_method_refuses_other_profiles_by_name() {
         tags[4].1 = colourant;
         cases.push((profile(b"mntr", b"RGB ", &tags), "XYZType"));
     }
+    // Version 2 has no parametric curves.
+    let mut tags = rgb_tags();
+    tags[8].1 = element(b"para", &[0, 0, 0, 0, 0, 1, 0, 0]);
+    let parametric = profile(b"mntr", b"RGB ", &tags);
+    cases.push((
+        with(parametric, 8, &[2]),
+        "major version 2 has no parametric",
+    ));
     for (profile, name) in cases {
         for (options, format) in [
             (classic(), FileFormat::Jp2),
@@ -812,6 +830,13 @@ fn the_restricted_method_admits_every_curve_type() {
             .file(&classic(), &FileWriteOptions::new(FileFormat::Jp2, color))
             .unwrap();
     }
+    // Version 2 does not define `D2B0`, which there overrides nothing.
+    let tags = [grey_tags(), vec![(b"D2B0", element(b"mpet", &[0; 8]))]].concat();
+    let version_2 = with(profile(b"mntr", b"GRAY", &tags), 8, &[2]);
+    let color = FileColor::RestrictedIccProfile(&version_2);
+    picture
+        .file(&classic(), &FileWriteOptions::new(FileFormat::Jp2, color))
+        .unwrap();
 }
 
 #[test]

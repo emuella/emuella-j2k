@@ -136,8 +136,8 @@ impl<'a> FileWriteOptions<'a> {
 /// ```
 ///
 /// # Errors
-/// The error of parsing a codestream that is malformed or incomplete, and
-/// [`J2kError::InvalidInput`] when bytes follow it.
+/// The error of parsing a codestream that is malformed, incomplete or not
+/// supported by the reader, and [`J2kError::InvalidInput`] when bytes follow it.
 /// [`J2kError::InvalidParameter`] when the codestream contradicts an option,
 /// which `parameter` names: a `format` that does not hold its kind of
 /// codestream; a `header` that differs from it; or a `color` with more channels

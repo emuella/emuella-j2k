@@ -53,10 +53,10 @@ colour space.
 I.3.2 (PDF pages 162 and 163) and Table I.9 (PDF page 172) admit four kinds of
 profile: Monochrome Input, Three-Component Matrix-Based Input, Monochrome
 Display and Three-Component Matrix-Based Display. Such a profile takes samples
-to its connection space through one curve, or through three curves and a
-matrix. The connection space must be XYZ, and every tag that ICC requires must
-be there. `RestrictedIccProfile` checks each of these, in a JP2 and in a JPH
-file, and refuses anything else with an error that names it:
+to its connection space through one curve, or through three curves and a matrix.
+The connection space must be XYZ, and every tag that ICC requires of its kind
+must be there. `RestrictedIccProfile` checks each of these, in a JP2 and in a
+JPH file, and refuses anything else with an error that names it:
 
 - the output, DeviceLink, ColorSpace, Abstract and NamedColor classes;
 - a connection space of Lab;
@@ -64,9 +64,9 @@ file, and refuses anything else with an error that names it:
 - a missing or repeated `desc`, `cprt` or `wtpt` tag (ICC 8.2, PDF page 41),
   `kTRC` tag of a Monochrome profile, or `rXYZ`, `gXYZ`, `bXYZ`, `rTRC`, `gTRC`
   or `bTRC` tag of a matrix profile (ICC 8.3 and 8.4, PDF pages 42 to 44);
-- a curve tag that is not a whole `curveType` or `parametricCurveType`, and a
-  matrix column that is not a whole `XYZType`;
-- a transform tag, `A2B0` to `A2B2` or `D2B0` to `D2B3`; and
+- a curve tag that is not a whole `curveType` or, in a profile of major version
+  4, `parametricCurveType`, and a matrix column that is not a whole `XYZType`;
+- a transform tag, `A2B0` to `A2B2` or, in version 4, `D2B0` to `D2B3`; and
 - a size field that is not the profile's length, a missing `acsp` signature, a
   major version other than 2 and 4, or a tag outside the profile.
 
@@ -77,7 +77,10 @@ and a matrix alone, so the writer takes a profile with such a tag as outside
 the four kinds. As for the version, the text cites ISO 15076-1 in its normative
 references and the 1998 edition in Table I.11 (PDF page 173); the
 [reader](jp2-presentation.md#restricted-icc) takes both majors for the same
-reason.
+reason. Version 2 does not define `parametricCurveType` or the `D2B0` to `D2B3`
+tags, as the [ICC package](../crates/emuella-j2k-icc/README.md#version-2)
+records. In a version 2 profile the writer refuses the first and passes over
+the second.
 
 ### Any ICC profile in a JPH file
 
@@ -93,11 +96,13 @@ and NamedColor profiles have no such transform and are refused.
 
 A profile is written as given. The writer checks its kind and the structure
 above, not the values of curves and matrices, the contents of an `A2B0` tag,
-private tags, the illuminant or profile identifier, or whether the profile
-suits the image. A profile that it takes may therefore still be one that a
-reader declines to render: this project's own reader, for one, refuses a
-`parametricCurveType` of function 4 and renders `METH` 3 only
-[on request](jp2-presentation.md#any-icc-profile).
+private tags, the illuminant or profile identifier, whether the profile needed
+the `chad` tag that ICC 8.2 asks of some, or whether the profile suits the
+image. A profile that it takes may therefore still be one that a reader
+declines to render. This project's own reader, for one, renders `METH` 3 only
+[on request](jp2-presentation.md#any-icc-profile), and of `METH` 2 profiles
+[refuses](jp2-presentation.md#restricted-icc) some for their values, such as a
+`parametricCurveType` of function 4.
 
 ## What is refused
 
@@ -111,8 +116,11 @@ option at fault:
 | `color` | More channels than components; a signed component; a component transform with colour that is not red, green and blue (I.5.3.6, PDF page 176); and a profile that its method does not admit. |
 
 Table I.10 (PDF page 173) gives the enumerated colour spaces unsigned values
-only. I.5.3.3 (PDF page 171) discourages signed samples with an ICC profile and
-says that ICC does not define them, so the writer refuses those as well.
+only, and advises against a component transform with sYCC. I.5.3.6 goes further
+and has the image be RGB where the codestream uses one, which is the rule that
+the writer applies. I.5.3.3 (PDF page 171) discourages signed samples with an
+ICC profile and says that ICC does not define them, so the writer refuses those
+as well.
 
 A codestream with more components than its colour has channels is
 `J2kError::Unsupported` (`ContainerBox`): the extra ones need a channel
@@ -122,13 +130,14 @@ image header that says the colour is unknown are not offered either. Neither is
 a codestream whose Rsiz or CAP asks for more than Parts 1 and 15.
 
 `wrap_codestream` parses the codestream's marker segments, as inspection does,
-and refuses a malformed one. The codestream must be complete, to its EOC marker,
-and nothing may follow that. A last tile-part whose `Psot` is zero is complete
-if the codestream ends with the marker (A.4.2, PDF page 39). Packet and
-code-block data is not decoded, so damage there passes into the file.
-`encode_general_file` checks the options against the image before it encodes,
-and checks the header against the codestream it wrote. `max_output_bytes`
-counts the codestream alone.
+and refuses a malformed one, or one that this project's reader does not support.
+`encode_general_file` does not ask the second of its own output. The codestream
+must be complete, to its EOC marker, and nothing may follow that. A last
+tile-part whose `Psot` is zero is complete if the codestream ends with the
+marker (A.4.2, PDF page 39). Packet and code-block data is not decoded, so
+damage there passes into the file. `encode_general_file` checks the options
+against the image before it encodes, and checks the header against the
+codestream it wrote. `max_output_bytes` counts the codestream alone.
 
 ## Evidence
 
