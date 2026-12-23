@@ -58,12 +58,14 @@ selects, because a stage may read any of them.
 | Case | Reason |
 |---|---|
 | Dependency transform (J.3.1.2) with an array, and wavelet-based transforms (J.3.2) | Not implemented. A null dependency array only adds its offsets, and is decoded |
+| A CAP marker segment beside component transforms, unless it declares HTJ2K | The general path admits no other capability declaration |
 | Another Part 2 extension beside the component transform | Not implemented; the refusal names the other extension |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
 | Requests for codestream components (`ComponentDomain::Codestream`) | The samples before the stages have no public description |
 | `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |
 | Image components above 32 bits | The limit of the general path |
 | A request above 2^38 multiply-adds and sample moves, or tiles that define transforms without a practical bound | Fails before any packet is decoded |
+| Transforms that need more than 8 MiB of working storage for each thread | See [Bounds](#bounds) |
 | The cases that the next section marks as refused | The text does not settle the samples |
 
 Segments that contradict each other are invalid input. These are the rules
@@ -77,7 +79,7 @@ that need Annex J and that the header parser leaves to this decoder:
 - a component index beyond those that a stage has available or that the next
   stage or CBD declares, and an available component that no collection reads
   (J.2.2 and J.2.3, pages 132–136);
-- inputs of one collection with different sample dimensions;
+- inputs of one collection with different sampling factors;
 - a missing array, collection, CBD or MCO, and elements that are not finite.
 
 ## Readings of the text
@@ -101,12 +103,22 @@ Page numbers are PDF pages of ISO/IEC 15444-2:2021.
 
 Every size is checked against the marker segments present before storage is
 allocated for it. An array is converted once however many collections and tiles
-name it, and tiles without segments of their own share one plan. The stages run
-over short runs of samples, so their storage is two runs of the intermediate
-components for each thread. Reversible sums are evaluated in 64 bits when the
-samples allow it and in 128 bits otherwise, and a sample beyond 2^61 is refused
-instead of wrapped. Cancellation and the time limit are checked before each
-run.
+name it, and tiles without segments of their own share one plan.
+
+The stages run over short runs of samples. A thread holds one run of every
+component before and after a stage, in integers, real numbers or both as the
+stages need. It also gathers one run of every input of a collection with a
+reversible array or an irreversible array or offsets, with room for the largest
+of each kind, and one run of sums for the reversible arrays. All of it together
+is at most 2^20 samples of eight bytes (8 MiB) for each thread: the run, of at
+most 1,024 samples, shortens as the components and inputs grow. A codestream
+that would need more even with runs of 16 samples is refused when it is opened.
+J.2.3.1 (page 135) does not settle whether one collection may name an input
+twice, so repeated inputs are accepted, and each one counts towards the limit.
+
+Reversible sums are evaluated in 64 bits when the samples allow it and in 128
+bits otherwise, and a sample beyond 2^61 is refused instead of wrapped.
+Cancellation and the time limit are checked before each run.
 
 A codestream whose Rsiz does not declare component transforms takes no work
 beyond that check.

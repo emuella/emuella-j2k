@@ -911,6 +911,18 @@ fn transforms_without_a_decoder_are_refused_where_a_tile_uses_them() {
         &[1, 2, 3],
     );
 
+    // CAP that declares something other than HTJ2K.
+    let mut capable = with_component_transforms(&coded, &segments, &[]);
+    let siz_end = 4 + usize::from(u16::from_be_bytes([capable[4], capable[5]]));
+    capable.splice(siz_end..siz_end, [0xff, 0x50, 0, 8, 0x40, 0, 0, 0, 0x40, 0]);
+    assert_eq!(
+        refused(&capable),
+        (
+            UnsupportedConstruct::MarkerSegment,
+            "capability and profile declarations are outside the general Part 1 path"
+        )
+    );
+
     // COD chooses a transform that no stage describes, or none at all.
     let mut bytes = with_component_transforms(&coded, &segments, &[]);
     let cod = bytes
@@ -958,7 +970,7 @@ fn null_image_components_need_one_sampling() {
             &stage(&[Collection::null(&[0, 1], &[0, 1])], 2),
             &[]
         )),
-        "the input components of a collection must share their sample dimensions"
+        "the input components of a collection must share their sampling factors"
     );
     let decoded = decode(&with_component_transforms(&coded, &stage(&apart, 2), &[])).unwrap();
     assert_eq!(decoded, [vec![7; 64], vec![7; 16]]);
@@ -1087,4 +1099,115 @@ fn hostile_transform_headers_fail_closed() {
         }
     }
     assert!(decoded > 100 && failures.len() > 100);
+}
+
+/// The samples in the buffers that one thread reserves for the plan of the
+/// first tile, with a request as large as the longest run.
+fn reserved(bytes: &[u8]) -> usize {
+    let source = open(bytes).unwrap();
+    let transforms = source.admission().admitted_tiles().transforms.unwrap();
+    let shape = transforms.plan(0).unwrap().storage_shape();
+    let storage = shape.reserve(super::MAX_RUN_SAMPLES).unwrap();
+    assert!(storage.stride >= super::MIN_RUN_SAMPLES);
+    let samples = [&storage.current, &storage.next]
+        .map(|rows| rows.integers.capacity() + rows.reals.capacity())
+        .iter()
+        .sum::<usize>()
+        + storage.scratch.integers.capacity()
+        + storage.scratch.reals.capacity()
+        + storage.scratch.sums.capacity();
+    assert!(samples <= super::RUN_STORAGE_SAMPLES, "{samples}");
+    samples
+}
+
+/// The most inputs that a collection can name, all of them one component.
+#[test]
+fn repeated_inputs_stay_within_the_storage_of_a_thread() {
+    const MOST: usize = 16_384;
+    let coded = constants(&[21]);
+    let inputs = vec![0; MOST];
+
+    // One output that adds every fourth input a quarter.
+    let elements = (0..MOST)
+        .map(|index| if index % 4 == 0 { 64 } else { 0 })
+        .collect::<Vec<i16>>();
+    let segments = main(
+        &[(24, true)],
+        &[
+            (
+                MCC,
+                mcc(1, &[Collection::irreversible(&inputs, &[0], 1, 0)]),
+            ),
+            (MCO, mco(&[1])),
+            (MCT, mct(DECORRELATION, 1, Elements::I16(&elements))),
+        ],
+    );
+    let bytes = with_component_transforms(&coded, &segments, &[]);
+    assert_constants(&bytes, &[21 * 64 * 4096]);
+    // The gathered inputs, and two runs of one component in each number type.
+    let run = super::RUN_STORAGE_SAMPLES / (MOST + 4);
+    assert_eq!(reserved(&bytes), run * (MOST + 4));
+
+    // One more input is not a count that A.3.8 defines.
+    let mut segments = segments;
+    segments[1].1 = mcc(1, &[Collection::irreversible(&[0; MOST + 1], &[0], 1, 0)]);
+    assert!(rejected(&with_component_transforms(&coded, &segments, &[])).contains("reserve"));
+}
+
+/// Stages whose components and gathered inputs leave room for exactly the
+/// shortest run, and the same with one input more.
+#[test]
+fn transforms_beyond_the_storage_of_a_thread_are_refused() {
+    const ROWS: u16 = 12_287;
+    let coded = constants(&[21]);
+    let spread = (0..ROWS).collect::<Vec<_>>();
+    let repeated = vec![0; usize::from(ROWS)];
+    // Every component, then the first of them until the count is the largest.
+    let mut gathered = spread.clone();
+    gathered.resize(16_384, 0);
+    let stream = |lifted: u16| {
+        // A reversible transform that leaves its components alone.
+        let count = usize::from(lifted);
+        let mut identity = vec![0; count * (count + 1)];
+        for step in 0..=count {
+            let target = if step == count {
+                count - 1
+            } else {
+                count - 1 - step
+            };
+            identity[step * count + target] = 1;
+        }
+        let inputs = (0..lifted).collect::<Vec<_>>();
+        let outputs = (1..=lifted).collect::<Vec<_>>();
+        let segments = main(
+            &vec![(12, true); count + 1],
+            &[
+                (MCC, mcc(1, &[Collection::null(&repeated, &spread)])),
+                (
+                    MCC,
+                    mcc(
+                        2,
+                        &[
+                            Collection::irreversible(&gathered, &[0], 0, 1),
+                            Collection::reversible(&inputs, &outputs, 1, 0),
+                        ],
+                    ),
+                ),
+                (MCO, mco(&[1, 2])),
+                offsets(1, &[100]),
+                integers(1, &identity),
+            ],
+        );
+        with_component_transforms(&coded, &segments, &[])
+    };
+    let full = stream(3);
+    assert_eq!(reserved(&full), super::RUN_STORAGE_SAMPLES);
+    assert_constants(&full, &[121, 21, 21, 21]);
+    assert_eq!(
+        refused(&stream(4)),
+        (
+            UnsupportedConstruct::Part2Capabilities,
+            "the component transforms of a tile need more working storage than the decoder allows a thread"
+        )
+    );
 }

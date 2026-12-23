@@ -45,10 +45,14 @@ pub(crate) const MAX_COMPONENT_TRANSFORM_OPERATIONS: u64 = 1 << 38;
 /// admitted component, and small enough that sums of two samples fit `i64`.
 const MAX_REVERSIBLE_MAGNITUDE: u64 = 1 << 61;
 
-/// The scratch samples that one thread holds for each number type and each of
-/// the two stages it works between, unless 16 samples of every component need
-/// more.
-const RUN_STORAGE_SAMPLES: usize = 1 << 18;
+/// The samples of eight bytes, 8 MiB in all, that one thread may hold while it
+/// transforms ([`StorageShape`]).
+const RUN_STORAGE_SAMPLES: usize = 1 << 20;
+
+/// The shortest run that a plan must leave room for within
+/// [`RUN_STORAGE_SAMPLES`], and the longest that a thread transforms at once.
+const MIN_RUN_SAMPLES: usize = 16;
+const MAX_RUN_SAMPLES: usize = 1024;
 
 /// The subsampling factors of a component, or `None` for a null component,
 /// whose zeros lie on any grid.
@@ -506,7 +510,15 @@ impl Builder<'_, '_> {
             let stage = self.stage(*offset, collections, available, outputs)?;
             stages.push(stage);
         }
-        Ok(TransformPlan::new(inputs, stages))
+        let plan = TransformPlan::new(inputs, stages);
+        if plan.storage_shape().run_length().is_none() {
+            return Err(refused(
+                order_offset,
+                MCO,
+                "the component transforms of a tile need more working storage than the decoder allows a thread",
+            ));
+        }
+        Ok(plan)
     }
 
     /// One MCC marker segment as a stage from `available` to `outputs`
@@ -552,7 +564,7 @@ impl Builder<'_, '_> {
                         return Err(malformed(
                             offset,
                             MCC,
-                            "the input components of a collection must share their sample dimensions",
+                            "the input components of a collection must share their sampling factors",
                         ));
                     }
                 }
@@ -932,6 +944,69 @@ impl Rows {
     }
 }
 
+/// The runs of samples that a thread holds at once to evaluate a plan.
+#[derive(Debug, Clone, Copy, Default)]
+struct StorageShape {
+    /// The most components that any stage reads or writes.
+    rows: usize,
+    /// Whether any component holds integers, and whether any holds real
+    /// numbers.
+    integer: bool,
+    real: bool,
+    /// The most inputs, repeated ones included, that a reversible and an
+    /// irreversible array transform gather.
+    lifted: usize,
+    multiplied: usize,
+}
+
+impl StorageShape {
+    /// The runs that [`Self::reserve`] allocates: every component before and
+    /// after a stage in each number type in use, the gathered inputs, and the
+    /// sums of a reversible step.
+    fn runs(&self) -> usize {
+        let types = usize::from(self.integer) + usize::from(self.real);
+        self.rows
+            .saturating_mul(2 * types)
+            .saturating_add(self.lifted)
+            .saturating_add(usize::from(self.lifted != 0))
+            .saturating_add(self.multiplied)
+    }
+
+    /// The longest run that keeps the storage within [`RUN_STORAGE_SAMPLES`],
+    /// or `None` when not even [`MIN_RUN_SAMPLES`] fit.
+    fn run_length(&self) -> Option<usize> {
+        let length = RUN_STORAGE_SAMPLES / self.runs().max(1);
+        (length >= MIN_RUN_SAMPLES).then_some(length.min(MAX_RUN_SAMPLES))
+    }
+
+    /// The storage of one thread that transforms `samples` positions.
+    fn reserve(&self, samples: usize) -> Result<Storage> {
+        let stride = self
+            .run_length()
+            .ok_or(CodestreamError::SizeOverflow)?
+            .min(samples.max(1));
+        Ok(Storage {
+            stride,
+            current: Rows::new(self.rows, stride, self.integer, self.real)?,
+            next: Rows::new(self.rows, stride, self.integer, self.real)?,
+            scratch: CollectionScratch {
+                integers: zeros(self.lifted * stride)?,
+                reals: zeros(self.multiplied * stride)?,
+                sums: zeros(if self.lifted == 0 { 0 } else { stride })?,
+            },
+        })
+    }
+}
+
+/// All that one thread allocates to evaluate a plan.
+struct Storage {
+    /// The samples of a run.
+    stride: usize,
+    current: Rows,
+    next: Rows,
+    scratch: CollectionScratch,
+}
+
 fn zeros<T: Copy + Default>(samples: usize) -> Result<Vec<T>> {
     let mut storage = Vec::new();
     storage
@@ -1042,6 +1117,28 @@ impl TransformPlan {
             .fold(self.inputs.len(), usize::max)
     }
 
+    /// The working storage that every thread needs.
+    fn storage_shape(&self) -> StorageShape {
+        let mut shape = StorageShape {
+            rows: self.rows(),
+            ..StorageShape::default()
+        };
+        let stages = self.stages.iter().flat_map(|stage| &stage.rows);
+        for row in self.inputs.iter().chain(stages) {
+            shape.real |= row.real;
+            shape.integer |= !row.real;
+        }
+        for collection in self.stages.iter().flat_map(|stage| &stage.collections) {
+            let gathered = match collection.operator {
+                Operator::Matrix { .. } => &mut shape.multiplied,
+                Operator::Lifting { .. } => &mut shape.lifted,
+                Operator::Copy | Operator::IntegerOffsets(_) => continue,
+            };
+            *gathered = collection.inputs.len().max(*gathered);
+        }
+        shape
+    }
+
     /// Transform `samples` positions, from `start`, of the components that
     /// have `sampling` into the image components of `outputs`, which must all
     /// have it too. `check` runs before each short run and stops the
@@ -1055,36 +1152,12 @@ impl TransformPlan {
         outputs: &mut [ImageRun<'_>],
         check: &impl Fn() -> Result<()>,
     ) -> Result<()> {
-        let rows = self.rows();
-        let (mut integer, mut real) = (false, false);
-        let (mut lifted, mut multiplied) = (0, 0);
-        for row in &self.inputs {
-            real |= row.real;
-            integer |= !row.real;
-        }
-        for stage in &self.stages {
-            for row in &stage.rows {
-                real |= row.real;
-                integer |= !row.real;
-            }
-            for collection in &stage.collections {
-                match collection.operator {
-                    Operator::Matrix { .. } => multiplied = multiplied.max(collection.inputs.len()),
-                    Operator::Lifting { .. } => lifted = lifted.max(collection.inputs.len()),
-                    _ => {}
-                }
-            }
-        }
-        let stride = (RUN_STORAGE_SAMPLES / rows.max(1))
-            .clamp(16, 1024)
-            .min(samples.max(1));
-        let mut current = Rows::new(rows, stride, integer, real)?;
-        let mut next = Rows::new(rows, stride, integer, real)?;
-        let mut scratch = CollectionScratch {
-            integers: zeros(lifted * stride)?,
-            reals: zeros(multiplied * stride)?,
-            sums: zeros(if lifted == 0 { 0 } else { stride })?,
-        };
+        let Storage {
+            stride,
+            mut current,
+            mut next,
+            mut scratch,
+        } = self.storage_shape().reserve(samples)?;
         let mut position = 0;
         while position < samples {
             check()?;
