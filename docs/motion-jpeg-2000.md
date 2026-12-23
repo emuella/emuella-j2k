@@ -1,9 +1,14 @@
 # Motion JPEG 2000
 
-`emuella_j2k_container::mj2` reads the structure of a Motion JPEG 2000 (MJ2)
-file: its tracks, their timing, and the codestreams of each frame, found by
-index and borrowed from the file. It decodes no pictures and no audio, does not
-apply edit lists, and writes nothing. The facade does not offer it yet.
+`Mj2Movie::read` reads a Motion JPEG 2000 (MJ2) file: its tracks, their timing
+and their samples. An `Mj2Frame` decodes its pictures, whole, by field or in
+part, as components or rendered. `Mj2Track::sample_at` applies the edit list.
+Samples of audio are given as they are stored, with their description, and are
+not decoded. Nothing writes an MJ2 file.
+
+`emuella_j2k_container::mj2` finds everything in the file, and
+`emuella-j2k-core` decodes. The facade offers both under the names that start
+with `Mj2`.
 
 Clauses that name Part 3 are of ISO/IEC 15444-3:2007, retrieval revision
 `f3a61550b0f5964081650e1d1fa109da57631fb2`. Those that name Part 12 are of
@@ -61,7 +66,8 @@ words.
 | `jp2x` | Part 3 6.1, pages 11 and 12 | The start of each codestream | Not a box of Part 12. |
 | `jsub` | Part 3 6.1, page 12, and Annex C, pages 25 and 26 | Where chroma samples lie | Not a box of Part 12. |
 | `pasp`, `clap` | Part 12 12.1.4, pages 190 and 191 | The shape of a pixel, and the part of the picture to show. Only the numerators of the offsets in `clap` may be zero or negative | Part 3 does not name them, and whether the 2005 text has them is not known. They are reported, and frames are not changed. |
-| `raw `, `twos` | Part 3 6.1, pages 10 to 12; Part 12 12.2.3, pages 195 to 197 | Channels, sample size and rate | Part 12 now has a second layout, for version 1 of `stsd`, which is refused. It also has the `srat` box, for a rate that the entry's own field cannot hold. That box is skipped, so the rate reported is the field's. Sample times use the media timescale and do not depend on it. |
+| `raw `, `twos` | Part 3 6.1, pages 10 to 12; Part 12 12.2.3, pages 195 to 197 | Channels, sample size and rate | Part 12 now has a second layout, for version 1 of `stsd`, which is refused. Sample times use the media timescale and do not depend on the rate. |
+| `srat` | Part 12 12.2.3, pages 195 to 197 | A rate that the audio entry's own field cannot hold | Newer than Part 3, so a reader of its time knows only the field. Both are reported, as `sampling_rate` and `sample_rate`. Part 12 gives the box precedence. |
 | `stts` | Part 12 8.6.1.1 and 8.6.1.2, pages 56 to 58 | Decoding times and durations | Part 12 forbids a duration of zero except for the last sample. Whether the 2005 text did is not known. Such a file is an error. |
 | `ctts` | Part 12 8.6.1.3, pages 58 to 60 | Composition times | Version 1, with signed offsets, is not needed for the first version (Annex E.2, page 256). It is refused. |
 | `stsz`, `stz2` | Part 12 8.7.3, pages 71 and 72 | The size of each sample | None found. |
@@ -83,33 +89,141 @@ only the movie and `parse` only the still image.
 
 ## What the reader reports
 
-`Movie::read` takes the bytes of a whole file. `Movie` and `Track` hold the
-fields of the headers. Fixed-point numbers stay as stored, and a duration that
-the file says is not known is `None`.
+`Mj2Movie::read` takes the bytes of a whole file. The names below are those of
+the facade. `Mj2Movie` and `Mj2Track` hold the fields of the headers.
+Fixed-point numbers stay as stored, and a duration that the file says is not
+known is `None`.
 
-`Track::frame(index)` returns a `Frame` with one `Codestream`, or with two where
-the sample entry says that a sample has two fields. Each is a `prefix` from the
-sample entry and a `body` from the sample, both borrowed. The codestream is one
-followed by the other. The prefix is empty in a file without a `jp2x` box, and
-`body` is then the codestream whole.
+`Mj2Track::frame(index)` returns an `Mj2Frame` with one `Mj2Codestream`, or with
+two where the sample entry says that a sample has two fields. Each is a `prefix`
+from the sample entry and a `body` from the sample, both borrowed. The
+codestream is one followed by the other. The prefix is empty in a file without a
+`jp2x` box, and `body` is then the codestream whole.
 
-`Track::sample(index)` returns the sample's bytes, offset, sample entry,
+`Mj2Track::sample(index)` returns the sample's bytes, offset, sample entry,
 decoding time, duration and composition time, in units of the media's timescale
-and before any edit. It serves audio also. `frames`, `samples` and their
-`_from` forms read on in order.
+and before any edit. It serves audio also: the sample table says how many bytes
+a sample has, and `Mj2AudioDescription` what is in them. `frames_from` and
+`samples_from` read on in order.
 
-A disabled track is reported with `enabled` false. Part 12 treats it as if it
-were not there (8.3.2, page 43), and that is left to the caller.
+A file may hold tracks that MJ2 readers need not support (Part 3 4.4, page 8). A
+track with another handler, or with no sample entry of a format in the table
+above, is listed as `Mj2Media::Other` and does not stop the file from being
+read. Its sample tables, data references and edits are not looked at. Asking for
+its samples is refused by the name of its format or handler.
 
-A file may hold tracks that MJ2 readers need not support (Part 3 4.4, page 8).
-A track with another handler, or with no sample entry of a format in the table
-above, is listed as `Media::Other` and does not stop the file from being read.
-Its sample tables, data references and edits are not looked at. Asking for its
-samples is refused by the name of its format or handler.
+## Pictures
+
+The JP2 Header box in a sample entry applies to each frame as that of a JP2 file
+does to its image (Part 3 6.1, page 10). So a picture is decoded as the JP2 file
+that the header and the codestream make, by the code that decodes JP2 files.
+Its colour, palette, channels and opacity are the same as in that file, and so
+are the requests that are refused. An error has no offset, since a codestream
+may be in two places of the MJ2 file.
+
+| Request | Function of `Mj2Frame` | As for a JP2 file |
+|---|---|---|
+| A whole picture, rendered or as components | `decode` | `decode` |
+| Components of a region or a tile, or at a lower resolution | `decode_partial` | `decode_partial` |
+| A rendered region | `decode_rendered_partial` | `decode_rendered_partial` where that serves the file, and otherwise `decode` and then a crop |
+
+`Mj2Picture` says which picture of the frame. Where a sample has two fields:
+
+- `FirstField` and `SecondField` are as stored, which is also the order in which
+  they are shown. `TopField` and `BottomField` go by lines.
+- The header's height is that of the frame. The top field has half of its lines,
+  rounded up, and the bottom field the rest (Part 3 6.1, page 11). A codestream
+  of another height is an error.
+- `Frame` puts each line back in its place: line `n` of the top field is line
+  `2n`, and that of the bottom field line `2n + 1`. Nothing is interpolated. A
+  frame whose fields were scanned at two times shows both.
+- A component with fewer lines than the picture, or one at a lower resolution,
+  is put together in the same way, line by line. Its height is the sum of its
+  heights in the fields, and this can be one more than in a frame coded whole.
+- A region of a frame must have a line of each component that is asked for in
+  each field that the region touches. If it has none, the region is an
+  `InvalidParameter`, as in a file of that field.
+- `max_output_samples` is for the whole frame. The fields are decoded in turn,
+  so a frame that only its bottom field takes over the limit is refused when the
+  top one has been decoded.
+- These are refused for `Frame` and can be decoded as fields: an order that the
+  `fiel` box says is not known, fields that do not start at the first line of
+  their reference grids, fields whose components differ, and a tile, since each
+  field has its own.
+
+Where an order is not known, a field may have either of the two heights.
+
+### What must agree
+
+Part 3 says that the sample entry, the JP2 Header box and the codestream agree,
+as closely as their formats allow, and that a reader may reject a file where
+they do not (6.1, page 11). When a picture is decoded, these are
+`InvalidInput`:
+
+- A width, height, component count or precision that differs between the header
+  and the codestream, as in a JP2 file.
+- A depth other than the one that the header calls for: 0x20 where a channel is
+  opacity, otherwise 0x28 for greyscale and 0x18 for colour. Greyscale is known
+  from the enumerated colour space or the ICC profile. In another colour space,
+  either of the last two will do.
+- A resolution that differs from that of a `res ` box in the header. A header
+  without the box is not compared. Each number may be out by one in its last
+  place. The sample entry gives pixels to the inch of the component with the
+  most of them, and the header points of the reference grid to the metre. A
+  header can have a resolution of capture and one for display. The text does not
+  say which the sample entry repeats, so either will do. One that is too high
+  for the sample entry's field is not compared.
+
+The codestreams of such a file can still be taken from `Mj2Frame` as bytes.
+
+### What is reported and changes no picture
+
+| Reported | Why it is left to the caller |
+|---|---|
+| `clap`, `pasp` | They say which part to show and in what shape, and not what the samples are. Part 3 does not name them. |
+| Track size, matrix and layer, graphics mode, and the flag that makes the size a ratio | They say how a player composes tracks (Part 3 4.6, pages 9 and 10; Part 12 8.3.2, pages 42 and 43). |
+| A disabled track | Part 12 treats it as if it were not there (8.3.2, page 43). It has `enabled` false, and can be read. |
+| `jsub` | Part 3 offers its factors as help to a decoder (6.1, page 12). Its annex on them is informative and does not settle the unit of its offsets. Chroma is repeated over the pixels that it covers, as for a JP2 file. |
+| `orfo` | It says how the material was scanned before it was coded. |
+
+## Time
+
+`Mj2Track::sample_at(time, timescale)` finds what a track shows at a time of its
+movie, and serves audio also. The time is a fraction of a second in any units.
+No arithmetic is rounded except the media time in the result, which is rounded
+down.
+
+- Without an edit list, the media starts with the movie (Part 12 8.6.5, page
+  65).
+- Edits follow each other from the start of the movie. An empty one shows
+  nothing, one at the normal rate plays from its media time, and one with a rate
+  of zero holds the sample at its media time (Part 12 8.6.6, pages 65 to 68). An
+  edit need not start where a sample does.
+- A sample covers the times from its composition time for as long as its
+  duration.
+- The result is `None` before the media starts, in an empty edit, after the last
+  edit, and where an edit reaches a time before the first sample or after the
+  last. Part 12 does not define what a player shows in that last case (8.6.1.4,
+  page 60).
+
+These can be read in two ways. They are `Unsupported`, for the times that they
+affect:
+
+| Refused | The readings |
+|---|---|
+| Two samples that cover one time | Which of them is shown is not stated. |
+| A time that no sample covers, between two that do | The sample before it is held, or nothing is shown. |
+| A time after the start of a last sample without a duration | The sample lasts, or it does not. Its start alone is certain. |
+| A time at or after the start of a last edit without a duration | In a fragmented movie it is the rest of the media (Part 12 8.6.6). Elsewhere the text does not say. |
+
+An edit without a duration that is not the last shows nothing.
+
+Part 3 names the edit list only in an informative annex (Annex E, page 30), and
+says nothing about how it maps times. The rules here are those of the 2026 text.
 
 ## What is refused
 
-These are `ContainerError::Unsupported`, and name the box or format:
+These are `Unsupported`, and name the box or format:
 
 | Refused | Why |
 |---|---|
@@ -124,7 +238,7 @@ These are `ContainerError::Unsupported`, and name the box or format:
 | `mjp2` with a frame count other than 1 | Part 3 has one frame in a sample. |
 | Any version of a box above that the table does not name as read | An older reader would not know its layout. |
 
-These are errors in the file, `ContainerError::InvalidBox` or `TruncatedInput`:
+These are errors in the file, `InvalidInput` or `TruncatedInput`:
 
 - a box that is missing, repeated, out of place, too long for what holds it, or
   too short for its fields;
@@ -140,10 +254,6 @@ These are errors in the file, `ContainerError::InvalidBox` or `TruncatedInput`:
 - a sample without the number of codestreams that its entry states. This is
   found when the frame is asked for.
 
-Part 3 also requires the depth and the resolutions to agree with the JP2 Header
-box, and both to agree with the codestreams (6.1, page 11). The reader does not
-check those.
-
 ## Bounds
 
 A count is compared with the length of its box before it is used. Tables stay
@@ -153,17 +263,31 @@ bytes that state it. A track whose samples have one size needs no table, so its
 sample count may be far above its table bytes, and it costs nothing until the
 samples are read.
 
-Finding a sample by index takes time linear in the tables. Reading in order
-takes constant time for each sample, and a frame takes time linear in the boxes
-of its sample. Samples may overlap in a file made to be hostile, so reading
-every sample of one can take longer than its length suggests. A caller that
-reads untrusted files should bound the samples that it reads.
+Finding a sample by index or by time takes time linear in the tables, and by
+time also in the edits. Neither depends on the number of samples that the tables
+describe. Reading in order takes constant time for each sample, and a frame
+takes time linear in the boxes of its sample. Samples may overlap in a file made
+to be hostile, so reading every sample of one can take longer than its length
+suggests. A caller that reads untrusted files should bound the samples that it
+reads.
+
+Decoding a picture copies the header and one codestream at a time, and then has
+the bounds of a JP2 file, with `DecodeLimits` for the whole picture.
 
 ## Evidence
 
 This is implemented from the text and self-checked: no other program has read
-the test files, and no file from another writer has been tried. The tests in
-`crates/emuella-j2k-container/src/mj2/tests.rs` build files box by box and
-compare every field, offset and time with values worked by hand. They also cut
-two files at every byte, put hostile values at every offset of one, state wrong
-lengths for every box, and state counts that no table backs.
+the test files, and no file from another writer has been tried.
+
+The tests in `crates/emuella-j2k-container/src/mj2/tests.rs` build files box by
+box and compare every field, offset and time with values worked by hand, the
+times of edits among them. They also cut two files at every byte, put hostile
+values at every offset of one, state wrong lengths for every box, and state
+counts that no table backs.
+
+Those in `crates/emuella-j2k-core/src/mj2/tests.rs` compare pictures with a JP2
+file of the same codestream and header: greyscale, sRGB, sYCC whole and with
+halved chroma, reordered channels, opacity and a palette. Frames of two fields
+are compared with the samples that were split and encoded, for odd and even
+heights, both orders and every range of lines of a small frame. Damaged
+codestreams are compared with the same damage in a JP2 file.
