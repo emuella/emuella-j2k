@@ -209,6 +209,150 @@ pub struct SyntheticDecomposition {
     pub components: Vec<(usize, Vec<SyntheticBand>)>,
 }
 
+/// A whole-sample symmetric kernel of ISO/IEC 15444-2 Annex G.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyntheticKernel {
+    /// The value that names it in COD and COC.
+    pub index: u8,
+    /// Whether the last step changes the samples at odd coordinates (m_init).
+    pub starts_odd: bool,
+    /// The factor K of an irreversible kernel, or `None` for a reversible one.
+    pub scale: Option<f64>,
+    /// From step 0.
+    pub steps: Vec<SyntheticStep>,
+}
+
+/// Tests give no kernel a number that is not one.
+impl Eq for SyntheticKernel {}
+
+/// One lifting step, whose offset and exponent only a reversible kernel has.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyntheticStep {
+    pub coefficients: Vec<f64>,
+    pub offset: f64,
+    pub exponent: u8,
+}
+
+/// The number formats of an ATK marker segment (Table A.28).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntheticNumbers {
+    I8,
+    I16,
+    F32,
+    F64,
+    F128,
+}
+
+impl SyntheticNumbers {
+    pub fn push(self, value: f64, out: &mut Vec<u8>) {
+        match self {
+            Self::I8 => out.extend((value as i8).to_be_bytes()),
+            Self::I16 => out.extend((value as i16).to_be_bytes()),
+            Self::F32 => out.extend((value as f32).to_be_bytes()),
+            Self::F64 => out.extend(value.to_be_bytes()),
+            // The same fraction, with the exponent's bias changed.
+            Self::F128 => {
+                let bits = u128::from(value.to_bits());
+                let exponent = bits >> 52 & 0x7ff;
+                assert!(value == 0.0 || (1..0x7ff).contains(&exponent));
+                let magnitude = match exponent {
+                    0 => 0,
+                    _ => (exponent + 16_383 - 1_023) << 112 | (bits & ((1 << 52) - 1)) << 60,
+                };
+                out.extend(((bits >> 63) << 127 | magnitude).to_be_bytes());
+            }
+        }
+    }
+}
+
+impl SyntheticKernel {
+    /// The ATK marker segment that defines the kernel, by marker code.
+    pub fn segment(&self, numbers: SyntheticNumbers) -> (u16, Vec<u8>) {
+        let reversible = self.scale.is_none();
+        // Whole-sample symmetric filters, which extend signals symmetrically.
+        let high = 0x48
+            | u8::from(reversible) << 4
+            | u8::from(self.starts_odd) << 5
+            | match numbers {
+                SyntheticNumbers::I8 => 0,
+                SyntheticNumbers::I16 => 1,
+                SyntheticNumbers::F32 => 2,
+                SyntheticNumbers::F64 => 3,
+                SyntheticNumbers::F128 => 4,
+            };
+        let mut payload = vec![high, self.index];
+        if let Some(scale) = self.scale {
+            numbers.push(scale, &mut payload);
+        }
+        payload.push(self.steps.len() as u8);
+        for step in &self.steps {
+            if reversible {
+                payload.push(step.exponent);
+                numbers.push(step.offset, &mut payload);
+            }
+            payload.push(step.coefficients.len() as u8);
+            for coefficient in &step.coefficients {
+                numbers.push(*coefficient, &mut payload);
+            }
+        }
+        (0xff79, payload)
+    }
+
+    /// Add what each step gives, from step 0, to the samples of `signal`,
+    /// which starts at coordinate `i0`, and return its samples at even and at
+    /// odd coordinates (G.3). `round` rounds what a step adds.
+    fn analyse(&self, signal: &[f64], i0: i64, round: impl Fn(f64) -> f64) -> (Vec<f64>, Vec<f64>) {
+        let length = signal.len();
+        match length {
+            0 => return (Vec::new(), Vec::new()),
+            1 if i0.rem_euclid(2) == 0 => return (vec![signal[0]], Vec::new()),
+            1 => return (Vec::new(), vec![2.0 * signal[0]]),
+            _ => {}
+        }
+        let mut signal = signal.to_vec();
+        let last = self.steps.len() as i64 - 1;
+        for (s, step) in (0..).zip(&self.steps) {
+            let parity = (i64::from(self.starts_odd) + last - s) % 2;
+            let before = signal.clone();
+            let at = |i: i64| before[extension_index(i, i0, length)];
+            for i in (i0..i0 + length as i64).filter(|i| i.rem_euclid(2) == parity) {
+                let sum = (1..)
+                    .step_by(2)
+                    .zip(&step.coefficients)
+                    .fold(step.offset, |sum, (away, coefficient)| {
+                        sum + coefficient * (at(i - away) + at(i + away))
+                    });
+                signal[(i - i0) as usize] += round(sum / 2_f64.powi(step.exponent.into()));
+            }
+        }
+        let (mut low, mut high) = deinterleave(&signal, i0, i0, length);
+        let scale = self.scale.unwrap_or(1.0);
+        low.iter_mut().for_each(|sample| *sample /= scale);
+        high.iter_mut().for_each(|sample| *sample *= scale);
+        (low, high)
+    }
+
+    pub fn analyse_real(&self, signal: &[f64], i0: i64) -> (Vec<f64>, Vec<f64>) {
+        assert!(self.scale.is_some());
+        self.analyse(signal, i0, |sum| sum)
+    }
+
+    pub fn analyse_integer(&self, signal: &[i32], i0: i64) -> (Vec<i32>, Vec<i32>) {
+        assert!(self.scale.is_none());
+        let signal: Vec<f64> = signal.iter().map(|sample| f64::from(*sample)).collect();
+        let (low, high) = self.analyse(&signal, i0, f64::floor);
+        let narrow = |band: Vec<f64>| -> Vec<i32> {
+            band.into_iter()
+                .map(|sample| {
+                    assert!(sample.abs() < 2_f64.powi(31), "coefficient fits i32");
+                    sample as i32
+                })
+                .collect()
+        };
+        (narrow(low), narrow(high))
+    }
+}
+
 /// Coding parameters for one synthetic codestream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntheticSpec {
@@ -228,8 +372,11 @@ pub struct SyntheticSpec {
     /// The decomposition in place of that of Part 1. `decomposition_levels`
     /// holds its number of levels: see [`Self::decompose`].
     pub decomposition: Option<SyntheticDecomposition>,
-    /// Main-header DFS and ADS marker segments that decompositions name, by
-    /// marker code.
+    /// The wavelet kernel in place of those of Part 1, which `irreversible`
+    /// agrees with: see [`Self::transform_with`].
+    pub kernel: Option<SyntheticKernel>,
+    /// Main-header DFS, ADS and ATK marker segments that coding styles name,
+    /// by marker code.
     pub decomposition_segments: Vec<(u16, Vec<u8>)>,
     /// Log2 nominal code-block width and height, each 2 to 10.
     pub code_block_exponents: (u8, u8),
@@ -327,6 +474,7 @@ impl SyntheticSpec {
             sampling: Vec::new(),
             decomposition_levels: 2,
             decomposition: None,
+            kernel: None,
             decomposition_segments: Vec::new(),
             code_block_exponents: (4, 4),
             precincts: None,
@@ -380,6 +528,26 @@ impl SyntheticSpec {
         });
     }
 
+    /// Select a wavelet kernel, which some ATK marker segment has to define.
+    pub fn transform_with(&mut self, kernel: &SyntheticKernel) {
+        self.irreversible = kernel.scale.is_some();
+        self.kernel = Some(kernel.clone());
+    }
+
+    fn analyse_real(&self, signal: &[f64], i0: i64) -> (Vec<f64>, Vec<f64>) {
+        match &self.kernel {
+            Some(kernel) => kernel.analyse_real(signal, i0),
+            None => analyse_9_7(signal, i0),
+        }
+    }
+
+    fn analyse_integer(&self, signal: &[i32], i0: i64) -> (Vec<i32>, Vec<i32>) {
+        match &self.kernel {
+            Some(kernel) => kernel.analyse_integer(signal, i0),
+            None => analyse_5_3(signal, i0),
+        }
+    }
+
     /// The precinct exponents in a sub-band of `resolution` that `depths`
     /// splits across and down separate from it.
     fn band_precinct_exponents(&self, resolution: u8, depths: (u8, u8)) -> (u8, u8) {
@@ -423,6 +591,7 @@ impl SyntheticSpec {
         self.code_block_exponents = coding.code_block_exponents;
         self.code_block_style = coding.code_block_style;
         self.irreversible = coding.irreversible;
+        self.kernel = coding.kernel.clone();
         self.precincts = coding.precincts.clone();
         self.quantisation = coding.quantisation;
         self.deadzones = coding.deadzones.clone();
@@ -663,6 +832,7 @@ fn tile_plans(spec: &SyntheticSpec, component_count: usize) -> Vec<TilePlan> {
                     tile.code_block_exponents = coding.code_block_exponents;
                     tile.code_block_style = coding.code_block_style;
                     tile.irreversible = coding.irreversible;
+                    tile.kernel = coding.kernel.clone();
                     tile.precincts = coding.precincts.clone();
                 }
                 if entry.cod {
@@ -1174,10 +1344,12 @@ pub fn reduced_reference(
             assert!(discard_levels <= coding.decomposition_levels);
             let rect = rects[component];
             let low = if coding.irreversible {
-                forward_dwt(&real[component], rect, discard_levels, analyse_9_7).remove(0)
+                let analyse = |signal: &[f64], i0| coding.analyse_real(signal, i0);
+                forward_dwt(&real[component], rect, discard_levels, &analyse).remove(0)
             } else {
+                let analyse = |signal: &[i32], i0| coding.analyse_integer(signal, i0);
                 let band =
-                    forward_dwt(&planes[component], rect, discard_levels, analyse_5_3).remove(0);
+                    forward_dwt(&planes[component], rect, discard_levels, &analyse).remove(0);
                 band.map(|value| f64::from(*value))
             };
             assert_eq!(low.rect, reduce(rect));
@@ -1246,9 +1418,11 @@ fn tile_bands(
         .zip(&plan.components)
         .map(|(((plane, real), rect), coding)| {
             if coding.irreversible {
-                TileComponentBands::Irreversible(coding.forward(real, *rect, analyse_9_7))
+                let analyse = |signal: &[f64], i0| coding.analyse_real(signal, i0);
+                TileComponentBands::Irreversible(coding.forward(real, *rect, &analyse))
             } else {
-                let mut bands = coding.forward(plane, *rect, analyse_5_3);
+                let analyse = |signal: &[i32], i0| coding.analyse_integer(signal, i0);
+                let mut bands = coding.forward(plane, *rect, &analyse);
                 if let Some(value) = tile.oversized_band_corners {
                     for band in &mut bands {
                         let (width, height) = (band.rect.width(), band.rect.height());
@@ -1434,7 +1608,7 @@ fn resolve_marker(
                 x1: 1,
                 y1: 1,
             };
-            let bands = marker_spec.forward(&[0.0], unit, analyse_9_7);
+            let bands = marker_spec.forward(&[0.0], unit, &analyse_9_7);
             bands.iter().map(|band| band.gain).collect()
         });
     if !marker_spec.irreversible {
@@ -1648,7 +1822,7 @@ struct Band<T> {
 
 /// One-dimensional analysis of a signal whose first sample sits at absolute
 /// coordinate `i0`. Returns the low-pass then the high-pass samples.
-type Analysis<T> = fn(&[T], i64) -> (Vec<T>, Vec<T>);
+type Analysis<'a, T> = &'a dyn Fn(&[T], i64) -> (Vec<T>, Vec<T>);
 
 impl<T> Band<T> {
     /// The band with other samples.
@@ -1671,7 +1845,7 @@ impl<T> Band<T> {
     /// The parts of the band by ascending index, split across and down or
     /// one of the two. Each has the gain and depths of its place, and the
     /// kind of the first split.
-    fn split(&self, (across, down): (bool, bool), analyse: Analysis<T>) -> Vec<Self>
+    fn split(&self, (across, down): (bool, bool), analyse: Analysis<'_, T>) -> Vec<Self>
     where
         T: Copy + Default,
     {
@@ -1743,7 +1917,7 @@ fn band_levels<T>(bands: &[Band<T>]) -> Vec<u8> {
 fn push_bands<T: Copy + Default>(
     band: Band<T>,
     structure: &SyntheticBand,
-    analyse: Analysis<T>,
+    analyse: Analysis<'_, T>,
     bands: &mut Vec<Band<T>>,
 ) {
     if *structure == SyntheticBand::Coded {
@@ -1763,7 +1937,7 @@ impl SyntheticSpec {
         &self,
         plane: &[T],
         rect: Rect,
-        analyse: Analysis<T>,
+        analyse: Analysis<'_, T>,
     ) -> Vec<Band<T>> {
         let Some(decomposition) = &self.decomposition else {
             return forward_dwt(plane, rect, self.decomposition_levels, analyse);
@@ -1803,7 +1977,7 @@ fn forward_dwt<T: Copy + Default>(
     plane: &[T],
     rect: Rect,
     levels: u8,
-    analyse: Analysis<T>,
+    analyse: Analysis<'_, T>,
 ) -> Vec<Band<T>> {
     let mut current = plane.to_vec();
     let mut current_rect = rect;
@@ -2800,7 +2974,10 @@ fn coding_parameters(spec: &SyntheticSpec) -> Vec<u8> {
         spec.code_block_exponents.0 - 2,
         spec.code_block_exponents.1 - 2,
         spec.code_block_style,
-        u8::from(!spec.irreversible),
+        match &spec.kernel {
+            Some(kernel) => kernel.index,
+            None => u8::from(!spec.irreversible),
+        },
     ];
     if let Some(precincts) = &spec.precincts {
         payload.extend(precincts.iter().map(|(ppx, ppy)| (ppy << 4) | ppx));
@@ -3024,14 +3201,15 @@ fn assemble(
     let deadzones = coding_specs(spec).any(|coding| !coding.deadzones.is_empty());
     let trellis = coding_specs(spec).any(|coding| coding.trellis);
     let decomposed = coding_specs(spec).any(|coding| coding.decomposition.is_some());
-    let part2 = match (deadzones, trellis, decomposed) {
-        (false, false, false) => 0,
-        _ => {
-            0x8000
-                | u16::from(deadzones) << 1
-                | u16::from(trellis) << 2
-                | u16::from(decomposed) << 5
-        }
+    let kernels = coding_specs(spec).any(|coding| coding.kernel.is_some());
+    let extensions = u16::from(deadzones) << 1
+        | u16::from(trellis) << 2
+        | u16::from(decomposed) << 5
+        | u16::from(kernels) << 7;
+    let part2 = if extensions == 0 {
+        0
+    } else {
+        0x8000 | extensions
     };
     siz.extend_from_slice(&(u16::from(ht) << 14 | part2).to_be_bytes());
     for value in [

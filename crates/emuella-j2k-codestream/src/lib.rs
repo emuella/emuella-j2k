@@ -102,6 +102,7 @@ pub mod source;
 
 use geometry::{ReferenceGridRect, TileReferenceRect};
 use part2::decomposition::{self, Decomposition, Decompositions, Path, TileDecompositions};
+use part2::kernel::{self, Kernels};
 
 /// Rayon worker count for feature-gated parallel codec paths, when enabled.
 #[cfg(feature = "parallel")]
@@ -628,6 +629,9 @@ struct EffectiveHeaderState {
     /// The arbitrary decompositions of ISO/IEC 15444-2, when any coding style
     /// names one.
     decompositions: Option<Decompositions>,
+    /// The wavelet kernels of ISO/IEC 15444-2, when any coding style names
+    /// one.
+    kernels: Option<Kernels>,
     main: MainHeaderState,
     tiles: BTreeMap<u16, TileHeaderState>,
     tile_parts: Vec<EffectiveTilePartState>,
@@ -2414,19 +2418,21 @@ fn scan_part1_source_headers_with_limits(
         capability.as_ref(),
         &header_state,
     )?;
-    let component_coding_styles = if header_state.decompositions.is_some() {
-        // The level counts of these styles are those of their structures.
-        coding_style = Some(header_state.main.cod);
-        header_state.main.coc.clone()
-    } else {
-        parse_main_component_coding_styles(
-            &marker_bytes,
-            &siz,
-            coding_style,
-            &markers,
-            main_header_end,
-        )?
-    };
+    let component_coding_styles =
+        if header_state.decompositions.is_some() || header_state.kernels.is_some() {
+            // The level counts of these styles are those of their structures, and
+            // their transforms those that their kernels stand for.
+            coding_style = Some(header_state.main.cod);
+            header_state.main.coc.clone()
+        } else {
+            parse_main_component_coding_styles(
+                &marker_bytes,
+                &siz,
+                coding_style,
+                &markers,
+                main_header_end,
+            )?
+        };
     let progression = ProgressionState {
         order: coding_style.map(|style| style.progression_order),
         layers: coding_style.map(|style| style.layers),
@@ -33156,7 +33162,8 @@ fn parse_cod_of(
 
 /// Parse a COD segment whose decomposition field may hold the index of a DFS
 /// or ADS marker segment, where Rsiz declares them. The levels are then those
-/// that the precinct sizes give, or none.
+/// that the precinct sizes give, or none. Its transformation field may hold
+/// the index of an ATK marker segment, which [`Kernels`] replaces.
 fn parse_cod_levels(
     segment: &[u8],
     marker_offset: usize,
@@ -33165,7 +33172,11 @@ fn parse_cod_levels(
     let counted = siz
         .filter(|siz| decomposition::declared(siz.capabilities))
         .and_then(|_| decomposition::with_level_count(segment, 0, 5));
-    parse_cod(counted.as_deref().unwrap_or(segment), marker_offset)
+    let segment = counted.as_deref().unwrap_or(segment);
+    let named = siz
+        .filter(|siz| kernel::declared(siz.capabilities))
+        .and_then(|_| kernel::with_part1_transform(segment, 9));
+    parse_cod(named.as_deref().unwrap_or(segment), marker_offset)
 }
 
 fn parse_cod(segment: &[u8], marker_offset: usize) -> Result<CodingStyleMarker> {
@@ -33370,6 +33381,10 @@ fn parse_coc(
         .then(|| decomposition::with_level_count(segment, component_bytes, component_bytes + 1))
         .flatten();
     let segment = counted.as_deref().unwrap_or(segment);
+    let named = kernel::declared(siz.capabilities)
+        .then(|| kernel::with_part1_transform(segment, component_bytes + 5))
+        .flatten();
+    let segment = named.as_deref().unwrap_or(segment);
     let fixed_len = component_bytes + 1 + 5;
     if segment.len() < fixed_len {
         return Err(invalid(
@@ -33539,6 +33554,10 @@ impl EffectiveHeaderState {
             .and_then(|decompositions| decompositions.structure(tile_index, component_index))
         {
             style.decomposition_levels = structure.level_count();
+        }
+        if let Some(kernels) = &self.kernels {
+            // Resolution of the headers found every kernel that a tile uses.
+            let _ = kernels.apply(tile_index, Some(component_index), &mut style);
         }
         style
     }
@@ -33849,6 +33868,7 @@ fn resolve_effective_header_state(
     record_codestream_wide_derivation();
     let decompositions = Decompositions::resolve(input, siz, markers)?;
     let counter = decomposition::Counter::new(decompositions.as_ref());
+    let kernels = Kernels::resolve(input, siz, markers)?;
     let first_sot_index = markers
         .iter()
         .position(|segment| segment.marker == Marker::Sot)
@@ -33874,6 +33894,9 @@ fn resolve_effective_header_state(
         main_cod.entropy_coder = EntropyCoder::HtBlockCoding;
     }
     counter.apply(counter.structure(None, None), &mut main_cod)?;
+    if let Some(kernels) = &kernels {
+        kernels.apply_main(None, &mut main_cod);
+    }
     let (declared_main, declared_tile) = if counter.is_active() {
         (
             DeclaredSubbands::DecomposedMain,
@@ -33899,6 +33922,9 @@ fn resolve_effective_header_state(
             counter.structure(None, Some(parsed.component_index)),
             &mut parsed.coding_style,
         )?;
+        if let Some(kernels) = &kernels {
+            kernels.apply_main(Some(parsed.component_index), &mut parsed.coding_style);
+        }
         if core::mem::replace(&mut seen_coc[usize::from(parsed.component_index)], true) {
             return Err(invalid(
                 Some(segment.offset),
@@ -33975,6 +34001,7 @@ fn resolve_effective_header_state(
 
     let mut state = EffectiveHeaderState {
         decompositions: None,
+        kernels,
         main,
         tiles: BTreeMap::new(),
         tile_parts: Vec::new(),
@@ -34013,6 +34040,18 @@ fn resolve_effective_header_state(
 
         let tile_state = state.tiles.entry(tile_part.tile_index).or_default();
         if tile_part.tile_part_index == 0 {
+            // Give a style the transform of the tile's kernel for it, which
+            // this tile may define even where the main header holds the style.
+            let kernels = state.kernels.as_ref();
+            let with_kernel = |component, mut style| {
+                if let Some(kernels) = kernels {
+                    kernels.apply(tile_part.tile_index, component, &mut style)?;
+                }
+                Ok::<_, CodestreamError>(style)
+            };
+            if let Some(kernels) = kernels {
+                kernels.check_tile(tile_part.tile_index)?;
+            }
             let tile_cod_segment = parse_single_marker(
                 header_markers.iter(),
                 Marker::Cod,
@@ -34030,7 +34069,12 @@ fn resolve_effective_header_state(
                 }
                 tile_state.cod = Some(cod);
             }
+            // No component may use this style, so its kernel may be missing.
             let coc_default = tile_state.cod.unwrap_or(state.main.cod);
+            let coc_default = with_kernel(None, coc_default).unwrap_or(coc_default);
+            if let Some(cod) = &mut tile_state.cod {
+                *cod = coc_default;
+            }
             let mut seen = alloc::vec![false; usize::from(siz.component_count())];
             for segment in header_markers
                 .iter()
@@ -34046,6 +34090,8 @@ fn resolve_effective_header_state(
                     counter.structure(Some(tile_part.tile_index), Some(parsed.component_index)),
                     &mut parsed.coding_style,
                 )?;
+                parsed.coding_style =
+                    with_kernel(Some(parsed.component_index), parsed.coding_style)?;
                 if core::mem::replace(&mut seen[usize::from(parsed.component_index)], true) {
                     return Err(invalid(
                         Some(segment.offset),
@@ -34056,13 +34102,14 @@ fn resolve_effective_header_state(
                 tile_state.coc.push(parsed);
             }
             let effective_style = |component_index| {
-                tile_state
+                let style = tile_state
                     .coc
                     .iter()
                     .find(|style| style.component_index == component_index)
                     .map(|style| style.coding_style)
                     .or(tile_state.cod)
-                    .unwrap_or_else(|| state.main.coding_style(component_index))
+                    .unwrap_or_else(|| state.main.coding_style(component_index));
+                with_kernel(Some(component_index), style).unwrap_or(style)
             };
             let effective_subbands = |component_index| {
                 counter.subbands(
