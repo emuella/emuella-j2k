@@ -308,7 +308,7 @@ pub(super) fn encode(
     known_maximum: Option<u32>,
     spec: CodeBlockEncodeSpec,
     output: &mut Vec<u8>,
-    mut segment_lengths: Option<&mut Vec<usize>>,
+    mut lengths: PassLengths<'_>,
     scratch: &mut Scratch,
 ) -> Result<CodeBlockEncode> {
     debug_assert!(eligible(spec));
@@ -359,15 +359,14 @@ pub(super) fn encode(
                 }
             }
         }
+        lengths.pass_ends(&encoder, raw);
         if coding_segment_ends_after(style, pass, pass_count) {
             if raw {
                 encoder.finish_raw(false);
             } else {
                 encoder.finish();
             }
-            if let Some(lengths) = segment_lengths.as_deref_mut() {
-                lengths.push(encoder.current_segment_len());
-            }
+            lengths.segment_ends(&encoder);
             if pass + 1 < pass_count {
                 if is_raw_coding_pass(style, pass + 1) {
                     encoder.restart_raw_segment();

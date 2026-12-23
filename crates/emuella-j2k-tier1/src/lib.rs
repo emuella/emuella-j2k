@@ -11,6 +11,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt;
 
+mod distortion;
 #[cfg(test)]
 mod encode_trace;
 mod mq;
@@ -21,6 +22,13 @@ mod packed_decode;
 mod packed_encode;
 #[cfg(test)]
 mod packed_encode_tests;
+mod pass_lengths;
+#[cfg(test)]
+mod pass_tests;
+
+pub use distortion::{CodeBlockDistortionScratch, code_block_pass_squared_errors};
+pub use pass_lengths::CodeBlockEncodePass;
+use pass_lengths::{Marks, PassLengths};
 
 use mq::{
     Context as ArithmeticDecoderContext, Decoder as ArithmeticDecoder, RawDecoder,
@@ -1353,12 +1361,12 @@ pub fn encode_baseline_code_block_with_scratch(
             Some(max_magnitude),
             spec,
             output,
-            None,
+            PassLengths::None,
             &mut scratch.packed,
         );
     }
     let mut ctx = scratch.prepare(width, height, spec.subband, coefficients);
-    encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, output, None)
+    encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, output, PassLengths::None)
 }
 
 /// Encode one code-block and return each independently terminated byte length.
@@ -1409,7 +1417,7 @@ pub fn encode_baseline_code_block_segments_with_scratch(
             Some(max_magnitude),
             spec,
             output,
-            Some(segment_byte_lengths),
+            PassLengths::Segments(segment_byte_lengths),
             &mut scratch.packed,
         );
     }
@@ -1419,7 +1427,7 @@ pub fn encode_baseline_code_block_segments_with_scratch(
         max_magnitude,
         spec,
         output,
-        Some(segment_byte_lengths),
+        PassLengths::Segments(segment_byte_lengths),
     )
 }
 
@@ -1476,12 +1484,12 @@ pub fn encode_baseline_code_block_with_known_max_scratch(
             Some(max_magnitude),
             spec,
             output,
-            None,
+            PassLengths::None,
             &mut scratch.packed,
         );
     }
     let mut ctx = scratch.prepare(width, height, spec.subband, coefficients);
-    encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, output, None)
+    encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, output, PassLengths::None)
 }
 
 /// Encode one classic Part 1 code-block from a row-strided coefficient view.
@@ -1524,7 +1532,7 @@ pub fn encode_baseline_code_block_with_strided_scratch(
             None,
             spec,
             output,
-            None,
+            PassLengths::None,
             &mut scratch.packed,
         );
     }
@@ -1539,7 +1547,7 @@ pub fn encode_baseline_code_block_with_strided_scratch(
         });
     }
 
-    encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, output, None)
+    encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, output, PassLengths::None)
 }
 
 /// Encode a strided block and return its actual terminated segment lengths.
@@ -1557,9 +1565,46 @@ pub fn encode_baseline_code_block_segments_with_strided_scratch(
     segment_byte_lengths: &mut Vec<usize>,
     scratch: &mut CodeBlockEncodeScratch,
 ) -> Result<CodeBlockEncode> {
+    segment_byte_lengths.clear();
+    encode_strided(
+        coefficients,
+        row_stride,
+        spec,
+        output,
+        PassLengths::Segments(segment_byte_lengths),
+        scratch,
+    )
+}
+
+/// Encode a strided block and return every coding pass as a possible cut of
+/// its code, with a length that decodes all passes up to it.
+///
+/// The bytes are those of the ordinary strided encoder. The reusable collector
+/// is cleared before validation; an all-zero block leaves it empty. On error,
+/// callers must discard the invocation's output and collector contents.
+pub fn encode_baseline_code_block_passes_with_strided_scratch(
+    coefficients: &[i32],
+    row_stride: usize,
+    spec: CodeBlockEncodeSpec,
+    output: &mut Vec<u8>,
+    passes: &mut Vec<CodeBlockEncodePass>,
+    scratch: &mut CodeBlockEncodeScratch,
+) -> Result<CodeBlockEncode> {
+    let mut marks = Marks::default();
+    let lengths = PassLengths::passes(passes, &mut marks);
+    encode_strided(coefficients, row_stride, spec, output, lengths, scratch)
+}
+
+fn encode_strided(
+    coefficients: &[i32],
+    row_stride: usize,
+    spec: CodeBlockEncodeSpec,
+    output: &mut Vec<u8>,
+    lengths: PassLengths<'_>,
+    scratch: &mut CodeBlockEncodeScratch,
+) -> Result<CodeBlockEncode> {
     #[cfg(test)]
     scratch.begin_trace();
-    segment_byte_lengths.clear();
     spec.validate()?;
 
     let width = usize::from(spec.dimensions.width());
@@ -1590,7 +1635,7 @@ pub fn encode_baseline_code_block_segments_with_strided_scratch(
             None,
             spec,
             output,
-            Some(segment_byte_lengths),
+            lengths,
             &mut scratch.packed,
         );
     }
@@ -1605,13 +1650,7 @@ pub fn encode_baseline_code_block_segments_with_strided_scratch(
         });
     }
 
-    encode_prepared_baseline_code_block(
-        &mut ctx,
-        max_magnitude,
-        spec,
-        output,
-        Some(segment_byte_lengths),
-    )
+    encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, output, lengths)
 }
 
 fn encode_prepared_baseline_code_block(
@@ -1619,7 +1658,7 @@ fn encode_prepared_baseline_code_block(
     max_magnitude: u32,
     spec: CodeBlockEncodeSpec,
     output: &mut Vec<u8>,
-    mut segment_byte_lengths: Option<&mut Vec<usize>>,
+    mut lengths: PassLengths<'_>,
 ) -> Result<CodeBlockEncode> {
     let significant_bitplanes = u8::try_from(32 - max_magnitude.leading_zeros()).map_err(|_| {
         Tier1Error::MalformedBitstream {
@@ -1648,7 +1687,7 @@ fn encode_prepared_baseline_code_block(
                 style,
                 coded_bitplanes,
                 pass_count,
-                segment_byte_lengths.as_deref_mut(),
+                &mut lengths,
             )?,
             (true, false) => encode_coding_passes::<true, false>(
                 ctx,
@@ -1656,7 +1695,7 @@ fn encode_prepared_baseline_code_block(
                 style,
                 coded_bitplanes,
                 pass_count,
-                segment_byte_lengths.as_deref_mut(),
+                &mut lengths,
             )?,
             (false, true) => encode_coding_passes::<false, true>(
                 ctx,
@@ -1664,7 +1703,7 @@ fn encode_prepared_baseline_code_block(
                 style,
                 coded_bitplanes,
                 pass_count,
-                segment_byte_lengths.as_deref_mut(),
+                &mut lengths,
             )?,
             (true, true) => encode_coding_passes::<true, true>(
                 ctx,
@@ -1672,7 +1711,7 @@ fn encode_prepared_baseline_code_block(
                 style,
                 coded_bitplanes,
                 pass_count,
-                segment_byte_lengths,
+                &mut lengths,
             )?,
         }
         #[cfg(test)]
@@ -1694,7 +1733,7 @@ fn encode_coding_passes<const RESET_CONTEXTS: bool, const VERTICAL_CAUSAL: bool>
     style: CodeBlockStyle,
     coded_bitplanes: u8,
     pass_count: u16,
-    mut segment_byte_lengths: Option<&mut Vec<usize>>,
+    lengths: &mut PassLengths<'_>,
 ) -> Result<()> {
     for coding_pass in 0..pass_count {
         let current_bitplane = coding_pass.div_ceil(3);
@@ -1737,15 +1776,14 @@ fn encode_coding_passes<const RESET_CONTEXTS: bool, const VERTICAL_CAUSAL: bool>
         if RESET_CONTEXTS {
             encoder.reset_contexts();
         }
+        lengths.pass_ends(encoder, raw_pass);
         if coding_segment_ends_after(style, coding_pass, pass_count) {
             if raw_pass {
                 encoder.finish_raw(style.has_predictable_termination());
             } else {
                 terminate_arithmetic_segment(encoder, style);
             }
-            if let Some(segment_byte_lengths) = segment_byte_lengths.as_deref_mut() {
-                segment_byte_lengths.push(encoder.current_segment_len());
-            }
+            lengths.segment_ends(encoder);
             if coding_pass + 1 < pass_count {
                 if is_raw_coding_pass(style, coding_pass + 1) {
                     encoder.restart_raw_segment();
@@ -4366,7 +4404,7 @@ mod tests {
                 CodeBlockStyle::from_bits(CodeBlockStyle::TERMINATE_EACH_PASS),
                 coded_bitplanes,
                 coding_passes,
-                Some(&mut segment_lengths),
+                &mut PassLengths::Segments(&mut segment_lengths),
             )
             .unwrap();
         }

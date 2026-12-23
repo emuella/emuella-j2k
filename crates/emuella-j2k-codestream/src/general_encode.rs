@@ -1,21 +1,22 @@
 //! The general JPEG 2000 Part 1 encoder.
 //!
 //! [`encode`] writes a raw codestream from caller-described component planes,
-//! by construct rather than by profile. It writes one quality layer, for any
-//! component count, sampling, precision from 1 to [`MAX_PRECISION`] bits and
-//! signedness, image and tile origin, tile grid, 0 to 32 decompositions,
-//! every precinct and code-block size, every classic code-block style and all
-//! five progressions, with or without the component transform, each tile in
-//! one tile-part or several. A component's code-blocks are the classic ones of
-//! Part 1, the high-throughput (HT) ones of Part 15 or some of each, as its
+//! by construct rather than by profile. It takes any component count,
+//! sampling, precision from 1 to [`MAX_PRECISION`] bits and signedness, image
+//! and tile origin, tile grid, 0 to 32 decompositions, every precinct and
+//! code-block size, every classic code-block style and all five progressions,
+//! with or without the component transform, each tile in one tile-part or
+//! several. A component's code-blocks are the classic ones of Part 1, the
+//! high-throughput (HT) ones of Part 15 or some of each, as its
 //! [`GeneralEncodeBlockCoder`] says.
 //! Each component's [`GeneralEncodeQuantization`] chooses between the
 //! reversible 5-3 transform, which decodes to the samples given, and the
 //! irreversible 9-7 transform with step sizes the caller sets, and its
 //! [`GeneralEncodeCoding`] may differ from the other components'.
-//! [`encode_with_markers`] adds progression order changes, comments, and the
-//! markers that point to packets or gather their headers, and
-//! [`encode_with_control`] limits, threads and a way to stop.
+//! [`encode_with_markers`] adds progression order changes, quality layers of
+//! classic code-blocks ([`GeneralEncodeLayers`]), comments, and the markers
+//! that point to packets or gather their headers, and [`encode_with_control`]
+//! limits, threads and a way to stop.
 //!
 //! `docs/general-encode.md` records the design, limits and staging. The
 //! bounded encoders elsewhere in this crate keep their own code and output.
@@ -40,8 +41,14 @@
 //! # Ok::<(), emuella_j2k_codestream::general_encode::GeneralEncodeError>(())
 //! ```
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "rate control will read the weights")
+)]
+mod distortion;
 mod execution;
 mod geometry;
+mod layers;
 mod markers;
 mod packet;
 
@@ -56,7 +63,8 @@ use crate::ht::{
     encode_ht_cleanup_block, encode_ht_refinement_segment,
 };
 use crate::tier1::{
-    CodeBlockDimensions, CodeBlockEncodeScratch, CodeBlockEncodeSpec, Subband, Tier1Error,
+    CodeBlockDimensions, CodeBlockEncodePass, CodeBlockEncodeScratch, CodeBlockEncodeSpec, Subband,
+    Tier1Error, encode_baseline_code_block_passes_with_strided_scratch,
     encode_baseline_code_block_segments_with_strided_scratch,
 };
 use crate::transform::{
@@ -67,10 +75,12 @@ use crate::transform::{
 };
 use execution::{Charge, Execution, Queue, Store, THREAD_GRAIN, share};
 use geometry::{Band, Orientation, Rect, TileComponent, TileGrid};
+use layers::{Contribution, Layers};
 use markers::{Schedule, Schedules, Series, put_comments, put_progression_changes};
-use packet::{CodedBlock, PrecinctBand, Segment, write_packet_header};
+use packet::{CodedBlock, PrecinctBand, PrecinctHeaders, Segment};
 
 pub use execution::GeneralEncodeControl;
+pub use layers::GeneralEncodeLayers;
 pub use markers::{
     GeneralEncodeComment, GeneralEncodeMarkers, GeneralEncodePacketHeaders,
     GeneralEncodeTileProgression, GeneralEncodeVolume, MAX_COMMENT_BYTES,
@@ -832,10 +842,25 @@ pub fn encode_into(
     control: &GeneralEncodeControl<'_>,
     output: &mut Vec<u8>,
 ) -> Result<()> {
+    let layers = markers.quality_layers.checked();
+    encode_layers_into(image, options, markers, layers, control, output)
+}
+
+/// [`encode_into`] with the quality layers that `markers` asks for, or an
+/// error if there are none such.
+fn encode_layers_into(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
+    layers: Result<Layers<'_>>,
+    control: &GeneralEncodeControl<'_>,
+    output: &mut Vec<u8>,
+) -> Result<()> {
     let execution = Execution::new(control)?;
     let grid = check_image(image, options, markers)?;
+    let layers = &layers?;
     check_samples(image, &grid)?;
-    let demand = Demand::new(image, options, markers, &grid, &execution)?;
+    let demand = Demand::new(image, options, markers, layers, &grid, &execution)?;
     let _fixed = execution.hold(demand.working)?;
     let (held, capacity) = (output.len(), output.capacity());
     let mut stream = Store::output(&execution, core::mem::take(output));
@@ -843,6 +868,7 @@ pub fn encode_into(
         image,
         options,
         markers,
+        layers,
         grid: &grid,
         execution: &execution,
         threads: execution.threads,
@@ -892,9 +918,10 @@ pub fn requirements(
 ) -> Result<GeneralEncodeRequirements> {
     let execution = Execution::new(&GeneralEncodeControl::default())?;
     let grid = check_image(image, options, markers)?;
-    let demand = Demand::new(image, options, markers, &grid, &execution)?;
-    let mut schedules = Schedules::new(markers, image, options)?;
-    check_packets(image, options, &mut schedules, &grid, &execution)?;
+    let layers = markers.quality_layers.checked()?;
+    let demand = Demand::new(image, options, markers, &layers, &grid, &execution)?;
+    let mut schedules = Schedules::new(markers, image, options, layers.count())?;
+    check_packets(image, options, &layers, &mut schedules, &grid, &execution)?;
     Ok(GeneralEncodeRequirements {
         component_samples: demand.samples,
         code_blocks: demand.code_blocks,
@@ -938,6 +965,7 @@ impl Demand {
         image: &GeneralEncodeImage<'_>,
         options: &GeneralEncodeOptions,
         markers: &GeneralEncodeMarkers<'_>,
+        layers: &Layers<'_>,
         grid: &TileGrid,
         execution: &Execution<'_>,
     ) -> Result<Self> {
@@ -947,7 +975,7 @@ impl Demand {
         let (mut planes, mut lines, mut packets) = (0_u64, [0_u64; 2], 0_u64);
         for tile in grid.tiles() {
             execution.check()?;
-            let count = count_packets(image, options, None, tile)?;
+            let count = count_packets(image, options, layers, None, tile)?;
             let mut most_blocks = 0;
             for (index, component) in numbered(image) {
                 let geometry = tile_component(tile, options, component);
@@ -978,7 +1006,7 @@ impl Demand {
                 *line = width.max(height).saturating_mul(line_bytes).max(*line);
             }
             packets = packets
-                .max(count * size_of::<Packet>() as u64 + packet::tag_tree_bytes(most_blocks));
+                .max(count * size_of::<Packet>() as u64 + packet::precinct_bytes(most_blocks));
         }
         let schedules = markers::schedule_bytes(markers, image, options);
         demand.working = [
@@ -1200,6 +1228,14 @@ fn check_components(
         if let Some(coding) = component.coding {
             check_coding(Some(index), coding)?;
         }
+        if markers.quality_layers != GeneralEncodeLayers::One
+            && component.coding(options).block_coder != GeneralEncodeBlockCoder::Classic
+        {
+            return refuse(
+                "quality_layers",
+                "only classic code-blocks divide into quality layers",
+            );
+        }
         let levels = component.coding(options).decomposition_levels;
         let steps = Steps::new(index, component, options);
         if let Err(message) = steps.check(levels) {
@@ -1297,22 +1333,28 @@ struct Packet {
     position: (u64, u64),
     /// Where the packet's code-blocks start in [`CodedTile::blocks`].
     first_block: usize,
+    /// Which of the tile's precincts it is, in the order of the code-blocks.
+    number: u32,
+    layer: u16,
+    /// Which progression order volume places it.
+    volume: u16,
 }
 
 impl Packet {
     /// The loop variables of B.12.1 (PDF pages 96 to 98), outermost first.
     /// Every precinct has one position, so sorting on these equals running
     /// the loops, and precincts of one resolution ascend with position.
-    fn order(&self, progression: ProgressionOrder) -> [u64; 4] {
+    fn order(&self, progression: ProgressionOrder) -> [u64; 5] {
+        let layer = u64::from(self.layer);
         let component = u64::from(self.component);
         let resolution = u64::from(self.resolution);
         let (x, y) = self.position;
         match progression {
-            // One layer leaves these two alike.
-            ProgressionOrder::Lrcp | ProgressionOrder::Rlcp => [resolution, component, y, x],
-            ProgressionOrder::Rpcl => [resolution, y, x, component],
-            ProgressionOrder::Pcrl => [y, x, component, resolution],
-            ProgressionOrder::Cprl => [component, y, x, resolution],
+            ProgressionOrder::Lrcp => [layer, resolution, component, y, x],
+            ProgressionOrder::Rlcp => [resolution, layer, component, y, x],
+            ProgressionOrder::Rpcl => [resolution, y, x, component, layer],
+            ProgressionOrder::Pcrl => [y, x, component, resolution, layer],
+            ProgressionOrder::Cprl => [component, y, x, resolution, layer],
         }
     }
 }
@@ -1322,6 +1364,7 @@ impl Packet {
 fn check_packets(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
+    layers: &Layers<'_>,
     schedules: &mut Schedules<'_>,
     grid: &TileGrid,
     execution: &Execution<'_>,
@@ -1331,10 +1374,10 @@ fn check_packets(
         let schedule = schedules.tile(index)?;
         if options.tile_parts == GeneralEncodeTileParts::Single {
             if schedule.is_some() {
-                count_packets(image, options, schedule, tile)?;
+                count_packets(image, options, layers, schedule, tile)?;
             }
         } else {
-            let packets = plan_packets(image, options, schedule, tile)?;
+            let packets = plan_packets(image, options, layers, schedule, tile)?;
             let count = tile_parts(options, &packets).count() as u64;
             check_limit("tile-parts", count, MAX_TILE_PARTS)?;
         }
@@ -1348,7 +1391,8 @@ fn check_packets(
 fn count_packets(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
-    schedule: Option<&Schedule>,
+    layers: &Layers<'_>,
+    schedule: Option<&Schedule<'_>>,
     tile: Rect,
 ) -> Result<u64> {
     // One precinct a sample can saturate the count, which is then over the
@@ -1358,9 +1402,11 @@ fn count_packets(
         let geometry = tile_component(tile, options, component);
         for resolution in 0..=geometry.levels {
             let precincts = geometry.precincts(resolution);
-            if !precincts.is_empty()
-                && schedule.is_some_and(|schedule| schedule.volume(index, resolution).is_none())
-            {
+            let placed = |schedule: &Schedule<'_>| {
+                let last = schedule.placed(index, resolution).last();
+                last.is_some_and(|last| last.layers.end == layers.count())
+            };
+            if !precincts.is_empty() && !schedule.is_none_or(placed) {
                 // B.12.2 (PDF page 98).
                 return Err(GeneralEncodeError::InvalidParameter {
                     parameter: "volumes",
@@ -1368,7 +1414,11 @@ fn count_packets(
                     message: "progression order volumes must cover every packet of a tile",
                 });
             }
-            count = count.saturating_add(precincts.width().saturating_mul(precincts.height()));
+            count = precincts
+                .width()
+                .saturating_mul(precincts.height())
+                .saturating_mul(layers.count().into())
+                .saturating_add(count);
             for band in geometry.bands(resolution) {
                 check_limit(
                     "code-blocks in a sub-band",
@@ -1387,18 +1437,52 @@ fn count_packets(
 fn plan_packets(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
-    schedule: Option<&Schedule>,
+    layers: &Layers<'_>,
+    schedule: Option<&Schedule<'_>>,
     tile: Rect,
 ) -> Result<Vec<Packet>> {
-    let count = count_packets(image, options, schedule, tile)?;
+    let count = count_packets(image, options, layers, schedule, tile)?;
     let mut packets = Vec::new();
     reserve(&mut packets, to_usize(count)?)?;
-    let mut first_block = 0_usize;
+    for_each_precinct(image, options, tile, |first| {
+        let mut place = |layers: Range<u16>, volume| {
+            packets.extend(layers.map(|layer| Packet {
+                layer,
+                volume,
+                ..first
+            }));
+        };
+        match schedule {
+            None => place(0..layers.count(), 0),
+            Some(schedule) => schedule
+                .placed(first.component, first.resolution)
+                .for_each(|placed| place(placed.layers, placed.volume)),
+        }
+        Ok(())
+    })?;
+    packets.sort_unstable_by_key(|packet| {
+        let progression = schedule.map_or(options.progression, |schedule| {
+            schedule.progression(packet.volume)
+        });
+        (packet.volume, packet.order(progression))
+    });
+    Ok(packets)
+}
+
+/// Visit the first packet of each of a tile's precincts, in the order of
+/// [`CodedTile`].
+fn for_each_precinct(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+    tile: Rect,
+    mut visit: impl FnMut(Packet) -> Result<()>,
+) -> Result<()> {
+    let (mut first_block, mut number) = (0_usize, 0);
     for (index, component) in numbered(image) {
         let geometry = tile_component(tile, options, component);
         for resolution in 0..=geometry.levels {
             for precinct in raster(geometry.precincts(resolution)) {
-                packets.push(Packet {
+                visit(Packet {
                     component: index,
                     resolution,
                     precinct,
@@ -1409,7 +1493,12 @@ fn plan_packets(
                         (tile.x0, tile.y0),
                     ),
                     first_block,
-                });
+                    number,
+                    layer: 0,
+                    volume: 0,
+                })?;
+                // Fewer than the packets, whose number is limited.
+                number += 1;
                 for band in geometry.bands(resolution) {
                     let cells = geometry.code_blocks(resolution, precinct, &band).cells;
                     first_block = to_usize(cells.width() * cells.height())?
@@ -1419,13 +1508,7 @@ fn plan_packets(
             }
         }
     }
-    packets.sort_unstable_by_key(|packet| {
-        let (volume, progression) = schedule
-            .and_then(|schedule| schedule.volume(packet.component, packet.resolution))
-            .unwrap_or((0, options.progression));
-        (volume, packet.order(progression))
-    });
-    Ok(packets)
+    Ok(())
 }
 
 /// The packets of each of a tile's tile-parts. A tile without packets still
@@ -1661,14 +1744,18 @@ struct CodedTile<'e> {
     /// The codeword segments of the blocks, block by block.
     segments: Store<'e, Segment>,
     data: Store<'e, u8>,
+    /// Whether layers may divide the codeword segments, and every coding pass
+    /// is a [`Segment`] of its own.
+    by_pass: bool,
 }
 
 impl<'e> CodedTile<'e> {
-    fn new(execution: &'e Execution<'e>) -> Self {
+    fn new(execution: &'e Execution<'e>, by_pass: bool) -> Self {
         Self {
             blocks: Store::new(execution),
             segments: Store::new(execution),
             data: Store::new(execution),
+            by_pass,
         }
     }
 
@@ -1722,6 +1809,7 @@ struct Workspace {
 struct Tier1Workspace {
     scratch: CodeBlockEncodeScratch,
     segment_lengths: Vec<usize>,
+    passes: Vec<CodeBlockEncodePass>,
     /// The coefficients of one code-block without their last bit-plane.
     halved: Vec<i32>,
 }
@@ -1736,10 +1824,10 @@ struct TileCoder<'e> {
 }
 
 impl<'e> TileCoder<'e> {
-    fn new(execution: &'e Execution<'e>, threads: usize) -> Self {
+    fn new(execution: &'e Execution<'e>, threads: usize, by_pass: bool) -> Self {
         Self {
             workspace: Workspace::default(),
-            coded: CodedTile::new(execution),
+            coded: CodedTile::new(execution, by_pass),
             execution,
             threads,
         }
@@ -1851,7 +1939,7 @@ impl<'e> TileCoder<'e> {
         for _ in 0..threads {
             workers.push(BlockWorker {
                 tier1: Tier1Workspace::default(),
-                coded: CodedTile::new(execution),
+                coded: CodedTile::new(execution, self.coded.by_pass),
                 runs: Runs::default(),
                 _held: execution.hold(CODER_BYTES)?,
             });
@@ -2308,44 +2396,75 @@ impl BlockToCode {
         coded
             .data
             .room(dimensions.coefficient_count() * 8 + 64 + 8 * MOST_PASSES)?;
-        let lengths = &mut workspace.segment_lengths;
-        lengths.clear();
-        reserve(lengths, MOST_PASSES)?;
         coded.segments.room(MOST_PASSES)?;
         let offset = coded.data.len();
-        let block = encode_baseline_code_block_segments_with_strided_scratch(
-            &plane[band_offset(&self.band, self.rect, stride)?..],
-            stride,
-            CodeBlockEncodeSpec {
-                dimensions,
-                subband: match self.band.orientation {
-                    Orientation::Ll => Subband::LowLow,
-                    Orientation::Hl => Subband::HighLow,
-                    Orientation::Lh => Subband::LowHigh,
-                    Orientation::Hh => Subband::HighHigh,
-                },
-                available_bitplanes: self.bitplanes,
-                code_block_style: self.style.0,
+        let coefficients = &plane[band_offset(&self.band, self.rect, stride)?..];
+        let spec = CodeBlockEncodeSpec {
+            dimensions,
+            subband: match self.band.orientation {
+                Orientation::Ll => Subband::LowLow,
+                Orientation::Hl => Subband::HighLow,
+                Orientation::Lh => Subband::LowHigh,
+                Orientation::Hh => Subband::HighHigh,
             },
-            &mut coded.data,
-            lengths,
-            &mut workspace.scratch,
-        )?;
+            available_bitplanes: self.bitplanes,
+            code_block_style: self.style.0,
+        };
+        let lengths = &mut workspace.segment_lengths;
+        let ends = &mut workspace.passes;
+        lengths.clear();
+        ends.clear();
+        let block = if coded.by_pass {
+            reserve(ends, MOST_PASSES)?;
+            encode_baseline_code_block_passes_with_strided_scratch(
+                coefficients,
+                stride,
+                spec,
+                &mut coded.data,
+                ends,
+                &mut workspace.scratch,
+            )?
+        } else {
+            reserve(lengths, MOST_PASSES)?;
+            encode_baseline_code_block_segments_with_strided_scratch(
+                coefficients,
+                stride,
+                spec,
+                &mut coded.data,
+                lengths,
+                &mut workspace.scratch,
+            )?
+        };
         let passes = if block.included {
             u8::try_from(block.pass_count).map_err(|_| GeneralEncodeError::SizeOverflow)?
         } else {
             0
         };
         let first_segment = coded.segments.len();
+        if coded.by_pass && ends.len() != usize::from(passes) {
+            return Err(SEGMENTS_DISAGREE);
+        }
+        let mut start = 0;
+        for end in ends {
+            coded.segments.push(Segment {
+                length: u32::try_from(end.byte_len - start)
+                    .map_err(|_| GeneralEncodeError::SizeOverflow)?,
+                passes: 1,
+                terminated: end.terminated,
+            });
+            start = end.byte_len;
+        }
         let mut lengths = lengths.iter();
         let mut segment_passes = 0;
-        for pass in 0..passes {
+        let whole = if coded.by_pass { 0 } else { passes };
+        for pass in 0..whole {
             segment_passes += 1;
             if pass + 1 == passes || self.style.terminates_after(pass) {
                 let length = lengths.next().ok_or(SEGMENTS_DISAGREE)?;
                 coded.segments.push(Segment {
                     length: u32::try_from(*length).map_err(|_| GeneralEncodeError::SizeOverflow)?,
                     passes: segment_passes,
+                    terminated: true,
                 });
                 segment_passes = 0;
             }
@@ -2430,6 +2549,7 @@ impl BlockToCode {
                 length: u32::try_from(segment.len())
                     .map_err(|_| GeneralEncodeError::SizeOverflow)?,
                 passes: own_passes,
+                terminated: true,
             });
             passes += own_passes;
         }
@@ -2503,6 +2623,7 @@ struct Encoder<'e> {
     image: &'e GeneralEncodeImage<'e>,
     options: &'e GeneralEncodeOptions,
     markers: &'e GeneralEncodeMarkers<'e>,
+    layers: &'e Layers<'e>,
     grid: &'e TileGrid,
     execution: &'e Execution<'e>,
     /// The most threads to use.
@@ -2517,14 +2638,15 @@ impl<'e> Encoder<'e> {
             image,
             options,
             markers,
+            layers,
             grid,
             execution,
             ..
         } = self;
-        let mut schedules = Schedules::new(markers, image, options)?;
-        check_packets(image, options, &mut schedules, grid, execution)?;
+        let mut schedules = Schedules::new(markers, image, options, layers.count())?;
+        check_packets(image, options, layers, &mut schedules, grid, execution)?;
         let mut header = Store::new(execution);
-        write_main_header(&mut header, image, options, markers, grid)?;
+        write_main_header(&mut header, image, options, markers, layers.count(), grid)?;
         output.append(&header)?;
         let main_header_end = output.len();
         let mut index = PacketIndex::new(execution);
@@ -2553,7 +2675,7 @@ impl<'e> Encoder<'e> {
         let samples = to_usize(demand.samples).unwrap_or(usize::MAX);
         let mut own = TileWriter {
             encoder: self,
-            coder: TileCoder::new(execution, 1),
+            coder: TileCoder::new(execution, 1, self.layers.divide_segments()),
             schedules,
         };
         let mut threads = self.threads.min(samples / THREAD_GRAIN);
@@ -2592,8 +2714,13 @@ impl<'e> Encoder<'e> {
             let held = execution.hold(demand.working)?;
             let writer = TileWriter {
                 encoder: self,
-                coder: TileCoder::new(execution, 1),
-                schedules: Schedules::new(self.markers, self.image, self.options)?,
+                coder: TileCoder::new(execution, 1, self.layers.divide_segments()),
+                schedules: Schedules::new(
+                    self.markers,
+                    self.image,
+                    self.options,
+                    self.layers.count(),
+                )?,
             };
             workers.push(TileWorker::new(writer, held));
         }
@@ -2657,6 +2784,7 @@ impl TileWriter<'_> {
             image,
             options,
             markers,
+            layers,
             grid,
             execution,
             ..
@@ -2665,11 +2793,13 @@ impl TileWriter<'_> {
         for (tile, number) in numbered.skip(tiles.start).take(tiles.len()) {
             execution.check()?;
             self.coder.code(image, options, grid, tile)?;
-            let packets = plan_packets(image, options, self.schedules.tile(number)?, tile)?;
+            let schedule = self.schedules.tile(number)?;
+            let packets = plan_packets(image, options, layers, schedule, tile)?;
             let tile = Tile {
                 image,
                 options,
                 markers,
+                layers,
                 tile,
                 number,
                 coded: &self.coder.coded,
@@ -2770,6 +2900,7 @@ struct Tile<'a> {
     image: &'a GeneralEncodeImage<'a>,
     options: &'a GeneralEncodeOptions,
     markers: &'a GeneralEncodeMarkers<'a>,
+    layers: &'a Layers<'a>,
     tile: Rect,
     number: u16,
     coded: &'a CodedTile<'a>,
@@ -2787,10 +2918,14 @@ impl Tile<'_> {
         let markers = self.markers;
         let count = u8::try_from(tile_parts(self.options, packets).count())
             .map_err(|_| GeneralEncodeError::SizeOverflow)?;
-        output.room(self.coded.data.len())?;
+        if !self.layers.divide_segments() {
+            // Otherwise the last layer may leave some of it out.
+            output.room(self.coded.data.len())?;
+        }
+        let headers = self.layered_headers()?;
         let mut first_packet = 0_usize;
         for (packets, part) in tile_parts(self.options, packets).zip(0_u8..) {
-            self.write_headers(packets, index)?;
+            self.write_headers(packets, &headers, index)?;
             let start = output.len();
             output.room(12)?;
             put_u16(output, SOT);
@@ -2801,7 +2936,8 @@ impl Tile<'_> {
             output.extend([part, count]); // TPsot and TNsot
             if part == 0 {
                 let volumes = markers.tile_volumes(self.number).unwrap_or_default();
-                put_progression_changes(output, volumes, self.image.components.len())?;
+                let components = self.image.components.len();
+                put_progression_changes(output, volumes, components, self.layers.count())?;
             }
             index.lengths.put_packet_lengths(output)?;
             match markers.packet_headers {
@@ -2835,9 +2971,36 @@ impl Tile<'_> {
         Ok(())
     }
 
+    /// The packet headers of all of the tile where there are several layers,
+    /// by precinct and then layer. The layers of a precinct build on one
+    /// another, and most progressions put other packets between them.
+    fn layered_headers(&self) -> Result<Series<'_>> {
+        let mut headers = Series::new(self.execution);
+        let layers = self.layers.count();
+        if layers > 1 {
+            for_each_precinct(self.image, self.options, self.tile, |packet| {
+                self.execution.check()?;
+                let bands = self.bands(&packet)?;
+                let mut precinct = PrecinctHeaders::new(&bands, &self.coded.segments, self.layers)?;
+                for layer in 0..layers {
+                    precinct.write(layer, &mut headers.bytes)?;
+                    headers.end_item()?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(headers)
+    }
+
     /// Write the headers of a tile-part's packets, and the packet lengths if
-    /// PLT asks for them, in place of whatever the index held of either.
-    fn write_headers(&self, packets: &[Packet], index: &mut PacketIndex<'_>) -> Result<()> {
+    /// PLT asks for them, in place of whatever the index held of either. Those
+    /// of several layers are in `layered`.
+    fn write_headers(
+        &self,
+        packets: &[Packet],
+        layered: &Series<'_>,
+        index: &mut PacketIndex<'_>,
+    ) -> Result<()> {
         index.headers.clear();
         index.lengths.clear();
         for packet in packets {
@@ -2845,16 +3008,15 @@ impl Tile<'_> {
             let bands = self.bands(packet)?;
             let headers = &mut index.headers.bytes;
             let start = headers.len();
-            // A code-block's share of the header is under 40 bytes: two
-            // tag-tree paths of at most 31 zeros and a one a node, amortised
-            // over the leaves, its passes and its length. Each further length
-            // is under 5 bytes.
-            let blocks: usize = bands.iter().map(|band| band.blocks.len()).sum();
-            let segments: usize = included(&bands)
-                .map(|block| usize::from(block.segments))
-                .sum();
-            headers.room(40 * blocks + 5 * segments + 18)?;
-            write_packet_header(headers, &bands, &self.coded.segments)?;
+            if self.layers.count() > 1 {
+                let layers = usize::from(self.layers.count());
+                let place = packet.number as usize * layers + usize::from(packet.layer);
+                headers.append(layered.item(place))?;
+            } else {
+                PrecinctHeaders::new(&bands, &self.coded.segments, self.layers)?
+                    .write(packet.layer, headers)?;
+            }
+            headers.room(2)?;
             if self.markers.end_of_packet_header {
                 put_u16(headers, EPH);
             }
@@ -2868,9 +3030,9 @@ impl Tile<'_> {
                 if self.markers.start_of_packet {
                     length += 6;
                 }
-                length += included(&bands)
-                    .map(|block| block.length as usize)
-                    .sum::<usize>();
+                for contribution in self.contributions(&bands, packet.layer) {
+                    length += contribution?.length;
+                }
                 index.lengths.push_packet_length(length)?;
             }
         }
@@ -2896,10 +3058,24 @@ impl Tile<'_> {
         if self.markers.packet_headers == GeneralEncodePacketHeaders::BitStream {
             output.append(header)?;
         }
-        for block in included(&bands) {
-            output.append(&self.coded.data[block.offset..][..block.length as usize])?;
+        for contribution in self.contributions(&bands, packet.layer) {
+            let Contribution { offset, length, .. } = contribution?;
+            output.append(&self.coded.data[offset..][..length])?;
         }
         Ok(())
+    }
+
+    /// What the packet of `layer` holds of each code-block of its precinct.
+    fn contributions(
+        &self,
+        bands: &[PrecinctBand<'_>; 3],
+        layer: u16,
+    ) -> impl Iterator<Item = Result<Contribution<'_>>> {
+        let segments = &self.coded.segments;
+        bands
+            .iter()
+            .flat_map(|band| band.blocks)
+            .map(move |block| self.layers.contribution(block, segments, layer))
     }
 
     /// The code-blocks of a packet, by sub-band.
@@ -2932,15 +3108,6 @@ impl Tile<'_> {
     }
 }
 
-/// The code-blocks of a packet that have data in it.
-fn included<'a>(bands: &[PrecinctBand<'a>; 3]) -> impl Iterator<Item = &'a CodedBlock> {
-    bands
-        .each_ref()
-        .into_iter()
-        .flat_map(|band| band.blocks)
-        .filter(|block| block.passes > 0)
-}
-
 /// Psot, whose 32 bits limit a tile-part to 2^32 - 1 bytes.
 fn tile_part_length(bytes: usize) -> Result<u32> {
     u32::try_from(bytes).map_err(|_| GeneralEncodeError::SizeOverflow)
@@ -2962,6 +3129,7 @@ fn write_main_header(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
     markers: &GeneralEncodeMarkers<'_>,
+    layers: u16,
     grid: &TileGrid,
 ) -> Result<()> {
     let components = image.components.len();
@@ -3038,7 +3206,7 @@ fn write_main_header(
             | u8::from(markers.end_of_packet_header) << 2,
     );
     output.push(progression_code(options.progression));
-    put_u16(output, 1); // layers
+    put_u16(output, layers);
     output.push(options.component_transform.into());
     default_coding.put(output);
 
@@ -3073,7 +3241,7 @@ fn write_main_header(
             put_quantization(output, &quantization);
         }
     }
-    put_progression_changes(output, markers.progression_volumes, components)?;
+    put_progression_changes(output, markers.progression_volumes, components, layers)?;
     put_comments(output, markers.comments)
 }
 

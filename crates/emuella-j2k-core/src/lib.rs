@@ -43,11 +43,11 @@ pub use emuella_j2k_icc::RenderingIntent as IccRenderingIntent;
 pub use general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeTileParts,
-    GeneralEncodeTileProgression, GeneralEncodeVolume, IrreversibleQuantizationStep,
-    TransformError, encode_general, encode_general_into, encode_general_with,
-    general_encode_components, general_encode_requirements,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRequirements,
+    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume,
+    IrreversibleQuantizationStep, TransformError, encode_general, encode_general_into,
+    encode_general_with, general_encode_components, general_encode_requirements,
 };
 pub use icc::apply_icc_profile;
 

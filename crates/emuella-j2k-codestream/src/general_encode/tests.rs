@@ -533,7 +533,7 @@ fn code_blocks_in_a_sub_band_are_limited_before_coding() {
     let count = |width| {
         let image = GeneralEncodeImage::new(width, 1, &strip);
         let options = options.with_code_block_exponents(10, 2);
-        count_packets(&image, &options, None, whole(&image))
+        count_packets(&image, &options, &Layers::One, None, whole(&image))
     };
     assert_eq!(count(1 << 30), Ok(1 << 15));
     assert_eq!(count((1 << 30) + 1), exceeded((1 << 20) + 1));
@@ -548,6 +548,7 @@ fn code_blocks_in_a_sub_band_are_limited_before_coding() {
         count_packets(
             &image,
             &options.with_decomposition_levels(1),
+            &Layers::One,
             None,
             whole(&image)
         ),
@@ -564,7 +565,7 @@ fn packets_are_limited_before_coding() {
         .with_code_block_exponents(10, 2);
     let count = |components: &[_]| {
         let image = GeneralEncodeImage::new(1 << 30, 1, components);
-        count_packets(&image, &options, None, whole(&image))
+        count_packets(&image, &options, &Layers::One, None, whole(&image))
     };
     let mut components = vec![grey(&[], 0); 128];
     assert_eq!(count(&components), Ok(MAX_PACKETS));
@@ -1585,7 +1586,7 @@ fn coded_block(
         style,
     };
     let execution = Execution::unlimited();
-    let mut coded = CodedTile::new(&execution);
+    let mut coded = CodedTile::new(&execution, false);
     let mut workspace = Tier1Workspace::default();
     block
         .code_with(coder, coefficients, width, &mut workspace, &mut coded)
@@ -1734,7 +1735,7 @@ fn order(
 }
 
 fn planned(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> Vec<(u16, u8, u64)> {
-    plan_packets(image, options, None, whole(image))
+    plan_packets(image, options, &Layers::One, None, whole(image))
         .unwrap()
         .iter()
         .map(|packet| (packet.component, packet.resolution, packet.precinct.0))
@@ -1983,7 +1984,7 @@ fn progressions_and_tile_parts_follow_an_off_origin_tile() {
     ];
     for (progression, (order, by_resolution, by_component)) in cases {
         let options = options.with_progression(progression);
-        let packets = plan_packets(&image, &options, None, tile).unwrap();
+        let packets = plan_packets(&image, &options, &Layers::One, None, tile).unwrap();
         let found: Vec<_> = packets
             .iter()
             .map(|packet| (packet.component, packet.resolution, packet.precinct.0))

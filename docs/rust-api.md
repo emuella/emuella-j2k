@@ -185,7 +185,7 @@ and `GeneralEncodeCoding` how one component differs from the rest. No option
 sets a rate: choose the steps, or one of the target-rate encoders.
 
 `encode_general_with` adds `GeneralEncodeMarkers`, which holds progression order
-changes and the optional marker segments, and `GeneralEncodeControl`:
+changes, quality layers by coding passes and the optional marker segments, and `GeneralEncodeControl`:
 
 | Field | Meaning |
 |---|---|
