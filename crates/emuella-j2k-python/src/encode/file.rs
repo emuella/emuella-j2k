@@ -5,6 +5,7 @@ use emuella_j2k_core::{
     FileFormat, FileImageHeader, FileMetadata, FilePalette, FileWriteOptions, GridResolution,
     ResolutionInfo, SampleFormat,
 };
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
@@ -138,6 +139,9 @@ enum Metadata {
 
 impl Metadata {
     fn new(metadata: &Bound<'_, PyTuple>) -> PyResult<Self> {
+        if metadata.is_empty() {
+            return Err(PyValueError::new_err("a metadata box needs its kind"));
+        }
         let kind: String = metadata.get_item(0)?.extract()?;
         Ok(match kind.as_str() {
             "xml" => {
@@ -180,7 +184,8 @@ fn uuid(id: &Bound<'_, PyAny>) -> PyResult<[u8; 16]> {
     let bytes = if id.is_instance_of::<PyBytes>() {
         id.clone()
     } else {
-        id.getattr("bytes")?
+        id.getattr_opt("bytes")?
+            .ok_or_else(|| PyTypeError::new_err("a UUID is a uuid.UUID or 16 bytes"))?
     };
     bytes
         .extract::<PyBackedBytes>()?
