@@ -22,6 +22,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 mod boxes_in_file;
+mod composition;
 mod headers;
 #[cfg(test)]
 mod tests;
@@ -29,6 +30,8 @@ mod tests;
 use boxes_in_file::{
     CROSS_REFERENCE, FRAGMENT_LIST, Item, Reader, fragment_list, join, name, placed, within,
 };
+
+pub use composition::{JpxComposition, JpxCrop, JpxInstruction, JpxInstructionSet, JpxRotation};
 
 const BRAND_JPX: FourCc = FourCc::new(*b"jpx ");
 /// The brands of the JPX baselines (M.9.2, pages 175 to 177).
@@ -44,6 +47,8 @@ const OPACITY: FourCc = FourCc::new(*b"opct");
 const REGISTRATION: FourCc = FourCc::new(*b"creg");
 const PIXEL_FORMAT: FourCc = FourCc::new(*b"pxfm");
 const COMPOSITION: FourCc = FourCc::new(*b"comp");
+const COMPOSITION_OPTIONS: FourCc = FourCc::new(*b"copt");
+const INSTRUCTION_SET: FourCc = FourCc::new(*b"inst");
 const LAYER_EXTENSIONS: FourCc = FourCc::new(*b"jclx");
 const MULTIPLE_CODESTREAMS: FourCc = FourCc::new(*b"j2cx");
 const MULTIPLE_CODESTREAMS_INFO: FourCc = FourCc::new(*b"j2ci");
@@ -98,8 +103,8 @@ const PLACED: [FourCc; 32] = [
     REGISTRATION,
     PIXEL_FORMAT,
     COMPOSITION,
-    FourCc::new(*b"copt"),
-    FourCc::new(*b"inst"),
+    COMPOSITION_OPTIONS,
+    INSTRUCTION_SET,
     LAYER_EXTENSIONS,
     FourCc::new(*b"jlxi"),
     MULTIPLE_CODESTREAMS,
@@ -198,7 +203,7 @@ pub enum JpxRule {
     BaselineHeaderPosition,
     /// M.11.4 (page 188): a Cross-Reference box is in a Codestream Header,
     /// Compositing Layer Header or Association box. This is of one in a Colour
-    /// Group box.
+    /// Group or Composition box.
     CrossReferencePlace,
 }
 
@@ -283,9 +288,11 @@ pub struct JpxFile<'a> {
     /// The number of compositing layers, without those that Compositing Layer
     /// Extensions boxes define.
     pub layers: usize,
-    /// Whether a Composition box says how to compose the layers. Its contents
-    /// are not read.
+    /// Whether a Composition box says how to compose the layers:
+    /// [`Self::composition`] has what it says.
     pub has_composition: bool,
+    /// The Composition box. Its instructions are for [`Self::layers`].
+    pub composition: Option<JpxComposition<'a>>,
     /// The number of Compositing Layer Extensions boxes, whose contents are
     /// not read.
     pub layer_extensions: usize,
@@ -858,6 +865,7 @@ pub fn read_jpx<'a>(input: &'a [u8], limits: &JpxLimits) -> Result<JpxFile<'a>> 
         layer_headers: Vec::new(),
         layers: 0,
         has_composition: false,
+        composition: None,
         layer_extensions: 0,
         data_references: Vec::new(),
         metadata: Vec::new(),
@@ -945,7 +953,7 @@ fn top_level<'a>(
                 match item.kind() {
                     boxes::JP2_HEADER => jp2_header(reader, file, item)?,
                     DATA_REFERENCES => file.data_references = data_references(reader, item)?,
-                    _ => {}
+                    _ => file.composition = Some(composition::composition(reader, item)?),
                 }
             }
             CODESTREAM_HEADER | LAYER_HEADER if file.layer_extensions != 0 => {
@@ -1534,7 +1542,11 @@ fn check_fragments(reader: &mut Reader<'_>, file: &JpxFile<'_>, items: &[Item<'_
 /// [`JpxRule`]. What is read as a JPX file gives its codestreams only through
 /// [`read_codestream`], which asks here first. A file that is also JP2 or JPH
 /// and is read as one does not come here.
-fn admit_samples(file: &JpxFile<'_>) -> Result<()> {
+///
+/// # Errors
+/// [`ContainerError::Unsupported`], with the first of
+/// [`JpxFile::departures`], when there is any.
+pub fn admit_samples(file: &JpxFile<'_>) -> Result<()> {
     let Some(departure) = file.departures.first() else {
         return Ok(());
     };

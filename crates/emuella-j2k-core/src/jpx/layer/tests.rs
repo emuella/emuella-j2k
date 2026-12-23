@@ -7,13 +7,13 @@ use super::*;
 use crate::part2_decode_tests as part2;
 use alloc::vec;
 
-fn boxed(kind: &[u8; 4], contents: &[u8]) -> Vec<u8> {
+pub(in crate::jpx) fn boxed(kind: &[u8; 4], contents: &[u8]) -> Vec<u8> {
     let length = (contents.len() as u32 + 8).to_be_bytes();
     [&length[..], kind, contents].concat()
 }
 
 /// Big-endian 16-bit fields.
-fn words(fields: &[u16]) -> Vec<u8> {
+pub(in crate::jpx) fn words(fields: &[u16]) -> Vec<u8> {
     fields
         .iter()
         .flat_map(|field| field.to_be_bytes())
@@ -21,26 +21,26 @@ fn words(fields: &[u16]) -> Vec<u8> {
 }
 
 /// Precision, sign, subsampling, and the samples row by row.
-type Plane<'a> = (u8, bool, (u8, u8), &'a [i64]);
+pub(in crate::jpx) type Plane<'a> = (u8, bool, (u8, u8), &'a [i64]);
 
 /// Full-size unsigned samples.
-fn plane(bits: u8, samples: &[i64]) -> Plane<'_> {
+pub(in crate::jpx) fn plane(bits: u8, samples: &[i64]) -> Plane<'_> {
     (bits, false, (1, 1), samples)
 }
 
 /// Full-size signed samples.
-fn signed(bits: u8, samples: &[i64]) -> Plane<'_> {
+pub(in crate::jpx) fn signed(bits: u8, samples: &[i64]) -> Plane<'_> {
     (bits, true, (1, 1), samples)
 }
 
 /// A codestream, and the boxes that state its size and its sample formats.
-struct Stream {
-    bytes: Vec<u8>,
-    image: Vec<u8>,
+pub(in crate::jpx) struct Stream {
+    pub(in crate::jpx) bytes: Vec<u8>,
+    pub(in crate::jpx) image: Vec<u8>,
 }
 
 impl Stream {
-    fn coded(
+    pub(in crate::jpx) fn coded(
         (width, height): (u32, u32),
         planes: &[Plane<'_>],
         change: impl Fn(GeneralEncodeImage<'_>) -> GeneralEncodeImage<'_>,
@@ -74,7 +74,7 @@ impl Stream {
         }
     }
 
-    fn new(size: (u32, u32), planes: &[Plane<'_>]) -> Self {
+    pub(in crate::jpx) fn new(size: (u32, u32), planes: &[Plane<'_>]) -> Self {
         Self::coded(
             size,
             planes,
@@ -84,7 +84,7 @@ impl Stream {
     }
 }
 
-fn image_header((width, height): (u32, u32), depths: &[u8]) -> Vec<u8> {
+pub(in crate::jpx) fn image_header((width, height): (u32, u32), depths: &[u8]) -> Vec<u8> {
     let same = depths.iter().all(|depth| *depth == depths[0]);
     let depth = if same { depths[0] } else { 255 };
     let size = [height.to_be_bytes(), width.to_be_bytes()].concat();
@@ -97,23 +97,23 @@ fn image_header((width, height): (u32, u32), depths: &[u8]) -> Vec<u8> {
 }
 
 /// A colour specification box of the enumerated method.
-fn space(number: u8) -> Vec<u8> {
+pub(in crate::jpx) fn space(number: u8) -> Vec<u8> {
     boxed(b"colr", &[1, 0, 1, 0, 0, 0, number])
 }
 
-fn definitions(entries: &[[u16; 3]]) -> Vec<u8> {
+pub(in crate::jpx) fn definitions(entries: &[[u16; 3]]) -> Vec<u8> {
     let count = [entries.len() as u16];
     boxed(b"cdef", &[words(&count), words(&entries.concat())].concat())
 }
 
-fn formats(entries: &[[u16; 2]]) -> Vec<u8> {
+pub(in crate::jpx) fn formats(entries: &[[u16; 2]]) -> Vec<u8> {
     let count = [entries.len() as u16];
     boxed(b"pxfm", &[words(&count), words(&entries.concat())].concat())
 }
 
 /// The distance of the layer's grid points, and for each codestream its number,
 /// the distance of its own points and its offset.
-fn registration(grid: (u16, u16), codestreams: &[(u16, [u8; 4])]) -> Vec<u8> {
+pub(in crate::jpx) fn registration(grid: (u16, u16), codestreams: &[(u16, [u8; 4])]) -> Vec<u8> {
     let mut contents = words(&[grid.0, grid.1]);
     for (number, place) in codestreams {
         contents.extend(words(&[*number]));
@@ -123,7 +123,7 @@ fn registration(grid: (u16, u16), codestreams: &[(u16, [u8; 4])]) -> Vec<u8> {
 }
 
 /// The Reader Requirements box of a file that uses `features`.
-fn requirements(features: &[u16]) -> Vec<u8> {
+pub(in crate::jpx) fn requirements(features: &[u16]) -> Vec<u8> {
     let mut contents = vec![1, 0x80, 0x80];
     contents.extend(words(&[features.len() as u16]));
     for feature in features {
@@ -134,7 +134,7 @@ fn requirements(features: &[u16]) -> Vec<u8> {
     boxed(b"rreq", &contents)
 }
 
-fn start(minor_version: u8, features: &[u16]) -> Vec<u8> {
+pub(in crate::jpx) fn start(minor_version: u8, features: &[u16]) -> Vec<u8> {
     let version = [0, 0, 0, minor_version];
     [
         boxed(b"jP  ", &[13, 10, 0x87, 10]),
@@ -146,7 +146,7 @@ fn start(minor_version: u8, features: &[u16]) -> Vec<u8> {
 
 /// A file whose one codestream is its one layer, with `header` in its JP2
 /// Header box after the image header.
-fn one(features: &[u16], stream: &Stream, header: &[Vec<u8>]) -> Vec<u8> {
+pub(in crate::jpx) fn one(features: &[u16], stream: &Stream, header: &[Vec<u8>]) -> Vec<u8> {
     [
         start(1, features),
         boxed(b"jp2h", &[&stream.image[..], &header.concat()].concat()),
@@ -157,7 +157,11 @@ fn one(features: &[u16], stream: &Stream, header: &[Vec<u8>]) -> Vec<u8> {
 
 /// A file of several codestreams, each with its own header that ends with the
 /// boxes beside it, and one layer with the boxes of `layer`.
-fn several(features: &[u16], streams: &[(&Stream, Vec<u8>)], layer: &[Vec<u8>]) -> Vec<u8> {
+pub(in crate::jpx) fn several(
+    features: &[u16],
+    streams: &[(&Stream, Vec<u8>)],
+    layer: &[Vec<u8>],
+) -> Vec<u8> {
     let mut file = start(1, features);
     file.extend(boxed(
         b"jp2h",
@@ -173,21 +177,21 @@ fn several(features: &[u16], streams: &[(&Stream, Vec<u8>)], layer: &[Vec<u8>]) 
     file
 }
 
-fn colours(boxes: &[Vec<u8>]) -> Vec<u8> {
+pub(in crate::jpx) fn colours(boxes: &[Vec<u8>]) -> Vec<u8> {
     boxed(b"cgrp", &boxes.concat())
 }
 
-fn render_with(file: &[u8], options: &DecodeOptions) -> Result<Image> {
+pub(in crate::jpx) fn render_with(file: &[u8], options: &DecodeOptions) -> Result<Image> {
     let jpx = read_jpx(file, &JpxLimits::default())?;
     decode_jpx_layer(&jpx, 0, options)
 }
 
-fn render(file: &[u8]) -> Result<Image> {
+pub(in crate::jpx) fn render(file: &[u8]) -> Result<Image> {
     render_with(file, &DecodeOptions::default())
 }
 
 /// The samples of each channel of an image.
-fn samples(image: &Image) -> Vec<Vec<i64>> {
+pub(in crate::jpx) fn samples(image: &Image) -> Vec<Vec<i64>> {
     let ImageData::Planes(planes) = &image.data else {
         panic!("planar samples");
     };
@@ -208,7 +212,12 @@ fn samples(image: &Image) -> Vec<Vec<i64>> {
 }
 
 #[track_caller]
-fn shows(file: &[u8], model: ColorModel, size: (u32, u32), expected: &[&[i64]]) -> Image {
+pub(in crate::jpx) fn shows(
+    file: &[u8],
+    model: ColorModel,
+    size: (u32, u32),
+    expected: &[&[i64]],
+) -> Image {
     let image = render(file).unwrap();
     assert_eq!(image.info.color_model, model);
     assert_eq!((image.info.width, image.info.height), size);
@@ -217,14 +226,14 @@ fn shows(file: &[u8], model: ColorModel, size: (u32, u32), expected: &[&[i64]]) 
 }
 
 /// The precision of each channel of an image.
-fn precisions(image: &Image) -> Vec<u8> {
+pub(in crate::jpx) fn precisions(image: &Image) -> Vec<u8> {
     let info = image.component_info.iter();
     info.map(|info| info.sample_format.bits_per_sample)
         .collect()
 }
 
 #[track_caller]
-fn unsupported_by<T: core::fmt::Debug>(result: Result<T>, expected: &str) {
+pub(in crate::jpx) fn unsupported_by<T: core::fmt::Debug>(result: Result<T>, expected: &str) {
     match result {
         Err(J2kError::Unsupported { detail, .. }) if detail.contains(expected) => {}
         other => panic!("{other:?}"),
@@ -232,7 +241,7 @@ fn unsupported_by<T: core::fmt::Debug>(result: Result<T>, expected: &str) {
 }
 
 #[track_caller]
-fn invalid_by<T: core::fmt::Debug>(result: Result<T>, expected: &str) {
+pub(in crate::jpx) fn invalid_by<T: core::fmt::Debug>(result: Result<T>, expected: &str) {
     match result {
         Err(J2kError::InvalidInput { message, .. }) if message.contains(expected) => {}
         other => panic!("{other:?}"),

@@ -4,8 +4,8 @@
 describe them and the compositing layers, its reader requirements and its
 metadata. `read_jpx_codestream` gives the bytes of any one codestream, for the
 entry points that take a raw codestream. `decode_jpx_layer` renders one
-compositing layer. Layers are not composed or animated, and no JPX file is
-written.
+compositing layer, and `compose_jpx` composes and animates them by the
+Composition box, one picture at a time. No JPX file is written.
 
 Clauses that name no part are of ISO/IEC 15444-2:2021 (Rec. ITU-T T.801),
 retrieval revision `cfb91bb6371f797e23b4a589faa555746fef4be6`. Those that name
@@ -33,7 +33,7 @@ Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 | `creg` | M.11.7.7, pages 204 to 206 | The codestreams of a layer, and where each lies on the layer's grid | |
 | `res `, `resc`, `resd` | Part 1 I.5.3.7 | As in a JP2 file, but other boxes can be beside `resc` and `resd` | |
 | `pxfm` | M.11.7.8, pages 206 and 207 | What the bits of each channel stand for | Whether each channel is there once. Rendering asks for each channel that it uses |
-| `comp` | M.11.10, pages 208 to 212 | At most one, at the top level. Only that it is there | Its contents |
+| `comp`, `copt`, `inst` | M.11.10, pages 208 to 212 | At most one `comp` box, at the top level. The size of the picture, the repetitions, and every instruction. `copt` is first and there is one, and there is an `inst` box at least | Whether there is a layer for each instruction |
 | `jclx` | M.11.21, pages 222 to 225 | Only the number of them. A `comp`, `jpch` and `jplh` box are before the first, and none after it | Its contents, and so the codestreams, headers and layers that it describes |
 | `j2cx`, `j2ci` | M.11.23 and M.11.24, pages 225 to 227 | The codestreams inside, after all of the top level, and before any `mdat` or `free` box in the same `j2cx` | The advised length in `j2ci` |
 | `asoc`, `grp ` | M.11.11, pages 212 to 214; M.11.25, page 227 | The boxes inside, with their parent | |
@@ -45,7 +45,8 @@ Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 
 Metadata is listed wherever it lies: at the top level, inside any superbox of
 the table, and inside associations and groups to a depth of 32. The exceptions
-are `comp`, `jclx`, `drep` and `uinf` boxes, whose contents are not read.
+are `comp` boxes, whose instructions alone are read, and `jclx`, `drep` and
+`uinf` boxes, whose contents are not read at all.
 `JpxMetadataBox::place` and `parent` say where that is. A box in a `cgrp` or
 `res ` box is of the header that this is in.
 
@@ -83,8 +84,7 @@ of components when it uses no Part 2 extension.
 ## Rendering a compositing layer
 
 `decode_jpx_layer` renders one layer by itself. It gives no place on a page, no
-time and no other layer. What a composition does with these layers is not
-implemented.
+time and no other layer: [the composition](#composing-the-layers) has those.
 
 - **Channels.** The channels of the layer are those of its codestreams, one
   after another, in the order of the `creg` box (M.5.1.2, page 164). In each,
@@ -134,13 +134,45 @@ the conversion, and results are clipped to that of the image.
 What `decode` renders of a JP2 file, a layer with the same boxes and one colour
 specification gives alike.
 
+## Composing the layers
+
+`compose_jpx` gives the pictures that the layers make by the instructions of the
+Composition box, as an iterator. Each picture is rendered when it is asked for,
+and comes with the milliseconds that it is shown for, or `None` to wait for the
+user. `JpxFile::composition` has the instructions as they are in the file.
+
+A picture has the width and height of the `copt` box, in red, green, blue and
+opacity that is not premultiplied. It begins transparent. Its samples have 8
+bits, or 16 when the file states a component or a palette column of more than 8.
+
+- **Layers.** Each instruction has the next layer that has not been used, or the
+  one that an earlier NEXT-USE kept for it. The pictures end with the
+  instructions, or at one that has no layer (M.5.3, page 166).
+- **Place.** The layer, rendered as above, is cropped, then turned, then flipped,
+  then scaled, and its top left corner is put at the offset (page 212). What is
+  outside the picture is left out.
+- **Opacity.** It is drawn over what is there by Equation M-1 (page 166). Its
+  samples are first scaled to those of the picture, and the result is rounded to
+  the nearest value after each layer.
+- **Time.** An instruction is shown for LIFE times TICK. One of no life is drawn
+  together with the next (M.5.3.2.1, page 167), and one that does not persist
+  either is not drawn. After a picture that does not persist, the next begins
+  from what was there before it.
+- **Repetition.** An `inst` box is repeated in place, without end if it says so.
+  `JpxComposition::repeats` says how many times to play the whole again. Each
+  time begins from a transparent picture and the first layer (M.5.3.2.3), and so
+  is the same as the first. This is left to the caller: call `compose_jpx` again.
+
+The layers of a layer extension (`jclx`), and its instructions, are not part of
+these pictures: only the primary presentation is composed.
+
 ## Departures
 
 Some files break a rule of Annex M in a way that leaves their structure clear.
 `read_jpx` describes such a file, and `JpxFile::departures` lists each rule that
 it breaks, once, with the position of the first box that does.
-`read_jpx_codestream` and `decode_jpx_layer` give no samples of such a file, and
-refuse it by the name of the rule.
+`read_jpx_codestream`, `decode_jpx_layer` and `compose_jpx` give no samples of
+such a file, and refuse it by the name of the rule.
 
 The existing entry points for JP2 and JPH files do not look for departures. They
 still decode a file of brand `jpx ` that also lists `jp2 `, as the JP2 file that
@@ -169,6 +201,8 @@ an error of the reading.
 | M.11.12, page 214 | It describes `nlst` as part of an association, and does not say that it is nowhere else | It is an error outside `asoc` and `grp ` boxes |
 | M.11.7.2, page 195 | The values of APPROX that are legal are for files of brand `jpx ` | In a file of another brand, any value is read |
 | M.11.4, page 188 | A `cref` box in a `cgrp` box is not directly in one of the boxes that the rule names, but a `cgrp` box is itself in a `jplh` box | The strict one: it is a departure. The colour is still read |
+| M.11.4, page 188 | A `cref` box in a `comp` box is in a box that the rule does not name | It is a departure. What it refers to is still read |
+| M.11.10 and M.11.10.2, pages 208 and 209 | The figure of the Composition box labels its instruction sets otherwise than the clause that states their type | `inst`, the stated type |
 | M.11.4, page 188, and the note of M.11.25, page 227 | The note speaks of `cref` in a `grp ` box, which the rule does not name | It is read there without a departure, since a group's boxes are as if they were beside it |
 | M.11.1, pages 182 to 185 | The list of features is accurate as far as the writer knows, and a note admits an empty one | A writer knows how it fragments a codestream, so a missing 13 or 14 is a departure. No other feature is compared |
 | M.11.5.2, page 190, and Part 1 I.5.3.2, page 171 | Part 1 has no `bpcc` box for components that are all the same. Part 2 calls the box optional then | It is read, and must agree with the `ihdr` box |
@@ -197,6 +231,29 @@ No sample depends on the readings above. The samples of a layer depend on these:
 | M.11.7.2, page 193 | A signed sample of 0 stands for no light or no colour, and the values of these are not given for sYCC | Its framework of 0 to 255 has them at 0 for lightness and 128 for chroma |
 | M.11.7.4.1, pages 199 and 200 | The equation cites a table for the nominal maximum that does not have it | Table M.24bis, which does |
 
+The pictures of a composition depend on these:
+
+| Text | Doubt | Reading and evidence |
+|---|---|---|
+| M.5.3, page 166 | What the picture is before the first instruction is not stated, nor is a background colour | Transparent, with an opacity of 0. A caller can then put any background under it |
+| M.11.10.2.1, pages 210 and 212 | Without WIDTH and HEIGHT, page 210 has the size of the layer. By page 212 the layer is cropped, then turned, and is scaled only when the two are present | The steps of page 212: the cropped and turned layer keeps its size. The two agree for a layer that is neither cropped nor turned |
+| M.11.10.2.1, page 212 | No filter is stated for scaling | The nearest sample, by the middle of each, or the first of two that are as near. It is a choice of this decoder, as for the grid of a layer |
+| Table M.40bis, page 212 | A flip can be combined with the value for an orientation that is not specified, and the text does not say what is then flipped | It is refused, as reserved values are |
+| Table M.40bis, page 212 | Which way a quarter turn runs in samples | Clockwise, as the table says, with the flip after it. The mapping of ISO/IEC 15444-9:2023, C.4.7 (pages 49 and 50) for the same eight values agrees |
+| M.5.3.2.2, page 167 | NEXT-USE counts instructions until the layer is used again, and includes the current one | A value of 1 is the next instruction. Repetitions of a set count as they are executed, and so do instructions that are not shown |
+| M.5.3.2.2, page 167 | Two layers can be kept for the same instruction, which has one | The pictures end there with an error. Nothing says which of the two it is |
+| M.5.3.2.1, page 167 | Whether PERSIST counts for the layers of a sequence that have no life themselves | The one that closes the sequence decides for all of it |
+| M.5.3.2.1, page 167 | An instruction without life that does not persist asks for no action. It can be in the middle of a sequence | It is passed over, and the sequence goes on. It still has its layer |
+| M.5.3.2.1, page 167 | The instructions can end in a sequence that nothing closes | What is drawn is a last picture, with a time of 0 |
+| M.11.10.2, page 210 | TICK is to be ignored when the instructions have no LIFE | They have a life of 0 then, and `tick` is 0 |
+| M.11.10.2.1, pages 210 and 211 | Widths and heights of 0 can be written, and a crop beyond the layer | With no width or height, nothing is drawn. A crop beyond the layer is an error |
+| M.5.3, page 166, and M.5.3.1 | Precision, rounding and the depth of the picture are not stated | As above. Each value is within one step of the exact one, for one layer over another |
+
+The resolution of a layer and of the picture has no part in this: an instruction
+is in samples of both. Copying a layer to the picture does not convert its
+colour: grey, sRGB and colour converted to it are the red, green and blue of the
+picture.
+
 ## What is refused
 
 These are `J2kError::Unsupported`:
@@ -204,10 +261,14 @@ These are `J2kError::Unsupported`:
 - a file whose `ftyp` box does not list `jpx `, and a raw codestream;
 - a `cref` box to another file;
 - superboxes of one kind more than 32 deep;
-- on asking for a codestream or a layer, a file with a departure, a fragment in
+- instructions with parameters that are reserved, whose length is then not known,
+  or with a reserved rotation;
+- on asking for a codestream, a layer or a composition, a file with a departure, a fragment in
   another file, and a compression type other than JPEG 2000; and
 - on asking for a layer, what the next table lists, and whatever its codestreams
-  use that is not decoded.
+  use that is not decoded; and
+- on composing the layers, a layer in CMYK, and two that are kept for one
+  instruction.
 
 | What a layer has | Why it is refused |
 |---|---|
@@ -264,6 +325,20 @@ that it uses. Both are compared before anything is decoded. A component is
 decoded once, however many channels it makes. The bound on
 [ICC colour](jp2-presentation.md#any-icc-profile) counts the points of the layer.
 
+For a picture of a composition, `max_output_samples` also bounds its points times
+four, before anything is allocated. The pictures are kept as one or two buffers of
+16 bits a sample, the second only if an instruction does not persist. An
+instruction can use a layer any number of times, so `JpxFrameLimits` bounds the
+work and what is kept for each picture:
+
+- `max_frame_instructions`, 65536 by default, counts the instructions executed,
+  those that show nothing included;
+- `max_frame_samples`, 2^30 by default, counts the samples that are decoded,
+  rendered and drawn, and the bytes of codestreams and ICC profiles; and
+- `max_held_samples`, 2^28 by default, counts the samples of the layers that are
+  kept for a later instruction. A layer is decoded once for as long as it is
+  kept.
+
 Past any of these, the result is `J2kError::LimitExceeded`. A cross-reference cannot
 stand for another one directly, and one that leads back to itself runs into the
 depth or the box limit.
@@ -288,5 +363,16 @@ table above. The expected CIELab colours come from a separate calculation from
 the published primaries and white points. Files that JP2 readers open too are
 compared with `decode`, which covers sYCC with and without subsampling, ICC
 profiles and opacity at 8 and 12 bits. A layer with two codestreams, a palette, definitions, pixel formats and
-registration is cut at every byte, and has each byte changed. No Annex H file of
-ISO/IEC 15444-4 has been decoded for this.
+registration is cut at every byte, and has each byte changed.
+
+So are the pictures of a composition. The tests in
+`crates/emuella-j2k-core/src/jpx/composition/tests.rs` compare each picture and
+its time with values worked by hand: offsets, crops, all eight orientations,
+scaling, both kinds of opacity over opaque, partly opaque and empty pictures, 8
+and 16 bits, sequences, layers that do not persist, layers that are used again,
+and sets that repeat with and without an end. They state instructions that never
+make a picture and hostile sizes, cut a file whose instructions have every
+parameter at every byte, and change each of its bytes. Nothing independent has
+checked them.
+
+No Annex H file of ISO/IEC 15444-4 has been decoded for this.
