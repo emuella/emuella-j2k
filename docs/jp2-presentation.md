@@ -502,9 +502,9 @@ contents of the signature, File Type and JP2 Header boxes, and scans the
 codestream's headers as [`SourceDecoder`](general-part1-decode.md#open-once-source-cancellation-and-threading)
 does. It never reads the contents of another box. `SourceFileLimits` bounds what
 it keeps: the number of boxes, the bytes of those three, and the header bytes,
-markers and tile-parts of the codestream. Each box takes up to 72 bytes of memory
-besides its contents. `retained_bytes` and `release_retained` are those of
-`SourceDecoder`.
+markers and tile-parts of the codestream. Each box takes up to 240 bytes of memory
+besides its contents, and up to 400 while the file is being opened.
+`retained_bytes` and `release_retained` are those of `SourceDecoder`.
 
 The boxes that were read are laid out as a small file, in which a box that was
 passed over is empty, and the container parser judges that. A file is therefore

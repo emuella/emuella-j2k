@@ -56,7 +56,8 @@ impl FileOutline {
     ///
     /// Memory holds an [`OutlineBox`] of 32 bytes for each box, in a vector that
     /// has room for at most twice as many, and then the outline, reserved once
-    /// at its length: 8 bytes for each box and the contents that are kept.
+    /// at its length: 8 bytes for each box and the contents that are kept. The
+    /// place of a codestream takes 16 bytes more, in a vector of the same kind.
     fn read(
         source: &dyn codestream::source::CodestreamSource,
         limits: &FileMetadataLimits,
@@ -210,8 +211,8 @@ impl FileOutline {
 pub struct SourceFileLimits {
     /// The most boxes at the top level of the file, and the most bytes in the
     /// contents of those that are read whole: the signature, File Type and
-    /// JP2 Header boxes. Each box takes up to 72 bytes of memory besides its
-    /// contents, while the file is open.
+    /// JP2 Header boxes. Each box takes up to 240 bytes of memory besides its
+    /// contents while the file is open, and up to 400 while it is being opened.
     pub boxes: FileMetadataLimits,
     /// The most header bytes, markers and tile-parts of a codestream.
     pub codestream: Part1SourceIndexLimits,
@@ -699,7 +700,8 @@ impl SourceFileMetadata {
 /// `limits` bound the file's boxes at the top level as well as those that are
 /// returned, and the contents of the signature, File Type and JP2 Header boxes,
 /// which are read, as well as those of the metadata boxes. Each box at the top
-/// level takes up to 72 bytes of memory besides its contents.
+/// level takes up to 400 bytes of memory besides its contents while the file is
+/// read, and up to 110 in the result.
 ///
 /// # Errors
 /// As for [`read_file_metadata`], and [`J2kError::Source`] for a read that
@@ -751,6 +753,14 @@ mod tests {
         assert_eq!(outline.bytes.capacity(), outline.bytes.len());
         assert_eq!(outline.boxes.len(), BOXES);
         assert!(outline.boxes.capacity() <= 2 * BOXES);
-        assert!(core::mem::size_of::<OutlineBox>() <= 32);
+
+        // `SourceFileLimits::boxes` states what a box takes: this outline, and
+        // the records that the container parser keeps, each in a vector with
+        // room for at most twice as many.
+        let outline = 8 + 2 * size_of::<OutlineBox>();
+        let record = 2 * size_of::<container::BoxRecord>();
+        let metadata = 2 * size_of::<container::MetadataBox>();
+        let codestream = 2 * (size_of::<(u64, u64)>() + size_of::<container::CodestreamBox>());
+        assert!(outline + record + metadata.max(codestream) <= 240);
     }
 }
