@@ -6,9 +6,10 @@
 //! Part 2, parses all of them into bounded types, and records which extensions
 //! the codestream uses. `refuse_used_extensions` is the gate that every
 //! Part 1 parse of such a codestream passes; it names an extension in use. The
-//! general source path passes `admit_component_transforms` instead, which lets
-//! through a codestream whose only extension is the multiple component
-//! transformation that the private `component_transform` module implements.
+//! general source path passes `admit_transforms` instead, which lets through a
+//! codestream whose only extensions are the multiple component transformation
+//! and the non-linear point transformation, which the private
+//! `component_transform` and `point_transform` modules implement.
 //!
 //! A codestream whose Rsiz does not signal Part 2 is never walked. The
 //! readings chosen where Annex A misprints a field are recorded in
@@ -28,6 +29,7 @@ use super::{
 
 pub(crate) mod component_transform;
 mod describe;
+pub(crate) mod point_transform;
 mod segments;
 #[cfg(test)]
 mod tests;
@@ -144,7 +146,7 @@ impl Part2Extension {
                 "the Part 2 multiple component transformation (ISO/IEC 15444-2 Annex J) is decoded from a raw codestream by the general path alone"
             }
             Self::NonLinearPointTransform => {
-                "the Part 2 non-linear point transformation (ISO/IEC 15444-2 Annex K) is not implemented"
+                "the Part 2 non-linear point transformation (ISO/IEC 15444-2 Annex K) is decoded from a raw codestream by the general path alone"
             }
             Self::VariableDcOffset => {
                 "the Part 2 variable DC offset (ISO/IEC 15444-2 Annex B) is not implemented"
@@ -276,6 +278,13 @@ impl Part2Signalling {
             })
     }
 
+    /// Whether the headers use the multiple component transformation.
+    pub(crate) fn uses_component_transforms(&self) -> bool {
+        self.uses
+            .iter()
+            .any(|used| used.extension == Part2Extension::MultipleComponentTransform)
+    }
+
     /// The bit depths of the decoded image components: those of
     /// [`Self::component_depths`] or SIZ, replaced where an NLT marker
     /// segment of the main header transforms a component (K.1.2).
@@ -390,10 +399,14 @@ pub(crate) fn refuse_used_extensions(
     }
 }
 
-/// The first use of an extension that [`admit_component_transforms`] refuses.
+/// The first use of an extension that [`admit_transforms`] refuses.
 fn undecoded_use(uses: &[Part2Use]) -> Option<&Part2Use> {
-    uses.iter()
-        .find(|used| used.extension != Part2Extension::MultipleComponentTransform)
+    uses.iter().find(|used| {
+        !matches!(
+            used.extension,
+            Part2Extension::MultipleComponentTransform | Part2Extension::NonLinearPointTransform
+        )
+    })
 }
 
 fn use_refusal(used: &Part2Use) -> CodestreamError {
@@ -405,10 +418,11 @@ fn use_refusal(used: &Part2Use) -> CodestreamError {
     )
 }
 
-/// The signalling of a codestream whose only extension is the multiple
-/// component transformation, for the path that decodes it, or `None` when the
-/// headers use no extension. Any other extension is refused by name.
-pub(crate) fn admit_component_transforms(
+/// The signalling of a codestream whose only extensions are the multiple
+/// component transformation and the non-linear point transformation, for the
+/// path that decodes them, or `None` when the headers use no extension. Any
+/// other extension is refused by name.
+pub(crate) fn admit_transforms(
     source: &dyn CodestreamSource,
     limits: Option<Part1SourceIndexLimits>,
 ) -> Result<Option<Part2Signalling>> {
@@ -417,6 +431,12 @@ pub(crate) fn admit_component_transforms(
         Some(other) => Err(use_refusal(other)),
         None => Ok((!signalling.uses.is_empty()).then_some(signalling)),
     }
+}
+
+/// Whether `marker` starts a segment of an extension that
+/// [`admit_transforms`] lets through.
+pub(crate) fn is_transform_segment(marker: Marker) -> bool {
+    marker == segments::NLT || component_transform::is_segment(marker)
 }
 
 /// Whether COD may select the component transforms of Table A.8, which it can

@@ -176,8 +176,8 @@ only that the codec can parse and report the selected structures; it neither
 decodes nor compares pixels and is not decoded-pixel qualification evidence.
 The Annex H cohort holds codestreams that use Part 2 extensions: inspection
 accepts them ([Part 2 signalling](part2-signalling.md)). Decoding admits the
-multiple component transforms
-([Part 2 component transforms](part2-component-transforms.md)).
+[component transforms](part2-component-transforms.md) and the
+[point transforms](part2-point-transforms.md).
 
 ### Annex H measurements
 
@@ -198,7 +198,9 @@ makes the checks of the inspection runner above, and refuses a table that sets
 a limit or is not marked as measured only. The codec's `measure-pgx` command
 then decodes a case once, with every component, and compares component `i` with
 reference `i`, which must agree in size, precision and signedness; the runner
-holds both to the values that the case declares. The report
+holds both to the values that the case declares. Annex H does not say which
+reference belongs to which component, so the report repeats how the catalogue
+ordered those of a case. It also
 gives the peak absolute and the mean-squared error of each component. A case
 that the codec refuses as unsupported is reported as `refused`; only a failed
 decode or comparison fails the run. An error measured this way must not become

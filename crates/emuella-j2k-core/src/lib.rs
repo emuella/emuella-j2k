@@ -12118,9 +12118,9 @@ fn plan_admitted_general_part1_partial<'a>(
         component_info,
     };
     // On an image that no whole-image decode admits, and under a Part 2
-    // component transform, a description is refused like the decode it
-    // describes.
-    if part2_decode::declares(&plan.codestream.siz)
+    // component or point transform, a description is refused like the decode
+    // it describes.
+    if part2_decode::declares(plan.codestream.siz.capabilities)
         || !codestream::general_part1_components_are_bounded(&plan.codestream.siz)
     {
         plan.check_bounds()?;
