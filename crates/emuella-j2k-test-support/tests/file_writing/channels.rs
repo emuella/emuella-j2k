@@ -747,8 +747,28 @@ fn channel_definitions_that_say_too_little_or_too_much_are_refused() {
     );
 }
 
+/// The file that the writer makes of `picture` without a component transform,
+/// around the codestream that has one. The reader takes it, and reads the same.
+#[track_caller]
+fn the_reader_takes_the_transform(picture: &Picture, options: &FileWriteOptions<'_>) {
+    let plain = picture.file(&classic(), options).unwrap();
+    let codestream = picture.codestream(&classic());
+    let transformed = picture.codestream(&classic().with_component_transform(true));
+    assert_ne!(transformed, codestream);
+    let header = plain
+        .strip_suffix(&boxed(b"jp2c", &codestream)[..])
+        .unwrap();
+    let file = [header, &boxed(b"jp2c", &transformed)].concat();
+    inspect(&file, &InspectOptions::default()).unwrap();
+    let components = DecodeOptions::default().with_mode(DecodeMode::Components);
+    assert_eq!(rendered(&file, &components).1, picture.samples());
+    let options = DecodeOptions::default();
+    assert_eq!(rendered(&file, &options), rendered(&plain, &options));
+}
+
 /// The component transform is of components 0, 1 and 2, which must be red,
-/// green and blue (ISO/IEC 15444-1 I.5.3.6).
+/// green and blue (ISO/IEC 15444-1 I.5.3.6). The writer holds to that, and the
+/// reader undoes the transform whatever the channels are.
 #[test]
 fn a_component_transform_fixes_the_first_three_channels() {
     let transformed = classic().with_component_transform(true);
@@ -767,6 +787,7 @@ fn a_component_transform_fixes_the_first_three_channels() {
         &options,
         ("channels", "channels 0, 1 and 2"),
     );
+    the_reader_takes_the_transform(&picture, &options);
 
     let picture = Picture::new(5, 3, &[8; 3]);
     let columns = [SampleFormat::U8];
@@ -794,6 +815,7 @@ fn a_component_transform_fixes_the_first_three_channels() {
                 &options,
                 ("palette", "components 0, 1 and 2"),
             );
+            the_reader_takes_the_transform(&picture, &options);
         }
     }
 }

@@ -1,10 +1,13 @@
 //! Materialise the project-authored RGB oracle and codestream for native tests,
-//! the general-path codestreams with the Rust facade's decoded planes, and the
-//! JP2 and JPH files with the facade's rendered and component results.
+//! the general-path codestreams with the Rust facade's decoded planes, the JP2
+//! and JPH files with the facade's rendered and component results, and the bytes
+//! that the facade encodes the images of the native encoding tests to.
 use std::path::PathBuf;
 
 include!("../tests/native/general_fixtures.rs");
 include!("../tests/native/container_fixtures.rs");
+include!("../tests/native/encode_fixtures.rs");
+include!("../tests/native/file_fixtures.rs");
 
 fn main() {
     let destination = PathBuf::from(std::env::args_os().nth(1).expect("fixture directory"));
@@ -83,4 +86,20 @@ fn main() {
             .unwrap();
         }
     }
+
+    for encoded in encode_fixtures() {
+        std::fs::write(
+            destination.join(format!("{}.bin", encoded.name)),
+            encoded.bytes,
+        )
+        .unwrap();
+    }
+
+    let described = described_file();
+    let rendered = emuella_j2k::decode(&described, &described_options()).unwrap();
+    let emuella_j2k::ImageData::Planes(planes) = rendered.data else {
+        panic!("described: facade output is not planar");
+    };
+    std::fs::write(destination.join("described.jph"), &described).unwrap();
+    std::fs::write(destination.join("described.planes"), planes.concat()).unwrap();
 }

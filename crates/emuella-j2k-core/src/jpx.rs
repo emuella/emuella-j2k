@@ -4,14 +4,17 @@
 use crate::*;
 use alloc::borrow::Cow;
 
+mod composition;
 mod layer;
 
+pub use composition::{JpxFrame, JpxFrameLimits, JpxFrames, compose_jpx, compose_jpx_thread};
 pub use layer::decode_jpx_layer;
 
 /// Read what a JPX file has: its codestreams, the headers that describe them
 /// and the compositing layers, its reader requirements and its metadata.
 ///
-/// No codestream is parsed, and [`decode_jpx_layer`] renders a layer. A file whose File Type
+/// No codestream is parsed. [`decode_jpx_layer`] renders a layer, and
+/// [`compose_jpx`] the pictures that they make together. A file whose File Type
 /// box lists `jpx ` beside `jp2 ` or `jph ` is read here too, and the other
 /// entry points still treat it as a JP2 or JPH file.
 ///

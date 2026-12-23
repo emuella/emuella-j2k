@@ -1,12 +1,14 @@
 # emuella-j2k-capi
 
-Experimental, read-only C ABI for raw JPEG 2000 Part 1 and HTJ2K codestreams,
-and JP2 and JPH files, read from positioned sources.
+Experimental C ABI that decodes raw JPEG 2000 Part 1 and HTJ2K codestreams, and
+JP2 and JPH files, from positioned sources, reads the metadata of those files,
+and encodes caller-owned planes to all of them. Any thread can ask a decode or an
+encode to stop.
 The generated header in `include/emuella_j2k.h` is not yet an ABI-major-one
 compatibility promise. See the repository C ABI safety contract for ownership,
 threading and callback requirements.
 
-The current surface creates a decoder from a consumer-owned exact positioned
+The first part of the surface creates a decoder from a consumer-owned exact positioned
 read callback, inspects reference-image and component geometry, reuses an
 explicit workspace for single- or multi-component region decode, retains decoded bytes in an
 immutable Rust-owned image, and copies rows into an explicitly sized consumer
@@ -179,9 +181,168 @@ calls. Destroy it with `emuella_j2k_container_decoder_destroy`.
 `EMUELLA_J2K_FEATURE_COLOR_MODEL` for a restricted ICC profile that cannot be
 rendered; such a file still decodes in component mode.
 
+### Files read on demand
+
+`emuella_j2k_container_decoder_create_positioned` opens the same handle without
+reading the whole file. It reads the headers of the top-level boxes, the few
+boxes that describe the image, and the headers of the codestream. Each decode
+then reads the packets of the tiles that it needs, so a file of any length can
+be opened. Everything else about the handle is as above, with these
+differences:
+
+- the source must stay valid and unchanged until the decoder is destroyed, and
+  concurrent requests may call its callback concurrently;
+- `EmuellaJ2kBoxLimitsV0` limits the boxes in the file and the bytes kept of
+  their contents, and `EmuellaJ2kSourceIndexOptionsV0` the headers of the
+  codestream. Null sets the facade's defaults for either. Too many boxes or bytes fail
+  with `EMUELLA_J2K_STATUS_RESOURCE_LIMIT`;
+- a file whose codestream the general decoder does not admit is refused here,
+  where the decoder in memory opens it and refuses each request; and
+- damage in the packets of an HTJ2K codestream fails the request that reads
+  them. In memory, creation finds it.
+
+### ICC profiles
+
+A rendered request serves the ICC profiles that Part 1 admits, and refuses any
+other. `emuella_j2k_container_decode_with` and
+`emuella_j2k_container_decoder_rendered_shape_with` take an
+`EmuellaJ2kIccOptionsV0`, whose `any_profile_intent` lets the facade render
+through every profile that it can evaluate, with the intent that is named. Set
+`black_point_compensation` to one to map the profile's black to black. The
+options belong to a whole rendered image: beside a request in component mode, or
+for a region, tile or reduction, an intent fails with
+`EMUELLA_J2K_STATUS_INVALID_ARGUMENT`.
+
+### Metadata
+
+`emuella_j2k_file_metadata_read` reads the XML, UUID, UUID Info and Intellectual
+Property boxes of a JP2 or JPH file into an `EmuellaJ2kFileMetadata`, within an
+`EmuellaJ2kBoxLimitsV0`. The handle keeps nothing of the source.
+`emuella_j2k_file_metadata_count` gives the number of boxes and
+`emuella_j2k_file_metadata_info` the kind, place and sizes of one, by the
+`EMUELLA_J2K_METADATA_*` numbers that writing a file takes.
+`emuella_j2k_file_metadata_copy_data` copies its contents and
+`emuella_j2k_file_metadata_copy_ids` its identifiers of 16 bytes, whole or not
+at all. A URL is not terminated by a zero byte. The contents are the file's, and
+the library checks no XML and opens no URL. Destroy the handle with
+`emuella_j2k_file_metadata_destroy`.
+
+## Cancellation
+
+`emuella_j2k_cancel_create` makes an `EmuellaJ2kCancel`. Give it to
+`emuella_j2k_general_decode_cancellable`, `emuella_j2k_container_decode_with` or
+`emuella_j2k_encode_cancellable`, and call `emuella_j2k_cancel_request` from any
+other thread, or from a source callback, to stop every operation that has it.
+Each of them returns `EMUELLA_J2K_STATUS_CANCELLED` at its next tile or
+code-block and gives no image or bytes; its decoder can be used again. One that
+was almost complete may still succeed. A source read that is waiting is not
+interrupted.
+
+The request stays until `emuella_j2k_cancel_reset`, for which no operation that
+has the handle may be running. Destroy the handle with
+`emuella_j2k_cancel_destroy` once every call that has it has returned.
+
+```c
+/* On the thread that decodes. */
+status = emuella_j2k_container_decode_with(decoder, &request, NULL, cancel,
+                                           &image, &error);
+if (status == EMUELLA_J2K_STATUS_CANCELLED) { /* Nobody wants it now. */ }
+
+/* On any other. */
+emuella_j2k_cancel_request(cancel);
+```
+
 The fixture generator writes project-authored JP2 and JPH files for greyscale
 with a Resolution box, 10-bit RGB, palette with component mapping, reordered
 channel definitions with opacity and premultiplied opacity, HTJ2K in JPH and a
 restricted ICC profile, and the in-memory facade's packed planes or refusal for
 each mirrored request. Both native languages compare every descriptor, colour
 model and padded copy, or the status and feature, with them.
+
+## Encoding
+
+`emuella_j2k_encode` encodes the caller's planes with the facade's general
+encoder and returns an `EmuellaJ2kEncoded` that holds the whole codestream or
+file. The bytes are those that the facade returns for the same parameters. All
+structures but the image may be null:
+
+- `EmuellaJ2kEncodeImageV0` gives the size and origin on the reference grid and
+  an array of `EmuellaJ2kEncodeComponentV0`. Each component names its samples,
+  the bytes from row to row and, for interleaved samples, from sample to sample,
+  its precision of 1 to 27 bits and sign, and optionally its byte order,
+  separation, quantisation and guard bits, a coding of its own, and a region of
+  interest, which is a rectangle or a mask of its samples;
+- `EmuellaJ2kEncodeOptionsV0` gives the coding of the other components, tiles,
+  progression order, component transform and tile-parts, and a digital cinema
+  profile with its frame rate, which the codestream must then meet;
+- `EmuellaJ2kEncodeMarkersV0` gives progression order changes, comments, quality
+  layers, packet markers and length markers;
+- `EmuellaJ2kEncodeControlV0` gives the working-memory and output limits and the
+  thread count; and
+- `EmuellaJ2kFileOptionsV0` asks for a JP2 or JPH file with its colour, palette,
+  channels, resolutions and metadata boxes. Null gives a raw codestream.
+
+Set every structure to zero, then set its `struct_size` and `abi_version`, and
+then what is wanted. A null `EmuellaJ2kEncodeCodingV0` gives the facade's
+defaults, but a coding that is given states all of its fields, so zero
+decomposition levels means none. Array elements without a `struct_size` have
+fixed layouts. The header documents every field and what zero means there, and
+the repository records of
+[general encoding](../../docs/general-encode.md) and
+[file writing](../../docs/file-writing.md) describe what is admitted.
+`struct_size` is also the distance from one component to the next, so every
+element of the array must have the size of the first. A caller built with an
+earlier header gives the smaller sizes of that header, and has no region and no
+profile.
+
+`emuella_j2k_encode_requirements` takes the same image, options and markers, and
+reports the samples, code-blocks and working memory of the encode. It does not
+read the samples, so their pointers and sizes need not be known yet.
+`emuella_j2k_wrap_codestream` writes a file around a codestream that exists
+already, unchanged.
+
+Read an `EmuellaJ2kEncoded` with `emuella_j2k_encoded_size` and
+`emuella_j2k_encoded_copy`, which copies all of it or nothing, or have
+`emuella_j2k_encoded_write` pass it to a callback in order, in pieces of at most
+`max_piece_bytes`, by default 1 MiB. Pieces are parts of bytes that are already
+in memory, not a streaming encoder. A non-zero status from the callback ends the
+call with `EMUELLA_J2K_STATUS_WRITER_IO`. Destroy the handle with
+`emuella_j2k_encoded_destroy`.
+
+```c
+EmuellaJ2kEncodeComponentV0 gray = {0};
+gray.struct_size = sizeof(gray);
+gray.abi_version = EMUELLA_J2K_ABI_VERSION;
+gray.samples = samples; /* width * height bytes */
+gray.sample_bytes = (size_t)width * height;
+gray.stride_bytes = width;
+gray.bits_per_sample = 8;
+
+EmuellaJ2kEncodeImageV0 image = {0};
+image.struct_size = sizeof(image);
+image.abi_version = EMUELLA_J2K_ABI_VERSION;
+image.width = width;
+image.height = height;
+image.components = &gray;
+image.component_count = 1;
+
+EmuellaJ2kEncoded *encoded = NULL;
+EmuellaJ2kError *error = NULL;
+EmuellaJ2kStatus status =
+    emuella_j2k_encode(&image, NULL, NULL, NULL, NULL, &encoded, &error);
+```
+
+A description that is malformed or that the encoder refuses fails with
+`EMUELLA_J2K_STATUS_INVALID_ARGUMENT` or `EMUELLA_J2K_STATUS_UNSUPPORTED`, a
+sample outside its precision with `EMUELLA_J2K_STATUS_INVALID_INPUT`, and an
+encode beyond a limit with `EMUELLA_J2K_STATUS_RESOURCE_LIMIT`. The planes and
+everything else that a call names stay the caller's: they must stay unwritten
+until the call returns, and the library keeps no pointer to them afterwards.
+
+The fixture generator encodes project-authored images with the in-memory facade,
+and both native languages describe the same images to the C ABI and compare
+the bytes: greyscale with every default, tiled and layered RGBA in JP2 with
+markers and metadata, signed HTJ2K in JPH, a palette, a wrapped codestream,
+regions of interest and a cinema profile. They also read a JPH file with every
+kind of metadata and an ICC profile that only an intent renders, on demand, and
+compare the rendering with the facade's.

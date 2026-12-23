@@ -69,8 +69,10 @@ without producing an exact-committed-tree verification claim.
 The gate also runs `sh scripts/check-python-binding.sh`, which builds the
 Python extension and checks its inspection, descriptions, refusals and arrays
 against the facade's answers for the project-authored general-path and
-container fixtures. Its array comparisons need numpy and are skipped, with a
-printed notice, when the interpreter lacks it. See the
+container fixtures, from memory and from paths and file objects, and its
+encodes against the facade's bytes. The
+comparisons of numpy arrays are skipped, with a printed notice, when the
+interpreter lacks numpy. See the
 [Python binding](python-binding.md#tests) for the test design.
 
 ## Nextest configurations and reports

@@ -3,6 +3,8 @@
 use super::*;
 use alloc::vec;
 
+mod extensions;
+
 /// A box of the given type.
 fn boxed(kind: &[u8; 4], contents: &[u8]) -> Vec<u8> {
     let mut one = (contents.len() as u32 + 8).to_be_bytes().to_vec();
@@ -1247,41 +1249,250 @@ fn metadata_keeps_its_place_and_what_it_is_associated_with() {
     );
 }
 
+/// The options of a picture of 6 by 5.
+fn copt(repeats: u8) -> Vec<u8> {
+    boxed(b"copt", &[0, 0, 0, 5, 0, 0, 0, 6, repeats])
+}
+
+fn inst(head: &[u8; 8], instructions: &[u32]) -> Vec<u8> {
+    let fields = instructions.iter().flat_map(|field| field.to_be_bytes());
+    let fields = fields.collect::<Vec<_>>();
+    boxed(b"inst", &[&head[..], &fields].concat())
+}
+
+fn composed(children: &[Vec<u8>]) -> Vec<u8> {
+    let own = boxed(b"jp2c", &stream(4, 3, 1, &[]));
+    file(&[], &[grey_header(), superbox(b"comp", children), own])
+}
+
+/// M.11.10.1 and M.11.10.2: every field, and the values that stand for more
+/// than a number.
 #[test]
-fn what_is_not_composed_is_noted() {
-    let extension = boxed(b"jclx", b"not read");
-    let own = |fill| boxed(b"jp2c", &stream(4, 3, 1, fill));
-    let mut boxes = vec![
-        grey_header(),
-        boxed(b"jpch", &[]),
-        boxed(b"jplh", &[]),
-        boxed(b"comp", b"not read"),
-        extension.clone(),
-        extension,
-        own(b"a"),
-        own(b"b"),
-    ];
-    let input = file(&[], &boxes);
+fn reads_the_instructions_of_a_composition() {
+    let all = inst(
+        &[0, 0x6b, 1, 2, 0, 0, 3, 232],
+        &[
+            [1, 2, 3, 4, 0x8000_0005, 6, 7, 8, 9, 10, 0x14],
+            [0, 0, 0, 0, 0x7fff_ffff, 0x7fff_ffff, 0, 0, 0, 0, 0],
+        ]
+        .concat(),
+    );
+    let input = composed(&[
+        copt(3),
+        all,
+        boxed(b"free", b"copt"),
+        boxed(b"abcd", b"unknown"),
+        inst(&[0, 0, 0xff, 0xff, 0, 0, 0, 9], &[]),
+    ]);
     let found = read(&input).unwrap();
-    assert!(found.has_composition);
-    assert_eq!(found.layer_extensions, 2);
-    // The second codestream's header is in an extension, and no layer is
-    // counted for it.
-    assert_eq!(found.layers, 1);
-    assert!(found.image_header(0).is_some() && found.image_header(1).is_none());
-    assert!(found.component_format(1, 0).is_none() && found.component_mapping(1).is_none());
-    assert!(read_codestream(&found, 1).unwrap().ends_with(b"b"));
-    boxes.push(boxed(b"jplh", &[]));
-    refused(&file(&[], &boxes), "after a jclx box");
-    for missing in 1..=3 {
-        let mut boxes = boxes[..6].to_vec();
-        let late = boxes.remove(missing);
-        boxes.push(late);
-        refused(&file(&[], &boxes), "a jclx box cannot be before");
+    assert!(found.departures().is_empty());
+    let composition = found.composition.unwrap();
+    assert_eq!((composition.width, composition.height), (6, 5));
+    assert_eq!(composition.repeats, Some(3));
+    let [set, none] = &composition.instruction_sets[..] else {
+        panic!("two sets");
+    };
+    assert_eq!((set.repeats, set.tick, set.len()), (Some(0x102), 1000, 2));
+    let first = JpxInstruction {
+        offset: (1, 2),
+        size: Some((3, 4)),
+        persist: true,
+        life: Some(5),
+        next_use: 6,
+        crop: Some(JpxCrop {
+            x: 7,
+            y: 8,
+            width: 9,
+            height: 10,
+        }),
+        rotation: JpxRotation {
+            quarter_turns: 3,
+            flipped: true,
+        },
+    };
+    let second = JpxInstruction {
+        offset: (0, 0),
+        size: Some((0, 0)),
+        persist: false,
+        life: None,
+        next_use: 0x7fff_ffff,
+        crop: Some(JpxCrop {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        }),
+        rotation: JpxRotation::default(),
+    };
+    assert_eq!(set.instructions().collect::<Vec<_>>(), [first, second]);
+    assert_eq!(
+        (set.instruction(2), set.instruction(usize::MAX)),
+        (None, None)
+    );
+    assert!(!set.is_empty() && none.is_empty());
+    // Without LIFE there is nothing for a tick to count.
+    assert_eq!((none.repeats, none.tick, none.len()), (None, 0, 0));
+    assert_eq!(
+        (none.instruction(0), none.instructions().count()),
+        (None, 0)
+    );
+    let input = composed(&[copt(255), inst(&[0; 8], &[])]);
+    assert_eq!(read(&input).unwrap().composition.unwrap().repeats, None);
+}
+
+/// Table M.38: a set has any of the parameters, in the order of Figure M.27.
+#[test]
+fn an_instruction_has_the_parameters_of_its_set_and_defaults() {
+    let defaults = JpxInstruction {
+        offset: (0, 0),
+        size: None,
+        persist: true,
+        life: Some(0),
+        next_use: 0,
+        crop: None,
+        rotation: JpxRotation::default(),
+    };
+    for groups in 1_u8..32 {
+        let mut fields = Vec::new();
+        let mut kind = 0;
+        let mut expected = defaults;
+        let mut take = |group: u8, bit: u8, count: u32| {
+            (groups & group != 0).then(|| {
+                kind |= bit;
+                let first = fields.len() as u32 + 1;
+                fields
+                    .extend((first..first + count).map(|field| if bit == 64 { 3 } else { field }));
+                first
+            })
+        };
+        if let Some(at) = take(1, 1, 2) {
+            expected.offset = (at, at + 1);
+        }
+        expected.size = take(2, 2, 2).map(|at| (at, at + 1));
+        if let Some(at) = take(4, 8, 2) {
+            (expected.persist, expected.life, expected.next_use) = (false, Some(at), at + 1);
+        }
+        expected.crop = take(8, 32, 4).map(|at| JpxCrop {
+            x: at,
+            y: at + 1,
+            width: at + 2,
+            height: at + 3,
+        });
+        if take(16, 64, 1).is_some() {
+            expected.rotation.quarter_turns = 2;
+        }
+        let input = composed(&[copt(0), inst(&[0, kind, 0, 0, 0, 0, 0, 1], &fields)]);
+        let composition = read(&input).unwrap().composition.unwrap();
+        let set = &composition.instruction_sets[0];
+        assert_eq!(set.instructions().collect::<Vec<_>>(), [expected], "{kind}");
     }
-    boxes.pop();
-    boxes.push(boxed(b"comp", b""));
-    refused(&file(&[], &boxes), "a second comp box");
+}
+
+/// Table M.40bis.
+#[test]
+fn a_rotation_is_one_that_the_table_has() {
+    let read = |field: u32| {
+        let input = composed(&[copt(0), inst(&[0, 64, 0, 0, 0, 0, 0, 0], &[0, field])]);
+        let composition = read(&input).map(|file| file.composition.unwrap());
+        composition.map(|one| one.instruction_sets[0].instruction(1).unwrap().rotation)
+    };
+    let turned = |quarter_turns, flipped| JpxRotation {
+        quarter_turns,
+        flipped,
+    };
+    assert_eq!(read(0).unwrap(), turned(0, false));
+    for turns in 0..4 {
+        assert_eq!(read(1 + u32::from(turns)).unwrap(), turned(turns, false));
+        assert_eq!(read(17 + u32::from(turns)).unwrap(), turned(turns, true));
+    }
+}
+
+/// What the standard reserves is for the reader of the instructions to refuse.
+/// The rest of the file does not depend on it.
+#[test]
+fn instructions_that_use_what_is_reserved_are_described() {
+    let set = |kind: [u8; 2], fields: &[u32]| {
+        let head = [kind[0], kind[1], 0, 3, 0, 0, 0, 1];
+        let input = composed(&[copt(0), inst(&head, fields)]);
+        let file = read(&input).unwrap();
+        assert!(read_codestream(&file, 0).is_ok());
+        let set = &file.composition.unwrap().instruction_sets[0];
+        let count = set.instructions().count();
+        (set.reserved(), set.len(), count, set.repeats, set.tick)
+    };
+    for field in [5, 8, 15, 16, 21, 32, 33, 0x101, 0x8000_0001, u32::MAX] {
+        let (reserved, len, count, ..) = set([0, 64], &[1, field, 1]);
+        assert!(reserved.unwrap().contains("a reserved rotation"));
+        assert_eq!((len, count), (3, 1));
+    }
+    for (kind, fields) in [
+        ([0, 4], &[][..]),
+        ([0, 16], &[1]),
+        ([0, 128 + 8], &[1, u32::MAX]),
+        ([128, 1], &[1, 2]),
+    ] {
+        let (reserved, len, count, repeats, tick) = set(kind, fields);
+        assert!(reserved.unwrap().contains("parameters that are reserved"));
+        assert_eq!((len, count, repeats), (0, 0, Some(3)));
+        assert_eq!(tick, u32::from(kind[1] & 8 != 0));
+    }
+    let (reserved, len, ..) = set([0, 64], &[1]);
+    assert_eq!((reserved, len), (None, 1));
+}
+
+#[test]
+fn a_composition_that_is_not_whole_is_refused() {
+    let set = || inst(&[0; 8], &[]);
+    let options = |contents: &[u8]| boxed(b"copt", contents);
+    let one = |kind: [u8; 2], fields: &[u32]| {
+        vec![copt(0), inst(&[kind[0], kind[1], 0, 0, 0, 0, 0, 1], fields)]
+    };
+    for (children, expected) in [
+        (vec![], "invalid: the comp box does not have"),
+        (vec![copt(0)], "invalid: the comp box does not have"),
+        (vec![set(), copt(0)], "invalid: the comp box does not begin"),
+        (
+            vec![boxed(b"free", b""), copt(0), set()],
+            "does not begin with",
+        ),
+        (vec![copt(0), set(), copt(0)], "invalid: a second copt box"),
+        (vec![copt(0), set(), enumerated(17)], "in the comp box"),
+        (vec![options(&[1; 8]), set()], "is not 9 bytes"),
+        (vec![options(&[1; 10]), set()], "is not 9 bytes"),
+        (
+            vec![options(&[0, 0, 0, 0, 0, 0, 0, 1, 0]), set()],
+            "no width",
+        ),
+        (
+            vec![options(&[0, 0, 0, 1, 0, 0, 0, 0, 0]), set()],
+            "no width",
+        ),
+        (
+            vec![copt(0), boxed(b"inst", &[0; 7])],
+            "shorter than its fields",
+        ),
+        (one([0, 0], &[1]), "invalid: the length of an inst box"),
+        (
+            one([0, 1], &[1, 2, 3]),
+            "invalid: the length of an inst box",
+        ),
+        (
+            one([0, 8], &[1, 0x8000_0000]),
+            "invalid: an instruction of an inst box has a NEXT-USE",
+        ),
+        // The rotation before it is reserved.
+        (
+            one([0, 72], &[1, 0, 5, 1, 0x8000_0000, 1]),
+            "invalid: an instruction of an inst box has a NEXT-USE",
+        ),
+    ] {
+        refused(&composed(&children), expected);
+    }
+    // Elsewhere these boxes have no meaning.
+    for misplaced in [copt(0), set()] {
+        let own = boxed(b"jp2c", &stream(4, 3, 1, &[]));
+        refused(&file(&[], &[grey_header(), misplaced, own]), "invalid");
+    }
 }
 
 #[test]
@@ -1469,6 +1680,15 @@ fn a_file_that_breaks_a_rule_is_described_but_not_decoded() {
     ));
     let at = file.departures()[0].offset as usize;
     assert_eq!(&grouped[at + 4..at + 8], b"cref");
+
+    let options = &copt(4)[8..];
+    let referred = with_data(options, |at| {
+        let options = cref(b"copt", &[(at, options.len(), 0)]);
+        vec![superbox(b"comp", &[options, inst(&[0; 8], &[])])]
+    });
+    assert_eq!(broken(&referred), [JpxRule::CrossReferencePlace]);
+    let composition = read(&referred).unwrap().composition.unwrap();
+    assert_eq!((composition.width, composition.repeats), (6, Some(4)));
 }
 
 #[test]
@@ -1517,6 +1737,17 @@ fn rich() -> Vec<u8> {
             ),
             boxed(b"mdat", &data),
             boxed(b"jpch", &[]),
+            superbox(
+                b"comp",
+                &[
+                    copt(1),
+                    inst(&[0, 1, 0, 0, 0, 0, 0, 0], &[1, 2]),
+                    inst(
+                        &[0, 0x6a, 0, 1, 0, 0, 0, 1],
+                        &[4, 5, 6, 1, 0, 0, 1, 1, 0x13],
+                    ),
+                ],
+            ),
         ],
     );
     let at = input
@@ -1581,7 +1812,20 @@ fn exercise(input: &[u8]) -> bool {
         let _ = (file.component_format(index, 0), file.palette(index));
         let _ = file.component_mapping(index);
     }
-    for index in 0..file.layers.min(8) {
+    let groups = file.extensions.iter().flat_map(|one| &one.groups);
+    let sets = groups.flat_map(|one| &one.instruction_sets);
+    let composition = file.composition.iter();
+    for set in composition
+        .flat_map(|one| &one.instruction_sets)
+        .chain(sets)
+    {
+        assert!(set.instructions().count() == set.len() || set.reserved().is_some());
+    }
+    for index in 0..file.metadata.len() {
+        let _ = (file.entities(index, 0), file.entities(index, u32::MAX - 1));
+    }
+    let count = file.layer_count();
+    for index in (0..count.min(8)).chain(count.checked_sub(1)) {
         let _ = (
             file.layer_codestreams(index),
             file.color_specifications(index),

@@ -7,7 +7,7 @@
 mod channels;
 mod colour;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::map_error;
 use crate::general_presentation::{Axis, channel_format, native_value};
@@ -19,10 +19,11 @@ use colour::{Colour, Conversion};
 /// Pixels that are worked on together.
 const RUN: usize = 4096;
 
-/// Render compositing layer `layer` of `file`, alone: the channels of its
+/// Render compositing layer `layer` of `file`, alone, of the
+/// [`JpxFile::layer_count`] that it has: the channels of its
 /// codestreams on the layer's own grid, in the colours that the file states
-/// for them. Layers are not combined, and the layer's place on the page and in
-/// the animation of a Composition box is not applied.
+/// for them. Layers are not combined, and what a Composition box does with the
+/// layer is not applied: [`compose_jpx`] does both.
 ///
 /// The result has one plane for each of its channels:
 ///
@@ -97,12 +98,12 @@ pub fn decode_jpx_layer(
     layer: usize,
     options: &DecodeOptions,
 ) -> Result<Image> {
-    if layer >= file.layers {
-        return Err(J2kError::InvalidParameter {
-            parameter: "layer",
-            message: "the file has no compositing layer of this number",
-        });
-    }
+    render_layer(file, layer, options, &mut |_| Ok(()))
+}
+
+/// The most samples that `options` admit, when they are options that a layer
+/// can be rendered with.
+pub(super) fn admit_options(options: &DecodeOptions) -> Result<u64> {
     if options.mode != DecodeMode::Rendered
         || options.requested_components != ComponentSelection::All
     {
@@ -112,17 +113,45 @@ pub fn decode_jpx_layer(
         ));
     }
     validate_max_quality_layers(options.mode, options.max_quality_layers)?;
-    let maximum = options
+    Ok(options
         .limits
         .lowered_max_output_samples()?
-        .unwrap_or(DecodeLimits::BUILT_IN_MAX_OUTPUT_SAMPLES);
+        .unwrap_or(DecodeLimits::BUILT_IN_MAX_OUTPUT_SAMPLES))
+}
 
-    let mut numbers = file.layer_codestreams(layer);
+/// Render `layer` as [`decode_jpx_layer`] does. `charge` is told of each part
+/// of the work before it is done, in samples or what takes about as long, and
+/// can refuse it.
+pub(super) fn render_layer(
+    file: &JpxFile<'_>,
+    layer: usize,
+    options: &DecodeOptions,
+    charge: &mut dyn FnMut(u64) -> Result<()>,
+) -> Result<Image> {
+    if layer >= file.layer_count() {
+        return Err(J2kError::InvalidParameter {
+            parameter: "layer",
+            message: "the file has no compositing layer of this number",
+        });
+    }
+    let maximum = admit_options(options)?;
+
+    let sources = container::jpx::layer_codestreams(file, layer).map_err(map_error)?;
+    let mut numbers = sources.clone();
     let placed = file.registration(layer);
     numbers.sort_unstable();
     numbers.dedup();
+    let specifications = file.color_specifications(layer);
+    charge(
+        numbers
+            .iter()
+            .filter_map(|&number| file.codestreams.get(number))
+            .map(coded_bytes)
+            .chain(specifications.iter().map(colour_bytes))
+            .fold(0, u64::saturating_add),
+    )?;
     let codestreams = container::jpx::read_codestreams(file, &numbers).map_err(map_error)?;
-    let members = members(file, layer, &numbers, &codestreams)?;
+    let members = members(&sources, placed, &numbers, &codestreams)?;
     if placed.is_some() && members.iter().any(|member| member.origin != (0, 0)) {
         return Err(unsupported(
             UnsupportedFeature::ComponentLayout,
@@ -132,7 +161,7 @@ pub fn decode_jpx_layer(
     }
 
     let channels = layer_channels(file, &members)?;
-    let specifications = file.color_specifications(layer);
+    charge((specifications.len() as u64).saturating_mul(channels.len() as u64))?;
     let (used, rendering) = colour::choose(specifications, |specification| {
         let colour = Colour::new(&specification.method, options)?;
         let mut used = Used::default();
@@ -160,6 +189,7 @@ pub fn decode_jpx_layer(
     let planes = used.channels().len().max(rendering.formats.len()) as u64;
     let samples = width.saturating_mul(height).saturating_mul(planes);
     check_output_sample_limit(Some(samples), maximum)?;
+    charge(samples)?;
     let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
         return Err(sample_size_overflow());
     };
@@ -172,13 +202,34 @@ pub fn decode_jpx_layer(
         .iter()
         .map(|&number| &channels[number])
         .collect::<Vec<_>>();
-    let components = decode_components(file, &numbers, &codestreams, &used, options, maximum)?;
+    let requests = component_requests(file, &numbers, &codestreams, &used, options, maximum)?;
+    charge(requests.iter().map(|request| request.samples).sum())?;
+    let components = decode_components(requests)?;
     let sources = used
         .iter()
         .map(|channel| Source::new(file, channel, &components, width))
         .collect::<Result<Vec<_>>>()?;
     let planes = rendering.render(&sources, width, height)?;
     image(planes, &rendering, width, height, options)
+}
+
+fn coded_bytes(codestream: &JpxCodestream) -> u64 {
+    match codestream {
+        JpxCodestream::Contiguous { length, .. } => *length,
+        JpxCodestream::Fragmented(fragments) => {
+            fragments.iter().map(|one| u64::from(one.length)).sum()
+        }
+        _ => 0,
+    }
+}
+
+fn colour_bytes(specification: &JpxColorSpecification<'_>) -> u64 {
+    match &specification.method {
+        JpxColorMethod::RestrictedIcc(profile) | JpxColorMethod::AnyIcc(profile) => {
+            profile.len() as u64
+        }
+        _ => 0,
+    }
 }
 
 /// A codestream in its place in the layer.
@@ -222,30 +273,29 @@ impl Placement {
     }
 }
 
-/// The codestreams of `layer`, in the order of their channels (M.5.1.2, page
-/// 164). `codestreams` are the bytes of `numbers`.
+/// The codestreams of a layer, in the order of their channels (M.5.1.2, page
+/// 164), as `registration` places each of them. `codestreams` are the bytes of
+/// `numbers`.
 fn members(
-    file: &JpxFile<'_>,
-    layer: usize,
+    sources: &[usize],
+    registration: Option<&JpxRegistration>,
     numbers: &[usize],
     codestreams: &[Cow<'_, [u8]>],
 ) -> Result<Vec<Member>> {
     // Each with the grid, the step and the offset on both axes. Without a box
     // the reference grids are aligned (page 204), and the layer has one
     // codestream.
-    let placed = match file.registration(layer) {
-        None => file
-            .layer_codestreams(layer)
-            .into_iter()
+    let sources = sources.iter().copied();
+    let placed = match registration {
+        None => sources
             .map(|codestream| (codestream, (1, 1, 0), (1, 1, 0)))
             .collect::<Vec<_>>(),
-        Some(registration) => registration
-            .codestreams
-            .iter()
-            .map(|one| {
+        Some(registration) => sources
+            .zip(&registration.codestreams)
+            .map(|(codestream, one)| {
                 let (grid, step, offset) = (registration.grid, one.resolution, one.offset);
                 (
-                    usize::from(one.codestream),
+                    codestream,
                     (grid.0, step.0, offset.0),
                     (grid.1, step.1, offset.1),
                 )
@@ -300,15 +350,23 @@ struct Component {
     samples: Vec<u8>,
 }
 
-/// Decode each component that `used` needs, once.
-fn decode_components(
+/// The components to decode of a codestream.
+struct Request<'b> {
+    codestream: usize,
+    bytes: &'b [u8],
+    options: DecodeOptions,
+    samples: u64,
+}
+
+/// Each component that `used` needs, once.
+fn component_requests<'b>(
     file: &JpxFile<'_>,
     numbers: &[usize],
-    codestreams: &[Cow<'_, [u8]>],
+    codestreams: &'b [Cow<'_, [u8]>],
     used: &[&Channel<'_>],
     options: &DecodeOptions,
     maximum: u64,
-) -> Result<Vec<Component>> {
+) -> Result<Vec<Request<'b>>> {
     let mut requests = Vec::new();
     let mut total = 0_u64;
     for (&number, bytes) in numbers.iter().zip(codestreams) {
@@ -329,6 +387,7 @@ fn decode_components(
             ..options.clone()
         };
         let info = decode_component_info(bytes, &options)?;
+        let mut samples = 0_u64;
         for (info, &component) in info.iter().zip(&components) {
             let stated = file.component_format(number, component);
             if stated.is_none_or(|stated| {
@@ -343,21 +402,31 @@ fn decode_components(
                      file states"
                 )));
             }
-            total = total.saturating_add(u64::from(info.width) * u64::from(info.height));
+            samples = samples.saturating_add(u64::from(info.width) * u64::from(info.height));
         }
+        total = total.saturating_add(samples);
         check_output_sample_limit(Some(total), maximum)?;
         refuse_component_registration(bytes)?;
-        requests.push((number, bytes, options));
+        requests.push(Request {
+            codestream: number,
+            bytes,
+            options,
+            samples,
+        });
     }
+    Ok(requests)
+}
+
+fn decode_components(requests: Vec<Request<'_>>) -> Result<Vec<Component>> {
     let mut decoded = Vec::new();
-    for (codestream, bytes, options) in requests {
-        let image = decode(bytes, &options)?;
+    for request in requests {
+        let image = decode(request.bytes, &request.options)?;
         let ImageData::Planes(planes) = image.data else {
             return Err(disagreement());
         };
         for (info, samples) in image.component_info.into_iter().zip(planes) {
             decoded.push(Component {
-                codestream,
+                codestream: request.codestream,
                 info,
                 samples,
             });

@@ -222,6 +222,55 @@ pub(crate) fn classify_jp2(
     }
 }
 
+/// Resolve a rendered request for a JP2 or JPH file whose boxes are `file` and
+/// whose codestream is read from `source`.
+pub(crate) fn for_file<'a, S: codestream::source::CodestreamSource>(
+    file: &'a [u8],
+    container: &container::Container,
+    source: &'a codestream::GeneralPart1Source<S>,
+    options: &DecodeOptions,
+) -> Result<Plan<'a>> {
+    let any_icc = options.any_icc_profile.map(|intent| icc::Request {
+        intent,
+        black_point_compensation: options.icc_black_point_compensation,
+    });
+    let plan = resolve_file(file, container, source, any_icc)?;
+    plan.check_whole_image(options)?;
+    Ok(plan)
+}
+
+/// The channels, colour and codestream headers of a rendered request for any
+/// part of a file that [`for_file`] describes.
+fn resolve_file<'a, S: codestream::source::CodestreamSource>(
+    file: &'a [u8],
+    container: &container::Container,
+    source: &'a codestream::GeneralPart1Source<S>,
+    any_icc: Option<icc::Request>,
+) -> Result<Plan<'a>> {
+    let (outputs, color_model, converted) =
+        resolve_jp2(file, container, source.codestream(), any_icc)?;
+    Plan::new(
+        source.header_bytes(),
+        source.codestream().clone(),
+        source.admission().clone(),
+        outputs,
+        color_model,
+        converted,
+    )
+}
+
+/// Check that a JP2 or JPH file renders with the default options. `file` holds
+/// its boxes and `headers` its codestream's marker segments.
+pub(crate) fn check_file(
+    file: &[u8],
+    container: &container::Container,
+    headers: &[u8],
+    parsed: &codestream::Codestream,
+) -> Result<()> {
+    let (outputs, _, converted) = resolve_jp2(file, container, parsed, None)?;
+    check_grid(headers, parsed, &outputs, upsamples(converted.as_ref()))
+}
+
 /// Whether the general presentation applies to a file's codestream: a Part 1
 /// codestream in a JP2 file, or an HTJ2K codestream in a JP2 or JPH file
 /// (ISO/IEC 15444-15:2019 D.5). Support classification already refuses a
@@ -1025,18 +1074,42 @@ impl<'a> Plan<'a> {
         }
     }
 
-    pub(crate) fn decode(self, options: &DecodeOptions) -> Result<Image> {
+    pub(crate) fn decode(
+        self,
+        options: &DecodeOptions,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Image> {
+        let (codestream, parsed, admission) = (self.codestream, &self.parsed, &self.admission);
+        let control = codestream::GeneralPart1Control::default();
+        let control = match stop {
+            Some(stop) => control.with_stop(stop),
+            None => control,
+        };
+        self.render(options, stop, |request| {
+            codestream::decode_general_part1_controlled(
+                codestream, parsed, admission, request, control,
+            )
+        })
+    }
+
+    /// The rendered image, whose components `decode` reconstructs.
+    pub(crate) fn render(
+        &self,
+        options: &DecodeOptions,
+        stop: Option<&AtomicBool>,
+        decode: impl FnOnce(
+            codestream::GeneralPart1Request<'_>,
+        ) -> codestream::Result<Option<codestream::DecodedImage>>,
+    ) -> Result<Image> {
         let sources = reconstructed_sources(&self.outputs);
-        let decoded = codestream::decode_general_part1_planned(
-            self.codestream,
-            &self.parsed,
-            &self.admission,
-            Some(&sources),
-            None,
-        )
-        .map_err(map_codestream_error)?;
+        let decoded = decode(codestream::GeneralPart1Request {
+            components: Some(&sources),
+            ..codestream::GeneralPart1Request::default()
+        })
+        .map_err(map_codestream_error)?
+        .ok_or(J2kError::Cancelled)?;
         let (width, height) = (self.parsed.image_width(), self.parsed.image_height());
-        self.render(
+        self.present(
             decoded,
             |source| {
                 Ok(Held::whole(
@@ -1053,20 +1126,26 @@ impl<'a> Plan<'a> {
             },
             options.target_layout,
             &options.limits,
+            stop,
         )
     }
 
     /// The image of the rendered `area`, from the decoded samples of the
     /// [`reconstructed_sources`] of its channels, of which `held` gives those
     /// that the area shows for a component.
-    fn render(
+    fn present(
         &self,
         decoded: codestream::DecodedImage,
         held: impl Fn(u16) -> Result<Held>,
         area: Region,
         layout: ComponentLayout,
         limits: &DecodeLimits,
+        stop: Option<&AtomicBool>,
     ) -> Result<Image> {
+        // The projection and the colour conversion below do not look again.
+        if stop.is_some_and(|stop| stop.load(core::sync::atomic::Ordering::Relaxed)) {
+            return Err(J2kError::Cancelled);
+        }
         let sources = reconstructed_sources(&self.outputs);
         if decoded.components.len() != sources.len() {
             return Err(J2kError::InternalInvariant {

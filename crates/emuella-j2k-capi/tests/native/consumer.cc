@@ -197,6 +197,8 @@ ASSERT_OFFSET(EmuellaJ2kDecodeWorkV0, workspace_retained_heap_bytes, 168);
 #include "multi-component.h"
 #include "general.h"
 #include "container.h"
+#include "encode.h"
+#include "files.h"
 
 static const std::uint8_t CODESTREAM[] = {
     0xff, 0x4f, 0xff, 0x51, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
@@ -278,6 +280,8 @@ int main(int argc, char **argv) {
   test_multi_component(argv[1], 1);
   test_general(argv[2]);
   test_container(argv[2]);
+  test_encode(argv[2]);
+  test_files(argv[2]);
   SourceContext source_context{CODESTREAM, sizeof(CODESTREAM)};
   EmuellaJ2kSourceV0 source{sizeof(source), EMUELLA_J2K_ABI_VERSION, 0,
                             sizeof(CODESTREAM), &source_context, read_at};
