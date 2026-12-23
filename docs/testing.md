@@ -1798,6 +1798,10 @@ coefficients and refusals unchanged:
   several, and decodes the result. `general_encode_allocations`, an example of
   `emuella-j2k-test-support` that the workspace tests run, meters the encoder's
   allocations against its limits.
+- The `file_write_round_trip` fuzz target of the codestream fuzz workspace
+  writes JP2 and JPH files with every box that the
+  [file writer](file-writing.md#evidence) offers, compares them with a second
+  account of the boxes and reads them back.
 - The `ht_set_decode` fuzz target of the codestream fuzz workspace decodes
   arbitrary segments as HT sets of every code-block shape up to 64 by 64,
   every `S_blk` below 32, including the values of 18 or more where the set

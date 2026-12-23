@@ -46,6 +46,7 @@ version = "0.0.0"
 dependencies = [
  "emuella-j2k-codestream",
  "emuella-j2k-container",
+ "emuella-j2k-core",
  "emuella-j2k-ht",
  "emuella-j2k-icc",
  "libfuzzer-sys",
@@ -54,6 +55,15 @@ dependencies = [
 [[package]]
 name = "emuella-j2k-container"
 version = "0.1.0"
+
+[[package]]
+name = "emuella-j2k-core"
+version = "0.1.0"
+dependencies = [
+ "emuella-j2k-codestream",
+ "emuella-j2k-container",
+ "emuella-j2k-icc",
+]
 
 [[package]]
 name = "emuella-j2k-ht"

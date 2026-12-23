@@ -1,0 +1,66 @@
+//! Reading back the metadata boxes that the writer writes.
+
+use crate::*;
+use alloc::vec::Vec;
+
+/// Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or
+/// JPH file, in the order that the file has them.
+///
+/// Those at the top level and in the JP2 Header box are returned, before and
+/// after the codestream, and [`FileMetadataBox::place`] says which they are.
+/// Every payload borrows from `input`, and none is parsed. No codestream is.
+///
+/// ```
+/// use emuella_j2k_core::{
+///     FileColor, FileFormat, FileMetadata, FileMetadataLimits, FileWriteOptions,
+///     GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeOptions, encode_general,
+///     read_file_metadata, wrap_codestream,
+/// };
+///
+/// let component = GeneralEncodeComponent::new(8, false, &[1, 2, 3, 4], 2);
+/// let image = GeneralEncodeImage::new(2, 2, core::slice::from_ref(&component));
+/// let codestream = encode_general(&image, &GeneralEncodeOptions::default())?;
+/// let metadata = [FileMetadata::Xml(b"<note>Four samples</note>")];
+/// let options =
+///     FileWriteOptions::new(FileFormat::Jp2, FileColor::Grayscale).with_metadata(&metadata);
+/// let file = wrap_codestream(&codestream, &options)?;
+///
+/// let read = read_file_metadata(&file, &FileMetadataLimits::default())?;
+/// assert_eq!(read[0].metadata, metadata[0]);
+/// # Ok::<(), emuella_j2k_core::J2kError>(())
+/// ```
+///
+/// # Errors
+/// [`J2kError::LimitExceeded`], naming the field of [`FileMetadataLimits`],
+/// before more is stored than that admits. [`J2kError::Unsupported`] for a raw
+/// codestream, which has no boxes, and for a file that is neither JP2 nor JPH.
+/// [`J2kError::TruncatedInput`] or [`J2kError::InvalidInput`] for a file whose
+/// boxes [`inspect`] would refuse, for a metadata box before the File Type box,
+/// for a UUID box without a whole UUID, and for a UUID Info box that is in the
+/// JP2 Header box or malformed. One such box refuses the whole reading.
+pub fn read_file_metadata<'a>(
+    input: &'a [u8],
+    limits: &FileMetadataLimits,
+) -> Result<Vec<FileMetadataBox<'a>>> {
+    if input.starts_with(&[0xff, 0x4f]) {
+        return Err(unsupported(
+            UnsupportedFeature::InputFormat,
+            "a raw codestream has no boxes to read metadata from",
+        ));
+    }
+    container::read_file_metadata(input, limits).map_err(|error| match error {
+        container::FileMetadataError::LimitExceeded {
+            limit,
+            requested,
+            maximum,
+        } => J2kError::LimitExceeded {
+            limit,
+            requested,
+            maximum,
+        },
+        container::FileMetadataError::Container(error) => map_container_error(error),
+        _ => J2kError::InternalInvariant {
+            message: "an unknown error of reading metadata boxes".into(),
+        },
+    })
+}
