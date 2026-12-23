@@ -165,6 +165,11 @@ fn sub_bands_have_the_geometry_worked_by_hand() {
     );
 }
 
+/// The structure of [`tree`], with 15 sub-bands.
+pub(crate) fn three_levels() -> Arc<Decomposition> {
+    Arc::new(structure(&SPLITS, Some((&DEPTHS, &STRUCTURE))).unwrap())
+}
+
 /// The path of each sub-band of `built`, with its resolution level.
 fn places(built: &Decomposition) -> Vec<(u8, Path)> {
     built
@@ -713,6 +718,16 @@ fn other_extensions_combine_with_a_decomposition() {
     assert_eq!(trellis[6..8], [0x80, 0x24]);
     let deadzones = coded(|spec| spec.deadzones = vec![700]);
     assert_eq!(deadzones[6..8], [0x80, 0x22]);
+    // One for each of the tile's 15 sub-bands, far apart from the next.
+    let (mut spec, components) = image((45, 38), 8, |spec| {
+        spec.irreversible = true;
+        structured(spec);
+    });
+    spec.tile_overrides[0].coding.deadzones = (0..15)
+        .map(|band| band % 2 * 60_000 - 30_000)
+        .map(|zone| zone as i16)
+        .collect();
+    assert_decodes(&spec, &components, "deadzones");
 
     let shifted = coded(|spec| {
         spec.irreversible = false;
@@ -853,6 +868,9 @@ fn main_header_steps_serve_the_tile_with_the_most_sub_bands() {
     assert!(open(&main(7).bytes()).is_ok());
     assert!(open(&tile(main(10)).bytes()).is_ok());
     assert!(open(&tile(with_qcc(10, 10)).bytes()).is_ok());
+    // A last component with fewer sub-bands leaves the others to use them.
+    let fewer = tile(main(10)).tile(fixture::COC, vec![2, 0, 0, 4, 4, 0, 1]);
+    assert!(open(&fewer.bytes()).is_ok());
     for headers in [
         main(10),
         tile(main(11)),

@@ -210,6 +210,47 @@ mod tests {
         }
     }
 
+    /// An arbitrary decomposition has as many sub-bands as it lists.
+    #[test]
+    fn entries_count_the_sub_bands_of_an_arbitrary_decomposition() {
+        let siz = siz(301, 90);
+        let decomposition = crate::part2::decomposition::tests::three_levels();
+        let quantization = ComponentQuantization {
+            style: transform::QuantizationStyle::NoQuantization,
+            guard_bits: 1,
+            steps: vec![transform::IrreversibleQuantizationStep::new(8, 0).unwrap(); 15],
+        };
+        for (block, precinct) in [(3, 15), (2, 5), (4, 6)] {
+            let style = style(3, block, precinct);
+            for tile in tile_rects_for_siz(&siz).unwrap() {
+                let topology = Part1PrecinctTopology::with_decomposition(
+                    &siz,
+                    tile,
+                    1,
+                    style,
+                    Some(decomposition.clone()),
+                )
+                .unwrap();
+                let state = default_precinct_subbands(
+                    &topology,
+                    style,
+                    &quantization,
+                    None,
+                    PacketBitplaneDomain::ClassicCoefficientStore,
+                )
+                .unwrap();
+                let held = state
+                    .iter()
+                    .map(|subband| subband.precincts.len() + subband.included.len())
+                    .sum::<usize>();
+                assert_eq!(
+                    component_entries(&topology, style).unwrap(),
+                    (quantization.steps.len() + held) as u64
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_tile_is_refused_above_the_bound_only() {
         let siz = siz(1 << 13, 1 << 14);

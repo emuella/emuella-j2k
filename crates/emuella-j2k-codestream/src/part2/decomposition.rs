@@ -972,4 +972,4 @@ impl<'a> TileDecompositions<'a> {
 
 #[cfg(test)]
 #[path = "decomposition_tests.rs"]
-mod tests;
+pub(crate) mod tests;
