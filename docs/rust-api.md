@@ -12,6 +12,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Consumer task | Public entry points and principal types | Contract and example |
 |---|---|---|
 | Examine bytes without reconstructing samples | `inspect`, `InspectOptions`, `Metadata`, `InputFormat`, `SupportStatus` | [Inspection and failure distinctions](error-handling.md), [profiles](supported-profiles.md#i-want-to-inspect-an-input) |
+| Learn the layers, progression, decomposition levels and code-blocks of a codestream, and the colour specification of a file | `inspect_coding`, `CodingInfo`, `ComponentCodingInfo`, `inspect_file_color`, `FileColorInfo` | Header reading only: a tile's own overrides are not followed, and a codestream with ISO/IEC 15444-2 extensions has no `CodingInfo` |
 | Obtain owned full-image output | `decode`, `DecodeOptions`, `DecodeMode`, `Image`, `ImageData`, `ComponentInfo` | [In-memory round trip](getting-started.md), [native planes](native-planes.md), [JP2 presentation](jp2-presentation.md) |
 | Discover shape and provide output storage | `decode_shape`, `DecodeShape`, `decode_component_info`, `decode_into`, `ImageInfo`, `ImageViewMut`, `PlaneMut` | [Sizing and padded caller output](caller-owned-output.md) |
 | Select native components, a region, tile or reduction | `decode_partial`, `decode_partial_info`, `decode_partial_component_info`, `decode_partial_into`, `PartialDecodeOptions` | [Exact decoder request profiles](decoding-profiles.md); discovery must use the same request as execution |

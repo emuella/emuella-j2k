@@ -6,6 +6,8 @@ requests remain bounded while the project prepares its first release.
 
 ## Choose an operation
 
+- [Command line](command-line.md) describes the program that prints what a file
+  holds, as text or JSON, and decodes it to PNM, PGX or PNG files.
 - [Rust application API](rust-api.md) maps entry points, options, outputs,
   features and specialised layers, and gives local Rustdoc instructions.
 - [Getting started with the Rust facade](getting-started.md) demonstrates

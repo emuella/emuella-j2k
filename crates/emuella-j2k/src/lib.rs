@@ -9,6 +9,7 @@
 //! | Application task | Entry points | Principal contracts |
 //! |---|---|---|
 //! | Inspect structure without reconstructing samples | [`inspect`] | [`InspectOptions`], [`Metadata`], [`SupportStatus`] |
+//! | Learn the layers, decomposition levels and code-blocks of a codestream, and the colour of a file | [`inspect_coding`], [`inspect_file_color`] | [`CodingInfo`], [`ComponentCodingInfo`], [`FileColorInfo`] |
 //! | Decode an owned full image | [`decode`] | [`DecodeOptions`], [`DecodeMode`], [`Image`], [`ImageData`] |
 //! | Discover and fill caller-owned storage | [`decode_shape`], [`decode_component_info`], [`decode_into`] | [`DecodeShape`], [`ComponentInfo`], [`ImageInfo`], [`ImageViewMut`], [`PlaneMut`] |
 //! | Select native components, a region or reduction | [`decode_partial`], [`decode_partial_info`], [`decode_partial_component_info`], [`decode_partial_into`] | [`PartialDecodeOptions`], [`ComponentInfo`] |
@@ -94,10 +95,11 @@ pub use emuella_j2k_core::{
 
 // Inspection.
 pub use emuella_j2k_core::{
-    CodestreamInfo, CodestreamKind, ContainerInfo, EntropyCoder, GridResolution, InputFormat,
-    InspectOptions, Metadata, MetadataKind, MetadataRecord, Part2Extension, Part2Info,
-    Part2MarkerSegment, ProgressionOrder, ResolutionInfo, SupportStatus, TileGrid,
-    WaveletTransform, inspect,
+    CodestreamInfo, CodestreamKind, CodingInfo, ComponentCodingInfo, ContainerInfo, EntropyCoder,
+    FileColorInfo, GridResolution, InputFormat, InspectOptions, Metadata, MetadataKind,
+    MetadataRecord, Part2Extension, Part2Info, Part2MarkerSegment, ProgressionOrder,
+    ResolutionInfo, SupportStatus, TileGrid, WaveletTransform, inspect, inspect_coding,
+    inspect_file_color,
 };
 
 // Full, caller-output and partial decode.

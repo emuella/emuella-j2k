@@ -1,0 +1,13 @@
+Format          JPH file, BYTES bytes
+Decodes         yes
+Image           40 x 24, 3 components, rgb
+Components 0-2  40 x 24, 8 bits unsigned, 2 levels of reversible 5/3, code-blocks 32 x 16
+Codestream      high-throughput block coding
+Tiles           32 x 16 from 0, 0
+Layers          1, progression RPCL
+Transform       between the first three components
+Brand           "jph ", compatible with ["jph "]
+Colour          srgb
+Captured at     25000 x 30000 points a metre
+Metadata        XML, 4 bytes
+Metadata        UUID 01234567-89ab-cdef-0123-456789abcdef, 3 bytes
