@@ -4,8 +4,9 @@
 
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
-    GeneralEncodeCodeBlockStyle, GeneralEncodeCoding, GeneralEncodeComment, GeneralEncodeComponent,
-    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeHtPasses, GeneralEncodeImage,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
     GeneralEncodeQuantization, GeneralEncodeTileParts, GeneralEncodeTileProgression,
     GeneralEncodeVolume, encode, encode_with_markers,
 };
@@ -96,6 +97,7 @@ impl Area {
 }
 
 /// One component's description and tightly packed samples.
+#[derive(Clone)]
 struct Plane {
     bits: u8,
     signed: bool,
@@ -1948,5 +1950,196 @@ fn many_components_with_codings_of_their_own_round_trip() {
             })
             .collect();
         assert_round_trip(grid, &planes, &options);
+    }
+}
+
+const HT_CODERS: [GeneralEncodeBlockCoder; 2] = [
+    GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Cleanup),
+    GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Refinement),
+];
+
+/// HT code-blocks at every precision, with either choice of passes, either
+/// style they allow and either wavelet transform, with and without the
+/// component transform.
+#[test]
+fn high_throughput_blocks_hold_every_precision() {
+    let grid = (37, 29);
+    for bits in 1..=27_u8 {
+        for (signed, content) in [
+            (false, Content::Noise),
+            (true, Content::Extremes),
+            (true, Content::Smooth),
+        ] {
+            let planes: Vec<_> = (0..3)
+                .map(|seed| Plane::new(grid, bits, signed, (1, 1), content, seed))
+                .collect();
+            for block_coder in HT_CODERS {
+                for style in [
+                    GeneralEncodeCodeBlockStyle::NONE,
+                    GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL,
+                ] {
+                    for component_transform in [false, true] {
+                        let options = options(3)
+                            .with_code_block_exponents(4, 3)
+                            .with_code_block_style(style)
+                            .with_component_transform(component_transform)
+                            .with_block_coder(block_coder);
+                        assert_round_trip(grid, &planes, &options);
+                        for exponent in [(bits + 10).min(29), bits.max(2), 3] {
+                            let coding = Coding::Derived(step(exponent, 0x2a5));
+                            let planes: Vec<_> = planes
+                                .iter()
+                                .map(|plane| plane.clone().coded(coding.clone()))
+                                .collect();
+                            assert_within_bounds(grid, &planes, &options);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// HT code-blocks of every size, whose edges cut the sub-bands anywhere.
+#[test]
+fn high_throughput_blocks_round_trip_at_every_size() {
+    let area = Area {
+        origin: (5, 3),
+        size: (150, 77),
+    };
+    for block_coder in HT_CODERS {
+        for style in [
+            GeneralEncodeCodeBlockStyle::NONE,
+            GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL,
+        ] {
+            let options = options(2)
+                .with_code_block_style(style)
+                .with_block_coder(block_coder);
+            for (bits, content) in [(3, Content::Noise), (12, Content::Smooth)] {
+                let planes = [Plane::new(area, bits, false, (1, 1), content, 7)];
+                for width in 2..=10 {
+                    for height in 2..=12 - width {
+                        let options = options.with_code_block_exponents(width, height);
+                        assert_round_trip(area, &planes, &options);
+                    }
+                }
+            }
+            for width in 1..=9 {
+                for height in 1..=9 {
+                    let grid = (width, height);
+                    let planes = [Plane::new(grid, 8, false, (1, 1), Content::Noise, 7)];
+                    assert_round_trip(grid, &planes, &options);
+                }
+            }
+        }
+    }
+}
+
+/// HT code-blocks in tiles, precincts and tile-parts, in every progression
+/// and under every optional marker, beside classic components and alone.
+#[test]
+fn high_throughput_blocks_combine_with_tiles_and_markers() {
+    let area = Area {
+        origin: (13, 7),
+        size: (64, 50),
+    };
+    let volumes = uneven_volumes();
+    let [_, _, _, _, _, last] = volumes;
+    let own = [last];
+    let tiles = [GeneralEncodeTileProgression::new(2, &own)];
+    let none = GeneralEncodeMarkers::default()
+        .with_start_of_packet(true)
+        .with_end_of_packet_header(true)
+        .with_tile_part_lengths(true)
+        .with_packet_lengths(true);
+    let base = options(3)
+        .with_code_block_exponents(3, 2)
+        .with_precinct_exponents(precincts(&[(2, 2), (4, 3), (3, 3), (3, 5)]))
+        .with_tile_origin(5, 3)
+        .with_tile_size(23, 17);
+    let classic = base.coding();
+    for block_coder in HT_CODERS {
+        let plane = |bits, separation, seed| {
+            Plane::new(area, bits, false, separation, Content::Noise, seed)
+        };
+        let other = classic
+            .with_decomposition_levels(2)
+            .with_block_coder(HT_CODERS[0])
+            .with_code_block_style(GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL);
+        let images = [
+            [
+                plane(8, (1, 1), 1),
+                plane(12, (2, 1), 2).with_own(other),
+                plane(1, (4, 8), 3),
+            ],
+            [
+                plane(8, (1, 1), 1).with_own(classic),
+                plane(12, (2, 1), 2),
+                plane(5, (4, 8), 3).with_own(classic.with_code_block_style(styles(0b10_0101))),
+            ],
+        ];
+        for planes in &images {
+            for progression in PROGRESSIONS {
+                for division in TILE_PARTS {
+                    let options = base
+                        .with_block_coder(block_coder)
+                        .with_progression(progression)
+                        .with_tile_parts(division);
+                    assert_round_trip(area, planes, &options);
+                    for packet_headers in PACKET_HEADERS {
+                        for markers in [
+                            none,
+                            none.with_progression_volumes(&volumes),
+                            none.with_tile_progressions(&tiles),
+                        ] {
+                            let markers = markers.with_packet_headers(packet_headers);
+                            assert_marked_round_trip(area, planes, &options, &markers);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The kind of code-block and the choice of passes change no decoded sample,
+/// at any resolution or in any region.
+#[test]
+fn high_throughput_blocks_decode_in_part_as_classic_ones() {
+    let area = Area {
+        origin: (13, 7),
+        size: (64, 50),
+    };
+    let reversible = Plane::new(area, 9, false, (1, 1), Content::Noise, 1);
+    let planes = [
+        reversible.clone(),
+        reversible.coded(Coding::Derived(step(9, 0x2a5))),
+    ];
+    let options = options(3)
+        .with_code_block_exponents(3, 4)
+        .with_tile_origin(5, 3)
+        .with_tile_size(41, 37);
+    let classic = encoded(area, &planes, &options);
+    for block_coder in HT_CODERS {
+        let high_throughput = encoded(area, &planes, &options.with_block_coder(block_coder));
+        for discard_levels in 0..=3 {
+            let request = PartialDecodeOptions::default()
+                .with_resolution(match discard_levels {
+                    0 => ResolutionLevel::Full,
+                    _ => ResolutionLevel::Reduced { discard_levels },
+                })
+                .with_target_layout(ComponentLayout::Planar);
+            let region = Region {
+                x: 17,
+                y: 3,
+                width: 25,
+                height: 31,
+            };
+            for request in [request.clone(), request.with_region(Some(region))] {
+                let expected = decode_partial(&classic, &request).unwrap();
+                let found = decode_partial(&high_throughput, &request).unwrap();
+                assert!(found.data == expected.data, "{block_coder:?} {request:?}");
+            }
+        }
     }
 }

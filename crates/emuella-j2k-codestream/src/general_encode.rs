@@ -6,7 +6,9 @@
 //! signedness, image and tile origin, tile grid, 0 to 32 decompositions,
 //! every precinct and code-block size, every classic code-block style and all
 //! five progressions, with or without the component transform, each tile in
-//! one tile-part or several.
+//! one tile-part or several. A component's code-blocks are the classic ones of
+//! Part 1 or the high-throughput (HT) ones of Part 15, as its
+//! [`GeneralEncodeBlockCoder`] says.
 //! Each component's [`GeneralEncodeQuantization`] chooses between the
 //! reversible 5-3 transform, which decodes to the samples given, and the
 //! irreversible 9-7 transform with step sizes the caller sets, and its
@@ -19,7 +21,8 @@
 //!
 //! Clauses and PDF pages cited in this module are those of
 //! ISO/IEC 15444-1:2024, retrieval revision
-//! `34e5d1639b9f121807e620c001893ca9d2c8f977`.
+//! `34e5d1639b9f121807e620c001893ca9d2c8f977`. Those that name Part 15 are of
+//! ISO/IEC 15444-15:2019.
 //!
 //! ```
 //! use emuella_j2k_codestream::general_encode::{
@@ -45,6 +48,10 @@ use core::fmt;
 use core::ops::RangeInclusive;
 
 use crate::ProgressionOrder;
+use crate::ht::{
+    HtCleanupEncodeError, HtRefinementEncodeError, HtRefinementEncodeRequest,
+    encode_ht_cleanup_block, encode_ht_refinement_segment,
+};
 use crate::tier1::{
     CodeBlockDimensions, CodeBlockEncodeScratch, CodeBlockEncodeSpec, Subband, Tier1Error,
     encode_baseline_code_block_segments_with_strided_scratch,
@@ -172,6 +179,37 @@ impl GeneralEncodeCodeBlockStyle {
     }
 }
 
+/// The kind of a component's code-blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum GeneralEncodeBlockCoder {
+    /// The arithmetic-coded blocks of Part 1, in any
+    /// [`GeneralEncodeCodeBlockStyle`].
+    #[default]
+    Classic,
+    /// The high-throughput blocks of Part 15. A codestream with any declares
+    /// so in its header, and a decoder needs Part 15 to read it. The one style
+    /// they may take is
+    /// [`GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL`].
+    HighThroughput(GeneralEncodeHtPasses),
+}
+
+/// The coding passes of a high-throughput code-block. Neither choice changes
+/// what the codestream decodes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum GeneralEncodeHtPasses {
+    /// A cleanup pass that holds every bit-plane.
+    #[default]
+    Cleanup,
+    /// A cleanup pass without the last bit-plane, which a significance
+    /// propagation and a magnitude refinement pass then code. These passes
+    /// cannot code a coefficient of magnitude 1 that has no significant
+    /// neighbour, so a code-block with one takes a cleanup pass alone, as
+    /// does one with no larger magnitude.
+    Refinement,
+}
+
 /// How to divide a component's samples into code-blocks and code those.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -182,6 +220,8 @@ pub struct GeneralEncodeCoding {
     pub code_block_exponents: (u8, u8),
     /// As [`GeneralEncodeOptions::code_block_style`].
     pub code_block_style: GeneralEncodeCodeBlockStyle,
+    /// As [`GeneralEncodeOptions::block_coder`].
+    pub block_coder: GeneralEncodeBlockCoder,
     /// As [`GeneralEncodeOptions::precinct_exponents`], up to this coding's
     /// decomposition levels.
     pub precinct_exponents: [(u8, u8); 33],
@@ -213,6 +253,13 @@ impl GeneralEncodeCoding {
     #[must_use]
     pub const fn with_code_block_style(mut self, style: GeneralEncodeCodeBlockStyle) -> Self {
         self.code_block_style = style;
+        self
+    }
+
+    /// Returns this coding with `block_coder` replaced.
+    #[must_use]
+    pub const fn with_block_coder(mut self, block_coder: GeneralEncodeBlockCoder) -> Self {
+        self.block_coder = block_coder;
         self
     }
 
@@ -260,8 +307,8 @@ pub struct GeneralEncodeComponent<'a> {
     /// Bytes from the start of one row to the next.
     pub stride_bytes: usize,
     /// Quantisation and wavelet transform. Components 0 to 2 must use the
-    /// same wavelet transform under the component transform; nothing else
-    /// about them need agree with other components'.
+    /// same wavelet transform under the component transform; no other
+    /// quantisation setting of a component need agree with another's.
     pub quantization: GeneralEncodeQuantization<'a>,
     /// Guard bits, 0 to 7, or `None` for the encoder's choice: two, which
     /// hold any input, or one or none where the sub-bands lack the room. A
@@ -272,6 +319,8 @@ pub struct GeneralEncodeComponent<'a> {
     /// 2 under the component transform.
     pub guard_bits: Option<u8>,
     /// How to code this component, or `None` for the way of the options.
+    /// Those must be ones that Part 1 allows even when no component follows
+    /// them.
     pub coding: Option<&'a GeneralEncodeCoding>,
 }
 
@@ -419,6 +468,8 @@ pub struct GeneralEncodeOptions {
     pub code_block_exponents: (u8, u8),
     /// How to code the code-blocks.
     pub code_block_style: GeneralEncodeCodeBlockStyle,
+    /// Which kind of code-blocks to code.
+    pub block_coder: GeneralEncodeBlockCoder,
     /// Packet order.
     pub progression: ProgressionOrder,
     /// Apply the component transform to components 0 to 2: the reversible one
@@ -443,7 +494,7 @@ pub struct GeneralEncodeOptions {
 }
 
 impl Default for GeneralEncodeOptions {
-    /// Five decompositions, 64 by 64 code-blocks without a style, layer-
+    /// Five decompositions, 64 by 64 classic code-blocks without a style, layer-
     /// resolution-component-position order, no component transform, one tile
     /// in one tile-part and precincts of the maximum size.
     fn default() -> Self {
@@ -451,6 +502,7 @@ impl Default for GeneralEncodeOptions {
             decomposition_levels: 5,
             code_block_exponents: (6, 6),
             code_block_style: GeneralEncodeCodeBlockStyle::NONE,
+            block_coder: GeneralEncodeBlockCoder::Classic,
             progression: ProgressionOrder::Lrcp,
             component_transform: false,
             tile_size: None,
@@ -480,6 +532,13 @@ impl GeneralEncodeOptions {
     #[must_use]
     pub const fn with_code_block_style(mut self, style: GeneralEncodeCodeBlockStyle) -> Self {
         self.code_block_style = style;
+        self
+    }
+
+    /// Returns these options with `block_coder` replaced.
+    #[must_use]
+    pub const fn with_block_coder(mut self, block_coder: GeneralEncodeBlockCoder) -> Self {
+        self.block_coder = block_coder;
         self
     }
 
@@ -533,6 +592,7 @@ impl GeneralEncodeOptions {
             decomposition_levels: self.decomposition_levels,
             code_block_exponents: self.code_block_exponents,
             code_block_style: self.code_block_style,
+            block_coder: self.block_coder,
             precinct_exponents: self.precinct_exponents,
         }
     }
@@ -632,10 +692,26 @@ impl From<Tier1Error> for GeneralEncodeError {
     }
 }
 
+impl From<HtCleanupEncodeError> for GeneralEncodeError {
+    fn from(_error: HtCleanupEncodeError) -> Self {
+        Self::Internal {
+            message: "the HT cleanup pass refused an admitted code-block",
+        }
+    }
+}
+
+impl From<HtRefinementEncodeError> for GeneralEncodeError {
+    fn from(_error: HtRefinementEncodeError) -> Self {
+        Self::Internal {
+            message: "the HT refinement passes refused an admitted code-block",
+        }
+    }
+}
+
 /// Result of a general encoding step.
 pub type Result<T> = core::result::Result<T, GeneralEncodeError>;
 
-/// Encode an image as a raw Part 1 codestream, without optional markers.
+/// Encode an image as a raw codestream, without optional markers.
 ///
 /// The output depends on the arguments alone. Working storage holds one
 /// component of one tile, or components 0 to 2 of it together under the
@@ -745,6 +821,15 @@ fn check_coding(component: Option<u16>, coding: &GeneralEncodeCoding) -> Result<
         return refuse(
             "precinct_exponents",
             "each exponent must be 1 to 15, or 0 at the lowest resolution level",
+        );
+    }
+    if coding.block_coder != GeneralEncodeBlockCoder::Classic
+        && !GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL.contains(coding.code_block_style)
+    {
+        // Part 15 A.4, Table A.3 (PDF page 37).
+        return refuse(
+            "code_block_style",
+            "high-throughput code-blocks allow no style but the vertically causal one",
         );
     }
     Ok(())
@@ -1236,6 +1321,31 @@ impl<'a> Quantization<'a> {
         self.steps.step(resolution, orientation).exponent + self.guard_bits - 1
     }
 
+    /// The least B of Part 15 8.7.3 (PDF page 32) that bounds what an HT
+    /// cleanup pass can hold in these bit-planes. Under the 9-7 transform a
+    /// sub-band's own bound is a power of two above B's by one less than its
+    /// decomposition level.
+    fn magnitude_bound(&self) -> u8 {
+        let reversible = matches!(self.steps, Steps::Reversible { .. });
+        let bound = |(resolution, orientation): (u8, Orientation)| {
+            let bitplanes = self.bitplanes(resolution, orientation);
+            if reversible {
+                bitplanes
+            } else {
+                let level = self.levels + 1 - resolution.max(1);
+                (bitplanes + 1).saturating_sub(level)
+            }
+        };
+        let high = |resolution| {
+            [Orientation::Hl, Orientation::Lh, Orientation::Hh]
+                .map(|orientation| (resolution, orientation))
+        };
+        core::iter::once((0, Orientation::Ll))
+            .chain((1..=self.levels).flat_map(high))
+            .map(bound)
+            .fold(0, u8::max)
+    }
+
     /// The bytes that [`put_quantization`] writes: Table A.28's style and
     /// guard bits, then one or two bytes a step (Tables A.29 and A.30).
     fn marker_bytes(&self) -> u16 {
@@ -1297,6 +1407,8 @@ struct Workspace {
 struct Tier1Workspace {
     scratch: CodeBlockEncodeScratch,
     segment_lengths: Vec<usize>,
+    /// The coefficients of one code-block without their last bit-plane.
+    halved: Vec<i32>,
 }
 
 /// Code a tile in place of whatever `coded` held.
@@ -1352,6 +1464,7 @@ struct Part<'a> {
     component: &'a GeneralEncodeComponent<'a>,
     geometry: TileComponent,
     style: GeneralEncodeCodeBlockStyle,
+    coder: GeneralEncodeBlockCoder,
     quantization: Quantization<'a>,
 }
 
@@ -1360,12 +1473,16 @@ fn parts<'a>(
     options: &GeneralEncodeOptions,
     tile: Rect,
 ) -> impl Iterator<Item = Part<'a>> {
-    numbered(image).map(move |(index, component)| Part {
-        index,
-        component,
-        geometry: tile_component(tile, options, component),
-        style: component.coding(options).code_block_style,
-        quantization: Quantization::new(index, component, options),
+    numbered(image).map(move |(index, component)| {
+        let coding = component.coding(options);
+        Part {
+            index,
+            component,
+            geometry: tile_component(tile, options, component),
+            style: coding.code_block_style,
+            coder: coding.block_coder,
+            quantization: Quantization::new(index, component, options),
+        }
     })
 }
 
@@ -1521,7 +1638,14 @@ fn code_coefficients(
                         bitplanes: part.quantization.bitplanes(resolution, band.orientation),
                         style: part.style,
                     };
-                    block.code(plane, stride, workspace, coded)?;
+                    match part.coder {
+                        GeneralEncodeBlockCoder::Classic => {
+                            block.code(plane, stride, workspace, coded)?;
+                        }
+                        GeneralEncodeBlockCoder::HighThroughput(passes) => {
+                            block.code_high_throughput(passes, plane, stride, workspace, coded)?;
+                        }
+                    }
                 }
             }
         }
@@ -1744,6 +1868,87 @@ impl BlockToCode<'_> {
         });
         Ok(())
     }
+
+    /// Code the block as [`code`](Self::code) does, as one HT set (Part 15
+    /// B.1, PDF page 40): a cleanup pass, and its refinement passes where
+    /// `passes` asks for them and they lose nothing.
+    fn code_high_throughput(
+        &self,
+        passes: GeneralEncodeHtPasses,
+        plane: &[i32],
+        stride: usize,
+        workspace: &mut Tier1Workspace,
+        coded: &mut CodedTile,
+    ) -> Result<()> {
+        let side =
+            |length: u64| u16::try_from(length).map_err(|_| GeneralEncodeError::SizeOverflow);
+        let (width, height) = (side(self.rect.width())?, side(self.rect.height())?);
+        let coefficients = &plane[band_offset(self.band, self.rect, stride)?..];
+        // The zero bit-planes are those above the cleanup pass's last one,
+        // whatever the coefficients (Part 15 B.3 and 7.6, PDF pages 41 and
+        // 30). The block coder takes no fewer than two, which changes none of
+        // its bytes.
+        let cleanup = |coefficients: &[i32], stride, bitplanes: u8| {
+            let block =
+                encode_ht_cleanup_block(coefficients, width, height, stride, bitplanes.max(2))?;
+            Ok::<_, GeneralEncodeError>(block.map(|block| block.segment))
+        };
+
+        let mut refined = None;
+        if passes == GeneralEncodeHtPasses::Refinement && self.bitplanes > 1 {
+            let refinement = encode_ht_refinement_segment(&HtRefinementEncodeRequest {
+                coefficients,
+                width,
+                height,
+                stride,
+                magnitude_refinement: true,
+                vertically_causal: self
+                    .style
+                    .contains(GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL),
+            })?;
+            if refinement.exact {
+                let halved = &mut workspace.halved;
+                halved.clear();
+                reserve(halved, usize::from(width) * usize::from(height))?;
+                for row in coefficients.chunks(stride).take(height.into()) {
+                    halved.extend(row[..width.into()].iter().map(|value| value / 2));
+                }
+                // A block of zeros has no cleanup pass to refine.
+                refined = cleanup(halved, width.into(), self.bitplanes - 1)?
+                    .map(|cleanup| (cleanup, refinement.segment));
+            }
+        }
+        let (cleanup, refinement) = match refined {
+            Some((cleanup, refinement)) => (Some(cleanup), Some(refinement)),
+            None => (cleanup(coefficients, stride, self.bitplanes)?, None),
+        };
+
+        let offset = coded.data.len();
+        let first_segment = coded.segments.len();
+        reserve(&mut coded.segments, 2)?;
+        // The refinement passes share a segment (Part 15 B.2, PDF page 40).
+        let mut passes = 0;
+        for (segment, own_passes) in cleanup.iter().zip([1]).chain(refinement.iter().zip([2])) {
+            reserve(&mut coded.data, segment.len())?;
+            coded.data.extend(segment);
+            coded.segments.push(Segment {
+                length: u32::try_from(segment.len())
+                    .map_err(|_| GeneralEncodeError::SizeOverflow)?,
+                passes: own_passes,
+            });
+            passes += own_passes;
+        }
+        coded.blocks.push(CodedBlock {
+            offset,
+            length: u32::try_from(coded.data.len() - offset)
+                .map_err(|_| GeneralEncodeError::SizeOverflow)?,
+            first_segment,
+            segments: (coded.segments.len() - first_segment) as u8,
+            passes,
+            zero_planes: self.bitplanes - if refinement.is_some() { 2 } else { 1 },
+        });
+        Ok(())
+    }
 }
 
 const SEGMENTS_DISAGREE: GeneralEncodeError = GeneralEncodeError::Internal {
@@ -1751,6 +1956,7 @@ const SEGMENTS_DISAGREE: GeneralEncodeError = GeneralEncodeError::Internal {
 };
 
 const SOC: u16 = 0xff4f;
+const CAP: u16 = 0xff50;
 const SIZ: u16 = 0xff51;
 const COD: u16 = 0xff52;
 const COC: u16 = 0xff53;
@@ -2056,7 +2262,10 @@ fn write_main_header(
 
     put_u16(output, SIZ);
     put_u16(output, 38 + 3 * count);
-    put_u16(output, 0); // Rsiz: no capability beyond Part 1
+    let capability = high_throughput_capability(image, options, markers);
+    // Rsiz: no capability beyond Part 1, or those that CAP names (Table A.10,
+    // PDF page 43).
+    put_u16(output, if capability.is_some() { 0x4000 } else { 0 });
     let area = grid.image;
     for (x, y) in [
         (area.x1, area.y1),
@@ -2076,6 +2285,15 @@ fn write_main_header(
             component.horizontal_separation,
             component.vertical_separation,
         ]);
+    }
+
+    if let Some(capability) = capability {
+        // A.5.2 (PDF pages 44 and 45): Part 15 alone, the fifteenth bit of
+        // Pcap from the top.
+        put_u16(output, CAP);
+        put_u16(output, 8);
+        put_u32(output, 1 << (32 - 15));
+        put_u16(output, capability);
     }
 
     put_u16(output, COD);
@@ -2125,6 +2343,52 @@ fn write_main_header(
     put_comments(output, markers.comments)
 }
 
+/// Ccap15 of Part 15 A.3 (PDF pages 35 to 37) for a codestream with HT
+/// code-blocks, or `None` without any. There is one HT set in each and no
+/// region of interest.
+fn high_throughput_capability(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
+) -> Option<u16> {
+    let is_classic = |component: &GeneralEncodeComponent<'_>| {
+        component.coding(options).block_coder == GeneralEncodeBlockCoder::Classic
+    };
+    if image.components.iter().all(is_classic) {
+        return None;
+    }
+    let mut capability = 0;
+    if image.components.iter().any(is_classic) {
+        // Each tile-component is of one kind, but not all are HT.
+        capability |= 1 << 15;
+    }
+    if !markers.tile_progressions.is_empty()
+        || markers.packet_headers == GeneralEncodePacketHeaders::TilePartHeaders
+    {
+        // Part 15 8.5 (PDF page 31): POC in a tile-part header, or PPT.
+        capability |= 1 << 11;
+    }
+    let mut bound = 0;
+    for (index, component) in numbered(image).filter(|(_, component)| !is_classic(component)) {
+        let quantization = Quantization::new(index, component, options);
+        if !component.quantization.is_reversible() {
+            capability |= 1 << 5;
+        }
+        bound = bound.max(quantization.magnitude_bound());
+    }
+    Some(capability | magnitude_bound_code(bound))
+}
+
+/// The least P of Ccap15 whose B (Part 15 A.3.7, PDF page 37) is at least
+/// `bound`, which is at most 31.
+const fn magnitude_bound_code(bound: u8) -> u16 {
+    match bound {
+        0..=8 => 0,
+        9..=27 => bound as u16 - 8,
+        _ => 20,
+    }
+}
+
 /// What COD and COC say of one component: SPcod's part from the decomposition
 /// levels on, which Table A.15 (PDF page 48) shares with SPcoc.
 struct CodingFields {
@@ -2148,12 +2412,22 @@ impl CodingFields {
             self.coding.decomposition_levels,
             self.coding.code_block_exponents.0 - 2,
             self.coding.code_block_exponents.1 - 2,
-            self.coding.code_block_style.0,
+            self.block_style(),
             u8::from(self.reversible), // 9-7 or 5-3
         ]);
         // Table A.21 (PDF page 49).
         let precincts = self.coding.declared_precincts();
         output.extend(precincts.iter().map(|(x, y)| (y << 4) | x));
+    }
+
+    /// The code-block style: Table A.19 (PDF page 49) and, for HT
+    /// code-blocks, Table A.3 of Part 15 (PDF page 37).
+    fn block_style(&self) -> u8 {
+        let style = self.coding.code_block_style.0;
+        match self.coding.block_coder {
+            GeneralEncodeBlockCoder::Classic => style,
+            GeneralEncodeBlockCoder::HighThroughput(_) => style | 1 << 6,
+        }
     }
 
     /// Whether the two write the same, whatever precincts neither uses.
@@ -2162,7 +2436,7 @@ impl CodingFields {
         self.reversible == other.reversible
             && coding.decomposition_levels == other_coding.decomposition_levels
             && coding.code_block_exponents == other_coding.code_block_exponents
-            && coding.code_block_style == other_coding.code_block_style
+            && self.block_style() == other.block_style()
             && coding.precincts() == other_coding.precincts()
     }
 }
