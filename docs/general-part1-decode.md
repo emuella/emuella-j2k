@@ -464,7 +464,9 @@ naming `plane.sample_format` when a selected component differs.
   codestream, over all tiles. It ends before the tile that would exceed this,
   which takes headers that declare far more code-blocks than the codestream
   has bytes. The decode of a tile checks that tile's own packets for the same
-  contradiction. The walk that classifies a codestream as one of the HTJ2K
+  contradiction, and is the only check of a codestream that signals an
+  extension of ISO/IEC 15444-2, which is inspected and opened without the
+  walk. The walk that classifies a codestream as one of the HTJ2K
   lossless profile has the same budget of its own. A codestream that exceeds
   it is outside that profile, which decides only whether one tile above
   64 Mi samples in a component decodes whole, whether
