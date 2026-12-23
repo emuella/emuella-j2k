@@ -246,13 +246,6 @@ fn masking_follows_the_trellis_and_the_region_of_interest() {
             *index /= 8;
         }
     }
-    let masking = SyntheticMasking {
-        window_width: 2,
-        bits_retained: 6,
-        alpha: 100,
-        beta: 70,
-        ..MASKING
-    };
     for (style, shift) in [(10, 0), (10, 11), (2, 11)] {
         let mut spec = plain(24, 17);
         if shift > 0 {
@@ -264,8 +257,17 @@ fn masking_follows_the_trellis_and_the_region_of_interest() {
         }
         let input = indexed(&spec, &quiet, (style, 0), 0);
         let before = decode(&input).remove(0);
-        let expected = walked(&before, 24, masking, |_, _| (STEP, 10), ((0, 0), (16, 16)));
-        assert_rounded(&decode(&masked(&input, masking))[0], &expected);
+        for bits_retained in [6, 40] {
+            let masking = SyntheticMasking {
+                window_width: 2,
+                bits_retained,
+                alpha: 100,
+                beta: 70,
+                ..MASKING
+            };
+            let expected = walked(&before, 24, masking, |_, _| (STEP, 10), ((0, 0), (16, 16)));
+            assert_rounded(&decode(&masked(&input, masking))[0], &expected);
+        }
     }
 }
 
@@ -581,8 +583,15 @@ fn a_minimum_level_above_the_sub_bands_masks_nothing() {
 fn masking_that_has_no_inverse_is_refused() {
     let mut spec = plain(16, 16);
     let source = [synthetic_component(8, false, 16, 16, 1)];
-    let (_, message) = refused(&masked(&encode(&spec, &source), MASKING));
-    assert!(message.contains("reversible wavelet transform"));
+    // Two is the last of the resolution levels.
+    for minimum_level in [0, 2] {
+        let masking = SyntheticMasking {
+            minimum_level,
+            ..MASKING
+        };
+        let (_, message) = refused(&masked(&encode(&spec, &source), masking));
+        assert!(message.contains("reversible wavelet transform"));
+    }
     spec.irreversible = true;
     let input = masked(
         &encode(&spec, &source),
