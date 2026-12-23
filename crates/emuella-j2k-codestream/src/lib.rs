@@ -39,6 +39,10 @@ mod ht_lossy_calibration;
 pub mod ht_lossy_test_support;
 #[cfg(all(test, feature = "std"))]
 mod ht_quality_calibration;
+pub mod part2;
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
+pub mod part2_fixture;
 #[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
 #[doc(hidden)]
 pub use ht_high_component::encode_htj2k_high_component_entropy_failure_test_fixture;
@@ -2069,7 +2073,13 @@ fn scan_part1_source_headers_with_limits(
             data_len,
         });
         match marker {
-            Marker::Siz => siz = Some(parse_siz(segment, marker_offset)?),
+            Marker::Siz => {
+                let parsed = parse_siz(segment, marker_offset)?;
+                if parsed.capabilities & part2::PART2_RSIZ_BIT != 0 {
+                    part2::refuse_used_extensions(source, limits)?;
+                }
+                siz = Some(parsed);
+            }
             Marker::Cod => coding_style = Some(parse_cod(segment, marker_offset)?),
             Marker::Cap => set_once(
                 &mut capability,
@@ -2653,7 +2663,13 @@ fn parse_with_selected_region(
         });
 
         match marker {
-            Marker::Siz => siz = Some(parse_siz(segment, marker_offset)?),
+            Marker::Siz => {
+                let parsed = parse_siz(segment, marker_offset)?;
+                if parsed.capabilities & part2::PART2_RSIZ_BIT != 0 {
+                    part2::refuse_used_extensions(&source::SliceSource::new(input), None)?;
+                }
+                siz = Some(parsed);
+            }
             Marker::Cod => coding_style = Some(parse_cod(segment, marker_offset)?),
             Marker::Cap => set_once(
                 &mut capability,

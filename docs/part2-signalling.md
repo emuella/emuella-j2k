@@ -1,0 +1,105 @@
+# Part 2 signalling
+
+Status: headers are parsed, inspected and refused. No Part 2 extension is
+decoded.
+
+A codestream that uses ISO/IEC 15444-2 sets bit 15 of Rsiz. The parser in
+`crates/emuella-j2k-codestream/src/part2.rs` then reads every header of the
+codestream and types all of Annex A: the capability bits of Rsiz, `Ccap^2`,
+the marker segments DCO, VMS, DFS, ADS, ATK, CBD, MCT, MCC, MCO, NLT, QPD, QPC
+and RLT, and the values that Part 2 adds to SOT, COD, COC, QCD, QCC, RGN and
+POC. A codestream whose Rsiz leaves bit 15 clear takes no new work beyond that
+check, and a Part 2 marker in it stays an unknown marker.
+
+## What callers see
+
+`inspect` accepts a raw J2K or HTJ2K codestream that uses extensions. It
+reports `SupportStatus::Unsupported`, names every extension in use, and fills
+`CodestreamInfo::part2`: the extensions that Rsiz declares, those that the
+headers use, and a description of up to 1,024 marker segments with their
+true count. `Metadata::image` describes the decoded image. Its component count
+and depths come from CBD and the main-header NLT when they apply
+(J.2.1, PDF pages 131–132, and K.1.2, pages 146–147), and it is absent when the
+components differ in depth or signedness.
+
+Decoding, partial decoding, source indexing and prepared requests refuse the
+codestream with `J2kError::Unsupported` and `UnsupportedFeature::MarkerSegment`.
+The detail names the first extension in the order of `Part2Extension`. The
+refusal precedes any packet work and leaves caller storage unwritten.
+
+A codestream can declare an extension and not use it. Such a codestream keeps
+the route that it had: it decodes when it otherwise has the structure of an
+algorithmic baseline profile, and is refused by the declared extension's name
+when it does not.
+
+JP2 and JPH files that hold a codestream using an extension are refused by the
+same name at inspection. JPX files are not parsed.
+
+## Refused by design
+
+Four extensions have no planned decoder: regions of interest of a signalled
+shape (Annex L), arbitrary transformation kernels that are not whole-sample
+symmetric (Annex H), and the single sample overlap transform and code-block
+anchors of Annex I.
+
+## What fails closed
+
+- A marker segment whose extension Rsiz does not declare is invalid input,
+  except RLT, which no Rsiz bit covers.
+- Lengths, reserved values, repeated or misplaced segments, incomplete series
+  and references to absent arrays, collections, kernels or decomposition
+  styles are invalid input.
+- Allocation is bounded by the bytes present in each segment, and the walk by
+  the source-index limits when the caller supplies a source.
+
+These checks concern signalling. Rules that need the transform itself, such as
+the element count that Annex J requires of a matrix or the precinct count of an
+arbitrary decomposition, belong to the decoder of each extension.
+
+## Readings of the text
+
+The canonical text misprints or omits some field definitions. Each row gives
+the reading in use. Page numbers are PDF pages.
+
+| Subject | Text | Reading in use | Reason, and the other reading |
+|---|---|---|---|
+| COD component transform (Table A.8, page 28) | Part 2 replaces the Part 1 values when Rsiz declares component transforms | Values that Part 1 reserves are accepted under Rsiz bit 8 and refused as reserved without it | Settles [issue 261](https://github.com/emuella/emuella-j2k/issues/261): ISO/IEC 15444-1 Table A.17 governs only codestreams without that capability |
+| Lsot with 16-bit TPsot and TNsot (A.2.2, page 27) | The table keeps 10 | 12 | The two wider fields need two more bytes; a segment of length 10 is refused by name |
+| SSO overlap field | 16 bits in Tables A.7 and A.11, 8 bits in the prose of page 28 | 16 bits | A COD that fits only 8 bits is refused by name |
+| COC anchor and block coder fields (pages 28–30) | Defined for Scod and SXcod only | Scoc keeps its Part 1 definition and COC has no SXcod | No table adds them to COC; Table A.7 does give SPcoc the SSO field |
+| Lvms (page 35) | 9 in Table A.22, 7 in the prose | 9 | The listed fields occupy 9 bytes |
+| Sdfs (pages 36–37) | 16 bits, 0 to 15, in Table A.25; 8 bits by Equation A-2 | 8 bits, 1 to 127 | COD refers to a style by 7 bits; a segment that fits only the 16-bit form is refused by name |
+| DFS placement | A.3.3 allows the main header only, Table A.19 also tile-parts | Main header only | The clause that defines the segment governs |
+| ADS strings (pages 37–38) | Fields are padded to bytes; Equation A-3 rounds their sum | Each string is padded | A segment that fits only the equation is refused by name |
+| Lcbd (pages 40–41) | Equation A-5 prints one condition twice and names Lmct | 5 bytes when one depth serves all components, otherwise 4 plus one for each | The only assignment that matches the listed fields |
+| Lnlt (pages 46–48) | Least value 12 in Table A.41, 6 by Equation A-7 | 6 | The gamma form has 12 bytes and the sign-magnitude form 6 |
+| NLT table size | The point count field and the length equation differ by one | The table holds one value more than the field | Consistent with the equation |
+| PLqpd and PLqpc (pages 48–51) | 16 bits in Tables A.47 and A.48, 8 bits by Equations A-8 and A-10 | 8 bits | The length equations count one byte |
+| Crgn width | 16 bits in the Part 2 table, 8 bits in Part 1 below 257 components | The segment length decides | The 16-bit form counts as Annex L use |
+| Reserved Crgn range | Starts at 16394 | Starts at 16384 | Csiz stops at 16384 |
+| RLT (pages 51–52) | Names a PPH marker segment | PPT | No PPH marker exists |
+| CEpoc of zero | Defined for 8 bits | 256 for 8 bits, 16384 for 16 | Each is the count that the field cannot hold |
+| Tables A.33 and A.35 | Some bits have no meaning | They must be zero | Fails closed |
+
+Two codestream-wide rules follow from Table A.2 (page 27). Rsiz bits 12 and 13
+must be zero, so either one is refused by name as a reserved capability. Rsiz
+cannot declare a variable DC offset together with component transforms.
+
+## Evidence
+
+Tests build every header in this repository
+(`crates/emuella-j2k-codestream/src/part2_fixture.rs`). They cover each marker
+segment and extended field, one stream for each extension on every decode route,
+truncation at every byte, wrong lengths, and byte mutation. The
+`codestream_marker_parser` fuzz target drives the same parser.
+
+The Layer 2 inspection journey reads `mct1.j2k`, `mct2.j2k` and `mct3o.j2k`
+([optional corpus verification](testing.md#optional-corpus-verification)).
+It proves that their headers parse, and nothing about their pixels.
+
+## References
+
+ISO/IEC 15444-2:2021, retrieval revision
+`cfb91bb6371f797e23b4a589faa555746fef4be6`: Annex A (PDF pages 27–52), J.2.1
+(pages 131–132) and K.1.2 (pages 146–147). ISO/IEC 15444-1:2024, retrieval
+revision `34e5d1639b9f121807e620c001893ca9d2c8f977`: A.5.1 and A.6.

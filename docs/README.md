@@ -22,6 +22,9 @@ requests remain bounded while the project prepares its first release.
   and its domain adapter, and records the retired bounded routes.
 - [General Part 1 decode](general-part1-decode.md) records the design, limits
   and staging of the construct-based decode path that serves every decode.
+- [Part 2 signalling](part2-signalling.md) describes what inspection reports of
+  ISO/IEC 15444-2 extensions, how decoding refuses them, and the readings chosen
+  where the text is unclear.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.

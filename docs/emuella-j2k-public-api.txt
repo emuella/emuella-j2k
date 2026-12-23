@@ -8,6 +8,7 @@ pub emuella_j2k::CodestreamInfo::tile_grid: core::option::Option<emuella_j2k::Ti
 pub emuella_j2k::CodestreamInfo::progression_order: core::option::Option<emuella_j2k::ProgressionOrder>
 pub emuella_j2k::CodestreamInfo::transform: core::option::Option<emuella_j2k::WaveletTransform>
 pub emuella_j2k::CodestreamInfo::entropy_coder: core::option::Option<emuella_j2k::EntropyCoder>
+pub emuella_j2k::CodestreamInfo::part2: core::option::Option<emuella_j2k::Part2Info>
 impl core::clone::Clone for emuella_j2k::CodestreamInfo
 impl core::cmp::Eq for emuella_j2k::CodestreamInfo
 impl core::cmp::PartialEq for emuella_j2k::CodestreamInfo
@@ -658,6 +659,68 @@ impl core::marker::Sync for emuella_j2k::Part1SourceInspection
 impl core::marker::Unpin for emuella_j2k::Part1SourceInspection
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Part1SourceInspection
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Part1SourceInspection
+#[non_exhaustive] pub enum emuella_j2k::Part2Extension
+emuella_j2k::Part2Extension::MultipleComponentTransform
+emuella_j2k::Part2Extension::NonLinearPointTransform
+emuella_j2k::Part2Extension::VariableDcOffset
+emuella_j2k::Part2Extension::VariableScalarQuantisation
+emuella_j2k::Part2Extension::TrellisCodedQuantisation
+emuella_j2k::Part2Extension::VisualMasking
+emuella_j2k::Part2Extension::ArbitraryDecomposition
+emuella_j2k::Part2Extension::WholeSampleSymmetricKernel
+emuella_j2k::Part2Extension::ArbitraryKernel
+emuella_j2k::Part2Extension::SingleSampleOverlap
+emuella_j2k::Part2Extension::CodeBlockAnchor
+emuella_j2k::Part2Extension::ArbitraryRegionOfInterest
+emuella_j2k::Part2Extension::PrecinctDependentQuantisation
+emuella_j2k::Part2Extension::BlockCoderExtensions
+emuella_j2k::Part2Extension::PrclProgression
+emuella_j2k::Part2Extension::PrecinctLengths
+emuella_j2k::Part2Extension::ReservedCapability
+impl core::clone::Clone for emuella_j2k::Part2Extension
+impl core::cmp::Eq for emuella_j2k::Part2Extension
+impl core::cmp::Ord for emuella_j2k::Part2Extension
+impl core::cmp::PartialEq for emuella_j2k::Part2Extension
+impl core::cmp::PartialOrd for emuella_j2k::Part2Extension
+impl core::fmt::Debug for emuella_j2k::Part2Extension
+impl core::fmt::Display for emuella_j2k::Part2Extension
+impl core::hash::Hash for emuella_j2k::Part2Extension
+impl core::marker::Copy for emuella_j2k::Part2Extension
+impl core::marker::Send for emuella_j2k::Part2Extension
+impl core::marker::Sync for emuella_j2k::Part2Extension
+impl core::marker::Unpin for emuella_j2k::Part2Extension
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Part2Extension
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Part2Extension
+pub fn emuella_j2k::Part2Extension::name(self) -> &'static str
+#[non_exhaustive] pub struct emuella_j2k::Part2Info
+pub emuella_j2k::Part2Info::declared: alloc::vec::Vec<emuella_j2k::Part2Extension>
+pub emuella_j2k::Part2Info::used: alloc::vec::Vec<emuella_j2k::Part2Extension>
+pub emuella_j2k::Part2Info::reconstructed_components: core::option::Option<u16>
+pub emuella_j2k::Part2Info::segment_count: usize
+pub emuella_j2k::Part2Info::segments: alloc::vec::Vec<emuella_j2k::Part2MarkerSegment>
+impl core::clone::Clone for emuella_j2k::Part2Info
+impl core::cmp::Eq for emuella_j2k::Part2Info
+impl core::cmp::PartialEq for emuella_j2k::Part2Info
+impl core::fmt::Debug for emuella_j2k::Part2Info
+impl core::marker::Send for emuella_j2k::Part2Info
+impl core::marker::Sync for emuella_j2k::Part2Info
+impl core::marker::Unpin for emuella_j2k::Part2Info
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Part2Info
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Part2Info
+#[non_exhaustive] pub struct emuella_j2k::Part2MarkerSegment
+pub emuella_j2k::Part2MarkerSegment::marker: alloc::string::String
+pub emuella_j2k::Part2MarkerSegment::code: u16
+pub emuella_j2k::Part2MarkerSegment::tile_index: core::option::Option<u16>
+pub emuella_j2k::Part2MarkerSegment::description: alloc::string::String
+impl core::clone::Clone for emuella_j2k::Part2MarkerSegment
+impl core::cmp::Eq for emuella_j2k::Part2MarkerSegment
+impl core::cmp::PartialEq for emuella_j2k::Part2MarkerSegment
+impl core::fmt::Debug for emuella_j2k::Part2MarkerSegment
+impl core::marker::Send for emuella_j2k::Part2MarkerSegment
+impl core::marker::Sync for emuella_j2k::Part2MarkerSegment
+impl core::marker::Unpin for emuella_j2k::Part2MarkerSegment
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Part2MarkerSegment
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Part2MarkerSegment
 #[non_exhaustive] pub struct emuella_j2k::PartialDecodeOptions
 pub emuella_j2k::PartialDecodeOptions::region: core::option::Option<emuella_j2k::Region>
 pub emuella_j2k::PartialDecodeOptions::tile: core::option::Option<emuella_j2k::TileSelection>
