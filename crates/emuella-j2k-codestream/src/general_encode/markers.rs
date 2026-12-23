@@ -174,8 +174,7 @@ pub struct GeneralEncodeMarkers<'a> {
     pub packet_headers: GeneralEncodePacketHeaders,
     /// Comments for the main header, in order.
     pub comments: &'a [GeneralEncodeComment<'a>],
-    /// The quality layers. Every component must use the classic block coder if
-    /// they are not [`GeneralEncodeLayers::One`].
+    /// The quality layers, of components with any block coder.
     pub quality_layers: GeneralEncodeLayers<'a>,
 }
 
