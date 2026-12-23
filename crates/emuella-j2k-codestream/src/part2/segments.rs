@@ -684,6 +684,10 @@ fn coding_style(
     let mut layers = None;
     let mut component_transform = None;
     if for_component {
+        // Tables A.11bis and A.49 mention COC, but no COC field holds SXcod.
+        if style & !0x01 == 0x20 && context.ccap2 & CCAP2_BLOCK_CODER != 0 {
+            return Err(fields.refuse(Part2Extension::BlockCoderExtensions));
+        }
         fields.require(
             style & !0x01 == 0,
             "COC sets coding-style bits that only COD defines",

@@ -810,6 +810,16 @@ fn coding_style_extensions_are_typed() {
     }
     rejection(&extended([0x20, 0], cod(0, 0, 0, 1, 1)), CAP);
 
+    // No COC layout holds the block coder extension fields.
+    let for_component = extended([0x80, 0], cod(0, 0, 0, 1, 1)).main(COC, [0, 0x20, 1, 4, 4, 0, 1]);
+    assert!(matches!(
+        parse_part2_signalling(&for_component.bytes()),
+        Err(CodestreamError::Unsupported { message, .. })
+            if message == Part2Extension::BlockCoderExtensions.refusal()
+    ));
+    let undeclared = extended([0x40, 0], cod(0, 0, 0, 1, 1)).main(COC, [0, 0x20, 1, 4, 4, 0, 1]);
+    assert!(rejection(&undeclared, COC).contains("only COD defines"));
+
     let changed = Headers::new(0xc000)
         .main(CAP, [0x40, 0, 0, 0, 0x40, 0])
         .main(POC, [0, 0, 0, 1, 2, 0, 5]);
@@ -914,6 +924,54 @@ fn precinct_lengths_are_typed_and_checked() {
     late.tile_parts.push(vec![(RLT, lengths.to_vec())]);
     assert!(rejection(&late, RLT).contains("first tile-part"));
     assert!(rejection(&Headers::new(0x8000).main(RLT, lengths), RLT).contains("tile-part"));
+    let mut packed_later = with(&[&lengths]);
+    packed_later.tile_parts.push(vec![(PPT, vec![0, 0])]);
+    assert!(rejection(&packed_later, RLT).contains("packed"));
+}
+
+/// Any POC takes precedence over any COD, and a tile's own over the main
+/// header's.
+#[test]
+fn precinct_lengths_follow_the_progression_in_force() {
+    const LRCP: u8 = 0;
+    const RPCL: u8 = 2;
+    let poc = |progression: u8| [0, 0, 0, 1, 1, 1, progression];
+    // Main COD, main POC, tile COD, tile POC, and the POC of a second part.
+    for (main_cod, main_poc, tile_cod, tile_poc, later_poc, accepted) in [
+        (RPCL, None, None, None, None, true),
+        (LRCP, None, None, None, None, false),
+        (LRCP, None, Some(RPCL), None, None, true),
+        (RPCL, None, Some(LRCP), None, None, false),
+        (RPCL, Some(RPCL), Some(LRCP), None, None, true),
+        (RPCL, Some(LRCP), Some(RPCL), None, None, false),
+        (RPCL, Some(LRCP), None, None, None, false),
+        (LRCP, Some(LRCP), Some(LRCP), Some(RPCL), None, true),
+        (RPCL, Some(RPCL), Some(RPCL), Some(LRCP), None, false),
+        (RPCL, None, None, Some(RPCL), Some(RPCL), true),
+        (RPCL, None, None, Some(RPCL), Some(LRCP), false),
+    ] {
+        let mut headers = Headers::new(0x8000).main(COD, cod(0, main_cod, 0, 1, 1));
+        if let Some(progression) = main_poc {
+            headers = headers.main(POC, poc(progression));
+        }
+        if let Some(progression) = tile_cod {
+            headers = headers.tile(COD, cod(0, progression, 0, 1, 1));
+        }
+        if let Some(progression) = tile_poc {
+            headers = headers.tile(POC, poc(progression));
+        }
+        headers = headers.tile(RLT, [0x80, 0, 0, 0, 0, 1]);
+        if let Some(progression) = later_poc {
+            headers
+                .tile_parts
+                .push(vec![(POC, poc(progression).to_vec())]);
+        }
+        if accepted {
+            signalling(&headers);
+        } else {
+            assert!(rejection(&headers, RLT).contains("progression"));
+        }
+    }
 }
 
 #[test]

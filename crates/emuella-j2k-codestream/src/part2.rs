@@ -544,8 +544,9 @@ fn array_key(index: u8, kind: Part2ArrayKind) -> u16 {
 struct TileState {
     observed: u32,
     /// The progressions that the tile's own headers set last.
-    progressions: Option<Vec<Part2Progression>>,
-    precinct_lengths: bool,
+    progressions: Progressions,
+    /// Where the tile first holds an RLT marker segment.
+    precinct_lengths: Option<usize>,
 }
 
 /// Collects one header's segments and enforces the counts that Annex A sets
@@ -880,7 +881,7 @@ fn walk_tile_parts(
     uses: &mut Vec<Part2Use>,
 ) -> Result<Vec<Part2Header>> {
     let extended_sot = context.rsiz & 0x0800 != 0;
-    let main_progressions = progressions(main);
+    let main_progressions = Progressions::of(main);
     let tile_count =
         u64::from(context.siz.tile_count_x()?) * u64::from(context.siz.tile_count_y()?);
     let mut tiles = BTreeMap::<u16, TileState>::new();
@@ -989,39 +990,46 @@ fn walk_tile_parts(
     Ok(tile_parts)
 }
 
-/// Check the conditions of A.3.14 on a tile-part header with RLT.
+/// Check the conditions of A.3.14 on each tile-part header of a tile with RLT.
 fn check_precinct_lengths(
     header: &Part2Header,
     tile: &mut TileState,
     packed_headers: bool,
-    main_progressions: &[Part2Progression],
+    main: &Progressions,
 ) -> Result<()> {
-    let own = progressions(header);
-    if !own.is_empty() {
-        tile.progressions = Some(own);
-    }
-    let Some(lengths) = header
+    let own = Progressions::of(header);
+    tile.progressions.changes = own.changes.or(tile.progressions.changes.take());
+    tile.progressions.default = own.default.or(tile.progressions.default);
+    let here = header
         .segments
         .iter()
         .find(|segment| segment.marker == segments::RLT)
-    else {
-        return Ok(());
-    };
-    let progressions = tile.progressions.as_deref().unwrap_or(main_progressions);
-    let message = if header.tile_part_index > 0 && !tile.precinct_lengths {
-        "the first tile-part header of a tile with RLT marker segments must hold one"
-    } else if packed_headers {
-        "RLT marker segments exclude packed packet headers"
-    } else if progressions
-        .iter()
-        .any(|progression| matches!(progression, Part2Progression::Lrcp | Part2Progression::Rlcp))
+        .map(|segment| segment.offset);
+    if let Some(offset) = here
+        && header.tile_part_index > 0
+        && tile.precinct_lengths.is_none()
     {
-        "RLT marker segments need a progression that keeps a precinct's packets together"
-    } else {
-        tile.precinct_lengths = true;
+        return Err(invalid(
+            Some(offset),
+            Some(segments::RLT),
+            "the first tile-part header of a tile with RLT marker segments must hold one",
+        ));
+    }
+    let Some(offset) = here.or(tile.precinct_lengths) else {
         return Ok(());
     };
-    Err(invalid(Some(lengths.offset), Some(segments::RLT), message))
+    let message =
+        if packed_headers {
+            "RLT marker segments exclude packed packet headers"
+        } else if tile.progressions.effective(main).iter().any(|progression| {
+            matches!(progression, Part2Progression::Lrcp | Part2Progression::Rlcp)
+        }) {
+            "RLT marker segments need a progression that keeps a precinct's packets together"
+        } else {
+            tile.precinct_lengths = Some(offset);
+            return Ok(());
+        };
+    Err(invalid(Some(offset), Some(segments::RLT), message))
 }
 
 fn main_marker(raw: &RawSegment) -> MarkerSegment {
@@ -1033,24 +1041,43 @@ fn main_marker(raw: &RawSegment) -> MarkerSegment {
     }
 }
 
-/// The progressions a header sets: those of POC when it has one, otherwise
-/// that of COD.
-fn progressions(header: &Part2Header) -> Vec<Part2Progression> {
-    let mut cod = None;
-    let mut changes = Vec::new();
-    for segment in &header.segments {
-        match &segment.content {
-            Part2SegmentContent::CodingStyle(style) => cod = style.progression,
-            Part2SegmentContent::ProgressionChanges(entries) => {
-                changes.extend(entries.iter().map(|entry| entry.progression));
+/// The progressions that headers set.
+#[derive(Default)]
+struct Progressions {
+    /// Those of POC.
+    changes: Option<Vec<Part2Progression>>,
+    /// That of COD.
+    default: Option<Part2Progression>,
+}
+
+impl Progressions {
+    fn of(header: &Part2Header) -> Self {
+        let mut progressions = Self::default();
+        for segment in &header.segments {
+            match &segment.content {
+                Part2SegmentContent::CodingStyle(style) if style.component.is_none() => {
+                    progressions.default = style.progression;
+                }
+                Part2SegmentContent::ProgressionChanges(entries) => progressions
+                    .changes
+                    .get_or_insert_default()
+                    .extend(entries.iter().map(|entry| entry.progression)),
+                _ => {}
             }
-            _ => {}
         }
+        progressions
     }
-    if changes.is_empty() {
-        changes.extend(cod);
+
+    /// The progressions in force for a tile that sets `self`. Any POC takes
+    /// precedence over any COD (ISO/IEC 15444-1 A.6.6).
+    fn effective<'a>(&'a self, main: &'a Self) -> &'a [Part2Progression] {
+        self.changes
+            .as_deref()
+            .or(main.changes.as_deref())
+            .or(self.default.as_ref().map(core::slice::from_ref))
+            .or(main.default.as_ref().map(core::slice::from_ref))
+            .unwrap_or(&[])
     }
-    changes
 }
 
 /// Check that every index a marker segment refers to is defined in a header

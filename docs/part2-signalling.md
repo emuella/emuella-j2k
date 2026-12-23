@@ -54,7 +54,11 @@ anchors of Annex I.
 
 These checks concern signalling. Rules that need the transform itself, such as
 the element count that Annex J requires of a matrix or the precinct count of an
-arbitrary decomposition, belong to the decoder of each extension.
+arbitrary decomposition, belong to the decoder of each extension. So do these,
+which the parser does not check: the total byte count that an RLT index
+declares, the filter category of an ATK against the kernel that Rsiz declares,
+the consistency of RGN styles between main and tile-part headers (A.2.5), and
+equal non-zero TNsot values across the tile-parts of a tile.
 
 ## Readings of the text
 
@@ -66,7 +70,8 @@ the reading in use. Page numbers are PDF pages.
 | COD component transform (Table A.8, page 28) | Part 2 replaces the Part 1 values when Rsiz declares component transforms | Values that Part 1 reserves are accepted under Rsiz bit 8 and refused as reserved without it | Settles [issue 261](https://github.com/emuella/emuella-j2k/issues/261): ISO/IEC 15444-1 Table A.17 governs only codestreams without that capability |
 | Lsot with 16-bit TPsot and TNsot (A.2.2, page 27) | The table keeps 10 | 12 | The two wider fields need two more bytes; a segment of length 10 is refused by name |
 | SSO overlap field | 16 bits in Tables A.7 and A.11, 8 bits in the prose of page 28 | 16 bits | A COD that fits only 8 bits is refused by name |
-| COC anchor and block coder fields (pages 28–30) | Defined for Scod and SXcod only | Scoc keeps its Part 1 definition and COC has no SXcod | No table adds them to COC; Table A.7 does give SPcoc the SSO field |
+| COC anchor and block coder fields (pages 28–30, 51) | Tables A.11bis and A.49 mention SPcoc and COC beside COD; the syntax and Table A.5 define the fields for COD only | Scoc keeps its Part 1 definition and COC has no SXcod | No COC layout holds the fields; a COC that sets the block coder bit under its `Ccap^2` capability is refused by name |
+| RLT progression (page 52) | Bars two orders from every COD, COC and POC of the tile | Only the orders in force count: any POC before any COD, a tile's own before the main header's (ISO/IEC 15444-1 A.6.6, page 54) | An order that never applies cannot separate a precinct's packets; the literal reading also refuses a tile whose COD a POC overrides |
 | Lvms (page 35) | 9 in Table A.22, 7 in the prose | 9 | The listed fields occupy 9 bytes |
 | Sdfs (pages 36–37) | 16 bits, 0 to 15, in Table A.25; 8 bits by Equation A-2 | 8 bits, 1 to 127 | COD refers to a style by 7 bits; a segment that fits only the 16-bit form is refused by name |
 | DFS placement | A.3.3 allows the main header only, Table A.19 also tile-parts | Main header only | The clause that defines the segment governs |
@@ -79,7 +84,7 @@ the reading in use. Page numbers are PDF pages.
 | Reserved Crgn range | Starts at 16394 | Starts at 16384 | Csiz stops at 16384 |
 | RLT (pages 51–52) | Names a PPH marker segment | PPT | No PPH marker exists |
 | CEpoc of zero | Defined for 8 bits | 256 for 8 bits, 16384 for 16 | Each is the count that the field cannot hold |
-| Tables A.33 and A.35 | Some bits have no meaning | They must be zero | Fails closed |
+| Tables A.33, A.35 and A.39 | Some bits have no meaning | They must be zero | Fails closed |
 
 Two codestream-wide rules follow from Table A.2 (page 27). Rsiz bits 12 and 13
 must be zero, so either one is refused by name as a reserved capability. Rsiz
