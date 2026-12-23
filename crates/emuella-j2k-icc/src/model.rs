@@ -10,7 +10,8 @@ use crate::header::{ColourSpace, D50, DeviceClass, Header, Pcs};
 /// Values are relative to the PCS white point: XYZ of 0.9642, 1.0 and 0.8249,
 /// or L\*a\*b\* of 100, 0 and 0 (ICC.1:2010 Table 14). The exception is the
 /// ICC-absolute colorimetric intent of a [`Transform`], which states the scale
-/// of its XYZ. Values are not clipped or rounded to a PCS encoding.
+/// of its XYZ. Black-point compensation keeps this white point. Values are not
+/// clipped or rounded to a PCS encoding.
 ///
 /// [`Transform`]: crate::Transform
 #[derive(Clone, Copy, Debug, PartialEq)]
