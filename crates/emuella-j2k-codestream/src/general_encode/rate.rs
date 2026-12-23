@@ -62,6 +62,15 @@ impl Weight {
         error as f64 * self.error
     }
 
+    #[cfg(test)]
+    pub(super) fn unit(reversible: bool) -> Self {
+        Self {
+            reversible,
+            error: 1.0,
+            range: 1.0,
+        }
+    }
+
     pub(super) fn is_reversible(&self) -> bool {
         self.reversible
     }
@@ -318,7 +327,7 @@ pub(super) fn find_slopes<E: Copy + PartialOrd>(
 
 /// The exponent and the first eight bits of a positive slope, in `f32` form:
 /// close to a logarithm, in the same order as the slopes, and never zero.
-fn slope_level(slope: f64) -> u16 {
+pub(super) fn slope_level(slope: f64) -> u16 {
     (((slope as f32).to_bits() >> 15) as u16).max(1)
 }
 

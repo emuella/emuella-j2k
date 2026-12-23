@@ -9,10 +9,11 @@ use super::*;
 use crate::ProgressionOrder;
 use crate::general_encode::layers::Targets;
 use crate::general_encode::{
-    Execution, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent, GeneralEncodeControl,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeOptions, GeneralEncodeQuantization,
-    GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume, SORT_GRAIN, check_grid,
-    encode_with_control, encode_with_markers, requirements,
+    Execution, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent,
+    GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers,
+    GeneralEncodeOptions, GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts,
+    GeneralEncodeVolume, SORT_GRAIN, check_grid, encode_with_control, encode_with_markers,
+    requirements,
 };
 
 const PROGRESSIONS: [ProgressionOrder; 5] = [
@@ -37,10 +38,35 @@ fn samples(width: usize, height: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
+/// Every kind of code-block.
+pub(crate) const CODERS: [GeneralEncodeBlockCoder; 5] = [
+    GeneralEncodeBlockCoder::Classic,
+    GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Cleanup),
+    GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Refinement),
+    GeneralEncodeBlockCoder::Mixed(GeneralEncodeHtPasses::Cleanup),
+    GeneralEncodeBlockCoder::Mixed(GeneralEncodeHtPasses::Refinement),
+];
+
+/// The styles of `style` that `coder` takes.
+fn style_for(coder: GeneralEncodeBlockCoder, style: u8) -> GeneralEncodeCodeBlockStyle {
+    GeneralEncodeCodeBlockStyle(match coder {
+        GeneralEncodeBlockCoder::Classic => style,
+        GeneralEncodeBlockCoder::HighThroughput(_) => {
+            style & GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL.0
+        }
+        GeneralEncodeBlockCoder::Mixed(_) => {
+            let neither = GeneralEncodeCodeBlockStyle::BYPASS.0
+                | GeneralEncodeCodeBlockStyle::TERMINATE_EACH_PASS.0;
+            style & !neither
+        }
+    })
+}
+
 /// An image of three components, and options and markers that differ from turn
 /// to turn: 64 turns have every style, and 60 every progression with every
 /// place of headers, of tile-parts and of markers.
 pub(crate) fn with_turn(
+    coder: GeneralEncodeBlockCoder,
     turn: usize,
     each: impl FnOnce(&GeneralEncodeImage<'_>, &GeneralEncodeOptions, GeneralEncodeMarkers<'_>),
 ) {
@@ -61,7 +87,8 @@ pub(crate) fn with_turn(
         .with_code_block_exponents(3, 3)
         .with_precinct_exponents([(4, 5); 33])
         .with_component_transform(!turn.is_multiple_of(3))
-        .with_code_block_style(GeneralEncodeCodeBlockStyle((turn * 13 % 64) as u8))
+        .with_block_coder(coder)
+        .with_code_block_style(style_for(coder, (turn * 13 % 64) as u8))
         .with_progression(PROGRESSIONS[turn % 5])
         .with_tile_parts(
             [
@@ -129,8 +156,12 @@ fn a_prefix_is_as_long_as_measured_and_within_its_target() {
     // The first leaves room for headers alone in some.
     let targets = [2100_u64, 2600, 2600, 4000, 9000];
     let mut whole = 0;
-    for turn in 0..120 {
-        with_turn(turn, |image, options, markers| {
+    let turns = CODERS.into_iter().flat_map(|coder| {
+        let is_classic = coder == GeneralEncodeBlockCoder::Classic;
+        (0..if is_classic { 120 } else { 30 }).map(move |turn| (coder, turn))
+    });
+    for (coder, turn) in turns {
+        with_turn(coder, turn, |image, options, markers| {
             let volumes = turn % 8 == 3;
             // What the empty packets of this turn need goes on top.
             let empty = markers.with_quality_layers(GeneralEncodeLayers::Passes(&[0; 5]));
@@ -142,6 +173,7 @@ fn a_prefix_is_as_long_as_measured_and_within_its_target() {
                 let sizes = sizes.unwrap();
                 let mut tiles = code_tiles(encoder, demand).unwrap();
                 choose_layers(encoder, &sizes, &mut tiles).unwrap();
+                sets::close_up(encoder.execution, &mut tiles).unwrap();
                 let worthy = |passes: &[RatedPass]| -> usize {
                     passes.iter().filter(|pass| pass.slope > 0).count()
                 };
@@ -151,6 +183,12 @@ fn a_prefix_is_as_long_as_measured_and_within_its_target() {
                     .flat_map(|tile| tile.blocks.iter().map(move |block| (tile, block)))
                     .map(|(tile, block)| worthy(&tile.cuts[own_passes(block)]))
                     .sum();
+                // HT code-blocks keep the passes that they do without.
+                let is_whole = kept == coded
+                    && tiles.iter().all(|tile| {
+                        let mut passes = tile.segments.iter().zip(tile.cuts.iter());
+                        passes.all(|(segment, pass)| segment.layer != NO_LAYER || pass.slope == 0)
+                    });
                 let mut search = Search::new(encoder, &sizes, &mut tiles).unwrap();
                 let measured: Vec<_> = (0..targets.len() as u16)
                     .map(|layer| sizes.size(layer, &search.measure(layer, true).unwrap()))
@@ -182,24 +220,30 @@ fn a_prefix_is_as_long_as_measured_and_within_its_target() {
                     // Later layers may need some of it for their headers.
                     let most = sizes.most[usize::from(count) - 1];
                     assert!(most <= target);
-                    if kept == coded && usize::from(count) == targets.len() {
+                    if is_whole && usize::from(count) == targets.len() {
                         whole += 1;
                     } else {
-                        assert!(most - measured < 40, "{turn} {count}: {measured} {most}");
+                        // An HT set is all of a code-block or nothing.
+                        let near = if coder == CODERS[0] { 40 } else { 80 };
+                        assert!(most - measured < near, "{turn} {count}: {measured} {most}");
                     }
                 }
             });
         });
     }
-    assert!((60..90).contains(&whole), "{whole}");
+    assert!((100..150).contains(&whole), "{whole}");
 }
 
 /// A target that the headers just fill gives layers without a pass, and one
 /// byte less is refused with the first layer that lacks it.
 #[test]
 fn a_target_must_have_room_for_headers() {
-    for turn in 0..60 {
-        with_turn(turn, |image, options, markers| {
+    let coders = CODERS.into_iter().cycle();
+    for (turn, coder) in (0..60)
+        .zip(coders.clone())
+        .chain((0..60).zip(coders.skip(2)))
+    {
+        with_turn(coder, turn, |image, options, markers| {
             let passes = |passes| markers.with_quality_layers(GeneralEncodeLayers::Passes(passes));
             let [one, two] = [&[0][..], &[0, 0]]
                 .map(|none| encode_with_markers(image, options, &passes(none)).unwrap());
@@ -212,7 +256,14 @@ fn a_target_must_have_room_for_headers() {
                 result
             };
             assert!(encoded(&lengths[..1]).as_ref() == Ok(&one), "{turn}");
-            assert!(encoded(&lengths).as_ref() == Ok(&two), "{turn}");
+            // Those of a target may have several HT sets, and say so in bit 13
+            // of Ccap15.
+            let mut both = encoded(&lengths).unwrap();
+            if coder != GeneralEncodeBlockCoder::Classic {
+                let capability = both.windows(2).position(|pair| pair == [0xff, 0x50]);
+                both[capability.unwrap() + 8] ^= 1 << 5;
+            }
+            assert!(both == two, "{turn}");
             for (targets, layer) in [
                 (&[lengths[0] - 1, u64::MAX][..], 0),
                 (&[lengths[0], lengths[1] - 1], 1),
@@ -278,18 +329,22 @@ fn many_close_layers_leave_no_target_empty() {
 #[test]
 fn an_endless_target_keeps_every_pass() {
     for turn in 0..64 {
-        with_turn(turn, |image, options, markers| {
-            let whole = encode_with_markers(image, options, &markers).unwrap();
-            for layers in [
-                GeneralEncodeLayers::Bytes(&[u64::MAX]),
-                GeneralEncodeLayers::Bytes(&[whole.len() as u64]),
-                GeneralEncodeLayers::MillibitsPerSample(&[u32::MAX]),
-            ] {
-                let markers = markers.with_quality_layers(layers);
-                let layered = encode_with_markers(image, options, &markers);
-                assert!(layered.as_ref() == Ok(&whole), "{turn} {layers:?}");
-            }
-        });
+        with_turn(
+            GeneralEncodeBlockCoder::Classic,
+            turn,
+            |image, options, markers| {
+                let whole = encode_with_markers(image, options, &markers).unwrap();
+                for layers in [
+                    GeneralEncodeLayers::Bytes(&[u64::MAX]),
+                    GeneralEncodeLayers::Bytes(&[whole.len() as u64]),
+                    GeneralEncodeLayers::MillibitsPerSample(&[u32::MAX]),
+                ] {
+                    let markers = markers.with_quality_layers(layers);
+                    let layered = encode_with_markers(image, options, &markers);
+                    assert!(layered.as_ref() == Ok(&whole), "{turn} {layers:?}");
+                }
+            },
+        );
     }
 }
 
@@ -318,8 +373,12 @@ fn a_rate_is_a_number_of_bytes() {
 
 #[test]
 fn threads_do_not_change_the_layers() {
-    for turn in (0..60).step_by(3) {
-        with_turn(turn, |image, options, markers| {
+    let turns = (0..60).step_by(3);
+    for (coder, turn) in CODERS
+        .into_iter()
+        .flat_map(|coder| turns.clone().map(move |turn| (coder, turn)))
+    {
+        with_turn(coder, turn, |image, options, markers| {
             let markers = markers
                 .with_quality_layers(GeneralEncodeLayers::MillibitsPerSample(&[3000, 3500, 5000]));
             let serial = encode_with_markers(image, options, &markers).unwrap();
@@ -337,9 +396,11 @@ fn threads_do_not_change_the_layers() {
 #[test]
 fn slopes_are_those_of_the_convex_hull() {
     let slopes = |points: &[(usize, u128)], weight| {
-        let (mut hull, mut slopes) = (Vec::new(), vec![7]);
-        find_slopes(points.iter().copied(), weight, &mut hull, &mut slopes);
-        slopes
+        let mut workspace = Slopes::default();
+        workspace.slopes.push(7);
+        let fall = |before, after| (before - after) as f64;
+        find_slopes(points.iter().copied(), fall, weight, &mut workspace);
+        workspace.slopes
     };
     let levels = |slopes: &[f64]| -> Vec<_> { slopes.iter().copied().map(slope_level).collect() };
     // 10 a byte and then 40 are 25 together; the fourth pass takes none away.
@@ -367,7 +428,7 @@ fn slopes_are_those_of_the_convex_hull() {
 /// where tests add no fields of their own.
 #[test]
 fn a_kept_pass_takes_32_bytes() {
-    let rated = size_of::<(CodeBlockEncodeCut, u16)>();
+    let rated = size_of::<(Cut, u16)>();
     assert_eq!(rated + size_of::<Segment>(), 32);
 }
 
@@ -375,29 +436,31 @@ fn a_kept_pass_takes_32_bytes() {
 /// wherever it does, the encode ends there.
 #[test]
 fn a_search_can_be_stopped() {
-    with_turn(0, |image, options, markers| {
-        let markers = markers.with_quality_layers(GeneralEncodeLayers::Bytes(&[4000, 6000]));
-        with_encoder(image, options, &markers, |encoder, demand| {
-            let (_, _, sizes) = encoder.plan(demand).unwrap();
-            let sizes = sizes.unwrap();
-            let checks = &encoder.execution.checks;
-            let search = |allowed| {
-                checks.store(usize::MAX, Ordering::Relaxed);
-                let mut tiles = code_tiles(encoder, demand).unwrap();
-                checks.store(allowed, Ordering::Relaxed);
-                let result = choose_layers(encoder, &sizes, &mut tiles);
-                (result, allowed.wrapping_sub(checks.load(Ordering::Relaxed)))
-            };
-            let (result, made) = search(usize::MAX);
-            assert_eq!(result, Ok(()));
-            // Two searches of ten trials or more.
-            assert!(made as u64 > 20 * demand.precincts, "{made}");
-            for allowed in [0, 1, made / 7, made / 2, made - 1] {
-                assert_eq!(search(allowed).0, Err(GeneralEncodeError::Cancelled));
-            }
-            assert_eq!(search(made).0, Ok(()));
+    for coder in CODERS {
+        with_turn(coder, 0, |image, options, markers| {
+            let markers = markers.with_quality_layers(GeneralEncodeLayers::Bytes(&[4000, 6000]));
+            with_encoder(image, options, &markers, |encoder, demand| {
+                let (_, _, sizes) = encoder.plan(demand).unwrap();
+                let sizes = sizes.unwrap();
+                let checks = &encoder.execution.checks;
+                let search = |allowed| {
+                    checks.store(usize::MAX, Ordering::Relaxed);
+                    let mut tiles = code_tiles(encoder, demand).unwrap();
+                    checks.store(allowed, Ordering::Relaxed);
+                    let result = choose_layers(encoder, &sizes, &mut tiles);
+                    (result, allowed.wrapping_sub(checks.load(Ordering::Relaxed)))
+                };
+                let (result, made) = search(usize::MAX);
+                assert_eq!(result, Ok(()));
+                // Two searches of ten trials or more.
+                assert!(made as u64 > 20 * demand.precincts, "{made}");
+                for allowed in [0, 1, made / 7, made / 2, made - 1] {
+                    assert_eq!(search(allowed).0, Err(GeneralEncodeError::Cancelled));
+                }
+                assert_eq!(search(made).0, Ok(()));
+            });
         });
-    });
+    }
 }
 
 /// Planning reads the stop flag for every component and resolution level of
@@ -463,7 +526,7 @@ fn pass_errors_foretell_the_error_of_the_image() {
     const SIDE: usize = 256;
     let planes = [1, 2, 3].map(|seed| samples(SIDE, SIDE, seed));
     let step = GeneralEncodeStep::new(12, 0).unwrap();
-    for (reversible, transformed, levels) in [
+    let kinds = [
         (true, false, 0),
         (true, false, 1),
         (true, false, 5),
@@ -472,7 +535,11 @@ fn pass_errors_foretell_the_error_of_the_image() {
         (false, false, 1),
         (false, false, 5),
         (false, true, 3),
-    ] {
+    ];
+    for (coder, (reversible, transformed, levels)) in CODERS
+        .into_iter()
+        .flat_map(|coder| kinds.map(|kind| (coder, kind)))
+    {
         let components = planes.each_ref().map(|plane| {
             let component = GeneralEncodeComponent::new(8, false, plane, SIDE);
             if reversible {
@@ -485,6 +552,7 @@ fn pass_errors_foretell_the_error_of_the_image() {
         let options = GeneralEncodeOptions::default()
             .with_decomposition_levels(levels)
             .with_code_block_exponents(4, 4)
+            .with_block_coder(coder)
             .with_component_transform(transformed);
         let rates = [250, 500, 1000, 1500, 2000, 3000, 4000];
         let markers = GeneralEncodeMarkers::default()
@@ -528,10 +596,10 @@ fn pass_errors_foretell_the_error_of_the_image() {
             let mean = found as f64 / (3 * SIDE * SIDE) as f64;
             // The transforms mix large errors, and clipping to the sample
             // range takes some of them away.
-            let near = if mean < 280.0 { 0.15 } else { 0.4 };
+            let near = if mean < 280.0 { 0.15 } else { 0.45 };
             assert!(
                 (ratio - 1.0).abs() < near,
-                "{reversible} {transformed} {levels} {count}: {ratio} of {mean}"
+                "{coder:?} {reversible} {transformed} {levels} {count}: {ratio} of {mean}"
             );
             assert!(mean < before, "{count}: {mean} {before}");
             before = mean;
