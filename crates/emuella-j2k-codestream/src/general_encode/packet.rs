@@ -49,6 +49,9 @@ pub(super) struct Segment {
     /// Whether the codeword segment ends here, and not in a later one of
     /// these.
     pub(super) terminated: bool,
+    /// The quality layer that adds the passes, which
+    /// [`Layers::Rated`](super::Layers::Rated) alone goes by.
+    pub(super) layer: u16,
 }
 
 /// The code-blocks of one sub-band in one precinct, in raster order.
@@ -101,8 +104,7 @@ impl<'a> PrecinctHeaders<'a> {
             let zero_planes = |block: &CodedBlock| Ok(u32::from(block.zero_planes));
             let mut indicators = Vec::new();
             reserve(&mut indicators, blocks.len())?;
-            // The value that B.10.7.1 (PDF page 93) starts from.
-            indicators.resize(blocks.len(), 3);
+            indicators.resize(blocks.len(), FIRST_INDICATOR);
             headers.bands.push(BandHeaders {
                 blocks,
                 inclusion: TagTree::new(columns, blocks.iter().map(first))?,
@@ -111,6 +113,32 @@ impl<'a> PrecinctHeaders<'a> {
             });
         }
         Ok(headers)
+    }
+
+    /// Go on after the packets of earlier layers, given what they
+    /// [`left`](Self::left).
+    pub(super) fn resumed(mut self, told: u16, indicators: &[u8]) -> Self {
+        let mut rest = indicators;
+        self.told = told;
+        for band in &mut self.bands {
+            let (own, others) = rest.split_at(band.indicators.len());
+            band.indicators.copy_from_slice(own);
+            rest = others;
+            band.inclusion.resume(told.into());
+            for block in 0..band.blocks.len() {
+                if band.inclusion.value(block) < told.into() {
+                    band.zero_planes.settle(block);
+                }
+            }
+        }
+        self
+    }
+
+    /// How many layers the inclusion tag trees have told of, and the length
+    /// indicators of the blocks. The rest follows from these and the layers.
+    pub(super) fn left(&self) -> (u16, impl Iterator<Item = u8>) {
+        let indicators = self.bands.iter().flat_map(|band| &band.indicators);
+        (self.told, indicators.copied())
     }
 
     /// Write the header (B.10.8) of the packet of `layer`. The layers come in
@@ -172,6 +200,9 @@ impl<'a> PrecinctHeaders<'a> {
         Ok(())
     }
 }
+
+/// The value that a length indicator starts from (B.10.7.1, PDF page 93).
+pub(super) const FIRST_INDICATOR: u8 = 3;
 
 /// Write a number of coding passes in the code of Table B.4 (PDF page 92).
 fn put_pass_count(bits: &mut BitWriter<'_, '_>, passes: u8) -> Result<()> {
@@ -363,17 +394,41 @@ impl TagTree {
         self.nodes[leaf].value
     }
 
+    /// The node over a leaf at a level, counted from the leaves.
+    fn node(&self, leaf: usize, level: usize) -> usize {
+        let columns = self.levels[0].0;
+        let (width, start) = self.levels[level];
+        start + ((leaf / columns) >> level) * width + ((leaf % columns) >> level)
+    }
+
+    /// Take every node as told up to `threshold`, which every leaf not below
+    /// it has been, and the others up to their values.
+    fn resume(&mut self, threshold: u32) {
+        for node in &mut self.nodes {
+            node.floor = node.value.min(threshold);
+            node.settled = node.value < threshold;
+        }
+    }
+
+    /// Take a leaf's value as told.
+    fn settle(&mut self, leaf: usize) {
+        for level in 0..self.levels.len() {
+            let node = self.node(leaf, level);
+            let node = &mut self.nodes[node];
+            node.floor = node.value;
+            node.settled = true;
+        }
+    }
+
     /// Write what a reader still needs to know whether the leaf's value is
     /// below `threshold`, and its value if so. A node is told only as far as
     /// the reader cannot infer it from the node above, whose value it is not
     /// below.
     fn tell(&mut self, leaf: usize, threshold: u32, bits: &mut BitWriter<'_, '_>) {
-        let columns = self.levels[0].0;
-        let (x, y) = (leaf % columns, leaf / columns);
         let mut inherited = 0;
         for level in (0..self.levels.len()).rev() {
-            let (width, start) = self.levels[level];
-            let node = &mut self.nodes[start + (y >> level) * width + (x >> level)];
+            let node = self.node(leaf, level);
+            let node = &mut self.nodes[node];
             let known = node.floor.max(inherited);
             let told = node.value.min(threshold).max(known);
             if !node.settled {
@@ -421,6 +476,7 @@ mod tests {
             length,
             passes,
             terminated: true,
+            layer: 0,
         }
     }
 
