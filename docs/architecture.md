@@ -87,9 +87,10 @@ boundary, and qualification record are documented in
 
 The CLI and Python crates are adapters; they must not become alternate codec
 implementations. The [Python binding](python-binding.md) calls the facade's
-in-memory inspection, component-mode and rendered decode, general encode and
-file writing operations and owns only request translation, array conversion and
-typed exceptions. The
+inspection, component-mode and rendered decode, positioned-source decode,
+metadata reading, general encode and file writing operations and owns only
+request translation, reads from Python file objects, array conversion and typed
+exceptions. The
 test-support crate creates deterministic inputs through project-owned
 algorithms. External reference codecs and corpora are never runtime
 dependencies.

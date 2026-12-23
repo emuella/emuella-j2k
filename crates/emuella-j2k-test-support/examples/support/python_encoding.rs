@@ -24,6 +24,8 @@ use emuella_j2k::{
 };
 use serde_json::{Value, json};
 
+use super::icc;
+
 /// One component's samples: a ramp with a wave of a period that differs
 /// between components.
 struct Plane {
@@ -746,39 +748,16 @@ fn layers(cases: &mut Cases) {
     );
 }
 
-/// A synthetic version 4.3 input profile of grey data with a connection space
-/// of XYZ and an identity curve (ICC.1:2010 7.1 to 7.3 and 8.3).
+/// A synthetic version 4.3 input profile of grey data with an identity curve.
 fn grey_profile() -> Vec<u8> {
-    let white: Vec<u8> = [0.9642_f64, 1.0, 0.8249]
-        .iter()
-        .flat_map(|value| ((value * 65536.0).round() as i32).to_be_bytes())
-        .collect();
-    let element = |signature: &[u8; 4], body: &[u8]| [&signature[..], &[0; 4], body].concat();
-    let tags = [
-        (b"desc", element(b"desc", &[0; 8])),
-        (b"cprt", element(b"text", b"none")),
-        (b"wtpt", element(b"XYZ ", &white)),
-        (b"kTRC", element(b"curv", &[0; 4])),
-    ];
-    let start = 132 + 12 * tags.len();
-    let (mut table, mut elements) = (Vec::new(), Vec::new());
-    for (signature, element) in &tags {
-        table.extend(*signature);
-        table.extend(((start + elements.len()) as u32).to_be_bytes());
-        table.extend((element.len() as u32).to_be_bytes());
-        elements.extend(element);
-        elements.resize(elements.len().next_multiple_of(4), 0);
-    }
-    let mut header = vec![0; 128];
-    header[..4].copy_from_slice(&((start + elements.len()) as u32).to_be_bytes());
-    header[8..10].copy_from_slice(&[4, 0x30]);
-    header[12..16].copy_from_slice(b"scnr");
-    header[16..20].copy_from_slice(b"GRAY");
-    header[20..24].copy_from_slice(b"XYZ ");
-    header[36..40].copy_from_slice(b"acsp");
-    header[68..80].copy_from_slice(&white);
-    let count = (tags.len() as u32).to_be_bytes().to_vec();
-    [header, count, table, elements].concat()
+    icc::profile(
+        b"scnr",
+        b"GRAY",
+        &[
+            (b"wtpt", icc::element(b"XYZ ", &icc::illuminant())),
+            (b"kTRC", icc::element(b"curv", &[0; 4])),
+        ],
+    )
 }
 
 /// JP2 and JPH files with every box that the facade writes.

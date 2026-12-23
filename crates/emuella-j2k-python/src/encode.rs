@@ -44,11 +44,12 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// A flag that another thread sets to stop encodes that were given it.
+/// A flag that another thread sets to stop encodes and decodes that were given
+/// it.
 #[pyclass(frozen, module = "emuella_j2k")]
 #[derive(Default)]
-struct CancelFlag {
-    stop: Arc<AtomicBool>,
+pub(crate) struct CancelFlag {
+    pub(crate) stop: Arc<AtomicBool>,
 }
 
 #[pymethods]
@@ -58,8 +59,8 @@ impl CancelFlag {
         Self::default()
     }
 
-    /// Stop the encodes that have this flag, now and from now on. Each raises
-    /// `CancelledError` soon after.
+    /// Stop the encodes and decodes that have this flag, now and from now on.
+    /// Each raises `CancelledError` soon after.
     fn cancel(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
