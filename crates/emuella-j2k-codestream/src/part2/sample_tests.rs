@@ -5,11 +5,11 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::deadzone::Deadzones;
 use super::parse_part2_signalling;
 use super::point_transform::tests::{
     NEGATIVE, decode, decode_request, open, refused, rejected, row,
 };
+use super::quantiser::{Quantiser, Quantisers};
 use crate::general_part1::GeneralPart1Control;
 use crate::general_part1_fixture::{
     SyntheticComponent, SyntheticPacketLengths, SyntheticQuantisation, SyntheticRoi, SyntheticSpec,
@@ -23,7 +23,11 @@ const fn nz(parts: i16) -> i16 {
     parts * 1024
 }
 
-fn component(bits_per_sample: u8, signed: bool, samples: Vec<i64>) -> SyntheticComponent {
+pub(super) fn component(
+    bits_per_sample: u8,
+    signed: bool,
+    samples: Vec<i64>,
+) -> SyntheticComponent {
     SyntheticComponent {
         bits_per_sample,
         signed,
@@ -353,6 +357,102 @@ fn dequantisation_follows_the_adjusted_quantiser() {
     }
 }
 
+/// Two raised to this power is the step that [`indexed`] signals for
+/// coefficients of 16 bits.
+const INDEXED_STEP_BITS: u8 = 5;
+
+/// A codestream of one signed 16-bit component without decomposition, whose
+/// quantiser indices are `indices` and whose step is 32: a 5-3 codestream of
+/// `spec` that names the 9-7 transform and the quantiser of `style` instead.
+/// The largest index has ten bits. The adjustment that a style of Annex C
+/// needs is `deadzone`. `spare` bit-planes come below those of the indices.
+pub(super) fn indexed(
+    spec: &SyntheticSpec,
+    indices: &[i64],
+    (style, deadzone): (u8, i16),
+    spare: u8,
+) -> Vec<u8> {
+    let mut spec = spec.clone();
+    spec.decomposition_levels = 0;
+    let mut input = encode(&spec, &[component(16, true, indices.to_vec())]);
+    let find = |input: &[u8], marker| {
+        input
+            .windows(2)
+            .position(|pair| pair == [0xff, marker])
+            .unwrap()
+    };
+    let cod = find(&input, 0x52);
+    assert_eq!(input[cod + 13], 1, "the 5-3 transform");
+    input[cod + 13] = 0;
+    if spec.code_block_style & 0x40 != 0 {
+        // Ccap^15 bit 5 announces the transform.
+        let cap = find(&input, 0x50);
+        input[cap + 9] |= 1 << 5;
+    }
+    let qcd = find(&input, 0x5c);
+    let bitplanes = (input[qcd + 4] >> 5) + (input[qcd + 5] >> 3) - 1;
+    assert_eq!(bitplanes, 10);
+    let exponent = 16 - INDEXED_STEP_BITS;
+    let guard_bits = bitplanes + spare + 1 - exponent;
+    let mut payload = vec![guard_bits << 5 | style];
+    if (3..=5).contains(&style) {
+        payload.extend(deadzone.to_be_bytes());
+    }
+    payload.extend([exponent << 3, 0]);
+    let mut output = with_quantisation(&input, &payload);
+    if style < 3 {
+        output[6..8].copy_from_slice(&input[6..8]);
+    }
+    output
+}
+
+/// Indices of either sign below 1024, most of them small, in a fixed order.
+pub(super) fn indices(count: usize) -> Vec<i64> {
+    let mut seed = 0x2545_f491_u32;
+    let mut indices = (0..count)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let magnitude = i64::from(seed >> 22) >> (seed >> 8 & 15);
+            if seed & 1 << 20 == 0 {
+                magnitude
+            } else {
+                -magnitude
+            }
+        })
+        .collect::<Vec<_>>();
+    indices[count / 2] = -1000;
+    indices
+}
+
+/// A limit on the quality layers leaves the adjustment of each magnitude that
+/// is not zero as it is. A quarter of the step is 8.
+#[test]
+fn adjustments_apply_under_a_layer_limit() {
+    let mut spec = SyntheticSpec::new(21, 14);
+    spec.layers = 9;
+    let indices = indices(21 * 14);
+    let plain = indexed(&spec, &indices, (2, 0), 0);
+    for (deadzone, moved) in [(nz(8), 8), (nz(-8), -8), (i16::MIN, -32)] {
+        let input = indexed(&spec, &indices, (4, deadzone), 0);
+        let mut zeros = Vec::new();
+        for limit in 1..=9 {
+            let request = GeneralPart1Request {
+                max_layers: Some(limit),
+                ..GeneralPart1Request::default()
+            };
+            let expected = decode_request(&plain, request, 1).unwrap().remove(0);
+            zeros.push(expected.iter().filter(|sample| **sample == 0).count());
+            let expected = expected
+                .iter()
+                .map(|sample| sample - sample.signum() * moved)
+                .collect::<Vec<_>>();
+            let decoded = decode_request(&input, request, 1).unwrap();
+            assert_eq!(decoded, [expected], "{deadzone} {limit}");
+        }
+        assert!(zeros[0] > zeros[4] && zeros[4] > zeros[8], "{zeros:?}");
+    }
+}
+
 /// A QCC of the tile, its QCD, a QCC and the QCD of the main header, in that
 /// order, give the adjustment with the step, and so does a segment of a
 /// Part 1 style.
@@ -379,13 +479,13 @@ fn the_segment_of_the_step_gives_the_adjustment() {
     let expected = [[nz(24), nz(-32)], [nz(-24), nz(-32)], [0, nz(12)]];
 
     let signalling = parse_part2_signalling(&input).unwrap().unwrap();
-    let deadzones = Deadzones::resolve(&signalling).unwrap();
+    let quantisers = Quantisers::resolve(&signalling).unwrap();
     let decoded = decode(&input);
     for (component, tiles) in expected.iter().enumerate() {
         for (tile, deadzone) in tiles.iter().enumerate() {
             assert_eq!(
-                deadzones.get(tile as u16, component as u16, 0),
-                *deadzone,
+                quantisers.get(tile as u16, component as u16, 0),
+                Quantiser::Scalar(*deadzone),
                 "{component} {tile}"
             );
         }
@@ -405,7 +505,7 @@ fn adjustments_of_zero_change_nothing() {
     spec.deadzones = vec![0; 7];
     let input = encode(&spec, &source);
     let signalling = parse_part2_signalling(&input).unwrap().unwrap();
-    assert_eq!(Deadzones::resolve(&signalling), None);
+    assert_eq!(Quantisers::resolve(&signalling), None);
     assert_eq!(decode(&input), expected);
 }
 

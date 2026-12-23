@@ -5,7 +5,9 @@ are multiple component transforms
 ([Part 2 component transforms](part2-component-transforms.md)), non-linear
 point transforms ([Part 2 point transforms](part2-point-transforms.md)),
 variable DC offsets, variable scalar quantisation and precinct lengths
-([Part 2 offsets and deadzones](part2-offsets-and-deadzones.md)) are decoded;
+([Part 2 offsets and deadzones](part2-offsets-and-deadzones.md)), and trellis
+coded quantisation
+([Part 2 trellis coded quantisation](part2-trellis-quantisation.md)) are decoded;
 every other extension is refused.
 
 A codestream that uses ISO/IEC 15444-2 sets bit 15 of Rsiz. The parser in
@@ -114,8 +116,9 @@ The Layer 2 inspection journey reads `mct1.j2k`, `mct2.j2k`, `mct3o.j2k` and
 It proves that their headers parse, and nothing about their pixels. The
 evidence for decoding is with
 [Part 2 component transforms](part2-component-transforms.md#evidence),
-[Part 2 point transforms](part2-point-transforms.md#evidence) and
-[Part 2 offsets and deadzones](part2-offsets-and-deadzones.md#evidence).
+[Part 2 point transforms](part2-point-transforms.md#evidence),
+[Part 2 offsets and deadzones](part2-offsets-and-deadzones.md#evidence) and
+[Part 2 trellis coded quantisation](part2-trellis-quantisation.md#evidence).
 
 ## References
 
