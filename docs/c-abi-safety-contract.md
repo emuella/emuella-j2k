@@ -620,8 +620,8 @@ malformed restricted ICC profile. They also cover the single whole-file read, th
 file-size ceiling, request validation, fail-closed creation on damaged and
 truncated files and raw codestreams, panic containment and, in Rust,
 concurrent requests on one container decoder.
-For encoding, Rust tests give every parameter to the C ABI and to the facade and
-require equal bytes, or the same refusal, for raw codestreams, files and wrapped
+For encoding, Rust tests give every parameter that the C ABI has to it and to
+the facade and require equal bytes, or the same refusal, for raw codestreams, files and wrapped
 codestreams. They cover malformed prefixes, reserved fields, counts, spans,
 alignment and choices of every structure, larger structures of later versions,
 the bound over shared volumes, limits, thread counts, every truncation of a
