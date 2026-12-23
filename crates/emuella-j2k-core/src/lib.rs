@@ -26,6 +26,7 @@ use core::sync::atomic::AtomicBool;
 
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_container as container;
+mod general_encode;
 mod general_presentation;
 #[cfg(feature = "std")]
 mod ht_high_component;
@@ -37,7 +38,17 @@ mod part2_decode;
 mod part2_inspection;
 mod restricted_icc;
 
+pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_icc::RenderingIntent as IccRenderingIntent;
+pub use general_encode::{
+    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeTileParts,
+    GeneralEncodeTileProgression, GeneralEncodeVolume, IrreversibleQuantizationStep,
+    TransformError, encode_general, encode_general_into, encode_general_with,
+    general_encode_components, general_encode_requirements,
+};
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 
 #[cfg(test)]
@@ -6748,15 +6759,6 @@ pub struct TileGrid {
     pub tile_height: u32,
     pub tile_origin_x: u32,
     pub tile_origin_y: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProgressionOrder {
-    Lrcp,
-    Rlcp,
-    Rpcl,
-    Pcrl,
-    Cprl,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15971,22 +15973,35 @@ pub enum J2kError {
         /// Bytes supplied by the caller.
         provided: usize,
     },
-    /// The request exceeds a caller-selected [`DecodeLimits`] budget. It is
-    /// reported before decode work or output allocation begins.
+    /// The request exceeds a caller-selected budget: of [`DecodeLimits`],
+    /// reported before decode work or output allocation begins, or of
+    /// [`GeneralEncodeControl`]. The general encoder also reports the counts
+    /// above its own bounds, such as those of tiles, in this way.
     LimitExceeded {
-        /// Name of the exceeded [`DecodeLimits`] field.
+        /// Name of the exceeded field, or of what the encoder counts.
         limit: &'static str,
-        /// Amount the request needs, saturating at `u64::MAX`.
+        /// Amount the request needs, saturating at `u64::MAX`. For an encode's
+        /// bytes, the amount it had reached.
         requested: u64,
-        /// Caller-selected maximum.
+        /// The maximum.
         maximum: u64,
+    },
+    /// A sample to encode does not fit the precision and signedness of its
+    /// component.
+    SampleOutOfRange {
+        /// Index of the component.
+        component: u16,
+        /// Column of the sample in the component's own plane.
+        x: u32,
+        /// Row of the sample in the component's own plane.
+        y: u32,
     },
     /// An internal consistency check failed; report a reproducible case.
     InternalInvariant {
         /// Human-readable explanation.
         message: String,
     },
-    /// The caller's stop flag was found set, and the decode stopped. No
+    /// The caller's stop flag was found set, and the operation stopped. No
     /// output was returned or written. It says nothing about input validity.
     Cancelled,
 }
@@ -16027,12 +16042,16 @@ impl fmt::Display for J2kError {
                 maximum,
             } => write!(
                 f,
-                "decode limit `{limit}` exceeded: request needs {requested}, maximum {maximum}"
+                "limit `{limit}` exceeded: request needs {requested}, maximum {maximum}"
+            ),
+            Self::SampleOutOfRange { component, x, y } => write!(
+                f,
+                "sample at column {x}, row {y} of component {component} is outside its precision"
             ),
             Self::InternalInvariant { message } => {
                 write!(f, "internal invariant failed: {message}")
             }
-            Self::Cancelled => f.write_str("decode cancelled by its stop flag"),
+            Self::Cancelled => f.write_str("cancelled by the caller's stop flag"),
         }
     }
 }
@@ -16673,8 +16692,7 @@ fn codestream_info_from_codestream(
             tile_origin_x: codestream.siz.tile_origin_x,
             tile_origin_y: codestream.siz.tile_origin_y,
         }),
-        progression_order: coding_style
-            .map(|coding_style| progression_order_from_codestream(coding_style.progression_order)),
+        progression_order: coding_style.map(|coding_style| coding_style.progression_order),
         transform: coding_style
             .map(|coding_style| transform_from_codestream(coding_style.transform)),
         entropy_coder: Some(match codestream.kind {
@@ -16885,18 +16903,6 @@ fn planar_image_info(width: u32, height: u32, formats: &[(u8, bool)]) -> Option<
         ComponentLayout::Planar,
     )
     .ok()
-}
-
-fn progression_order_from_codestream(
-    progression_order: codestream::ProgressionOrder,
-) -> ProgressionOrder {
-    match progression_order {
-        codestream::ProgressionOrder::Lrcp => ProgressionOrder::Lrcp,
-        codestream::ProgressionOrder::Rlcp => ProgressionOrder::Rlcp,
-        codestream::ProgressionOrder::Rpcl => ProgressionOrder::Rpcl,
-        codestream::ProgressionOrder::Pcrl => ProgressionOrder::Pcrl,
-        codestream::ProgressionOrder::Cprl => ProgressionOrder::Cprl,
-    }
 }
 
 fn transform_from_codestream(transform: codestream::WaveletTransform) -> WaveletTransform {
