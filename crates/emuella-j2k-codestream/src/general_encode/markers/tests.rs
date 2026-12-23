@@ -7,7 +7,7 @@ use alloc::vec;
 use super::*;
 use crate::general_encode::{
     GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeOptions, GeneralEncodeTileParts,
-    MAXIMUM_PRECINCTS, check_grid, encode, encode_with_markers, plan_packets,
+    Layers, MAXIMUM_PRECINCTS, check_grid, encode, encode_with_markers, plan_packets,
 };
 
 fn grey(samples: &[u8], stride: usize) -> GeneralEncodeComponent<'_> {
@@ -184,9 +184,10 @@ fn volumes_widen_at_257_components() {
         ]
     };
     let written = |volumes: [GeneralEncodeVolume; 2], components| {
-        let mut output = Vec::new();
-        put_progression_changes(&mut output, &volumes, components).unwrap();
-        output
+        let execution = Execution::unlimited();
+        let mut output = Store::new(&execution);
+        put_progression_changes(&mut output, &volumes, components, 1).unwrap();
+        output.to_vec()
     };
     #[rustfmt::skip]
     assert_eq!(written(volumes(256), 256), [
@@ -214,9 +215,10 @@ fn scheduled(
         .tiles()
         .nth(tile)
         .unwrap();
-    let mut schedules = Schedules::new(markers, 2, 2).unwrap();
+    let execution = Execution::unlimited();
+    let mut schedules = Schedules::new(markers, &image, options, 1, &execution).unwrap();
     let schedule = schedules.tile(tile as u16).unwrap();
-    plan_packets(&image, options, schedule, rect)
+    plan_packets(&image, options, &Layers::One, schedule, rect, &execution)
         .unwrap()
         .iter()
         .map(|packet| (packet.component, packet.resolution, packet.precinct.0))
@@ -292,9 +294,9 @@ fn volumes_place_packets_that_no_earlier_volume_has() {
     );
 }
 
-/// The volume of each component and resolution against a search for the first
-/// that covers it, over ranges that nest, overlap, repeat and end past the
-/// image.
+/// The volume of each component, resolution and layer against a search for the
+/// first that covers it, over ranges that nest, overlap, repeat and end past
+/// the image.
 #[test]
 fn schedules_take_the_first_volume_that_covers() {
     const COMPONENTS: usize = 11;
@@ -305,26 +307,40 @@ fn schedules_take_the_first_volume_that_covers() {
         state ^= state << 5;
         state % limit
     };
-    for _ in 0..500 {
+    for round in 0..500 {
+        let layers = if round < 250 { 1 } else { 6 };
         let volumes: Vec<_> = (0..1 + random(12))
             .map(|_| {
                 let (resolution, component) = (random(6) as u8, random(11) as u16);
                 GeneralEncodeVolume::new(PROGRESSIONS[random(5) as usize])
                     .with_resolutions(resolution, resolution + 1 + random(4) as u8)
                     .with_components(component, component + 1 + random(12) as u16)
+                    .with_end_layer(1 + random(8) as u16)
             })
             .collect();
-        let schedule = Schedule::new(&volumes, COMPONENTS, 5).unwrap();
+        let schedule =
+            Schedule::new(&volumes, COMPONENTS, 5, layers, &Execution::unlimited()).unwrap();
         for resolution in 0..5 {
             for component in 0..COMPONENTS as u16 {
-                let expected = volumes
-                    .iter()
-                    .position(|volume| {
+                let covering = |layer| {
+                    volumes.iter().position(|volume| {
                         (volume.first_resolution..volume.end_resolution).contains(&resolution)
                             && (volume.first_component..volume.end_component).contains(&component)
+                            && layer < volume.end_layer
                     })
-                    .map(|number| (number as u16, volumes[number].progression));
-                assert_eq!(schedule.volume(component, resolution), expected);
+                };
+                let expected: Vec<_> = (0..layers).map_while(covering).collect();
+                let placed: Vec<_> = schedule.placed(component, resolution).collect();
+                let volumes_of: Vec<_> = placed
+                    .iter()
+                    .flat_map(|placed| placed.layers.clone().map(|_| usize::from(placed.volume)))
+                    .collect();
+                assert_eq!(volumes_of, expected);
+                let mut next = 0;
+                for placed in placed {
+                    assert_eq!(placed.layers.start, next);
+                    next = placed.layers.end;
+                }
             }
         }
     }
@@ -396,8 +412,9 @@ fn volumes_are_limited_by_their_marker_segment() {
                 limit: limit as u64,
             })
         );
-        let mut output = Vec::new();
-        put_progression_changes(&mut output, &volumes[1..], components).unwrap();
+        let execution = Execution::unlimited();
+        let mut output = Store::new(&execution);
+        put_progression_changes(&mut output, &volumes[1..], components, 1).unwrap();
         let length = output.len() - 2;
         assert_eq!(output[2..4], (length as u16).to_be_bytes());
         assert!(length <= 65_535);
@@ -542,7 +559,8 @@ fn packet_lengths_take_seven_bits_a_byte() {
         (1 << 28, &[0x81, 0x80, 0x80, 0x80, 0]),
         (u32::MAX as usize, &[0x8f, 0xff, 0xff, 0xff, 0x7f]),
     ] {
-        let mut series = Series::default();
+        let execution = Execution::unlimited();
+        let mut series = Series::new(&execution);
         series.push(&[9]).unwrap();
         series.push_packet_length(length).unwrap();
         assert_eq!(series.item(0), [9]);
@@ -569,8 +587,8 @@ fn segments(mut bytes: &[u8]) -> Vec<(u16, u8, &[u8])> {
 }
 
 /// A series holds items of these lengths, each filled with its number.
-fn series(lengths: &[usize]) -> Series {
-    let mut series = Series::default();
+fn series<'e>(execution: &'e Execution<'e>, lengths: &[usize]) -> Series<'e> {
+    let mut series = Series::new(execution);
     for (length, number) in lengths.iter().zip((0..=250_u8).cycle()) {
         series.push(&vec![number; *length]).unwrap();
     }
@@ -581,8 +599,9 @@ fn series(lengths: &[usize]) -> Series {
 #[test]
 fn series_fill_segments_with_whole_items() {
     let split = |lengths: &[usize]| {
-        let series = series(lengths);
-        let mut output = Vec::new();
+        let execution = Execution::unlimited();
+        let series = series(&execution, lengths);
+        let mut output = Store::new(&execution);
         series.put_packet_lengths(&mut output).unwrap();
         let segments = segments(&output);
         let mut content = Vec::new();
@@ -590,7 +609,7 @@ fn series_fill_segments_with_whole_items() {
             assert_eq!((*marker, *index), (0xff58, expected));
             content.extend_from_slice(bytes);
         }
-        assert_eq!(content, series.bytes);
+        assert_eq!(content, *series.bytes);
         segments
             .iter()
             .map(|(.., bytes)| bytes.len())
@@ -608,8 +627,9 @@ fn series_fill_segments_with_whole_items() {
 #[test]
 fn series_that_do_not_fit_are_refused() {
     let put = |lengths: &[usize]| {
-        let mut output = Vec::new();
-        series(lengths)
+        let execution = Execution::unlimited();
+        let mut output = Store::new(&execution);
+        series(&execution, lengths)
             .put_tile_part_packet_headers(&mut output)
             .map(|()| segments(&output).len())
     };
@@ -637,11 +657,12 @@ fn series_that_do_not_fit_are_refused() {
 #[test]
 fn main_packet_headers_keep_each_length_with_a_header() {
     let split = |tile_parts: &[&[usize]]| {
-        let mut packed = Series::default();
+        let execution = Execution::unlimited();
+        let mut packed = Series::new(&execution);
         for lengths in tile_parts {
-            packed.push_tile_part(&series(lengths)).unwrap();
+            packed.push_tile_part(&series(&execution, lengths)).unwrap();
         }
-        let mut output = Vec::new();
+        let mut output = Store::new(&execution);
         packed.put_main_packet_headers(&mut output).map(|()| {
             let mut starts = Vec::new();
             for (marker, _, bytes) in segments(&output) {
@@ -681,9 +702,10 @@ fn main_packet_headers_keep_each_length_with_a_header() {
 #[test]
 fn tile_part_lengths_take_the_smallest_fields() {
     let written = |tile_parts: &[(u16, u32)]| {
-        let mut output = Vec::new();
+        let execution = Execution::unlimited();
+        let mut output = Store::new(&execution);
         put_tile_part_lengths(&mut output, tile_parts).unwrap();
-        output
+        output.to_vec()
     };
     assert_eq!(
         written(&[(0, 14), (1, 65_535)]),

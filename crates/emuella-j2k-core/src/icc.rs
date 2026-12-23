@@ -32,17 +32,31 @@ impl Channel<'_> {
             Some(SampleEndian::Big) => sample
                 .iter()
                 .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte)),
-            _ => restricted_icc::native_unsigned(sample),
+            // `apply_icc_profile` admits no other order above one byte.
+            Some(SampleEndian::Little) | None => restricted_icc::native_unsigned(sample),
         };
         value as f64 / restricted_icc::maximum(self.format.bits_per_sample)
     }
 }
 
-/// The transform of `profile` for `intent`. A profile that cannot be used is
+/// How a caller asks for a profile's colours.
+#[derive(Clone, Copy)]
+pub(crate) struct Request {
+    pub(crate) intent: RenderingIntent,
+    pub(crate) black_point_compensation: bool,
+}
+
+/// The transform of `profile` for `request`. A profile that cannot be used is
 /// a colour-model refusal, as a restricted one is.
-pub(crate) fn transform(profile: &[u8], intent: RenderingIntent) -> Result<Transform<'_>> {
+pub(crate) fn transform(profile: &[u8], request: Request) -> Result<Transform<'_>> {
     Profile::parse(profile)
-        .and_then(|profile| profile.transform(intent))
+        .and_then(|profile| {
+            if request.black_point_compensation {
+                profile.transform_with_black_point_compensation(request.intent)
+            } else {
+                profile.transform(request.intent)
+            }
+        })
         .map_err(|error| match error {
             Error::OutOfMemory => sample_size_overflow(),
             _ => unsupported(UnsupportedFeature::ColorModel, alloc::format!("{error}")),
@@ -129,25 +143,77 @@ pub(crate) fn render(
 /// The result has three planes, R, G and B, on the grid of the components.
 /// Their precision is the greatest of the components' precisions and 8 bits,
 /// with little-endian storage above 8 bits. Colours outside sRGB are clipped.
+/// [`apply_icc_profile_with_black_point_compensation`] also adjusts the
+/// profile's black.
 ///
 /// # Errors
 /// - [`J2kError::InvalidParameter`] when the image's data and descriptions
-///   disagree, or it does not have one component for each channel.
+///   disagree, it does not have one component for each channel, or a sample
+///   format has a precision of zero bits, or more than one byte without a byte
+///   order.
 /// - [`J2kError::Unsupported`] for a profile that cannot be used, for signed
 ///   samples, which the ICC does not map, for samples above 32 bits, for
 ///   components on different grids, and for an image of more than `2^(32 - n)`
 ///   pixels with `n` channels, since each pixel can read `2^n` grid points of
 ///   a lookup table.
 pub fn apply_icc_profile(image: &Image, profile: &[u8], intent: RenderingIntent) -> Result<Image> {
+    let request = Request {
+        intent,
+        black_point_compensation: false,
+    };
+    convert(image, profile, request)
+}
+
+/// Convert decoded components to sRGB with an ICC profile, as
+/// [`apply_icc_profile`] does, with the black-point compensation of ISO
+/// 18619:2015.
+///
+/// The luminance of the darkest colour that the profile can give then becomes 0,
+/// white does not move, and the colours between are scaled in CIE XYZ before the
+/// conversion to sRGB. A darkest colour lighter than L\* 50 counts as one of L\*
+/// 50, so it stays above black, and one with a tint can keep a trace of it.
+///
+/// Any profile that [`apply_icc_profile`] uses may be given, also one that Part 1
+/// admits. To render a file so, set
+/// [`DecodeOptions::icc_black_point_compensation`].
+///
+/// # Errors
+/// - Those of [`apply_icc_profile`].
+/// - [`J2kError::Unsupported`] also for the ICC-absolute colorimetric intent,
+///   for a profile of data other than grey, RGB, CMYK and L\*a\*b\*, and for a
+///   CMYK profile whose transforms to CMYK lack a usable one for the
+///   perceptual intent, from which its black is found.
+pub fn apply_icc_profile_with_black_point_compensation(
+    image: &Image,
+    profile: &[u8],
+    intent: RenderingIntent,
+) -> Result<Image> {
+    let request = Request {
+        intent,
+        black_point_compensation: true,
+    };
+    convert(image, profile, request)
+}
+
+fn convert(image: &Image, profile: &[u8], request: Request) -> Result<Image> {
     let invalid = |message| J2kError::InvalidParameter {
         parameter: "image",
         message,
     };
-    let transform = transform(profile, intent)?;
+    let transform = transform(profile, request)?;
     let components = &image.component_info;
     if components.len() != transform.inputs() {
         return Err(invalid(
             "the image must have one component for each channel of the ICC profile",
+        ));
+    }
+    let formats = || components.iter().map(|component| component.sample_format);
+    if formats().any(|format| format.bits_per_sample == 0) {
+        return Err(invalid("the image's samples have a precision of zero bits"));
+    }
+    if formats().any(|format| format.bytes_per_sample() > 1 && format.byte_order.is_none()) {
+        return Err(invalid(
+            "the image's samples have more than one byte and no byte order",
         ));
     }
     let first = &components[0];
@@ -167,7 +233,6 @@ pub fn apply_icc_profile(image: &Image, profile: &[u8], intent: RenderingIntent)
             "ICC conversion needs every component on one sample grid",
         ));
     }
-    let formats = || components.iter().map(|component| component.sample_format);
     if formats().any(|format| format.signed) {
         return Err(unsupported(
             UnsupportedFeature::ColorModel,

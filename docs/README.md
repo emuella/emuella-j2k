@@ -22,14 +22,41 @@ requests remain bounded while the project prepares its first release.
   and its domain adapter, and records the retired bounded routes.
 - [General Part 1 decode](general-part1-decode.md) records the design, limits
   and staging of the construct-based decode path that serves every decode.
-- [Part 2 signalling](part2-signalling.md) describes what inspection reports of
-  ISO/IEC 15444-2 extensions, how decoding refuses them, and the readings chosen
-  where the text is unclear.
+- [Part 2 signalling](part2-signalling.md) lists the ISO/IEC 15444-2 extensions that
+  are decoded and those that are refused, what inspection reports of them, and
+  the readings chosen where the text is unclear.
 - [Part 2 component transforms](part2-component-transforms.md) describes the
   transforms between components that are decoded, their limits, the
   readings chosen and the evidence.
-- [General encoding](general-encode.md) records the design, limits and staging
-  of the construct-based encoder, which the facade does not offer yet.
+- [Part 2 point transforms](part2-point-transforms.md) does the same for the
+  non-linear curves applied to each decoded sample.
+- [Part 2 DC offsets, deadzone adjustments and precinct
+  lengths](part2-offsets-and-deadzones.md) does the same for those three.
+- [Part 2 trellis coded quantisation](part2-trellis-quantisation.md) does the
+  same for the full and approximate reconstruction of trellis coded indices.
+- [Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md) does the
+  same for the splits that DFS and ADS marker segments describe.
+- [Part 2 symmetric kernels](part2-symmetric-kernels.md) does the same for the
+  wavelet kernels that ATK marker segments describe.
+- [Part 2 precinct-dependent quantisation](part2-precinct-quantisation.md) does
+  the same for QPD and QPC marker segments and the wide SOT.
+- [Part 2 bypass start](part2-block-coder.md) does the same for the bit-plane at
+  which the arithmetic coding bypass starts.
+- [Part 2 visual masking](part2-visual-masking.md) does the same for the
+  expansion of coefficients by their neighbourhood.
+- [General encoding](general-encode.md) records the design, public API, limits
+  and staging of the construct-based encoder.
+- [Writing JP2 and JPH files](file-writing.md) describes the boxes written round
+  a codestream, the colour, ICC profiles, palettes, channels and metadata
+  admitted, and what is refused.
+- [Motion JPEG 2000](motion-jpeg-2000.md) describes how the pictures of MJ2
+  files are decoded and their times found, and how such files are written. It
+  lists every box that is read or written, the readings chosen between two
+  editions of the text, and what is refused.
+- [JPX files](jpx.md) lists every box that the reader of JPX files uses, how a
+  caller takes one codestream to decode, renders one compositing layer or plays
+  the pictures that the layers make together, the rules that a file may break and
+  still be described, and what is refused.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.
@@ -38,9 +65,11 @@ requests remain bounded while the project prepares its first release.
   [rate control](encoder-rate-control-calibration.md) and
   [lossy HTJ2K](ht-lossy-public-api.md) contain encoder limits and evidence.
 - [C ABI safety contract](c-abi-safety-contract.md) covers the experimental
-  native interface.
-- [Python binding](python-binding.md) covers the experimental in-memory
-  inspection and decode to numpy arrays, and its typed exceptions.
+  native interface, for decoding and encoding.
+- [Python binding](python-binding.md) covers the experimental
+  inspection, decode to numpy arrays from memory or as needed from a path or
+  file object, metadata reading and encode from arrays, and its typed
+  exceptions.
 
 ## Integrate or contribute
 

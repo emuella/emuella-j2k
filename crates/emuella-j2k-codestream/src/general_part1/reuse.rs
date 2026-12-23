@@ -41,10 +41,14 @@ pub(super) struct TilePlan {
     /// Whether component 0 of the tile uses the component transform.
     pub(super) component_transform: Option<bool>,
     pub(super) styles: Vec<CodingStyleMarker>,
+    pub(super) kernels: Vec<Option<Arc<Kernel>>>,
     pub(super) shifts: Vec<Option<u8>>,
     pub(super) topologies: Vec<Part1PrecinctTopology>,
     pub(super) contributions: Vec<PacketCodeBlockContribution>,
     pub(super) undecided_mixed: Vec<usize>,
+    pub(super) quantisers: Vec<(PacketCodeBlockKey, Quantiser)>,
+    /// The bit-plane that starts the arithmetic coding bypass.
+    pub(super) bypass_bitplane: u8,
 }
 
 fn capacity_bytes<T>(values: &Vec<T>) -> u64 {
@@ -72,20 +76,36 @@ impl TilePlan {
                     .saturating_add(sets)
             },
         );
-        let topologies = self
-            .topologies
-            .iter()
-            .fold(capacity_bytes(&self.topologies), |bytes, topology| {
-                bytes.saturating_add(capacity_bytes(&topology.resolutions))
-            });
+        let topologies =
+            self.topologies
+                .iter()
+                .fold(capacity_bytes(&self.topologies), |bytes, topology| {
+                    bytes
+                        .saturating_add(capacity_bytes(&topology.resolutions))
+                        .saturating_add(topology.decomposition.as_ref().map_or(
+                            0,
+                            |decomposition| {
+                                u64::try_from(decomposition.retained_bytes()).unwrap_or(u64::MAX)
+                            },
+                        ))
+                });
+        let kernels =
+            self.kernels
+                .iter()
+                .flatten()
+                .fold(capacity_bytes(&self.kernels), |bytes, kernel| {
+                    bytes.saturating_add(u64::try_from(kernel.retained_bytes()).unwrap_or(u64::MAX))
+                });
         u64::try_from(size_of::<Self>())
             .unwrap_or(u64::MAX)
             .saturating_add(capacity_bytes(&key.decode_set))
             .saturating_add(capacity_bytes(&self.styles))
+            .saturating_add(kernels)
             .saturating_add(capacity_bytes(&self.shifts))
             .saturating_add(topologies)
             .saturating_add(contributions)
             .saturating_add(capacity_bytes(&self.undecided_mixed))
+            .saturating_add(capacity_bytes(&self.quantisers))
     }
 }
 

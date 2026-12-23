@@ -10,7 +10,8 @@ use crate::header::{ColourSpace, D50, DeviceClass, Header, Pcs};
 /// Values are relative to the PCS white point: XYZ of 0.9642, 1.0 and 0.8249,
 /// or L\*a\*b\* of 100, 0 and 0 (ICC.1:2010 Table 14). The exception is the
 /// ICC-absolute colorimetric intent of a [`Transform`], which states the scale
-/// of its XYZ. Values are not clipped or rounded to a PCS encoding.
+/// of its XYZ. Black-point compensation keeps this white point. Values are not
+/// clipped or rounded to a PCS encoding.
 ///
 /// [`Transform`]: crate::Transform
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,6 +84,17 @@ impl MatrixModel {
             return Err(unsupported(
                 UnsupportedFeature::Model,
                 "the matrix model needs a profile of three-component data",
+            ));
+        }
+        // ICC.1:2001-04 6.3.1.2 (PDF page 29) offers the model for any
+        // three-component input, but 6.3.2.2 (PDF page 32) for RGB displays.
+        if header.is_version_2()
+            && header.class == DeviceClass::Display
+            && header.colour_space != ColourSpace::Rgb
+        {
+            return Err(unsupported(
+                UnsupportedFeature::Model,
+                "the matrix model needs RGB data in a version 2 display profile",
             ));
         }
         if header.pcs != Pcs::Xyz {

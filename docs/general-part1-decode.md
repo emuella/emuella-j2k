@@ -189,20 +189,20 @@ transform. The current envelope is:
 
 | Construct | Admitted now |
 |---|---|
-| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36), with any code-block population and the classic, HT or mixed styles it permits ([HTMIX decoding](htmix-decoding.md)); a codestream whose only Part 2 extension is the array-based component transform ([Part 2 component transforms](part2-component-transforms.md)); one that uses another Part 2 extension refused by the extension's name ([Part 2 signalling](part2-signalling.md)); one that only declares Part 2 capabilities in SIZ refused likewise, unless it otherwise matches an algorithmic baseline profile |
+| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36), with any code-block population and the classic, HT or mixed styles it permits ([HTMIX decoding](htmix-decoding.md)); a codestream whose only Part 2 extensions are the [component transforms](part2-component-transforms.md), the [point transforms](part2-point-transforms.md), [variable DC offsets, variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md), [trellis coded quantisation](part2-trellis-quantisation.md), [arbitrary decomposition](part2-arbitrary-decomposition.md), [symmetric kernels](part2-symmetric-kernels.md), [precinct-dependent quantisation](part2-precinct-quantisation.md), the [early bypass](part2-block-coder.md), and [visual masking](part2-visual-masking.md); one that uses another Part 2 extension refused by the extension's name ([Part 2 signalling](part2-signalling.md)); one that only declares Part 2 capabilities in SIZ refused likewise, unless it otherwise matches an algorithmic baseline profile |
 | Tiling | Any tile grid at any image and tile origin; any number of tile-parts per tile in TPsot order, interleaved between tiles, with TNsot exact or zero (A.4.2, pages 39–40) |
 | Components | Any count, any sampling separation, signed or unsigned, 1 to 32 bits (SIZ allows up to 38, A.5.1, page 47), with precision and signedness that may differ between components; a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
-| Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count |
-| Component transform | None, or the transform that matches the wavelet (RCT with 5-3, ICT with 9-7) on components 0 to 2, which must then share one wavelet; a transform that a classic codestream flags for its one component is ignored |
+| Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count, or the [kernels](part2-symmetric-kernels.md) of a Part 2 codestream |
+| Component transform | None, or the transform that matches the wavelet (RCT with 5-3 or a reversible kernel, ICT with 9-7 or an irreversible one) on components 0 to 2, which must then share one wavelet; a transform that a classic codestream flags for its one component is ignored |
 | Coding style | Main- and tile-header COD and COC with the A.6 precedence; tiles and the components of one tile may differ in decomposition levels, code-block size and style, wavelet transform and precincts |
-| Quantisation | Main- and tile-header QCD and QCC with the A.6 precedence; none with 5-3, scalar derived or expounded with 9-7, checked per tile-component |
+| Quantisation | Main- and tile-header QCD and QCC with the A.6 precedence, and [QPD and QPC](part2-precinct-quantisation.md) of Part 2; none with 5-3, scalar derived or expounded with 9-7, checked per tile-component |
 | Region of interest | Maxshift RGN (Srgn 0) in the main header and the first tile-part header of a tile, at most one per component in each header; a tile RGN overrides the main one for its component (A.6.3, pages 51–52) |
 | Progression | Any order per tile, with main-header POC and tile-header POC segments spread over tile-parts; RPCL and PCRL only over components whose sampling separations are powers of two (B.12.1.3 and B.12.1.4, page 97) |
 | Packet headers | In the bit stream, or packed in PPM or PPT segments (A.7.4 and A.7.5, pages 59–60) |
 | Precincts | Default or explicit |
 | Layers | Any count of at least one |
 | Packet markers | SOP and EPH; PLM and PLT lengths; TLM |
-| Code-block style | Every Part 1 style bit in Part 1 codestreams; in HTJ2K, HT code-blocks with or without the vertically causal context (ISO/IEC 15444-15 A.4, Table A.3, PDF page 37) |
+| Code-block style | Every Part 1 style bit in Part 1 codestreams, with the [early bypass](part2-block-coder.md) of Part 2; in HTJ2K, HT code-blocks with or without the vertically causal context (ISO/IEC 15444-15 A.4, Table A.3, PDF page 37) |
 
 Refusals are typed. In HTJ2K, a coding style that lets a code-block be
 classic or HT returns `Unsupported` (`HtBlockDecode`), and one that sets a
@@ -241,12 +241,15 @@ decodes packet headers with tag trees, Lblock state and SOP/EPH framing
 packet headers inline, from the PPM collection of the tile-part, or from the
 PPT collection of the tile, which may sit in an earlier tile-part than the
 packets it describes (A.7.4 and A.7.5, pages 59–60) or in one of several last
-tile-parts without data, and counts SOP sequence numbers per tile across its
-tile-parts (A.8.1, pages 60–61). For the general path the
-walker takes each tile's component styles, quantisation and Maxshift values
-from the resolved effective header state. Each component contributes packets
-only at the resolutions its own decomposition levels define, and the
-position-driven orders test precinct positions with each component's own
+tile-parts without data. A packet without data past the last body of its tile
+may be in any tile-part from there on that has or follows both its header and
+the POC that schedules it (A.6.6, page 54), so a POC of a later tile-part
+without data applies to headers in an earlier one. The walker counts SOP
+sequence numbers per tile across its tile-parts (A.8.1, pages 60–61). For the
+general path the walker takes each tile's component styles, quantisation and
+Maxshift values from the resolved effective header state. Each component
+contributes packets only at the resolutions its own decomposition levels define,
+and the position-driven orders test precinct positions with each component's own
 levels (B.12.1, pages 96–98). A Maxshift value adds its shift to the
 magnitude bit-planes of every sub-band of its tile-component (H.1, page 156,
 with equation E-2).
@@ -443,7 +446,40 @@ naming `plane.sample_format` when a selected component differs.
   millions of samples long.
 - The packets of a tile are parsed whole, whatever the window, with state for
   each code-block of every component, as the retired prepared engine did. A
-  sub-band is bounded to 1 Mi code-blocks and a tile to 4 Mi packets.
+  sub-band is bounded to 1 Mi code-blocks and a tile to 4 Mi packets. The
+  packet state of a tile, over all of its components, is bounded besides to
+  2 GiB. Its bytes, those of every sub-band, precinct, tag tree and
+  code-block and of the packet schedule, are worked out from the headers with
+  the allocator's own overhead, and a tile above the bound is refused before
+  any state of its precincts and code-blocks is allocated. The sub-bands of an
+  [arbitrary decomposition](part2-arbitrary-decomposition.md#bounds) are listed
+  first, within the bound of 32 Mi on those that the headers count. A tile of 256 Mi samples, in components of at least
+  4096 samples a side with five decomposition levels, takes about 3 MiB of it
+  in 64 by 64 code-blocks, about 0.7 GiB in 4 by 4 code-blocks, and at most
+  1.9 GiB in square code-blocks of any size where its precincts are at least
+  16 samples a side in every resolution. The same samples in many small or
+  thin components take more, since each component has sub-bands and precincts
+  of its own, and such a tile may be refused.
+- The tiles decoded at once hold no more packet state together than the 2 GiB
+  of one tile, on any number of threads. Fewer tiles decode at once where
+  their number times the packet state of the largest would exceed it. Beside
+  the coefficient planes and the packet state, a decode holds its output, the
+  scratch described here and what grows with the codestream, such as its
+  parsed headers and the code-block contributions that its packets hold.
+- `inspect`, and a decode before it reads its request, walk the packets of an
+  HTJ2K codestream to refuse one that contradicts its Ccap^15. That walk sets
+  up at most 192 MiB of packet state, and 64 bytes more for each byte of the
+  codestream, over all tiles. It ends before the tile that would exceed this,
+  which takes headers that declare far more code-blocks than the codestream
+  has bytes. The decode of a tile checks that tile's own packets for the same
+  contradiction, and is the only check of a codestream that signals an
+  extension of ISO/IEC 15444-2, which is inspected and opened without the
+  walk. The walk that classifies a codestream as one of the HTJ2K
+  lossless profile has the same budget of its own. A codestream that exceeds
+  it is outside that profile, which decides only whether one tile above
+  64 Mi samples in a component decodes whole, whether
+  `decode_htj2k_with_workspace` declines the input, and the detail of a
+  refusal.
 - Admission is bounded to 4 Mi tile-components, counting those with no
   samples, which the sample bounds do not reach. Where a codestream uses the
   component transforms of ISO/IEC 15444-2, the components that its CBD marker
@@ -564,14 +600,16 @@ naming `plane.sample_format` when a selected component differs.
   holds one needed tile's working set at a time and no two hold the same
   tile, so the working sets held at once never exceed the sum over the
   needed tiles that the aggregate bound above already limits for every
-  request. Threads add only each tile worker's packet scope, code-block
+  request. The state of their packets is held to the bound of one tile, as
+  above. A decode of tiles below these bounds holds more on more threads: the
+  planes and packet state of each tile decoded at once. Beyond them threads
+  add only each tile worker's packet scope, code-block
   scratch and the storage of at most one windowed synthesis, bounded as
   above. A thread sharing a tile's code-blocks adds one code-block's decode
   workspace, the scratch one code-block already needs on one thread. A
   thread sharing a synthesis level adds two lines of scratch, and the level
   holds one reference per row for each column group, at least 64 samples
-  wide, so at most one sixteenth of the level's bytes. No separate threaded
-  memory bound is needed.
+  wide, so at most one sixteenth of the level's bytes.
 - A packet may include coding passes whose bytes all arrive in later packets
   (ISO/IEC 15444-1:2024 B.10.7, PDF page 93), so a quality-layer limit can
   leave a classic code-block with included passes but no codeword bytes. Such
@@ -684,8 +722,8 @@ open with zero-length contributions, and must reconstruct the encoder's
 original samples in the same way, exactly only when reversible, under every
 progression order and layer limit ([HTMIX decoding](htmix-decoding.md)).
 Refusal tests cover styles a population does not permit, reserved style bits in
-mixed tile-components, CAP markers that also declare Part 2, HT or mixed style
-bits in a Part 1 codestream, sub-bands beyond the store, and damaged HT
+mixed tile-components, CAP markers that also declare Part 2 without a use of
+it, HT or mixed style bits in a Part 1 codestream, sub-bands beyond the store, and damaged HT
 segments, including a MagSgn prefix that ends in `0xFF`. Core tests check that
 every input of the retired native HT routes keeps its output on this path and
 that the neighbours those routes declined either decode through this path,
@@ -706,7 +744,7 @@ byte of three small codestreams is damaged in turn without a panic, and a
 decode that then succeeds keeps the codestream's geometry. A test checks the
 one-pass per-tile resolution against the per-component A.6 search, and the
 `general_part1_decode` fuzz target drives admission and decode with
-arbitrary input. Core tests count admissions to confirm that decode and
+arbitrary input, and decodes Part 2 codestreams through the facade. Core tests count admissions to confirm that decode and
 `decode_shape` admit a codestream once, check that a selected transformed
 component equals the same component of a full decode, and confirm that
 caller-owned output of components of mixed format is refused without

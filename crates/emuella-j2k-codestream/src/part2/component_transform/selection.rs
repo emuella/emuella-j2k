@@ -145,8 +145,8 @@ pub(super) enum Steps {
     Implied,
     /// Those of a [`super::Lifting`].
     Lifting(Vec<u16>),
-    /// The ranks of a [`super::Wavelet`].
-    Wavelet(Vec<u8>),
+    /// Those of a [`super::Wavelet`].
+    Wavelet(super::wavelet::Ranks),
 }
 
 /// The items of `items`, which are in order of their sampling, that belong to

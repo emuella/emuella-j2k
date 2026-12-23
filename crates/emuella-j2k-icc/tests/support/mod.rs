@@ -67,9 +67,9 @@ pub fn profile(
 const IDENTITY: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 
 /// The first 48 bytes of a lut8Type or lut16Type element.
-fn multi_function(signature: &[u8; 4], inputs: usize, size: u8) -> Vec<u8> {
+fn multi_function(signature: &[u8; 4], inputs: usize, outputs: usize, size: u8) -> Vec<u8> {
     let mut element = signature.to_vec();
-    element.extend([0, 0, 0, 0, inputs as u8, 3, size, 0]);
+    element.extend([0, 0, 0, 0, inputs as u8, outputs as u8, size, 0]);
     element.extend(IDENTITY.iter().flat_map(|entry| fixed(*entry)));
     element
 }
@@ -78,8 +78,13 @@ pub fn words(values: &[u16]) -> impl Iterator<Item = u8> {
     values.iter().flat_map(|value| value.to_be_bytes())
 }
 
-pub fn lut16(size: u8, input: &[&[u16]], grid: &[u16], output: [&[u16]; 3]) -> Vec<u8> {
-    let mut element = multi_function(b"mft2", input.len(), size);
+pub fn lut16<const N: usize>(
+    size: u8,
+    input: &[&[u16]],
+    grid: &[u16],
+    output: [&[u16]; N],
+) -> Vec<u8> {
+    let mut element = multi_function(b"mft2", input.len(), N, size);
     element.extend(words(&[input[0].len() as u16, output[0].len() as u16]));
     for table in input {
         element.extend(words(table));
@@ -91,15 +96,20 @@ pub fn lut16(size: u8, input: &[&[u16]], grid: &[u16], output: [&[u16]; 3]) -> V
     element
 }
 
-pub fn lut8(size: u8, input: &[[u8; 256]], grid: &[u8], output: [[u8; 256]; 3]) -> Vec<u8> {
-    let mut element = multi_function(b"mft1", input.len(), size);
+pub fn lut8<const N: usize>(
+    size: u8,
+    input: &[[u8; 256]],
+    grid: &[u8],
+    output: [[u8; 256]; N],
+) -> Vec<u8> {
+    let mut element = multi_function(b"mft1", input.len(), N, size);
     element.extend(input.concat());
     element.extend(grid);
     element.extend(output.concat());
     element
 }
 
-/// The parts of a lutAToBType element, already encoded.
+/// The parts of a lutAToBType or lutBToAType element, already encoded.
 #[derive(Clone, Default)]
 pub struct Parts {
     pub b: Vec<Vec<u8>>,
@@ -110,7 +120,15 @@ pub struct Parts {
 }
 
 impl Parts {
-    /// The element, with an offset of zero for each empty part.
+    /// The parts as a lutBToAType element of four outputs.
+    pub fn to_cmyk(&self) -> Vec<u8> {
+        let mut element = self.element(3);
+        element[..4].copy_from_slice(b"mBA ");
+        element[9] = 4;
+        element
+    }
+
+    /// The lutAToBType element, with an offset of zero for each empty part.
     pub fn element(&self, inputs: usize) -> Vec<u8> {
         let mut element = b"mAB \0\0\0\0".to_vec();
         element.extend([inputs as u8, 3, 0, 0]);

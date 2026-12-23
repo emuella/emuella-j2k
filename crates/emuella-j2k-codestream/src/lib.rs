@@ -14,6 +14,7 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 use core::mem::size_of;
@@ -40,6 +41,7 @@ mod ht_lossy_calibration;
 pub mod ht_lossy_test_support;
 #[cfg(all(test, feature = "std"))]
 mod ht_quality_calibration;
+mod packet_state;
 pub mod part2;
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
@@ -99,6 +101,11 @@ pub use ht_tile_window::encode_htj2k_tile_window_test_fixture;
 pub mod source;
 
 use geometry::{ReferenceGridRect, TileReferenceRect};
+use part2::block_coder::{self, BypassStarts, PART1_BYPASS_BITPLANE};
+use part2::decomposition::{self, Decomposition, Decompositions, Path, TileDecompositions};
+use part2::kernel::{self, Kernels};
+use part2::precinct_quantiser::PrecinctQuantisers;
+use part2::quantiser::Quantiser;
 
 /// Rayon worker count for feature-gated parallel codec paths, when enabled.
 #[cfg(feature = "parallel")]
@@ -624,6 +631,18 @@ pub struct TilePartState {
 /// boundaries until the shared packet pipeline consumes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EffectiveHeaderState {
+    /// The arbitrary decompositions of ISO/IEC 15444-2, when any coding style
+    /// names one.
+    decompositions: Option<Decompositions>,
+    /// The wavelet kernels of ISO/IEC 15444-2, when any coding style names
+    /// one.
+    kernels: Option<Kernels>,
+    /// Where the arithmetic coding bypass starts, when a coding style of
+    /// ISO/IEC 15444-2 moves it.
+    bypass_starts: Option<BypassStarts>,
+    /// The precinct-dependent quantisation of ISO/IEC 15444-2, when a header
+    /// holds any.
+    precinct_quantisers: Option<PrecinctQuantisers>,
     main: MainHeaderState,
     tiles: BTreeMap<u16, TileHeaderState>,
     tile_parts: Vec<EffectiveTilePartState>,
@@ -659,6 +678,22 @@ struct QuantizationDeclaration {
     marker: Marker,
     marker_offset: usize,
     quantization: ComponentQuantization,
+    /// The main header gives more steps than its own coding styles have
+    /// sub-bands, for a tile whose arbitrary decomposition has as many.
+    serves_tiles: bool,
+}
+
+/// The sub-bands that a quantization declaration has steps for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeclaredSubbands {
+    /// As many as Part 1 expects.
+    Part1,
+    /// A main header whose codestream has arbitrary decompositions. Only a
+    /// tile-part header can name an ADS marker segment, so the tile-component
+    /// with the most sub-bands can be one that the main header does not know.
+    DecomposedMain,
+    /// A tile-part header of such a codestream.
+    DecomposedTile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1636,7 +1671,7 @@ impl From<transform::TransformError> for CodestreamError {
 
 /// Parse marker-level codestream metadata from a byte slice.
 pub fn parse(input: &[u8]) -> Result<Codestream> {
-    let (codestream, work) = parse_with_selected_region(input, None)?;
+    let (codestream, work) = parse_with_work(input)?;
     validate_packet_organisation_markers(input, &codestream, &work.tile_part_order)?;
     Ok(codestream)
 }
@@ -2083,7 +2118,7 @@ fn scan_part1_source_headers_with_limits(
                 let parsed = parse_siz(segment, marker_offset)?;
                 if parsed.capabilities & part2::PART2_RSIZ_BIT != 0 {
                     if general {
-                        part2 = part2::admit_component_transforms(source, limits)?;
+                        part2 = part2::admit_decoded(source, limits)?;
                     } else {
                         part2::refuse_used_extensions(source, limits)?;
                     }
@@ -2196,10 +2231,12 @@ fn scan_part1_source_headers_with_limits(
             break;
         }
 
-        let mut sot_bytes = [0_u8; 12];
-        source.read_exact_at(next_source_offset, &mut sot_bytes)?;
+        let mut sot_bytes = [0_u8; 14];
+        let sot_len = sot_payload_len(&siz) + 4;
+        let sot_bytes = &mut sot_bytes[..sot_len];
+        source.read_exact_at(next_source_offset, sot_bytes)?;
         if Marker::from_code(u16::from_be_bytes([sot_bytes[0], sot_bytes[1]])) != Marker::Sot
-            || u16::from_be_bytes([sot_bytes[2], sot_bytes[3]]) != 10
+            || usize::from(u16::from_be_bytes([sot_bytes[2], sot_bytes[3]])) != sot_len - 2
         {
             return Err(invalid(
                 usize::try_from(next_source_offset).ok(),
@@ -2274,7 +2311,7 @@ fn scan_part1_source_headers_with_limits(
             let (selected_tile, span) = scan_selected_source_tile_part_header(
                 source,
                 next_source_offset,
-                &sot_bytes,
+                sot_bytes,
                 psot,
                 selected,
                 &mut marker_bytes,
@@ -2303,7 +2340,7 @@ fn scan_part1_source_headers_with_limits(
                 && source_marker(
                     source,
                     next_source_offset
-                        .checked_add(12)
+                        .checked_add(sot_len as u64)
                         .ok_or(CodestreamError::SizeOverflow)?,
                 )? != Marker::Sod
             {
@@ -2314,8 +2351,9 @@ fn scan_part1_source_headers_with_limits(
                     "non-zero-origin source decode requires an exact SOT/SOD header for every unselected tile-part",
                 ));
             }
-            let inspected_header_bytes = if strict_native_origin { 14 } else { 12 };
-            let unread = psot.saturating_sub(inspected_header_bytes);
+            // The strict route also reads the SOD marker.
+            let inspected_header_bytes = sot_len + if strict_native_origin { 2 } else { 0 };
+            let unread = psot.saturating_sub(inspected_header_bytes as u64);
             source.record_bytes_not_read(unread, 0);
             if declared.is_some() {
                 work.tile_parts_skipped_via_tlm = work.tile_parts_skipped_via_tlm.saturating_add(1);
@@ -2394,13 +2432,21 @@ fn scan_part1_source_headers_with_limits(
         capability.as_ref(),
         &header_state,
     )?;
-    let component_coding_styles = parse_main_component_coding_styles(
-        &marker_bytes,
-        &siz,
-        coding_style,
-        &markers,
-        main_header_end,
-    )?;
+    let component_coding_styles =
+        if header_state.decompositions.is_some() || header_state.kernels.is_some() {
+            // The level counts of these styles are those of their structures, and
+            // their transforms those that their kernels stand for.
+            coding_style = Some(header_state.main.cod);
+            header_state.main.coc.clone()
+        } else {
+            parse_main_component_coding_styles(
+                &marker_bytes,
+                &siz,
+                coding_style,
+                &markers,
+                main_header_end,
+            )?
+        };
     let progression = ProgressionState {
         order: coding_style.map(|style| style.progression_order),
         layers: coding_style.map(|style| style.layers),
@@ -2449,7 +2495,7 @@ fn scan_part1_source_headers_with_limits(
 fn scan_selected_source_tile_part_header(
     source: &dyn source::CodestreamSource,
     sot_source_offset: u64,
-    sot: &[u8; 12],
+    sot: &[u8],
     tile_part_len: u64,
     packet_lengths: bool,
     marker_bytes: &mut Vec<u8>,
@@ -2590,10 +2636,7 @@ fn scan_selected_source_tile_part_header(
     }
 }
 
-fn parse_with_selected_region(
-    input: &[u8],
-    selected_region: Option<TileRegionRequest>,
-) -> Result<(Codestream, TilePartParseWork)> {
+fn parse_with_work(input: &[u8]) -> Result<(Codestream, TilePartParseWork)> {
     if input.is_empty() {
         return Err(CodestreamError::TruncatedInput {
             offset: 0,
@@ -2621,8 +2664,6 @@ fn parse_with_selected_region(
     let mut markers = Vec::new();
     let mut tiles = Vec::new();
     let mut saw_payload_boundary = false;
-    let mut tile_part_lengths_override = None;
-    let mut parse_work = TilePartParseWork::default();
 
     while offset < input.len() {
         let marker_offset = offset;
@@ -2655,19 +2696,6 @@ fn parse_with_selected_region(
         let data_len = segment_len - 2;
         require(input, data_offset, data_len)?;
         let segment = checked_slice(input, data_offset, data_len)?;
-        if marker == Marker::Sot
-            && tiles.is_empty()
-            && let (Some(region), Some(siz)) = (selected_region, siz.as_ref())
-            && let Some(indexed) =
-                parse_selected_tile_parts_from_tlm(input, siz, &markers, marker_offset, region)?
-        {
-            markers.extend(indexed.markers);
-            tiles = indexed.tiles;
-            tile_part_lengths_override = Some(indexed.tile_part_lengths);
-            parse_work = indexed.work;
-            saw_payload_boundary = true;
-            break;
-        }
         markers.push(MarkerSegment {
             marker,
             offset: marker_offset,
@@ -2709,6 +2737,11 @@ fn parse_with_selected_region(
             )?,
             Marker::Sot => {
                 let mut tile = parse_sot(segment, marker_offset)?;
+                // An extended SOT is a use of Part 2, which this parse refused
+                // with SIZ where Rsiz declares it.
+                if segment.len() != 8 {
+                    return Err(sot_length_error(marker_offset));
+                }
                 offset = data_offset
                     .checked_add(data_len)
                     .ok_or(CodestreamError::SizeOverflow)?;
@@ -2741,22 +2774,19 @@ fn parse_with_selected_region(
         message: "codestream main header must contain SIZ marker",
     })?;
     validate_siz(&siz)?;
-    let selected_via_tlm = tile_part_lengths_override.is_some();
-    let tile_part_lengths = match tile_part_lengths_override {
-        Some(table) => Some(table),
-        None => parse_tile_part_length_table(input, &siz, &markers, &tiles)?,
-    };
-    if !selected_via_tlm {
-        validate_indexed_tile_part_sequence(&siz, &tiles)?;
-        parse_work.tile_part_order = tiles
+    let tile_part_lengths = parse_tile_part_length_table(input, &siz, &markers, &tiles)?;
+    validate_indexed_tile_part_sequence(&siz, &tiles)?;
+    let work = TilePartParseWork {
+        tile_part_order: tiles
             .iter()
             .map(|tile| TilePartOrderEntry {
                 tile_index: tile.tile_index,
                 tile_part_index: tile.tile_part_index,
                 payload_len: tile.payload_len,
             })
-            .collect();
-    }
+            .collect(),
+        ..TilePartParseWork::default()
+    };
     let main_header_end = markers
         .iter()
         .find(|segment| segment.marker == Marker::Sot)
@@ -2811,175 +2841,8 @@ fn parse_with_selected_region(
             tiles,
             progression,
         },
-        parse_work,
-    ))
-}
-
-struct SelectedTilePartParse {
-    markers: Vec<MarkerSegment>,
-    tiles: Vec<TilePartState>,
-    tile_part_lengths: TilePartLengthTable,
-    work: TilePartParseWork,
-}
-
-fn parse_selected_tile_parts_from_tlm(
-    input: &[u8],
-    siz: &SizMarker,
-    main_header_markers: &[MarkerSegment],
-    first_sot_offset: usize,
-    selected_region: TileRegionRequest,
-) -> Result<Option<SelectedTilePartParse>> {
-    let Some(declared) =
-        parse_declared_tile_part_lengths(input, siz, main_header_markers, first_sot_offset)?
-    else {
-        return Ok(None);
-    };
-    // Enumerate the grid first: it rejects grids beyond the 16-bit tile index
-    // before the selection table is sized from SIZ.
-    let tile_rects = tile_rects_for_siz(siz)?;
-    let tile_count = siz
-        .tile_count_x()?
-        .checked_mul(siz.tile_count_y()?)
-        .ok_or(CodestreamError::SizeOverflow)?;
-    let mut selected_tiles = alloc::vec![false; usize::try_from(tile_count)
-        .map_err(|_| CodestreamError::SizeOverflow)?];
-    let mut selected_tile_count = 0_usize;
-    for tile in tile_rects {
-        if tile_intersects_region(tile, selected_region) {
-            let selected = selected_tiles
-                .get_mut(usize::from(tile.tile_index))
-                .ok_or(CodestreamError::SizeOverflow)?;
-            selected_tile_count += usize::from(!*selected);
-            *selected = true;
-        }
-    }
-    if selected_tile_count == 0 {
-        return Ok(None);
-    }
-
-    let mut offset = first_sot_offset;
-    let mut entries = Vec::with_capacity(declared.len());
-    let mut markers = Vec::new();
-    let mut tiles = Vec::new();
-    let mut observed_sots = Vec::with_capacity(declared.len());
-    let mut work = TilePartParseWork::default();
-    for declared in &declared {
-        if read_marker(input, offset)? != Marker::Sot {
-            return Err(invalid(
-                Some(declared.marker_offset),
-                Some(Marker::Tlm),
-                "TLM tile-part offset does not point to SOT",
-            ));
-        }
-        let segment_len = usize::from(read_u16(input, offset + 2)?);
-        if segment_len != 10 {
-            return Err(invalid(
-                Some(offset),
-                Some(Marker::Sot),
-                "SOT marker segment length must be ten bytes",
-            ));
-        }
-        let data_offset = offset.checked_add(4).ok_or(CodestreamError::SizeOverflow)?;
-        let segment = checked_slice(input, data_offset, 8)?;
-        let mut tile = parse_sot(segment, offset)?;
-        if tile.tile_index != declared.tile_index {
-            return Err(invalid(
-                Some(declared.marker_offset),
-                Some(Marker::Tlm),
-                "TLM tile index disagrees with SOT Isot",
-            ));
-        }
-        let Some(psot) = tile.tile_part_length else {
-            return Ok(None);
-        };
-        if psot != declared.tile_part_length {
-            return Err(invalid(
-                Some(declared.marker_offset),
-                Some(Marker::Tlm),
-                "TLM tile-part length disagrees with SOT Psot",
-            ));
-        }
-        let tile_part_len = usize::try_from(psot).map_err(|_| CodestreamError::SizeOverflow)?;
-        require(input, offset, tile_part_len)?;
-        observed_sots.push(tile);
-        entries.push(TilePartLengthEntry {
-            tile_index: declared.tile_index,
-            tile_part_length: declared.tile_part_length,
-            sot_offset: offset,
-            marker_offset: declared.marker_offset,
-        });
-
-        if selected_tiles
-            .get(usize::from(tile.tile_index))
-            .copied()
-            .unwrap_or(false)
-        {
-            markers.push(MarkerSegment {
-                marker: Marker::Sot,
-                offset,
-                data_offset,
-                data_len: 8,
-            });
-            let payload_offset = retain_tile_part_header_markers(
-                input,
-                data_offset
-                    .checked_add(8)
-                    .ok_or(CodestreamError::SizeOverflow)?,
-                &mut markers,
-            )?;
-            let tile_part_end = offset
-                .checked_add(tile_part_len)
-                .ok_or(CodestreamError::SizeOverflow)?;
-            if payload_offset > tile_part_end {
-                return Err(invalid(
-                    Some(offset),
-                    Some(Marker::Sot),
-                    "SOT tile-part length ends before selected SOD payload",
-                ));
-            }
-            tile.payload_offset = Some(payload_offset);
-            tile.payload_len = Some(tile_part_end - payload_offset);
-            work.tile_part_order.push(TilePartOrderEntry {
-                tile_index: tile.tile_index,
-                tile_part_index: tile.tile_part_index,
-                payload_len: tile.payload_len,
-            });
-            tiles.push(tile);
-        } else {
-            work.tile_part_order.push(TilePartOrderEntry {
-                tile_index: tile.tile_index,
-                tile_part_index: tile.tile_part_index,
-                payload_len: None,
-            });
-            work.tile_parts_skipped_via_tlm = work.tile_parts_skipped_via_tlm.saturating_add(1);
-            work.tile_part_bytes_skipped_via_tlm = work
-                .tile_part_bytes_skipped_via_tlm
-                .saturating_add(u64::from(psot));
-        }
-        offset = offset
-            .checked_add(tile_part_len)
-            .ok_or(CodestreamError::SizeOverflow)?;
-    }
-
-    if read_marker(input, offset)? != Marker::Eoc {
-        return Ok(None);
-    }
-    validate_indexed_tile_part_sequence(siz, &observed_sots)?;
-    markers.push(MarkerSegment {
-        marker: Marker::Eoc,
-        offset,
-        data_offset: offset + 2,
-        data_len: 0,
-    });
-    Ok(Some(SelectedTilePartParse {
-        markers,
-        tiles,
-        tile_part_lengths: TilePartLengthTable {
-            entries,
-            fully_covers_codestream: true,
-        },
         work,
-    }))
+    ))
 }
 
 fn validate_indexed_tile_part_sequence(siz: &SizMarker, tiles: &[TilePartState]) -> Result<()> {
@@ -16911,6 +16774,9 @@ struct ParsedPacketContributions {
     /// placeholders of mixed code-blocks whose method no packet of the tile
     /// decides. The general Part 1 path refuses to decode them.
     undecided_mixed: Vec<usize>,
+    /// The quantisers of the code-blocks whose precincts QPD or QPC of
+    /// ISO/IEC 15444-2 quantises, in order of their keys.
+    quantisers: Vec<(PacketCodeBlockKey, Quantiser)>,
     #[cfg(test)]
     packet_count: u64,
 }
@@ -18653,15 +18519,41 @@ fn parse_default_precinct_packets_in_scope(
         ));
     }
 
+    let mut decompositions = TileDecompositions::new(
+        if general_part1 {
+            scope.effective_headers()?.state.decompositions.as_ref()
+        } else {
+            None
+        },
+        tile_rect.tile_index,
+    );
+    let (first_raw, precinct_quantisers) = if general_part1 {
+        let state = &scope.effective_headers()?.state;
+        (
+            state
+                .bypass_starts
+                .as_ref()
+                .map_or(PART1_FIRST_RAW_PASS, |starts| {
+                    first_raw_pass(starts.get(tile_rect.tile_index))
+                }),
+            state.precinct_quantisers.as_ref(),
+        )
+    } else {
+        (PART1_FIRST_RAW_PASS, None)
+    };
+    let mut quantised_blocks = BTreeMap::new();
     let component_topologies = component_styles
         .iter()
         .enumerate()
         .map(|(component_index, style)| {
-            Part1PrecinctTopology::new(
+            let component_index =
+                u16::try_from(component_index).map_err(|_| CodestreamError::SizeOverflow)?;
+            Part1PrecinctTopology::with_decomposition(
                 &codestream.siz,
                 tile_rect,
-                u16::try_from(component_index).map_err(|_| CodestreamError::SizeOverflow)?,
+                component_index,
                 *style,
+                decompositions.get(component_index)?,
             )
         })
         .collect::<Result<Vec<_>>>()?;
@@ -18705,6 +18597,12 @@ fn parse_default_precinct_packets_in_scope(
             "packet count exceeds the bounded tile parser state",
         ));
     }
+    packet_state::check_tile(
+        &codestream.siz,
+        tile_rect,
+        &component_styles,
+        &mut decompositions,
+    )?;
     let max_resolution_end = component_styles
         .iter()
         .map(|style| style.decomposition_levels)
@@ -18932,11 +18830,20 @@ fn parse_default_precinct_packets_in_scope(
                 }
                 Some(packed) if packed.kind == PacketHeaderSourceKind::Ppt => packed
                     .available_tile_part_at(header_offset)
-                    .filter(|available| {
-                        // Profile-scoped routes keep their established refusal
-                        // of the second case.
-                        final_tile_part_ordinal == Some(*available)
-                            || (general_part1 && physical_tile_part.is_none())
+                    .and_then(|available| {
+                        if final_tile_part_ordinal == Some(available) {
+                            Some(available)
+                        } else {
+                            // Past the last body of the tile a packet has no
+                            // data, whichever of the remaining tile-parts it
+                            // is in. The first that can hold it, with neither
+                            // its header (A.7.5) nor the POC that schedules it
+                            // (A.6.6) still to come, stands for them all.
+                            // Profile-scoped routes keep their established
+                            // refusal.
+                            (general_part1 && physical_tile_part.is_none())
+                                .then(|| available.max(scheduled.declared_tile_part))
+                        }
                     }),
                 _ => None,
             };
@@ -18948,9 +18855,6 @@ fn parse_default_precinct_packets_in_scope(
                 // body scope exists. Either can disambiguate a header-only
                 // packet at a shared empty-span offset; any subsequently
                 // parsed non-empty body is checked against the physical span.
-                // Past the last body of the tile, a PPT packet has no data
-                // whichever of the remaining tile-parts holds it, so the one
-                // with its header stands for them all.
                 packed_scope_tile_part.ok_or(CodestreamError::SizeOverflow)?
             } else {
                 physical_tile_part.ok_or(CodestreamError::SizeOverflow)?
@@ -19085,6 +18989,44 @@ fn parse_default_precinct_packets_in_scope(
                     if precinct_code_block_cols == 0 || precinct_code_block_rows == 0 {
                         continue;
                     }
+                    // The parameters that QPD or QPC gives this precinct.
+                    let precinct_quantiser = match precinct_quantisers.and_then(|all| {
+                        all.get(
+                            tile_rect.tile_index,
+                            packet_cursor.component,
+                            packet_cursor.resolution,
+                            packet_cursor.precinct,
+                        )
+                    }) {
+                        Some(entry) => {
+                            entry.check_position(packet_tile_part)?;
+                            let topology = component_topologies
+                                .get(usize::from(packet_cursor.component))
+                                .ok_or(CodestreamError::SizeOverflow)?;
+                            let decomposition = topology.decomposition.as_deref();
+                            let position = match (decomposition, subband.kind) {
+                                (Some(_), _) => usize::from(subband.index),
+                                (None, PacketSubbandKind::LowHigh) => 1,
+                                (None, PacketSubbandKind::HighHigh) => 2,
+                                (None, _) => 0,
+                            };
+                            let mut quantiser = entry.subband(
+                                packet_style.transform,
+                                decomposition,
+                                packet_cursor.resolution,
+                                position,
+                            )?;
+                            let shift = general_maxshifts.and_then(|maxshifts| {
+                                maxshifts.shift(tile_rect.tile_index, packet_cursor.component)
+                            });
+                            quantiser.available_bitplanes = general_part1::coded_bitplanes(
+                                quantiser.available_bitplanes,
+                                shift,
+                            )?;
+                            Some(quantiser)
+                        }
+                        None => None,
+                    };
                     // Visit only the code-blocks whose inclusion is not already
                     // decided against this layer, so a packet costs work in
                     // proportion to the header bits it carries rather than to
@@ -19354,6 +19296,7 @@ fn parse_default_precinct_packets_in_scope(
                                         first_coding_pass,
                                         announced_coding_passes,
                                         packet_style.code_block_style & 0x3f,
+                                        first_raw,
                                     )?;
                                 (
                                     codeword_len,
@@ -19372,6 +19315,18 @@ fn parse_default_precinct_packets_in_scope(
                             if ht_coded && codeword_len == 0 && ht_coding_set.is_none() {
                                 continue;
                             }
+                            if let Some(quantiser) = precinct_quantiser {
+                                quantised_blocks.insert(
+                                    PacketCodeBlockKey {
+                                        component_index: component_state.component_index,
+                                        resolution: packet_cursor.resolution,
+                                        subband_index: subband.index,
+                                        code_block_x,
+                                        code_block_y,
+                                    },
+                                    quantiser.quantiser,
+                                );
+                            }
                             packet_contributions.push(PendingPacketContribution {
                                 component_index: component_state.component_index,
                                 subband_index: subband.index,
@@ -19383,9 +19338,14 @@ fn parse_default_precinct_packets_in_scope(
                                 y: subband.code_block_sample_y(code_block_y)?,
                                 width: subband.code_block_sample_width(code_block_x)?,
                                 height: subband.code_block_sample_height(code_block_y)?,
-                                available_bitplanes: subband.available_bitplanes,
-                                irreversible_quantization_step: subband
-                                    .irreversible_quantization_step,
+                                available_bitplanes: precinct_quantiser
+                                    .map_or(subband.available_bitplanes, |quantiser| {
+                                        quantiser.available_bitplanes
+                                    }),
+                                irreversible_quantization_step: precinct_quantiser
+                                    .map_or(subband.irreversible_quantization_step, |quantiser| {
+                                        quantiser.step
+                                    }),
                                 missing_most_significant_bitplanes: ht_missing_bitplanes,
                                 coding_passes,
                                 codeword_len,
@@ -19580,6 +19540,7 @@ fn parse_default_precinct_packets_in_scope(
     Ok(ParsedPacketContributions {
         contributions,
         undecided_mixed,
+        quantisers: quantised_blocks.into_iter().collect(),
         #[cfg(test)]
         packet_count,
     })
@@ -21284,6 +21245,7 @@ mod inline_packet_marker_tests {
             layout_y: 0,
             precinct_width_exponent: 7,
             precinct_height_exponent: 1,
+            path: None,
         };
         let (block_width, block_height) = subband.code_block_dimensions(coding_style).unwrap();
         assert_eq!((block_width, block_height), (64, 2));
@@ -21522,6 +21484,7 @@ mod inline_packet_marker_tests {
             layout_y: 0,
             precinct_width_exponent: 3,
             precinct_height_exponent: 3,
+            path: None,
         };
         let mut subbands = Vec::new();
         push_default_precinct_subband(
@@ -21633,6 +21596,7 @@ mod inline_packet_marker_tests {
             layout_y: 0,
             precinct_width_exponent: 0,
             precinct_height_exponent: 0,
+            path: None,
         };
         assert!(matches!(
             push_default_precinct_subband(
@@ -22093,6 +22057,7 @@ fn discover_mixed_code_block(
         first_coding_pass,
         announced_coding_passes,
         0,
+        PART1_FIRST_RAW_PASS,
     )?;
     Ok((codeword_len != 0).then_some(false))
 }
@@ -22165,6 +22130,7 @@ fn read_classic_codeword_lengths(
     first_coding_pass: u16,
     coding_passes: u16,
     code_block_style: u8,
+    first_raw_pass: u16,
 ) -> Result<(usize, Vec<tier1::CodeBlockSegment>, bool)> {
     let terminates_each_pass = code_block_style & tier1::CodeBlockStyle::TERMINATE_EACH_PASS != 0;
     let selective_bypass =
@@ -22191,7 +22157,7 @@ fn read_classic_codeword_lengths(
         let passes_in_length = if terminates_each_pass {
             1
         } else {
-            bypass_segment_pass_capacity(pass).min(pass_end - pass)
+            bypass_segment_pass_capacity(pass, first_raw_pass).min(pass_end - pass)
         };
         let length_bits = l_block
             .checked_add(
@@ -22214,7 +22180,7 @@ fn read_classic_codeword_lengths(
     }
     let first_segment_continues = !terminates_each_pass
         && selective_bypass
-        && bypass_pass_continues_segment(first_coding_pass);
+        && bypass_pass_continues_segment(first_coding_pass, first_raw_pass);
     Ok((codeword_len, lengths, first_segment_continues))
 }
 
@@ -22516,24 +22482,37 @@ fn read_empty_ht_bridge_lengths(
     Ok(())
 }
 
-fn bypass_segment_pass_capacity(coding_pass: u16) -> u16 {
-    if coding_pass < 10 {
-        return 10 - coding_pass;
+/// The first raw coding pass of a code-block, the significance propagation
+/// pass of its `bitplane`th significant bit-plane. The first bit-plane has a
+/// cleanup pass alone.
+const fn first_raw_pass(bitplane: u8) -> u16 {
+    3 * (bitplane as u16) - 5
+}
+
+/// [`first_raw_pass`] of the bypass of Part 1 (Table D.9).
+const PART1_FIRST_RAW_PASS: u16 = first_raw_pass(PART1_BYPASS_BITPLANE);
+
+/// The coding passes that share a codeword segment from `coding_pass` on,
+/// where the bypass starts at `first_raw`.
+fn bypass_segment_pass_capacity(coding_pass: u16, first_raw: u16) -> u16 {
+    if coding_pass < first_raw {
+        return first_raw - coding_pass;
     }
-    match (coding_pass - 10) % 3 {
+    match (coding_pass - first_raw) % 3 {
         0 => 2,
-        1 | 2 => 1,
-        _ => unreachable!(),
+        _ => 1,
     }
 }
 
-fn bypass_pass_continues_segment(coding_pass: u16) -> bool {
-    (1..10).contains(&coding_pass) || (coding_pass >= 10 && (coding_pass - 10) % 3 == 1)
+fn bypass_pass_continues_segment(coding_pass: u16, first_raw: u16) -> bool {
+    (1..first_raw).contains(&coding_pass)
+        || (coding_pass >= first_raw && (coding_pass - first_raw) % 3 == 1)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct PacketCodeBlockKey {
     component_index: u16,
+    resolution: u8,
     subband_index: u8,
     code_block_x: u16,
     code_block_y: u16,
@@ -22548,6 +22527,7 @@ fn append_default_precinct_contribution(
 ) -> Result<()> {
     let key = PacketCodeBlockKey {
         component_index: pending.component_index,
+        resolution: pending.resolution,
         subband_index: pending.subband_index,
         code_block_x: pending.code_block_x,
         code_block_y: pending.code_block_y,
@@ -24512,6 +24492,8 @@ struct Part1PrecinctTopology {
     component_index: u16,
     tile_component: Part1GridRect,
     resolutions: Vec<Part1ResolutionTopology>,
+    /// The sub-bands, where they are not those of Part 1.
+    decomposition: Option<Arc<Decomposition>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24544,6 +24526,8 @@ struct Part1SubbandTopology {
     layout_y: u32,
     precinct_width_exponent: u8,
     precinct_height_exponent: u8,
+    /// The splits that yield the sub-band, where they are not those of Part 1.
+    path: Option<Path>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24571,6 +24555,19 @@ impl Part1PrecinctTopology {
         tile: TileRect,
         component_index: u16,
         coding_style: CodingStyleMarker,
+    ) -> Result<Self> {
+        Self::with_decomposition(siz, tile, component_index, coding_style, None)
+    }
+
+    /// The geometry of a tile-component with the sub-bands of
+    /// `decomposition`, or with those of Part 1. The level count of
+    /// `coding_style` is that of the decomposition.
+    fn with_decomposition(
+        siz: &SizMarker,
+        tile: TileRect,
+        component_index: u16,
+        coding_style: CodingStyleMarker,
+        decomposition: Option<Arc<Decomposition>>,
     ) -> Result<Self> {
         let component = siz
             .components
@@ -24614,12 +24611,14 @@ impl Part1PrecinctTopology {
             .map_err(|_| CodestreamError::SizeOverflow)?;
         for resolution in 0..=coding_style.decomposition_levels {
             let reduction = coding_style.decomposition_levels - resolution;
-            let scale = checked_pow2_u64(reduction)?;
+            let (depth_x, depth_y) = level_depths(decomposition.as_deref(), reduction);
+            let scale_x = checked_pow2_u64(depth_x)?;
+            let scale_y = checked_pow2_u64(depth_y)?;
             let bounds = Part1GridRect {
-                x0: ceil_div_u64(tile_component.x0, scale)?,
-                y0: ceil_div_u64(tile_component.y0, scale)?,
-                x1: ceil_div_u64(tile_component.x1, scale)?,
-                y1: ceil_div_u64(tile_component.y1, scale)?,
+                x0: ceil_div_u64(tile_component.x0, scale_x)?,
+                y0: ceil_div_u64(tile_component.y0, scale_y)?,
+                x1: ceil_div_u64(tile_component.x1, scale_x)?,
+                y1: ceil_div_u64(tile_component.y1, scale_y)?,
             };
             let packed = if coding_style.precincts_declared {
                 coding_style.precinct_exponents[usize::from(resolution)]
@@ -24676,6 +24675,7 @@ impl Part1PrecinctTopology {
             component_index,
             tile_component,
             resolutions,
+            decomposition,
         })
     }
 
@@ -24698,8 +24698,15 @@ impl Part1PrecinctTopology {
                     layout_y: 0,
                     precinct_width_exponent: current.precinct_width_exponent,
                     precinct_height_exponent: current.precinct_height_exponent,
+                    path: None,
                 }]
             });
+        }
+        if let Some(decomposition) = &self.decomposition {
+            return Ok(decomposed_subbands(decomposition, &current)?
+                .map(|(_, subband)| subband)
+                .filter(|subband| !subband.bounds.is_empty())
+                .collect());
         }
 
         let previous = *self.resolution(resolution - 1)?;
@@ -24767,6 +24774,7 @@ impl Part1PrecinctTopology {
                     layout_y,
                     precinct_width_exponent,
                     precinct_height_exponent,
+                    path: None,
                 });
             }
         }
@@ -24788,13 +24796,13 @@ impl Part1PrecinctTopology {
             .decomposition_levels
             .checked_sub(resolution)
             .ok_or(CodestreamError::SizeOverflow)?;
-        let resolution_scale = checked_pow2_u64(reduction)?;
+        let (depth_x, depth_y) = level_depths(self.decomposition.as_deref(), reduction);
         let step_x = checked_pow2_u64(topology.precinct_width_exponent)?
-            .checked_mul(resolution_scale)
+            .checked_mul(checked_pow2_u64(depth_x)?)
             .and_then(|step| step.checked_mul(u64::from(component.horizontal_separation)))
             .ok_or(CodestreamError::SizeOverflow)?;
         let step_y = checked_pow2_u64(topology.precinct_height_exponent)?
-            .checked_mul(resolution_scale)
+            .checked_mul(checked_pow2_u64(depth_y)?)
             .and_then(|step| step.checked_mul(u64::from(component.vertical_separation)))
             .ok_or(CodestreamError::SizeOverflow)?;
         Ok(Part1ReferencePrecinctLattice {
@@ -24819,6 +24827,46 @@ impl Part1PrecinctTopology {
             resolution.bounds.x0.is_multiple_of(2) && resolution.bounds.y0.is_multiple_of(2)
         })
     }
+}
+
+/// The halvings across and down in the first `levels` decomposition levels.
+fn level_depths(decomposition: Option<&Decomposition>, levels: u8) -> (u8, u8) {
+    decomposition.map_or((levels, levels), |decomposition| {
+        decomposition.depths(levels)
+    })
+}
+
+/// The coded sub-bands of `resolution`, which is not the lowest, each with its
+/// position in the resolution level and those without samples included.
+fn decomposed_subbands<'a>(
+    decomposition: &'a Decomposition,
+    resolution: &Part1ResolutionTopology,
+) -> Result<impl Iterator<Item = (usize, Part1SubbandTopology)> + 'a> {
+    // Offsets and sizes in the layout do not exceed the resolution's sides.
+    u32::try_from(resolution.bounds.width())
+        .and(u32::try_from(resolution.bounds.height()))
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    let resolution = *resolution;
+    let (_, bands) = decomposition.bands_of(resolution.resolution);
+    Ok(bands.iter().enumerate().map(move |(position, band)| {
+        let (bounds, layout_x, layout_y) = band.path.project(resolution.bounds);
+        let (depth_x, depth_y) = band.path.depths();
+        (
+            position,
+            Part1SubbandTopology {
+                kind: band.kind(),
+                bounds,
+                layout_x: layout_x as u32,
+                layout_y: layout_y as u32,
+                // Header resolution refuses an exponent below the depth.
+                precinct_width_exponent: resolution.precinct_width_exponent.saturating_sub(depth_x),
+                precinct_height_exponent: resolution
+                    .precinct_height_exponent
+                    .saturating_sub(depth_y),
+                path: Some(band.path),
+            },
+        )
+    }))
 }
 
 #[cfg(test)]
@@ -25155,6 +25203,7 @@ mod progression_volume_scheduler_tests {
                 precinct_rows: (MAX_PACKETS_PER_TILE as u32 / 2) + 1,
                 precinct_count: (MAX_PACKETS_PER_TILE as u32 / 2) + 1,
             }],
+            decomposition: None,
         };
         let single_component_siz = SizMarker {
             components: alloc::vec![siz.components[0]],
@@ -25529,6 +25578,8 @@ impl Part1SubbandTopology {
     fn precinct_bounds(self, precinct: Part1Precinct, resolution: u8) -> Part1GridRect {
         let projected = if resolution == 0 {
             precinct.cell
+        } else if let Some(path) = self.path {
+            path.project(precinct.cell).0
         } else {
             let low_x = matches!(self.kind, PacketSubbandKind::LowHigh);
             let low_y = matches!(self.kind, PacketSubbandKind::HighLow);
@@ -25556,6 +25607,17 @@ impl Part1SubbandTopology {
             }
         };
         projected.intersection(self.bounds)
+    }
+
+    /// The base two logarithm of the gain of the sub-band (ISO/IEC 15444-1
+    /// Table E.1).
+    fn log2_gain(self) -> u8 {
+        match (self.path, self.kind) {
+            (Some(path), _) => path.log2_gain(),
+            (None, PacketSubbandKind::LowLow) => 0,
+            (None, PacketSubbandKind::HighLow | PacketSubbandKind::LowHigh) => 1,
+            (None, PacketSubbandKind::HighHigh) => 2,
+        }
     }
 
     fn code_block_dimensions(self, coding_style: CodingStyleMarker) -> Result<(u64, u64)> {
@@ -25925,7 +25987,10 @@ impl TagTree {
         if width == 0 || height == 0 {
             return Err(CodestreamError::SizeOverflow);
         }
-        let mut levels = Vec::new();
+        // One level more than halvings of the longer side take to reach one,
+        // allocated exactly: a tile may hold millions of trees.
+        let count = 1 + u16::BITS - (width.max(height) - 1).leading_zeros();
+        let mut levels = Vec::with_capacity(count as usize);
         let mut level_width = width;
         let mut level_height = height;
         loop {
@@ -27056,13 +27121,10 @@ fn default_precinct_subbands(
     maxshift: Option<u8>,
     bitplane_domain: PacketBitplaneDomain,
 ) -> Result<Vec<DefaultPrecinctSubband>> {
-    let expected = 1usize
-        .checked_add(
-            usize::from(coding_style.decomposition_levels)
-                .checked_mul(3)
-                .ok_or(CodestreamError::SizeOverflow)?,
-        )
-        .ok_or(CodestreamError::SizeOverflow)?;
+    let expected = match &topology.decomposition {
+        Some(decomposition) => decomposition.bands().len(),
+        None => coding_style_subband_count(coding_style)?,
+    };
     if quantization.steps.len() != expected {
         return Err(CodestreamError::SizeOverflow);
     }
@@ -27073,6 +27135,33 @@ fn default_precinct_subbands(
         .map_err(|_| CodestreamError::SizeOverflow)?;
     for resolution in 0..=coding_style.decomposition_levels {
         let resolution_topology = topology.resolution(resolution)?;
+        // An arbitrary decomposition has more sub-bands than an 8-bit index
+        // can number, so a sub-band's index is its position in its resolution.
+        if resolution != 0
+            && let Some(decomposition) = &topology.decomposition
+        {
+            let (first, _) = decomposition.bands_of(resolution);
+            for (position, subband) in decomposed_subbands(decomposition, resolution_topology)? {
+                if !subband.bounds.is_empty() {
+                    push_default_precinct_subband(
+                        &mut subbands,
+                        u8::try_from(position).map_err(|_| CodestreamError::SizeOverflow)?,
+                        *resolution_topology,
+                        subband,
+                        coding_style,
+                        bounded_maxshift_available_bitplanes(
+                            quantization.available_bitplanes(
+                                first + position,
+                                EntropyCoder::ClassicTier1,
+                            )?,
+                            maxshift,
+                        )?,
+                        quantization.irreversible_step(first + position),
+                    )?;
+                }
+            }
+            continue;
+        }
         for subband_topology in topology.subbands(resolution)? {
             let kind_offset = match subband_topology.kind {
                 PacketSubbandKind::LowLow => 0,
@@ -28391,6 +28480,7 @@ fn realign_bounded_maxshift_coefficients(coefficients: &mut [i32], shift: u8) ->
 fn code_block_decode_spec(
     coding_style: CodingStyleMarker,
     contribution: &PacketCodeBlockContribution,
+    bypass_bitplane: u8,
 ) -> Result<tier1::CodeBlockDecodeSpec> {
     let dimensions = tier1::CodeBlockDimensions::new(contribution.width, contribution.height)
         .map_err(map_tier1_error)?;
@@ -28399,7 +28489,9 @@ fn code_block_decode_spec(
         available_bitplanes: contribution.available_bitplanes,
         missing_most_significant_bitplanes: contribution.missing_most_significant_bitplanes,
         coding_passes: contribution.coding_passes,
-        style: tier1::CodeBlockStyle::from_bits(coding_style.code_block_style),
+        style: tier1::CodeBlockStyle::from_bits(coding_style.code_block_style)
+            .with_bypass_from_bitplane(bypass_bitplane)
+            .ok_or(CodestreamError::SizeOverflow)?,
         subband: contribution.subband.tier1_subband(),
     })
 }
@@ -29380,6 +29472,12 @@ fn classify_htj2k_profile_markers(
             "the native HTJ2K lossless profile requires an HTJ2K codestream",
         ));
     }
+    if part2::may_use_decompositions(codestream) {
+        return Err(Htj2kLosslessProfileDiagnostic::new(
+            UnsupportedConstruct::Part2Capabilities,
+            "native HTJ2K decode does not implement a Part 2 arbitrary decomposition",
+        ));
+    }
     if htj2k_tile_header_cod(codestream).is_some() {
         return Err(Htj2kLosslessProfileDiagnostic::new(
             UnsupportedConstruct::MarkerSegment,
@@ -29797,6 +29895,8 @@ fn classify_htj2k_lossless_profile(
     }
     let single_tile = tile_rects.len() == 1;
 
+    let styles = alloc::vec![coding_style; codestream.siz.components.len()];
+    let mut budget = packet_state::SignallingBudget::new(input.len());
     let scope = CodestreamPacketScope::new(input, codestream, None);
     for tile_rect in tile_rects {
         let payload = scope.tile_payload_spans(tile_rect).map_err(|_| {
@@ -29805,6 +29905,13 @@ fn classify_htj2k_lossless_profile(
                 "native HTJ2K lossless decode requires retained payload state for every tile",
             )
         })?;
+        // Where the state cannot be counted the parser refuses the tile.
+        if matches!(budget.take(&codestream.siz, tile_rect, &styles), Ok(false)) {
+            return Err(Htj2kLosslessProfileDiagnostic::new(
+                UnsupportedConstruct::PacketDecode,
+                "native HTJ2K lossless decode requires packet state in proportion to the codestream",
+            ));
+        }
         let contributions = parse_default_precinct_packets_in_scope(
             &scope,
             tile_rect,
@@ -29896,6 +30003,39 @@ mod htj2k_lossless_profile_classifier_tests {
         parsed: &Codestream,
     ) -> Option<(UnsupportedConstruct, String)> {
         htj2k_lossless_profile_unsupported_construct(codestream, parsed)
+    }
+
+    /// `tiles` tiles of `side` by `side` samples, whose packets are empty.
+    fn empty_tiles(tiles: u32, side: u32) -> Vec<u8> {
+        let mut codestream = fixture();
+        let siz = find_marker(&codestream, 0, Marker::Siz).unwrap();
+        for (at, value) in [(6, tiles * side), (10, side), (22, side), (26, side)] {
+            codestream[siz + at..siz + at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        let cod = find_marker(&codestream, 0, Marker::Cod).unwrap();
+        codestream[cod + 10..cod + 12].fill(4);
+        let sot = find_marker(&codestream, 0, Marker::Sot).unwrap();
+        let mut tile_part = codestream[sot..sot + 14].to_vec();
+        tile_part[6..10].copy_from_slice(&15_u32.to_be_bytes());
+        tile_part.push(0);
+        codestream.truncate(sot);
+        for tile in 0..tiles {
+            tile_part[4..6].copy_from_slice(&u16::try_from(tile).unwrap().to_be_bytes());
+            codestream.extend_from_slice(&tile_part);
+        }
+        codestream.extend_from_slice(&[0xff, 0xd9]);
+        codestream
+    }
+
+    /// The walk over the tiles ends where their packet state outgrows the
+    /// codestream, whose profile is then not established.
+    #[test]
+    fn classification_is_bounded_by_the_length_of_the_codestream() {
+        assert_eq!(diagnostic(&empty_tiles(4, 1 << 15)), None);
+        assert_eq!(diagnostic(&empty_tiles(256, 1 << 8)), None);
+        let (construct, detail) = diagnostic(&empty_tiles(40, 1 << 15)).unwrap();
+        assert_eq!(construct, UnsupportedConstruct::PacketDecode);
+        assert!(detail.contains("in proportion to the codestream"));
     }
 
     #[test]
@@ -32625,6 +32765,10 @@ mod htj2k_reduced_component_tests {
 /// This is a support classifier, not a codestream-validity result. Call
 /// [`validate_part15_packet_signalling`] first when validity and support must
 /// remain distinct.
+///
+/// The codestream's length bounds the packet state that this sets up. A
+/// codestream beyond that bound, which only a header that declares far more
+/// code-blocks than its codestream has bytes reaches, is outside the profile.
 #[cfg(feature = "std")]
 pub fn is_htj2k_lossless_profile(input: &[u8], codestream: &Codestream) -> bool {
     classify_htj2k_lossless_profile(input, codestream).is_ok()
@@ -32662,9 +32806,14 @@ pub fn htj2k_lossless_profile_unsupported_construct(
 /// This deliberately reports only contradictions of retained Part 15
 /// signalling. Other packet-parser failures remain native-admission
 /// diagnostics until packet decode is requested.
+///
+/// The codestream's length bounds the packet state that this sets up. Tiles
+/// beyond that bound, which only a header that declares far more code-blocks
+/// than its codestream has bytes reaches, are not checked here. Nor is a
+/// codestream that signals Part 2 and holds a DFS or ADS marker segment
+/// (ISO/IEC 15444-2 A.3.3 and A.3.4). Decoding a tile checks its own packets.
 #[cfg(feature = "std")]
 pub fn validate_part15_packet_signalling(input: &[u8], codestream: &Codestream) -> Result<()> {
-    ht_lossy::preflight_packet_resources(input, codestream)?;
     if ht_tile_window::envelope(codestream) {
         return ht_tile_window::validate_signalling(input, codestream);
     }
@@ -32678,34 +32827,43 @@ pub fn validate_part15_packet_signalling(input: &[u8], codestream: &Codestream) 
     if part15.multiple_ht_sets_allowed || part15.code_block_mode == Part15CodeBlockMode::Mixed {
         return Ok(());
     }
+    if part2::may_use_decompositions(codestream) {
+        return Ok(());
+    }
     let Ok(tile_rects) = tile_rects(codestream) else {
         return Ok(());
     };
     let scope = CodestreamPacketScope::new(input, codestream, None);
-    // The organisation depends only on the codestream; resolve it once
-    // rather than re-evaluating every envelope for each tile.
-    let mut packet_organisation = None;
+    let packet_organisation = if ht_high_component::envelope(codestream) {
+        PacketOrganisationConfig::HT_HIGH_COMPONENT
+    } else if ht_reduced_roi::envelope(codestream) {
+        PacketOrganisationConfig::HT_REDUCED_ROI
+    } else if ht_roi::envelope(codestream) {
+        PacketOrganisationConfig::HT_ROI_WINDOW
+    } else if ht_six_level_reduced_envelope(codestream) {
+        PacketOrganisationConfig::HT_SIX_LEVEL_REDUCED
+    } else if ht_heterogeneous_reversible_reduced_envelope(codestream) {
+        PacketOrganisationConfig::HT_HETEROGENEOUS_REVERSIBLE_REDUCED
+    } else if ht_scalar_derived_reduced_envelope(codestream) {
+        PacketOrganisationConfig::HT_SCALAR_DERIVED_REDUCED
+    } else {
+        PacketOrganisationConfig::DEFAULT
+    };
+    // The packet parser takes these styles for every tile, and refuses each
+    // tile where they do not resolve.
+    let Ok(styles) = packet_component_styles(codestream, packet_organisation) else {
+        return Ok(());
+    };
+    let mut budget = packet_state::SignallingBudget::new(input.len());
     for tile_rect in tile_rects {
         let Ok(payload) = scope.tile_payload_spans(tile_rect) else {
             continue;
         };
-        let packet_organisation = *packet_organisation.get_or_insert_with(|| {
-            if ht_high_component::envelope(codestream) {
-                PacketOrganisationConfig::HT_HIGH_COMPONENT
-            } else if ht_reduced_roi::envelope(codestream) {
-                PacketOrganisationConfig::HT_REDUCED_ROI
-            } else if ht_roi::envelope(codestream) {
-                PacketOrganisationConfig::HT_ROI_WINDOW
-            } else if ht_six_level_reduced_envelope(codestream) {
-                PacketOrganisationConfig::HT_SIX_LEVEL_REDUCED
-            } else if ht_heterogeneous_reversible_reduced_envelope(codestream) {
-                PacketOrganisationConfig::HT_HETEROGENEOUS_REVERSIBLE_REDUCED
-            } else if ht_scalar_derived_reduced_envelope(codestream) {
-                PacketOrganisationConfig::HT_SCALAR_DERIVED_REDUCED
-            } else {
-                PacketOrganisationConfig::DEFAULT
-            }
-        });
+        match budget.take(&codestream.siz, tile_rect, &styles) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(_) => continue,
+        }
         if let Err(error) = parse_default_precinct_packets_in_scope(
             &scope,
             tile_rect,
@@ -32923,20 +33081,42 @@ fn parse_siz(segment: &[u8], marker_offset: usize) -> Result<SizMarker> {
 /// Parse the COD segment of a codestream with `siz`. Where Rsiz declares the
 /// multiple component transforms of ISO/IEC 15444-2, COD may select those of
 /// Table A.8, which leave no Part 1 transform. A codestream that does so is
-/// refused before this unless the general path resolves its transforms.
+/// refused before this unless the general path resolves its transforms. It
+/// may also end with SXcod, which [`BypassStarts`] keeps.
 fn parse_cod_of(
     segment: &[u8],
     marker_offset: usize,
     siz: Option<&SizMarker>,
 ) -> Result<CodingStyleMarker> {
+    let part1 = siz.and_then(|siz| block_coder::part1_payload(siz.capabilities, segment));
+    let segment = part1.as_deref().unwrap_or(segment);
     if matches!(segment.get(4), Some(2 | 4 | 6))
         && siz.is_some_and(|siz| part2::declares_component_transforms(siz.capabilities))
     {
         let mut segment = segment.to_vec();
         segment[4] = 0;
-        return parse_cod(&segment, marker_offset);
+        return parse_cod_levels(&segment, marker_offset, siz);
     }
-    parse_cod(segment, marker_offset)
+    parse_cod_levels(segment, marker_offset, siz)
+}
+
+/// Parse a COD segment whose decomposition field may hold the index of a DFS
+/// or ADS marker segment, where Rsiz declares them. The levels are then those
+/// that the precinct sizes give, or none. Its transformation field may hold
+/// the index of an ATK marker segment, which [`Kernels`] replaces.
+fn parse_cod_levels(
+    segment: &[u8],
+    marker_offset: usize,
+    siz: Option<&SizMarker>,
+) -> Result<CodingStyleMarker> {
+    let counted = siz
+        .filter(|siz| decomposition::declared(siz.capabilities))
+        .and_then(|_| decomposition::with_level_count(segment, 0, 5));
+    let segment = counted.as_deref().unwrap_or(segment);
+    let named = siz
+        .filter(|siz| kernel::declared(siz.capabilities))
+        .and_then(|_| kernel::with_part1_transform(segment, 9));
+    parse_cod(named.as_deref().unwrap_or(segment), marker_offset)
 }
 
 fn parse_cod(segment: &[u8], marker_offset: usize) -> Result<CodingStyleMarker> {
@@ -33137,6 +33317,14 @@ fn parse_coc(
     default: CodingStyleMarker,
 ) -> Result<ComponentCodingStyleMarker> {
     let component_bytes = component_selector_len(siz);
+    let counted = decomposition::declared(siz.capabilities)
+        .then(|| decomposition::with_level_count(segment, component_bytes, component_bytes + 1))
+        .flatten();
+    let segment = counted.as_deref().unwrap_or(segment);
+    let named = kernel::declared(siz.capabilities)
+        .then(|| kernel::with_part1_transform(segment, component_bytes + 5))
+        .flatten();
+    let segment = named.as_deref().unwrap_or(segment);
     let fixed_len = component_bytes + 1 + 5;
     if segment.len() < fixed_len {
         return Err(invalid(
@@ -33299,6 +33487,24 @@ impl MainHeaderState {
 
 impl EffectiveHeaderState {
     fn coding_style(&self, tile_index: u16, component_index: u16) -> CodingStyleMarker {
+        let mut style = self.signalled_coding_style(tile_index, component_index);
+        if let Some(structure) = self
+            .decompositions
+            .as_ref()
+            .and_then(|decompositions| decompositions.structure(tile_index, component_index))
+        {
+            style.decomposition_levels = structure.level_count();
+        }
+        if let Some(kernels) = &self.kernels {
+            // Resolution of the headers found every kernel that a tile uses.
+            let _ = kernels.apply(tile_index, Some(component_index), &mut style);
+        }
+        style
+    }
+
+    /// The coding style as its marker segment gives it: a tile's COD that
+    /// names an ADS marker segment has the level count of its precinct sizes.
+    fn signalled_coding_style(&self, tile_index: u16, component_index: u16) -> CodingStyleMarker {
         let Some(tile) = self.tiles.get(&tile_index) else {
             return self.main.coding_style(component_index);
         };
@@ -33387,9 +33593,11 @@ fn component_selector(
 fn parse_quantization_declaration(
     input: &[u8],
     segment: &MarkerSegment,
+    siz: &SizMarker,
     payload_offset: usize,
     expected_subbands: usize,
     coding_style: CodingStyleMarker,
+    declared: DeclaredSubbands,
 ) -> Result<QuantizationDeclaration> {
     let payload = checked_slice(input, segment.data_offset, segment.data_len)?;
     let payload = payload.get(payload_offset..).ok_or_else(|| {
@@ -33399,6 +33607,27 @@ fn parse_quantization_declaration(
             "quantization marker is truncated before its payload",
         )
     })?;
+    let part1 = part2::quantiser::part1_payload(siz.capabilities, payload);
+    let payload = part1.as_deref().unwrap_or(payload);
+    // Under an arbitrary decomposition the steps that follow from a derived
+    // declaration depend on each tile-component's structure, and are checked
+    // with it.
+    let steps = match payload.split_first() {
+        Some((style, values)) if declared != DeclaredSubbands::Part1 => match style & 0x1f {
+            0 => values.len(),
+            1 => 1,
+            _ => values.len() / 2,
+        },
+        _ => expected_subbands,
+    };
+    let derived = payload.first().is_some_and(|style| style & 0x1f == 1);
+    let serves_tiles =
+        declared == DeclaredSubbands::DecomposedMain && !derived && steps > expected_subbands;
+    let expected_subbands = if serves_tiles || derived && declared != DeclaredSubbands::Part1 {
+        steps
+    } else {
+        expected_subbands
+    };
     let validated = parse_quantization_marker_payload(
         payload,
         expected_subbands,
@@ -33424,6 +33653,7 @@ fn parse_quantization_declaration(
         marker: segment.marker,
         marker_offset: segment.offset,
         quantization,
+        serves_tiles,
     })
 }
 
@@ -33539,6 +33769,8 @@ fn parse_component_quantization_declarations(
     markers: &[&MarkerSegment],
     siz: &SizMarker,
     style_for_component: impl Fn(u16) -> CodingStyleMarker,
+    subbands_of_component: impl Fn(u16) -> Result<usize>,
+    declared: DeclaredSubbands,
     scope: &'static str,
 ) -> Result<Vec<ComponentQuantizationDeclaration>> {
     let mut seen = alloc::vec![false; usize::from(siz.component_count())];
@@ -33556,9 +33788,11 @@ fn parse_component_quantization_declarations(
             declaration: parse_quantization_declaration(
                 input,
                 segment,
+                siz,
                 selector_len,
-                coding_style_subband_count(style)?,
+                subbands_of_component(component_index)?,
                 style,
+                declared,
             )?,
         });
     }
@@ -33572,6 +33806,9 @@ fn resolve_effective_header_state(
     markers: &[MarkerSegment],
 ) -> Result<EffectiveHeaderState> {
     record_codestream_wide_derivation();
+    let decompositions = Decompositions::resolve(input, siz, markers)?;
+    let counter = decomposition::Counter::new(decompositions.as_ref());
+    let kernels = Kernels::resolve(input, siz, markers)?;
     let first_sot_index = markers
         .iter()
         .position(|segment| segment.marker == Marker::Sot)
@@ -33596,6 +33833,18 @@ fn resolve_effective_header_state(
     if kind == CodestreamKind::Htj2k {
         main_cod.entropy_coder = EntropyCoder::HtBlockCoding;
     }
+    counter.apply(counter.structure(None, None), &mut main_cod)?;
+    if let Some(kernels) = &kernels {
+        kernels.apply_main(None, &mut main_cod);
+    }
+    let (declared_main, declared_tile) = if counter.is_active() {
+        (
+            DeclaredSubbands::DecomposedMain,
+            DeclaredSubbands::DecomposedTile,
+        )
+    } else {
+        (DeclaredSubbands::Part1, DeclaredSubbands::Part1)
+    };
 
     let mut seen_coc = alloc::vec![false; usize::from(siz.component_count())];
     let mut main_coc = Vec::new();
@@ -33603,12 +33852,19 @@ fn resolve_effective_header_state(
         .iter()
         .filter(|segment| segment.marker == Marker::Coc)
     {
-        let parsed = parse_coc(
+        let mut parsed = parse_coc(
             checked_slice(input, segment.data_offset, segment.data_len)?,
             segment.offset,
             siz,
             main_cod,
         )?;
+        counter.apply(
+            counter.structure(None, Some(parsed.component_index)),
+            &mut parsed.coding_style,
+        )?;
+        if let Some(kernels) = &kernels {
+            kernels.apply_main(Some(parsed.component_index), &mut parsed.coding_style);
+        }
         if core::mem::replace(&mut seen_coc[usize::from(parsed.component_index)], true) {
             return Err(invalid(
                 Some(segment.offset),
@@ -33624,6 +33880,8 @@ fn resolve_effective_header_state(
             .find(|style| style.component_index == component_index)
             .map_or(main_cod, |style| style.coding_style)
     };
+    let main_subbands =
+        |component_index| counter.subbands(None, component_index, main_style(component_index));
     let main_qcc_markers = main_markers
         .iter()
         .filter(|segment| segment.marker == Marker::Qcc)
@@ -33633,6 +33891,8 @@ fn resolve_effective_header_state(
         &main_qcc_markers,
         siz,
         main_style,
+        main_subbands,
+        declared_main,
         "main header repeats a QCC override for one component",
     )?;
     let main_qcd_segment = parse_single_marker(
@@ -33648,13 +33908,20 @@ fn resolve_effective_header_state(
                 .iter()
                 .any(|qcc| qcc.component_index == *component_index)
         })
-        .map(|component_index| coding_style_subband_count(main_style(component_index)))
+        .map(main_subbands)
         .collect::<Result<Vec<_>>>()?
         .into_iter()
         .max()
-        .unwrap_or(coding_style_subband_count(main_cod)?);
-    let main_qcd =
-        parse_quantization_declaration(input, main_qcd_segment, 0, main_qcd_expected, main_cod)?;
+        .map_or_else(|| counter.default_subbands(None, main_cod), Ok)?;
+    let main_qcd = parse_quantization_declaration(
+        input,
+        main_qcd_segment,
+        siz,
+        0,
+        main_qcd_expected,
+        main_cod,
+        declared_main,
+    )?;
     let main_poc_segment = parse_single_marker(
         main_markers.iter(),
         Marker::Poc,
@@ -33673,6 +33940,10 @@ fn resolve_effective_header_state(
     };
 
     let mut state = EffectiveHeaderState {
+        decompositions: None,
+        kernels,
+        bypass_starts: BypassStarts::resolve(input, siz, markers)?,
+        precinct_quantisers: PrecinctQuantisers::resolve(input, siz, markers)?,
         main,
         tiles: BTreeMap::new(),
         tile_parts: Vec::new(),
@@ -33711,6 +33982,18 @@ fn resolve_effective_header_state(
 
         let tile_state = state.tiles.entry(tile_part.tile_index).or_default();
         if tile_part.tile_part_index == 0 {
+            // Give a style the transform of the tile's kernel for it, which
+            // this tile may define even where the main header holds the style.
+            let kernels = state.kernels.as_ref();
+            let with_kernel = |component, mut style| {
+                if let Some(kernels) = kernels {
+                    kernels.apply(tile_part.tile_index, component, &mut style)?;
+                }
+                Ok::<_, CodestreamError>(style)
+            };
+            if let Some(kernels) = kernels {
+                kernels.check_tile(tile_part.tile_index)?;
+            }
             let tile_cod_segment = parse_single_marker(
                 header_markers.iter(),
                 Marker::Cod,
@@ -33728,18 +34011,29 @@ fn resolve_effective_header_state(
                 }
                 tile_state.cod = Some(cod);
             }
+            // No component may use this style, so its kernel may be missing.
             let coc_default = tile_state.cod.unwrap_or(state.main.cod);
+            let coc_default = with_kernel(None, coc_default).unwrap_or(coc_default);
+            if let Some(cod) = &mut tile_state.cod {
+                *cod = coc_default;
+            }
             let mut seen = alloc::vec![false; usize::from(siz.component_count())];
             for segment in header_markers
                 .iter()
                 .filter(|segment| segment.marker == Marker::Coc)
             {
-                let parsed = parse_coc(
+                let mut parsed = parse_coc(
                     checked_slice(input, segment.data_offset, segment.data_len)?,
                     segment.offset,
                     siz,
                     coc_default,
                 )?;
+                counter.apply(
+                    counter.structure(Some(tile_part.tile_index), Some(parsed.component_index)),
+                    &mut parsed.coding_style,
+                )?;
+                parsed.coding_style =
+                    with_kernel(Some(parsed.component_index), parsed.coding_style)?;
                 if core::mem::replace(&mut seen[usize::from(parsed.component_index)], true) {
                     return Err(invalid(
                         Some(segment.offset),
@@ -33750,13 +34044,21 @@ fn resolve_effective_header_state(
                 tile_state.coc.push(parsed);
             }
             let effective_style = |component_index| {
-                tile_state
+                let style = tile_state
                     .coc
                     .iter()
                     .find(|style| style.component_index == component_index)
                     .map(|style| style.coding_style)
                     .or(tile_state.cod)
-                    .unwrap_or_else(|| state.main.coding_style(component_index))
+                    .unwrap_or_else(|| state.main.coding_style(component_index));
+                with_kernel(Some(component_index), style).unwrap_or(style)
+            };
+            let effective_subbands = |component_index| {
+                counter.subbands(
+                    Some(tile_part.tile_index),
+                    component_index,
+                    effective_style(component_index),
+                )
             };
             let tile_qcc_markers = header_markers
                 .iter()
@@ -33767,6 +34069,8 @@ fn resolve_effective_header_state(
                 &tile_qcc_markers,
                 siz,
                 effective_style,
+                effective_subbands,
+                declared_tile,
                 "tile part zero repeats a QCC override for one component",
             )?;
             let tile_qcd_segment = parse_single_marker(
@@ -33783,19 +34087,22 @@ fn resolve_effective_header_state(
                             .iter()
                             .any(|qcc| qcc.component_index == *component_index)
                     })
-                    .map(|component_index| {
-                        coding_style_subband_count(effective_style(component_index))
-                    })
+                    .map(effective_subbands)
                     .collect::<Result<Vec<_>>>()?
                     .into_iter()
                     .max()
-                    .unwrap_or(coding_style_subband_count(coc_default)?);
+                    .map_or_else(
+                        || counter.default_subbands(Some(tile_part.tile_index), coc_default),
+                        Ok,
+                    )?;
                 tile_state.qcd = Some(parse_quantization_declaration(
                     input,
                     segment,
+                    siz,
                     0,
                     expected_subbands,
                     coc_default,
+                    declared_tile,
                 )?);
             }
         }
@@ -33831,24 +34138,50 @@ fn resolve_effective_header_state(
         };
     }
 
+    // The most sub-bands of a tile-component that uses each main-header
+    // declaration with steps for one, by the offset of its marker segment.
+    let mut served = BTreeMap::new();
     for tile_part in &state.tile_parts {
         if tile_part.tile_part_index != 0 {
             continue;
         }
         for component_index in 0..siz.component_count() {
-            let expected = coding_style_subband_count(
-                state.coding_style(tile_part.tile_index, component_index),
-            )?;
+            let mut style = state.coding_style(tile_part.tile_index, component_index);
+            let structure = counter.structure(Some(tile_part.tile_index), Some(component_index));
+            counter.apply(structure, &mut style)?;
+            let expected = counter.subbands(Some(tile_part.tile_index), component_index, style)?;
             let quantization = state.quantization(tile_part.tile_index, component_index);
-            if quantization.quantization.steps.len() < expected {
+            let derived = structure.is_some()
+                && quantization.quantization.style == transform::QuantizationStyle::ScalarDerived;
+            if !derived && quantization.quantization.steps.len() < expected {
                 return Err(invalid(
                     Some(quantization.marker_offset),
                     Some(quantization.marker),
                     "effective quantization declaration does not provide every tile-component subband",
                 ));
             }
+            if quantization.serves_tiles {
+                let most = served.entry(quantization.marker_offset).or_insert(0);
+                *most = expected.max(*most);
+            }
         }
     }
+    let main = &state.main;
+    let declarations = main.qcc.iter().map(|qcc| &qcc.declaration);
+    for quantization in declarations.chain([&main.qcd]) {
+        let steps = quantization.quantization.steps.len();
+        if quantization.serves_tiles
+            && !state.tile_parts.is_empty()
+            && served.get(&quantization.marker_offset) != Some(&steps)
+        {
+            return Err(invalid(
+                Some(quantization.marker_offset),
+                Some(quantization.marker),
+                "a quantization declaration has more steps than any tile-component has subbands",
+            ));
+        }
+    }
+    state.decompositions = decompositions;
     Ok(state)
 }
 
@@ -36239,13 +36572,51 @@ fn retain_tile_part_header_markers(
     }
 }
 
-fn parse_sot(segment: &[u8], marker_offset: usize) -> Result<TilePartState> {
-    if segment.len() != 8 {
-        return Err(invalid(
+/// The bytes of SOT after Lsot. Precinct-dependent quantisation widens TPsot
+/// and TNsot to 16 bits (ISO/IEC 15444-2 A.2.2).
+fn sot_payload_len(siz: &SizMarker) -> usize {
+    if part2::precinct_quantiser::declared(siz.capabilities) {
+        10
+    } else {
+        8
+    }
+}
+
+fn sot_length_error(marker_offset: usize) -> CodestreamError {
+    invalid(
+        Some(marker_offset),
+        Some(Marker::Sot),
+        "SOT marker payload must be exactly eight bytes",
+    )
+}
+
+/// The Part 1 payload of an extended SOT, whose tile-part fields then have to
+/// fit those of [`TilePartState`]. The parse of the codestream's tile-parts
+/// checks that Rsiz declares the extended widths.
+fn narrow_sot(segment: &[u8; 10], marker_offset: usize) -> Result<[u8; 8]> {
+    let [t0, t1, l0, l1, l2, l3, part_high, part, total_high, total] = *segment;
+    if part_high != 0 || part == u8::MAX || total_high != 0 {
+        return Err(unsupported(
             Some(marker_offset),
             Some(Marker::Sot),
-            "SOT marker payload must be exactly eight bytes",
+            UnsupportedConstruct::Part2Capabilities,
+            "more than 255 tile-parts in a tile, which the extended SOT of ISO/IEC 15444-2 A.2.2 can number, are not implemented",
         ));
+    }
+    Ok([t0, t1, l0, l1, l2, l3, part, total])
+}
+
+fn parse_sot(segment: &[u8], marker_offset: usize) -> Result<TilePartState> {
+    let narrowed;
+    let segment = match <&[u8; 10]>::try_from(segment) {
+        Ok(extended) => {
+            narrowed = narrow_sot(extended, marker_offset)?;
+            &narrowed[..]
+        }
+        Err(_) => segment,
+    };
+    if segment.len() != 8 {
+        return Err(sot_length_error(marker_offset));
     }
     let tile_index = read_u16(segment, 0)?;
     if tile_index == u16::MAX {

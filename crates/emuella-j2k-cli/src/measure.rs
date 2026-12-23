@@ -291,12 +291,14 @@ mod tests {
 
     #[test]
     fn reports_a_typed_refusal_apart_from_a_failure() {
-        // A non-linear point transformation of Part 2, declared by Rsiz and
-        // signalled for the first component after SIZ.
+        // A shaped region of interest of Part 2, declared by Rsiz and signalled
+        // after SIZ.
         let mut codestream = codestream();
-        codestream[6..8].copy_from_slice(&0x8200_u16.to_be_bytes());
+        codestream[6..8].copy_from_slice(&0x8400_u16.to_be_bytes());
         let after_siz = 4 + usize::from(u16::from_be_bytes([codestream[4], codestream[5]]));
-        codestream.splice(after_siz..after_siz, [0xff, 0x76, 0, 6, 0, 0, 7, 3]);
+        let mut region = vec![0xff, 0x5e, 0, 21, 0, 1, 3];
+        region.extend([0, 0, 2, 2].map(u32::to_be_bytes).concat());
+        codestream.splice(after_siz..after_siz, region);
         let measured = measure(&codestream, 3, None, |index| Ok(reference(index)));
         assert!(
             matches!(measured, Ok(Measurement::Refused(..))),

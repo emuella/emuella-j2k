@@ -30,6 +30,9 @@ pub enum UnsupportedFeature {
     /// The computational model asked of a profile whose class, data colour
     /// space or PCS does not permit it (ICC.1:2010 clause 8 and Annex F).
     Model,
+    /// Black-point compensation of an ICC-absolute transform, or of a data
+    /// colour space to which ISO 18619:2015 does not apply (its 4.1).
+    BlackPointCompensation,
 }
 
 /// Why a profile, element or model was refused.
@@ -40,7 +43,7 @@ pub enum UnsupportedFeature {
 pub enum Error {
     /// The data ends before a field that it declares or requires.
     Truncated { detail: &'static str },
-    /// The data contradicts ICC.1:2010.
+    /// The data contradicts the edition of ICC.1 that states its version.
     Malformed { detail: &'static str },
     /// The data is outside what this crate evaluates.
     Unsupported {

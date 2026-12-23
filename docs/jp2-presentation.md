@@ -138,7 +138,7 @@ retired route returned. `decode`, `decode_shape`, `decode_into` and
 | Samples | Each channel in its own format: one byte up to 8 bits, otherwise little-endian whole bytes, sign-extended; values as stored, except colours converted from sYCC or through an ICC profile |
 | Grid | Unit-sampled channels, or for sYCC subsampled channels [held on the image grid](#subsampled-sycc); zero or absent component registration (A.9.1) |
 | Layout | Planar for any formats; interleaved and caller-owned output need one format across the channels |
-| Limits | The caller's `max_output_samples` bounds width × height × the larger of the codestream component count and the rendered channel count, before reconstruction; output planes are reserved fallibly. Conversion through [any ICC profile](#any-icc-profile) also has a bound on its work |
+| Limits | The caller's `max_output_samples` bounds width × height × the largest of the codestream component count, the rendered channel count and, with an ICC profile, the number of channels that it converts and any opacity, before reconstruction; output planes are reserved fallibly. Conversion through [any ICC profile](#any-icc-profile) also has a bound on its work |
 
 Values are returned as decoded or as the palette stores them: no level shift,
 premultiplication or unpremultiplication is applied, premultiplied opacity is
@@ -286,10 +286,12 @@ The option's value is the ICC rendering intent, which selects the profile's
 transform; the profile's own intent field is not used. The
 [`emuella-j2k-icc`](../crates/emuella-j2k-icc/README.md) package reads the
 profile and converts its device values to sRGB. Its README lists the profiles
-that it converts and refuses. It reads major version 4 only, including
+that it converts and refuses. It reads major version 4 by ICC.1:2010, including
 lookup-table and CMYK profiles, and matrix profiles with parametric curves of
-function type 4 or negative columns. A version 2 profile outside the previous section stays
-`Unsupported`.
+function type 4 or negative columns. It reads major version 2 by ICC.1:2001-04,
+with the [differences](../crates/emuella-j2k-icc/README.md#version-2) of that
+text: a version 2 profile has no parametric curves, `lutAToBType` tables or
+negative columns. Profiles of other major versions stay `Unsupported`.
 
 - **Same results without need of the option.** The option applies to `METH` 3,
   and to a `METH` 2 profile that the previous section refuses. Every other file
@@ -314,24 +316,63 @@ function type 4 or negative columns. A version 2 profile outside the previous se
   rounded as in the previous section. Opacity keeps its stored format.
 - **Bounded work.** A pixel of `n` channels can read `2^n` points of a lookup
   table. An image of more than `2^(32 - n)` pixels is `Unsupported`
-  (`ColorModel`) before reconstruction: 268,435,456 pixels for CMYK, and
-  131,072 for 15 channels. The bound is the same for profiles without a lookup
-  table. For few channels, `max_output_samples` is reached first even at its
-  default.
+  (`ColorModel`) before reconstruction: 268,435,456 pixels for CMYK, and 131,072
+  for 15 channels. The bound is the same for profiles without a lookup table.
+  `max_output_samples` counts the profile's channels where they, with any
+  opacity, outnumber the rendered ones, since each is a plane too, also when a
+  palette gives them. For few channels, `max_output_samples` is reached first
+  even at its default.
 - **Refusals.** Premultiplied opacity, subsampled channels and a mismatch of
   channels and colours are refused as in the previous section. So are colour
   channels above 32 bits. A profile that cannot be used is `Unsupported`
   (`ColorModel`) with the package's own reason.
+- **Part 2 extensions.** A JP2 or JPH file whose codestream uses an extension of
+  ISO/IEC 15444-2 is `Unsupported` by the name of the extension, in rendered and
+  component mode, whether or not the option is set. Only a raw codestream
+  [decodes](part2-signalling.md#decoded) with them.
 
 `apply_icc_profile` makes the same conversion of decoded components, by a
 profile that the caller supplies. Its image holds the profile's device channels
-only, in the profile's order, as `DecodeMode::Components` returns them. It
-reads no container, so palettes, channel definitions and opacity are the
-caller's to resolve. The option and the function convert the whole image on one
-thread, and results do not depend on the platform.
+only, in the profile's order, as `DecodeMode::Components` returns them. A sample
+format of zero bits, or of several bytes without a byte order, is
+`InvalidParameter`. The function reads no container, so palettes, channel
+definitions and opacity are the caller's to resolve. The option and the function
+convert the whole image on one thread, and results do not depend on the
+platform.
 
 No independent implementation or reference image has checked this rendering;
 its tests compare it with values worked from the profile's own transform.
+
+#### Black-point compensation
+
+A profile's darkest colour is seldom the black of sRGB: ink on paper reflects
+some light. By default the conversion keeps that colour, so the darkest parts of
+the image are dark grey. `DecodeOptions::icc_black_point_compensation` applies
+the black-point compensation of ISO 18619:2015 instead. The luminance of the
+profile's darkest colour becomes 0, white does not move, and every colour between
+is scaled in CIE XYZ. The option is off by default, and
+`apply_icc_profile_with_black_point_compensation` does the same for decoded
+components.
+
+- **What it applies to.** The option qualifies `any_icc_profile`, and changes
+  only the files that that option renders. It does nothing without that option,
+  in component mode, or on a `METH` 2 profile that
+  [restricted ICC](#restricted-icc) admits, since Part 1 states how such a
+  profile renders. The function takes any profile, including those.
+- **How the darkest colour is found.** By the profile and the intent, not by the
+  image, so images with one profile are adjusted alike. The
+  [package](../crates/emuella-j2k-icc/README.md#black-point-compensation) states
+  the method.
+- **When it is not quite black.** A darkest colour lighter than L\* 50 counts as
+  one of L\* 50, so it gets darker but not black. Only luminance is matched, so a
+  darkest colour with a tint can keep a trace of it.
+- **Refusals.** The ICC-absolute colorimetric intent, and profiles of data other
+  than grey, RGB, CMYK and L\*a\*b\*, are outside ISO 18619:2015. They are
+  `Unsupported` (`ColorModel`) with the option, not rendered without
+  compensation. So is a CMYK profile with transforms to CMYK of which none is a
+  usable `B2A0`.
+
+This too is implemented from the text and self-checked.
 
 ### Signed channels
 
@@ -489,10 +530,11 @@ rendered case. For any ICC profile it covers a CMYK lookup-table profile with
 and without the option, with reordering channel definitions and opacity, and in
 JP2 and JPH files; the other profile classes, colour spaces and intents;
 restricted profiles, which render alike with either setting; each refusal and
-the work bound; and `apply_icc_profile` on decoded components. It works the
-expected values from the profile's own tables. The `restricted_icc` module's unit tests check the profile
-reader's refusals, each curve form, the power function and the sRGB
-encoding. The bounded profile's vectors in
+the work bound; `apply_icc_profile` on decoded components; and black-point
+compensation in a file and on components, with its refusals. It works the
+expected values from the profile's own tables. The `restricted_icc` module's
+unit tests check the profile reader's refusals, each curve form, the power
+function and the sRGB encoding. The bounded profile's vectors in
 `crates/emuella-j2k-test-support/tests/jp2_presentation.rs` check the
 general presentation on that profile and on its neighbours.
 

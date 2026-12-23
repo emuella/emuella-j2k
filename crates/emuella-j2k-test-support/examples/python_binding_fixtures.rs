@@ -6,7 +6,12 @@
 //! facade's description and decode: the image, the component descriptors and
 //! a `.planes` file of packed planes in output order, or the typed exception
 //! and refused feature the binding should raise. The values are spelt out
-//! here from the facade's records, not through the binding under test.
+//! here from the facade's records, not through the binding under test. A
+//! request of a raw codestream also has, as `source`, the answers of the
+//! facade's `SourceDecoder`. `support/python_icc.rs` adds a file with an ICC
+//! profile and the options that render it.
+//! `encode.json` records encodes in the same way; `support/python_encoding.rs`
+//! describes it.
 use std::path::{Path, PathBuf};
 
 use emuella_j2k::{
@@ -20,6 +25,11 @@ mod capi {
     include!("../../emuella-j2k-capi/tests/native/general_fixtures.rs");
     include!("../../emuella-j2k-capi/tests/native/container_fixtures.rs");
 }
+
+#[path = "support/python_encoding.rs"]
+mod encoding;
+#[path = "support/python_icc.rs"]
+mod icc;
 
 fn feature(feature: UnsupportedFeature) -> &'static str {
     match feature {
@@ -52,6 +62,11 @@ fn refusal(error: &J2kError) -> Value {
         } => ("UnsupportedError", Some(feature(*refused))),
         J2kError::Source { .. } => ("SourceError", None),
         J2kError::LimitExceeded { .. } => ("ResourceLimitError", None),
+        J2kError::SampleOutOfRange { .. } => ("SampleRangeError", None),
+        J2kError::LayerTargetTooSmall { .. } | J2kError::LayerTargetTooHigh { .. } => {
+            ("LayerTargetError", None)
+        }
+        J2kError::Cancelled => ("CancelledError", None),
         _ => ("InternalError", None),
     };
     json!({"error": {"exception": exception, "feature": refused}})
@@ -64,6 +79,7 @@ fn color_model(model: ColorModel) -> &'static str {
         ColorModel::Rgba => "rgba",
         ColorModel::RgbaPremultiplied => "rgba_premultiplied",
         ColorModel::YCbCr => "ycbcr",
+        ColorModel::Cmyk => "cmyk",
         _ => "unknown",
     }
 }
@@ -159,8 +175,8 @@ fn info(metadata: &Metadata) -> Value {
     })
 }
 
-fn rendered_shape(bytes: &[u8]) -> Value {
-    match emuella_j2k::decode_shape(bytes, &emuella_j2k::DecodeOptions::default()) {
+fn rendered_shape(bytes: &[u8], options: &emuella_j2k::DecodeOptions) -> Value {
+    match emuella_j2k::decode_shape(bytes, options) {
         Ok(shape) => json!({
             "width": shape.width,
             "height": shape.height,
@@ -197,6 +213,10 @@ fn describe(
             emuella_j2k::decode_partial_component_info(bytes, options)?,
         ))
     });
+    description(described)
+}
+
+fn description(described: emuella_j2k::Result<(ImageInfo, Vec<ComponentInfo>)>) -> Value {
     match described {
         Ok((info, components)) => json!({
             "width": info.width,
@@ -263,15 +283,24 @@ fn request(
 fn main() {
     let destination = PathBuf::from(std::env::args_os().nth(1).expect("fixture directory"));
     std::fs::create_dir_all(&destination).unwrap();
+    encoding::write(&destination);
     let mut fixtures = Vec::new();
 
-    for general in capi::general_fixtures()
-        .into_iter()
-        .chain([capi::component_transform_fixture()])
-    {
+    for general in capi::general_fixtures().into_iter().chain([
+        capi::component_transform_fixture(),
+        capi::point_transform_fixture(),
+        capi::offset_and_deadzone_fixture(),
+        capi::trellis_fixture(),
+        capi::decomposition_fixture(),
+        capi::kernel_fixture(),
+        capi::precinct_fixture(),
+        capi::masking_fixture(),
+    ]) {
         let file = format!("{}.j2k", general.name);
         std::fs::write(destination.join(&file), &general.bytes).unwrap();
         let bytes = general.bytes.as_slice();
+        let source =
+            emuella_j2k::SourceDecoder::open(emuella_j2k::SliceSource::new(bytes)).unwrap();
         let mut cases = Vec::new();
         for (index, case) in capi::GENERAL_CASES.iter().enumerate() {
             let options = case.options();
@@ -292,6 +321,16 @@ fn main() {
                     &destination,
                     &format!("{}-{index}.planes", general.name),
                 ),
+                "source": {
+                    "describe": description(source.info(&options).and_then(|info| {
+                        Ok((info, source.component_info(&options)?))
+                    })),
+                    "decode": decoded(
+                        source.decode(&options),
+                        &destination,
+                        &format!("{}-{index}-source.planes", general.name),
+                    ),
+                },
             }));
         }
         // The whole rendered image of a raw codestream, through `decode`.
@@ -320,7 +359,7 @@ fn main() {
             "name": general.name,
             "file": file,
             "info": info(&emuella_j2k::inspect(bytes, &Default::default()).unwrap()),
-            "rendered_shape": rendered_shape(bytes),
+            "rendered_shape": rendered_shape(bytes, &Default::default()),
             "cases": cases,
         }));
     }
@@ -375,11 +414,12 @@ fn main() {
             "name": container.name,
             "file": file,
             "info": info(&emuella_j2k::inspect(bytes, &Default::default()).unwrap()),
-            "rendered_shape": rendered_shape(bytes),
+            "rendered_shape": rendered_shape(bytes, &Default::default()),
             "cases": cases,
         }));
     }
 
+    fixtures.push(icc::fixture(&destination));
     std::fs::write(
         destination.join("manifest.json"),
         serde_json::to_string_pretty(&json!({"fixtures": fixtures})).unwrap(),

@@ -26,19 +26,66 @@ use core::sync::atomic::AtomicBool;
 
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_container as container;
+mod file_writer;
+mod general_encode;
 mod general_presentation;
 #[cfg(feature = "std")]
 mod ht_high_component;
 mod icc;
 mod jp2_presentation;
+mod jpx;
+mod mj2;
 mod native_planes;
 mod part1_component_zero;
 mod part2_decode;
 mod part2_inspection;
 mod restricted_icc;
 
+pub use emuella_j2k_codestream::ProgressionOrder;
+pub use emuella_j2k_container::jpx::{
+    JpxChannelDefinition, JpxChannelFormat, JpxChannelSource, JpxCodestream, JpxCodestreamHeader,
+    JpxColorMethod, JpxColorSpecification, JpxCompositingGroup, JpxComposition, JpxCrop,
+    JpxDeparture, JpxEntity, JpxFile, JpxFragment, JpxImageHeader, JpxInstruction,
+    JpxInstructionSet, JpxLayerExtension, JpxLayerHeader, JpxLimits, JpxMetadata, JpxMetadataBox,
+    JpxMetadataPlace, JpxOpacity, JpxPalette, JpxPixelFormat, JpxRegisteredCodestream,
+    JpxRegistration, JpxRequirement, JpxRequirements, JpxRotation, JpxRule, JpxSampleFormat,
+    JpxVendorRequirement,
+};
+pub use emuella_j2k_container::{
+    FileMetadata, FileMetadataBox, FileMetadataLimits, FileMetadataPlace,
+};
+pub use emuella_j2k_container::{
+    GridResolution as JpxGridResolution, ResolutionBox as JpxResolution,
+};
 pub use emuella_j2k_icc::RenderingIntent as IccRenderingIntent;
-pub use icc::apply_icc_profile;
+pub use file_writer::{
+    FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
+    FileFormat, FileImageHeader, FilePalette, FileWriteOptions, encode_general_file,
+    encode_general_file_into, read_file_metadata, wrap_codestream, wrap_codestream_into,
+};
+pub use general_encode::{
+    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
+    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements, GeneralEncodeStep,
+    GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
+    GeneralEncodeVolume, encode_general, encode_general_into, encode_general_with,
+    general_encode_components, general_encode_requirements,
+};
+pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
+pub use jpx::{
+    JpxFrame, JpxFrameLimits, JpxFrames, compose_jpx, compose_jpx_thread, decode_jpx_layer,
+    read_jpx, read_jpx_codestream,
+};
+pub use mj2::{
+    Mj2AudioDescription, Mj2AudioEncoding, Mj2AudioOptions, Mj2CleanAperture, Mj2Codestream,
+    Mj2Edit, Mj2EditContent, Mj2FieldCoding, Mj2FieldOrder, Mj2Frame, Mj2FrameDescription,
+    Mj2Frames, Mj2GraphicsMode, Mj2Matrix, Mj2Media, Mj2Movie, Mj2OriginalFieldOrder,
+    Mj2OriginalFormat, Mj2PcmDescription, Mj2Picture, Mj2PixelAspectRatio, Mj2Presented, Mj2Sample,
+    Mj2Samples, Mj2Subsampling, Mj2Track, Mj2TrackOptions, Mj2VideoDescription, Mj2VideoOptions,
+    Mj2WriteOptions, Mj2Writer,
+};
 
 #[cfg(test)]
 mod htj2k_encode_tests {
@@ -6111,6 +6158,10 @@ pub enum ColorModel {
     RgbaPremultiplied,
     /// Luma and chroma interpretation; rendered projection is profile-bounded.
     YCbCr,
+    /// Cyan, magenta, yellow and black ink coverages, from none at 0 to full at
+    /// the greatest sample value. They are those of the file, and are not
+    /// converted to RGB. [`decode_jpx_layer`] gives it.
+    Cmyk,
     /// No inferred colour interpretation. For native eight-component lossless
     /// encoding, positions are independent unsigned U16 bands; decode with
     /// `DecodeMode::Components` preserves those positions.
@@ -6714,6 +6765,21 @@ pub struct ResolutionInfo {
     pub default_display: Option<GridResolution>,
 }
 
+impl ResolutionInfo {
+    /// Describe the grid resolutions of a file to be written, which needs at
+    /// least one.
+    #[must_use]
+    pub const fn new(
+        capture: Option<GridResolution>,
+        default_display: Option<GridResolution>,
+    ) -> Self {
+        Self {
+            capture,
+            default_display,
+        }
+    }
+}
+
 /// A grid resolution as stored, in reference grid points per metre:
 /// vertically `vertical_numerator / vertical_denominator *
 /// 10^vertical_exponent`, and horizontally likewise (ISO/IEC 15444-1
@@ -6730,6 +6796,20 @@ pub struct GridResolution {
 }
 
 impl GridResolution {
+    /// Describe a grid resolution in reference grid points per metre. Each
+    /// direction is a numerator, a denominator and a power of ten.
+    #[must_use]
+    pub const fn new(vertical: (u16, u16, i8), horizontal: (u16, u16, i8)) -> Self {
+        Self {
+            vertical_numerator: vertical.0,
+            vertical_denominator: vertical.1,
+            horizontal_numerator: horizontal.0,
+            horizontal_denominator: horizontal.1,
+            vertical_exponent: vertical.2,
+            horizontal_exponent: horizontal.2,
+        }
+    }
+
     fn from_container(grid: container::GridResolution) -> Self {
         Self {
             vertical_numerator: grid.vertical_numerator,
@@ -6748,15 +6828,6 @@ pub struct TileGrid {
     pub tile_height: u32,
     pub tile_origin_x: u32,
     pub tile_origin_y: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProgressionOrder {
-    Lrcp,
-    Rlcp,
-    Rpcl,
-    Pcrl,
-    Cprl,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6897,10 +6968,11 @@ pub struct DecodeLimits {
     /// does, should set a budget. A thread the operating
     /// system refuses lowers the parallelism rather than failing the decode.
     /// Threaded output equals serial output bit for bit, and a failing
-    /// threaded decode reports the error the serial decode reports. Threads
-    /// do not raise the decode's memory bound: concurrent workers hold the
-    /// working sets of distinct needed tiles, whose sum the general path
-    /// bounds for every request before decoding, and a thread sharing a
+    /// threaded decode reports the error the serial decode reports. Tiles
+    /// decoded at once each hold their working set, so more threads may hold
+    /// more memory, but no number of them raises the bounds on it: only as
+    /// many tiles decode at once as keep their coefficient planes and their
+    /// packet state within the general path's bounds, and a thread sharing a
     /// tile's work adds only one code-block's scratch or two synthesis lines.
     /// A column pass shared among threads adds references to its level's
     /// rows, at most a sixteenth of that level's bytes. Builds without the
@@ -7036,6 +7108,22 @@ pub struct DecodeOptions {
     /// renders without this option renders the same with it, whatever the
     /// intent. It has no effect on [`DecodeMode::Components`].
     pub any_icc_profile: Option<IccRenderingIntent>,
+    /// Apply the black-point compensation of ISO 18619:2015 to the profiles
+    /// that [`any_icc_profile`](Self::any_icc_profile) renders.
+    ///
+    /// The luminance of the darkest colour that the profile can give then
+    /// becomes 0, and white does not move. A darkest colour lighter than L\* 50
+    /// counts as one of L\* 50, so it stays above black, and one with a tint
+    /// can keep a trace of it. `false` is the default. With `true`, a file is
+    /// [`J2kError::Unsupported`] under the ICC-absolute colorimetric intent and
+    /// when its profile is outside what
+    /// [`apply_icc_profile_with_black_point_compensation`] takes.
+    ///
+    /// It has no effect on any other file: not without
+    /// [`any_icc_profile`](Self::any_icc_profile), not in
+    /// [`DecodeMode::Components`], and not on a profile that Part 1 admits,
+    /// which renders the same whatever these options are.
+    pub icc_black_point_compensation: bool,
 }
 
 impl DecodeOptions {
@@ -7090,6 +7178,13 @@ impl DecodeOptions {
         self.any_icc_profile = any_icc_profile;
         self
     }
+
+    /// Returns these options with `icc_black_point_compensation` replaced.
+    #[must_use]
+    pub fn with_icc_black_point_compensation(mut self, icc_black_point_compensation: bool) -> Self {
+        self.icc_black_point_compensation = icc_black_point_compensation;
+        self
+    }
 }
 
 impl Default for DecodeOptions {
@@ -7102,6 +7197,7 @@ impl Default for DecodeOptions {
             target_layout: ComponentLayout::Planar,
             limits: DecodeLimits::default(),
             any_icc_profile: None,
+            icc_black_point_compensation: false,
         }
     }
 }
@@ -7595,7 +7691,8 @@ mod option_setter_tests {
             .with_target_layout(ComponentLayout::Interleaved)
             .with_allow_best_effort_backend_decode(true)
             .with_limits(DecodeLimits::default().with_max_output_samples(11))
-            .with_any_icc_profile(Some(IccRenderingIntent::Saturation));
+            .with_any_icc_profile(Some(IccRenderingIntent::Saturation))
+            .with_icc_black_point_compensation(true);
         assert_eq!(
             options,
             DecodeOptions {
@@ -7610,6 +7707,7 @@ mod option_setter_tests {
                     threads_set: false,
                 },
                 any_icc_profile: Some(IccRenderingIntent::Saturation),
+                icc_black_point_compensation: true,
             }
         );
         assert_eq!(
@@ -9565,7 +9663,7 @@ pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Ve
         };
     }
     if let Some(component_info) =
-        validate_htj2k_native_component_grid_request(input, &metadata, options)?
+        native_component_grid_request(input, &metadata, options, &general)?
     {
         return Ok(component_info);
     }
@@ -9685,8 +9783,7 @@ fn established_decode_shape(
         return Ok(shape);
     }
 
-    let _native_component_grid =
-        validate_htj2k_native_component_grid_request(input, &metadata, options)?;
+    native_component_grid_request(input, &metadata, options, general)?;
 
     require_native_full_decode_coverage(input, &metadata, options, general)?;
 
@@ -10086,6 +10183,24 @@ fn primary_htj2k_codestream_bytes<'a>(
         }
         _ => Ok(None),
     }
+}
+
+/// [`validate_htj2k_native_component_grid_request`] for a codestream that
+/// support classification left to the native component grid. The grid's
+/// limits and shape bind no other: [`decode_algorithmic_htj2k`] leaves a
+/// codestream handed to the general Part 1 path to that path.
+fn native_component_grid_request(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: &GeneralPart1Inspection,
+) -> Result<Option<Vec<ComponentInfo>>> {
+    if general_part1_admitted_htj2k(metadata, general)
+        || general_part1_classified_wrapped_htj2k(metadata, general)
+    {
+        return Ok(None);
+    }
+    validate_htj2k_native_component_grid_request(input, metadata, options)
 }
 
 fn validate_htj2k_native_component_grid_request(
@@ -10488,7 +10603,7 @@ fn colour_channel_count(color_model: ColorModel, components: u16) -> Result<u16>
     match color_model {
         ColorModel::Grayscale => Ok(1),
         ColorModel::Rgb | ColorModel::YCbCr => Ok(3),
-        ColorModel::Rgba | ColorModel::RgbaPremultiplied => Ok(4),
+        ColorModel::Rgba | ColorModel::RgbaPremultiplied | ColorModel::Cmyk => Ok(4),
         ColorModel::Unknown if (1..=4).contains(&components) => Ok(components),
         ColorModel::Unknown => Err(unsupported(
             UnsupportedFeature::ColorModel,
@@ -11123,7 +11238,7 @@ fn decode_into_with_storage(
         None
     } else {
         refuse_mixed_format_caller_output(input, &metadata, &owned_options, false)?;
-        validate_htj2k_native_component_grid_request(input, &metadata, &owned_options)?
+        native_component_grid_request(input, &metadata, &owned_options, &general)?
     };
     if let Some(component_info) = &native_component_info {
         validate_decode_target_components(&expected_info, component_info, target)?;
@@ -12144,10 +12259,10 @@ fn plan_admitted_general_part1_partial<'a>(
         info,
         component_info,
     };
-    // On an image that no whole-image decode admits, and under a Part 2
-    // component transform, a description is refused like the decode it
-    // describes.
-    if part2_decode::declares(&plan.codestream.siz)
+    // On an image that no whole-image decode admits, and in a codestream that
+    // signals Part 2, a description is refused like the decode
+    // it describes.
+    if part2_decode::declares(plan.codestream.siz.capabilities)
         || !codestream::general_part1_components_are_bounded(&plan.codestream.siz)
     {
         plan.check_bounds()?;
@@ -15947,22 +16062,61 @@ pub enum J2kError {
         /// Bytes supplied by the caller.
         provided: usize,
     },
-    /// The request exceeds a caller-selected [`DecodeLimits`] budget. It is
-    /// reported before decode work or output allocation begins.
+    /// The request exceeds a caller-selected budget: of [`DecodeLimits`],
+    /// reported before decode work or output allocation begins, or of
+    /// [`GeneralEncodeControl`], [`FileMetadataLimits`], [`JpxLimits`] or
+    /// [`JpxFrameLimits`]. The general encoder also reports the counts above its
+    /// own bounds, such as those of tiles, in this way, and a finished
+    /// codestream above the bytes that a cinema [`GeneralEncodeProfile`] lets a
+    /// frame or one component have.
     LimitExceeded {
-        /// Name of the exceeded [`DecodeLimits`] field.
+        /// Name of the exceeded field, or of what the encoder counts.
         limit: &'static str,
-        /// Amount the request needs, saturating at `u64::MAX`.
+        /// Amount the request needs, saturating at `u64::MAX`. For an encode's
+        /// bytes, the amount it had reached.
         requested: u64,
-        /// Caller-selected maximum.
+        /// The maximum.
         maximum: u64,
+    },
+    /// A sample to encode does not fit the precision and signedness of its
+    /// component.
+    SampleOutOfRange {
+        /// Index of the component.
+        component: u16,
+        /// Column of the sample in the component's own plane.
+        x: u32,
+        /// Row of the sample in the component's own plane.
+        y: u32,
+    },
+    /// The headers of a general encode's first quality layers alone exceed the
+    /// target size that [`GeneralEncodeLayers`] gives the last of them.
+    LayerTargetTooSmall {
+        /// Index of the layer.
+        layer: u16,
+        /// The bytes that the headers need.
+        needed: u64,
+        /// The bytes of the target, or the frame limit of a cinema
+        /// [`GeneralEncodeProfile`] where that is less.
+        target: u64,
+    },
+    /// Every coding pass together does not give a general encode the peak
+    /// signal-to-noise ratio that [`GeneralEncodeLayers`] asks of a layer.
+    LayerTargetTooHigh {
+        /// Index of the layer.
+        layer: u16,
+        /// The ratio of every pass, in thousandths of a decibel. It is the
+        /// encoder's estimate, not a measurement of a decoded image, which can
+        /// be far better where a quantiser step is finer than a sample.
+        reached: u32,
+        /// The target, in thousandths of a decibel.
+        target: u32,
     },
     /// An internal consistency check failed; report a reproducible case.
     InternalInvariant {
         /// Human-readable explanation.
         message: String,
     },
-    /// The caller's stop flag was found set, and the decode stopped. No
+    /// The caller's stop flag was found set, and the operation stopped. No
     /// output was returned or written. It says nothing about input validity.
     Cancelled,
 }
@@ -16003,12 +16157,32 @@ impl fmt::Display for J2kError {
                 maximum,
             } => write!(
                 f,
-                "decode limit `{limit}` exceeded: request needs {requested}, maximum {maximum}"
+                "limit `{limit}` exceeded: request needs {requested}, maximum {maximum}"
+            ),
+            Self::SampleOutOfRange { component, x, y } => write!(
+                f,
+                "sample at column {x}, row {y} of component {component} is outside its precision"
+            ),
+            Self::LayerTargetTooSmall {
+                layer,
+                needed,
+                target,
+            } => write!(
+                f,
+                "quality layer {layer} needs {needed} bytes for headers alone, more than its target of {target}"
+            ),
+            Self::LayerTargetTooHigh {
+                layer,
+                reached,
+                target,
+            } => write!(
+                f,
+                "quality layer {layer} reaches {reached} thousandths of a decibel with every coding pass, less than its target of {target}"
             ),
             Self::InternalInvariant { message } => {
                 write!(f, "internal invariant failed: {message}")
             }
-            Self::Cancelled => f.write_str("decode cancelled by its stop flag"),
+            Self::Cancelled => f.write_str("cancelled by the caller's stop flag"),
         }
     }
 }
@@ -16224,6 +16398,27 @@ fn metadata_from_container(
     ))
 }
 
+/// Where the parsed codestream ends, just after its EOC marker, or `None` if
+/// it stops before one. A last tile-part with `Psot` zero runs to that marker
+/// (ISO/IEC 15444-1:2024 A.4.2, PDF page 39), which the parser finds without
+/// listing.
+fn codestream_end(parsed: &codestream::Codestream) -> Option<usize> {
+    if let Some(eoc) = parsed
+        .markers
+        .last()
+        .filter(|segment| segment.marker == codestream::Marker::Eoc)
+    {
+        return eoc.offset.checked_add(2);
+    }
+    let last = parsed.tiles.last()?;
+    if last.tile_part_length.is_some() {
+        return None;
+    }
+    last.payload_offset?
+        .checked_add(last.payload_len?)?
+        .checked_add(2)
+}
+
 fn validate_jph_codestreams(
     input: &[u8],
     container: &container::Container,
@@ -16253,12 +16448,9 @@ fn validate_jph_codestreams(
                 ),
             });
         }
-        let terminal_eoc = parsed
-            .markers
-            .last()
-            .filter(|segment| segment.marker == codestream::Marker::Eoc);
-        if terminal_eoc.is_none_or(|segment| segment.offset.checked_add(2) != Some(bytes.len())) {
-            let relative = terminal_eoc.map_or(bytes.len(), |segment| segment.offset);
+        let end = codestream_end(&parsed);
+        if end != Some(bytes.len()) {
+            let relative = end.map_or(bytes.len(), |end| end - 2);
             return Err(J2kError::InvalidInput {
                 offset: Some(record.data_offset.saturating_add(relative) as u64),
                 message: alloc::format!(
@@ -16649,8 +16841,7 @@ fn codestream_info_from_codestream(
             tile_origin_x: codestream.siz.tile_origin_x,
             tile_origin_y: codestream.siz.tile_origin_y,
         }),
-        progression_order: coding_style
-            .map(|coding_style| progression_order_from_codestream(coding_style.progression_order)),
+        progression_order: coding_style.map(|coding_style| coding_style.progression_order),
         transform: coding_style
             .map(|coding_style| transform_from_codestream(coding_style.transform)),
         entropy_coder: Some(match codestream.kind {
@@ -16861,18 +17052,6 @@ fn planar_image_info(width: u32, height: u32, formats: &[(u8, bool)]) -> Option<
         ComponentLayout::Planar,
     )
     .ok()
-}
-
-fn progression_order_from_codestream(
-    progression_order: codestream::ProgressionOrder,
-) -> ProgressionOrder {
-    match progression_order {
-        codestream::ProgressionOrder::Lrcp => ProgressionOrder::Lrcp,
-        codestream::ProgressionOrder::Rlcp => ProgressionOrder::Rlcp,
-        codestream::ProgressionOrder::Rpcl => ProgressionOrder::Rpcl,
-        codestream::ProgressionOrder::Pcrl => ProgressionOrder::Pcrl,
-        codestream::ProgressionOrder::Cprl => ProgressionOrder::Cprl,
-    }
 }
 
 fn transform_from_codestream(transform: codestream::WaveletTransform) -> WaveletTransform {
@@ -22714,9 +22893,13 @@ mod many_tile_tests {
 }
 
 #[cfg(test)]
+mod cmyk_encode_tests;
+#[cfg(test)]
 mod decode_limit_tests;
 #[cfg(all(test, feature = "std"))]
 mod ht_cleanup_identity_tests;
+#[cfg(all(test, feature = "std"))]
+mod ht_general_limits_tests;
 #[cfg(all(test, feature = "std"))]
 mod ht_lossy_public_tests;
 #[cfg(all(test, feature = "std"))]
@@ -22729,6 +22912,8 @@ mod ht_route_parity_tests;
 mod ht_window_tests;
 #[cfg(all(test, feature = "std"))]
 mod htj2k_workspace_fallback_tests;
+#[cfg(test)]
+mod jpx_tests;
 #[cfg(all(test, feature = "std"))]
 mod large_image_tests;
 #[cfg(all(test, feature = "std"))]

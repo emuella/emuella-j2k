@@ -17,11 +17,20 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Select native components, a region, tile or reduction | `decode_partial`, `decode_partial_info`, `decode_partial_component_info`, `decode_partial_into`, `PartialDecodeOptions` | [Exact decoder request profiles](decoding-profiles.md); discovery must use the same request as execution |
 | Decode many requests from one positioned source, with cancellation and work counts | `SourceDecoder`, `CodestreamSource`, `Part1SourceIndexLimits`, `Part1DecodeWork`, `J2kError::Cancelled` | [Open-once source](general-part1-decode.md#open-once-source-cancellation-and-threading); raw codestreams the general Part 1 path admits |
 | Request bounded rendered regional output | `decode_rendered_partial`, `decode_rendered_partial_info`, `decode_rendered_partial_into` | [sYCC presentation boundary](architecture.md#bounded-sycc-rendered-partial-projection); this is separate from native partial output |
-| Convert decoded components to sRGB with an ICC profile | `apply_icc_profile`, `IccRenderingIntent` | [Any ICC profile](jp2-presentation.md#any-icc-profile) |
+| Convert decoded components to sRGB with an ICC profile | `apply_icc_profile`, `apply_icc_profile_with_black_point_compensation`, `IccRenderingIntent` | [Any ICC profile](jp2-presentation.md#any-icc-profile) |
 | Encode lossless or target-rate Part 1 | `encode`, `encode_into`, `ImageView`, `Plane`, `EncodeOptions`, `EncodeQuality`, `OutputFormat` | [Getting started](getting-started.md), [precision](part1-precision.md), [rate control](encoder-rate-control-calibration.md) |
 | Budget the selected raw D2 lossless encoder | `lossless_encode_requirements`, `encode_with_limits`, `LosslessEncodeLimits`, `LosslessEncodeRequirements` | [Scalable lossless resource contract](scalable-lossless.md), [eight positional bands](native-eight-components.md) |
 | Encode lossless HTJ2K raw or JPH | `encode_htj2k`, `encode_htj2k_jph`, `Htj2kEncodeOptions` | [Zero/one-level reversible HT profile](architecture.md#bounded-reversible-htj2k-encode-and-jph-output) |
 | Encode target-rate HTJ2K raw or JPH | `encode_htj2k_lossy`, `encode_htj2k_lossy_jph`, `Htj2kLossyEncodeOptions` | [Two-level irreversible HT profile](ht-lossy-public-api.md); invalid and unattainable rates fail |
+| Encode by codestream structure: any tile grid, sampling, component count, precision to 27 bits, quantiser steps, progression, markers and classic or HT code-blocks, to a raw codestream | `encode_general`, `encode_general_with`, `encode_general_into`, `general_encode_requirements`, `general_encode_components`, `GeneralEncodeImage`, `GeneralEncodeComponent`, `GeneralEncodeOptions`, `GeneralEncodeMarkers`, `GeneralEncodeControl` | [General encoding](general-encode.md), [choices below](#general-encoding) |
+| Write a JP2 or JPH file with its colour, channels, palette, resolution and metadata, round a codestream or an image | `wrap_codestream`, `wrap_codestream_into`, `encode_general_file`, `encode_general_file_into`, `FileWriteOptions`, `FileFormat`, `FileColor`, `FilePalette`, `FileChannelSource`, `FileChannelDefinition`, `FileChannelKind`, `FileChannelAssociation`, `ResolutionInfo`, `GridResolution`, `FileMetadata`, `FileImageHeader` | [Writing JP2 and JPH files](file-writing.md) |
+| Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file | `read_file_metadata`, `FileMetadataBox`, `FileMetadata`, `FileMetadataPlace`, `FileMetadataLimits` | [Reading metadata](file-writing.md#reading-metadata); payloads are borrowed and not parsed |
+| Describe a JPX file, and take any one of its codestreams to decode as a raw one | `read_jpx`, `read_jpx_codestream`, `JpxFile`, `JpxLimits`, `JpxRule`, `JpxDeparture` | [JPX files](jpx.md) |
+| Render one compositing layer of a JPX file | `decode_jpx_layer` | [Rendering a compositing layer](jpx.md#rendering-a-compositing-layer) |
+| Compose and animate the layers of a JPX file, one picture at a time | `compose_jpx`, `JpxFrames`, `JpxFrame`, `JpxFrameLimits`, `JpxComposition`, `JpxInstructionSet`, `JpxInstruction`, `JpxCrop`, `JpxRotation` | [Composing the layers](jpx.md#composing-the-layers) |
+| Play a presentation thread that layer extensions add to a JPX file | `compose_jpx_thread`, `JpxLayerExtension`, `JpxCompositingGroup` | [Presentation threads](jpx.md#presentation-threads) |
+| Read a Motion JPEG 2000 file: decode its frames and fields, find the one shown at a time, and take its audio samples | `Mj2Movie::read`, `Mj2Track::sample_at`, `Mj2Track::frame`, `Mj2Track::samples_from`, `Mj2Frame::decode`, `Mj2Frame::decode_partial`, `Mj2Frame::decode_rendered_partial`, `Mj2Picture` | [Motion JPEG 2000](motion-jpeg-2000.md); audio is not decoded, and nothing that composes tracks is applied |
+| Write a Motion JPEG 2000 file a frame at a time, of codestreams or images, with uncompressed audio and edit lists | `Mj2Writer::new`, `Mj2Writer::add_video_track`, `Mj2Writer::add_audio_track`, `Mj2Writer::write_frame`, `Mj2Writer::encode_frame`, `Mj2Writer::write_audio`, `Mj2Writer::set_edits`, `Mj2Writer::finish`, `Mj2WriteOptions`, `Mj2VideoOptions`, `Mj2AudioOptions`, `Mj2AudioEncoding`, `Mj2TrackOptions` | [Writing Motion JPEG 2000](motion-jpeg-2000.md#writing) |
 
 Native `DecodeMode::Components` preserves codestream component meaning.
 Rendered mode applies only admitted colour/palette/channel/alpha projections.
@@ -47,6 +56,7 @@ tables below has a chainable `with_<field>` setter on its options type; see
 | `allow_best_effort_backend_decode` | Default `false`. Legacy compatibility attempt for selected native Part 1 inputs classified unsupported; it may still fail. It enables no external codec and does not admit JPH, raw HTJ2K or unknown formats. |
 | `limits` | `DecodeLimits` budgets; see [caller decode limits](#caller-decode-limits). `decode_shape` and caller-output execution apply them too. |
 | `any_icc_profile` | Default `None`. `Some(IccRenderingIntent)` also renders JP2 and JPH files whose ICC profile Part 1 does not admit, as sRGB, under that rendering intent. No effect in component mode; see [any ICC profile](jp2-presentation.md#any-icc-profile). |
+| `icc_black_point_compensation` | Default `false`. `true` also maps the luminance of the darkest colour of a profile that `any_icc_profile` renders to 0, or part of the way when that colour is lighter than L\* 50. No effect without that option, in component mode or on a profile that Part 1 admits; see [black-point compensation](jp2-presentation.md#black-point-compensation). |
 
 `InspectOptions` has two independent booleans, both defaulting to `true`, and
 a `limits` pre-flight budget described under
@@ -135,9 +145,11 @@ threads too. Set a budget when running several decodes at once, such as from
 a rayon parallel iterator. Threads take needed tiles first, one per tile, and
 threads left spare share a tile's code-blocks and synthesis. Output is
 identical to a serial decode. A thread the operating system refuses lowers the
-parallelism instead of failing the decode, and threads do not raise the
-decode's memory bound. Zero is `InvalidParameter`. Builds without the `std`
-feature ignore it.
+parallelism instead of failing the decode. More threads decode more tiles at
+once and so hold more memory, but only as many as keep their coefficient
+planes and packet state within
+[bounds that no number of threads raises](general-part1-decode.md). Zero is
+`InvalidParameter`. Builds without the `std` feature ignore it.
 `SourceDecoder` checks `max_output_samples` against every request, as a
 lowered budget is checked elsewhere, before any payload read.
 
@@ -169,6 +181,60 @@ is admitted. `Htj2kLossyEncodeOptions::new(bits_per_pixel)` selects the separate
 two-level, no-MCT irreversible profile. Its checked budget and finite search
 can return an unattainable-rate result. Neither HT type is a way to request
 arbitrary Part 1 `EncodeOptions` combinations.
+
+## General encoding
+
+`encode_general` takes a `GeneralEncodeImage`, which is an area of the
+reference grid and a slice of `GeneralEncodeComponent`, and
+`GeneralEncodeOptions`. `GeneralEncodeOptions::default()` chooses one tile,
+LRCP, no component transform and classic code-blocks, and
+`GeneralEncodeComponent::new` the reversible 5/3 transform, so the image decodes
+to the samples given. `general_encode_components` describes an `ImageView`.
+`GeneralEncodeQuantization` chooses the 9/7 transform with quantiser steps,
+`GeneralEncodeBlockCoder` classic or HT code-blocks or the shorter of the two,
+and `GeneralEncodeCoding` how one component differs from the rest.
+`GeneralEncodeComponent::with_region` marks samples, as a `GeneralEncodeRegion`,
+that are to be coded [before all others](general-encode.md#region-of-interest).
+
+`GeneralEncodeOptions::with_profile` declares a digital cinema profile,
+`GeneralEncodeProfile::Cinema2k` or `Cinema4k`, at a frame rate. It changes no
+other parameter. One that breaks a constraint of the profile is
+`J2kError::InvalidParameter` with its name, and a codestream over the profile's
+size is `J2kError::LimitExceeded`. The
+[guide](general-encode.md#digital-cinema-profiles) lists what each profile
+takes.
+
+`encode_general_with` adds `GeneralEncodeMarkers`, which holds progression order
+changes, quality layers and the optional marker segments, and
+`GeneralEncodeControl`:
+
+| Field | Meaning |
+|---|---|
+| `max_threads` | The most threads, counting the calling one, at most `GeneralEncodeControl::MAX_THREADS`. Unset, it is the size of rayon's current pool with the `parallel` feature and one without. Their number never changes the codestream. |
+| `max_working_bytes` | The most working storage at once. `general_encode_requirements` tells the least of it before the samples exist; coded data adds to that. |
+| `max_output_bytes` | The longest codestream to return. |
+| `stop` | An `AtomicBool` that ends the encode with `J2kError::Cancelled` once set. |
+
+`GeneralEncodeLayers` gives the quality layers by coding
+passes, by `Bytes` or `MillibitsPerSample`, or by `PsnrMillidecibels`. A size
+counts the whole codestream with that layer as its last, and is never exceeded;
+one that the headers alone exceed is `J2kError::LayerTargetTooSmall`. A peak
+signal-to-noise ratio is met as the encoder estimates it, without decoding: a
+decoder may fall short, most in smooth images, and the [general encoding
+guide](general-encode.md#layers-of-a-target-quality) says by how much. One that
+every coding pass does not reach is `J2kError::LayerTargetTooHigh`. One number
+sets the size or quality of a codestream of one layer. More than one with HT
+code-blocks gives some of them several HT sets, which cost bytes and which few
+decoders read: see [HT code-blocks in several
+layers](general-encode.md#ht-code-blocks-in-several-layers).
+
+A limit that an image exceeds is `J2kError::LimitExceeded` with the field's
+name. Both limits default to unlimited. `encode_general_into` appends to a
+`Vec<u8>`, which keeps what it held if the encode fails. The
+[general encoding guide](general-encode.md) has each parameter's range, the use
+of storage and threads, and what has been checked independently.
+`encode_general_file` puts the same codestream in a
+[JP2 or JPH file](file-writing.md).
 
 ## Features, layers and local API reference
 
@@ -212,7 +278,7 @@ serves it on the general Part 1 path
 ([HTJ2K decoding](decoding-profiles.md#htj2k-decoding-and-support-admission)).
 
 The facade does not export the `codestream` or `container` modules, the
-entropy-coding and transform crates or their types, profiling diagnostics,
+entropy-coding and transform crates or their other types, profiling diagnostics,
 stage timings, execution-tuning policies or test fixtures. Prepared execution
 uses the default policy and reports only `Part1DecodeWork` counters.
 `emuella-j2k-core`, `emuella-j2k-codestream` and the other lower-layer crates
@@ -237,6 +303,9 @@ Types expected to grow are `#[non_exhaustive]`:
   `Part1ExecutionOptions`, `LosslessEncodeLimits` and `Part1SourceIndexLimits`:
   start from `Default::default()` or `Htj2kLossyEncodeOptions::new`, then use
   the `with_<field>` setters or assign the public fields;
+- the `GeneralEncode` types: start from `new` or `Default::default()` in the
+  same way, and give a `match` on one of the enums a wildcard arm.
+  `GeneralEncodeRequirements` is only returned;
 - `SourceError`: source implementations construct it with `SourceError::new`;
 - returned records `Metadata`, `CodestreamInfo`, `Part2Info`,
   `Part2MarkerSegment`, `ContainerInfo`,

@@ -35,6 +35,36 @@ runtime CPU detection. Callers reach them only through checked safe wrappers
 that validate geometry and source bounds first. The C API unsafe inventory and
 its audit do not cover this crate.
 
+The container crate's `mj2` module reads the structure of
+[Motion JPEG 2000](motion-jpeg-2000.md) files over a borrowed byte slice: the
+tracks, their timing, and where each frame's codestreams are. It shares the
+JP2 Header box reader with JP2 and JPH files and decodes nothing. The core
+crate's `mj2` module decodes the pictures: it hands each codestream, with the
+JP2 Header box of its sample entry, to the functions that decode JP2 files, and
+puts the lines of two fields together. `Mj2Writer`, in the same module, writes
+these files. It appends each frame to the caller's buffer and keeps only where
+the frame went, and the [movie box comes
+last](motion-jpeg-2000.md#where-the-movie-box-goes). The JP2 file writer makes
+and checks the JP2 Header box.
+
+The container crate's `jpx` module reads the structure of [JPX files](jpx.md):
+their codestreams, headers, defaults, reader requirements and metadata. Its
+`extensions` module reads the boxes whose headers repeat, and works out which
+repetition a codestream or a layer is of when it is asked for. The core
+crate maps its errors, and the facade offers it as `read_jpx` and
+`read_jpx_codestream`. The entry points for raw codestreams decode what these
+give. One function in the module refuses the codestreams of files that break a
+rule of the text. The core crate's `jpx::layer` module renders one compositing
+layer, as `decode_jpx_layer`: it decodes the components that the layer uses
+through the same entry points, and puts them on the layer's grid. `channels` says
+what each channel is for and what number each sample stands for, and `colour`
+converts the numbers with the functions that render JP2 files. The
+`jpx::composition` module executes the instructions of a Composition box, as
+`compose_jpx`: it has each layer rendered as it is needed, draws it on the
+picture, and tells the renderer how much work the picture may still take. For
+`compose_jpx_thread` it goes on, stage by stage, with the instructions of layer
+extensions.
+
 The experimental [`emuella-j2k-capi`](c-abi-safety-contract.md) adapter sits
 above the safe public facade in a separate crate. It contains the
 foreign-language unsafe boundary. Over positioned raw codestreams it offers
@@ -43,8 +73,11 @@ through a separate general decoder handle over the facade's `SourceDecoder`,
 whole-image and partial decode of the Part 1 and HTJ2K codestreams that the
 general Part 1 path admits. A container decoder handle reads a JP2 or JPH file
 into memory within a size ceiling and calls the facade's in-memory inspection,
-component-mode and rendered decode operations on it. The facade owns
-source parsing, admission, metadata and source-error provenance; the adapter
+component-mode and rendered decode operations on it. For
+[encoding](c-abi-safety-contract.md#encoding) it borrows the caller's planes and
+descriptions for the length of a call, gives them to the general encoder or the
+file writer, and keeps the bytes for the caller to copy or have written. The
+facade owns source parsing, admission, metadata and source-error provenance; the adapter
 owns only C representation, handle lifetimes, panic containment and failure
 translation.
 
@@ -64,11 +97,22 @@ boundary, and qualification record are documented in
 
 The CLI and Python crates are adapters; they must not become alternate codec
 implementations. The [Python binding](python-binding.md) calls the facade's
-in-memory inspection, component-mode and rendered decode operations and owns
-only request translation, numpy conversion and typed exceptions. The
+inspection, component-mode and rendered decode, positioned-source decode,
+metadata reading, general encode and file writing operations and owns only
+request translation, reads from Python file objects, array conversion and typed
+exceptions. The
 test-support crate creates deterministic inputs through project-owned
 algorithms. External reference codecs and corpora are never runtime
 dependencies.
+
+The [general encoder](general-encode.md), `general_encode` in
+`emuella-j2k-codestream`, writes raw codestreams of any structure that it
+documents, from a description of the image and its coding. It counts the
+working storage it reserves against a limit of the caller's, and its scoped
+threads never change its output. Core maps its errors and builds its components
+from an `ImageView`; its types are the codestream crate's, re-exported. The
+bounded encoders keep their own code and output, and share with it only the
+transform and code-block crates.
 
 The [independent U8 native-plane contract](native-planes.md) selects a bounded
 subset of existing Part 1 component decode for atomic full-image publication.

@@ -22,6 +22,10 @@ when deciding whether a particular input and output request is covered.
 
 - Inspect raw J2K and HTJ2K codestreams or JP2 and JPH containers, including
   metadata and a decode-support classification.
+- Describe the structure of a
+  [JPX file](https://github.com/emuella/emuella-j2k/blob/main/docs/jpx.md), and
+  decode any one of its codestreams, render any one of its compositing layers or
+  play the pictures that they make together.
 - Decode selected classic Part 1 and HTJ2K (HTONLY and HTMIX) profiles as
   rendered pixels or native components, according to the input and request.
   For enumerated greyscale, sRGB and sYCC JP2 and JPH files, palettes,
@@ -29,7 +33,19 @@ when deciding whether a particular input and output request is covered.
   at each channel's precision, up to 32 bits; subsampled components are
   rendered only for sYCC.
 - Encode selected lossless and target-rate Part 1 or HTJ2K profiles. Available
-  raw codestream and JP2/JPH outputs depend on the encoder profile.
+  raw codestream and JP2/JPH outputs depend on the encoder profile. A general
+  encoder writes raw codestreams of any image area, tiling, sampling and
+  component count, described by
+  [their coding parameters](https://github.com/emuella/emuella-j2k/blob/main/docs/general-encode.md).
+- Put a complete codestream, or the general encoder's, in a JP2 or JPH file
+  with greyscale, sRGB, sYCC or ICC colour, and
+  [palettes, opacity, resolution and metadata](https://github.com/emuella/emuella-j2k/blob/main/docs/file-writing.md).
+- Read Motion JPEG 2000 files: decode frames and fields, find the one that an
+  edit list shows at a time, and take
+  [uncompressed audio samples](https://github.com/emuella/emuella-j2k/blob/main/docs/motion-jpeg-2000.md).
+- Write Motion JPEG 2000 files a frame at a time, without all of their frames in
+  memory, from codestreams or images, with
+  [fields, edit lists and uncompressed audio](https://github.com/emuella/emuella-j2k/blob/main/docs/motion-jpeg-2000.md#writing).
 - Request component, reduced-resolution or regional output for selected
   profiles. These routes have distinct input, geometry and output limits; see
   the [decoder contracts](https://github.com/emuella/emuella-j2k/blob/main/docs/decoding-profiles.md).

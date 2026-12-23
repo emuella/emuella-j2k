@@ -66,16 +66,16 @@ pub(crate) struct Plan<'a> {
     converted: Option<Converted<'a>>,
 }
 
-fn unsupported_presentation(detail: &'static str) -> J2kError {
+pub(crate) fn unsupported_presentation(detail: &'static str) -> J2kError {
     unsupported(UnsupportedFeature::ContainerBox, detail)
 }
 
 /// Storage format of a rendered channel of `bits` precision: one byte up to
 /// eight bits, otherwise little-endian whole bytes, as native output uses.
-fn channel_format(bits: u8, signed: bool) -> Result<SampleFormat> {
+pub(crate) fn channel_format(bits: u8, signed: bool) -> Result<SampleFormat> {
     if bits > 32 {
         return Err(unsupported_presentation(
-            "rendered palette columns above 32 bits are not implemented",
+            "rendered channels above 32 bits are not implemented",
         ));
     }
     SampleFormat::with_byte_order(bits, signed, (bits > 8).then_some(SampleEndian::Little))
@@ -158,8 +158,12 @@ pub(crate) fn for_request<'a>(
             let Some((parsed, admission)) = admitted else {
                 return Ok(None);
             };
+            let any_icc = options.any_icc_profile.map(|intent| icc::Request {
+                intent,
+                black_point_compensation: options.icc_black_point_compensation,
+            });
             let (outputs, color_model, converted) =
-                resolve_jp2(input, &container, &parsed, options.any_icc_profile)?;
+                resolve_jp2(input, &container, &parsed, any_icc)?;
             Plan::new(
                 bytes,
                 parsed,
@@ -281,7 +285,7 @@ fn resolve_jp2<'a>(
     input: &'a [u8],
     container: &container::Container,
     parsed: &codestream::Codestream,
-    any_icc: Option<IccRenderingIntent>,
+    any_icc: Option<icc::Request>,
 ) -> Result<(Vec<Output>, ColorModel, Option<Converted<'a>>)> {
     if container.codestreams.len() != 1 {
         return Err(unsupported_presentation(
@@ -344,13 +348,13 @@ fn resolve_jp2<'a>(
         }) => {
             // An input ICC profile of any class (ISO/IEC 15444-15:2019
             // D.4.2).
-            let Some(intent) = any_icc else {
+            let Some(request) = any_icc else {
                 return Err(unsupported(
                     UnsupportedFeature::ColorModel,
                     "an any-ICC colour specification is rendered only when the any_icc_profile decode option is set; set it, or request component mode",
                 ));
             };
-            Colourspace::AnyIcc(Box::new(icc::transform(profile()?, intent)?))
+            Colourspace::AnyIcc(Box::new(icc::transform(profile()?, request)?))
         }
         Some(container::ColorSpecificationBox {
             method: container::ColorSpecificationMethod::RestrictedIccProfile,
@@ -362,8 +366,8 @@ fn resolve_jp2<'a>(
                 // the option.
                 (Ok(profile), _) => Colourspace::RestrictedIcc(Box::new(profile)),
                 (Err(refusal), None) => return Err(refusal),
-                (Err(_), Some(intent)) => {
-                    Colourspace::AnyIcc(Box::new(icc::transform(profile, intent)?))
+                (Err(_), Some(request)) => {
+                    Colourspace::AnyIcc(Box::new(icc::transform(profile, request)?))
                 }
             }
         }
@@ -646,14 +650,14 @@ fn palette_column(palette: &[u8], column: usize) -> (u8, bool, Vec<i64>) {
 /// coordinate on the reference grid, the component's separation on that
 /// axis, and the component's sample count across the image (B.2).
 #[derive(Clone, Copy)]
-struct Axis {
+pub(crate) struct Axis {
     origin: u32,
     separation: u32,
     samples: usize,
 }
 
 impl Axis {
-    fn new(origin: u32, end: u32, separation: u8) -> Result<Self> {
+    pub(crate) fn new(origin: u32, end: u32, separation: u8) -> Result<Self> {
         let separation = u32::from(separation);
         let samples = end.div_ceil(separation) - origin.div_ceil(separation);
         Ok(Self {
@@ -663,12 +667,17 @@ impl Axis {
         })
     }
 
+    /// The component's sample count across the image.
+    pub(crate) fn samples(self) -> usize {
+        self.samples
+    }
+
     /// The component sample that image position `position` (from the image
     /// origin) shows: the sample at or before its reference-grid
     /// coordinate, so that each sample is held over the reference-grid
     /// points up to the next one. Positions before the first sample show
     /// the first sample.
-    fn sample(self, position: u32) -> usize {
+    pub(crate) fn sample(self, position: u32) -> usize {
         let coordinate = u64::from(self.origin) + u64::from(position);
         let separation = u64::from(self.separation);
         let first = u64::from(self.origin).div_ceil(separation);
@@ -861,9 +870,10 @@ impl<'a> Plan<'a> {
                 "interleaved rendered output requires one sample format across its channels; use planar output",
             ));
         }
-        // Every rendered channel is a plane on the image grid.
+        // Every rendered channel is a plane on the image grid, and so is every
+        // device channel, of which an ICC profile may take more.
         let pixels = u64::from(parsed.image_width()) * u64::from(parsed.image_height());
-        let samples = pixels * formats.len() as u64;
+        let samples = pixels * outputs.len().max(formats.len()) as u64;
         options.limits.lowered_max_output_samples()?;
         check_output_sample_limit(Some(samples), options.limits.max_output_samples)?;
         if let Some(Converted {
@@ -876,8 +886,9 @@ impl<'a> Plan<'a> {
         if outputs.len() > formats.len()
             || !codestream::general_part1_components_are_bounded(&parsed.siz)
         {
-            // Channels that an ICC profile converts to fewer need more
-            // decoded samples than the rendered ones counted above.
+            // Components that an ICC profile converts to fewer channels may
+            // pass the general path's bound on decoded samples, which the
+            // caller's limit above does not state.
             //
             // A single tile of the HTJ2K lossless profile with a component
             // above 64 Mi samples has only the general path's bound of
@@ -1237,10 +1248,9 @@ fn convert_sycc(
         });
     }
     let scale = stored.map(|format| 255.0 / maximum(format.bits_per_sample));
-    let output_maximum = maximum(format.bits_per_sample);
     // Exactly one for eight-bit output, which then matches the bounded sYCC
     // rendered partial sample for sample.
-    let output_scale = output_maximum / 255.0;
+    let output_scale = maximum(format.bits_per_sample) / 255.0;
     let output_bytes = format.bytes_per_sample();
     let mut rgb: [Vec<u8>; 3] = Default::default();
     for plane in &mut rgb {
@@ -1257,29 +1267,26 @@ fn convert_sycc(
             let sample = &planes[index][pixel * bytes[index]..(pixel + 1) * bytes[index]];
             native_value(sample, false) as f64 * scale[index]
         };
-        let (y, cb, cr) = (value(0), value(1) - 128.0, value(2) - 128.0);
-        let colours = [
-            y + 1.402 * cr,
-            y - 0.344_13 * cb - 0.714_14 * cr,
-            y + 1.772 * cb,
-        ];
+        let colours = sycc_to_rgb([value(0), value(1), value(2)]);
         for (plane, colour) in rgb.iter_mut().zip(colours) {
-            // Truncation floors the rounded value once it is positive.
-            let rounded = colour * output_scale + 0.5;
-            let clipped = if rounded < 1.0 {
-                0
-            } else if rounded >= output_maximum + 1.0 {
-                output_maximum as u64
-            } else {
-                rounded as u64
-            };
-            plane.extend_from_slice(&clipped.to_le_bytes()[..output_bytes]);
+            restricted_icc::push_rounded(plane, colour * output_scale, format);
         }
     }
     for (plane, converted) in planes.into_iter().zip(rgb) {
         *plane = converted;
     }
     Ok(())
+}
+
+/// R, G and B of Y, Cb and Cr, all in the 0 to 255 framework of sYCC (Equations
+/// G-12 to G-14), without rounding or clipping.
+pub(crate) fn sycc_to_rgb([y, cb, cr]: [f64; 3]) -> [f64; 3] {
+    let (cb, cr) = (cb - 128.0, cr - 128.0);
+    [
+        y + 1.402 * cr,
+        y - 0.344_13 * cb - 0.714_14 * cr,
+        y + 1.772 * cb,
+    ]
 }
 
 /// The largest unsigned value of `bits` precision.
@@ -1289,7 +1296,7 @@ fn maximum(bits: u8) -> f64 {
 
 /// A native sample stored little-endian and sign-extended to its storage
 /// width.
-fn native_value(sample: &[u8], signed: bool) -> i64 {
+pub(crate) fn native_value(sample: &[u8], signed: bool) -> i64 {
     let raw = sample
         .iter()
         .rev()

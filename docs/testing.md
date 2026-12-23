@@ -27,7 +27,7 @@ CI runs both focused gates as well:
 
 ```sh
 sh scripts/check-lossy-ht-public-matrix.sh
-python3 scripts/run-nextest.py native-parallel -p emuella-j2k-test-support --features emuella-j2k-core/parallel --test native_planes --test jp2_presentation --test general_presentation --test native_eight_components --test default_thread_budget
+python3 scripts/run-nextest.py native-parallel -p emuella-j2k-test-support --features emuella-j2k-core/parallel --test native_planes --test jp2_presentation --test general_presentation --test native_eight_components --test default_thread_budget --test general_encode_facade
 ```
 
 The lossy HT entry point discovers the exact smoke and complete test names and
@@ -69,8 +69,10 @@ without producing an exact-committed-tree verification claim.
 The gate also runs `sh scripts/check-python-binding.sh`, which builds the
 Python extension and checks its inspection, descriptions, refusals and arrays
 against the facade's answers for the project-authored general-path and
-container fixtures. Its array comparisons need numpy and are skipped, with a
-printed notice, when the interpreter lacks it. See the
+container fixtures, from memory and from paths and file objects, and its
+encodes against the facade's bytes. The
+comparisons of numpy arrays are skipped, with a printed notice, when the
+interpreter lacks numpy. See the
 [Python binding](python-binding.md#tests) for the test design.
 
 ## Nextest configurations and reports
@@ -91,7 +93,7 @@ fuzz, documentation, source, dependency and package checks keep their own gates.
 | `workspace` | Default scalar workspace unit/integration tests |
 | `core-all-features` | Core library with `--all-features` (`parallel` and `simd`), so that its work comparisons also run with parallel decoding |
 | `lossy-ht-matrix` | Core library, release, exact ignored complete matrix only |
-| `native-parallel` | Test-support with `emuella-j2k-core/parallel`; `native_planes`, `jp2_presentation`, `general_presentation`, `native_eight_components`, `default_thread_budget` |
+| `native-parallel` | Test-support with `emuella-j2k-core/parallel`; `native_planes`, `jp2_presentation`, `general_presentation`, `native_eight_components`, `default_thread_budget`, `general_encode_facade` |
 | `lossless-parallel-release` | Test-support with `parallel`, release; `lossless_parallel`, `lossless_bypass` |
 | `codestream-parallel` | Codestream with `parallel`; `scalable_lossless::parallel`, `parallel_decode_tests::parallel_decode_plan_requires_multiple_workers_for_dispatch`, `forced_full_synthesis_backends_are_exact_reusable_and_memory_bounded` |
 | `codestream-forward53` | Codestream with `parallel`; `scalable_lossless::forward53_tests` |
@@ -176,8 +178,16 @@ only that the codec can parse and report the selected structures; it neither
 decodes nor compares pixels and is not decoded-pixel qualification evidence.
 The Annex H cohort holds codestreams that use Part 2 extensions: inspection
 accepts them ([Part 2 signalling](part2-signalling.md)). Decoding admits the
-multiple component transforms
-([Part 2 component transforms](part2-component-transforms.md)).
+[component transforms](part2-component-transforms.md), the
+[point transforms](part2-point-transforms.md),
+[variable DC offsets, variable scalar quantisation and precinct
+lengths](part2-offsets-and-deadzones.md),
+[trellis coded quantisation](part2-trellis-quantisation.md),
+[arbitrary decomposition](part2-arbitrary-decomposition.md),
+[symmetric kernels](part2-symmetric-kernels.md),
+[precinct-dependent quantisation](part2-precinct-quantisation.md), the
+[early bypass](part2-block-coder.md), and
+[visual masking](part2-visual-masking.md).
 
 ### Annex H measurements
 
@@ -198,39 +208,45 @@ makes the checks of the inspection runner above, and refuses a table that sets
 a limit or is not marked as measured only. The codec's `measure-pgx` command
 then decodes a case once, with every component, and compares component `i` with
 reference `i`, which must agree in size, precision and signedness; the runner
-holds both to the values that the case declares. The report
+holds both to the values that the case declares. Annex H does not say which
+reference belongs to which component, so the report repeats how the catalogue
+ordered those of a case. It also
 gives the peak absolute and the mean-squared error of each component. A case
 that the codec refuses as unsupported is reported as `refused`; only a failed
 decode or comparison fails the run. An error measured this way must not become
 a limit: a limit needs a derivation of its own, fixed before any result is
 consulted.
 
-At codec revision `b20ad25` (pull request #285) and catalogue revision `86f6c98` the runner measured
-the component-transform cases as follows. No result is a pass.
+At codec revision `9264a61` (pull request #288) and catalogue revision `eb68396`
+the runner measured every case as follows. No result is a pass.
 
-| Case | Components | Peak absolute error | Mean-squared error |
-|---|---|---|---|
-| `mct1` | 60 | 1 for component 0; 111 to 255 for the others | 0.468 for component 0; 62.7 to 9,976 for the others |
-| `mct2` | 180 | 1 for components 0 to 2; 107 to 255 for the others | 0.412 to 0.460 for components 0 to 2; 37.2 to 11,212 for the others |
-| `mct3o` | 3 | 1 | 0.066 to 0.158 |
+| Case | Components | Reference order | Peak absolute error | Mean-squared error |
+|---|---|---|---|---|
+| `mct1` | 60 | Inferred from decoded samples, by component | 1 | 0.456 to 0.483 |
+| `mct2` | 180 | Inferred from decoded samples, by group of three components | 1 | 0.409 to 0.484 |
+| `mct3o` | 3 | File number | 1 | 0.066 to 0.158 |
+| `nlt1` | 3 | File number | 2 | 0.456 to 0.527 |
 
-The large errors come from the pairing. The catalogue pairs component `i` with
-the reference that has `i` in its name, but the numbers of the `mct1` and `mct2`
-references are not component numbers. Measured against every reference, each
-component of `mct1` is closest to a different one, with a mean-squared error below
-0.49, and those are the references in the order of their file names: 0, 10 to 19, 1, 20 to 29, 2, and so on. In `mct2` the
-same order holds for the 60 groups of three consecutive components. With the
-references given to `measure-pgx` in that order, every component has a peak error
-of 1:
+Each figure is the range over the components of a case; the peak errors are the
+same for all of them.
 
-| Case | Mean-squared error in file-name order |
-|---|---|
-| `mct1` | 0.456 to 0.483 |
-| `mct2` | 0.409 to 0.484 |
+The catalogue orders the `mct1` and `mct2` references as a sort of their file
+names that ignores punctuation does: 0, 10 to 19, 1, 20 to 29, 2, and so on, for
+the components of `mct1` and for the groups of three components of `mct2`. Annex H
+does not state this order. It was inferred from the samples that this decoder
+gives for `mct1` and then tried on `mct2`. Those two cases therefore cannot show
+that the components are in the right order. They show that each component is close to a reference of its own.
+`mct3o` and `nlt1` had their file-number order before they were decoded.
 
-This order was inferred from the samples of `mct1` and then tried on `mct2`;
-Annex H does not state it. The correction belongs to the catalogue, so the
-runner keeps the pairing that the catalogue declares.
+`nlt1` exercises a gamma curve after the Part 1 component transform. The other
+curves of [Part 2 point transforms](part2-point-transforms.md), the extensions
+of [Part 2 offsets and deadzones](part2-offsets-and-deadzones.md),
+[trellis coded quantisation](part2-trellis-quantisation.md),
+[arbitrary decomposition](part2-arbitrary-decomposition.md),
+[symmetric kernels](part2-symmetric-kernels.md),
+[precinct-dependent quantisation](part2-precinct-quantisation.md), the
+[early bypass](part2-block-coder.md), and
+[visual masking](part2-visual-masking.md) have no case in Annex H.
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must
@@ -948,6 +964,12 @@ P7 increment 4 repinned the lock to suite revision 26 (catalogue
 revision only adds the [Annex H table](#annex-h-measurements). The inspection
 run, all four derived sets, the records above for both decoder families and the
 rendered comparisons give the counts of revision 25.
+
+P7 increment 5 repinned the lock to suite revision 27 (catalogue
+`eb683963cd35dc0ade1a1a9bc865d68cc41632cd`; the pack is unchanged). That
+revision only orders the references of the Annex H table anew and records the
+order of each case. The inspection run, all four derived sets and the rendered
+comparisons give the same counts again.
 
 ### Mapped JP2 presentation
 
@@ -1781,6 +1803,21 @@ coefficients and refusals unchanged:
   difference in output or refusal fails the test.
 - `ht_cleanup_identity_tests.rs` in `emuella-j2k-core` decodes every HT
   route-parity fixture through the general path under the same audit.
+- The `general_encode_round_trip` fuzz target of the codestream fuzz workspace
+  encodes an image, coding, markers, thread count and limits of its input's
+  choosing with the [general encoder](general-encode.md#testing), on one thread
+  and on several, and decodes the result. `general_encode_allocations`, an
+  example of `emuella-j2k-test-support` that the workspace tests run, meters the
+  encoder's allocations against its limits.
+- The `file_write_round_trip` fuzz target of the codestream fuzz workspace
+  writes JP2 and JPH files with every box that the
+  [file writer](file-writing.md#evidence) offers, compares them with a second
+  account of the boxes and reads them back.
+- The `mj2_read` fuzz target of the codestream fuzz workspace reads arbitrary
+  bytes as a [Motion JPEG 2000](motion-jpeg-2000.md#evidence) file and compares
+  its times and pictures with a second account of them. `mj2_write_round_trip`
+  writes files of frames, audio and edits, reads them back, and reads them again
+  when damaged.
 - The `ht_set_decode` fuzz target of the codestream fuzz workspace decodes
   arbitrary segments as HT sets of every code-block shape up to 64 by 64,
   every `S_blk` below 32, including the values of 18 or more where the set

@@ -886,20 +886,20 @@ fn transforms_without_a_decoder_are_refused_where_a_tile_uses_them() {
     let segments = main(
         &[(8, true); 3],
         &[
-            (ATK, kernel(2, true)),
+            (ATK, kernel(2, false)),
             (MCC, mcc(1, &[Collection::wavelet(&all, 2, 1, 0)])),
             (MCO, mco(&[1])),
         ],
     );
     // ATK needs a capability of its own in Rsiz, and is refused before the
-    // stage that uses its kernel until Annex G has a decoder.
+    // stage that uses its kernel, for Annex H has no decoder.
     let mut bytes = with_selected_component_transforms(&coded, 4, &segments, &[]);
     bytes[7] |= 0x40;
     assert_eq!(
         refused(&bytes),
         (
             UnsupportedConstruct::Part2Capabilities,
-            "a Part 2 whole-sample symmetric transformation kernel (ISO/IEC 15444-2 Annex G) is not implemented"
+            "a Part 2 arbitrary transformation kernel (ISO/IEC 15444-2 Annex H) is not implemented"
         )
     );
     // A definition that no stage names changes nothing.
@@ -917,10 +917,12 @@ fn transforms_without_a_decoder_are_refused_where_a_tile_uses_them() {
         &[1, 2, 3],
     );
 
-    // CAP that declares something other than HTJ2K.
+    // CAP that declares a part other than 2 and 15.
     let mut capable = with_component_transforms(&coded, &segments, &[]);
     let siz_end = 4 + usize::from(u16::from_be_bytes([capable[4], capable[5]]));
     capable.splice(siz_end..siz_end, [0xff, 0x50, 0, 8, 0x40, 0, 0, 0, 0x40, 0]);
+    assert_constants(&capable, &[1, 2, 3]);
+    capable[siz_end + 4] = 0x20;
     assert_eq!(
         refused(&capable),
         (

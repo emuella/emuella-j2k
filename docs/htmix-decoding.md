@@ -33,8 +33,9 @@ reading any packet and admits:
 A mixed tile-component's classic code-blocks may use only the style bits that
 Table A.4 (PDF page 38) gives them: bits 0 and 2 (selective arithmetic coding
 bypass and termination on each pass) are reserved there and are invalid. A
-CAP marker that also declares Part 2, and HT or mixed styles in a classic
-Part 1 codestream, stay refused.
+CAP marker that also declares Part 2 in a codestream that uses no Part 2
+extension, and HT or mixed styles in a classic Part 1 codestream, stay
+refused.
 
 Both kinds of code-block share one bit-plane domain: the sub-band's Part 1
 magnitude bit-plane count bounds classic and HT code-blocks alike, under the

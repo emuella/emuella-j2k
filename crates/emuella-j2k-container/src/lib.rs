@@ -1,5 +1,5 @@
 #![cfg_attr(not(feature = "std"), no_std)]
-//! JP2 and JPH container boundary.
+//! JP2, JPH and Motion JPEG 2000 container boundary.
 //!
 //! This crate owns box parsing, brand checks, codestream box discovery, raw
 //! metadata preservation, and small writer primitives. APIs operate on byte
@@ -12,6 +12,15 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
+
+mod file_metadata;
+pub mod jpx;
+pub mod mj2;
+
+pub use file_metadata::{
+    FileMetadata, FileMetadataBox, FileMetadataError, FileMetadataLimits, FileMetadataPlace,
+    file_metadata_size, read_file_metadata, write_file_metadata,
+};
 
 /// JPEG 2000 family container kind identified from the file signature and brand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,29 +111,35 @@ impl Container {
         }) else {
             return Ok(None);
         };
-        let mut resolution = ResolutionBox {
-            capture: None,
-            default_display: None,
-        };
-        for child in parse_box_range(input, record.data_offset, record.end_offset()?)? {
-            let fields = checked_slice(input, child.data_offset, 10)?;
-            let value = |offset: usize| u16::from_be_bytes([fields[offset], fields[offset + 1]]);
-            let grid = GridResolution {
-                vertical_numerator: value(0),
-                vertical_denominator: value(2),
-                horizontal_numerator: value(4),
-                horizontal_denominator: value(6),
-                vertical_exponent: fields[8] as i8,
-                horizontal_exponent: fields[9] as i8,
-            };
-            match child.box_type {
-                boxes::CAPTURE_RESOLUTION => resolution.capture = Some(grid),
-                boxes::DEFAULT_DISPLAY_RESOLUTION => resolution.default_display = Some(grid),
-                _ => {}
-            }
-        }
-        Ok(Some(resolution))
+        resolution_fields(input, record).map(Some)
     }
+}
+
+/// The fields of the Resolution box `record`, which [`validate_resolution`]
+/// has admitted.
+fn resolution_fields(input: &[u8], record: &BoxRecord) -> Result<ResolutionBox> {
+    let mut resolution = ResolutionBox {
+        capture: None,
+        default_display: None,
+    };
+    for child in parse_box_range(input, record.data_offset, record.end_offset()?)? {
+        let fields = checked_slice(input, child.data_offset, 10)?;
+        let value = |offset: usize| u16::from_be_bytes([fields[offset], fields[offset + 1]]);
+        let grid = GridResolution {
+            vertical_numerator: value(0),
+            vertical_denominator: value(2),
+            horizontal_numerator: value(4),
+            horizontal_denominator: value(6),
+            vertical_exponent: fields[8] as i8,
+            horizontal_exponent: fields[9] as i8,
+        };
+        match child.box_type {
+            boxes::CAPTURE_RESOLUTION => resolution.capture = Some(grid),
+            boxes::DEFAULT_DISPLAY_RESOLUTION => resolution.default_display = Some(grid),
+            _ => {}
+        }
+    }
+    Ok(resolution)
 }
 
 /// Resolution box (`res `) contents (ISO/IEC 15444-1 I.5.3.7).
@@ -320,6 +335,13 @@ pub mod boxes {
     pub const CONTIGUOUS_CODESTREAM: FourCc = FourCc::new(*b"jp2c");
     pub const XML: FourCc = FourCc::new(*b"xml ");
     pub const UUID: FourCc = FourCc::new(*b"uuid");
+    pub const UUID_INFO: FourCc = FourCc::new(*b"uinf");
+    /// ISO/IEC 15444-1 I.7.3.1 (PDF page 183) gives this type in characters
+    /// and in hexadecimal. Table I.2 (PDF page 166) gives the same characters,
+    /// which are normative, beside other hexadecimal digits.
+    pub const UUID_LIST: FourCc = FourCc::new(*b"ulst");
+    pub const DATA_ENTRY_URL: FourCc = FourCc::new(*b"url ");
+    pub const INTELLECTUAL_PROPERTY: FourCc = FourCc::new(*b"jp2i");
 
     pub const BRAND_JP2: FourCc = FourCc::new(*b"jp2 ");
     pub const BRAND_JPH: FourCc = FourCc::new(*b"jph ");
@@ -403,6 +425,11 @@ pub struct ContainerBoundary {
 
 /// Parse a JP2 or JPH container from a byte slice.
 pub fn parse(input: &[u8]) -> Result<Container> {
+    parse_structure(input, true)
+}
+
+/// [`parse`], copying the contents of no metadata box unless `keep_metadata`.
+fn parse_structure(input: &[u8], keep_metadata: bool) -> Result<Container> {
     if input.is_empty() {
         return Err(ContainerError::TruncatedInput {
             offset: 0,
@@ -422,14 +449,7 @@ pub fn parse(input: &[u8]) -> Result<Container> {
             "first box must be the JPEG 2000 signature box",
         ));
     }
-    if checked_slice(input, signature.data_offset, signature.data_len)? != [0x0d, 0x0a, 0x87, 0x0a]
-    {
-        return Err(invalid(
-            Some(signature.header_offset),
-            Some(signature.box_type),
-            "signature payload is not the JPEG 2000 magic value",
-        ));
-    }
+    validate_signature(input, signature)?;
 
     let file_type_record = top_level
         .iter()
@@ -455,36 +475,12 @@ pub fn parse(input: &[u8]) -> Result<Container> {
     for record in &top_level {
         match record.box_type {
             boxes::JP2_HEADER => {
-                let children = parse_box_range(input, record.data_offset, record.end_offset()?)?;
-                validate_jp2_header_structure(&children, record)?;
-                for child in &children {
-                    match child.box_type {
-                        boxes::IMAGE_HEADER => {
-                            image_header = Some(parse_image_header(input, child, true)?);
-                        }
-                        boxes::BITS_PER_COMPONENT => {
-                            bits_per_component =
-                                Some(parse_bits_per_component(input, child, true)?);
-                        }
-                        boxes::COLOR_SPECIFICATION => {
-                            let parsed = parse_color_specification(input, child)?;
-                            if color_specification.is_none() {
-                                color_specification = Some(parsed);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                validate_jp2_header_fields(
-                    kind,
-                    input,
-                    image_header,
-                    bits_per_component.as_ref(),
-                    color_specification,
-                    &children,
-                    record,
-                )?;
-                for child in &children {
+                let header = parse_jp2_header(kind, input, record)?;
+                image_header = Some(header.image_header);
+                bits_per_component = header.bits_per_component;
+                color_specification = header.color_specification;
+                let children = header.children;
+                for child in children.iter().filter(|_| keep_metadata) {
                     match child.box_type {
                         boxes::XML | boxes::UUID => {
                             metadata.push(preserve_metadata(input, child)?);
@@ -501,6 +497,7 @@ pub fn parse(input: &[u8]) -> Result<Container> {
                 data_offset: record.data_offset,
                 data_len: record.data_len,
             }),
+            _ if !keep_metadata => {}
             boxes::XML | boxes::UUID => metadata.push(preserve_metadata(input, record)?),
             box_type
                 if box_type != boxes::SIGNATURE
@@ -636,6 +633,37 @@ pub fn write_color_specification_box(
     write_box(output, boxes::COLOR_SPECIFICATION, &contents)
 }
 
+/// Append a colour specification box that holds an ICC profile, by the
+/// restricted method (`METH` 2, ISO/IEC 15444-1 I.5.3.3) or the method for any
+/// input profile (`METH` 3, ISO/IEC 15444-15 D.4.2). `PREC` and `APPROX` are
+/// zero. The profile is written as given: whether the method admits it is for
+/// the caller to establish.
+pub fn write_icc_color_specification_box(
+    output: &mut Vec<u8>,
+    method: ColorSpecificationMethod,
+    profile: &[u8],
+) -> Result<()> {
+    let method = match method {
+        ColorSpecificationMethod::RestrictedIccProfile => 2,
+        ColorSpecificationMethod::AnyIccProfile => 3,
+        ColorSpecificationMethod::Enumerated | ColorSpecificationMethod::Vendor(_) => {
+            return Err(invalid(
+                None,
+                Some(boxes::COLOR_SPECIFICATION),
+                "only the ICC methods carry a profile",
+            ));
+        }
+    };
+    let capacity = profile
+        .len()
+        .checked_add(3)
+        .ok_or(ContainerError::SizeOverflow)?;
+    let mut contents = Vec::with_capacity(capacity);
+    contents.extend_from_slice(&[method, 0, 0]);
+    contents.extend_from_slice(profile);
+    write_box(output, boxes::COLOR_SPECIFICATION, &contents)
+}
+
 /// Append a JP2 Header superbox from child box bytes.
 pub fn write_jp2_header_box(output: &mut Vec<u8>, child_boxes: &[u8]) -> Result<()> {
     write_box(output, boxes::JP2_HEADER, child_boxes)
@@ -655,11 +683,13 @@ fn parse_box_range(input: &[u8], start: usize, end: usize) -> Result<Vec<BoxReco
     let mut records = Vec::new();
     while offset < end {
         let header = parse_box_header(input, offset, end)?;
-        if header.total_len == 0 {
+        // A range that starts past the file's first byte is of a box's own
+        // children, even where that box ends the file.
+        if start != 0 && read_u32(input, offset)? == 0 {
             return Err(invalid(
                 Some(offset),
                 Some(header.box_type),
-                "zero-length boxes are only valid at top level and are not used by this parser",
+                "length-to-end boxes are only valid at top level",
             ));
         }
         offset = offset
@@ -738,6 +768,64 @@ fn parse_box_header(input: &[u8], offset: usize, range_end: usize) -> Result<Box
         data_offset,
         data_len,
         total_len,
+    })
+}
+
+fn validate_signature(input: &[u8], signature: &BoxRecord) -> Result<()> {
+    if checked_slice(input, signature.data_offset, signature.data_len)? != [0x0d, 0x0a, 0x87, 0x0a]
+    {
+        return Err(invalid(
+            Some(signature.header_offset),
+            Some(signature.box_type),
+            "signature payload is not the JPEG 2000 magic value",
+        ));
+    }
+    Ok(())
+}
+
+/// A JP2 Header box whose child boxes have been checked against each other.
+struct Jp2Header {
+    children: Vec<BoxRecord>,
+    image_header: ImageHeaderBox,
+    bits_per_component: Option<BitsPerComponentBox>,
+    color_specification: Option<ColorSpecificationBox>,
+}
+
+fn parse_jp2_header(kind: ContainerKind, input: &[u8], record: &BoxRecord) -> Result<Jp2Header> {
+    let children = parse_box_range(input, record.data_offset, record.end_offset()?)?;
+    validate_jp2_header_structure(&children, record)?;
+    let mut image_header = None;
+    let mut bits_per_component = None;
+    let mut color_specification = None;
+    for child in &children {
+        match child.box_type {
+            boxes::IMAGE_HEADER => image_header = Some(parse_image_header(input, child, true)?),
+            boxes::BITS_PER_COMPONENT => {
+                bits_per_component = Some(parse_bits_per_component(input, child, true)?);
+            }
+            boxes::COLOR_SPECIFICATION => {
+                let parsed = parse_color_specification(input, child)?;
+                if color_specification.is_none() {
+                    color_specification = Some(parsed);
+                }
+            }
+            _ => {}
+        }
+    }
+    let image_header = validate_jp2_header_fields(
+        kind,
+        input,
+        image_header,
+        bits_per_component.as_ref(),
+        color_specification,
+        &children,
+        record,
+    )?;
+    Ok(Jp2Header {
+        children,
+        image_header,
+        bits_per_component,
+        color_specification,
     })
 }
 
@@ -943,7 +1031,13 @@ fn container_kind(file_type: &FileTypeBox) -> Result<ContainerKind> {
     Err(ContainerError::Unsupported {
         offset: None,
         box_type: Some(boxes::FILE_TYPE),
-        message: "file type box does not declare jp2 or jph compatibility".to_string(),
+        message: if file_type.compatible_brands.contains(&FourCc::new(*b"jpx ")) {
+            "the compositing layers of a JPX file are not rendered here, but each layer and \
+             codestream can be read by itself, and a composition played"
+        } else {
+            "file type box does not declare jp2 or jph compatibility"
+        }
+        .to_string(),
     })
 }
 
@@ -1196,7 +1290,7 @@ fn validate_jp2_header_fields(
     color_specification: Option<ColorSpecificationBox>,
     children: &[BoxRecord],
     header_record: &BoxRecord,
-) -> Result<()> {
+) -> Result<ImageHeaderBox> {
     let image_header = image_header.ok_or_else(|| {
         invalid(
             None,
@@ -1345,7 +1439,7 @@ fn validate_jp2_header_fields(
     {
         validate_resolution(input, record)?;
     }
-    Ok(())
+    Ok(image_header)
 }
 
 fn required_colour_count(color_specification: Option<ColorSpecificationBox>) -> Option<usize> {
@@ -1919,6 +2013,29 @@ mod tests {
         let mut bytes = Vec::new();
         write_box(&mut bytes, box_type, payload).unwrap();
         bytes
+    }
+
+    #[test]
+    fn an_icc_colour_specification_holds_the_profile_after_its_method() {
+        for (method, code) in [
+            (ColorSpecificationMethod::RestrictedIccProfile, 2),
+            (ColorSpecificationMethod::AnyIccProfile, 3),
+        ] {
+            let mut bytes = Vec::new();
+            write_icc_color_specification_box(&mut bytes, method, &[7, 8]).unwrap();
+            assert_eq!(
+                bytes,
+                [0, 0, 0, 13, b'c', b'o', b'l', b'r', code, 0, 0, 7, 8]
+            );
+        }
+        for method in [
+            ColorSpecificationMethod::Enumerated,
+            ColorSpecificationMethod::Vendor(5),
+        ] {
+            let mut bytes = Vec::new();
+            write_icc_color_specification_box(&mut bytes, method, &[7, 8]).unwrap_err();
+            assert!(bytes.is_empty());
+        }
     }
 
     fn image_header(components: u16, bpc: u8) -> Vec<u8> {

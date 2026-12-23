@@ -6,9 +6,12 @@
 //! Part 2, parses all of them into bounded types, and records which extensions
 //! the codestream uses. `refuse_used_extensions` is the gate that every
 //! Part 1 parse of such a codestream passes; it names an extension in use. The
-//! general source path passes `admit_component_transforms` instead, which lets
-//! through a codestream whose only extension is the multiple component
-//! transformation that the private `component_transform` module implements.
+//! general source path passes `admit_decoded` instead, which lets through a
+//! codestream whose only extensions are those that the private
+//! `component_transform`, `point_transform`, `dc_offset`, `quantiser`,
+//! `decomposition`, `kernel`, `precinct_quantiser`, `block_coder` and
+//! `visual_masking` modules resolve, and precinct lengths, which
+//! `precinct_length` checks.
 //!
 //! A codestream whose Rsiz does not signal Part 2 is never walked. The
 //! readings chosen where Annex A misprints a field are recorded in
@@ -21,16 +24,32 @@ use alloc::vec::Vec;
 use super::source::{CodestreamSource, SliceSource};
 use super::{
     CapabilityMarker, CodestreamError, CodestreamKind, Marker, MarkerSegment,
-    Part1SourceIndexLimits, Result, SizMarker, UnsupportedConstruct, invalid, parse_cap,
-    parse_corresponding_profile, parse_profile_words, parse_siz, set_once, unsupported,
-    validate_main_header_signalling, validate_siz,
+    Part1SourceIndexLimits, Result, SizMarker, TilePartState, UnsupportedConstruct, checked_slice,
+    invalid, parse_cap, parse_corresponding_profile, parse_profile_words, parse_siz, parse_sot,
+    set_once, unsupported, validate_main_header_signalling, validate_siz,
 };
 
+pub(crate) mod block_coder;
 pub(crate) mod component_transform;
+pub(crate) mod dc_offset;
+pub(crate) mod decomposition;
 mod describe;
-mod segments;
+pub(crate) mod kernel;
+pub(crate) mod point_transform;
+pub(crate) mod precinct_length;
+pub(crate) mod precinct_quantiser;
+pub(crate) mod quantiser;
+#[cfg(test)]
+mod sample_tests;
+pub(crate) mod segments;
 #[cfg(test)]
 mod tests;
+pub(crate) mod trellis;
+#[cfg(test)]
+mod trellis_tests;
+pub(crate) mod visual_masking;
+#[cfg(test)]
+mod visual_masking_tests;
 
 pub use segments::{
     Part2ArrayKind, Part2AtkStep, Part2CodingStyle, Part2ComponentDepth, Part2ComponentTransform,
@@ -44,6 +63,13 @@ pub use segments::{
 pub(crate) const PART2_RSIZ_BIT: u16 = 0x8000;
 /// Rsiz bit 8: the codestream may use multiple component transforms.
 const COMPONENT_TRANSFORM_RSIZ_BIT: u16 = 0x0100;
+/// Rsiz bit 5: the codestream may use arbitrary decomposition styles.
+const ARBITRARY_DECOMPOSITION_RSIZ_BIT: u16 = 0x0020;
+/// Rsiz bits 7 and 6: the codestream may use whole-sample symmetric kernels,
+/// and arbitrary ones.
+const SYMMETRIC_KERNEL_RSIZ_BIT: u16 = 0x0080;
+const ARBITRARY_KERNEL_RSIZ_BIT: u16 = 0x0040;
+const KERNEL_RSIZ_BITS: u16 = SYMMETRIC_KERNEL_RSIZ_BIT | ARBITRARY_KERNEL_RSIZ_BIT;
 /// Rsiz bits 13 and 12, which Table A.2 requires to be zero.
 const RESERVED_RSIZ_BITS: u16 = 0x3000;
 /// Ccap^2 bits 15 and 14 (Table A.49, PDF page 51).
@@ -144,25 +170,25 @@ impl Part2Extension {
                 "the Part 2 multiple component transformation (ISO/IEC 15444-2 Annex J) is decoded from a raw codestream by the general path alone"
             }
             Self::NonLinearPointTransform => {
-                "the Part 2 non-linear point transformation (ISO/IEC 15444-2 Annex K) is not implemented"
+                "the Part 2 non-linear point transformation (ISO/IEC 15444-2 Annex K) is decoded from a raw codestream by the general path alone"
             }
             Self::VariableDcOffset => {
-                "the Part 2 variable DC offset (ISO/IEC 15444-2 Annex B) is not implemented"
+                "the Part 2 variable DC offset (ISO/IEC 15444-2 Annex B) is decoded from a raw codestream by the general path alone"
             }
             Self::VariableScalarQuantisation => {
-                "Part 2 variable scalar quantisation (ISO/IEC 15444-2 Annex C) is not implemented"
+                "Part 2 variable scalar quantisation (ISO/IEC 15444-2 Annex C) is decoded from a raw codestream by the general path alone"
             }
             Self::TrellisCodedQuantisation => {
-                "Part 2 trellis coded quantisation (ISO/IEC 15444-2 Annex D) is not implemented"
+                "Part 2 trellis coded quantisation (ISO/IEC 15444-2 Annex D) is decoded from a raw codestream by the general path alone"
             }
             Self::VisualMasking => {
-                "Part 2 visual masking (ISO/IEC 15444-2 Annex E) is not implemented"
+                "Part 2 visual masking (ISO/IEC 15444-2 Annex E) is decoded from a raw codestream by the general path alone"
             }
             Self::ArbitraryDecomposition => {
-                "a Part 2 arbitrary decomposition style (ISO/IEC 15444-2 Annex F) is not implemented"
+                "a Part 2 arbitrary decomposition style (ISO/IEC 15444-2 Annex F) is decoded from a raw codestream by the general path alone"
             }
             Self::WholeSampleSymmetricKernel => {
-                "a Part 2 whole-sample symmetric transformation kernel (ISO/IEC 15444-2 Annex G) is not implemented"
+                "a Part 2 whole-sample symmetric transformation kernel (ISO/IEC 15444-2 Annex G) is decoded from a raw codestream by the general path alone"
             }
             Self::ArbitraryKernel => {
                 "a Part 2 arbitrary transformation kernel (ISO/IEC 15444-2 Annex H) is not implemented"
@@ -177,16 +203,16 @@ impl Part2Extension {
                 "a Part 2 arbitrarily shaped region of interest (ISO/IEC 15444-2 Annex L) is not implemented"
             }
             Self::PrecinctDependentQuantisation => {
-                "Part 2 precinct-dependent quantisation (ISO/IEC 15444-2 A.3.11 and A.3.12) is not implemented"
+                "Part 2 precinct-dependent quantisation (ISO/IEC 15444-2 A.3.11 and A.3.12) is decoded from a raw codestream by the general path alone"
             }
             Self::BlockCoderExtensions => {
-                "Part 2 block coder extensions (ISO/IEC 15444-2 Annex P) are not implemented"
+                "Part 2 block coder extensions (ISO/IEC 15444-2 Annex P) are decoded from a raw codestream by the general path alone"
             }
             Self::PrclProgression => {
                 "the Part 2 position-resolution level-component-layer progression (ISO/IEC 15444-2 Table A.7bis) is not implemented"
             }
             Self::PrecinctLengths => {
-                "Part 2 precinct length marker segments (ISO/IEC 15444-2 A.3.14) are not implemented"
+                "a raw codestream with Part 2 precinct length marker segments (ISO/IEC 15444-2 A.3.14) is decoded by the general path alone"
             }
             Self::ReservedCapability => {
                 "Rsiz sets a capability bit that ISO/IEC 15444-2 reserves (Table A.2)"
@@ -274,6 +300,13 @@ impl Part2Signalling {
                 Part2SegmentContent::ComponentBitDepths(depths) => Some(depths.as_slice()),
                 _ => None,
             })
+    }
+
+    /// Whether the headers use the multiple component transformation.
+    pub(crate) fn uses_component_transforms(&self) -> bool {
+        self.uses
+            .iter()
+            .any(|used| used.extension == Part2Extension::MultipleComponentTransform)
     }
 
     /// The bit depths of the decoded image components: those of
@@ -390,10 +423,24 @@ pub(crate) fn refuse_used_extensions(
     }
 }
 
-/// The first use of an extension that [`admit_component_transforms`] refuses.
+/// The first use of an extension that [`admit_decoded`] refuses.
 fn undecoded_use(uses: &[Part2Use]) -> Option<&Part2Use> {
-    uses.iter()
-        .find(|used| used.extension != Part2Extension::MultipleComponentTransform)
+    uses.iter().find(|used| {
+        !matches!(
+            used.extension,
+            Part2Extension::MultipleComponentTransform
+                | Part2Extension::NonLinearPointTransform
+                | Part2Extension::VariableDcOffset
+                | Part2Extension::VariableScalarQuantisation
+                | Part2Extension::TrellisCodedQuantisation
+                | Part2Extension::ArbitraryDecomposition
+                | Part2Extension::WholeSampleSymmetricKernel
+                | Part2Extension::PrecinctLengths
+                | Part2Extension::PrecinctDependentQuantisation
+                | Part2Extension::BlockCoderExtensions
+                | Part2Extension::VisualMasking
+        )
+    })
 }
 
 fn use_refusal(used: &Part2Use) -> CodestreamError {
@@ -405,10 +452,14 @@ fn use_refusal(used: &Part2Use) -> CodestreamError {
     )
 }
 
-/// The signalling of a codestream whose only extension is the multiple
-/// component transformation, for the path that decodes it, or `None` when the
-/// headers use no extension. Any other extension is refused by name.
-pub(crate) fn admit_component_transforms(
+/// The signalling of a codestream whose only extensions are the multiple
+/// component transformation, the non-linear point transformation, variable DC
+/// offsets, variable scalar quantisation, trellis coded quantisation,
+/// arbitrary decomposition, whole-sample symmetric kernels, precinct lengths,
+/// precinct-dependent quantisation, the block coder extensions and visual
+/// masking, for the path that decodes them, or `None` when the headers use no
+/// extension. Any other extension is refused by name.
+pub(crate) fn admit_decoded(
     source: &dyn CodestreamSource,
     limits: Option<Part1SourceIndexLimits>,
 ) -> Result<Option<Part2Signalling>> {
@@ -417,6 +468,78 @@ pub(crate) fn admit_component_transforms(
         Some(other) => Err(use_refusal(other)),
         None => Ok((!signalling.uses.is_empty()).then_some(signalling)),
     }
+}
+
+/// Whether `marker` starts a segment of an extension that
+/// [`admit_decoded`] lets through.
+pub(crate) fn is_decoded_segment(marker: Marker) -> bool {
+    matches!(
+        marker,
+        segments::NLT
+            | segments::DCO
+            | segments::DFS
+            | segments::ADS
+            | segments::ATK
+            | segments::RLT
+            | segments::QPD
+            | segments::QPC
+            | segments::VMS
+    ) || component_transform::is_segment(marker)
+}
+
+/// Whether `marker` starts a DFS or ADS marker segment.
+pub(crate) fn is_decomposition_segment(marker: Marker) -> bool {
+    matches!(marker, segments::DFS | segments::ADS)
+}
+
+/// Whether `marker` starts an ATK marker segment.
+pub(crate) fn is_kernel_segment(marker: Marker) -> bool {
+    marker == segments::ATK
+}
+
+/// Whether `marker` starts a QPD or QPC marker segment.
+pub(crate) fn is_precinct_quantisation_segment(marker: Marker) -> bool {
+    matches!(marker, segments::QPD | segments::QPC)
+}
+
+/// Whether `capability` is present and declares no part but Part 2.
+pub(crate) fn declares_only_part2(capability: Option<&CapabilityMarker>) -> bool {
+    capability.is_some_and(|capability| capability.parameters.iter().all(|item| item.index == 2))
+}
+
+/// The marker segments of each header that `markers` of `input` hold: those of
+/// the main header, with `None`, and then those of each tile-part, with its
+/// SOT.
+fn headers<'a>(
+    input: &'a [u8],
+    markers: &'a [MarkerSegment],
+) -> impl Iterator<Item = Result<(Option<TilePartState>, &'a [MarkerSegment])>> {
+    let starts = markers
+        .iter()
+        .filter(|segment| segment.marker == Marker::Sot);
+    core::iter::once(None)
+        .chain(starts.map(Some))
+        .zip(markers.split(|segment| segment.marker == Marker::Sot))
+        .map(|(sot, segments)| {
+            let tile_part = sot
+                .map(|sot| {
+                    let payload = checked_slice(input, sot.data_offset, sot.data_len)?;
+                    parse_sot(payload, sot.offset)
+                })
+                .transpose()?;
+            Ok((tile_part, segments))
+        })
+}
+
+/// Whether `codestream` signals Part 2 and holds a DFS or ADS marker segment,
+/// so that its sub-bands may differ from those of Part 1. Only the path that
+/// decodes such a codestream knows its packets.
+pub(crate) fn may_use_decompositions(codestream: &crate::Codestream) -> bool {
+    codestream.siz.capabilities & PART2_RSIZ_BIT != 0
+        && codestream
+            .markers
+            .iter()
+            .any(|segment| is_decomposition_segment(segment.marker))
 }
 
 /// Whether COD may select the component transforms of Table A.8, which it can
@@ -580,6 +703,8 @@ fn array_key(index: u8, kind: Part2ArrayKind) -> u16 {
 #[derive(Default)]
 struct TileState {
     observed: u32,
+    /// The non-zero TNsot of the tile-parts so far.
+    total: Option<u16>,
     /// The progressions that the tile's own headers set last.
     progressions: Progressions,
     /// Where the tile first holds an RLT marker segment.
@@ -702,6 +827,15 @@ impl<'a> HeaderBuilder<'a> {
                 Some(run.next),
                 Some(segments::RLT),
                 "a tile-part header omits an RLT marker segment that its first one describes",
+            ));
+        }
+        if let Some(run) = &self.lengths
+            && !run.total_agrees()
+        {
+            return Err(invalid(
+                Some(run.next),
+                Some(segments::RLT),
+                "the RLT marker segments of a tile-part header differ from the total size that its first one gives",
             ));
         }
         Ok(self.header)
@@ -967,11 +1101,13 @@ fn walk_tile_parts(
             return sot_error("SOT tile parts require dense TPsot values per tile");
         }
         tile.observed += 1;
-        if sot
-            .total
-            .is_some_and(|total| tile.observed > u32::from(total))
-        {
-            return sot_error("SOT TPsot is not below TNsot");
+        if let Some(total) = sot.total {
+            if tile.observed > u32::from(total) {
+                return sot_error("SOT TPsot is not below TNsot");
+            }
+            if *tile.total.get_or_insert(total) != total {
+                return sot_error("SOT TNsot must be consistent for every tile part");
+            }
         }
 
         offset = start_marker.next;

@@ -1,9 +1,8 @@
 # Part 2 component transforms
 
 Status: the array-based transforms of ISO/IEC 15444-2:2021 Annex J,
-decorrelation and dependency, and the wavelet-based transforms with the two
-Part 1 kernels are decoded, irreversible and reversible, from raw J2K and
-HTJ2K codestreams. They are implemented from the text and self-checked: no
+decorrelation and dependency, and the wavelet-based transforms are decoded,
+irreversible and reversible, from raw J2K and HTJ2K codestreams. They are implemented from the text and self-checked: no
 independent decoder has confirmed them yet. [Evidence](#evidence) says what was
 measured against reference images.
 
@@ -31,8 +30,9 @@ that shift (J.2.1, page 131).
 - Irreversible dependency transforms (Equations J-11 and J-12) and reversible
   ones (Equations J-14 and J-15), with or without offsets.
 - Wavelet-based transforms (J.3.2) along the components of a collection, with
-  the 9-7 or the 5-3 kernel of Part 1, up to 32 levels, any component
-  coordinate offset (Omcc), and offsets.
+  the 9-7 or the 5-3 kernel of Part 1 or a
+  [symmetric kernel](part2-symmetric-kernels.md) that ATK defines, up to 32
+  levels, any component coordinate offset (Omcc), and offsets.
 - Both kinds of transform in the stages of one tile, where its COD selects both.
 - Null arrays, null offsets and null components, including null image
   components.
@@ -73,9 +73,9 @@ code-block. Packet headers of the needed tiles are still parsed whole.
 
 | Case | Reason |
 |---|---|
-| Wavelet-based transforms with a kernel that ATK defines | Not implemented |
-| A CAP marker segment beside component transforms, unless it declares HTJ2K | The general path admits no other capability declaration |
-| Another Part 2 extension beside the component transform | Not implemented; the refusal names the other extension |
+| Wavelet-based transforms with a kernel that is not whole-sample symmetric | [Refused by design](part2-signalling.md#refused-by-design) |
+| A CAP marker segment beside component transforms, unless it declares no part but 2 and 15 | The general path admits no other capability declaration |
+| Another Part 2 extension beside the component transform, except the [non-linear point transforms](part2-point-transforms.md), [variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md), [trellis coded quantisation](part2-trellis-quantisation.md), [arbitrary decomposition](part2-arbitrary-decomposition.md), [symmetric kernels](part2-symmetric-kernels.md), [precinct-dependent quantisation](part2-precinct-quantisation.md), the [early bypass](part2-block-coder.md), and [visual masking](part2-visual-masking.md) | Not implemented; the refusal names the other extension |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
 | Requests for codestream components (`ComponentDomain::Codestream`) | The samples before the stages have no public description |
 | `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |
@@ -180,9 +180,10 @@ Streams are built in this repository from project-chosen matrices. Tests
 compare decoded samples with values worked by hand and with the plain
 arithmetic of the test applied to a decode of the same coded components without
 Part 2 signalling. Tests invert reversible arrays with forward steps written
-separately from Equations J-7 to J-10 and J-13. Every output of both wavelet
-kernels is compared, for 1 to 19 components and a range of levels and
-coordinates, with a plain recursive synthesis written from 15444-1 F.3, whole
+separately from Equations J-7 to J-10 and J-13. Every output of both Part 1
+kernels and of kernels that ATK defines is compared, for 1 to 19 components and a range of levels and
+coordinates, with a plain recursive synthesis written from 15444-1 F.3 and
+15444-2 G.2, whole
 and with only its own inputs present. Tests count the code-blocks that a
 request decodes against those of the components it should need. Others cover
 stages, null components, null arrays, depths and clipping, tile overrides,
@@ -198,10 +199,11 @@ Rust facade.
 What remains unproved is agreement with an independent implementation. The
 optional codestreams `mct1.j2k`, `mct2.j2k` and `mct3o.j2k` have references
 without error bounds, so the distance from them is only
-[measured](testing.md#annex-h-measurements). Every component of `mct3o` is within
-1 of its reference, and so is every component of `mct1` and `mct2` once their
-references are put in the order that the samples show, which is not the order of
-the numbers in their names.
+[measured](testing.md#annex-h-measurements). Every component of all three is
+within 1 of its reference. The order of the `mct1` and `mct2` references, a sort
+of their file names that ignores punctuation, was inferred from this decoder's
+samples. Those two therefore show that each component is close to a reference of
+its own, and not that the components are in the right order.
 
 ## References
 
