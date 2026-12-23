@@ -193,9 +193,8 @@ No sample depends on the readings above. The samples of a layer depend on these:
 | M.11.7.6, page 204 | The key is compared with samples that a palette and a `pxfm` box may give another meaning | With the channel's value after the palette, as bits, before the pixel format is applied. The key's size is that of the channel's depth, which only that value has |
 | M.11.7.6, page 204 | The key's padding repeats the sign bit, and an unsigned value has none | Zeros for an unsigned channel. Other padding is an error |
 | M.11.7.2, page 194 | No order is given between specifications of the same precedence | The first in the file, since they are to describe one colourspace |
-| M.11.7.2, page 193 | sYCC in signed channels is not described | The samples are parts of the nominal maximum, and chroma of 0 is the neutral 128 of 8 bits |
+| M.11.7.2, page 193 | A signed sample of 0 stands for no light or no colour, and the values of these are not given for sYCC | Its framework of 0 to 255 has them at 0 for lightness and 128 for chroma |
 | M.11.7.4.1, pages 199 and 200 | The equation cites a table for the nominal maximum that does not have it | Table M.24bis, which does |
-
 
 ## What is refused
 
@@ -229,8 +228,7 @@ These are `J2kError::Unsupported`:
 | Components that a CRG marker segment moves | As in JP2 files |
 | A codestream that only a `jclx` box can describe | The box is not read |
 
-These need a text that is not at hand, apart from CMY and the combinations of
-opacity and channels.
+The texts that the table names are not at hand.
 
 No reference to another file, whether by path or by HTTP, is ever followed.
 
