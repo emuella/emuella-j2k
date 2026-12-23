@@ -46,6 +46,35 @@ pub fn code_block_pass_squared_errors(
     errors: &mut Vec<u128>,
     scratch: &mut CodeBlockDistortionScratch,
 ) -> Result<()> {
+    code_block_pass_squared_errors_with_region(
+        coefficients,
+        row_stride,
+        spec,
+        reversible,
+        0,
+        errors,
+        scratch,
+    )
+}
+
+/// Measure errors as [`code_block_pass_squared_errors`] does in a code-block
+/// of a component whose region of interest is scaled up by `region_shift`
+/// bit-planes (ISO/IEC 15444-1:2024 H.1), or by none if it is zero.
+///
+/// `coefficients` are the scaled ones that are coded. A decoder takes each of
+/// magnitude `2^region_shift` or more for one of the region and scales it down
+/// again, so its error is that of the scaled-down coefficient, in the same
+/// quarters of a squared step as the rest. The passes of the last
+/// `region_shift` bit-planes tell nothing more of it.
+pub fn code_block_pass_squared_errors_with_region(
+    coefficients: &[i32],
+    row_stride: usize,
+    spec: CodeBlockEncodeSpec,
+    reversible: bool,
+    region_shift: u8,
+    errors: &mut Vec<u128>,
+    scratch: &mut CodeBlockDistortionScratch,
+) -> Result<()> {
     errors.clear();
     spec.validate()?;
     let width = usize::from(spec.dimensions.width());
@@ -69,7 +98,8 @@ pub fn code_block_pass_squared_errors(
     for y in 0..height {
         for x in 0..width {
             maximum = maximum.max(magnitude(x, y));
-            error += squared(position(magnitude(x, y), reversible));
+            let (value, _) = scaled_down(magnitude(x, y), 0, region_shift);
+            error += squared(position(value, reversible));
         }
     }
     errors.push(error);
@@ -107,17 +137,19 @@ pub fn code_block_pass_squared_errors(
                     if !coded {
                         continue;
                     }
-                    let value = magnitude(x, y);
+                    let coded = magnitude(x, y);
+                    let (value, last) = scaled_down(coded, plane, region_shift);
                     let position = position(value, reversible);
                     let before = if state & SIGNIFICANT == 0 {
                         0
                     } else {
-                        reconstruction(value, plane + 1, reversible)
+                        let (_, last) = scaled_down(coded, plane + 1, region_shift);
+                        reconstruction(value, last, reversible)
                     };
                     flags[index] |= VISITED;
-                    if value >> plane != 0 {
+                    if coded >> plane != 0 {
                         flags[index] |= SIGNIFICANT;
-                        let after = reconstruction(value, plane, reversible);
+                        let after = reconstruction(value, last, reversible);
                         // The sum over all coefficients holds `before`'s term.
                         error = error - squared(position.abs_diff(before))
                             + squared(position.abs_diff(after));
@@ -139,11 +171,33 @@ pub fn code_block_pass_squared_errors(
 /// bit-plane `plane`, by the measure of [`code_block_pass_squared_errors`]:
 /// that of a zero if it is not significant there.
 pub fn coefficient_squared_error(index: u32, plane: u32, reversible: bool) -> u128 {
+    coefficient_squared_error_with_region(index, plane, reversible, 0)
+}
+
+/// The same by the measure of [`code_block_pass_squared_errors_with_region`],
+/// of a coefficient as it is coded.
+pub fn coefficient_squared_error_with_region(
+    index: u32,
+    plane: u32,
+    reversible: bool,
+    region_shift: u8,
+) -> u128 {
+    let (index, plane) = scaled_down(index, plane, region_shift);
     let position = position(index, reversible);
     if index.checked_shr(plane).unwrap_or(0) == 0 {
         squared(position)
     } else {
         squared(position.abs_diff(reconstruction(index, plane, reversible)))
+    }
+}
+
+/// What a coded magnitude known down to bit-plane `plane` is, and the bit-plane
+/// it is known to, once a coefficient of the region is scaled down.
+fn scaled_down(index: u32, plane: u32, region_shift: u8) -> (u32, u32) {
+    let shift = region_shift.into();
+    match index.checked_shr(shift) {
+        Some(scaled @ 1..) => (scaled, plane.saturating_sub(shift)),
+        _ => (index, plane),
     }
 }
 

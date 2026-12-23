@@ -10,8 +10,8 @@ pub use emuella_j2k_codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
     GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRequirements,
-    GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
+    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRegion,
+    GeneralEncodeRequirements, GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
     GeneralEncodeTileProgression, GeneralEncodeVolume,
 };
 

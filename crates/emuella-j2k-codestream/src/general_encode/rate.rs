@@ -24,10 +24,14 @@ use super::{
     encode_baseline_code_block_cuts_with_strided_scratch, for_each_precinct, reserve, share,
     to_usize,
 };
-use crate::tier1::{code_block_pass_squared_errors, end_code_block_after_cut};
+use crate::tier1::{code_block_pass_squared_errors_with_region, end_code_block_after_cut};
 
 /// The [`Segment::layer`] of a pass that no layer has.
 pub(super) const NO_LAYER: u16 = u16::MAX;
+
+/// The least [`RatedPass::slope`] of a pass that refines a region of interest,
+/// in an image that has one.
+const REGION: u16 = 1 << 15;
 
 /// What errors in the sub-bands of one tile-component are worth.
 #[derive(Clone, Copy)]
@@ -37,6 +41,7 @@ pub(super) struct Weights {
     range: f64,
     /// By resolution level and orientation.
     bands: [[f64; 4]; MAX_DECOMPOSITION_LEVELS as usize + 1],
+    region_shift: Option<u8>,
 }
 
 /// What errors in one sub-band are worth.
@@ -47,6 +52,9 @@ pub(super) struct Weight {
     error: f64,
     /// The square of the range.
     range: f64,
+    /// How many bit-planes the component's region of interest is scaled up by,
+    /// or zero without one, in an image that has any.
+    pub(super) region_shift: Option<u8>,
 }
 
 impl Weight {
@@ -68,6 +76,7 @@ impl Weight {
             reversible,
             error: 1.0,
             range: 1.0,
+            region_shift: None,
         }
     }
 
@@ -107,6 +116,7 @@ impl Weights {
             reversible,
             range,
             bands,
+            region_shift: part.has_regions.then_some(part.quantization.region_shift),
         })
     }
 
@@ -115,6 +125,7 @@ impl Weights {
             reversible: self.reversible,
             error: self.bands[usize::from(resolution)][orientation as usize],
             range: self.range,
+            region_shift: self.region_shift,
         }
     }
 }
@@ -125,7 +136,9 @@ pub(super) struct RatedPass {
     pub(super) cut: Cut,
     /// How much error the pass takes away a byte: the logarithm to base 2, in
     /// steps of a 256th or finer, from an arbitrary zero. It never rises from
-    /// pass to pass of a block, and is zero where no error is taken away.
+    /// pass to pass of a block, and is zero where no error is taken away. In an
+    /// image with a region of interest, the passes that refine it have the
+    /// upper half of the range.
     pub(super) slope: u16,
     /// The error before and after it, weighted. For a pass of an HT set, that
     /// of no pass and that after it.
@@ -206,11 +219,13 @@ pub(super) fn code(
     )?;
     // For another end than the last.
     coded.data.extend([0; CodeBlockEncodeCut::MAX_TAIL_BYTES]);
-    code_block_pass_squared_errors(
+    let region_shift = weight.region_shift.unwrap_or(0);
+    code_block_pass_squared_errors_with_region(
         coefficients,
         stride,
         spec,
         weight.reversible,
+        region_shift,
         &mut workspace.errors,
         &mut workspace.scratch,
     )?;
@@ -228,6 +243,11 @@ pub(super) fn code(
         |before, after| (before - after) as f64,
         false,
         weight.error,
+        // The last bit-planes, of three passes each, are the background's.
+        weight.region_shift.map(|shift| match shift {
+            0 => 0,
+            shift => cuts.len().saturating_sub(3 * usize::from(shift)),
+        }),
         &mut workspace.slopes,
     );
     if coded.detail == Detail::CutsAndErrors {
@@ -283,13 +303,19 @@ struct Vertex<E> {
 /// how far one error is above another. With `shorter` a number of passes that
 /// leaves as much error as a longer one before it takes that one's place, as an
 /// HT set may.
+///
+/// `of_region` is how many of the first passes refine a region of interest, in
+/// an image that has one. All of them come before any others, whatever either
+/// are worth.
 pub(super) fn find_slopes<E: Copy + PartialOrd>(
     points: impl Iterator<Item = (usize, E)>,
     fall: impl Fn(E, E) -> f64,
     shorter: bool,
     weight: f64,
+    of_region: Option<usize>,
     workspace: &mut Slopes<E>,
 ) {
+    let is_of_region = |passes| of_region.is_some_and(|count| passes <= count);
     let Slopes { slopes, hull } = workspace;
     hull.clear();
     slopes.clear();
@@ -309,13 +335,18 @@ pub(super) fn find_slopes<E: Copy + PartialOrd>(
                 None | Some(0) => f64::INFINITY,
                 Some(bytes) => fall(last.error, error) / bytes as f64,
             };
-            // The first vertex, of no passes, stays.
-            if hull.len() == 1 || slope < last.slope {
+            // The first vertex, of no passes, stays, and so do those of the
+            // region before others.
+            if hull.len() == 1
+                || slope < last.slope
+                || is_of_region(last.passes) && !is_of_region(passes)
+            {
                 break slope;
             }
             hull.pop();
         };
-        if slope > 0.0 {
+        // The last of the region is an end of its own, even if it takes nothing.
+        if slope > 0.0 || of_region == Some(passes) {
             hull.push(Vertex {
                 passes,
                 length,
@@ -325,7 +356,14 @@ pub(super) fn find_slopes<E: Copy + PartialOrd>(
         }
     }
     for edge in hull.windows(2) {
-        slopes[edge[0].passes..edge[1].passes].fill(slope_level(edge[1].slope * weight));
+        let level = slope_level(edge[1].slope * weight);
+        let level = match of_region {
+            None => level,
+            // The upper half of the levels, or the lower.
+            Some(_) if is_of_region(edge[1].passes) => REGION | level >> 1,
+            Some(_) => (level >> 1).max(1),
+        };
+        slopes[edge[0].passes..edge[1].passes].fill(level);
     }
 }
 
@@ -842,7 +880,9 @@ struct Search<'s, 'e> {
     /// Whether there are classic code-blocks and HT ones.
     has_classic: bool,
     has_sets: bool,
-    slopes: Slopes<f32>,
+    /// Whether any component has a region of interest.
+    has_regions: bool,
+    slopes: Slopes<f64>,
     /// Of each code-block.
     uncut: Vec<Uncut>,
     /// Of the layers chosen so far: their bytes, by tile and together, and
@@ -886,6 +926,7 @@ impl<'s, 'e> Search<'s, 'e> {
         Ok(Self {
             has_classic: has(|own| !own.is_empty() && !sets::is_high_throughput(own)),
             has_sets: has(sets::is_high_throughput),
+            has_regions: encoder.image.has_regions(),
             slopes: Slopes::default(),
             encoder,
             sizes,
@@ -917,7 +958,7 @@ impl<'s, 'e> Search<'s, 'e> {
         for layer in 0..last {
             let most = self.sizes.most[usize::from(layer)];
             let none = (Choice::NONE, most);
-            let size = self.fill_layer(layer, most.saturating_sub(left), none, false)?;
+            let size = self.fill_layer(layer, most.saturating_sub(left), none, 0, false)?;
             if size > most {
                 return Ok(Fit::EarlyExceeds(size - most));
             }
@@ -934,7 +975,13 @@ impl<'s, 'e> Search<'s, 'e> {
         let size = self.measure(last, !self.has_sets)?;
         let mut size = self.sizes.size(last, &size);
         if size <= most && self.has_sets {
-            size = self.fill_layer(last, most, (end, size), true)?;
+            // Where the classic ones end before their region of interest does,
+            // HT ones have nothing beyond theirs either.
+            let least = match end.slope {
+                REGION.. if self.has_regions => REGION,
+                _ => 0,
+            };
+            size = self.fill_layer(last, most, (end, size), least, true)?;
         }
         Ok(match size.saturating_sub(most) {
             0 => Fit::All { spare: most - size },
@@ -979,7 +1026,7 @@ impl<'s, 'e> Search<'s, 'e> {
     fn end_blocks(&mut self, most: u64) -> Result<(Choice, u64)> {
         let later = u64::from(self.encoder.layers.count() - 1);
         let none = (Choice::NONE, most);
-        let (choice, size) = self.best_choice(most, none, |search, choice| {
+        let (choice, size) = self.best_choice(most, none, 0, |search, choice| {
             search.choose(0, choice, false)?;
             search.set_whole_lengths()?;
             let mut totals = search.measure(0, false)?;
@@ -1033,17 +1080,18 @@ impl<'s, 'e> Search<'s, 'e> {
     }
 
     /// Fill a layer with the passes that are worth most, up to `most` bytes of
-    /// the codestream, and go on from there. Returns its size. `known` and
-    /// `rest` are as in [`best_choice`](Self::best_choice) and
+    /// the codestream, and go on from there. Returns its size. `known`,
+    /// `least` and `rest` are as in [`best_choice`](Self::best_choice) and
     /// [`choose`](Self::choose).
     fn fill_layer(
         &mut self,
         layer: u16,
         most: u64,
         known: (Choice, u64),
+        least: u16,
         rest: bool,
     ) -> Result<u64> {
-        let (choice, _) = self.best_choice(most, known, |search, choice| {
+        let (choice, _) = self.best_choice(most, known, least, |search, choice| {
             search.choose(layer, choice, rest)?;
             Ok(search.sizes.size(layer, &search.measure(layer, false)?))
         })?;
@@ -1055,25 +1103,33 @@ impl<'s, 'e> Search<'s, 'e> {
         Ok(self.sizes.size(layer, &totals))
     }
 
-    /// The choice of the lowest slope whose `size` is at most `most`, and its
-    /// size, or what is `known` if none lower is. Sizes all but ascend with
-    /// falling slopes, and no choice is made whose own size was not seen to
-    /// fit.
+    /// The choice of the lowest slope, `least` or higher, whose `size` is at
+    /// most `most`, and its size, or what is `known` if none lower is. Sizes
+    /// all but ascend with falling slopes, and no choice is made whose own size
+    /// was not seen to fit.
     fn best_choice(
         &mut self,
         most: u64,
         known: (Choice, u64),
+        least: u16,
         size: impl Fn(&mut Self, Choice) -> Result<u64>,
     ) -> Result<(Choice, u64)> {
         let blocks = self.blocks;
         let mut fits = |choice| {
             size(self, choice).map(|size| Some((choice, size)).filter(|(_, size)| *size <= most))
         };
-        if let Some(all) = fits(Choice::ALL)? {
+        let all = match least {
+            0 => Choice::ALL,
+            least => Choice {
+                slope: least,
+                blocks,
+            },
+        };
+        if let Some(all) = fits(all)? {
             return Ok(all);
         }
         let mut best = known;
-        let mut below = 0;
+        let mut below = least;
         while below < best.0.slope {
             let slope = below.midpoint(best.0.slope);
             if let Some(found) = fits(Choice { slope, blocks: 0 })? {
