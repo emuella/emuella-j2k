@@ -67,7 +67,7 @@ relying on region, caller-buffer or workspace behaviour.
 | U8/U16_LE greyscale or RGB to lossless HTJ2K raw or JPH | Zero or one reversible decomposition in the selected profile | [Architecture contract](architecture.md#bounded-reversible-htj2k-encode-and-jph-output) |
 | U8/U16_LE greyscale or RGB to lossy HTJ2K raw or JPH | Exactly two irreversible levels, checked rate and resource envelope; unattainable rates fail | [Lossy HT public API](ht-lossy-public-api.md) |
 | Any image to a raw Part 1 or HTJ2K codestream described by its parameters | One quality layer, precision to 27 bits and no rate target | [General encoding](general-encode.md) |
-| The same, or an existing complete Part 1 or HTJ2K codestream, to JP2 or JPH | Unsigned greyscale, sRGB or sYCC, or an ICC profile that the format admits; no channel definition, palette, resolution or metadata | [Writing JP2 and JPH files](file-writing.md) |
+| The same, or an existing complete Part 1 or HTJ2K codestream, to JP2 or JPH | Unsigned greyscale, sRGB or sYCC, or an ICC profile that the format admits, with palettes, opacity and other channel definitions, and resolution; no metadata | [Writing JP2 and JPH files](file-writing.md) |
 
 These rows are independent profiles. Container availability for one encoder
 does not make it available for another. Input layout, precision, dimensions,

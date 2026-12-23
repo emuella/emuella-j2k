@@ -42,7 +42,8 @@ mod restricted_icc;
 pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_icc::RenderingIntent as IccRenderingIntent;
 pub use file_writer::{
-    FileColor, FileFormat, FileImageHeader, FileWriteOptions, encode_general_file,
+    FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
+    FileFormat, FileImageHeader, FilePalette, FileWriteOptions, encode_general_file,
     encode_general_file_into, wrap_codestream, wrap_codestream_into,
 };
 pub use general_encode::{
@@ -6730,6 +6731,21 @@ pub struct ResolutionInfo {
     pub default_display: Option<GridResolution>,
 }
 
+impl ResolutionInfo {
+    /// Describe the grid resolutions of a file to be written, which needs at
+    /// least one.
+    #[must_use]
+    pub const fn new(
+        capture: Option<GridResolution>,
+        default_display: Option<GridResolution>,
+    ) -> Self {
+        Self {
+            capture,
+            default_display,
+        }
+    }
+}
+
 /// A grid resolution as stored, in reference grid points per metre:
 /// vertically `vertical_numerator / vertical_denominator *
 /// 10^vertical_exponent`, and horizontally likewise (ISO/IEC 15444-1
@@ -6746,6 +6762,20 @@ pub struct GridResolution {
 }
 
 impl GridResolution {
+    /// Describe a grid resolution in reference grid points per metre. Each
+    /// direction is a numerator, a denominator and a power of ten.
+    #[must_use]
+    pub const fn new(vertical: (u16, u16, i8), horizontal: (u16, u16, i8)) -> Self {
+        Self {
+            vertical_numerator: vertical.0,
+            vertical_denominator: vertical.1,
+            horizontal_numerator: horizontal.0,
+            horizontal_denominator: horizontal.1,
+            vertical_exponent: vertical.2,
+            horizontal_exponent: horizontal.2,
+        }
+    }
+
     fn from_container(grid: container::GridResolution) -> Self {
         Self {
             vertical_numerator: grid.vertical_numerator,
