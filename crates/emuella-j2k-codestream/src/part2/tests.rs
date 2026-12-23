@@ -100,6 +100,8 @@ fn every_extension_is_parsed_and_refused_by_name() {
                 | Part2Extension::ArbitraryDecomposition
                 | Part2Extension::WholeSampleSymmetricKernel
                 | Part2Extension::PrecinctLengths
+                | Part2Extension::PrecinctDependentQuantisation
+                | Part2Extension::BlockCoderExtensions
         ) {
             assert_eq!(opened(), None);
             covered.push(extension);
@@ -912,7 +914,7 @@ fn precinct_lengths_are_typed_and_checked() {
         headers
     };
     let described = with(&[
-        &[0, 0, 0, 20, 0, 4, 0, 3],
+        &[0, 0, 0, 24, 0, 4, 0, 3],
         &[0x80, 0, 0, 0, 0, 1, 0, 2],
         &[0x80, 0, 0, 1, 0, 1, 0, 0],
     ]);
@@ -920,7 +922,7 @@ fn precinct_lengths_are_typed_and_checked() {
     assert_eq!(
         parsed.tile_parts[0].segments[0].content,
         Part2SegmentContent::PrecinctLengths(Part2PrecinctLengths::Index {
-            total_bytes: 20,
+            total_bytes: 24,
             descriptors: vec![4, 3],
         })
     );
@@ -935,6 +937,12 @@ fn precinct_lengths_are_typed_and_checked() {
         (&[&[0x80, 0, 0, 1, 0, 1]], "whole number"),
         (&[&[0, 0, 0, 20, 0, 4]], "omits"),
         (&[&[0, 0, 0, 20, 0, 4], &[0x80, 0, 0, 0, 0, 1]], "differs"),
+        // One segment of ten bytes with its marker, by Lrlt eight.
+        (&[&[0, 0, 0, 8, 0, 2], &[0x80, 0, 0, 0, 0, 1]], "total size"),
+        (
+            &[&[0, 0, 0, 11, 0, 2], &[0x80, 0, 0, 0, 0, 1]],
+            "total size",
+        ),
         (
             &[&[0x80, 0, 0, 0, 0, 1], &[0, 0, 0, 20, 0, 4]],
             "only the first",
@@ -1095,6 +1103,30 @@ fn tile_part_structure_is_checked() {
         parse_part2_signalling(&bytes),
         Err(CodestreamError::InvalidMarker { message, .. }) if message.contains("TNsot")
     ));
+    // Zero leaves the count open, and the others have to agree.
+    let starts = bytes
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| *pair == [0xff, 0x90])
+        .map(|(offset, _)| offset)
+        .collect::<Vec<_>>();
+    for (totals, consistent) in [
+        ([2, 2], true),
+        ([0, 2], true),
+        ([2, 0], true),
+        ([2, 3], false),
+    ] {
+        for (start, total) in starts.iter().zip(totals) {
+            bytes[start + 11] = total;
+        }
+        match parse_part2_signalling(&bytes) {
+            Ok(_) => assert!(consistent, "{totals:?}"),
+            Err(CodestreamError::InvalidMarker { message, .. }) => {
+                assert!(!consistent && message.contains("consistent"), "{message}");
+            }
+            Err(error) => panic!("{error:?}"),
+        }
+    }
 }
 
 #[test]

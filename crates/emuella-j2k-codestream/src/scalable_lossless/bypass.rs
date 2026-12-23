@@ -169,7 +169,7 @@ fn validate_lengths(passes: u16, byte_len: usize, lengths: &[usize]) -> Result<(
         if pass >= passes {
             return Err(CodestreamError::SizeOverflow);
         }
-        pass += bypass_segment_pass_capacity(pass).min(passes - pass);
+        pass += bypass_segment_pass_capacity(pass, PART1_FIRST_RAW_PASS).min(passes - pass);
         total = total
             .checked_add(length)
             .ok_or(CodestreamError::SizeOverflow)?;
@@ -228,7 +228,7 @@ fn write_lengths(
     let mut pass = 0;
     let mut lblock = 3u8;
     for &length in lengths {
-        let count = bypass_segment_pass_capacity(pass).min(passes - pass);
+        let count = bypass_segment_pass_capacity(pass, PART1_FIRST_RAW_PASS).min(passes - pass);
         let pass_bits = count.ilog2() as u8;
         let length_bits = (usize::BITS - length.leading_zeros()) as u8;
         lblock = lblock.max(length_bits.saturating_sub(pass_bits));
@@ -240,7 +240,7 @@ fn write_lengths(
     writer.write_bit(0)?;
     pass = 0;
     for &length in lengths {
-        let count = bypass_segment_pass_capacity(pass).min(passes - pass);
+        let count = bypass_segment_pass_capacity(pass, PART1_FIRST_RAW_PASS).min(passes - pass);
         let bits = lblock
             .checked_add(count.ilog2() as u8)
             .ok_or(CodestreamError::SizeOverflow)?;
@@ -380,12 +380,13 @@ mod tests {
         let mut overflow = PacketBitReader::new(&[0; 64]);
         println!(
             "bypass observation lblock_u8_overflow: rejected={}",
-            read_classic_codeword_lengths(&mut overflow, 255, 0, 13, 1).is_err()
+            read_classic_codeword_lengths(&mut overflow, 255, 0, 13, 1, PART1_FIRST_RAW_PASS)
+                .is_err()
         );
         let mut wide = PacketBitReader::new(&[0; 64]);
         println!(
             "bypass observation length_field_above_u32: rejected={}",
-            read_classic_codeword_lengths(&mut wide, 33, 0, 13, 1).is_err()
+            read_classic_codeword_lengths(&mut wide, 33, 0, 13, 1, PART1_FIRST_RAW_PASS).is_err()
         );
         let mut stuffing = PacketBitReader::new(&[0xff, 0x80]);
         println!(
@@ -441,8 +442,15 @@ mod tests {
             while reader.read_bits_with_stuffing(1).unwrap() != 0 {
                 lblock += 1;
             }
-            let (total, segments, continuing) =
-                read_classic_codeword_lengths(&mut reader, lblock, 0, passes, 1).unwrap();
+            let (total, segments, continuing) = read_classic_codeword_lengths(
+                &mut reader,
+                lblock,
+                0,
+                passes,
+                1,
+                PART1_FIRST_RAW_PASS,
+            )
+            .unwrap();
             assert_eq!(total, output.len());
             assert!(!continuing);
             assert_eq!(

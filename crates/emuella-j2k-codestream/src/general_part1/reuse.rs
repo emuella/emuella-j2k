@@ -46,6 +46,9 @@ pub(super) struct TilePlan {
     pub(super) topologies: Vec<Part1PrecinctTopology>,
     pub(super) contributions: Vec<PacketCodeBlockContribution>,
     pub(super) undecided_mixed: Vec<usize>,
+    pub(super) quantisers: Vec<(PacketCodeBlockKey, Quantiser)>,
+    /// The bit-plane that starts the arithmetic coding bypass.
+    pub(super) bypass_bitplane: u8,
 }
 
 fn capacity_bytes<T>(values: &Vec<T>) -> u64 {
@@ -102,6 +105,7 @@ impl TilePlan {
             .saturating_add(topologies)
             .saturating_add(contributions)
             .saturating_add(capacity_bytes(&self.undecided_mixed))
+            .saturating_add(capacity_bytes(&self.quantisers))
     }
 }
 
