@@ -8,8 +8,11 @@ use crate::header::{ColourSpace, D50, DeviceClass, Header, Pcs};
 /// A colour in the PCS, as colorimetric values rather than an encoding.
 ///
 /// Values are relative to the PCS white point: XYZ of 0.9642, 1.0 and 0.8249,
-/// or L\*a\*b\* of 100, 0 and 0 (ICC.1:2010 Table 14). They are not clipped
-/// or rounded to a PCS encoding.
+/// or L\*a\*b\* of 100, 0 and 0 (ICC.1:2010 Table 14). The exception is the
+/// ICC-absolute colorimetric intent of a [`Transform`], which states the scale
+/// of its XYZ. Values are not clipped or rounded to a PCS encoding.
+///
+/// [`Transform`]: crate::Transform
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PcsColour {
     /// PCSXYZ X, Y and Z.

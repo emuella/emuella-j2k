@@ -2,102 +2,15 @@
 //! ICC.1:2010 with hand-built tables.
 
 use emuella_j2k_icc::{Error, Lut, LutType, UnsupportedFeature};
-use support::{assert_components, curv, fixed, is_malformed, is_truncated, para};
+use support::{
+    Parts, assert_components, clut, curv, is_malformed, is_truncated, lut8, lut16, matrix, para,
+    words,
+};
 
 mod support;
 
 /// One fifth of 65535, so that small whole multiples are exact tenths.
 const FIFTH: u16 = 13107;
-
-const IDENTITY: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-
-/// The first 48 bytes of a lut8Type or lut16Type element.
-fn multi_function(signature: &[u8; 4], inputs: usize, size: u8) -> Vec<u8> {
-    let mut element = signature.to_vec();
-    element.extend([0, 0, 0, 0, inputs as u8, 3, size, 0]);
-    element.extend(IDENTITY.iter().flat_map(|entry| fixed(*entry)));
-    element
-}
-
-fn words(values: &[u16]) -> impl Iterator<Item = u8> {
-    values.iter().flat_map(|value| value.to_be_bytes())
-}
-
-fn lut16(size: u8, input: &[&[u16]], grid: &[u16], output: [&[u16]; 3]) -> Vec<u8> {
-    let mut element = multi_function(b"mft2", input.len(), size);
-    element.extend(words(&[input[0].len() as u16, output[0].len() as u16]));
-    for table in input {
-        element.extend(words(table));
-    }
-    element.extend(words(grid));
-    for table in output {
-        element.extend(words(table));
-    }
-    element
-}
-
-fn lut8(size: u8, input: &[[u8; 256]], grid: &[u8], output: [[u8; 256]; 3]) -> Vec<u8> {
-    let mut element = multi_function(b"mft1", input.len(), size);
-    element.extend(input.concat());
-    element.extend(grid);
-    element.extend(output.concat());
-    element
-}
-
-/// The parts of a lutAToBType element, already encoded.
-#[derive(Clone, Default)]
-struct Parts {
-    b: Vec<Vec<u8>>,
-    matrix: Vec<u8>,
-    m: Vec<Vec<u8>>,
-    clut: Vec<u8>,
-    a: Vec<Vec<u8>>,
-}
-
-impl Parts {
-    /// The element, with an offset of zero for each empty part.
-    fn element(&self, inputs: usize) -> Vec<u8> {
-        let mut element = b"mAB \0\0\0\0".to_vec();
-        element.extend([inputs as u8, 3, 0, 0]);
-        element.resize(32, 0);
-        // Padding goes before each item that needs it, so none ends the element.
-        let curves = |curves: &[Vec<u8>]| {
-            curves.iter().fold(Vec::<u8>::new(), |mut bytes, curve| {
-                bytes.resize(bytes.len().next_multiple_of(4), 0);
-                bytes.extend(curve);
-                bytes
-            })
-        };
-        let parts = [
-            curves(&self.b),
-            self.matrix.clone(),
-            curves(&self.m),
-            self.clut.clone(),
-            curves(&self.a),
-        ];
-        for (index, part) in parts.iter().enumerate() {
-            if !part.is_empty() {
-                element.resize(element.len().next_multiple_of(4), 0);
-                let offset = element.len() as u32;
-                element[12 + 4 * index..16 + 4 * index].copy_from_slice(&offset.to_be_bytes());
-                element.extend(part);
-            }
-        }
-        element
-    }
-}
-
-fn clut(sizes: &[u8], width: u8, values: &[u8]) -> Vec<u8> {
-    let mut clut = sizes.to_vec();
-    clut.resize(16, 0);
-    clut.extend([width, 0, 0, 0]);
-    clut.extend(values);
-    clut
-}
-
-fn matrix(entries: [f64; 12]) -> Vec<u8> {
-    entries.iter().flat_map(|entry| fixed(*entry)).collect()
-}
 
 /// Every part of a lutAToBType, with one input.
 fn all_parts() -> Parts {
