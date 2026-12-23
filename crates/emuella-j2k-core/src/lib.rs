@@ -44,10 +44,11 @@ mod restricted_icc;
 pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_container::jpx::{
     JpxChannelDefinition, JpxChannelFormat, JpxChannelSource, JpxCodestream, JpxCodestreamHeader,
-    JpxColorMethod, JpxColorSpecification, JpxDeparture, JpxEntity, JpxFile, JpxFragment,
-    JpxImageHeader, JpxLayerHeader, JpxLimits, JpxMetadata, JpxMetadataBox, JpxMetadataPlace,
-    JpxOpacity, JpxPalette, JpxPixelFormat, JpxRegisteredCodestream, JpxRegistration,
-    JpxRequirement, JpxRequirements, JpxRule, JpxSampleFormat, JpxVendorRequirement,
+    JpxColorMethod, JpxColorSpecification, JpxComposition, JpxCrop, JpxDeparture, JpxEntity,
+    JpxFile, JpxFragment, JpxImageHeader, JpxInstruction, JpxInstructionSet, JpxLayerHeader,
+    JpxLimits, JpxMetadata, JpxMetadataBox, JpxMetadataPlace, JpxOpacity, JpxPalette,
+    JpxPixelFormat, JpxRegisteredCodestream, JpxRegistration, JpxRequirement, JpxRequirements,
+    JpxRotation, JpxRule, JpxSampleFormat, JpxVendorRequirement,
 };
 pub use emuella_j2k_container::{
     FileMetadata, FileMetadataBox, FileMetadataLimits, FileMetadataPlace,
@@ -66,13 +67,16 @@ pub use general_encode::{
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
     GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
     GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
-    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeStep,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements, GeneralEncodeStep,
     GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
     GeneralEncodeVolume, encode_general, encode_general_into, encode_general_with,
     general_encode_components, general_encode_requirements,
 };
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
-pub use jpx::{decode_jpx_layer, read_jpx, read_jpx_codestream};
+pub use jpx::{
+    JpxFrame, JpxFrameLimits, JpxFrames, compose_jpx, decode_jpx_layer, read_jpx,
+    read_jpx_codestream,
+};
 pub use mj2::{
     Mj2AudioDescription, Mj2AudioEncoding, Mj2AudioOptions, Mj2CleanAperture, Mj2Codestream,
     Mj2Edit, Mj2EditContent, Mj2FieldCoding, Mj2FieldOrder, Mj2Frame, Mj2FrameDescription,
@@ -16059,9 +16063,11 @@ pub enum J2kError {
     },
     /// The request exceeds a caller-selected budget: of [`DecodeLimits`],
     /// reported before decode work or output allocation begins, or of
-    /// [`GeneralEncodeControl`], [`FileMetadataLimits`] or [`JpxLimits`]. The
-    /// general encoder also reports the counts above its own bounds, such as
-    /// those of tiles, in this way.
+    /// [`GeneralEncodeControl`], [`FileMetadataLimits`], [`JpxLimits`] or
+    /// [`JpxFrameLimits`]. The general encoder also reports the counts above its
+    /// own bounds, such as those of tiles, in this way, and a finished
+    /// codestream above the bytes that a cinema [`GeneralEncodeProfile`] lets a
+    /// frame or one component have.
     LimitExceeded {
         /// Name of the exceeded field, or of what the encoder counts.
         limit: &'static str,
@@ -22885,6 +22891,8 @@ mod many_tile_tests {
     }
 }
 
+#[cfg(test)]
+mod cmyk_encode_tests;
 #[cfg(test)]
 mod decode_limit_tests;
 #[cfg(all(test, feature = "std"))]

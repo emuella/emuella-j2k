@@ -18,7 +18,7 @@ use super::{
     CodedTile, Detail, Execution, GeneralEncodeError, HtRefinementEncodeRequest, Result,
     encode_ht_cleanup_block, encode_ht_refinement_segment, reserve,
 };
-use crate::tier1::coefficient_squared_error;
+use crate::tier1::coefficient_squared_error_with_region;
 
 /// Coding passes of an HT set.
 const SET: usize = 3;
@@ -28,11 +28,15 @@ const SET: usize = 3;
 pub(super) struct SetPass {
     /// The bytes that it adds to those of its set before it.
     length: u32,
-    /// The weighted error left if it is the last, and that with no pass.
+    /// The weighted error left if it is the last, and that with no pass. Both
+    /// are the region's alone for a pass that refines a region of interest,
+    /// and otherwise those of the background, all that is then left.
     error: f32,
     unsent: f32,
     /// Bit-planes above the last one of the set's cleanup pass.
     zero_planes: u8,
+    /// Whether it refines a region of interest, in an image that has one.
+    of_region: Option<bool>,
 }
 
 /// The coefficients of a code-block and how to code them.
@@ -82,16 +86,23 @@ pub(super) fn code(
     block: &Coefficients<'_>,
     weight: Weight,
     shifted: &mut Vec<i32>,
-    workspace: &mut Slopes<f32>,
+    workspace: &mut Slopes<f64>,
     coded: &mut CodedTile<'_>,
 ) -> Result<()> {
     let reversible = weight.is_reversible();
-    let error = |value, plane| coefficient_squared_error(value, plane, reversible);
-    let (mut maximum, mut unsent) = (0, 0);
+    let region_shift = weight.region_shift.unwrap_or(0);
+    let error = |value, plane| {
+        coefficient_squared_error_with_region(value, plane, reversible, region_shift)
+    };
+    let (mut maximum, mut unsent, mut background) = (0, 0, 0);
     for value in block.magnitudes() {
         maximum = maximum.max(value);
         // No bit-plane is above the 31st.
-        unsent += error(value, 31);
+        let error = error(value, 31);
+        unsent += error;
+        if value >> region_shift == 0 || region_shift == 0 {
+            background += error;
+        }
     }
     let planes = u32::BITS - maximum.leading_zeros();
     let count = SET * planes as usize;
@@ -166,11 +177,23 @@ pub(super) fn code(
                 terminated: number != 1,
                 layer: NO_LAYER,
             });
+            // The background has the last bit-planes, and the region none of
+            // its error left once they begin.
+            let of_region = weight.region_shift.map(|shift| {
+                let last = plane.saturating_sub(u32::from(number > 0));
+                shift > 0 && last >= shift.into()
+            });
+            let own = match of_region {
+                Some(true) => [error, unsent].map(|error| error - background),
+                _ => [error, background],
+            };
+            let [own_error, own_unsent] = own.map(|error| weight.of(error) as f32);
             let pass = SetPass {
                 length: u32::try_from(length).map_err(|_| GeneralEncodeError::SizeOverflow)?,
-                error: weight.of(error) as f32,
-                unsent: weight.of(unsent) as f32,
+                error: own_error,
+                unsent: own_unsent,
                 zero_planes,
+                of_region,
             };
             coded.cuts.push(RatedPass::new(
                 Cut::HighThroughput(pass),
@@ -212,6 +235,7 @@ fn set_pass(pass: &RatedPass) -> SetPass {
             error: 0.0,
             unsent: 0.0,
             zero_planes: 0,
+            of_region: None,
         },
     }
 }
@@ -231,15 +255,30 @@ pub(super) fn is_high_throughput(passes: &[RatedPass]) -> bool {
 ///
 /// The first pass of the hull that a layer takes brings the whole set up to it,
 /// and those of the set that the layer before ended in only what they add.
-pub(super) fn rate(segments: &[Segment], passes: &mut [RatedPass], workspace: &mut Slopes<f32>) {
+pub(super) fn rate(segments: &[Segment], passes: &mut [RatedPass], workspace: &mut Slopes<f64>) {
     let held = segments.partition_point(|segment| segment.layer != NO_LAYER);
     let (before, passes) = passes.split_at_mut(held);
     let Some(first) = passes.first().map(set_pass) else {
         return;
     };
-    let error = before
-        .last()
-        .map_or(first.unsent, |last| set_pass(last).error);
+    let refines_region = |pass: &RatedPass| set_pass(pass).of_region == Some(true);
+    let of_region = passes
+        .iter()
+        .take_while(|pass| refines_region(pass))
+        .count();
+    // All of the error, which includes the background's under every pass of the
+    // region.
+    let background = passes
+        .get(of_region)
+        .map_or(0.0, |pass| set_pass(pass).unsent);
+    let whole = |pass: SetPass, error: f32| match pass.of_region {
+        Some(true) => f64::from(error) + f64::from(background),
+        _ => f64::from(error),
+    };
+    let error = match before.last().map(set_pass) {
+        Some(last) => whole(last, last.error),
+        None => whole(first, first.unsent),
+    };
     let mut length = 0;
     let ends = (held..).zip(&*passes).map(|(number, pass)| {
         let pass = set_pass(pass);
@@ -247,13 +286,14 @@ pub(super) fn rate(segments: &[Segment], passes: &mut [RatedPass], workspace: &m
             length = 0;
         }
         length += pass.length as usize;
-        (length, pass.error)
+        (length, whole(pass, pass.error))
     });
     find_slopes(
         [(0, error)].into_iter().chain(ends),
-        |before, after| f64::from(before) - f64::from(after),
+        |before, after| before - after,
         true,
         1.0,
+        first.of_region.map(|_| of_region),
         workspace,
     );
     for (pass, slope) in passes.iter_mut().zip(&workspace.slopes) {
@@ -262,7 +302,7 @@ pub(super) fn rate(segments: &[Segment], passes: &mut [RatedPass], workspace: &m
 }
 
 /// [`rate`] every HT block.
-pub(super) fn rate_all(tiles: &mut [CodedTile<'_>], workspace: &mut Slopes<f32>) {
+pub(super) fn rate_all(tiles: &mut [CodedTile<'_>], workspace: &mut Slopes<f64>) {
     for tile in tiles {
         for block in tile.blocks.iter() {
             let own = own_passes(block);

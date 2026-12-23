@@ -304,6 +304,12 @@ fn check_components(
             "quantization",
             "a cinema profile has the same wavelet transform in every component",
         )?;
+        // RGN is not allowed.
+        require(
+            component.region.is_none(),
+            "region",
+            "a cinema profile has no region of interest",
+        )?;
     }
     Ok(())
 }
@@ -456,7 +462,7 @@ impl ComponentLimit {
         for component in 0..COMPONENTS {
             let own = self.blocks(search, component)?;
             let none = (Choice::NONE, 0);
-            let (choice, _) = search.best_choice(self.most, none, |search, choice| {
+            let (choice, _) = search.best_choice(self.most, none, 0, |search, choice| {
                 search.choose_among(&own, choice)?;
                 search.set_whole_lengths()?;
                 Ok(search.measure(0, false)?.parts[component])

@@ -37,8 +37,10 @@ are decoded, from raw codestreams; see
 `read_jpx` describes the structure of a [JPX file](jpx.md), and
 `read_jpx_codestream` gives any one of its codestreams, which decodes as a raw
 one does. `decode_jpx_layer` renders any one of its [compositing
-layers](jpx.md#rendering-a-compositing-layer). Layers are not composed, and
-`inspect` and `decode` refuse a file that is JPX only.
+layers](jpx.md#rendering-a-compositing-layer), and `compose_jpx` the pictures and
+times that a file's [composition](jpx.md#composing-the-layers) makes of them.
+Layer extensions are not composed, and `inspect` and `decode` refuse a file that
+is JPX only.
 
 ## I want to decode pixels
 
@@ -80,7 +82,7 @@ relying on region, caller-buffer or workspace behaviour.
 | Greyscale/RGB to target-rate Part 1 J2K or JP2 | Bounded irreversible profile; rate and distortion evidence are scoped | [Rate control](encoder-rate-control-calibration.md) |
 | U8/U16_LE greyscale or RGB to lossless HTJ2K raw or JPH | Zero or one reversible decomposition in the selected profile | [Architecture contract](architecture.md#bounded-reversible-htj2k-encode-and-jph-output) |
 | U8/U16_LE greyscale or RGB to lossy HTJ2K raw or JPH | Exactly two irreversible levels, checked rate and resource envelope; unattainable rates fail | [Lossy HT public API](ht-lossy-public-api.md) |
-| Any image to a raw Part 1 or HTJ2K codestream described by its parameters | Quality layers of classic and HT code-blocks by coding passes, bytes, bits a sample or PSNR, and precision to 27 bits; several HT sets in a code-block, which more than one layer of a target gives HT ones, are self-checked and unread by the other decoders tried; the 2K and 4K digital cinema profiles of Part 1, and none of SMPTE or DCI | [General encoding](general-encode.md) |
+| Any image to a raw Part 1 or HTJ2K codestream described by its parameters | Quality layers of classic and HT code-blocks by coding passes, bytes, bits a sample or PSNR, and precision to 27 bits; maximum shift regions of interest, in any lossless image to 12 bits, or to 11 under the component transform; several HT sets in a code-block, which more than one layer of a target gives HT ones, and regions in HT code-blocks are self-checked and unread by the other decoders tried; the 2K and 4K digital cinema profiles of Part 1, and none of SMPTE or DCI | [General encoding](general-encode.md) |
 | The same, or an existing complete Part 1 or HTJ2K codestream, to JP2 or JPH | Unsigned greyscale, sRGB or sYCC, or an ICC profile that the format admits, with palettes, opacity and other channel definitions, resolution, and XML, UUID, UUID Info and Intellectual Property boxes | [Writing JP2 and JPH files](file-writing.md) |
 | The same, as the frames of a Motion JPEG 2000 file | One size and one set of components for a track, whole frames or two fields, colour as in a JP2 file, with uncompressed audio and edit lists | [Writing Motion JPEG 2000](motion-jpeg-2000.md#writing) |
 

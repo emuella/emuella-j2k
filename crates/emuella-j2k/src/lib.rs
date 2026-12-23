@@ -22,6 +22,7 @@
 //! | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file | [`read_file_metadata`] | [`FileMetadataBox`], [`FileMetadata`], [`FileMetadataLimits`] |
 //! | Describe a JPX file, and take any of its codestreams to decode | [`read_jpx`], [`read_jpx_codestream`] | [`JpxFile`], [`JpxLimits`], [`JpxRule`] |
 //! | Render one compositing layer of a JPX file | [`decode_jpx_layer`] | [`JpxFile`], [`DecodeOptions`], [`Image`], [`ColorModel`] |
+//! | Compose and animate the layers of a JPX file, one picture at a time | [`compose_jpx`] | [`JpxFrames`], [`JpxFrame`], [`JpxFrameLimits`], [`JpxComposition`] |
 //! | Read a Motion JPEG 2000 file: decode its frames and fields, find the one shown at a time, and take its audio samples | [`Mj2Movie::read`], [`Mj2Track::sample_at`], [`Mj2Frame::decode`], [`Mj2Frame::decode_partial`], [`Mj2Frame::decode_rendered_partial`] | [`Mj2Movie`], [`Mj2Track`], [`Mj2Frame`], [`Mj2Picture`], [`Mj2Sample`] |
 //! | Write a Motion JPEG 2000 file a frame at a time, of frames that exist or are encoded here, with uncompressed audio and edit lists | [`Mj2Writer::write_frame`], [`Mj2Writer::encode_frame`], [`Mj2Writer::write_audio`], [`Mj2Writer::set_edits`], [`Mj2Writer::finish`] | [`Mj2Writer`], [`Mj2WriteOptions`], [`Mj2VideoOptions`], [`Mj2AudioOptions`], [`Mj2TrackOptions`] |
 //!
@@ -127,7 +128,7 @@ pub use emuella_j2k_core::{
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
     GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
     GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
-    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeStep,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements, GeneralEncodeStep,
     GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
     GeneralEncodeVolume, encode_general, encode_general_into, encode_general_with,
     general_encode_components, general_encode_requirements,
@@ -144,11 +145,13 @@ pub use emuella_j2k_core::{
 // JPX files.
 pub use emuella_j2k_core::{
     JpxChannelDefinition, JpxChannelFormat, JpxChannelSource, JpxCodestream, JpxCodestreamHeader,
-    JpxColorMethod, JpxColorSpecification, JpxDeparture, JpxEntity, JpxFile, JpxFragment,
-    JpxGridResolution, JpxImageHeader, JpxLayerHeader, JpxLimits, JpxMetadata, JpxMetadataBox,
+    JpxColorMethod, JpxColorSpecification, JpxComposition, JpxCrop, JpxDeparture, JpxEntity,
+    JpxFile, JpxFragment, JpxFrame, JpxFrameLimits, JpxFrames, JpxGridResolution, JpxImageHeader,
+    JpxInstruction, JpxInstructionSet, JpxLayerHeader, JpxLimits, JpxMetadata, JpxMetadataBox,
     JpxMetadataPlace, JpxOpacity, JpxPalette, JpxPixelFormat, JpxRegisteredCodestream,
-    JpxRegistration, JpxRequirement, JpxRequirements, JpxResolution, JpxRule, JpxSampleFormat,
-    JpxVendorRequirement, decode_jpx_layer, read_jpx, read_jpx_codestream,
+    JpxRegistration, JpxRequirement, JpxRequirements, JpxResolution, JpxRotation, JpxRule,
+    JpxSampleFormat, JpxVendorRequirement, compose_jpx, decode_jpx_layer, read_jpx,
+    read_jpx_codestream,
 };
 
 // Motion JPEG 2000 files.
