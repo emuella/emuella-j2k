@@ -772,8 +772,10 @@ pub enum GeneralEncodeError {
         target: u64,
     },
     /// The first `layer` + 1 quality layers cannot be as good as their target
-    /// asks: with every coding pass their PSNR is `reached`. Both are
-    /// thousandths of a decibel, as in
+    /// asks: with every coding pass their PSNR is `reached`. That is the
+    /// encoder's estimate, not a measurement of a decoded image, which can be
+    /// far better where a quantiser step is finer than a sample. Both numbers
+    /// are thousandths of a decibel, as in
     /// [`GeneralEncodeLayers::PsnrMillidecibels`]. An image whose components
     /// are all reversible reaches every target.
     LayerTargetTooHigh {
