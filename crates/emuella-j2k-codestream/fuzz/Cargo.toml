@@ -63,3 +63,10 @@ path = "fuzz_targets/icc_profile.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "general_encode_round_trip"
+path = "fuzz_targets/general_encode_round_trip.rs"
+test = false
+doc = false
+bench = false
