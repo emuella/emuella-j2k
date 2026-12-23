@@ -221,12 +221,12 @@ code-block, possibly none of some (B.8, page 88). The caller gives one number a
 layer, `GeneralEncodeLayers::Passes`: how many passes, from its first, every
 code-block has by the end of that layer. The numbers never fall, a code-block
 that has fewer passes ends with its last, and 255, more than any has, stands
-for all. Passes past the last number are left out, so that the codestream
-decodes to less than was given. The number counts from a code-block's own first
-pass, not from a bit-plane of the image: it exposes what a codestream can say,
-and is no measure of quality. Code-blocks of one layer that end at passes of
-their own are for [rate control](#stages) to choose; the packet writer already
-takes them and is tested on them.
+for all. Passes past the last number are neither coded nor written, so that the
+codestream decodes to less than was given. The number counts from a
+code-block's own first pass, not from a bit-plane of the image: it exposes what
+a codestream can say, and is no measure of quality. Code-blocks of one layer
+that end at passes of their own are for [rate control](#stages) to choose; the
+packet writer already takes them and is tested on them.
 
 `One`, the default, writes what the encoder wrote before it had layers, byte
 for byte, and so does `Passes(&[255])`, one layer of all passes.
@@ -245,8 +245,8 @@ last and is then written as the number of layers. It has no first layer,
 because the text gives it none: for each precinct it starts with the first
 layer that no earlier volume has written (B.12.2, page 98).
 
-**Lengths.** A layer may end inside a codeword segment. Its bytes are then a
-prefix of the segment, which the next layer continues; the encoder does not end
+**Lengths.** A layer may end inside a codeword segment that a later layer
+continues. Its bytes are then a prefix of the segment; the encoder does not end
 the codeword, so layers cost nothing but their packet headers. The text leaves
 the length of such a prefix to the encoder, as long as every pass in it decodes
 (D.4.3, page 125), with ones read past its end (D.4.1, page 124). The [Tier-1
@@ -256,8 +256,8 @@ every pass:
 | Where a layer ends | Bytes of the segment that it needs |
 |---|---|
 | At the end of a segment, in any style | All, with their termination |
-| Inside an arithmetic segment | To the first byte in which the finished segment differs from the top of the coder's interval at the end of the pass, `C + A` |
-| Inside a raw segment | To the byte that holds the last bit of the pass, and the one after it where that byte is 0xFF |
+| Inside an arithmetic segment that goes on | To the first byte in which the finished segment differs from the top of the coder's interval at the end of the pass, `C + A` |
+| Inside a raw segment that goes on | To the byte that holds the last bit of the pass, and the one after it where that byte is 0xFF |
 
 The second follows from what an arithmetic codeword is. A decoder makes the
 decisions up to a point for every code value in the interval that the encoder
@@ -269,6 +269,13 @@ a byte of 0xFF, so there one byte fewer can at times be enough. The byte at the
 cut is smaller than its counterpart in the top, so it is never 0xFF, with which
 no contribution may end (B.10.7, page 93). Lengths never fall from one pass to
 the next.
+
+A segment that no layer continues is not cut but ended: coding stops at the
+last pass that any layer holds, with the termination of the style. Predictable
+termination demands this. It is a promise in the main header on how every
+segment ends (D.4.2, page 125, and D.6, page 126), and a prefix does not keep
+it. A choice of passes made after coding, as rate control makes it, has to end
+the last segment again in that style, or cut only where a segment ends.
 
 Lengths are known only when the segment ends, because a carry can still change
 bytes already coded. The encoder keeps the coder's state after each pass of the
@@ -699,10 +706,13 @@ either is right, so the encoder is checked in layers.
   hand too. Those of arithmetic ones are held to what they claim after every
   decision of random codewords: they decode, and one byte fewer does not but in
   the case above. For blocks in all 64 styles each pass is decoded from its
-  length, and what comes back has the error measured for it.
-  `general_encode_layers.rs` does so through the public `decode`: in every
-  style, without a wavelet transform, 32 layers leave exactly the squared error
-  measured for their passes. Every style in every progression, with tiles,
+  length, and what comes back has the error measured for it. Coding that stops
+  at any pass ends with the termination of the style: after a cleanup pass a
+  block is coded as the same block without its lower bit-planes, and in a raw
+  pass predictable termination changes only the filling bits, to 0 and 1 by
+  turns. `general_encode_layers.rs` decodes through the public `decode`: in
+  every style, without a wavelet transform, 32 layers leave exactly the squared
+  error measured for their passes. Every style in every progression, with tiles,
   precincts, tile-parts, markers, volumes and both transforms among them,
   decodes in every prefix of its layers to what one layer of the same passes
   does, and in whole to what the image does without layers. Unit tests also cut
@@ -819,8 +829,9 @@ either is right, so the encoder is checked in layers.
   their passes, every classic style, both transforms, tiles, precincts,
   progressions, tile-parts and markers; a fifth had volumes, one of which ended
   at a layer. OpenJPEG 2.5 decoded each of the 1200 prefixes of their layers to
-  exactly what it gave for one layer of the same passes, and the 225 lossless
-  images in whole to the input samples. FFmpeg 9, which was asked for whole
+  exactly what it gave for one layer of the same passes, which is written by
+  coding that stops there, and the 225 lossless images in whole to the input
+  samples. It gave no warning, so none of predictable termination. FFmpeg 9, which was asked for whole
   images alone, gave for 289 the samples it gave for one layer. It refused the
   other 11 for having more tile-parts than it takes. Neither says anything of
   whether a contribution could be shorter.

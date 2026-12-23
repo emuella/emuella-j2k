@@ -1576,22 +1576,27 @@ pub fn encode_baseline_code_block_segments_with_strided_scratch(
     )
 }
 
-/// Encode a strided block and return every coding pass as a possible cut of
-/// its code, with a length that decodes all passes up to it.
+/// Encode the first `most_passes` coding passes of a strided block and return
+/// each as a possible cut of its code, with a length that decodes all passes
+/// up to it.
 ///
-/// The bytes are those of the ordinary strided encoder. The reusable collector
-/// is cleared before validation; an all-zero block leaves it empty. On error,
-/// callers must discard the invocation's output and collector contents.
+/// The last pass coded ends its codeword segment as the code-block style says.
+/// If the block has no more than `most_passes`, the bytes are those of the
+/// ordinary strided encoder. The reusable collector is cleared before
+/// validation. An all-zero block, and any block if `most_passes` is zero,
+/// leaves it empty and is not included. On error, callers must discard the
+/// invocation's output and collector contents.
 pub fn encode_baseline_code_block_passes_with_strided_scratch(
     coefficients: &[i32],
     row_stride: usize,
     spec: CodeBlockEncodeSpec,
+    most_passes: u16,
     output: &mut Vec<u8>,
     passes: &mut Vec<CodeBlockEncodePass>,
     scratch: &mut CodeBlockEncodeScratch,
 ) -> Result<CodeBlockEncode> {
     let mut marks = Marks::default();
-    let lengths = PassLengths::passes(passes, &mut marks);
+    let lengths = PassLengths::passes(passes, &mut marks, most_passes);
     encode_strided(coefficients, row_stride, spec, output, lengths, scratch)
 }
 
@@ -1672,7 +1677,15 @@ fn encode_prepared_baseline_code_block(
     }
     let coded_bitplanes = significant_bitplanes;
     let missing_bitplanes = spec.available_bitplanes - significant_bitplanes;
-    let pass_count = 1 + 3 * u16::from(coded_bitplanes - 1);
+    let pass_count = lengths.passes_to_code(1 + 3 * u16::from(coded_bitplanes - 1));
+    if pass_count == 0 {
+        return Ok(CodeBlockEncode {
+            pass_count,
+            included: false,
+            missing_bitplanes,
+            byte_len: 0,
+        });
+    }
     let style = CodeBlockStyle::from_bits(spec.code_block_style);
 
     let start_len = output.len();

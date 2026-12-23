@@ -328,7 +328,16 @@ pub(super) fn encode(
             reason: "coefficient magnitude exceeds available bit-planes",
         });
     }
-    let pass_count = 1 + 3 * u16::from(planes - 1);
+    let missing_bitplanes = spec.available_bitplanes - planes;
+    let pass_count = lengths.passes_to_code(1 + 3 * u16::from(planes - 1));
+    if pass_count == 0 {
+        return Ok(CodeBlockEncode {
+            pass_count,
+            included: false,
+            missing_bitplanes,
+            byte_len: 0,
+        });
+    }
     let style = CodeBlockStyle::from_bits(spec.code_block_style);
     let start = output.len();
     let mut encoder = ArithmeticEncoder::new(output);
@@ -381,7 +390,7 @@ pub(super) fn encode(
     Ok(CodeBlockEncode {
         pass_count,
         included: true,
-        missing_bitplanes: spec.available_bitplanes - planes,
+        missing_bitplanes,
         byte_len: encoder.len() - start,
     })
 }

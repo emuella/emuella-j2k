@@ -1744,18 +1744,18 @@ struct CodedTile<'e> {
     /// The codeword segments of the blocks, block by block.
     segments: Store<'e, Segment>,
     data: Store<'e, u8>,
-    /// Whether layers may divide the codeword segments, and every coding pass
-    /// is a [`Segment`] of its own.
-    by_pass: bool,
+    /// [`Layers::most_passes`]. If given, every coding pass is a [`Segment`] of
+    /// its own.
+    most_passes: Option<u8>,
 }
 
 impl<'e> CodedTile<'e> {
-    fn new(execution: &'e Execution<'e>, by_pass: bool) -> Self {
+    fn new(execution: &'e Execution<'e>, most_passes: Option<u8>) -> Self {
         Self {
             blocks: Store::new(execution),
             segments: Store::new(execution),
             data: Store::new(execution),
-            by_pass,
+            most_passes,
         }
     }
 
@@ -1824,10 +1824,10 @@ struct TileCoder<'e> {
 }
 
 impl<'e> TileCoder<'e> {
-    fn new(execution: &'e Execution<'e>, threads: usize, by_pass: bool) -> Self {
+    fn new(execution: &'e Execution<'e>, threads: usize, most_passes: Option<u8>) -> Self {
         Self {
             workspace: Workspace::default(),
-            coded: CodedTile::new(execution, by_pass),
+            coded: CodedTile::new(execution, most_passes),
             execution,
             threads,
         }
@@ -1939,7 +1939,7 @@ impl<'e> TileCoder<'e> {
         for _ in 0..threads {
             workers.push(BlockWorker {
                 tier1: Tier1Workspace::default(),
-                coded: CodedTile::new(execution, self.coded.by_pass),
+                coded: CodedTile::new(execution, self.coded.most_passes),
                 runs: Runs::default(),
                 _held: execution.hold(CODER_BYTES)?,
             });
@@ -2414,12 +2414,13 @@ impl BlockToCode {
         let ends = &mut workspace.passes;
         lengths.clear();
         ends.clear();
-        let block = if coded.by_pass {
+        let block = if let Some(most_passes) = coded.most_passes {
             reserve(ends, MOST_PASSES)?;
             encode_baseline_code_block_passes_with_strided_scratch(
                 coefficients,
                 stride,
                 spec,
+                most_passes.into(),
                 &mut coded.data,
                 ends,
                 &mut workspace.scratch,
@@ -2441,7 +2442,8 @@ impl BlockToCode {
             0
         };
         let first_segment = coded.segments.len();
-        if coded.by_pass && ends.len() != usize::from(passes) {
+        let by_pass = coded.most_passes.is_some();
+        if by_pass && ends.len() != usize::from(passes) {
             return Err(SEGMENTS_DISAGREE);
         }
         let mut start = 0;
@@ -2456,7 +2458,7 @@ impl BlockToCode {
         }
         let mut lengths = lengths.iter();
         let mut segment_passes = 0;
-        let whole = if coded.by_pass { 0 } else { passes };
+        let whole = if by_pass { 0 } else { passes };
         for pass in 0..whole {
             segment_passes += 1;
             if pass + 1 == passes || self.style.terminates_after(pass) {
@@ -2675,7 +2677,7 @@ impl<'e> Encoder<'e> {
         let samples = to_usize(demand.samples).unwrap_or(usize::MAX);
         let mut own = TileWriter {
             encoder: self,
-            coder: TileCoder::new(execution, 1, self.layers.divide_segments()),
+            coder: TileCoder::new(execution, 1, self.layers.most_passes()),
             schedules,
         };
         let mut threads = self.threads.min(samples / THREAD_GRAIN);
@@ -2714,7 +2716,7 @@ impl<'e> Encoder<'e> {
             let held = execution.hold(demand.working)?;
             let writer = TileWriter {
                 encoder: self,
-                coder: TileCoder::new(execution, 1, self.layers.divide_segments()),
+                coder: TileCoder::new(execution, 1, self.layers.most_passes()),
                 schedules: Schedules::new(
                     self.markers,
                     self.image,
@@ -2918,10 +2920,7 @@ impl Tile<'_> {
         let markers = self.markers;
         let count = u8::try_from(tile_parts(self.options, packets).count())
             .map_err(|_| GeneralEncodeError::SizeOverflow)?;
-        if !self.layers.divide_segments() {
-            // Otherwise the last layer may leave some of it out.
-            output.room(self.coded.data.len())?;
-        }
+        output.room(self.coded.data.len())?;
         let headers = self.layered_headers()?;
         let mut first_packet = 0_usize;
         for (packets, part) in tile_parts(self.options, packets).zip(0_u8..) {

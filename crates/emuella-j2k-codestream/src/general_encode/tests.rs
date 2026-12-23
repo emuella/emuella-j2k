@@ -1586,7 +1586,7 @@ fn coded_block(
         style,
     };
     let execution = Execution::unlimited();
-    let mut coded = CodedTile::new(&execution, false);
+    let mut coded = CodedTile::new(&execution, None);
     let mut workspace = Tier1Workspace::default();
     block
         .code_with(coder, coefficients, width, &mut workspace, &mut coded)

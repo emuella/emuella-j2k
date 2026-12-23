@@ -16,7 +16,8 @@ pub enum GeneralEncodeLayers<'a> {
     /// coding passes, from its first, every code-block has in that layer and
     /// those before it together, so the numbers never fall. A code-block that
     /// has fewer passes ends with its last, and 255 stands for all in any.
-    /// Passes past the last number are left out of the codestream.
+    /// Passes past the last number are left out of the codestream, and the
+    /// last one kept ends its codeword as the code-block style says.
     ///
     /// Every component must use
     /// [`GeneralEncodeBlockCoder::Classic`](super::GeneralEncodeBlockCoder::Classic).
@@ -71,10 +72,16 @@ impl Layers<'_> {
         }
     }
 
-    /// Whether a layer may end within a codeword segment, so that every
-    /// coding pass needs a length of its own.
-    pub(super) fn divide_segments(&self) -> bool {
-        !matches!(self, Self::One)
+    /// The most coding passes that the layers hold of any code-block, if one
+    /// may end within a codeword segment, so that every pass needs a length of
+    /// its own.
+    pub(super) fn most_passes(&self) -> Option<u8> {
+        match *self {
+            Self::One => None,
+            Self::Passes { passes, .. } => passes.last().copied(),
+            #[cfg(test)]
+            Self::Each { .. } => Some(u8::MAX),
+        }
     }
 
     /// The most passes of `block` that the layers up to `layer` hold.

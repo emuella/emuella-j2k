@@ -381,6 +381,50 @@ fn every_block_may_be_cut_alone() {
     assert!(cuts > 10_000, "{cuts}");
 }
 
+/// A block whose lower bit-planes the last layer leaves out is written as the
+/// block without them is, with the termination of its style. Without a wavelet
+/// transform the samples are the block's coefficients.
+#[test]
+fn a_block_cut_for_good_ends_as_a_whole_one_does() {
+    const SIDE: u32 = 24;
+    let samples: Vec<_> = (0..SIDE * SIDE)
+        .map(|index| (index.wrapping_mul(0x9e37_79b9) >> 20) as i16 - 0x800)
+        .map(|sample| sample.max(-0x7ff))
+        .collect();
+    let encode_layers = |style, passes: &[u8], below: u8| {
+        let bytes: Vec<_> = samples
+            .iter()
+            .map(|sample| sample.signum() * ((sample.unsigned_abs() >> below) as i16))
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        let components = [GeneralEncodeComponent::new(
+            12,
+            true,
+            &bytes,
+            2 * SIDE as usize,
+        )];
+        let image = GeneralEncodeImage::new(SIDE, SIDE, &components);
+        let options = GeneralEncodeOptions::default()
+            .with_decomposition_levels(0)
+            .with_code_block_style(GeneralEncodeCodeBlockStyle(style));
+        let codestream = encode_with_markers(&image, &options, &layered(passes)).unwrap();
+        let mut blocks = parsed(&codestream, passes.len() as u16);
+        assert_eq!(blocks.len(), 1);
+        let (block, bytes) = blocks.remove(0);
+        (block.coding_passes, bytes)
+    };
+    for style in 0..64 {
+        for below in 0..11 {
+            let kept = 31 - 3 * below;
+            let whole = encode_layers(style, &[255], below);
+            assert_eq!(whole.0, kept.into());
+            for passes in [&[kept][..], &[kept / 2, kept], &[0, kept - 1, kept]] {
+                assert_eq!(encode_layers(style, passes, 0), whole, "{style} {passes:?}");
+            }
+        }
+    }
+}
+
 /// Tile-parts divide where the resolution level or component changes, which
 /// layers bring about again and again.
 #[test]

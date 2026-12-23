@@ -17,6 +17,11 @@
 //!   0xFF, as B.10.7 requires.
 //! - *Raw coding.* The bits of the pass end in a byte that the next pass may
 //!   share. The length ends with that byte, or with the next one after 0xFF.
+//!
+//! Such a cut serves only a contribution that a later one continues. D.4.2 and
+//! D.6 say how a segment ends under predictable termination, and a cut segment
+//! does not end so. A caller that wants no more than some passes of a block has
+//! coding stop there, which ends the segment as its style says.
 
 use super::{ArithmeticEncoder, Vec, mq};
 
@@ -41,8 +46,9 @@ pub(super) enum PassLengths<'a> {
     None,
     /// The length of each terminated segment.
     Segments(&'a mut Vec<usize>),
-    /// Every pass, with the coder's state after each in the open segment.
-    Passes(&'a mut Vec<CodeBlockEncodePass>, &'a mut Marks),
+    /// Every pass up to the most to code, with the coder's state after each in
+    /// the open segment.
+    Passes(&'a mut Vec<CodeBlockEncodePass>, &'a mut Marks, u16),
 }
 
 /// The passes of the open segment. Their lengths are settled when the segment
@@ -65,14 +71,26 @@ impl Default for Marks {
 }
 
 impl<'a> PassLengths<'a> {
-    pub(super) fn passes(passes: &'a mut Vec<CodeBlockEncodePass>, marks: &'a mut Marks) -> Self {
+    pub(super) fn passes(
+        passes: &'a mut Vec<CodeBlockEncodePass>,
+        marks: &'a mut Marks,
+        most: u16,
+    ) -> Self {
         passes.clear();
-        Self::Passes(passes, marks)
+        Self::Passes(passes, marks, most)
+    }
+
+    /// How many to code of the `all` passes of a block.
+    pub(super) fn passes_to_code(&self, all: u16) -> u16 {
+        match self {
+            Self::Passes(_, _, most) => all.min(*most),
+            Self::None | Self::Segments(_) => all,
+        }
     }
 
     /// Record the end of a pass, before any termination.
     pub(super) fn pass_ends(&mut self, encoder: &ArithmeticEncoder<'_>, raw: bool) {
-        if let Self::Passes(_, open) = self {
+        if let Self::Passes(_, open, _) = self {
             open.marks[open.len] = encoder.mark(raw);
             open.len += 1;
         }
@@ -83,7 +101,7 @@ impl<'a> PassLengths<'a> {
         match self {
             Self::None => {}
             Self::Segments(lengths) => lengths.push(encoder.current_segment_len()),
-            Self::Passes(passes, open) => {
+            Self::Passes(passes, open, _) => {
                 let segment = encoder.current_segment();
                 let end = open.len.saturating_sub(1);
                 for mark in &open.marks[..end] {
