@@ -16070,7 +16070,9 @@ pub enum J2kError {
     LayerTargetTooHigh {
         /// Index of the layer.
         layer: u16,
-        /// The ratio of every pass, in thousandths of a decibel.
+        /// The ratio of every pass, in thousandths of a decibel. It is the
+        /// encoder's estimate, not a measurement of a decoded image, which can
+        /// be far better where a quantiser step is finer than a sample.
         reached: u32,
         /// The target, in thousandths of a decibel.
         target: u32,

@@ -1,5 +1,5 @@
 #![cfg_attr(not(feature = "std"), no_std)]
-//! JP2 and JPH container boundary.
+//! JP2, JPH and Motion JPEG 2000 container boundary.
 //!
 //! This crate owns box parsing, brand checks, codestream box discovery, raw
 //! metadata preservation, and small writer primitives. APIs operate on byte
@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 mod file_metadata;
+pub mod mj2;
 
 pub use file_metadata::{
     FileMetadata, FileMetadataBox, FileMetadataError, FileMetadataLimits, FileMetadataPlace,
@@ -441,14 +442,7 @@ fn parse_structure(input: &[u8], keep_metadata: bool) -> Result<Container> {
             "first box must be the JPEG 2000 signature box",
         ));
     }
-    if checked_slice(input, signature.data_offset, signature.data_len)? != [0x0d, 0x0a, 0x87, 0x0a]
-    {
-        return Err(invalid(
-            Some(signature.header_offset),
-            Some(signature.box_type),
-            "signature payload is not the JPEG 2000 magic value",
-        ));
-    }
+    validate_signature(input, signature)?;
 
     let file_type_record = top_level
         .iter()
@@ -474,35 +468,11 @@ fn parse_structure(input: &[u8], keep_metadata: bool) -> Result<Container> {
     for record in &top_level {
         match record.box_type {
             boxes::JP2_HEADER => {
-                let children = parse_box_range(input, record.data_offset, record.end_offset()?)?;
-                validate_jp2_header_structure(&children, record)?;
-                for child in &children {
-                    match child.box_type {
-                        boxes::IMAGE_HEADER => {
-                            image_header = Some(parse_image_header(input, child, true)?);
-                        }
-                        boxes::BITS_PER_COMPONENT => {
-                            bits_per_component =
-                                Some(parse_bits_per_component(input, child, true)?);
-                        }
-                        boxes::COLOR_SPECIFICATION => {
-                            let parsed = parse_color_specification(input, child)?;
-                            if color_specification.is_none() {
-                                color_specification = Some(parsed);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                validate_jp2_header_fields(
-                    kind,
-                    input,
-                    image_header,
-                    bits_per_component.as_ref(),
-                    color_specification,
-                    &children,
-                    record,
-                )?;
+                let header = parse_jp2_header(kind, input, record)?;
+                image_header = Some(header.image_header);
+                bits_per_component = header.bits_per_component;
+                color_specification = header.color_specification;
+                let children = header.children;
                 for child in children.iter().filter(|_| keep_metadata) {
                     match child.box_type {
                         boxes::XML | boxes::UUID => {
@@ -706,11 +676,13 @@ fn parse_box_range(input: &[u8], start: usize, end: usize) -> Result<Vec<BoxReco
     let mut records = Vec::new();
     while offset < end {
         let header = parse_box_header(input, offset, end)?;
-        if header.total_len == 0 {
+        // A range that starts past the file's first byte is of a box's own
+        // children, even where that box ends the file.
+        if start != 0 && read_u32(input, offset)? == 0 {
             return Err(invalid(
                 Some(offset),
                 Some(header.box_type),
-                "zero-length boxes are only valid at top level and are not used by this parser",
+                "length-to-end boxes are only valid at top level",
             ));
         }
         offset = offset
@@ -789,6 +761,64 @@ fn parse_box_header(input: &[u8], offset: usize, range_end: usize) -> Result<Box
         data_offset,
         data_len,
         total_len,
+    })
+}
+
+fn validate_signature(input: &[u8], signature: &BoxRecord) -> Result<()> {
+    if checked_slice(input, signature.data_offset, signature.data_len)? != [0x0d, 0x0a, 0x87, 0x0a]
+    {
+        return Err(invalid(
+            Some(signature.header_offset),
+            Some(signature.box_type),
+            "signature payload is not the JPEG 2000 magic value",
+        ));
+    }
+    Ok(())
+}
+
+/// A JP2 Header box whose child boxes have been checked against each other.
+struct Jp2Header {
+    children: Vec<BoxRecord>,
+    image_header: ImageHeaderBox,
+    bits_per_component: Option<BitsPerComponentBox>,
+    color_specification: Option<ColorSpecificationBox>,
+}
+
+fn parse_jp2_header(kind: ContainerKind, input: &[u8], record: &BoxRecord) -> Result<Jp2Header> {
+    let children = parse_box_range(input, record.data_offset, record.end_offset()?)?;
+    validate_jp2_header_structure(&children, record)?;
+    let mut image_header = None;
+    let mut bits_per_component = None;
+    let mut color_specification = None;
+    for child in &children {
+        match child.box_type {
+            boxes::IMAGE_HEADER => image_header = Some(parse_image_header(input, child, true)?),
+            boxes::BITS_PER_COMPONENT => {
+                bits_per_component = Some(parse_bits_per_component(input, child, true)?);
+            }
+            boxes::COLOR_SPECIFICATION => {
+                let parsed = parse_color_specification(input, child)?;
+                if color_specification.is_none() {
+                    color_specification = Some(parsed);
+                }
+            }
+            _ => {}
+        }
+    }
+    let image_header = validate_jp2_header_fields(
+        kind,
+        input,
+        image_header,
+        bits_per_component.as_ref(),
+        color_specification,
+        &children,
+        record,
+    )?;
+    Ok(Jp2Header {
+        children,
+        image_header,
+        bits_per_component,
+        color_specification,
     })
 }
 
@@ -1247,7 +1277,7 @@ fn validate_jp2_header_fields(
     color_specification: Option<ColorSpecificationBox>,
     children: &[BoxRecord],
     header_record: &BoxRecord,
-) -> Result<()> {
+) -> Result<ImageHeaderBox> {
     let image_header = image_header.ok_or_else(|| {
         invalid(
             None,
@@ -1396,7 +1426,7 @@ fn validate_jp2_header_fields(
     {
         validate_resolution(input, record)?;
     }
-    Ok(())
+    Ok(image_header)
 }
 
 fn required_colour_count(color_specification: Option<ColorSpecificationBox>) -> Option<usize> {
