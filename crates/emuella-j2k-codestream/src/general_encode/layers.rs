@@ -45,8 +45,8 @@ pub enum GeneralEncodeLayers<'a> {
     /// One layer for each number, 1 to 65535 of them. The number is the least
     /// peak signal-to-noise ratio, in thousandths of a decibel, that the image
     /// is to have when it is decoded from that layer and those before it
-    /// alone, so the numbers never fall. `u32::MAX` stands for every coding
-    /// pass.
+    /// alone, so the numbers never fall. 0 asks for nothing, and `u32::MAX`
+    /// for every coding pass.
     ///
     /// The ratio is that of all samples of all components together: -10 times
     /// the decimal logarithm of their mean squared error, each error taken as

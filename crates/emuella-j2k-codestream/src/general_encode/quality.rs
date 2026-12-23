@@ -172,6 +172,9 @@ pub(super) fn choose_layers<'e>(
     let mut last = (Choice::NONE, search.error(Choice::NONE)?);
     for (&target, layer) in targets.iter().zip(0_u16..) {
         last = match target {
+            // It asks for nothing: a coarse quantiser's error may exceed the
+            // peak.
+            0 => last,
             EVERY_PASS => (Choice::ALL, 0.0),
             _ => search
                 .least_choice(last, mean_error(target))?

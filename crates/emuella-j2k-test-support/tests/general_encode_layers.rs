@@ -863,6 +863,31 @@ fn target_qualities_hold_in_every_style_and_progression() {
     }
 }
 
+/// A coarse step can lose more than the peak: -1, as the encoder sees a sample
+/// 0 of one bit, decodes to 0, and so to the sample 1. Nothing is refused where
+/// nothing is asked.
+#[test]
+fn a_target_of_zero_asks_for_nothing() {
+    let step = GeneralEncodeStep::new(0, 0).unwrap();
+    let component = [GeneralEncodeComponent::new(1, false, &[0; 160], 10)
+        .with_quantization(GeneralEncodeQuantization::ScalarDerived(step))];
+    let image = GeneralEncodeImage::new(10, 16, &component);
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(0);
+    let encoded = |targets: &[u32]| {
+        let layers = GeneralEncodeLayers::PsnrMillidecibels(targets);
+        let markers = GeneralEncodeMarkers::default().with_quality_layers(layers);
+        encode_with_markers(&image, &options, &markers)
+    };
+    let codestream = encoded(&[0, 0]).unwrap();
+    assert_eq!(prefix(&codestream, 2), [[1; 160]]);
+    let refused = Err(GeneralEncodeError::LayerTargetTooHigh {
+        layer: 1,
+        reached: 0,
+        target: 1,
+    });
+    assert_eq!(encoded(&[0, 1]), refused);
+}
+
 /// `u32::MAX` is every pass, whatever the quantisation, and a reversible
 /// component reaches any other target.
 #[test]

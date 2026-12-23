@@ -446,8 +446,8 @@ target.
 
 `GeneralEncodeLayers::PsnrMillidecibels` gives each layer the least peak
 signal-to-noise ratio (PSNR) that the image is to have when it is decoded up to
-that layer, in thousandths of a decibel. The numbers never fall. `u32::MAX`
-stands for every coding pass.
+that layer, in thousandths of a decibel. The numbers never fall. 0 asks for
+nothing, and `u32::MAX` for every coding pass.
 
 **What the ratio is.** `-10 * log10(e)`, where `e` is the mean, over every sample
 of every component, of the squared error as a fraction of the squared peak. The
@@ -1135,8 +1135,9 @@ either is right, so the encoder is checked in layers.
   where some segments end under selective bypass or termination of each pass,
   as it does for the same images in one layer.
 
-  For layers of a target quality, 300 JP2 files of up to 6 layers drew the same
-  choices, with derived steps. OpenJPEG 2.5 read all 1129 prefixes without a
+  For layers of a target quality, 300 JP2 files of up to 6 layers drew their
+  style, transform with derived steps, tiles, precincts, progression and markers,
+  from 20 by 20 to 249 by 249 samples. OpenJPEG 2.5 read all 1129 prefixes without a
   warning. With the 5-3 transform it gave exactly what our decoder gives, and
   with the 9-7 it came within one level up to 12 bits and three above. The PSNR
   of its output was never further than 0.013 dB from ours, so the largest
