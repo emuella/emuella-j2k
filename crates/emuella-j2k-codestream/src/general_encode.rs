@@ -4,11 +4,13 @@
 //! by construct rather than by profile. It writes one quality layer, for any
 //! component count, sampling, precision from 1 to [`MAX_PRECISION`] bits and
 //! signedness, image and tile origin, tile grid, 0 to 32 decompositions,
-//! every precinct and code-block size and all five progressions, with or
-//! without the component transform, each tile in one tile-part or several.
+//! every precinct and code-block size, every classic code-block style and all
+//! five progressions, with or without the component transform, each tile in
+//! one tile-part or several.
 //! Each component's [`GeneralEncodeQuantization`] chooses between the
 //! reversible 5-3 transform, which decodes to the samples given, and the
-//! irreversible 9-7 transform with step sizes the caller sets.
+//! irreversible 9-7 transform with step sizes the caller sets, and its
+//! [`GeneralEncodeCoding`] may differ from the other components'.
 //! [`encode_with_markers`] adds progression order changes, comments, and the
 //! markers that point to packets or gather their headers.
 //!
@@ -45,7 +47,7 @@ use core::ops::RangeInclusive;
 use crate::ProgressionOrder;
 use crate::tier1::{
     CodeBlockDimensions, CodeBlockEncodeScratch, CodeBlockEncodeSpec, Subband, Tier1Error,
-    encode_baseline_code_block_with_strided_scratch,
+    encode_baseline_code_block_segments_with_strided_scratch,
 };
 use crate::transform::{
     ComponentSampleRange, Irreversible97Config, Irreversible97Edges, IrreversibleQuantizationStep,
@@ -55,7 +57,7 @@ use crate::transform::{
 };
 use geometry::{Band, Orientation, Rect, TileComponent, TileGrid};
 use markers::{Schedule, Schedules, Series, put_comments, put_progression_changes};
-use packet::{CodedBlock, PrecinctBand, write_packet_header};
+use packet::{CodedBlock, PrecinctBand, Segment, write_packet_header};
 
 pub use markers::{
     GeneralEncodeComment, GeneralEncodeMarkers, GeneralEncodePacketHeaders,
@@ -121,6 +123,123 @@ impl GeneralEncodeQuantization<'_> {
     }
 }
 
+/// The code-block styles of Table A.19 (PDF page 49), alone or together. None
+/// changes what the codestream decodes to; each trades size for something
+/// else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GeneralEncodeCodeBlockStyle(u8);
+
+impl GeneralEncodeCodeBlockStyle {
+    /// No style: each code-block is one arithmetic codeword.
+    pub const NONE: Self = Self(0);
+    /// Write the significance and refinement passes after the tenth pass as
+    /// raw bits instead of arithmetic coding them (D.6, PDF page 125).
+    pub const BYPASS: Self = Self(1);
+    /// Start every coding pass with the contexts' initial states.
+    pub const RESET_CONTEXTS: Self = Self(1 << 1);
+    /// End the codeword after every coding pass, so that each has a length of
+    /// its own in the packet header (D.4, PDF page 124).
+    pub const TERMINATE_EACH_PASS: Self = Self(1 << 2);
+    /// Form no context from the stripe below, so that stripes decode without
+    /// it (D.7, PDF page 126).
+    pub const VERTICALLY_CAUSAL: Self = Self(1 << 3);
+    /// End every codeword as D.4.2 (PDF page 125) and D.6 prescribe, so that
+    /// a decoder can detect some errors in it.
+    pub const PREDICTABLE_TERMINATION: Self = Self(1 << 4);
+    /// End every cleanup pass with a fixed symbol, from which a decoder can
+    /// detect some errors in that bit-plane (D.5, PDF page 125).
+    pub const SEGMENTATION_SYMBOLS: Self = Self(1 << 5);
+
+    /// Returns these styles and `other`'s together.
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether `other`'s styles are all among these.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Whether the codeword ends after a coding pass, counted from zero, that
+    /// is not the block's last (Tables D.8 and D.9, PDF pages 124 and 125).
+    const fn terminates_after(self, pass: u8) -> bool {
+        // Pass 0 is a cleanup pass, and three passes make a bit-plane.
+        let significance = pass % 3 == 1;
+        self.contains(Self::TERMINATE_EACH_PASS)
+            || self.contains(Self::BYPASS) && pass >= 9 && !significance
+    }
+}
+
+/// How to divide a component's samples into code-blocks and code those.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GeneralEncodeCoding {
+    /// As [`GeneralEncodeOptions::decomposition_levels`].
+    pub decomposition_levels: u8,
+    /// As [`GeneralEncodeOptions::code_block_exponents`].
+    pub code_block_exponents: (u8, u8),
+    /// As [`GeneralEncodeOptions::code_block_style`].
+    pub code_block_style: GeneralEncodeCodeBlockStyle,
+    /// As [`GeneralEncodeOptions::precinct_exponents`], up to this coding's
+    /// decomposition levels.
+    pub precinct_exponents: [(u8, u8); 33],
+}
+
+impl Default for GeneralEncodeCoding {
+    /// The coding of [`GeneralEncodeOptions::default`].
+    fn default() -> Self {
+        GeneralEncodeOptions::default().coding()
+    }
+}
+
+impl GeneralEncodeCoding {
+    /// Returns this coding with `decomposition_levels` replaced.
+    #[must_use]
+    pub const fn with_decomposition_levels(mut self, levels: u8) -> Self {
+        self.decomposition_levels = levels;
+        self
+    }
+
+    /// Returns this coding with `code_block_exponents` replaced.
+    #[must_use]
+    pub const fn with_code_block_exponents(mut self, width: u8, height: u8) -> Self {
+        self.code_block_exponents = (width, height);
+        self
+    }
+
+    /// Returns this coding with `code_block_style` replaced.
+    #[must_use]
+    pub const fn with_code_block_style(mut self, style: GeneralEncodeCodeBlockStyle) -> Self {
+        self.code_block_style = style;
+        self
+    }
+
+    /// Returns this coding with `precinct_exponents` replaced.
+    #[must_use]
+    pub const fn with_precinct_exponents(mut self, exponents: [(u8, u8); 33]) -> Self {
+        self.precinct_exponents = exponents;
+        self
+    }
+
+    /// The precinct exponents of the resolution levels in use.
+    fn precincts(&self) -> &[(u8, u8)] {
+        &self.precinct_exponents[..=usize::from(self.decomposition_levels)]
+    }
+
+    /// The precinct exponents to declare: none when all are the largest,
+    /// which is what their absence means (Table A.13, PDF page 47).
+    fn declared_precincts(&self) -> &[(u8, u8)] {
+        let precincts = self.precincts();
+        if precincts == &MAXIMUM_PRECINCTS[..precincts.len()] {
+            &[]
+        } else {
+            precincts
+        }
+    }
+}
+
 /// One component's native samples and how to code them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -140,8 +259,9 @@ pub struct GeneralEncodeComponent<'a> {
     pub samples: &'a [u8],
     /// Bytes from the start of one row to the next.
     pub stride_bytes: usize,
-    /// Quantisation and wavelet transform. All components must use the same
-    /// wavelet transform, but not the same steps.
+    /// Quantisation and wavelet transform. Components 0 to 2 must use the
+    /// same wavelet transform under the component transform; nothing else
+    /// about them need agree with other components'.
     pub quantization: GeneralEncodeQuantization<'a>,
     /// Guard bits, 0 to 7, or `None` for the encoder's choice: two, which
     /// hold any input, or one or none where the sub-bands lack the room. A
@@ -151,6 +271,8 @@ pub struct GeneralEncodeComponent<'a> {
     /// precision plus the sub-band's `g` above, plus one in components 1 and
     /// 2 under the component transform.
     pub guard_bits: Option<u8>,
+    /// How to code this component, or `None` for the way of the options.
+    pub coding: Option<&'a GeneralEncodeCoding>,
 }
 
 impl<'a> GeneralEncodeComponent<'a> {
@@ -172,6 +294,7 @@ impl<'a> GeneralEncodeComponent<'a> {
             stride_bytes,
             quantization: GeneralEncodeQuantization::Reversible,
             guard_bits: None,
+            coding: None,
         }
     }
 
@@ -195,6 +318,18 @@ impl<'a> GeneralEncodeComponent<'a> {
     pub const fn with_guard_bits(mut self, guard_bits: u8) -> Self {
         self.guard_bits = Some(guard_bits);
         self
+    }
+
+    /// Returns this component with a coding of its own.
+    #[must_use]
+    pub const fn with_coding(mut self, coding: &'a GeneralEncodeCoding) -> Self {
+        self.coding = Some(coding);
+        self
+    }
+
+    /// The coding in force: the component's own, or that of the options.
+    fn coding(&self, options: &GeneralEncodeOptions) -> GeneralEncodeCoding {
+        self.coding.copied().unwrap_or_else(|| options.coding())
     }
 
     fn sample_bytes(&self) -> usize {
@@ -272,7 +407,8 @@ pub enum GeneralEncodeTileParts {
 /// PDF page 47): precincts of 2^15 samples a side at every resolution level.
 pub const MAXIMUM_PRECINCTS: [(u8, u8); 33] = [(15, 15); 33];
 
-/// How to code an image.
+/// How to code an image. A component with a [`GeneralEncodeCoding`] of its own
+/// takes the levels, code-blocks and precincts from there instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GeneralEncodeOptions {
@@ -281,6 +417,8 @@ pub struct GeneralEncodeOptions {
     /// Base-2 logarithms of the nominal code-block width and height, each 2
     /// to 10 and together at most 12.
     pub code_block_exponents: (u8, u8),
+    /// How to code the code-blocks.
+    pub code_block_style: GeneralEncodeCodeBlockStyle,
     /// Packet order.
     pub progression: ProgressionOrder,
     /// Apply the component transform to components 0 to 2: the reversible one
@@ -305,13 +443,14 @@ pub struct GeneralEncodeOptions {
 }
 
 impl Default for GeneralEncodeOptions {
-    /// Five decompositions, 64 by 64 code-blocks, layer-resolution-component-
-    /// position order, no component transform, one tile in one tile-part and
-    /// precincts of the maximum size.
+    /// Five decompositions, 64 by 64 code-blocks without a style, layer-
+    /// resolution-component-position order, no component transform, one tile
+    /// in one tile-part and precincts of the maximum size.
     fn default() -> Self {
         Self {
             decomposition_levels: 5,
             code_block_exponents: (6, 6),
+            code_block_style: GeneralEncodeCodeBlockStyle::NONE,
             progression: ProgressionOrder::Lrcp,
             component_transform: false,
             tile_size: None,
@@ -334,6 +473,13 @@ impl GeneralEncodeOptions {
     #[must_use]
     pub const fn with_code_block_exponents(mut self, width: u8, height: u8) -> Self {
         self.code_block_exponents = (width, height);
+        self
+    }
+
+    /// Returns these options with `code_block_style` replaced.
+    #[must_use]
+    pub const fn with_code_block_style(mut self, style: GeneralEncodeCodeBlockStyle) -> Self {
+        self.code_block_style = style;
         self
     }
 
@@ -379,9 +525,16 @@ impl GeneralEncodeOptions {
         self
     }
 
-    /// The precinct exponents of the resolution levels in use.
-    fn precincts(&self) -> &[(u8, u8)] {
-        &self.precinct_exponents[..=usize::from(self.decomposition_levels)]
+    /// The coding of the components without one of their own, from which to
+    /// derive one that differs in part.
+    #[must_use]
+    pub const fn coding(&self) -> GeneralEncodeCoding {
+        GeneralEncodeCoding {
+            decomposition_levels: self.decomposition_levels,
+            code_block_exponents: self.code_block_exponents,
+            code_block_style: self.code_block_style,
+            precinct_exponents: self.precinct_exponents,
+        }
     }
 }
 
@@ -513,14 +666,17 @@ pub fn encode_with_markers(
     options: &GeneralEncodeOptions,
     markers: &GeneralEncodeMarkers<'_>,
 ) -> Result<Vec<u8>> {
-    check_options(options)?;
+    check_coding(None, &options.coding())?;
     let grid = check_grid(image, options)?;
     markers.check(image.components.len(), grid.count())?;
     check_components(image, options, markers, &grid)?;
+    let most_levels = numbered(image)
+        .map(|(_, component)| component.coding(options).decomposition_levels)
+        .fold(0, u8::max);
     let mut schedules = Schedules::new(
         markers,
         image.components.len(),
-        usize::from(options.decomposition_levels) + 1,
+        usize::from(most_levels) + 1,
     )?;
     check_packets(image, options, &mut schedules, &grid)?;
     write_codestream(image, options, markers, &mut schedules, &grid)
@@ -558,36 +714,38 @@ fn check_limit(resource: &'static str, requested: u64, limit: u64) -> Result<()>
     Ok(())
 }
 
-/// The ranges of Tables A.15, A.18 and A.21 (PDF pages 48 and 49).
-fn check_options(options: &GeneralEncodeOptions) -> Result<()> {
-    if options.decomposition_levels > MAX_DECOMPOSITION_LEVELS {
-        return Err(invalid(
+/// The ranges of Tables A.15, A.18 and A.21 (PDF pages 48 and 49), for the
+/// options or for the component that sets its own.
+fn check_coding(component: Option<u16>, coding: &GeneralEncodeCoding) -> Result<()> {
+    let refuse = |parameter, message| {
+        Err(GeneralEncodeError::InvalidParameter {
+            parameter,
+            component,
+            message,
+        })
+    };
+    if coding.decomposition_levels > MAX_DECOMPOSITION_LEVELS {
+        return refuse(
             "decomposition_levels",
             "at most 32 decomposition levels are allowed",
-        ));
+        );
     }
-    let (width, height) = options.code_block_exponents;
+    let (width, height) = coding.code_block_exponents;
     if !(2..=10).contains(&width) || !(2..=10).contains(&height) || width + height > 12 {
-        return Err(invalid(
+        return refuse(
             "code_block_exponents",
             "each exponent must be 2 to 10 and their sum at most 12",
-        ));
+        );
     }
-    let [lowest, higher @ ..] = options.precincts() else {
-        return Err(GeneralEncodeError::Internal {
-            message: "there is always a lowest resolution level",
-        });
+    let allowed = |(resolution, (x, y)): (usize, &(u8, u8))| {
+        let range = u8::from(resolution > 0)..=15;
+        range.contains(x) && range.contains(y)
     };
-    if lowest.0 > 15
-        || lowest.1 > 15
-        || higher
-            .iter()
-            .any(|(x, y)| !(1..=15).contains(x) || !(1..=15).contains(y))
-    {
-        return Err(invalid(
+    if !coding.precincts().iter().enumerate().all(allowed) {
+        return refuse(
             "precinct_exponents",
             "each exponent must be 1 to 15, or 0 at the lowest resolution level",
-        ));
+        );
     }
     Ok(())
 }
@@ -708,14 +866,10 @@ fn check_components(
         if component.samples.len() < needed {
             return refuse("samples", "the plane holds fewer rows than the component");
         }
-        let reversible = component.quantization.is_reversible();
-        if image.components[0].quantization.is_reversible() != reversible {
-            return refuse(
-                "quantization",
-                "every component must use the same wavelet transform",
-            );
+        if let Some(coding) = component.coding {
+            check_coding(Some(index), coding)?;
         }
-        let levels = options.decomposition_levels;
+        let levels = component.coding(options).decomposition_levels;
         let steps = Steps::new(index, component, options);
         if let Err(message) = steps.check(levels) {
             return refuse("quantization", message);
@@ -757,6 +911,14 @@ fn check_components(
                 "components 0 to 2 must share their sampling and precision",
             ));
         }
+        if [second, third].iter().any(|component| {
+            component.quantization.is_reversible() != first.quantization.is_reversible()
+        }) {
+            return Err(invalid(
+                "component_transform",
+                "components 0 to 2 must share their wavelet transform",
+            ));
+        }
     }
     Ok(())
 }
@@ -766,11 +928,12 @@ fn tile_component(
     options: &GeneralEncodeOptions,
     component: &GeneralEncodeComponent<'_>,
 ) -> TileComponent {
+    let coding = component.coding(options);
     TileComponent {
         rect: tile.sampled(component.separation()),
-        levels: options.decomposition_levels,
-        code_block: options.code_block_exponents,
-        precincts: options.precinct_exponents,
+        levels: coding.decomposition_levels,
+        code_block: coding.code_block_exponents,
+        precincts: coding.precinct_exponents,
     }
 }
 
@@ -1042,6 +1205,7 @@ impl<'a> Steps<'a> {
 /// What one component's quantisation marker segment says (A.6.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Quantization<'a> {
+    levels: u8,
     guard_bits: u8,
     steps: Steps<'a>,
 }
@@ -1055,9 +1219,11 @@ impl<'a> Quantization<'a> {
         options: &GeneralEncodeOptions,
     ) -> Self {
         let steps = Steps::new(index, component, options);
-        let allowed = steps.guard_bit_range(options.decomposition_levels);
+        let levels = component.coding(options).decomposition_levels;
+        let allowed = steps.guard_bit_range(levels);
         let preferred = PREFERRED_GUARD_BITS.min(*allowed.end());
         Self {
+            levels,
             guard_bits: component
                 .guard_bits
                 .unwrap_or(preferred.max(*allowed.start())),
@@ -1072,13 +1238,21 @@ impl<'a> Quantization<'a> {
 
     /// The bytes that [`put_quantization`] writes: Table A.28's style and
     /// guard bits, then one or two bytes a step (Tables A.29 and A.30).
-    fn marker_bytes(&self, levels: u8) -> u16 {
-        let sub_bands = 1 + 3 * u16::from(levels);
+    fn marker_bytes(&self) -> u16 {
+        let sub_bands = 1 + 3 * u16::from(self.levels);
         1 + match self.steps {
             Steps::Reversible { .. } => sub_bands,
             Steps::Derived(_) => 2,
             Steps::Expounded(_) => 2 * sub_bands,
         }
+    }
+
+    /// Whether the two marker segments say the same. A derived step alone says
+    /// nothing of the decomposition levels.
+    fn is_signalled_as(&self, other: &Self) -> bool {
+        self.guard_bits == other.guard_bits
+            && self.steps == other.steps
+            && (self.levels == other.levels || matches!(self.steps, Steps::Derived(_)))
     }
 
     /// Whether every sub-band of `plane` fits its bit-planes.
@@ -1106,6 +1280,8 @@ impl<'a> Quantization<'a> {
 #[derive(Default)]
 struct CodedTile {
     blocks: Vec<CodedBlock>,
+    /// The codeword segments of the blocks, block by block.
+    segments: Vec<Segment>,
     data: Vec<u8>,
 }
 
@@ -1114,7 +1290,13 @@ struct CodedTile {
 struct Workspace {
     lines: Vec<i32>,
     real_lines: Vec<f64>,
-    tier1: CodeBlockEncodeScratch,
+    tier1: Tier1Workspace,
+}
+
+#[derive(Default)]
+struct Tier1Workspace {
+    scratch: CodeBlockEncodeScratch,
+    segment_lengths: Vec<usize>,
 }
 
 /// Code a tile in place of whatever `coded` held.
@@ -1127,8 +1309,9 @@ fn code_tile(
     coded: &mut CodedTile,
 ) -> Result<()> {
     coded.blocks.clear();
+    coded.segments.clear();
     coded.data.clear();
-    // Admission lets no image mix the two transforms.
+    // Components 0 to 2 share one wavelet under the component transform.
     let reversible = image.components[0].quantization.is_reversible();
     let transformed = if options.component_transform { 3 } else { 0 };
     if options.component_transform && reversible {
@@ -1154,7 +1337,7 @@ fn code_tile(
     }
     for part in parts(image, options, tile).skip(transformed) {
         let plane = load_plane(grid, &part)?;
-        if reversible {
+        if part.component.quantization.is_reversible() {
             code_reversible(&part, plane, workspace, coded)?;
         } else {
             code_irreversible(&part, widen(plane)?, workspace, coded)?;
@@ -1168,6 +1351,7 @@ struct Part<'a> {
     index: u16,
     component: &'a GeneralEncodeComponent<'a>,
     geometry: TileComponent,
+    style: GeneralEncodeCodeBlockStyle,
     quantization: Quantization<'a>,
 }
 
@@ -1180,6 +1364,7 @@ fn parts<'a>(
         index,
         component,
         geometry: tile_component(tile, options, component),
+        style: component.coding(options).code_block_style,
         quantization: Quantization::new(index, component, options),
     })
 }
@@ -1314,7 +1499,7 @@ fn code_coefficients(
     part: &Part<'_>,
     plane: &[i32],
     stride: usize,
-    scratch: &mut CodeBlockEncodeScratch,
+    workspace: &mut Tier1Workspace,
     coded: &mut CodedTile,
 ) -> Result<()> {
     let geometry = &part.geometry;
@@ -1330,16 +1515,13 @@ fn code_coefficients(
                 let count = blocks.cells.width() * blocks.cells.height();
                 reserve(&mut coded.blocks, to_usize(count)?)?;
                 for block in blocks.iter() {
-                    let block = code_block(
-                        &band,
-                        block,
-                        part.quantization.bitplanes(resolution, band.orientation),
-                        plane,
-                        stride,
-                        scratch,
-                        &mut coded.data,
-                    )?;
-                    coded.blocks.push(block);
+                    let block = BlockToCode {
+                        band: &band,
+                        rect: block,
+                        bitplanes: part.quantization.bitplanes(resolution, band.orientation),
+                        style: part.style,
+                    };
+                    block.code(plane, stride, workspace, coded)?;
                 }
             }
         }
@@ -1477,54 +1659,101 @@ fn band_offset(band: &Band, area: Rect, stride: usize) -> Result<usize> {
     Ok(row * stride + column)
 }
 
-/// Code one code-block, appending its bytes to `data`.
-fn code_block(
-    band: &Band,
-    block: Rect,
+/// One code-block of a sub-band, with how it is coded.
+struct BlockToCode<'a> {
+    band: &'a Band,
+    rect: Rect,
     bitplanes: u8,
-    plane: &[i32],
-    stride: usize,
-    scratch: &mut CodeBlockEncodeScratch,
-    data: &mut Vec<u8>,
-) -> Result<CodedBlock> {
-    let side = |length: u64| u16::try_from(length).map_err(|_| GeneralEncodeError::SizeOverflow);
-    let dimensions = CodeBlockDimensions::new(side(block.width())?, side(block.height())?)?;
-    // Room for more than a block of incompressible coefficients takes, so
-    // that growth happens here, where it can fail.
-    reserve(data, dimensions.coefficient_count() * 8 + 64)?;
-    let offset = data.len();
-    let coded = encode_baseline_code_block_with_strided_scratch(
-        &plane[band_offset(band, block, stride)?..],
-        stride,
-        CodeBlockEncodeSpec {
-            dimensions,
-            subband: match band.orientation {
-                Orientation::Ll => Subband::LowLow,
-                Orientation::Hl => Subband::HighLow,
-                Orientation::Lh => Subband::LowHigh,
-                Orientation::Hh => Subband::HighHigh,
+    style: GeneralEncodeCodeBlockStyle,
+}
+
+impl BlockToCode<'_> {
+    /// Code the block's coefficients in `plane` and append it to `coded`,
+    /// whose `blocks` have room for it.
+    fn code(
+        &self,
+        plane: &[i32],
+        stride: usize,
+        workspace: &mut Tier1Workspace,
+        coded: &mut CodedTile,
+    ) -> Result<()> {
+        let side =
+            |length: u64| u16::try_from(length).map_err(|_| GeneralEncodeError::SizeOverflow);
+        let dimensions =
+            CodeBlockDimensions::new(side(self.rect.width())?, side(self.rect.height())?)?;
+        // Room for more than a block of incompressible coefficients takes
+        // and more than ends every pass, so that growth happens here, where
+        // it can fail.
+        const MOST_PASSES: usize = 3 * MAX_MAGNITUDE_BITPLANES as usize - 2;
+        reserve(
+            &mut coded.data,
+            dimensions.coefficient_count() * 8 + 64 + 8 * MOST_PASSES,
+        )?;
+        let lengths = &mut workspace.segment_lengths;
+        lengths.clear();
+        reserve(lengths, MOST_PASSES)?;
+        reserve(&mut coded.segments, MOST_PASSES)?;
+        let offset = coded.data.len();
+        let block = encode_baseline_code_block_segments_with_strided_scratch(
+            &plane[band_offset(self.band, self.rect, stride)?..],
+            stride,
+            CodeBlockEncodeSpec {
+                dimensions,
+                subband: match self.band.orientation {
+                    Orientation::Ll => Subband::LowLow,
+                    Orientation::Hl => Subband::HighLow,
+                    Orientation::Lh => Subband::LowHigh,
+                    Orientation::Hh => Subband::HighHigh,
+                },
+                available_bitplanes: self.bitplanes,
+                code_block_style: self.style.0,
             },
-            available_bitplanes: bitplanes,
-            code_block_style: 0,
-        },
-        data,
-        scratch,
-    )?;
-    Ok(CodedBlock {
-        offset,
-        length: u32::try_from(coded.byte_len).map_err(|_| GeneralEncodeError::SizeOverflow)?,
-        passes: if coded.included {
-            u8::try_from(coded.pass_count).map_err(|_| GeneralEncodeError::SizeOverflow)?
+            &mut coded.data,
+            lengths,
+            &mut workspace.scratch,
+        )?;
+        let passes = if block.included {
+            u8::try_from(block.pass_count).map_err(|_| GeneralEncodeError::SizeOverflow)?
         } else {
             0
-        },
-        zero_planes: coded.missing_bitplanes,
-    })
+        };
+        let first_segment = coded.segments.len();
+        let mut lengths = lengths.iter();
+        let mut segment_passes = 0;
+        for pass in 0..passes {
+            segment_passes += 1;
+            if pass + 1 == passes || self.style.terminates_after(pass) {
+                let length = lengths.next().ok_or(SEGMENTS_DISAGREE)?;
+                coded.segments.push(Segment {
+                    length: u32::try_from(*length).map_err(|_| GeneralEncodeError::SizeOverflow)?,
+                    passes: segment_passes,
+                });
+                segment_passes = 0;
+            }
+        }
+        if lengths.next().is_some() {
+            return Err(SEGMENTS_DISAGREE);
+        }
+        coded.blocks.push(CodedBlock {
+            offset,
+            length: u32::try_from(block.byte_len).map_err(|_| GeneralEncodeError::SizeOverflow)?,
+            first_segment,
+            segments: (coded.segments.len() - first_segment) as u8,
+            passes,
+            zero_planes: block.missing_bitplanes,
+        });
+        Ok(())
+    }
 }
+
+const SEGMENTS_DISAGREE: GeneralEncodeError = GeneralEncodeError::Internal {
+    message: "Tier-1 ended other coding passes than the style does",
+};
 
 const SOC: u16 = 0xff4f;
 const SIZ: u16 = 0xff51;
 const COD: u16 = 0xff52;
+const COC: u16 = 0xff53;
 const QCD: u16 = 0xff5c;
 const QCC: u16 = 0xff5d;
 const SOT: u16 = 0xff90;
@@ -1677,10 +1906,14 @@ impl Tile<'_> {
             let start = headers.len();
             // A code-block's share of the header is under 40 bytes: two
             // tag-tree paths of at most 31 zeros and a one a node, amortised
-            // over the leaves, its passes and its length.
+            // over the leaves, its passes and its length. Each further length
+            // is under 5 bytes.
             let blocks: usize = bands.iter().map(|band| band.blocks.len()).sum();
-            reserve(headers, 40 * blocks + 18)?;
-            write_packet_header(headers, &bands)?;
+            let segments: usize = included(&bands)
+                .map(|block| usize::from(block.segments))
+                .sum();
+            reserve(headers, 40 * blocks + 5 * segments + 18)?;
+            write_packet_header(headers, &bands, &self.coded.segments)?;
             if self.markers.end_of_packet_header {
                 put_u16(headers, EPH);
             }
@@ -1781,9 +2014,9 @@ fn put_u32(output: &mut Vec<u8>, value: u32) {
     output.extend(value.to_be_bytes());
 }
 
-/// Write SOC, SIZ (A.5.1), COD (A.6.1), QCD (A.6.4), for each component that
-/// differs from component 0 QCC (A.6.5), and any POC and COM. TLM and PPM
-/// follow once the tile-parts are written.
+/// Write SOC, SIZ (A.5.1), COD (A.6.1) and QCD (A.6.4) for component 0, COC
+/// (A.6.2) and QCC (A.6.5) for each component that differs from it, and any
+/// POC and COM. TLM and PPM follow once the tile-parts are written.
 fn write_main_header(
     output: &mut Vec<u8>,
     image: &GeneralEncodeImage<'_>,
@@ -1793,18 +2026,31 @@ fn write_main_header(
 ) -> Result<()> {
     let components = image.components.len();
     let count = u16::try_from(components).map_err(|_| GeneralEncodeError::SizeOverflow)?;
-    let levels = options.decomposition_levels;
-    let quantization =
-        || numbered(image).map(|(index, component)| Quantization::new(index, component, options));
-    let default = quantization().next().ok_or(GeneralEncodeError::Internal {
-        message: "an image without components was admitted",
-    })?;
-    // At most 6 bytes and its quantisation in every component's QCC, 3 bytes
-    // in its SIZ entry, and under 128 bytes besides, 33 of them precincts.
-    let values: usize = quantization()
-        .map(|quantization| usize::from(quantization.marker_bytes(levels)))
+    let codings = || {
+        numbered(image).map(|(index, component)| {
+            (
+                index,
+                CodingFields {
+                    coding: component.coding(options),
+                    reversible: component.quantization.is_reversible(),
+                },
+                Quantization::new(index, component, options),
+            )
+        })
+    };
+    let (_, default_coding, default_quantization) =
+        codings().next().ok_or(GeneralEncodeError::Internal {
+            message: "an image without components was admitted",
+        })?;
+    // For every component at most 6 bytes and its quantisation in QCC, 7
+    // bytes and its coding in COC and 3 bytes in SIZ, and under 128 bytes
+    // besides, 38 of them the coding in COD.
+    let values: usize = codings()
+        .map(|(_, coding, quantization)| {
+            usize::from(coding.marker_bytes()) + usize::from(quantization.marker_bytes())
+        })
         .sum();
-    reserve(output, 128 + 9 * components + values)?;
+    reserve(output, 128 + 16 * components + values)?;
 
     put_u16(output, SOC);
 
@@ -1833,54 +2079,92 @@ fn write_main_header(
     }
 
     put_u16(output, COD);
-    // Table A.13 (PDF page 47): precinct sizes follow unless all are maximum.
-    let precincts = if options.precincts() == &MAXIMUM_PRECINCTS[..=usize::from(levels)] {
-        &[]
-    } else {
-        options.precincts()
-    };
-    put_u16(output, 12 + precincts.len() as u16);
+    put_u16(output, 7 + default_coding.marker_bytes());
     output.push(
-        u8::from(!precincts.is_empty())
+        default_coding.style_bits()
             | u8::from(markers.start_of_packet) << 1
             | u8::from(markers.end_of_packet_header) << 2,
     );
     output.push(progression_code(options.progression));
     put_u16(output, 1); // layers
-    output.extend([
-        u8::from(options.component_transform),
-        levels,
-        options.code_block_exponents.0 - 2,
-        options.code_block_exponents.1 - 2,
-        0,                                                          // code-block style
-        u8::from(image.components[0].quantization.is_reversible()), // 9-7 or 5-3
-    ]);
-    // Table A.21 (PDF page 49).
-    output.extend(precincts.iter().map(|(x, y)| (y << 4) | x));
+    output.push(options.component_transform.into());
+    default_coding.put(output);
 
     put_u16(output, QCD);
-    put_u16(output, 2 + default.marker_bytes(levels));
-    put_quantization(output, levels, &default);
+    put_u16(output, 2 + default_quantization.marker_bytes());
+    put_quantization(output, &default_quantization);
 
     let wide_index = components >= 257;
-    for (index, quantization) in (0_u16..).zip(quantization()) {
-        if quantization == default {
-            continue;
-        }
-        put_u16(output, QCC);
-        put_u16(
-            output,
-            3 + u16::from(wide_index) + quantization.marker_bytes(levels),
-        );
+    let put_index = |output: &mut Vec<u8>, index: u16| {
         if wide_index {
             put_u16(output, index);
         } else {
             output.push(index as u8);
         }
-        put_quantization(output, levels, &quantization);
+    };
+    for (index, coding, quantization) in codings() {
+        if !coding.is_signalled_as(&default_coding) {
+            put_u16(output, COC);
+            put_u16(output, 4 + u16::from(wide_index) + coding.marker_bytes());
+            put_index(output, index);
+            // Whether there are SOP and EPH markers is COD's to say.
+            output.push(coding.style_bits());
+            coding.put(output);
+        }
+        if !quantization.is_signalled_as(&default_quantization) {
+            put_u16(output, QCC);
+            put_u16(
+                output,
+                3 + u16::from(wide_index) + quantization.marker_bytes(),
+            );
+            put_index(output, index);
+            put_quantization(output, &quantization);
+        }
     }
     put_progression_changes(output, markers.progression_volumes, components)?;
     put_comments(output, markers.comments)
+}
+
+/// What COD and COC say of one component: SPcod's part from the decomposition
+/// levels on, which Table A.15 (PDF page 48) shares with SPcoc.
+struct CodingFields {
+    coding: GeneralEncodeCoding,
+    reversible: bool,
+}
+
+impl CodingFields {
+    /// Whether precinct sizes follow, as Scod and Scoc say it.
+    fn style_bits(&self) -> u8 {
+        u8::from(!self.coding.declared_precincts().is_empty())
+    }
+
+    /// The bytes that [`put`](Self::put) writes.
+    fn marker_bytes(&self) -> u16 {
+        5 + self.coding.declared_precincts().len() as u16
+    }
+
+    fn put(&self, output: &mut Vec<u8>) {
+        output.extend([
+            self.coding.decomposition_levels,
+            self.coding.code_block_exponents.0 - 2,
+            self.coding.code_block_exponents.1 - 2,
+            self.coding.code_block_style.0,
+            u8::from(self.reversible), // 9-7 or 5-3
+        ]);
+        // Table A.21 (PDF page 49).
+        let precincts = self.coding.declared_precincts();
+        output.extend(precincts.iter().map(|(x, y)| (y << 4) | x));
+    }
+
+    /// Whether the two write the same, whatever precincts neither uses.
+    fn is_signalled_as(&self, other: &Self) -> bool {
+        let (coding, other_coding) = (&self.coding, &other.coding);
+        self.reversible == other.reversible
+            && coding.decomposition_levels == other_coding.decomposition_levels
+            && coding.code_block_exponents == other_coding.code_block_exponents
+            && coding.code_block_style == other_coding.code_block_style
+            && coding.precincts() == other_coding.precincts()
+    }
 }
 
 /// The progression orders of Table A.16 (PDF page 48).
@@ -1895,7 +2179,8 @@ fn progression_code(progression: ProgressionOrder) -> u8 {
 }
 
 /// Write Sqcd and SPqcd (Tables A.28 to A.30, PDF page 53).
-fn put_quantization(output: &mut Vec<u8>, levels: u8, quantization: &Quantization<'_>) {
+fn put_quantization(output: &mut Vec<u8>, quantization: &Quantization<'_>) {
+    let levels = quantization.levels;
     let guard_bits = quantization.guard_bits << 5;
     let steps = &quantization.steps;
     let packed = |step: IrreversibleQuantizationStep| {
