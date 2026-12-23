@@ -1797,9 +1797,9 @@ coefficients and refusals unchanged:
 - `ht_cleanup_identity_tests.rs` in `emuella-j2k-core` decodes every HT
   route-parity fixture through the general path under the same audit.
 - The `general_encode_round_trip` fuzz target of the codestream fuzz workspace
-  encodes an image, coding, markers and thread count of its input's choosing
-  with the [general encoder](general-encode.md#testing), on one thread and on
-  several, and decodes the result. `general_encode_allocations`, an example of
+  encodes an image, coding, markers, thread count and limits of its input's
+  choosing with the [general encoder](general-encode.md#testing), on one thread
+  and on several, and decodes the result. `general_encode_allocations`, an example of
   `emuella-j2k-test-support` that the workspace tests run, meters the encoder's
   allocations against its limits.
 - The `file_write_round_trip` fuzz target of the codestream fuzz workspace

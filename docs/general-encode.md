@@ -15,8 +15,9 @@ grid, quality layers by coding passes or by size, the reversible 5-3 and
 irreversible 9-7 transforms, precincts, tile-parts, progression order changes,
 the optional marker segments, classic code-blocks of every style,
 high-throughput (HT) code-blocks, both kinds in one component, and components
-that differ in how they are coded. It was built in [stages](#stages), of which
-hardening and measurement are still to come.
+that differ in how they are coded. It was built in [stages](#stages), was read
+by [other decoders](#independent-readers) and has [measured](#time-and-memory)
+time and memory.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
 revision `34e5d1639b9f121807e620c001893ca9d2c8f977`. Those that name Part 15
@@ -163,7 +164,9 @@ the most levels (A.6.4, page 52), or one derived step (Table A.28, page 53). So
 one image has one main header however its description divides between options
 and components. COC and QCC are written only where what they say would differ:
 precincts of a level that a component does not have, or one derived step at two
-numbers of levels, make no difference. COD and COC list precinct sizes only
+numbers of levels, make no difference. A QCC speaks for its own component alone
+(A.6.5, page 53), so it holds the steps of that component's sub-bands and no
+more. COD and COC list precinct sizes only
 when one in use is below the maximum. The text does not say that components
 under a QCC may be left out of the count, so component 0 has a QCC of its own
 where another component has more levels, unless its step is derived.
@@ -896,12 +899,13 @@ either is right, so the encoder is checked in layers.
   the limit given, on one thread and on four, over tiles, precincts, component
   counts, transforms and coders.
 - **Fuzzing.** `general_encode_round_trip` in the codestream crate's fuzz
-  workspace takes an image, its coding, markers and threads from its input. An
-  encode may refuse them as invalid, but not fail otherwise; what it writes
-  must be the same on one thread and on several, and decode, to the input
-  samples where nothing is quantised or left out. Each prefix of its layers
-  must decode as one layer of the same passes does. Layers of target sizes must
-  decode in every prefix, in whole within the last target.
+  workspace takes an image, its coding, markers, threads and limits from its
+  input. An encode may refuse them as invalid, but not fail otherwise; what it
+  writes must be the same on one thread and on several, and decode, to the input
+  samples where nothing is quantised or left out. A limit may only refuse the
+  encode, and that on output exactly when the codestream is longer. Each prefix
+  of its layers must decode as one layer of the same passes does. Layers of
+  target sizes must decode in every prefix, in whole within the last target.
 - **Extremes.** Images built from the signs of the filters' responses reach
   the worst-case coefficients at 25 to 27 bits. They round trip, or are
   refused as described above.
@@ -911,85 +915,26 @@ either is right, so the encoder is checked in layers.
   through an encode that large. `Internal` has no test, since no input is
   known to reach it.
 - **Independent readers.** Other decoders read the output as black boxes in
-  local runs. They set no expected value, and only summaries are recorded. In
-  the first stage OpenJPEG 2.5 decoded 300 randomly parameterised lossless
-  codestreams, of up to four components and 24 bits, to the input samples. In
-  the second it read 500 more, of up to four components and 16 bits, mostly
-  quantised, with random steps and guard bits: it accepted all 498 that were
-  encoded, decoded the lossless ones exactly and the others to within one level
-  of our decoder up to 12 bits and three at 16. The other two were refused,
-  because a guard-bit count set at random did not hold their coefficients. In
-  the third it read over 1300 at each of up to 8, 12 and 16 bits, which added
-  random image and tile origins, tile grids, precincts, tile-part divisions and
-  reduced decodes. OpenJPEG accepted every codestream in which each tile held a
-  sample of each component at the resolution asked for, decoded the lossless
-  ones exactly, and came within one level of our decoder up to 12 bits and
-  three at 16. Where a tile-component was empty it refused about half. In the
-  fourth, about 870 random codestreams of up to 8 bits were made for each of a
-  dozen choices of volumes and of a place for the packet headers, with SOP,
-  EPH, TLM, PLT and comments at random. With volumes that do not overlap,
-  given for the image or for tiles, and with PPM, the outcome was as before
-  but for these cases, all of which our decoder reads exactly:
+  local runs. They set no expected value, and only summaries are recorded. A
+  matrix of every feature is [below](#independent-readers). Its images are at
+  most 140 samples a side, so before it a fixed set of 201 by 143 samples in
+  both HT forms covered 1 to 16 bits, the causal style, precincts and tiles
+  with code-blocks of 16 by 8, 64 by 64, 1024 by 4 and 4 by 1024: OpenJPH 0.32
+  and OpenJPEG 2.5 decoded all 512 lossless ones to the input samples. The runs
+  that follow were of single choices.
 
-  - It refused every codestream whose PPT index restarts in a tile's second
-    tile-part, as the text has it do: the index is of one header (A.7.5, page
-    60).
-  - It refused some images with a tile-part that holds packed headers and no
-    data.
-  - With volumes for the image and others for one of its tiles it refused or
-    misread some, where the text lets the tile's replace the image's.
-  - Where volumes overlap and a component transform is used it refused 5 of
-    870, reporting tiles of unlike dimensions.
-
-  In the fifth it read about 870 codestreams at each of up to 8 and 16 bits,
-  with a style drawn from all 64, and the outcome was that of the third stage.
-  It checks predictable termination and segmentation symbols, and reported no
-  failure of either. In a further 920 at each depth, components also drew
-  wavelets, levels, code-blocks, styles and precincts of their own; at 8 bits
-  these had volumes and PPM too. It refused about a third of those, all with
-  the component transform over components of unlike levels, and otherwise did
-  as before. FFmpeg 9 reads such images: it decoded 300 lossless ones, of three
-  8-bit components that drew their levels and code-blocks and in half of them
-  their styles, to the input samples, and 100 quantised ones to within one
-  level of our decoder.
-
-  In the sixth, a fixed matrix replaced the random one: grey and colour images
-  of 201 by 143 samples, noise and slopes, in both HT forms. OpenJPH 0.32 and
-  OpenJPEG 2.5 both decoded all 512 lossless ones to the input samples: 1 to
-  16 bits, with and without the causal style, precincts and tiles, and with
-  code-blocks of 16 by 8, 64 by 64, 1024 by 4 and 4 by 1024. For 144 with
-  expounded steps, at 8, 12 and 16 bits, OpenJPEG gave exactly what it gave for
-  the same indices in classic code-blocks, and OpenJPH came within one level of
-  that up to 12 bits and three at 16. OpenJPH writes only the low 16 bits of
-  deeper samples: those were right in 12 lossless images of 20, 24 and 27 bits.
-  Both read tiled lossless images with SOP, EPH and TLM. OpenJPEG alone read
-  images with HT and classic components, PPM or a tile's own volumes, also to
-  the input samples; OpenJPH supports none of those, nor derived steps or PPT.
-  OpenJPEG refused PPT as it does with classic code-blocks.
-
-  In the seventh, 3000 random grey and colour images of 1 to 16 bits drew
-  their levels, code-blocks, precincts, tiles, progression, component
-  transform, steps and allowed styles. Each was coded all classic, all HT and
-  with both kinds, in both HT forms; one was refused for its guard bits.
-  OpenJPH 0.32 and OpenJPEG 2.5 refuse any component declared to have both
-  kinds. FFmpeg 9 reads them. In each form it decoded 2997 of 2999 to the
-  samples it gave for the all-classic codestream, and the 142 lossless ones of
-  8 bits to the input samples. Of those 2999, 522 with cleanup passes alone and
-  245 with refinement passes were smaller than either codestream of one kind,
-  so they held both. In the other two images FFmpeg also reported damage in a
-  codestream of one kind, which OpenJPEG read as it should.
-
-  In the tenth, the choice of three guard bits for HT code-blocks was tested on
-  3000 more images drawn as in the seventh, each written once with it and once
-  with the two bits used before. With two, FFmpeg 9 reported damage in 40
-  images coded all in HT code-blocks with cleanup passes alone, and in 25 with
+  The choice of three guard bits for HT code-blocks was tested on 3000 random
+  grey and colour images of 1 to 16 bits, each written once with it and once
+  with the two bits used before. With two, FFmpeg 9 reported damage in 40 images
+  coded all in HT code-blocks with cleanup passes alone, and in 25 with
   refinement passes, and gave wrong samples for them. With three it did so in
-  two, whose all-classic form it reports as damaged as well. For the other 2998
-  it gave the samples it gave for the all-classic form, in both HT forms and
-  with both kinds of code-block, and for the 308 lossless images of 8 or 16
+  two, whose all-classic form it reports as damaged as well: they have small
+  precincts in a position order, as [below](#independent-readers). For the other
+  2998 it gave the samples it gave for the all-classic form, in both HT forms
+  and with both kinds of code-block, and for the 308 lossless images of 8 or 16
   bits the input samples. OpenJPEG and OpenJPH read the lossless images of one
-  kind exactly, those two among them. The third bit added 0.015 per cent to
-  the bytes.
+  kind exactly, those two among them. The third bit added 0.015 per cent to the
+  bytes.
 
   A further 1500 images, of components that drew their own levels and
   quantisation, compared QCD for component 0 with QCD for the component with the
@@ -1021,18 +966,212 @@ either is right, so the encoder is checked in layers.
   where some segments end under selective bypass or termination of each pass,
   as it does for the same images in one layer.
 
-PPT over several tile-parts of a tile, and a tile's volumes in place of the
-image's, are thus implemented from the text and self-checked.
+## Independent readers
 
-Components of 25 to 27 bits, with either transform, and those above 16 bits
-with both kinds of code-block have been read by our own decoder alone, but for
-the low bits that OpenJPH gives of HT ones: they are implemented from the text
-and self-checked. So are the fields of CAP that no reader is known to act on,
-namely the magnitude bound and whether headers are heterogeneous, and so are
-quantised components above 16 bits, no guard bits at all, and image areas that
-end near 2^32 - 1. Tiles without a sample of some component are self-checked
-too where OpenJPEG refuses them; the text gives such a tile-component no
-packets, and a hand-written codestream covers that reading.
+A black-box matrix drew 24000 images at random from every parameter above
+except layers of a target size: 1 to 140 samples a side, one to five
+components, 1 to 27 bits, signed or not, every kind of code-block, transform
+and marker, and settings of a component's or a tile's own. The encoder refused
+69 for their parameters, such as guard bits that do not hold the coefficients,
+and our decoder read the other 23931 as it should. OpenJPEG 2.5.4, FFmpeg 9.0.2
+and OpenJPH 0.32 then read them. A lossless image must come back as the input
+samples. A quantised one is compared with what our decoder gives, and counts as
+read when it is close: the text leaves the reconstruction point and arithmetic
+of a decoder open.
+
+**No codestream was found wrong.** Every image that a reader refused or read
+otherwise is accounted for by one of the causes below, but for a few refusals
+given with them, each of an image that another reader or the text supports. The
+table counts the images with each feature and how many each reader read as we
+do. An image has many features, so a low count tells what a reader leaves out
+and not where it differs.
+
+| Feature | Images | OpenJPEG | OpenJPH | FFmpeg |
+|---|---:|---:|---:|---:|
+| All | 23931 | 18561 | 3095 | 14365 |
+| Classic code-blocks alone | 10710 | 10272 | – | 6966 |
+| HT code-blocks, cleanup pass alone | 5119 | 4291 | 1576 | 2746 |
+| HT code-blocks with refinement passes | 4979 | 4128 | 1534 | 2752 |
+| Both kinds in one component | 4299 | 0 | 0 | 1999 |
+| Classic components beside HT ones | 1420 | 373 | 0 | 0 |
+| Code-block styles | 7826 | 5811 | 668 | 4586 |
+| Several tiles | 6795 | 5267 | 861 | 4035 |
+| Image or tile grid off the origin | 7143 | 5534 | 936 | 4228 |
+| Component transform | 7241 | 5029 | 682 | 3983 |
+| Component transform, unlike levels | 1347 | 0 | 21 | 339 |
+| Sampling separations above 1 | 4432 | 3419 | 256 | 241 |
+| Components unlike in coding | 3291 | 1036 | 56 | 839 |
+| Components unlike in samples | 3739 | 2834 | 53 | 489 |
+| Signed samples | 5990 | 4599 | 487 | 2530 |
+| Derived steps | 5615 | 4339 | 0 | 2217 |
+| Expounded steps | 8338 | 6414 | 1060 | 4279 |
+| 17 to 27 bits | 2807 | 2197 | 209 | 0 |
+| 17 to 27 bits in HT code-blocks | 1103 | 942 | 209 | 0 |
+| Declared precincts | 7141 | 5537 | 848 | 4106 |
+| Several layers | 2677 | 2557 | – | 1748 |
+| Volumes in the main header | 3606 | 2730 | 321 | 2148 |
+| Volumes of a tile | 1431 | 1033 | 132 | 859 |
+| Overlapping volumes | 3254 | 2441 | 300 | 1931 |
+| Overlapping volumes, component transform | 999 | 671 | 49 | 549 |
+| Tiles in several tile-parts | 3650 | 2560 | 392 | 1651 |
+| SOP or EPH | 8575 | 6605 | 1095 | 5168 |
+| TLM or PLT | 8489 | 6583 | 1113 | 5007 |
+| PPM | 2487 | 1955 | 1 | 1303 |
+| PPT | 2330 | 1535 | 1 | 1219 |
+| A tile without a sample of some component | 97 | 33 | 2 | 0 |
+
+OpenJPH was given the 8278 images with an HT component, none mixed and one
+layer. "–" is for what a reader was not given.
+
+What a reader leaves out or takes otherwise, with the images concerned:
+
+- **OpenJPEG** refuses components of both kinds of code-block (4299), a
+  component transform over components of unlike levels (681 others), PPT in a
+  tile of several tile-parts (276) and codestreams in which a tile has no body
+  data at all (28). The index of a PPT restarts in each tile-part, as the text
+  has it do (A.7.5, page 60). With volumes for the image and others for one of
+  its tiles, where the text lets the tile's replace the image's (A.6.6, page
+  54), it refused 43 and misread 28 of 163. FFmpeg read 47 of those that
+  OpenJPEG did not read as we do, all of them as we do. It refused 14 of 47
+  with a tile that lacks a component, by no rule that we found; for these the
+  text gives the component no packets, and our reading rests on that and a
+  codestream written by hand.
+- **FFmpeg** does not implement more than four components, separations that are
+  not a power of two, more than 16 bits, classic components beside HT ones,
+  more than 32 tile-parts in a tile, or sets of components for which it has no
+  pixel format. It refuses PPT in a tile of several tile-parts and does not
+  read PPM there. Two more causes make it report damage or give wrong samples
+  in valid codestreams, which it does not read otherwise once the choice is
+  changed:
+  - Where a component of HT code-blocks has one guard bit, 67 of 477, with
+    coefficients that fill every bit-plane the guard bit leaves. The text
+    admits these, OpenJPEG and OpenJPH read them, and with two guard bits, or
+    three for two of them, FFmpeg does too. The encoder chooses three.
+  - Where small precincts meet RPCL, PCRL or CPRL and a tile or volume begins
+    off their grid, 101 of 2763. If the first precinct of a resolution begins
+    at a multiple of its size past the tile's corner, its packet comes at that
+    later position (B.12.1.3 to B.12.1.5, pages 97 and 98), and FFmpeg takes
+    it at another. OpenJPEG and OpenJPH read them as we do, and in a
+    progression by layer or resolution, or with precincts of the largest size,
+    FFmpeg does. That rule foretells 30 of the 35 examined closely; the other
+    five have the same precincts and progressions.
+
+  It refused 11 others: three with TLM and more tile-parts than it takes, and
+  eight of one component without decomposition levels in a position order. A
+  lone component with separations of its own it returned at another size (23).
+- **OpenJPH** refuses derived steps (1910), volumes, PPM and PPT, which it says
+  it does not support though it goes on to read some, component transforms over
+  unlike levels, and sets of components that its output formats cannot hold
+  (1195). It clamps negative samples as it writes them. It refused 66 more, each
+  of three components unlike in coding or quantisation, though it read 485 such
+  images. OpenJPEG read all 66 as we do.
+
+### What agreement shows
+
+- An OpenJPEG result checks the whole of a codestream but for the forms it
+  refuses: geometry, packet order, headers and markers, both transforms and
+  both coders. It reads past 16 bits.
+- OpenJPEG and OpenJPH count as one reader of HT code-blocks, not two: we have
+  not established that their decoders of them are independent. OpenJPH adds a
+  second reading of the marker segments, packets and transforms around them.
+- FFmpeg is the only reader of components with both kinds of code-block, and
+  with OpenJPEG the second one of HT code-blocks. It covers 8 to 16 bits.
+- None of them is known to act on what CAP says of the magnitude bound and of
+  heterogeneous headers. Those fields are implemented from the text and
+  self-checked. So are PPT over several tile-parts of a tile, no guard bits at
+  all, image areas that end near 2^32 - 1, and components above 16 bits with
+  both kinds of code-block or a component transform over unlike levels.
+
+Agreement on quantised samples is an observation of these images and not a
+bound. At up to 13 bits OpenJPEG came within one level of our decoder, at 14
+and 15 within two, and at 16 within five. FFmpeg came within one level at 8
+bits, and at 16 but for three images of up to five. OpenJPH came within one
+level at 16 bits here; in another set of 400 images it was four levels away in
+two. Above 16 bits OpenJPEG's distance grows with the precision, while ours
+from the input stays small: the median image was within 3 to 6 levels of the
+input at 17 to 27 bits, and OpenJPEG's result about 10 levels off at 17 bits
+and 4600 at 27, a nearly constant fraction of the range. Of OpenJPH only the
+low 16 bits of such samples could be compared. They agreed in 159 images, the
+lossless ones among them exactly.
+
+### The older HT encoder without a rate target
+
+`encode_htj2k` writes one guard bit, so FFmpeg's first cause above applies to
+it. Of 4000 random images with one decomposition level, 1790 were left out: they
+have a sub-band whose largest magnitude is one, which that encoder [writes
+wrongly](https://github.com/emuella/emuella-j2k/issues/291). OpenJPEG and
+OpenJPH read the other 2210 exactly, raw and as JPH. FFmpeg misread 1676 of the
+raw files, every one with a sub-band that fills its bit-planes, and none of the
+44 without one. It did not open the JPH files by itself because it takes them
+for another container; told that they are JPEG 2000, it gave what it gave for
+the raw codestream. Its output is no evidence against either form.
+
+## Time and memory
+
+Observed on 2026-12-24 on an AMD Ryzen 9 9950X3D with Rust 1.99, optimised, on
+one core and one thread. Each time is the least of five encodes of a generated
+image with slopes, edges and a little noise, 2048 samples a side for the first
+six rows and 1024 for the rest. Other work ran on the host, so differences of a
+few per cent are not evidence. Memory is the most that the encode allocated at
+once, its output included and the image not. The bounded encoders are those of
+[the same inputs](supported-profiles.md#i-want-to-encode-an-image), which keep
+their requests.
+
+| Image and coding | Bounded, ms | General, ms | Bounded, MiB | General, MiB |
+|---|---:|---:|---:|---:|
+| 8-bit grey, two levels, classic | 270 | 292 | 18.3 | 19.2 |
+| The same with selective bypass | 237 | 254 | 18.4 | 19.2 |
+| 8-bit RGB, two levels, classic | 829 | 899 | 56.0 | 51.2 |
+| The same with selective bypass | 782 | 836 | 56.3 | 51.2 |
+| 16-bit grey, two levels, classic | 586 | 603 | 26.9 | 28.4 |
+| The same with selective bypass | 370 | 388 | 26.8 | 28.5 |
+| 8-bit grey, no levels, classic | 60 | 65 | 6.8 | 5.6 |
+| 8-bit grey, no levels, HT | 12 | 16 | 9.8 | 5.5 |
+| 8-bit grey, two levels, HT with 9-7 | 220 | 36 | 13.2 | 12.0 |
+| 16-bit grey, two levels, HT with 9-7 | 244 | 38 | 13.2 | 12.0 |
+
+Sizes were within 35 bytes of each other, but in the last two rows. There the
+bounded encoder searches for the best steps at a rate, and the general one is
+given steps that yield as many bytes, so those times show what the search costs
+and not a faster coder. Built with the `parallel` feature the bounded lossless
+encoder shares its transform and code-blocks among all cores and took 32 ms for
+the first row on 32 hardware threads.
+
+The same 8-bit grey image took the general encoder 134 ms in HT code-blocks
+with cleanup passes alone, 187 ms with refinement passes and 344 ms with both
+kinds, and the RGB one 406, 565 and 1051 ms. Limits, cancellation, threads and
+all that came after them cost no time that these runs can tell: the encoder as
+it was before them was within three per cent in all twelve cases of coder and
+image.
+
+More threads on an image of one tile, in ms:
+
+| Image and coding | 1 | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| 8-bit grey, classic | 286 | 191 | 137 | 124 |
+| 8-bit grey, HT cleanup | 129 | 113 | 97 | 95 |
+| 8-bit grey, both kinds | 338 | 216 | 160 | 125 |
+| 8-bit RGB, classic | 896 | 598 | 444 | 376 |
+| 8-bit RGB, HT cleanup | 417 | 353 | 316 | 289 |
+
+Transforms of a tile run on one thread, which leaves about 90 ms of the grey
+image and 280 ms of the RGB one that no number of threads shortens. Eight
+threads held 3 to 13 per cent more memory than one at 8 bits, and up to 30 per
+cent more at 16.
+
+A grey image of 4080 samples a side took 958 ms in classic code-blocks and
+322 ms in HT ones with tiles of 510 samples, and 1218 and 588 ms with its 65025
+tiles of 16. That is about four microseconds a tile, some of it for smaller
+code-blocks, and its memory stayed at 20 MiB. Dividing tiles into tile-parts,
+which plans the packets of each tile twice, added at most four per cent with
+16384 tiles or 65536 precincts of one code-block. In a profile of those runs no
+function that plans packets or recomputes the geometry of a tile-component held
+one per cent of the samples. Neither is thus worth a cache.
+
+A grey image of 17000 samples a side, 289 million in all, was encoded whole and
+in tiles of 1024 in both kinds of code-block. Our decoder refuses to decode that
+many samples at once. Regions of 700 by 500 at its corners, centre and edge
+came back exactly from all four codestreams.
 
 ## Stages
 
@@ -1048,7 +1187,7 @@ packets, and a hand-written codestream covers that reading.
 | 8 | The facade API, limits, cancellation, threads and a round-trip fuzz target (implemented) |
 | 9 | Quality layers by coding passes for classic code-blocks, with the length and the worth of each pass (implemented) |
 | 10 | Quality layers of a target size for classic code-blocks (implemented) |
-| 11 | Three guard bits for HT code-blocks, QCD with the steps that the component with the most levels needs (implemented); hardening, a wider black-box matrix, and time and memory beside the bounded profiles |
+| 11 | Three guard bits for HT code-blocks, QCD with the steps that the component with the most levels needs, a wider black-box matrix, and time and memory beside the bounded profiles (implemented) |
 
 Layers of HT code-blocks, targets of quality, region of interest and cinema
 profiles and Part 2 are separate work on top of these. The core crate's

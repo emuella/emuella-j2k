@@ -246,10 +246,10 @@ may be in any tile-part from there on that has or follows both its header and
 the POC that schedules it (A.6.6, page 54), so a POC of a later tile-part
 without data applies to headers in an earlier one. The walker counts SOP
 sequence numbers per tile across its tile-parts (A.8.1, pages 60–61). For the
-general path the walker takes each tile's component styles, quantisation and Maxshift values
-from the resolved effective header state. Each component contributes packets
-only at the resolutions its own decomposition levels define, and the
-position-driven orders test precinct positions with each component's own
+general path the walker takes each tile's component styles, quantisation and
+Maxshift values from the resolved effective header state. Each component
+contributes packets only at the resolutions its own decomposition levels define,
+and the position-driven orders test precinct positions with each component's own
 levels (B.12.1, pages 96–98). A Maxshift value adds its shift to the
 magnitude bit-planes of every sub-band of its tile-component (H.1, page 156,
 with equation E-2).
