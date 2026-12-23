@@ -1,7 +1,7 @@
 //! The channels of a compositing layer: where each comes from, which colour or
 //! opacity it carries, and what number each of its samples stands for.
 
-use super::{Member, invalid};
+use super::{Member, disagreement, invalid};
 use crate::general_presentation::{channel_format, unsupported_presentation};
 use crate::*;
 use alloc::format;
@@ -31,15 +31,7 @@ pub(super) fn layer_channels<'a>(
     let mut channels = Vec::new();
     for member in members {
         let number = member.codestream;
-        let Some(header) = file.image_header(number) else {
-            return Err(unsupported(
-                UnsupportedFeature::ContainerBox,
-                format!(
-                    "the header of codestream {number} can be in a Compositing Layer Extensions \
-                     box, which is not read"
-                ),
-            ));
-        };
+        let header = file.image_header(number).ok_or_else(disagreement)?;
         let missing = || {
             invalid(format!(
                 "a channel of codestream {number} is made from a component or a palette column \
