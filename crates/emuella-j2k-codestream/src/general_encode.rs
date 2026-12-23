@@ -13,11 +13,10 @@
 //! reversible 5-3 transform, which decodes to the samples given, and the
 //! irreversible 9-7 transform with step sizes the caller sets, and its
 //! [`GeneralEncodeCoding`] may differ from the other components'.
-//! [`encode_with_markers`] adds progression order changes, quality layers of
-//! classic code-blocks by coding passes, by size or by quality
-//! ([`GeneralEncodeLayers`]), comments, and the markers
-//! that point to packets or gather their headers, and [`encode_with_control`]
-//! limits, threads and a way to stop.
+//! [`encode_with_markers`] adds progression order changes, quality layers by
+//! coding passes, by size or by quality ([`GeneralEncodeLayers`]), comments,
+//! and the markers that point to packets or gather their headers, and
+//! [`encode_with_control`] limits, threads and a way to stop.
 //!
 //! `docs/general-encode.md` records the design, limits and staging. The
 //! bounded encoders elsewhere in this crate keep their own code and output.
@@ -50,6 +49,7 @@ mod markers;
 mod packet;
 mod quality;
 mod rate;
+mod sets;
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -289,8 +289,10 @@ pub enum GeneralEncodeBlockCoder {
     Mixed(GeneralEncodeHtPasses),
 }
 
-/// The coding passes of a high-throughput code-block. Neither choice changes
-/// what the codestream decodes to.
+/// The coding passes of a high-throughput code-block. With every pass, as
+/// without quality layers, neither choice changes what the codestream decodes
+/// to. Layers of a target size or quality have more places to end with
+/// [`Refinement`](Self::Refinement).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum GeneralEncodeHtPasses {
@@ -1365,14 +1367,6 @@ fn check_components(
         if let Some(coding) = component.coding {
             check_coding(Some(index), coding)?;
         }
-        if markers.quality_layers != GeneralEncodeLayers::One
-            && component.coding(options).block_coder != GeneralEncodeBlockCoder::Classic
-        {
-            return refuse(
-                "quality_layers",
-                "only classic code-blocks divide into quality layers",
-            );
-        }
         let levels = component.coding(options).decomposition_levels;
         let steps = Steps::new(index, component, options);
         if let Err(message) = steps.check(levels) {
@@ -1998,8 +1992,9 @@ struct Tier1Workspace {
     segment_lengths: Vec<usize>,
     passes: Vec<CodeBlockEncodePass>,
     rated: rate::Workspace,
-    /// The coefficients of one code-block without their last bit-plane.
+    /// The coefficients of one code-block without their last bit-planes.
     halved: Vec<i32>,
+    sets: rate::Slopes<f32>,
 }
 
 /// Codes tiles one after another in the same storage.
@@ -2594,9 +2589,12 @@ impl BlockToCode {
     ) -> Result<()> {
         match coder {
             GeneralEncodeBlockCoder::Classic => self.code(plane, stride, workspace, coded),
-            GeneralEncodeBlockCoder::HighThroughput(passes) => {
-                self.code_high_throughput(passes, plane, stride, workspace, coded)
-            }
+            GeneralEncodeBlockCoder::HighThroughput(passes) => match self.weight {
+                Some(weight) => {
+                    self.code_high_throughput_sets(passes, weight, plane, stride, workspace, coded)
+                }
+                None => self.code_high_throughput(passes, plane, stride, workspace, coded),
+            },
             GeneralEncodeBlockCoder::Mixed(passes) => {
                 self.code_smaller(passes, plane, stride, workspace, coded)
             }
@@ -2640,7 +2638,7 @@ impl BlockToCode {
         let ends = &mut workspace.passes;
         lengths.clear();
         ends.clear();
-        if let Some(weight) = self.weight {
+        if let Some(weight) = self.weight.filter(|_| coded.detail.has_cuts()) {
             return rate::code(coefficients, stride, spec, weight, workspace, coded);
         }
         let block = if let Detail::Passes(most_passes) = coded.detail {
@@ -2763,7 +2761,7 @@ impl BlockToCode {
                 }
                 // A block of zeros has no cleanup pass to refine.
                 refined = cleanup(halved, width.into(), self.bitplanes - 1)?
-                    .map(|cleanup| (cleanup, refinement.segment));
+                    .map(|cleanup| (cleanup, refinement));
             }
         }
         let (cleanup, refinement) = match refined {
@@ -2773,19 +2771,40 @@ impl BlockToCode {
 
         let offset = coded.data.len();
         let first_segment = coded.segments.len();
-        coded.segments.room(2)?;
-        // The refinement passes share a segment (Part 15 B.2, PDF page 40).
+        coded.segments.room(3)?;
         let mut passes = 0;
-        for (segment, own_passes) in cleanup.iter().zip([1]).chain(refinement.iter().zip([2])) {
-            coded.data.append(segment)?;
+        let mut put = |bytes: &[u8], own_passes, terminated| {
+            coded.data.append(bytes)?;
             coded.segments.push(Segment {
-                length: u32::try_from(segment.len())
-                    .map_err(|_| GeneralEncodeError::SizeOverflow)?,
+                length: u32::try_from(bytes.len()).map_err(|_| GeneralEncodeError::SizeOverflow)?,
                 passes: own_passes,
-                terminated: true,
+                terminated,
                 layer: 0,
             });
             passes += own_passes;
+            Ok::<_, GeneralEncodeError>(())
+        };
+        // At most so many passes are of use.
+        let most = match coded.detail {
+            Detail::Passes(most) => most,
+            _ => u8::MAX,
+        };
+        if let Some(cleanup) = cleanup.as_ref().filter(|_| most > 0) {
+            put(cleanup, 1, true)?;
+        }
+        // The refinement passes share a segment (Part 15 B.2, PDF page 40),
+        // which a layer may end after the first of them.
+        if let Some(refinement) = &refinement {
+            let (propagation, magnitudes) = refinement.segment.split_at(refinement.sigprop_len);
+            match (coded.detail, most) {
+                (Detail::Passes(_), 0..2) => {}
+                (Detail::Passes(_), 2) => put(propagation, 1, true)?,
+                (Detail::Passes(_), _) => {
+                    put(propagation, 1, false)?;
+                    put(magnitudes, 1, true)?;
+                }
+                _ => put(&refinement.segment, 2, true)?,
+            }
         }
         coded.blocks.push(CodedBlock {
             offset,
@@ -2800,9 +2819,38 @@ impl BlockToCode {
         Ok(())
     }
 
+    /// Code every HT set of the block, for layers to choose from.
+    fn code_high_throughput_sets(
+        &self,
+        passes: GeneralEncodeHtPasses,
+        weight: rate::Weight,
+        plane: &[i32],
+        stride: usize,
+        workspace: &mut Tier1Workspace,
+        coded: &mut CodedTile<'_>,
+    ) -> Result<()> {
+        let side =
+            |length: u64| u16::try_from(length).map_err(|_| GeneralEncodeError::SizeOverflow);
+        let block = sets::Coefficients {
+            values: &plane[band_offset(&self.band, self.rect, stride)?..],
+            stride,
+            width: side(self.rect.width())?,
+            height: side(self.rect.height())?,
+            bitplanes: self.bitplanes,
+            refined: passes == GeneralEncodeHtPasses::Refinement,
+            vertically_causal: self
+                .style
+                .contains(GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL),
+        };
+        let Tier1Workspace { halved, sets, .. } = workspace;
+        sets::code(&block, weight, halved, sets, coded)
+    }
+
     /// Code the block as [`code`](Self::code) and as
     /// [`code_high_throughput`](Self::code_high_throughput) do, and leave in
-    /// `coded` the one of fewer bytes, or the second of two alike.
+    /// `coded` the one of fewer bytes, or the second of two alike. For more
+    /// than one layer that one is coded again as they need it, so that the
+    /// kind of a block does not depend on the layers.
     fn code_smaller(
         &self,
         passes: GeneralEncodeHtPasses,
@@ -2814,6 +2862,7 @@ impl BlockToCode {
         const NOT_CODED: GeneralEncodeError = GeneralEncodeError::Internal {
             message: "a coded code-block was not recorded",
         };
+        let detail = core::mem::replace(&mut coded.detail, Detail::Segments);
         self.code(plane, stride, workspace, coded)?;
         let classic = coded.blocks.pop().ok_or(NOT_CODED)?;
         let (data, segments) = (coded.data.len(), coded.segments.len());
@@ -2830,6 +2879,20 @@ impl BlockToCode {
             coded.segments.truncate(segments);
             *block = classic;
         }
+        coded.detail = detail;
+        if detail == Detail::Segments {
+            return Ok(());
+        }
+        let is_high_throughput = block.told_apart;
+        coded.blocks.pop();
+        coded.data.truncate(classic.offset);
+        coded.segments.truncate(classic.first_segment);
+        if !is_high_throughput {
+            return self.code(plane, stride, workspace, coded);
+        }
+        let coder = GeneralEncodeBlockCoder::HighThroughput(passes);
+        self.code_with(coder, plane, stride, workspace, coded)?;
+        coded.blocks.last_mut().ok_or(NOT_CODED)?.told_apart = true;
         Ok(())
     }
 }
@@ -2912,6 +2975,7 @@ impl<'e> Encoder<'e> {
         if let Some(sizes) = &sizes {
             rate::choose_layers(self, sizes, &mut tiles)?;
         }
+        sets::close_up(self.execution, &mut tiles)?;
         let encoder = Encoder {
             coded: Some(&tiles),
             ..self
@@ -3582,8 +3646,8 @@ fn write_main_header(
 }
 
 /// Ccap15 of Part 15 A.3 (PDF pages 35 to 37) for a codestream that may have
-/// HT code-blocks, or `None` where no component asks for any. There is one HT
-/// set in each and no region of interest.
+/// HT code-blocks, or `None` where no component asks for any. There is no
+/// region of interest.
 fn high_throughput_capability(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
@@ -3606,6 +3670,11 @@ fn high_throughput_capability(
     } else if image.components.iter().any(is_classic) {
         // Each tile-component is of one kind, but not all are HT.
         capability |= 1 << 15;
+    }
+    let layers = markers.quality_layers.checked();
+    if layers.is_ok_and(|layers| layers.count() > 1 && layers.detail().has_cuts()) {
+        // Each layer may have an HT set of its own of a code-block.
+        capability |= 1 << 13;
     }
     if !markers.tile_progressions.is_empty()
         || markers.packet_headers == GeneralEncodePacketHeaders::TilePartHeaders

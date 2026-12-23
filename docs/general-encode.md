@@ -49,6 +49,7 @@ both use; other decoders [check it](#testing).
 | `general_encode/distortion.rs` | What an error in a sub-band is worth in the image |
 | `general_encode/rate.rs` | The search for layers of a target size |
 | `general_encode/quality.rs` | The search for layers of a target quality |
+| `general_encode/sets.rs` | The HT sets that layers with targets choose from |
 | `general_encode/execution.rs` | Threads, limits on storage and the stop flag |
 
 The transforms come from `emuella-j2k-transform`, the reversible ones in their
@@ -149,7 +150,7 @@ bytes are held apart from the packets. Region of interest comes later.
 | Pointers | TLM for every tile-part, PLT for every packet |
 | Packet headers | In the bit stream, or all in PPM or all in PPT marker segments |
 | Comments | Any number of 1 to 65531 bytes, binary or ISO/IEC 8859-15, in the main header |
-| Layers | 1 to 65535, each by the number of coding passes it holds, where every code-block is classic; otherwise one |
+| Layers | 1 to 65535, each by the number of coding passes it holds, by size or by quality, over code-blocks of any kind |
 
 The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
 component whose coding or quantisation differs from what those say, any POC,
@@ -298,9 +299,8 @@ decoded bit-planes leave (E.1.1.2 and E.1.2.2 with r = 1/2, page 130), so what
 a prefix of the layers decodes to is settled by the numbers alone, and is the
 same as for a codestream that has those passes in one layer.
 
-HT code-blocks end their codeword segments only at the passes of a
-[form](#ht-code-blocks), so their layers follow other rules and are refused for
-now, in a component of both kinds as well.
+That holds for the passes of one HT set as well. How the layers of a target
+divide HT code-blocks is [another matter](#ht-code-blocks-in-several-layers).
 
 ### What a coding pass is worth
 
@@ -359,6 +359,12 @@ round otherwise. The search for a size compares slopes, each found inside one
 code-block, and never sums over code-blocks. The one for a quality does, on one
 thread and in one order.
 
+For an HT code-block the error after a pass is found in the same way. After a
+cleanup pass every coefficient is known down to the last bit-plane of that pass.
+The HT SigProp pass makes the next one known for coefficients that were zero
+there, but for those of magnitude 1 that it does not reach, and the HT MagRef
+pass for the others.
+
 ### Layers of a target size
 
 `GeneralEncodeLayers::Bytes` gives each layer the most bytes that the
@@ -388,7 +394,8 @@ layer is empty.
 describes for an encoder, which the text leaves free.
 
 1. Every tile is coded with all passes and kept. Tier-1 records after each pass
-   what it takes to end the code-block there, in the style of the component.
+   what it takes to end the code-block there, in the style of the component. Of
+   an HT code-block [every HT set](#ht-code-blocks-in-several-layers) is kept.
 2. Each pass gets a slope: the error it takes away for each byte, on the lower
    convex hull of the code-block's length and error. A pass between two
    corners of the hull has the slope of the edge over it, so that slopes never
@@ -406,6 +413,10 @@ describes for an encoder, which the text leaves free.
    its target, the blocks are ended again for fewer bytes. How many fewer is
    searched for between a number that fits and one that does not, until the
    last layer is within 1/128 of its target or the two numbers are as close.
+   HT code-blocks have no end to choose first, since a set takes the place of
+   the one before. In a codestream with both kinds, if the last layer exceeds
+   its target even without a pass of its own, the layers before it are chosen
+   again to leave that much room.
 
 A pass that takes no error away is left out unless every pass fits, as with
 `u64::MAX` for the last layer, which stands for all passes. A smaller target
@@ -480,9 +491,10 @@ whole numbers, and `half` 0.04. For the reversible ones `half` is 0.25 and
 **How near a decoder comes.** The number is thus one for the reconstruction that
 the encoder assumes, and a decoded image may be better or worse. The table has
 the largest shortfall, in dB, of our decoder's output below the target, over
-14179 layers of 20 to 55 dB: images of 192 by 192 samples of 8, 12 and 16 bits,
-one component and three, with and without the component transform, 1, 3 and 5
-levels, and derived steps of 2, 1 and 1/8 of a level.
+14179 layers of 20 to 55 dB with classic code-blocks: images of 192 by 192
+samples of 8, 12 and 16 bits, one component and three, with and without the
+component transform, 1, 3 and 5 levels, and derived steps of 2, 1 and 1/8 of a
+level.
 
 | Image | No wavelet | 5-3 | Quantised, no wavelet | 9-7 |
 |---|---|---|---|---|
@@ -496,12 +508,17 @@ levels, and derived steps of 2, 1 and 1/8 of a level.
 
 The largest shortfall of this set was 4.4 dB, of the waves under five levels of
 the 5-3 transform at 27.5 dB. Three quarters of the layers fell short by at most
-0.1 dB, nine in ten by 0.5 dB and 95 in 100 by 1.1 dB.
+0.1 dB, nine in ten by 0.5 dB and 95 in 100 by 1.1 dB. The same images and
+targets with HT code-blocks, of cleanup passes alone or with refinement, and
+with both kinds in a component, fell short by no more: 4.4 dB at most and 1.1 dB
+in 95 of 100 layers. They exceed a target by more, 5.4 dB at most where classic
+ones do by 4.6 dB, because a layer takes a whole HT set or none.
 
 **No bound is proved, and very smooth images can fall further short.** The largest
-shortfalls recorded are of a paraboloid of 256 by 256 samples under the 5-3
-transform: 6.0 dB with five levels, at 37.5 dB, and **7.9 dB with eight levels**,
-at 20 dB. What makes the difference:
+shortfalls recorded are of paraboloids of 256 by 256 samples under the 5-3
+transform: 6.0 dB with five levels, at 37.5 dB, and with eight levels **8.1 dB
+with classic code-blocks and 8.0 dB with HT ones**, both at 22.5 dB. What makes
+the difference:
 
 - The measure adds the errors of coefficients as though they did not correlate.
   In a smooth image, coded by a few coefficients, they do, and more so under the
@@ -541,7 +558,8 @@ takes no error away is written only for `u32::MAX`.
 
 ### HT code-blocks
 
-A code-block has one HT set (Part 15 B.1, page 40), in either of two forms:
+Without layers of a target, a code-block has one HT set (Part 15 B.1, page 40),
+in either of two forms:
 
 | Form | Passes | Segments | Zero bit-planes |
 |---|---|---|---|
@@ -559,8 +577,7 @@ significant (Part 15 7.4, page 28), so an index of magnitude 1 without one is
 lost, whatever follows. The encoder looks for such an index before it codes the
 block, and gives a block that has one the cleanup form. So it does for a block
 with no magnitude above 1, whose cleanup pass would have nothing to code, and
-in a sub-band of one bit-plane. Leaving indices out on purpose is a matter for
-targets of size or quality, which HT code-blocks do not have yet.
+in a sub-band of one bit-plane.
 
 The two refinement passes write towards each other in one segment, and share
 its middle byte where their bits agree (Part 15 F.4, page 77, which is
@@ -575,7 +592,7 @@ coding:
 | Field of Ccap15 | Value |
 |---|---|
 | Kinds of code-block | Both in one tile-component where a component asks for both; otherwise all HT, or each tile-component of one kind where some components are classic |
-| HT sets | One a code-block |
+| HT sets | One a code-block, or several where more than one layer has a target |
 | Region of interest | None |
 | Headers | Heterogeneous when a tile has its own progression order changes or packet headers are in PPT; otherwise homogeneous (Part 15 8.5, page 31) |
 | Transform | Whether a component that may have HT code-blocks uses the 9-7 transform |
@@ -605,6 +622,66 @@ OpenJPEG accept that, as [Testing](#testing) records, and our decoder, which is
 [qualified on the Part 4 codestreams](testing.md#revision-25-derived-set-results),
 refuses bit 6 at zero there.
 
+### HT code-blocks in several layers
+
+`GeneralEncodeLayers::Passes` divides the one HT set above. Its cleanup, HT
+SigProp and HT MagRef passes are the first three passes of the code-block, and a
+layer may end after any of them. The cleanup pass ends a segment, and a layer
+that ends between the other two cuts the segment they share (Part 15 B.3, pages
+40 and 41) after the byte that holds the last bit of the HT SigProp pass. That
+byte is never 0xFF.
+
+One set gives few places to end, and nothing between nearly all of a code-block
+and none. The layers of a target therefore choose among several. An HT set
+codes the code-block anew: its cleanup pass holds every bit-plane from the first
+down to one, and its refinement passes most of the next. A classic pass adds to
+those before it; a finer HT set takes the place of a coarser one. So:
+
+- The encoder codes a set for every bit-plane of the code-block, each with its
+  refinement passes where `GeneralEncodeHtPasses` asks for them and there is a
+  bit-plane for them.
+- Each layer takes from a code-block nothing, the rest of the set that the layer
+  before began, or a finer set from its start. It takes one new set at most, so
+  the first packet of a code-block has one cleanup pass, as B.3 demands.
+- What a pass is worth depends on what the layers before hold: a finer set costs
+  all of its bytes and gains only the difference in error. The slopes are found
+  again for each layer, on the convex hull from where the last layer ended.
+- Sets that no layer takes are passed over. Those before the first one taken are
+  zero bit-planes, which the packet header counts, as far as the first layer
+  that has any code-block of the precinct knows of them. Later ones are three
+  passes without a byte each, which B.3 allows for this. The first segment of a
+  code-block is never empty.
+- A layer never ends after a pass that leaves more error than one before it, or
+  as much for more bytes. The last set leaves none but the quantiser's, so a
+  layer of every pass decodes to what an encode without layers does.
+
+With one layer of a target, a code-block has one set and the codestream needs
+nothing that other HT codestreams do not. With more, bit 13 of `Ccap15` says
+that there may be several (Part 15 A.3.3, page 36), and a decoder that takes one
+set a code-block, as Part 15 8.3 (page 31) lets some do, cannot read it. None of
+the other readers installed here can, as [Testing](#testing) tells: FFmpeg
+refuses it, and OpenJPEG gives wrong samples for some, without an error.
+
+**What several layers cost.** What earlier layers hold of a code-block is of no
+use once a later one codes it again. Peak signal-to-noise ratio in dB, of an
+image of 512 by 512 samples of 8 bits with edges and texture under the 5-3
+transform, at rates in bits a sample:
+
+| Code-blocks | Layers | 0.25 | 0.5 | 1 | 2 |
+|---|---|---|---|---|---|
+| Classic | Four | 43.9 | 49.5 | 52.4 | lossless |
+| Both kinds | Four | 43.9 | 49.5 | 52.4 | lossless |
+| HT, cleanup alone | Four | 39.0 | 42.3 | 47.8 | 53.5 |
+| HT, cleanup alone | One of that rate | 39.0 | 45.8 | 51.3 | 56.9 |
+| HT, with refinement | Four | 39.1 | 43.8 | 48.4 | 54.2 |
+| HT, with refinement | One of that rate | 39.1 | 46.2 | 51.9 | 56.7 |
+
+Refinement passes help: they give more places to end, and a layer that only adds
+them to the set before loses nothing. A component of both kinds keeps the
+shorter form of each code-block, which is mostly the classic one, and is little
+worse than classic code-blocks alone. So HT code-blocks suit a few layers far
+apart in quality, and an image that is to have one size should have one layer.
+
 ### Classic and HT code-blocks in one component
 
 `GeneralEncodeBlockCoder::Mixed` codes each code-block both ways and keeps the
@@ -613,7 +690,9 @@ bytes counted are those of the block's codeword segments. Its few bits in the
 packet header are not, because they depend on other blocks of the precinct as
 well. The HT candidate has the form that `GeneralEncodeHtPasses` gives it, as
 above. A code-block without a non-zero coefficient is left out of its packet
-whatever its kind.
+whatever its kind. The choice is made for all passes, before there are layers,
+and the same with any: a code-block of either kind is then divided as its kind
+is.
 
 What the headers declare is settled before coding, so a component of both kinds
 is declared even where every block turns out to be of one: Part 15 A.3.2 and
@@ -815,7 +894,9 @@ above bound the rest.
 Layers of a target size or quality are chosen once the whole image is coded, so
 then the coded data of every tile is held at once, all of its passes, with a
 record of 32 bytes for each pass, and for a quality 8 bytes more for each pass
-and code-block. That is counted as it grows, tile by tile. The state of the
+and code-block. An HT code-block has the coded data of its sets for every
+bit-plane, which comes to a few times that of the finest alone. All that is
+counted as it grows, tile by tile. The state of the
 search, a few bytes for each code-block, precinct, tile, component and layer,
 follows from geometry and is part of what `general_encode_requirements` tells.
 
@@ -991,9 +1072,19 @@ either is right, so the encoder is checked in layers.
   style and progression, over tiles and components unlike in sampling, precision
   and quantisation, noise stays within 0.3 dB below its target and 0.4 dB above,
   and any number of threads chooses the same. A target out of reach is refused,
-  and the ratio that the refusal names is then met. Unit tests compare the
+  and the ratio that the refusal names is then accepted. Unit tests compare the
   search with the error of one code-block less, which must miss the target, and
   stop it at places throughout.
+- **Layers of HT code-blocks.** All of the last three points hold of HT
+  code-blocks, with cleanup passes alone and with refinement, and of both kinds
+  in a component, and the tests run over each. Packet headers with sets that are
+  passed over, before the first layer and after it, are worked by hand, and so
+  are the slopes of a second layer. What layers with targets decode to is held
+  to what they say they are: each prefix of them, written again with one set for
+  each code-block, the last that it holds, gives the same samples. The errors of
+  the passes are worked by hand for a small block and found again in the decoded
+  image. The HT crate cuts segments of refinement passes after the first pass
+  and compares what its decoder makes of them with that pass coded alone.
 - **Error bounds.** With quantisation the same file holds every sample to the
   largest error that its steps allow, computed from equations E-3 to E-9 and
   the response of a synthesis filter written out in the test, tile by tile. The
@@ -1097,18 +1188,42 @@ either is right, so the encoder is checked in layers.
   that every pass missed were refused 39 times, and the ratio that the refusal
   named then served.
 
+  For layers of HT code-blocks, 960 images drew the same choices, a quarter each
+  with cleanup passes, with refinement and with both kinds in either form, and a
+  quarter each in one layer of a target size, and in up to six by passes, by
+  size and by quality. Those with one HT set a code-block are read by others.
+  In one layer of a target size, OpenJPEG 2.5 gave for all 120 images of HT
+  code-blocks alone what our decoder gives, within one level up to 12 bits and
+  three above, and exactly for the 5-3 transform but in one image, 152 samples
+  of which were off by one. OpenJPH, which takes neither derived steps nor PPM
+  nor several layers, agreed with our decoder there and in the 49 others it
+  read. FFmpeg 9 was asked for the images of 8 or 16 bits, with both kinds among
+  them: 32 of one layer and 32 of several by passes. It came within one level
+  of our decoder in all 64, and with the 5-3 transform gave the same samples.
+  OpenJPEG read most prefixes of layers by passes alike, but failed where the
+  cleanup and refinement passes of a code-block came in different layers, also
+  in codestreams of one code-block that FFmpeg read exactly.
+
+  None of them reads several HT sets in a code-block. FFmpeg refused all 60 such
+  images it was given for the bit of `Ccap15` that announces them. OpenJPEG
+  either refused them for more than three passes in a code-block or gave samples
+  far from ours without an error. **Several HT sets, and so more than one layer
+  of a target with HT code-blocks, are implemented from the text and
+  self-checked.**
+
 ## Independent readers
 
-A black-box matrix drew 24000 images at random from every parameter above
-except layers of a target size or quality: 1 to 140 samples a side, one to five
-components, 1 to 27 bits, signed or not, every kind of code-block, transform
-and marker, and settings of a component's or a tile's own. The encoder refused
-69 for their parameters, such as guard bits that do not hold the coefficients,
-and our decoder read the other 23931 as it should. OpenJPEG 2.5.4, FFmpeg 9.0.2
-and OpenJPH 0.32 then read them. A lossless image must come back as the input
-samples. A quantised one is compared with what our decoder gives, and counts as
-read when it is close: the text leaves the reconstruction point and arithmetic
-of a decoder open.
+A black-box matrix drew 24000 images at random from every parameter above except
+layers of HT code-blocks and of a target size or quality, which have a [matrix
+of their own](#quality-layers-raw-and-in-files): 1 to 140 samples a side, one to
+five components, 1 to 27 bits, signed or not, every kind of code-block,
+transform and marker, and settings of a component's or a tile's own. The encoder
+refused 69 for their parameters, such as guard bits that do not hold the
+coefficients, and our decoder read the other 23931 as it should. OpenJPEG 2.5.4,
+FFmpeg 9.0.2 and OpenJPH 0.32 then read them. A lossless image must come back as
+the input samples. A quantised one is compared with what our decoder gives, and
+counts as read when it is close: the text leaves the reconstruction point and
+arithmetic of a decoder open.
 
 **No codestream was found wrong.** Every image that a reader refused or read
 otherwise is accounted for by one of the causes below, but for a few refusals
@@ -1201,6 +1316,40 @@ What a reader leaves out or takes otherwise, with the images concerned:
   of three components unlike in coding or quantisation, though it read 485 such
   images. OpenJPEG read all 66 as we do.
 
+### Quality layers, raw and in files
+
+A second matrix drew one to six layers for each of 6000 images: a third by
+coding passes, a third of target sizes and a third of target qualities, up to
+100 samples a side, with every kind of code-block and all else as above. The
+encoder refused 19 for their parameters, and our decoder read the other 5981 as
+it should. The table counts the images that OpenJPEG and FFmpeg read as we do,
+to within one level where a lossless coding is cut short. OpenJPH takes one
+layer only and was not asked.
+
+| Code-blocks | Images | OpenJPEG | FFmpeg |
+|---|---:|---:|---:|
+| Classic alone | 2683 | 2567 | 1677 |
+| HT alone, one set each | 967 | 897 | 621 |
+| Classic components beside HT ones, one set each | 72 | 38 | 0 |
+| Both kinds in one component, one set each | 490 | 0 | 240 |
+| Any with HT, several sets declared | 1769 | 131 | 0 |
+
+**No codestream was found wrong** in the first four rows. The refusals and the
+samples that differ, 6 images of OpenJPEG and 16 of FFmpeg, have the causes
+above, or for OpenJPEG cleanup and refinement passes in different layers. Its
+program also gave one image with subsampled components another size, so that it
+could not be compared. FFmpeg also refused 82 images in which components of both
+kinds stand beside others of one kind, which Part 15 Table A.2 (page 36) does
+not rule out. The last row is no evidence for several sets: CAP says that there
+may be several, and where OpenJPEG read an image we did not look at whether
+there were.
+
+Of these images, 3232 have components that a greyscale or sRGB file can hold.
+They were wrapped as 1488 JP2 files and 1744 JPH files, of which 1267 and 1514
+have several layers. Either reader gave exactly the same samples for the file as
+for the raw codestream, or refused both. FFmpeg was told that the files are JPEG
+2000, since it does not recognise JPH by itself.
+
 ### What agreement shows
 
 - An OpenJPEG result checks the whole of a codestream but for the forms it
@@ -1213,9 +1362,10 @@ What a reader leaves out or takes otherwise, with the images concerned:
   with OpenJPEG the second one of HT code-blocks. It reads up to 16 bits.
 - None of them is known to act on what CAP says of the magnitude bound and of
   heterogeneous headers. Those fields are implemented from the text and
-  self-checked. So are PPT over several tile-parts of a tile, no guard bits at
-  all, image areas that end near 2^32 - 1, and components above 16 bits with
-  both kinds of code-block or a component transform over unlike levels.
+  self-checked. So are several HT sets in a code-block, PPT over several
+  tile-parts of a tile, no guard bits at all, image areas that end near
+  2^32 - 1, and components above 16 bits with both kinds of code-block or a
+  component transform over unlike levels.
 
 Agreement on quantised samples is an observation of these images and not a
 bound. At up to 13 bits OpenJPEG came within one level of our decoder, at 14 and
@@ -1327,7 +1477,7 @@ and one more place came back exactly from all four codestreams.
 | 10 | Quality layers of a target size for classic code-blocks (implemented) |
 | 11 | Quality layers of a target quality for classic code-blocks (implemented) |
 | 12 | Three guard bits for HT code-blocks, QCD with the steps that the component with the most levels needs, a wider black-box matrix, and time and memory beside the bounded profiles (implemented) |
+| 13 | Quality layers of every kind for HT code-blocks and for both kinds in one component (implemented) |
 
-Layers of HT code-blocks, region of interest and cinema profiles and Part 2 are
-separate work on top of these. The core crate's [file writer](file-writing.md)
-adds containers.
+Region of interest, cinema profiles and Part 2 are separate work on top of
+these. The core crate's [file writer](file-writing.md) adds containers.

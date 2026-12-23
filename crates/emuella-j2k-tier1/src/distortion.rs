@@ -135,6 +135,18 @@ pub fn code_block_pass_squared_errors(
     Ok(())
 }
 
+/// The squared error of one coefficient whose magnitude is known down to
+/// bit-plane `plane`, by the measure of [`code_block_pass_squared_errors`]:
+/// that of a zero if it is not significant there.
+pub fn coefficient_squared_error(index: u32, plane: u32, reversible: bool) -> u128 {
+    let position = position(index, reversible);
+    if index.checked_shr(plane).unwrap_or(0) == 0 {
+        squared(position)
+    } else {
+        squared(position.abs_diff(reconstruction(index, plane, reversible)))
+    }
+}
+
 fn squared(value: u64) -> u128 {
     u128::from(value) * u128::from(value)
 }
