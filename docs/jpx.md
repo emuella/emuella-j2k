@@ -172,13 +172,16 @@ meaning is in that text, which is not at hand:
   E.5 and E.6 (page 31, retrieval revision
   `58533a1f796911abd208df7cc5283a73e4d7160f`), names some values, and its notes
   say that these are a selection of those of ISO/IEC 23091-2. It has the white
-  point apart from the primaries, and leaves most transfer functions to further
-  texts.
+  point apart from the primaries, in Table E.4 on the same page, and leaves most
+  transfer functions to further texts.
 - **MatrixCoefficients and VideoFullRangeFlag.** No text at hand gives the
   meaning of any value.
 
 Without the last two, not even red, green and blue samples can be told from
-luminance and chrominance. The refusal names the four values. A layer that also
+luminance and chrominance. To render them, the definitions of all four, with
+their tables and equations, are needed from Rec. ITU-T H.273 | ISO/IEC 23091-2.
+ISO/IEC 15444-2 cites it without a date, so the edition in force applies (clause
+2, pages 19 and 20). The refusal names the four values. A layer that also
 has a specification that can be rendered is rendered by that one, and
 `read_jpx_codestream` gives the codestreams without their colour.
 
