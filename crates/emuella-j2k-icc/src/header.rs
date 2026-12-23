@@ -9,6 +9,18 @@ pub(crate) const LENGTH: usize = 128;
 /// The PCS illuminant and white point (ICC.1:2010 7.2.16 and Table 14).
 pub(crate) const D50: [f64; 3] = [0.9642, 1.0, 0.8249];
 
+/// Whether `value` rounds to [`D50`].
+///
+/// The text states the illuminant to four decimal places and not how to round
+/// it to an s15Fixed16Number, so any encoding that rounds to the stated values
+/// is accepted.
+pub(crate) fn is_d50(value: [f64; 3]) -> bool {
+    value
+        .iter()
+        .zip(D50)
+        .all(|(value, stated)| (value - stated).abs() <= 0.000_05)
+}
+
 /// A profile version (ICC.1:2010 7.2.4).
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Version {
@@ -152,15 +164,12 @@ impl Header {
             Some(3) => RenderingIntent::IccAbsoluteColorimetric,
             _ => return Err(malformed("the rendering intent is not one of Table 23")),
         };
-        // The text states the illuminant to four decimal places and not how
-        // to round it to an s15Fixed16Number, so any encoding that rounds to
-        // the stated values is accepted.
+        // A ColorSpace profile may set the fields that are not relevant to it
+        // to zero (7.2.1, NOTE 2, and 8.7), without a list of which they are.
+        // The PCS white point is D50 whatever this field holds.
         let illuminant = xyz_number_at(header, 68).unwrap_or_default();
-        if illuminant
-            .iter()
-            .zip(D50)
-            .any(|(value, stated)| (value - stated).abs() > 0.000_05)
-        {
+        let omitted = class == DeviceClass::ColourSpace && illuminant == [0.0; 3];
+        if !omitted && !is_d50(illuminant) {
             return Err(malformed("the PCS illuminant is not D50"));
         }
         if header[100..].iter().any(|byte| *byte != 0) {
