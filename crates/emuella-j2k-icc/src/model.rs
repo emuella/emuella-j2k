@@ -85,6 +85,17 @@ impl MatrixModel {
                 "the matrix model needs a profile of three-component data",
             ));
         }
+        // ICC.1:2001-04 6.3.1.2 (PDF page 29) offers the model for any
+        // three-component input, but 6.3.2.2 (PDF page 32) for RGB displays.
+        if header.is_version_2()
+            && header.class == DeviceClass::Display
+            && header.colour_space != ColourSpace::Rgb
+        {
+            return Err(unsupported(
+                UnsupportedFeature::Model,
+                "the matrix model needs RGB data in a version 2 display profile",
+            ));
+        }
         if header.pcs != Pcs::Xyz {
             return Err(unsupported(
                 UnsupportedFeature::Model,
