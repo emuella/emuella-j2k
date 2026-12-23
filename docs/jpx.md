@@ -357,8 +357,14 @@ the bytes of each codestream. These are checked too:
 - a `chck` box has a digest or signature of the length that its type has. One of
   a range of bytes is of whole boxes, from one that is beside it to the end of
   another there or of the file (M.11.17, pages 220 and 221). Offsets are those of
-  the finished file, so write it once with a range of 0 and 0, find the boxes, and
-  write it again. No digest is computed or compared, here or in reading.
+  the finished file, so write it twice, and find the boxes in the first. At the top
+  level, give the signature a range of 0 and 0 at first. In another box that range
+  is refused, since nothing beside the signature begins at 0. At first, put an
+  `xml ` box of the same length there, and add a `chck` box with a range of 0 and 0
+  as the last metadata of the top level. The Reader Requirements box, which says
+  that there is a signature, then has its final length, and the boxes beside the
+  signature are where they will be without the added one. No digest is computed or
+  compared, here or in reading.
 
 An error names the field of `JpxContents`, or the rule. `cref` and `dtbl` boxes
 are never written, nor pieces in other files, codestreams of another compression

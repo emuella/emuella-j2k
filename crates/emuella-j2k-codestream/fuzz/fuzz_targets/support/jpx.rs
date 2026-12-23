@@ -208,8 +208,9 @@ fn pictures(file: &JpxFile<'_>) {
             if let (Some(start), Some(earliest)) = (frame.start, earliest) {
                 assert!(start >= earliest, "a picture at {start}, before {earliest}");
             }
+            // The clock of the player stops at its end too.
             let end = frame.start.zip(frame.duration);
-            earliest = end.map(|(start, duration)| start + duration);
+            earliest = end.map(|(start, duration)| start.saturating_add(duration));
         }
     }
 }

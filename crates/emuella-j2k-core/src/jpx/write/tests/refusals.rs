@@ -704,7 +704,7 @@ fn metadata_where_it_cannot_be_is_refused() {
 fn a_signature_is_of_whole_boxes() {
     let stream = grey((1, 1), &[1]);
     // A signature in an Association box, and one that is in none.
-    let write = |ranges: [(u64, u64); 2]| {
+    let write_with = |kind: &[u8; 4], ranges: [(u64, u64); 2]| {
         let fields = |(from, length): (u64, u64)| {
             let range = [from.to_be_bytes(), length.to_be_bytes()].concat();
             [&[1, 1][..], &range, &[7; 20]].concat()
@@ -715,11 +715,12 @@ fn a_signature_is_of_whole_boxes() {
             asoc(Place::File),
             label(Place::File, "a").with_parent(0),
             metadata(Place::File, b"xml ", b"<a/>").with_parent(0),
-            metadata(Place::File, b"chck", &within).with_parent(0),
+            metadata(Place::File, kind, &within).with_parent(0),
             metadata(Place::File, b"chck", &beside),
         ];
         write_jpx(&contents)
     };
+    let write = |ranges| write_with(b"chck", ranges);
     let all = (0, 0);
     // From one of the boxes in the association up to the end of the file is
     // whole boxes too, wherever the box is.
@@ -741,6 +742,13 @@ fn a_signature_is_of_whole_boxes() {
     assert_eq!((at(association), at(first)), (&b"asoc"[..], &b"lbl "[..]));
     assert_eq!((at(end), at(end + 46)), (&b"chck"[..], &b"jp2c"[..]));
     let length = file.len() as u64;
+    // With an XML box in the place of the one in the association, the others
+    // are where they will be.
+    let draft = write_with(b"xml ", [all; 2]).unwrap();
+    let place = (end - 46) as usize;
+    assert_eq!(draft[place + 4..][..4], *b"xml ");
+    assert_eq!(draft[..place], file[..place]);
+    assert_eq!(draft.len(), file.len());
 
     let sound = [
         [(first, 9), (0, 12)],
