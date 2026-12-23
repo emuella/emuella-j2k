@@ -9,6 +9,8 @@
 //! Each component's [`GeneralEncodeQuantization`] chooses between the
 //! reversible 5-3 transform, which decodes to the samples given, and the
 //! irreversible 9-7 transform with step sizes the caller sets.
+//! [`encode_with_markers`] adds progression order changes, comments, and the
+//! markers that point to packets or gather their headers.
 //!
 //! `docs/general-encode.md` records the design, limits and staging. The
 //! bounded encoders elsewhere in this crate keep their own code and output.
@@ -33,6 +35,7 @@
 //! ```
 
 mod geometry;
+mod markers;
 mod packet;
 
 use alloc::vec::Vec;
@@ -51,7 +54,13 @@ use crate::transform::{
     forward_reversible_color_transform,
 };
 use geometry::{Band, Orientation, Rect, TileComponent, TileGrid};
+use markers::{Schedule, Schedules, Series, put_comments, put_progression_changes};
 use packet::{CodedBlock, PrecinctBand, write_packet_header};
+
+pub use markers::{
+    GeneralEncodeComment, GeneralEncodeMarkers, GeneralEncodePacketHeaders,
+    GeneralEncodeTileProgression, GeneralEncodeVolume, MAX_COMMENT_BYTES,
+};
 
 /// The most components a codestream may have (Table A.9, PDF page 42).
 pub const MAX_COMPONENTS: usize = 16_384;
@@ -401,7 +410,8 @@ pub enum GeneralEncodeError {
     MagnitudeOverflow { component: u16 },
     /// The image needs more of a counted resource than this encoder admits.
     /// `requested` is the whole image's count of tiles or tile-components, or
-    /// the count in the first tile or sub-band over the limit.
+    /// the count in the first tile, sub-band, tile-part, header or marker
+    /// segment over the limit.
     LimitExceeded {
         resource: &'static str,
         requested: u64,
@@ -472,7 +482,7 @@ impl From<Tier1Error> for GeneralEncodeError {
 /// Result of a general encoding step.
 pub type Result<T> = core::result::Result<T, GeneralEncodeError>;
 
-/// Encode an image as a raw Part 1 codestream.
+/// Encode an image as a raw Part 1 codestream, without optional markers.
 ///
 /// The output depends on the arguments alone. Working storage holds one
 /// component of one tile, or components 0 to 2 of it together under the
@@ -486,11 +496,34 @@ pub type Result<T> = core::result::Result<T, GeneralEncodeError>;
 /// declared precision and coefficients outside their bit-planes. Returns no
 /// partial codestream.
 pub fn encode(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> Result<Vec<u8>> {
+    encode_with_markers(image, options, &GeneralEncodeMarkers::default())
+}
+
+/// Encode an image as [`encode`] does, with the progression order changes and
+/// optional markers that `markers` names.
+///
+/// # Errors
+/// As [`encode`], and refuses markers outside [`GeneralEncodeMarkers`]'s
+/// documented ranges and volumes that leave out a packet, before allocating
+/// working storage. The room in TLM, PPM and PPT marker segments depends on
+/// the coded data, so a codestream that needs more is refused as
+/// [`GeneralEncodeError::LimitExceeded`] once that is known.
+pub fn encode_with_markers(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
+) -> Result<Vec<u8>> {
     check_options(options)?;
     let grid = check_grid(image, options)?;
-    check_components(image, options, &grid)?;
-    check_packets(image, options, &grid)?;
-    write_codestream(image, options, &grid)
+    markers.check(image.components.len(), grid.count())?;
+    check_components(image, options, markers, &grid)?;
+    let mut schedules = Schedules::new(
+        markers,
+        image.components.len(),
+        usize::from(options.decomposition_levels) + 1,
+    )?;
+    check_packets(image, options, &mut schedules, &grid)?;
+    write_codestream(image, options, markers, &mut schedules, &grid)
 }
 
 fn invalid(parameter: &'static str, message: &'static str) -> GeneralEncodeError {
@@ -629,8 +662,13 @@ fn numbered<'a>(
 fn check_components(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
     grid: &TileGrid,
 ) -> Result<()> {
+    let positional = markers
+        .progressions()
+        .chain([options.progression])
+        .any(|order| matches!(order, ProgressionOrder::Rpcl | ProgressionOrder::Pcrl));
     for (index, component) in numbered(image) {
         let refuse = |parameter, message| {
             Err(GeneralEncodeError::InvalidParameter {
@@ -646,11 +684,7 @@ fn check_components(
         if x == 0 || y == 0 {
             return refuse("separation", "sampling separations must be 1 to 255");
         }
-        if matches!(
-            options.progression,
-            ProgressionOrder::Rpcl | ProgressionOrder::Pcrl
-        ) && !(x.is_power_of_two() && y.is_power_of_two())
-        {
+        if positional && !(x.is_power_of_two() && y.is_power_of_two()) {
             // B.12.1.3 and B.12.1.4 (PDF page 97).
             return refuse(
                 "separation",
@@ -770,17 +804,20 @@ impl Packet {
     }
 }
 
-/// Check every tile's counts of code-blocks, packets and tile-parts.
+/// Check every tile's counts of code-blocks, packets and tile-parts, and that
+/// its schedule places every packet.
 fn check_packets(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
+    schedules: &mut Schedules<'_>,
     grid: &TileGrid,
 ) -> Result<()> {
-    for tile in grid.tiles() {
+    for (tile, index) in grid.tiles().zip(0_u16..) {
+        let schedule = schedules.tile(index)?;
         if options.tile_parts == GeneralEncodeTileParts::Single {
-            count_packets(image, options, tile)?;
+            count_packets(image, options, schedule, tile)?;
         } else {
-            let packets = plan_packets(image, options, tile)?;
+            let packets = plan_packets(image, options, schedule, tile)?;
             let count = tile_parts(options, &packets).count() as u64;
             check_limit("tile-parts", count, MAX_TILE_PARTS)?;
         }
@@ -788,20 +825,32 @@ fn check_packets(
     Ok(())
 }
 
-/// Count a tile's packets, checking that number and each sub-band's
-/// code-blocks. An empty resolution level has no packets (B.6, PDF page 86).
+/// Count a tile's packets, checking that number, each sub-band's code-blocks
+/// and that the schedule places every packet. An empty resolution level has no
+/// packets (B.6, PDF page 86).
 fn count_packets(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
+    schedule: Option<&Schedule>,
     tile: Rect,
 ) -> Result<u64> {
     // One precinct a sample can saturate the count, which is then over the
     // limit all the same.
     let mut count = 0_u64;
-    for component in image.components {
+    for (index, component) in numbered(image) {
         let geometry = tile_component(tile, options, component);
         for resolution in 0..=geometry.levels {
             let precincts = geometry.precincts(resolution);
+            if !precincts.is_empty()
+                && schedule.is_some_and(|schedule| schedule.volume(index, resolution).is_none())
+            {
+                // B.12.2 (PDF page 98).
+                return Err(GeneralEncodeError::InvalidParameter {
+                    parameter: "volumes",
+                    component: Some(index),
+                    message: "progression order volumes must cover every packet of a tile",
+                });
+            }
             count = count.saturating_add(precincts.width().saturating_mul(precincts.height()));
             for band in geometry.bands(resolution) {
                 check_limit(
@@ -816,13 +865,15 @@ fn count_packets(
     Ok(count)
 }
 
-/// List a tile's packets in progression order, checking the counts first.
+/// List a tile's packets in codestream order, volume by volume where there is
+/// a schedule, making the checks of [`count_packets`] first.
 fn plan_packets(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
+    schedule: Option<&Schedule>,
     tile: Rect,
 ) -> Result<Vec<Packet>> {
-    let count = count_packets(image, options, tile)?;
+    let count = count_packets(image, options, schedule, tile)?;
     let mut packets = Vec::new();
     reserve(&mut packets, to_usize(count)?)?;
     let mut first_block = 0_usize;
@@ -851,7 +902,12 @@ fn plan_packets(
             }
         }
     }
-    packets.sort_unstable_by_key(|packet| packet.order(options.progression));
+    packets.sort_unstable_by_key(|packet| {
+        let (volume, progression) = schedule
+            .and_then(|schedule| schedule.volume(packet.component, packet.resolution))
+            .unwrap_or((0, options.progression));
+        (volume, packet.order(progression))
+    });
     Ok(packets)
 }
 
@@ -1472,45 +1528,244 @@ const COD: u16 = 0xff52;
 const QCD: u16 = 0xff5c;
 const QCC: u16 = 0xff5d;
 const SOT: u16 = 0xff90;
+const SOP: u16 = 0xff91;
+const EPH: u16 = 0xff92;
 const SOD: u16 = 0xff93;
 const EOC: u16 = 0xffd9;
 
 fn write_codestream(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
+    schedules: &mut Schedules<'_>,
     grid: &TileGrid,
 ) -> Result<Vec<u8>> {
     let mut output = Vec::new();
-    write_main_header(&mut output, image, options, grid)?;
+    write_main_header(&mut output, image, options, markers, grid)?;
+    let main_header_end = output.len();
     let mut workspace = Workspace::default();
     let mut coded = CodedTile::default();
-    for (tile, index) in grid.tiles().zip(0_u16..) {
+    let mut index = PacketIndex::default();
+    for (tile, number) in grid.tiles().zip(0_u16..) {
         code_tile(image, options, grid, tile, &mut workspace, &mut coded)?;
-        let packets = plan_packets(image, options, tile)?;
-        let count = u8::try_from(tile_parts(options, &packets).count())
-            .map_err(|_| GeneralEncodeError::SizeOverflow)?;
-        reserve(&mut output, coded.data.len())?;
-        for (packets, part) in tile_parts(options, &packets).zip(0_u8..) {
-            let start = output.len();
-            reserve(&mut output, 14)?;
-            put_u16(&mut output, SOT);
-            put_u16(&mut output, 10);
-            put_u16(&mut output, index); // Isot
-            let length_field = output.len();
-            put_u32(&mut output, 0); // Psot, below
-            output.extend([part, count]); // TPsot and TNsot
-            put_u16(&mut output, SOD);
-            for packet in packets {
-                write_packet(&mut output, image, options, tile, packet, &coded)?;
-            }
-            // A.4.2 (PDF page 39): from the SOT marker to the end of the data.
-            let length = tile_part_length(output.len() - start)?;
-            output[length_field..length_field + 4].copy_from_slice(&length.to_be_bytes());
-        }
+        let packets = plan_packets(image, options, schedules.tile(number)?, tile)?;
+        let tile = Tile {
+            image,
+            options,
+            markers,
+            tile,
+            number,
+            coded: &coded,
+        };
+        tile.write(&packets, &mut index, &mut output)?;
     }
+    let mut pointers = Vec::new();
+    if markers.tile_part_lengths {
+        markers::put_tile_part_lengths(&mut pointers, &index.tile_parts)?;
+    }
+    index.main_headers.put_main_packet_headers(&mut pointers)?;
+    insert(&mut output, main_header_end, &pointers)?;
     reserve(&mut output, 2)?;
     put_u16(&mut output, EOC);
     Ok(output)
+}
+
+/// Insert `bytes` at `place`, moving what follows within the same storage.
+fn insert(output: &mut Vec<u8>, place: usize, bytes: &[u8]) -> Result<()> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let end = output.len();
+    reserve(output, bytes.len())?;
+    output.resize(end + bytes.len(), 0);
+    output.copy_within(place..end, place + bytes.len());
+    output[place..][..bytes.len()].copy_from_slice(bytes);
+    Ok(())
+}
+
+/// What the tile-parts written so far leave for headers to hold.
+#[derive(Default)]
+struct PacketIndex {
+    /// Tile and Psot of every tile-part, when TLM asks for them.
+    tile_parts: Vec<(u16, u32)>,
+    /// Packet headers for PPM.
+    main_headers: Series,
+    /// Packet headers, and lengths for PLT, of one tile-part.
+    headers: Series,
+    lengths: Series,
+}
+
+/// A coded tile, with what its tile-parts are written from.
+struct Tile<'a> {
+    image: &'a GeneralEncodeImage<'a>,
+    options: &'a GeneralEncodeOptions,
+    markers: &'a GeneralEncodeMarkers<'a>,
+    tile: Rect,
+    number: u16,
+    coded: &'a CodedTile,
+}
+
+impl Tile<'_> {
+    /// Write the tile-parts that divide `packets`.
+    fn write(
+        &self,
+        packets: &[Packet],
+        index: &mut PacketIndex,
+        output: &mut Vec<u8>,
+    ) -> Result<()> {
+        let markers = self.markers;
+        let count = u8::try_from(tile_parts(self.options, packets).count())
+            .map_err(|_| GeneralEncodeError::SizeOverflow)?;
+        reserve(output, self.coded.data.len())?;
+        let mut first_packet = 0_usize;
+        for (packets, part) in tile_parts(self.options, packets).zip(0_u8..) {
+            self.write_headers(packets, index)?;
+            let start = output.len();
+            reserve(output, 12)?;
+            put_u16(output, SOT);
+            put_u16(output, 10);
+            put_u16(output, self.number); // Isot
+            let length_field = output.len();
+            put_u32(output, 0); // Psot, below
+            output.extend([part, count]); // TPsot and TNsot
+            if part == 0 {
+                let volumes = markers.tile_volumes(self.number).unwrap_or_default();
+                put_progression_changes(output, volumes, self.image.components.len())?;
+            }
+            index.lengths.put_packet_lengths(output)?;
+            match markers.packet_headers {
+                GeneralEncodePacketHeaders::BitStream => {}
+                GeneralEncodePacketHeaders::MainHeader => {
+                    index.main_headers.push_tile_part(&index.headers)?;
+                }
+                GeneralEncodePacketHeaders::TilePartHeaders => {
+                    index.headers.put_tile_part_packet_headers(output)?;
+                }
+            }
+            reserve(output, 2)?;
+            put_u16(output, SOD);
+            for (packet, number) in packets.iter().zip(0..) {
+                // Packets count from 0 in the tile, modulo 2^16 (Table A.40,
+                // PDF page 61).
+                self.write_packet(
+                    output,
+                    packet,
+                    (first_packet + number) as u16,
+                    index.headers.item(number),
+                )?;
+            }
+            first_packet += packets.len();
+            // A.4.2 (PDF page 39): from the SOT marker to the end of the data.
+            let length = tile_part_length(output.len() - start)?;
+            output[length_field..length_field + 4].copy_from_slice(&length.to_be_bytes());
+            if markers.tile_part_lengths {
+                reserve(&mut index.tile_parts, 1)?;
+                index.tile_parts.push((self.number, length));
+            }
+        }
+        Ok(())
+    }
+
+    /// Write the headers of a tile-part's packets, and the packet lengths if
+    /// PLT asks for them, in place of whatever the index held of either.
+    fn write_headers(&self, packets: &[Packet], index: &mut PacketIndex) -> Result<()> {
+        index.headers.clear();
+        index.lengths.clear();
+        for packet in packets {
+            let bands = self.bands(packet)?;
+            let headers = &mut index.headers.bytes;
+            let start = headers.len();
+            // A code-block's share of the header is under 40 bytes: two
+            // tag-tree paths of at most 31 zeros and a one a node, amortised
+            // over the leaves, its passes and its length.
+            let blocks: usize = bands.iter().map(|band| band.blocks.len()).sum();
+            reserve(headers, 40 * blocks + 18)?;
+            write_packet_header(headers, &bands)?;
+            if self.markers.end_of_packet_header {
+                put_u16(headers, EPH);
+            }
+            let mut length = headers.len() - start;
+            index.headers.end_item()?;
+            if self.markers.packet_lengths {
+                if self.markers.packet_headers != GeneralEncodePacketHeaders::BitStream {
+                    // A.7.3 (PDF page 59).
+                    length = 0;
+                }
+                if self.markers.start_of_packet {
+                    length += 6;
+                }
+                length += included(&bands)
+                    .map(|block| block.length as usize)
+                    .sum::<usize>();
+                index.lengths.push_packet_length(length)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Write what the bit stream holds of one packet: the SOP marker segment,
+    /// the header and the code-blocks' bytes (A.8.1, B.9 and B.10).
+    fn write_packet(
+        &self,
+        output: &mut Vec<u8>,
+        packet: &Packet,
+        number: u16,
+        header: &[u8],
+    ) -> Result<()> {
+        let bands = self.bands(packet)?;
+        let body: usize = included(&bands).map(|block| block.length as usize).sum();
+        reserve(output, 6 + header.len() + body)?;
+        if self.markers.start_of_packet {
+            put_u16(output, SOP);
+            put_u16(output, 4);
+            put_u16(output, number);
+        }
+        if self.markers.packet_headers == GeneralEncodePacketHeaders::BitStream {
+            output.extend_from_slice(header);
+        }
+        for block in included(&bands) {
+            output.extend_from_slice(&self.coded.data[block.offset..][..block.length as usize]);
+        }
+        Ok(())
+    }
+
+    /// The code-blocks of a packet, by sub-band.
+    fn bands(&self, packet: &Packet) -> Result<[PrecinctBand<'_>; 3]> {
+        let component = &self.image.components[usize::from(packet.component)];
+        let geometry = tile_component(self.tile, self.options, component);
+        let mut next = packet.first_block;
+        let mut bands = core::array::from_fn(|_| PrecinctBand {
+            columns: 0,
+            blocks: &[],
+        });
+        for (slot, band) in bands.iter_mut().zip(geometry.bands(packet.resolution)) {
+            let cells = geometry
+                .code_blocks(packet.resolution, packet.precinct, &band)
+                .cells;
+            let columns = to_usize(cells.width())?;
+            let end = next + columns * to_usize(cells.height())?;
+            *slot =
+                PrecinctBand {
+                    columns,
+                    blocks: self.coded.blocks.get(next..end).ok_or(
+                        GeneralEncodeError::Internal {
+                            message: "a packet names code-blocks that were not coded",
+                        },
+                    )?,
+                };
+            next = end;
+        }
+        Ok(bands)
+    }
+}
+
+/// The code-blocks of a packet that have data in it.
+fn included<'a>(bands: &[PrecinctBand<'a>; 3]) -> impl Iterator<Item = &'a CodedBlock> {
+    bands
+        .each_ref()
+        .into_iter()
+        .flat_map(|band| band.blocks)
+        .filter(|block| block.passes > 0)
 }
 
 /// Psot, whose 32 bits limit a tile-part to 2^32 - 1 bytes.
@@ -1526,12 +1781,14 @@ fn put_u32(output: &mut Vec<u8>, value: u32) {
     output.extend(value.to_be_bytes());
 }
 
-/// Write SOC, SIZ (A.5.1), COD (A.6.1), QCD (A.6.4) and, for each component
-/// that differs from component 0, QCC (A.6.5).
+/// Write SOC, SIZ (A.5.1), COD (A.6.1), QCD (A.6.4), for each component that
+/// differs from component 0 QCC (A.6.5), and any POC and COM. TLM and PPM
+/// follow once the tile-parts are written.
 fn write_main_header(
     output: &mut Vec<u8>,
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
     grid: &TileGrid,
 ) -> Result<()> {
     let components = image.components.len();
@@ -1583,14 +1840,12 @@ fn write_main_header(
         options.precincts()
     };
     put_u16(output, 12 + precincts.len() as u16);
-    output.push(u8::from(!precincts.is_empty())); // Scod: no SOP or EPH
-    output.push(match options.progression {
-        ProgressionOrder::Lrcp => 0,
-        ProgressionOrder::Rlcp => 1,
-        ProgressionOrder::Rpcl => 2,
-        ProgressionOrder::Pcrl => 3,
-        ProgressionOrder::Cprl => 4,
-    });
+    output.push(
+        u8::from(!precincts.is_empty())
+            | u8::from(markers.start_of_packet) << 1
+            | u8::from(markers.end_of_packet_header) << 2,
+    );
+    output.push(progression_code(options.progression));
     put_u16(output, 1); // layers
     output.extend([
         u8::from(options.component_transform),
@@ -1624,7 +1879,19 @@ fn write_main_header(
         }
         put_quantization(output, levels, &quantization);
     }
-    Ok(())
+    put_progression_changes(output, markers.progression_volumes, components)?;
+    put_comments(output, markers.comments)
+}
+
+/// The progression orders of Table A.16 (PDF page 48).
+fn progression_code(progression: ProgressionOrder) -> u8 {
+    match progression {
+        ProgressionOrder::Lrcp => 0,
+        ProgressionOrder::Rlcp => 1,
+        ProgressionOrder::Rpcl => 2,
+        ProgressionOrder::Pcrl => 3,
+        ProgressionOrder::Cprl => 4,
+    }
 }
 
 /// Write Sqcd and SPqcd (Tables A.28 to A.30, PDF page 53).
@@ -1648,52 +1915,6 @@ fn put_quantization(output: &mut Vec<u8>, levels: u8, quantization: &Quantizatio
             output.extend(steps.every(levels).flat_map(packed));
         }
     }
-}
-
-/// Write one packet: its header and its code-blocks' bytes (B.9 and B.10).
-fn write_packet(
-    output: &mut Vec<u8>,
-    image: &GeneralEncodeImage<'_>,
-    options: &GeneralEncodeOptions,
-    tile: Rect,
-    packet: &Packet,
-    coded: &CodedTile,
-) -> Result<()> {
-    let component = &image.components[usize::from(packet.component)];
-    let geometry = tile_component(tile, options, component);
-    let mut next = packet.first_block;
-    let mut bands: [PrecinctBand<'_>; 3] = core::array::from_fn(|_| PrecinctBand {
-        columns: 0,
-        blocks: &[],
-    });
-    for (slot, band) in bands.iter_mut().zip(geometry.bands(packet.resolution)) {
-        let cells = geometry
-            .code_blocks(packet.resolution, packet.precinct, &band)
-            .cells;
-        let columns = to_usize(cells.width())?;
-        let end = next + columns * to_usize(cells.height())?;
-        *slot = PrecinctBand {
-            columns,
-            blocks: coded
-                .blocks
-                .get(next..end)
-                .ok_or(GeneralEncodeError::Internal {
-                    message: "a packet names code-blocks that were not coded",
-                })?,
-        };
-        next = end;
-    }
-    let blocks = &coded.blocks[packet.first_block..next];
-    let body: usize = blocks.iter().map(|block| block.length as usize).sum();
-    // A code-block's share of the header is under 40 bytes: two tag-tree
-    // paths of at most 31 zeros and a one a node, amortised over the leaves,
-    // its passes and its length.
-    reserve(output, body + 40 * blocks.len() + 16)?;
-    write_packet_header(output, &bands)?;
-    for block in blocks.iter().filter(|block| block.passes > 0) {
-        output.extend_from_slice(&coded.data[block.offset..][..block.length as usize]);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -1,0 +1,654 @@
+//! Progression order changes, comments, and the marker segments that point to
+//! or carry packets: POC, COM, TLM, PLT, PPM, PPT, SOP and EPH (A.6.6 to A.9,
+//! PDF pages 54 to 63).
+
+use alloc::vec::Vec;
+
+use super::{
+    GeneralEncodeError, MAX_COMPONENTS, Result, check_limit, invalid, progression_code, put_u16,
+    put_u32, reserve,
+};
+use crate::ProgressionOrder;
+
+const POC: u16 = 0xff5f;
+const COM: u16 = 0xff64;
+const TLM: u16 = 0xff55;
+const PLT: u16 = 0xff58;
+const PPM: u16 = 0xff60;
+const PPT: u16 = 0xff61;
+
+/// The most resolution levels a tile-component has, and so the last end a
+/// volume may name (Table A.32, PDF page 55).
+const MAX_RESOLUTIONS: u8 = 33;
+/// The most bytes in one comment, whose segment length counts four more
+/// (Table A.43, PDF page 63).
+pub const MAX_COMMENT_BYTES: usize = 65_531;
+/// The most marker segments in one series, whose index is a byte.
+const MAX_SERIES: u64 = 256;
+
+/// One progression order volume (B.12.2, PDF page 98): the packets of a range
+/// of resolution levels and a range of components, in one progression, less
+/// those that an earlier volume has already placed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GeneralEncodeVolume {
+    /// First resolution level, 0 to 32.
+    pub first_resolution: u8,
+    /// End of the resolution levels, exclusive, up to 33. It may lie past the
+    /// last level that the image has.
+    pub end_resolution: u8,
+    /// First component, which the image must have.
+    pub first_component: u16,
+    /// End of the components, exclusive, up to 16384. It may lie past the
+    /// last component, and is then written as the number of components.
+    pub end_component: u16,
+    /// Packet order within the volume.
+    pub progression: ProgressionOrder,
+}
+
+impl GeneralEncodeVolume {
+    /// Describe a volume of every resolution level and component.
+    #[must_use]
+    pub const fn new(progression: ProgressionOrder) -> Self {
+        Self {
+            first_resolution: 0,
+            end_resolution: MAX_RESOLUTIONS,
+            first_component: 0,
+            end_component: MAX_COMPONENTS as u16,
+            progression,
+        }
+    }
+
+    /// Returns this volume limited to resolution levels `first` to before
+    /// `end`.
+    #[must_use]
+    pub const fn with_resolutions(mut self, first: u8, end: u8) -> Self {
+        self.first_resolution = first;
+        self.end_resolution = end;
+        self
+    }
+
+    /// Returns this volume limited to components `first` to before `end`.
+    #[must_use]
+    pub const fn with_components(mut self, first: u16, end: u16) -> Self {
+        self.first_component = first;
+        self.end_component = end;
+        self
+    }
+}
+
+/// The progression order volumes of one tile, in place of the image's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GeneralEncodeTileProgression<'a> {
+    /// Tile index, in raster order from zero.
+    pub tile: u16,
+    /// The volumes, in codestream order: one or more.
+    pub volumes: &'a [GeneralEncodeVolume],
+}
+
+impl<'a> GeneralEncodeTileProgression<'a> {
+    /// Describe the progression order volumes of `tile`.
+    #[must_use]
+    pub const fn new(tile: u16, volumes: &'a [GeneralEncodeVolume]) -> Self {
+        Self { tile, volumes }
+    }
+}
+
+/// One comment, of 1 to [`MAX_COMMENT_BYTES`] bytes (A.9.2, PDF page 62).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GeneralEncodeComment<'a> {
+    /// Binary data.
+    Binary(&'a [u8]),
+    /// ISO/IEC 8859-15 text. The bytes are written as they are, so text with
+    /// characters outside ASCII must already be in that encoding.
+    Latin(&'a [u8]),
+}
+
+/// Where the packet headers go. All of an image's go to one place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GeneralEncodePacketHeaders {
+    /// In the bit stream, each before its packet's data.
+    #[default]
+    BitStream,
+    /// Together in the main header, in PPM marker segments (A.7.4, PDF page
+    /// 59). They hold under 16 MiB.
+    MainHeader,
+    /// In the header of the tile-part that holds the packets, in PPT marker
+    /// segments (A.7.5, PDF page 60). They hold under 16 MiB a tile-part.
+    TilePartHeaders,
+}
+
+/// The optional markers of a codestream, and the progression order changes
+/// that take a marker segment to describe. The default writes none of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GeneralEncodeMarkers<'a> {
+    /// Progression order volumes for every tile, in codestream order, or none
+    /// to keep the progression of the options throughout. Together the
+    /// volumes must cover every packet. A POC marker segment in the main
+    /// header describes them, and overrides the progression of the options.
+    pub progression_volumes: &'a [GeneralEncodeVolume],
+    /// Tiles with progression order volumes of their own, in ascending tile
+    /// order. A POC marker segment in the tile's first tile-part header
+    /// describes them.
+    pub tile_progressions: &'a [GeneralEncodeTileProgression<'a>],
+    /// Start each packet's data in the bit stream with an SOP marker segment.
+    pub start_of_packet: bool,
+    /// End each packet header, wherever it goes, with an EPH marker.
+    pub end_of_packet_header: bool,
+    /// List every tile-part's length in the main header, in TLM marker
+    /// segments.
+    pub tile_part_lengths: bool,
+    /// List every packet's length in its tile-part's header, in PLT marker
+    /// segments. The lengths are of what the bit stream holds: any SOP marker
+    /// segment and the packet's data, with the packet header if it is there.
+    pub packet_lengths: bool,
+    /// Where the packet headers go.
+    pub packet_headers: GeneralEncodePacketHeaders,
+    /// Comments for the main header, in order.
+    pub comments: &'a [GeneralEncodeComment<'a>],
+}
+
+impl<'a> GeneralEncodeMarkers<'a> {
+    /// Returns these markers with `progression_volumes` replaced.
+    #[must_use]
+    pub const fn with_progression_volumes(mut self, volumes: &'a [GeneralEncodeVolume]) -> Self {
+        self.progression_volumes = volumes;
+        self
+    }
+
+    /// Returns these markers with `tile_progressions` replaced.
+    #[must_use]
+    pub const fn with_tile_progressions(
+        mut self,
+        progressions: &'a [GeneralEncodeTileProgression<'a>],
+    ) -> Self {
+        self.tile_progressions = progressions;
+        self
+    }
+
+    /// Returns these markers with `start_of_packet` replaced.
+    #[must_use]
+    pub const fn with_start_of_packet(mut self, start_of_packet: bool) -> Self {
+        self.start_of_packet = start_of_packet;
+        self
+    }
+
+    /// Returns these markers with `end_of_packet_header` replaced.
+    #[must_use]
+    pub const fn with_end_of_packet_header(mut self, end_of_packet_header: bool) -> Self {
+        self.end_of_packet_header = end_of_packet_header;
+        self
+    }
+
+    /// Returns these markers with `tile_part_lengths` replaced.
+    #[must_use]
+    pub const fn with_tile_part_lengths(mut self, tile_part_lengths: bool) -> Self {
+        self.tile_part_lengths = tile_part_lengths;
+        self
+    }
+
+    /// Returns these markers with `packet_lengths` replaced.
+    #[must_use]
+    pub const fn with_packet_lengths(mut self, packet_lengths: bool) -> Self {
+        self.packet_lengths = packet_lengths;
+        self
+    }
+
+    /// Returns these markers with `packet_headers` replaced.
+    #[must_use]
+    pub const fn with_packet_headers(mut self, packet_headers: GeneralEncodePacketHeaders) -> Self {
+        self.packet_headers = packet_headers;
+        self
+    }
+
+    /// Returns these markers with `comments` replaced.
+    #[must_use]
+    pub const fn with_comments(mut self, comments: &'a [GeneralEncodeComment<'a>]) -> Self {
+        self.comments = comments;
+        self
+    }
+
+    /// The volumes that the tile has for itself. The tiles must have passed
+    /// [`check`](Self::check).
+    pub(super) fn tile_volumes(&self, tile: u16) -> Option<&'a [GeneralEncodeVolume]> {
+        self.tile_progressions
+            .binary_search_by_key(&tile, |progression| progression.tile)
+            .ok()
+            .map(|place| self.tile_progressions[place].volumes)
+    }
+
+    /// Every progression that the marker segments name.
+    pub(super) fn progressions(&self) -> impl Iterator<Item = ProgressionOrder> {
+        self.tile_progressions
+            .iter()
+            .map(|tile| tile.volumes)
+            .chain([self.progression_volumes])
+            .flatten()
+            .map(|volume| volume.progression)
+    }
+
+    /// Check everything but whether the volumes cover the packets.
+    pub(super) fn check(&self, components: usize, tiles: u64) -> Result<()> {
+        check_volumes(self.progression_volumes, components)?;
+        for progression in self.tile_progressions {
+            if progression.volumes.is_empty() {
+                return Err(invalid(
+                    "tile_progressions",
+                    "a tile's own progression needs a volume",
+                ));
+            }
+            check_volumes(progression.volumes, components)?;
+        }
+        if !self
+            .tile_progressions
+            .is_sorted_by(|last, next| last.tile < next.tile)
+        {
+            return Err(invalid(
+                "tile_progressions",
+                "tiles must be in ascending order, each once",
+            ));
+        }
+        if self
+            .tile_progressions
+            .last()
+            .is_some_and(|last| u64::from(last.tile) >= tiles)
+        {
+            return Err(invalid("tile_progressions", "the image has no such tile"));
+        }
+        if self.comments.iter().any(|comment| {
+            let (_, bytes) = comment.parts();
+            !(1..=MAX_COMMENT_BYTES).contains(&bytes.len())
+        }) {
+            return Err(invalid("comments", "a comment has 1 to 65531 bytes"));
+        }
+        Ok(())
+    }
+}
+
+/// The ranges of Table A.32 (PDF page 55), and the most volumes whose POC
+/// marker segment has a length.
+fn check_volumes(volumes: &[GeneralEncodeVolume], components: usize) -> Result<()> {
+    check_limit(
+        "progression order volumes in a header",
+        volumes.len() as u64,
+        (u16::MAX as usize - 2).div_euclid(volume_bytes(components)) as u64,
+    )?;
+    for volume in volumes {
+        if volume.first_resolution >= volume.end_resolution
+            || volume.end_resolution > MAX_RESOLUTIONS
+        {
+            return Err(invalid(
+                "volume",
+                "resolution levels must run from 0 to at most 33, and not be empty",
+            ));
+        }
+        if volume.first_component >= volume.end_component
+            || usize::from(volume.end_component) > MAX_COMPONENTS
+            || usize::from(volume.first_component) >= components
+        {
+            return Err(invalid(
+                "volume",
+                "components must start with one of the image's, end by 16384, and not be empty",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The bytes that describe one volume (equation A-6, PDF page 55).
+fn volume_bytes(components: usize) -> usize {
+    if components < 257 { 7 } else { 9 }
+}
+
+impl<'a> GeneralEncodeComment<'a> {
+    /// The registration value of Table A.44 (PDF page 63), and the bytes.
+    fn parts(&self) -> (u16, &'a [u8]) {
+        match self {
+            Self::Binary(bytes) => (0, bytes),
+            Self::Latin(bytes) => (1, bytes),
+        }
+    }
+}
+
+/// Which volume places the packets of each component and resolution level.
+/// With one quality layer that is the first volume to cover them.
+#[derive(Debug, Clone)]
+pub(super) struct Schedule {
+    progressions: Vec<ProgressionOrder>,
+    components: usize,
+    /// Volume number by resolution level, then component.
+    volumes: Vec<u16>,
+}
+
+const NO_VOLUME: u16 = u16::MAX;
+
+/// The schedule of each tile: its own, or else the image's, if any.
+pub(super) struct Schedules<'a> {
+    markers: &'a GeneralEncodeMarkers<'a>,
+    components: usize,
+    resolutions: usize,
+    image: Option<Schedule>,
+    tile: Option<Schedule>,
+}
+
+impl<'a> Schedules<'a> {
+    pub(super) fn new(
+        markers: &'a GeneralEncodeMarkers<'a>,
+        components: usize,
+        resolutions: usize,
+    ) -> Result<Self> {
+        let volumes = markers.progression_volumes;
+        Ok(Self {
+            markers,
+            components,
+            resolutions,
+            image: (!volumes.is_empty())
+                .then(|| Schedule::new(volumes, components, resolutions))
+                .transpose()?,
+            tile: None,
+        })
+    }
+
+    /// The schedule of a tile, unless its packets keep the progression of the
+    /// options.
+    pub(super) fn tile(&mut self, tile: u16) -> Result<Option<&Schedule>> {
+        self.tile = self
+            .markers
+            .tile_volumes(tile)
+            .map(|volumes| Schedule::new(volumes, self.components, self.resolutions))
+            .transpose()?;
+        Ok(self.tile.as_ref().or(self.image.as_ref()))
+    }
+}
+
+impl Schedule {
+    /// The schedule of checked volumes, over `resolutions` resolution levels.
+    pub(super) fn new(
+        volumes: &[GeneralEncodeVolume],
+        components: usize,
+        resolutions: usize,
+    ) -> Result<Self> {
+        let mut schedule = Self {
+            progressions: Vec::new(),
+            components,
+            volumes: Vec::new(),
+        };
+        reserve(&mut schedule.progressions, volumes.len())?;
+        schedule
+            .progressions
+            .extend(volumes.iter().map(|volume| volume.progression));
+        reserve(&mut schedule.volumes, components * resolutions)?;
+        schedule.volumes.resize(components * resolutions, NO_VOLUME);
+        // `next[c]` leads to the first component from `c` on that no volume
+        // has yet, so that volumes that overlap cost nothing where they do.
+        let mut next = Vec::new();
+        reserve(&mut next, components + 1)?;
+        for (resolution, row) in schedule.volumes.chunks_mut(components).enumerate() {
+            next.clear();
+            next.extend(0..=components);
+            for (volume, number) in volumes.iter().zip(0_u16..) {
+                let levels = volume.first_resolution.into()..volume.end_resolution.into();
+                if !levels.contains(&resolution) {
+                    continue;
+                }
+                let end = components.min(volume.end_component.into());
+                let mut component = first_free(&mut next, volume.first_component.into());
+                while component < end {
+                    row[component] = number;
+                    next[component] = component + 1;
+                    component = first_free(&mut next, component + 1);
+                }
+            }
+        }
+        Ok(schedule)
+    }
+
+    /// The number of the volume that places a component's packets of one
+    /// resolution level, and its progression, if one does.
+    pub(super) fn volume(&self, component: u16, resolution: u8) -> Option<(u16, ProgressionOrder)> {
+        let place = usize::from(resolution) * self.components + usize::from(component);
+        let number = *self.volumes.get(place)?;
+        let progression = self.progressions.get(usize::from(number))?;
+        Some((number, *progression))
+    }
+}
+
+/// Follow `next` to a component that leads to itself, halving the path.
+fn first_free(next: &mut [usize], mut component: usize) -> usize {
+    while next[component] != component {
+        next[component] = next[next[component]];
+        component = next[component];
+    }
+    component
+}
+
+/// Write a POC marker segment (A.6.6) of checked volumes, unless there are
+/// none.
+pub(super) fn put_progression_changes(
+    output: &mut Vec<u8>,
+    volumes: &[GeneralEncodeVolume],
+    components: usize,
+) -> Result<()> {
+    if volumes.is_empty() {
+        return Ok(());
+    }
+    let length = 2 + volumes.len() * volume_bytes(components);
+    reserve(output, 2 + length)?;
+    put_u16(output, POC);
+    put_u16(output, segment_length(length)?);
+    let put_component = |output: &mut Vec<u8>, component: u16| {
+        if components < 257 {
+            // The one end that does not fit, 256, is written as 0.
+            output.push(component as u8);
+        } else {
+            put_u16(output, component);
+        }
+    };
+    for volume in volumes {
+        output.push(volume.first_resolution);
+        put_component(output, volume.first_component);
+        put_u16(output, 1); // layers
+        output.push(volume.end_resolution);
+        // An end past the last component says no more than the number of them.
+        put_component(output, volume.end_component.min(components as u16));
+        output.push(progression_code(volume.progression));
+    }
+    Ok(())
+}
+
+/// Write a COM marker segment (A.9.2) for each checked comment.
+pub(super) fn put_comments(
+    output: &mut Vec<u8>,
+    comments: &[GeneralEncodeComment<'_>],
+) -> Result<()> {
+    for comment in comments {
+        let (registration, bytes) = comment.parts();
+        reserve(output, 6 + bytes.len())?;
+        put_u16(output, COM);
+        put_u16(output, segment_length(4 + bytes.len())?);
+        put_u16(output, registration);
+        output.extend_from_slice(bytes);
+    }
+    Ok(())
+}
+
+fn segment_length(length: usize) -> Result<u16> {
+    u16::try_from(length).map_err(|_| GeneralEncodeError::SizeOverflow)
+}
+
+/// Items that a series of marker segments carries, none of them divided
+/// between two segments.
+#[derive(Default)]
+pub(super) struct Series {
+    pub(super) bytes: Vec<u8>,
+    /// Where each item ends in `bytes`.
+    pub(super) ends: Vec<usize>,
+}
+
+impl Series {
+    pub(super) fn clear(&mut self) {
+        self.bytes.clear();
+        self.ends.clear();
+    }
+
+    /// An item by number, or nothing past the last.
+    pub(super) fn item(&self, number: usize) -> &[u8] {
+        let start = number
+            .checked_sub(1)
+            .map_or(Some(0), |last| self.ends.get(last).copied());
+        start
+            .zip(self.ends.get(number).copied())
+            .map_or(&[], |(start, end)| &self.bytes[start..end])
+    }
+
+    /// Append an item.
+    fn push(&mut self, item: &[u8]) -> Result<()> {
+        reserve(&mut self.bytes, item.len())?;
+        self.bytes.extend_from_slice(item);
+        self.end_item()
+    }
+
+    /// Make an item of the bytes since the last one.
+    pub(super) fn end_item(&mut self) -> Result<()> {
+        reserve(&mut self.ends, 1)?;
+        self.ends.push(self.bytes.len());
+        Ok(())
+    }
+
+    /// Append the packet headers of one tile-part to a PPM series. A segment
+    /// must end with a whole packet header, so Nppm goes with the first
+    /// (A.7.4, PDF page 59).
+    pub(super) fn push_tile_part(&mut self, headers: &Self) -> Result<()> {
+        let length =
+            u32::try_from(headers.bytes.len()).map_err(|_| GeneralEncodeError::SizeOverflow)?;
+        let start = self.bytes.len() + 4;
+        reserve(&mut self.bytes, 4 + headers.bytes.len())?;
+        put_u32(&mut self.bytes, length);
+        if headers.ends.is_empty() {
+            return self.end_item();
+        }
+        self.bytes.extend_from_slice(&headers.bytes);
+        reserve(&mut self.ends, headers.ends.len())?;
+        self.ends.extend(headers.ends.iter().map(|end| start + end));
+        Ok(())
+    }
+
+    /// Append a packet length: seven bits a byte from the most significant,
+    /// with the top bit set in all bytes but the last (Table A.36, PDF page
+    /// 58).
+    pub(super) fn push_packet_length(&mut self, length: usize) -> Result<()> {
+        let mut bytes = [0; usize::BITS.div_ceil(7) as usize];
+        let mut first = bytes.len() - 1;
+        let mut rest = length;
+        bytes[first] = (rest & 0x7f) as u8;
+        while rest > 0x7f {
+            rest >>= 7;
+            first -= 1;
+            bytes[first] = 0x80 | (rest & 0x7f) as u8;
+        }
+        self.push(&bytes[first..])
+    }
+
+    /// Write the items as numbered segments of `marker`, as few as hold them
+    /// in order. Every segment repeats `style` after its number.
+    fn put(
+        &self,
+        output: &mut Vec<u8>,
+        (marker, resource): (u16, &'static str),
+        style: &[u8],
+    ) -> Result<()> {
+        let overhead = 3 + style.len();
+        let bounds = segment_bounds(&self.ends, usize::from(u16::MAX) - overhead)?;
+        check_limit(resource, bounds.len() as u64, MAX_SERIES)?;
+        reserve(output, self.bytes.len() + (2 + overhead) * bounds.len())?;
+        let mut start = 0;
+        for (end, index) in bounds.into_iter().zip(0_u8..=u8::MAX) {
+            put_u16(output, marker);
+            put_u16(output, segment_length(overhead + end - start)?);
+            output.push(index);
+            output.extend_from_slice(style);
+            output.extend_from_slice(&self.bytes[start..end]);
+            start = end;
+        }
+        Ok(())
+    }
+
+    /// Write packet lengths as PLT marker segments (A.7.3).
+    pub(super) fn put_packet_lengths(&self, output: &mut Vec<u8>) -> Result<()> {
+        self.put(output, (PLT, "PLT marker segments in a tile-part"), &[])
+    }
+
+    /// Write packet headers as PPT marker segments (A.7.5).
+    pub(super) fn put_tile_part_packet_headers(&self, output: &mut Vec<u8>) -> Result<()> {
+        self.put(output, (PPT, "PPT marker segments in a tile-part"), &[])
+    }
+
+    /// Write packet headers as PPM marker segments (A.7.4).
+    pub(super) fn put_main_packet_headers(&self, output: &mut Vec<u8>) -> Result<()> {
+        self.put(output, (PPM, "PPM marker segments"), &[])
+    }
+}
+
+/// Where each segment ends when as many of the items ending at `ends` as fit
+/// `capacity` bytes go in each.
+fn segment_bounds(ends: &[usize], capacity: usize) -> Result<Vec<usize>> {
+    let mut bounds = Vec::new();
+    let (mut start, mut last) = (0, 0);
+    for &end in ends {
+        if end - start > capacity {
+            reserve(&mut bounds, 1)?;
+            bounds.push(last);
+            start = last;
+            check_limit(
+                "bytes for one packet header in a marker segment",
+                (end - start) as u64,
+                capacity as u64,
+            )?;
+        }
+        last = end;
+    }
+    if last > start {
+        reserve(&mut bounds, 1)?;
+        bounds.push(last);
+    }
+    Ok(bounds)
+}
+
+/// Write the tile index and length of every tile-part, in codestream order,
+/// as TLM marker segments (A.7.1) in the smallest fields that hold them.
+pub(super) fn put_tile_part_lengths(output: &mut Vec<u8>, tile_parts: &[(u16, u32)]) -> Result<()> {
+    let tiles = tile_parts.last().map_or(0, |last| usize::from(last.0) + 1);
+    // Tiles are in index order here, so one tile-part each needs no index.
+    // An index of 255 is left to the wider field (Table A.33, PDF page 57).
+    let index_bytes = match tiles {
+        _ if tiles == tile_parts.len() => 0,
+        ..=255 => 1,
+        _ => 2,
+    };
+    let wide = tile_parts
+        .iter()
+        .any(|(_, length)| *length > u16::MAX.into());
+    let length_bytes = if wide { 4 } else { 2 };
+    let mut series = Series::default();
+    for (tile, length) in tile_parts {
+        let (tile, length) = (tile.to_be_bytes(), length.to_be_bytes());
+        reserve(&mut series.bytes, 6)?;
+        series
+            .bytes
+            .extend_from_slice(&tile[tile.len() - index_bytes..]);
+        series
+            .bytes
+            .extend_from_slice(&length[length.len() - length_bytes..]);
+        series.end_item()?;
+    }
+    // Table A.34 (PDF page 57).
+    let style = (index_bytes as u8) << 4 | u8::from(wide) << 6;
+    series.put(output, (TLM, "TLM marker segments"), &[style])
+}
+
+#[cfg(test)]
+mod tests;
