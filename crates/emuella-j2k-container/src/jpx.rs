@@ -208,6 +208,10 @@ pub enum JpxRule {
     /// Compositing Layer Header or Association box. This is of one in a Colour
     /// Group or Composition box.
     CrossReferencePlace,
+    /// M.11.21 (page 223): in a Compositing Layer Extensions box, nothing is
+    /// between the Codestream Header boxes and the last compositing group but
+    /// the boxes of the groups. This is of metadata there.
+    ExtensionMetadataPlace,
 }
 
 impl JpxRule {
@@ -220,6 +224,7 @@ impl JpxRule {
             Self::BaselineFragmentOrder => "M.9.2.5",
             Self::BaselineHeaderPosition => "M.9.2.7",
             Self::CrossReferencePlace => "M.11.4",
+            Self::ExtensionMetadataPlace => "M.11.21",
         }
     }
 }
@@ -242,6 +247,9 @@ impl fmt::Display for JpxRule {
                 "the JP2 Header box is too late in the file for a JPX baseline file"
             }
             Self::CrossReferencePlace => "a Cross-Reference box is in a Colour Group box",
+            Self::ExtensionMetadataPlace => {
+                "metadata is before or among the groups of a Compositing Layer Extensions box"
+            }
         })
     }
 }

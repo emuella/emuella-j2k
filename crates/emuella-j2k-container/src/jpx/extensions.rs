@@ -10,7 +10,7 @@ use super::boxes_in_file::{Item, Reader};
 use super::composition::instruction_set;
 use super::{
     CODESTREAM_HEADER, FREE, INSTRUCTION_SET, JpxCodestreamHeader, JpxEntity, JpxFile,
-    JpxInstructionSet, JpxLayerHeader, JpxMetadata, JpxMetadataPlace, LAYER_EXTENSIONS,
+    JpxInstructionSet, JpxLayerHeader, JpxMetadata, JpxMetadataPlace, JpxRule, LAYER_EXTENSIONS,
     LAYER_EXTENSIONS_INFO, LAYER_HEADER, Result, codestream_header, layer_header, metadata,
 };
 use crate::ContainerError;
@@ -274,7 +274,11 @@ pub(super) fn extension<'a>(
     let mut layer_headers = Vec::new();
     let mut groups: Vec<JpxCompositingGroup<'a>> = Vec::new();
     let mut others = false;
+    let mut first_metadata = None;
     for child in children {
+        if let (LAYER_HEADER | INSTRUCTION_SET, Some(offset)) = (child.kind(), first_metadata) {
+            reader.depart(JpxRule::ExtensionMetadataPlace, offset);
+        }
         match child.kind() {
             FREE => continue,
             CODESTREAM_HEADER if others => {
@@ -306,10 +310,13 @@ pub(super) fn extension<'a>(
                 };
                 group.instruction_sets.push(instruction_set(child)?);
             }
-            _ => reader.resolved(child, |reader, child| {
-                let place = JpxMetadataPlace::LayerExtension(extension);
-                metadata(reader, &mut file.metadata, child, place, None, 0)
-            })?,
+            _ => {
+                first_metadata.get_or_insert(child.record.header_offset);
+                reader.resolved(child, |reader, child| {
+                    let place = JpxMetadataPlace::LayerExtension(extension);
+                    metadata(reader, &mut file.metadata, child, place, None, 0)
+                })?;
+            }
         }
         others = true;
     }

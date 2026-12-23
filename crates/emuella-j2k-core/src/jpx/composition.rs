@@ -9,7 +9,7 @@
 use super::layer::{admit_options, render_layer};
 use super::map_error;
 use crate::*;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use container::jpx::{JpxComposition, JpxInstruction};
 
@@ -354,7 +354,9 @@ fn transparent(samples: usize) -> Result<Vec<u16>> {
     Ok(canvas)
 }
 
-/// Samples of 8 bits, unless the file states any of more.
+/// Samples of 8 bits, unless the file states any of more. The headers in
+/// extensions count for the threads that they add, and those of the codestreams
+/// of a layer at the top level for all.
 fn canvas_format(file: &JpxFile<'_>, thread: usize) -> SampleFormat {
     let fine = |format: &JpxSampleFormat| format.bits_per_sample > 8;
     let header = |header: &JpxCodestreamHeader<'_>| {
@@ -363,11 +365,35 @@ fn canvas_format(file: &JpxFile<'_>, thread: usize) -> SampleFormat {
         let columns = header.palette.iter().flat_map(|palette| &palette.columns);
         image.iter().chain(components).chain(columns).any(fine)
     };
-    let extended = file.extensions.iter().filter(|_| thread != 0);
-    let mut extended = extended.flat_map(|one| &one.codestream_headers);
+    let extended = if thread == 0 {
+        // Each header once, whatever uses it.
+        let numbers = (0..file.layers).flat_map(|layer| file.layer_codestreams(layer));
+        let places = numbers.filter_map(|number| {
+            let after = file
+                .extensions
+                .partition_point(|one| one.first_codestream <= number);
+            let extension = after.checked_sub(1)?;
+            let one = &file.extensions[extension];
+            let position = number - one.first_codestream;
+            Some((
+                extension,
+                position.checked_rem(one.codestream_headers.len())?,
+            ))
+        });
+        places
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .any(|(extension, one)| header(&file.extensions[extension].codestream_headers[one]))
+    } else {
+        let mut headers = file
+            .extensions
+            .iter()
+            .flat_map(|one| &one.codestream_headers);
+        headers.any(header)
+    };
     if header(&file.default_codestream_header)
         || file.codestream_headers.iter().any(header)
-        || extended.any(header)
+        || extended
     {
         SampleFormat::U16_LE
     } else {

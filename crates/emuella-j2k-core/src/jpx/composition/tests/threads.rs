@@ -338,34 +338,40 @@ fn a_thread_has_the_precision_of_its_codestreams() {
     let fine = Stream::new((1, 1), &[plane(12, &[4095])]);
     let set = inst(SEEN, &[&[0, 0, stay(1), 0]]);
     let header = [&coarse.image[..], &space(17)].concat();
-    let info = [1, 1, 1, 1, 1, 5].map(u32::to_be_bytes).concat();
-    let extension = [
-        boxed(b"jlxi", &info),
-        boxed(b"jpch", &fine.image),
-        boxed(b"jplh", &[]),
-        set.clone(),
-    ];
-    let file = [
-        start(1, &[1, 2, 9]),
-        boxed(b"jp2h", &header),
-        boxed(b"jpch", &[]),
-        boxed(b"jplh", &[]),
-        boxed(b"comp", &[copt((1, 1), 0), set].concat()),
-        boxed(b"jclx", &extension.concat()),
-        boxed(b"jp2c", &coarse.bytes),
-        boxed(b"jp2c", &fine.bytes),
-    ];
-    let file = file.concat();
-    let pictures = |number| {
-        let frames = thread(&file, number).unwrap();
+    // With `top` layers at the top level, of which one has a header there for its
+    // codestream.
+    let file = |top: usize| {
+        let info = [1, top as u32, 1, 1, 1, 5].map(u32::to_be_bytes).concat();
+        let extension = [
+            boxed(b"jlxi", &info),
+            boxed(b"jpch", &fine.image).repeat(top),
+            boxed(b"jplh", &[]),
+            set.clone(),
+        ];
+        let file = [
+            start(1, &[1, 2, 9]),
+            boxed(b"jp2h", &header),
+            boxed(b"jpch", &[]),
+            boxed(b"jplh", &[]).repeat(top),
+            boxed(b"comp", &[copt((1, 1), 0), set.clone()].concat()),
+            boxed(b"jclx", &extension.concat()),
+            boxed(b"jp2c", &coarse.bytes),
+            boxed(b"jp2c", &fine.bytes).repeat(top),
+        ];
+        file.concat()
+    };
+    let pictures = |top, number| {
+        let frames = thread(&file(top), number).unwrap();
         let pictures = frames.iter().map(|frame| samples(&frame.image)[0][0]);
         (
             frames[0].image.info.sample_format,
             pictures.collect::<Vec<_>>(),
         )
     };
-    assert_eq!(pictures(0), (SampleFormat::U8, vec![1]));
-    assert_eq!(pictures(1), (SampleFormat::U16_LE, vec![257, 65535]));
+    assert_eq!(pictures(1, 0), (SampleFormat::U8, vec![1]));
+    assert_eq!(pictures(1, 1), (SampleFormat::U16_LE, vec![257, 65535]));
+    // The second layer of the primary presentation has a header of the box.
+    assert_eq!(pictures(2, 0), (SampleFormat::U16_LE, vec![257]));
 }
 
 /// A registration in a box is of that repetition's codestreams (page 224).

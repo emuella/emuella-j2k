@@ -1700,6 +1700,7 @@ emuella_j2k::JpxRule::FragmentsListed
 emuella_j2k::JpxRule::BaselineFragmentOrder
 emuella_j2k::JpxRule::BaselineHeaderPosition
 emuella_j2k::JpxRule::CrossReferencePlace
+emuella_j2k::JpxRule::ExtensionMetadataPlace
 impl core::clone::Clone for emuella_j2k::JpxRule
 impl core::cmp::Eq for emuella_j2k::JpxRule
 impl core::cmp::PartialEq for emuella_j2k::JpxRule

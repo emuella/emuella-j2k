@@ -445,6 +445,39 @@ fn a_cross_reference_is_only_for_metadata() {
     }
 }
 
+/// Page 223: the groups follow the headers of the codestreams, and one another,
+/// and metadata is after them. A Free box is anywhere.
+#[test]
+fn metadata_among_the_groups_is_a_departure() {
+    let own = || layer(17, &[]);
+    let good = [codestream(5).repeat(3), own(), own(), set(), set(), own()];
+    let file = |at: usize, kind: &[u8; 4]| {
+        let mut boxes = good.to_vec();
+        boxes.insert(at, boxed(kind, b""));
+        extended(own(), &[extension([1, 3, 3, 1, 1], Some(0), &boxes)], 4)
+    };
+    for at in 1..=good.len() {
+        let input = file(at, b"lbl ");
+        let found = read(&input).unwrap();
+        assert_eq!(
+            (found.metadata.len(), found.extensions[0].groups.len()),
+            (1, 2)
+        );
+        if at == good.len() {
+            assert!(found.departures().is_empty());
+            continue;
+        }
+        let [departure] = found.departures() else {
+            panic!("{at}: {:?}", found.departures());
+        };
+        let label = input.windows(4).position(|kind| kind == b"lbl ").unwrap();
+        assert_eq!(departure.rule, JpxRule::ExtensionMetadataPlace);
+        assert_eq!(departure.offset, label as u64 - 4);
+        assert!(refusal(admit_samples(&found)).contains("M.11.21"));
+        assert!(read(&file(at, b"free")).unwrap().departures().is_empty());
+    }
+}
+
 /// A file with everything that this box can have.
 fn rich_extension() -> Vec<u8> {
     let top = superbox(
@@ -466,12 +499,12 @@ fn rich_extension() -> Vec<u8> {
             &[0, 0x6a, 0, 1, 0, 0, 0, 1],
             &[4, 5, 6, 1, 0, 0, 1, 1, 0x13],
         ),
+        superbox(b"jplh", &[registered(&[2])]),
+        set(),
         superbox(
             b"asoc",
             &[boxed(b"nlst", &[1, 0, 0, 1]), boxed(b"lbl ", b"a")],
         ),
-        superbox(b"jplh", &[registered(&[2])]),
-        set(),
     ];
     let second = [superbox(b"jplh", &[registered(&[0])]), set()];
     let extensions = [

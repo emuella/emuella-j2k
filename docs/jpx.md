@@ -218,6 +218,8 @@ first repetition, then those of the second, and so on.
   that are left out of the Composition box are still part of the background.
 - **Depth.** The samples of a thread have 16 bits when a header in any `jclx` box
   states more than 8, too.
+  In the primary presentation, of these headers only those of codestreams that a
+  layer of the top level uses count.
 - **Repetition.** `JpxComposition::repeats` counts for the thread as a whole.
 
 ## Departures
@@ -243,6 +245,7 @@ before, since a JPH file has that brand itself.
 | `BaselineFragmentOrder` | M.9.2.5, page 177 | In a file that lists `jpxb`, or `jhxb`, whose rules are the same (M.9.2, page 175), the first layer's fragments are in this file and in order |
 | `BaselineHeaderPosition` | M.9.2.7, page 177 | In such a file, `jp2h` is before the first `jp2c`, `ftbl`, `mdat`, `jpch` and `jplh` box |
 | `CrossReferencePlace` | M.11.4, page 188 | `cref` is only in `jpch`, `jplh` and `asoc` boxes |
+| `ExtensionMetadataPlace` | M.11.21, page 223 | In a `jclx` box, metadata is after the last group |
 
 The other rules of the baselines are not checked. An error of any other kind is
 an error of the reading.
@@ -265,11 +268,10 @@ an error of the reading.
 | M.11.8 and M.11.23, pages 208 and 225 | One has `jp2c` at the top level only, and the other puts it in `j2cx` | It is read in both |
 | M.11.26 and M.11.27, pages 227 and 228 | The types of these two boxes are given as `dxml` and `hxml`, and as hexadecimal values that spell `xmld` and `xmlh`. Table M.13 repeats both | Either is read, and `JpxMetadataBox::box_type` says which it was |
 | Table M.13, page 182 | It names the type of the Intellectual Property box as `ipr`, with the hexadecimal value of `jp2i` | `jp2i`, as Part 1 has it |
-
 | M.11.21, page 224 | It counts repetitions, headers and layers from 1 in places, and codestreams and layers from 0 | All of them from 0, as M.11.6 and M.11.7 number the headers of the top level (pages 191 and 192) |
 | M.11.21, pages 223 to 225 | The figure of the box names the types of some boxes otherwise than the clauses that define them | The types that those clauses and Table M.13 state |
 | M.11.21, page 224, and M.11.4, page 188 | One admits a `cref` box directly in a `jclx` box, which the rule of the other does not name | It is read there without a departure, for metadata. The headers, the instructions and `jlxi` are themselves in the box |
-| M.11.21, page 223 | The order of the metadata that can be in the box is not stated, except that nothing is before the `jpch` boxes but `jlxi` | It is read anywhere after them, also between the `jplh` and `inst` boxes of a group, and does not end the group |
+| M.11.21, page 223 | Nothing is before the `jpch` boxes but `jlxi`. The groups follow those boxes, and `inst` boxes follow the `jplh` boxes of their group, immediately. No place is named for metadata, nor for a box between two `jplh` or two `inst` boxes of a group | Metadata is after the last group, and a `free` box anywhere, by M.11.20 (page 222). Metadata between the `jpch` boxes and the end of the last group is a departure. It is still read, and does not end a group |
 | M.11.21, page 224 | A `creg` box in a second `jclx` box is to name codestreams of the top level or of its own. The range that is stated for its own begins at the first of them. The mapping to a repetition takes numbers that begin after the top level | The two are the same when no box before it has `jpch` boxes. Otherwise a number of the top level is certain, and a layer with another that either admits is refused. A number that neither admits is an error |
 | M.11.21, pages 224 and 225 | The numbers of an `nlst` box follow the same mapping, with no range stated | The mapping, for every number that is not of the top level |
 
