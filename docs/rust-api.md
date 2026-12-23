@@ -192,6 +192,14 @@ to the samples given. `general_encode_components` describes an `ImageView`.
 `GeneralEncodeBlockCoder` classic or HT code-blocks or the shorter of the two,
 and `GeneralEncodeCoding` how one component differs from the rest.
 
+`GeneralEncodeOptions::with_profile` declares a digital cinema profile,
+`GeneralEncodeProfile::Cinema2k` or `Cinema4k`, at a frame rate. It changes no
+other parameter. One that breaks a constraint of the profile is
+`J2kError::InvalidParameter` with its name, and a codestream over the profile's
+size is `J2kError::LimitExceeded`. The
+[guide](general-encode.md#digital-cinema-profiles) lists what each profile
+takes.
+
 `encode_general_with` adds `GeneralEncodeMarkers`, which holds progression order
 changes, quality layers and the optional marker segments, and
 `GeneralEncodeControl`:
