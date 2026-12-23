@@ -196,7 +196,7 @@ fn expected(
     }
 }
 
-/// Decodes a frame every way. One codestream must decode as a JP2 file of it
+/// Decodes a frame whole, by field and in part. One codestream must decode as a JP2 file of it
 /// does, two as their lines in turn, and a rendered part as that part.
 fn pictures(frame: &Mj2Frame<'_, '_>, jp2_header: &[u8]) {
     let limits = DecodeLimits::default()

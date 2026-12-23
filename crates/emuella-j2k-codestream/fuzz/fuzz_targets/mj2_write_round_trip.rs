@@ -454,7 +454,7 @@ fuzz_target!(|data: &[u8]| {
             let rate = choices.number().clamp(1, 65535);
             let options =
                 Mj2AudioOptions::new(encoding, 1 + u16::from(choices.below(3)), bits, rate);
-            let number = writer.add_audio_track(&options).expect("a sound track");
+            let number = writer.add_audio_track(&options).expect("a track of audio");
             assert_eq!(number, u32::from(index) + 1);
             tracks.push(Track {
                 kind: Kind::Audio(options),
@@ -513,7 +513,7 @@ fuzz_target!(|data: &[u8]| {
             let size = [choices.fraction(), choices.fraction()];
             options = options.with_clean_aperture(Mj2CleanAperture::new(size, offset));
         }
-        let number = writer.add_video_track(&options).expect("a sound track");
+        let number = writer.add_video_track(&options).expect("a track of frames");
         assert_eq!(number, u32::from(index) + 1);
         tracks.push(Track {
             kind: Kind::Video(video),

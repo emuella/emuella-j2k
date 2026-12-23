@@ -121,6 +121,11 @@ Its colour, palette, channels and opacity are the same as in that file, and so
 are the requests that are refused. An error has no offset, since a codestream
 may be in two places of the MJ2 file.
 
+Part 3 describes a frame by the codestream of a JP2 file, which is one of Part 1.
+So a codestream that uses an extension of Part 2 is refused as a JP2 file with
+the same codestream is, by the same error, even where this project decodes the
+bare codestream. That holds for a field also. `write_frame` does not take one.
+
 | Request | Function of `Mj2Frame` | As for a JP2 file |
 |---|---|---|
 | A whole picture, rendered or as components | `decode` | `decode` |
@@ -181,6 +186,7 @@ The codestreams of such a file can still be taken from `Mj2Frame` as bytes.
 | Reported | Why it is left to the caller |
 |---|---|
 | `clap`, `pasp` | They say which part to show and in what shape, and not what the samples are. Part 3 does not name them. |
+| A `clap` that is larger than the frame, or partly outside it | Part 12 asks for a positive width and height and says where the centre is (12.1.4, pages 190 and 191). It sets no limit by the size of the frame. So the box is reported as it is, the writer takes it, and what to show beyond the frame is for the caller to decide. |
 | Track size, matrix and layer, graphics mode, and the flag that makes the size a ratio | They say how a player composes tracks (Part 3 4.6, pages 9 and 10; Part 12 8.3.2, pages 42 and 43). |
 | A disabled track | Part 12 treats it as if it were not there (8.3.2, page 43). It has `enabled` false, and can be read. |
 | `jsub` | Part 3 offers its factors as help to a decoder (6.1, page 12). Its annex on them is informative and does not settle the unit of its offsets. Chroma is repeated over the pixels that it covers, as for a JP2 file. |
@@ -220,6 +226,10 @@ An edit without a duration that is not the last shows nothing.
 
 Part 3 names the edit list only in an informative annex (Annex E, page 30), and
 says nothing about how it maps times. The rules here are those of the 2026 text.
+All of the timing on this page, of samples and of edits, was read from and
+checked against that edition of Part 12 (ISO/IEC 14496-12:2026). Part 3 cites
+the 2005 edition, which this project does not hold. The table under
+[Boxes](#boxes) says where the two may differ.
 
 ## What is refused
 
@@ -420,8 +430,10 @@ codestreams.
 
 ## Evidence
 
-This is implemented from the text and self-checked: no other program has read
-the test files, and no file from another writer has been tried.
+This is implemented from the text. [Another program](#as-read-and-written-by-ffmpeg)
+has read files of the writer, and files that it wrote have been read here after
+a change that is described below. What it does not check rests on the tests of
+this project alone.
 
 The tests in `crates/emuella-j2k-container/src/mj2/tests.rs` build files box by
 box and compare every field, offset and time with values worked by hand, the
@@ -446,3 +458,72 @@ of them, for each kind of colour and opacity, a palette, both field orders and
 heights from 2 to 12. The last of these show that the reader and the writer
 agree, and not that either is right. Each refusal is checked to leave the file
 as it would be without the call.
+
+Those in `crates/emuella-j2k-core/src/mj2/two_field_tests.rs` are for the coding
+of two fields: Part 1 blocks, HT cleanup passes, HT refinement passes, and both
+kinds of block in one codestream, each reversible and quantised, at 8, 10, 12 and
+16 bits, with opacity, and with a palette of 12 bits. A frame must have the lines
+of two still files made of its fields. Without quantisation it must also have the
+samples that were encoded.
+
+Two fuzz targets are in the codestream fuzz workspace:
+
+- `mj2_read` takes any bytes as a file. Of a file that is read, it takes the
+  samples in turn and one by one, compares `sample_at` with a second account of
+  the rules above that goes through every edit and sample, and decodes the first
+  frames whole, by field and in part. A frame must be its two fields put
+  together, or what a JP2 file of its codestream gives.
+- `mj2_write_round_trip` writes up to four tracks of frames and audio with
+  options, durations and edits of its input's choosing. It reads the file back
+  and compares all of them with what was written. Then it damages a few bytes and
+  does as `mj2_read` does.
+
+### As read and written by FFmpeg
+
+As a check from outside, not kept in the repository, FFmpeg 9.0.2 was tried in
+both directions. It never set what a result should be: where the two differ, the
+text decides.
+
+It read 223 files of the writer:
+
+| Files | What was compared | Result |
+|---|---|---|
+| 196 of whole frames: greyscale, sRGB, sRGB with opacity, and sYCC whole and with halved chroma, at 8, 10, 12 and 16 bits; and a palette | Each sample of each component. All but the four with a palette are in pairs, reversible and quantised. Half of the files have HT blocks alone, with and without refinement passes, and a quarter have both kinds of block | The samples that were encoded, or within 4 of them where quantised |
+| 12 of two fields, both orders, odd and even heights | The order of the fields, and the samples of the first field | The same |
+| 8 with audio: both encodings, 8 and 16 bits, one and two channels, one and two audio tracks | Format, rate, channels and bytes | The same, except that it takes 16-bit offset binary for two's complement |
+| 7 of frames with different durations, 6 of them with edits | Sizes, places and times of samples, the shape of a pixel, and when each picture is shown | The same, but for two kinds of edit |
+
+The two kinds of edit are these. Where an edit starts inside a sample, FFmpeg
+leaves that sample out and starts with the next, and here the rest of it is
+shown. FFmpeg also plays an edit that holds one picture, as if its rate were 1.
+Part 12 8.6.6 (pages 65 to 68) is followed here in both.
+
+FFmpeg does not write MJ2 files. It writes QuickTime files with `mjp2` sample
+entries, which are refused here: they have no signature box, and the entry has no
+JP2 Header box. So a private script changed these before they were read. It added
+both boxes, set the depth, and moved the offsets of the media by as much as the
+file grew. For files with two fields it also set the height, for which FFmpeg
+had put that of one field. The header box was made from FFmpeg's own, whose
+precision is one too high and which does not describe opacity. Durations, edits,
+the order of the fields and the tables of samples stayed as FFmpeg wrote them:
+
+- 80 files that it encoded gave the samples that went in where reversible, and
+  its own decoding within 1 where not. They are greyscale, sRGB, sRGB with
+  opacity, and sYCC with whole and halved chroma, of 8 to 16 bits, with one tile
+  or several.
+- 7 files with durations and edits of its own gave the same time for each
+  picture as FFmpeg does, except the one with an edit that starts inside a
+  sample. That differs as above.
+- 27 files that it copied from ours, track by track, gave the same pictures,
+  both fields of each frame among them, and the same field order. The times of
+  the copies agree with FFmpeg's.
+
+These say little or nothing about the following, which stay checked by this
+project alone:
+
+- FFmpeg decodes only the first codestream of a sample with two. So it is no
+  check of the second field, of which lines a field has, or of how the two are
+  put together. It is a check of what the order in `fiel` is called.
+- It returns the numbers of a palette's entries, and ignores the colour space of
+  the sample entry. It cannot say whether that box is used as it should be.
+- No program that supports Part 3 itself has been tried.
