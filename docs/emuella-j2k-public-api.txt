@@ -597,6 +597,20 @@ impl<'a> pub const fn emuella_j2k::GeneralEncodeControl<'a>::with_max_threads(se
 impl<'a> pub const fn emuella_j2k::GeneralEncodeControl<'a>::with_max_working_bytes(self, max_working_bytes: u64) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeControl<'a>::with_stop(self, stop: &'a core::sync::atomic::AtomicBool) -> Self
 impl<'a> pub fn emuella_j2k::GeneralEncodeControl<'a>::encode_threads(&self) -> usize
+#[non_exhaustive] pub struct emuella_j2k::GeneralEncodeFrameRate
+pub emuella_j2k::GeneralEncodeFrameRate::frames: u32
+pub emuella_j2k::GeneralEncodeFrameRate::seconds: u32
+impl core::clone::Clone for emuella_j2k::GeneralEncodeFrameRate
+impl core::cmp::Eq for emuella_j2k::GeneralEncodeFrameRate
+impl core::cmp::PartialEq for emuella_j2k::GeneralEncodeFrameRate
+impl core::fmt::Debug for emuella_j2k::GeneralEncodeFrameRate
+impl core::marker::Copy for emuella_j2k::GeneralEncodeFrameRate
+impl core::marker::Send for emuella_j2k::GeneralEncodeFrameRate
+impl core::marker::Sync for emuella_j2k::GeneralEncodeFrameRate
+impl core::marker::Unpin for emuella_j2k::GeneralEncodeFrameRate
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeFrameRate
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeFrameRate
+pub const fn emuella_j2k::GeneralEncodeFrameRate::new(frames: u32, seconds: u32) -> Self
 #[non_exhaustive] pub enum emuella_j2k::GeneralEncodeHtPasses
 emuella_j2k::GeneralEncodeHtPasses::Cleanup
 emuella_j2k::GeneralEncodeHtPasses::Refinement
@@ -690,6 +704,7 @@ pub emuella_j2k::GeneralEncodeOptions::tile_size: core::option::Option<(u32, u32
 pub emuella_j2k::GeneralEncodeOptions::tile_origin: (u32, u32)
 pub emuella_j2k::GeneralEncodeOptions::precinct_exponents: [(u8, u8); 33]
 pub emuella_j2k::GeneralEncodeOptions::tile_parts: emuella_j2k::GeneralEncodeTileParts
+pub emuella_j2k::GeneralEncodeOptions::profile: emuella_j2k::GeneralEncodeProfile
 impl core::clone::Clone for emuella_j2k::GeneralEncodeOptions
 impl core::cmp::Eq for emuella_j2k::GeneralEncodeOptions
 impl core::cmp::PartialEq for emuella_j2k::GeneralEncodeOptions
@@ -708,6 +723,7 @@ pub const fn emuella_j2k::GeneralEncodeOptions::with_code_block_style(self, styl
 pub const fn emuella_j2k::GeneralEncodeOptions::with_component_transform(self, component_transform: bool) -> Self
 pub const fn emuella_j2k::GeneralEncodeOptions::with_decomposition_levels(self, levels: u8) -> Self
 pub const fn emuella_j2k::GeneralEncodeOptions::with_precinct_exponents(self, exponents: [(u8, u8); 33]) -> Self
+pub const fn emuella_j2k::GeneralEncodeOptions::with_profile(self, profile: emuella_j2k::GeneralEncodeProfile) -> Self
 pub const fn emuella_j2k::GeneralEncodeOptions::with_progression(self, progression: emuella_j2k::ProgressionOrder) -> Self
 pub const fn emuella_j2k::GeneralEncodeOptions::with_tile_origin(self, x: u32, y: u32) -> Self
 pub const fn emuella_j2k::GeneralEncodeOptions::with_tile_parts(self, tile_parts: emuella_j2k::GeneralEncodeTileParts) -> Self
@@ -727,6 +743,25 @@ impl core::marker::Sync for emuella_j2k::GeneralEncodePacketHeaders
 impl core::marker::Unpin for emuella_j2k::GeneralEncodePacketHeaders
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodePacketHeaders
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodePacketHeaders
+#[non_exhaustive] pub enum emuella_j2k::GeneralEncodeProfile
+emuella_j2k::GeneralEncodeProfile::Unrestricted
+emuella_j2k::GeneralEncodeProfile::Cinema2k
+pub emuella_j2k::GeneralEncodeProfile::Cinema2k::0: emuella_j2k::GeneralEncodeFrameRate
+emuella_j2k::GeneralEncodeProfile::Cinema4k
+pub emuella_j2k::GeneralEncodeProfile::Cinema4k::0: emuella_j2k::GeneralEncodeFrameRate
+impl core::clone::Clone for emuella_j2k::GeneralEncodeProfile
+impl core::cmp::Eq for emuella_j2k::GeneralEncodeProfile
+impl core::cmp::PartialEq for emuella_j2k::GeneralEncodeProfile
+impl core::default::Default for emuella_j2k::GeneralEncodeProfile
+impl core::fmt::Debug for emuella_j2k::GeneralEncodeProfile
+impl core::marker::Copy for emuella_j2k::GeneralEncodeProfile
+impl core::marker::Send for emuella_j2k::GeneralEncodeProfile
+impl core::marker::Sync for emuella_j2k::GeneralEncodeProfile
+impl core::marker::Unpin for emuella_j2k::GeneralEncodeProfile
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeProfile
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeProfile
+pub const fn emuella_j2k::GeneralEncodeProfile::max_component_bytes(self) -> core::option::Option<u64>
+pub const fn emuella_j2k::GeneralEncodeProfile::max_frame_bytes(self) -> core::option::Option<u64>
 #[non_exhaustive] pub enum emuella_j2k::GeneralEncodeQuantization<'a>
 emuella_j2k::GeneralEncodeQuantization::Reversible
 emuella_j2k::GeneralEncodeQuantization::ScalarDerived
