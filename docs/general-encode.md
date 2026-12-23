@@ -8,9 +8,9 @@ error. It is the encoding counterpart of the
 `emuella_j2k_codestream::general_encode`.
 
 This document records its design and what it admits: any image area and tile
-grid, quality layers by coding passes, the reversible 5-3 and irreversible 9-7 transforms,
-precincts, tile-parts, progression order changes, the optional marker
-segments, classic code-blocks of every style, high-throughput (HT)
+grid, quality layers by coding passes, the reversible 5-3 and irreversible 9-7
+transforms, precincts, tile-parts, progression order changes, the optional
+marker segments, classic code-blocks of every style, high-throughput (HT)
 code-blocks, both kinds in one component, and components that differ in how
 they are coded. It was built in [stages](#stages), of which hardening and
 measurement, and rate control, are still to come.
@@ -96,12 +96,12 @@ HT or whichever is shorter, block by block, and for HT ones which passes to use
 a whole: what its header must declare follows from its components.
 
 `GeneralEncodeMarkers` holds progression order changes, for the image or for a
-tile, and the markers a codestream may do without: SOP, EPH, TLM, PLT, comments,
-where the packet headers go, and the [quality layers](#quality-layers).
-`encode_with_markers` takes it beside the
-options, and `encode` writes none of them and one layer. The two types are apart because
-volumes, layers and comments are lists that the caller owns: markers borrow them, while
-options stay plain values without a lifetime.
+tile, and the markers a codestream may do without: SOP, EPH, TLM, PLT,
+comments, where the packet headers go, and the [quality
+layers](#quality-layers). `encode_with_markers` takes it beside the options,
+and `encode` writes none of them and one layer. The two types are apart because
+volumes, layers and comments are lists that the caller owns: markers borrow
+them, while options stay plain values without a lifetime.
 
 Steps are the exponents and mantissas of the marker segment rather than sizes
 in sample units, so nothing is rounded on the caller's behalf. There is no
@@ -228,10 +228,8 @@ and is no measure of quality. Code-blocks of one layer that end at passes of
 their own are for [rate control](#stages) to choose; the packet writer already
 takes them and is tested on them.
 
-Without layers to divide it, a codestream is what it was before there were any,
-byte for byte. That holds for `One`, the default. One layer of all passes,
-`Passes(&[255])`, differs where a code-block's codeword segment has several
-passes only in how the encoder finds the lengths, not in what it writes.
+`One`, the default, writes what the encoder wrote before it had layers, byte
+for byte, and so does `Passes(&[255])`, one layer of all passes.
 
 **Packets.** Every layer has a packet for each precinct of each resolution
 level and component, in the order that the progression gives it (B.12.1, pages
@@ -251,9 +249,9 @@ layer that no earlier volume has written (B.12.2, page 98).
 prefix of the segment, which the next layer continues; the encoder does not end
 the codeword, so layers cost nothing but their packet headers. The text leaves
 the length of such a prefix to the encoder, as long as every pass in it decodes
-(D.4.3, page 125), with ones read past its end (D.4.1, page 124). The
-[Tier-1 encoder](../crates/emuella-j2k-tier1/src/pass_lengths.rs) gives the
-length of every pass:
+(D.4.3, page 125), with ones read past its end (D.4.1, page 124). The [Tier-1
+encoder](../crates/emuella-j2k-tier1/src/pass_lengths.rs) gives the length of
+every pass:
 
 | Where a layer ends | Bytes of the segment that it needs |
 |---|---|
@@ -278,9 +276,9 @@ open segment, at most 94, and settles them there.
 
 **What decodes.** A decoder that stops after a layer has the first passes of
 each code-block. It places a coefficient in the middle of the interval that its
-decoded bit-planes leave (E.1.1.2 and E.1.2.2 with r = 1/2, page 130),
-so what a prefix of the layers decodes to is settled by the numbers alone, and
-is the same as for a codestream that has those passes in one layer.
+decoded bit-planes leave (E.1.1.2 and E.1.2.2 with r = 1/2, page 130), so what
+a prefix of the layers decodes to is settled by the numbers alone, and is the
+same as for a codestream that has those passes in one layer.
 
 HT code-blocks end their codeword segments only at the passes of a
 [form](#ht-code-blocks), so their layers follow other rules and are refused for
@@ -321,8 +319,9 @@ is left out. There is no visual weighting.
 Neither measure nor lengths depend on the number of threads or on the machine.
 `E` is an integer, found inside one code-block. `W` is made of sums and
 products of `f64` in one fixed order, without functions that a library might
-round otherwise. A sum over code-blocks is taken in their stored order, which
-is that of [Threading](#threading), after all threads have joined.
+round otherwise. Rate control will sum over code-blocks in their stored order,
+which is that of [Threading](#threading), after all threads have joined. Until
+it does, only tests read the weights.
 
 ### HT code-blocks
 
@@ -418,11 +417,10 @@ ones.
 
 A volume (`GeneralEncodeVolume`) is a range of resolution levels and a range of
 components, up to a [layer](#quality-layers), in one progression. Volumes are
-written in the order given, and may
-overlap: a packet goes with the first volume that covers it, as B.12.2 (page
-98) has it. A volume that finds nothing left to place adds nothing. Together
-the volumes must cover every packet of each tile they serve, or the image is
-refused.
+written in the order given, and may overlap: a packet goes with the first
+volume that covers it, as B.12.2 (page 98) has it. A volume that finds nothing
+left to place adds nothing. Together the volumes must cover every packet of
+each tile they serve, or the image is refused.
 
 A tile's own volumes replace the image's for that tile (A.6.6, page 54). Both
 replace the progression of the options, which COD still declares. RPCL and PCRL
@@ -554,12 +552,13 @@ code-block, codeword segment and packet of the tile, in every layer, and its
 coded data besides the output. With layers every coding pass is a record like a
 segment, since any layer may end there, and the packet headers of the tile are
 held together until its packets are written. A code-block coded both ways holds
-both results there until the longer is dropped. The packet headers of a tile-part are held apart until it is
-written, those for PPM until the end, and TLM takes eight bytes a tile-part; PPM
-and TLM segments are then inserted after the main header, in the output's own
-storage. The coded data and the output grow by doubling, so either may hold up
-to about twice its content, and three times while it moves to a larger buffer.
-Coefficients, tables and output are reserved fallibly.
+both results there until the longer is dropped. The packet headers of a
+tile-part are held apart until it is written, those for PPM until the end, and
+TLM takes eight bytes a tile-part; PPM and TLM segments are then inserted after
+the main header, in the output's own storage. The coded data and the output
+grow by doubling, so either may hold up to about twice its content, and three
+times while it moves to a larger buffer. Coefficients, tables and output are
+reserved fallibly.
 
 `GeneralEncodeControl` limits both kinds of storage, and by default neither: an
 image is no larger than the samples its caller already holds, and the counts
@@ -735,10 +734,10 @@ either is right, so the encoder is checked in layers.
   counts, transforms and coders.
 - **Fuzzing.** `general_encode_round_trip` in the codestream crate's fuzz
   workspace takes an image, its coding, markers and threads from its input. An
-  encode may refuse them as invalid, but not fail otherwise; what it writes must
-  be the same on one thread and on several, and decode, to the input samples
-  where nothing is quantised or left out. Each prefix of its layers must decode
-  as one layer of the same passes does.
+  encode may refuse them as invalid, but not fail otherwise; what it writes
+  must be the same on one thread and on several, and decode, to the input
+  samples where nothing is quantised or left out. Each prefix of its layers
+  must decode as one layer of the same passes does.
 - **Extremes.** Images built from the signs of the filters' responses reach
   the worst-case coefficients at 25 to 27 bits. They round trip, or are
   refused as described above.

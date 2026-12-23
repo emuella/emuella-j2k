@@ -616,7 +616,7 @@ mod tests {
     /// - Layer 4: `1`. Block 0: `1`; two passes `10`; the indicator is still 5,
     ///   `0`, for 1 byte `00001` and 3 bytes `00011`. Block 1: `0`.
     #[test]
-    fn layered_headers_match_a_worked_example() {
+    fn layered_headers_match_a_case_worked_by_hand() {
         fn passes(block: &CodedBlock, layer: u16) -> u8 {
             let passes = match block.zero_planes {
                 1 => [1, 1, 3, 4, 6],
