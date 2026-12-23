@@ -247,6 +247,40 @@ of [Part 2 offsets and deadzones](part2-offsets-and-deadzones.md),
 [early bypass](part2-block-coder.md), and
 [visual masking](part2-visual-masking.md) have no case in Annex H.
 
+### Annex H JPX files
+
+The suite's `jpx_file_comparison` table binds the three JPX files of Annex H to
+the TIFF references of their pictures. The rules above hold for them too: the
+runner measures, and no result is a pass.
+
+```sh
+cargo build -p emuella-j2k-cli
+python3 scripts/run-layer2-jpx-files.py \
+  --testdata /path/to/emuella-testdata \
+  --case annex-h/jpx/multi-img
+```
+
+The codec's `measure-jpx` command, which is for this runner, reads a file once.
+It lists [the rules that the file breaks](jpx.md#departures), renders every
+compositing layer, and compares layer `i` with reference `i`. The runner holds
+the pictures and the references to what the case declares.
+
+- An integer picture is compared as `decode_jpx_layer` renders it.
+- Rendering clips numbers to the nominal range, and the reference of the picture
+  in half floats goes beyond it. That layer is rendered too, but what is compared
+  is the samples of its codestream, widened from half floats without rounding or
+  clipping.
+- The references must be upright, with the high bit first. A fourth channel must
+  be opaque everywhere, and is not compared. An ICC profile is reported and not
+  applied.
+- A picture without a reference is only rendered.
+
+Annex H does not say which picture a reference shows, and each reference records
+how the catalogue settled it. When a file has several references of one shape,
+each picture is compared with all of them. The report then says if its own is the
+`nearest`. If it is not, the mapping is `contradicted`, and no reference is
+exchanged.
+
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must
 be pre-provisioned. Missing restricted data is never fetched as a side effect

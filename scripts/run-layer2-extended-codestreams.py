@@ -29,7 +29,7 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Callable
 
 
 sys.dont_write_bytecode = True
@@ -143,9 +143,23 @@ class CaseOutcome:
     components: tuple[ComponentErrors, ...] = ()
 
 
-def parse_args() -> argparse.Namespace:
+@dataclasses.dataclass(frozen=True)
+class Journey:
+    """What `execute` does with the cases of one measured-only plan."""
+
+    # The cases of the suite, given the inventory and the lock.
+    load: Callable[[dict[str, Any], dict[str, Any], common.Lock], tuple[Any, ...]]
+    # The outcome of a case, given the codec, the pack, the case, the timeout
+    # and the most threads.
+    measure: Callable[[Path, Path, Any, float, int | None], Any]
+    show: Callable[[Any], None]
+    # What the report says of all results.
+    statements: tuple[str, ...]
+
+
+def parse_args(what: str = "extended codestreams") -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Verify and measure the pinned Annex H extended codestreams."
+        description=f"Verify and measure the pinned Annex H {what}."
     )
     parser.add_argument(
         "--testdata",
@@ -177,7 +191,7 @@ def parse_args() -> argparse.Namespace:
         "--timeout-seconds",
         type=common.positive_finite_seconds,
         default=120.0,
-        help="limit for one case, whose components decode together",
+        help="limit for one case, whose components or pictures decode together",
     )
     arguments = parser.parse_args()
     if arguments.testdata is None:
@@ -274,14 +288,12 @@ def load_extended_cases(
     return tuple(cases)
 
 
-def select_cases(
-    cases: tuple[ExtendedCase, ...], identities: list[str] | None
-) -> tuple[ExtendedCase, ...]:
+def select_cases(cases: tuple[Any, ...], identities: list[str] | None) -> tuple[Any, ...]:
     if identities is None:
         return cases
     unknown = sorted(set(identities) - {case.id for case in cases})
     if unknown:
-        raise RunnerError(f"extended-codestream plan has no case {', '.join(unknown)}")
+        raise RunnerError(f"the plan has no case {', '.join(unknown)}")
     return tuple(case for case in cases if case.id in identities)
 
 
@@ -327,6 +339,34 @@ def component_errors(line: str, component: int, case: ExtendedCase) -> Component
     return errors
 
 
+def run_worker(
+    command: list[str], pack_root: Path, timeout_seconds: float
+) -> tuple[str, str, list[str]]:
+    """Whether the codec worker measured, refused or failed, a diagnostic, and
+    the records that it printed other than of a refusal."""
+    try:
+        completed = subprocess.run(
+            command, capture_output=True, text=True, timeout=timeout_seconds
+        )
+    except subprocess.TimeoutExpired:
+        return "failed", "codec worker exceeded the timeout", []
+    except OSError as error:
+        raise RunnerError(f"cannot invoke codec worker: {error}") from error
+    diagnostic = " ".join(completed.stderr.split()).replace(f"{pack_root}{os.sep}", "")
+    lines = completed.stdout.splitlines()
+    refusal = REFUSAL.fullmatch(lines[-1]) if lines else None
+    if refusal is not None and completed.returncode == 2:
+        return "refused", f"{refusal[1]}: {diagnostic}", lines[:-1]
+    if completed.returncode != 0:
+        status = (
+            f"signal {-completed.returncode}"
+            if completed.returncode < 0
+            else f"exit {completed.returncode}"
+        )
+        return "failed", f"{status}: {diagnostic}", []
+    return "measured", "", lines
+
+
 def measure_case(
     codec: Path,
     pack_root: Path,
@@ -342,28 +382,9 @@ def measure_case(
         str(pack_root / case.input),
         *(str(pack_root / reference) for reference in case.references),
     ]
+    outcome, diagnostic, lines = run_worker(command, pack_root, timeout_seconds)
     try:
-        completed = subprocess.run(
-            command, capture_output=True, text=True, timeout=timeout_seconds
-        )
-    except subprocess.TimeoutExpired:
-        return CaseOutcome(case, "failed", "codec worker exceeded the timeout")
-    except OSError as error:
-        raise RunnerError(f"cannot invoke codec worker: {error}") from error
-    diagnostic = " ".join(completed.stderr.split()).replace(f"{pack_root}{os.sep}", "")
-    refusal = REFUSAL.fullmatch(completed.stdout.strip())
-    if refusal is not None and completed.returncode == 2:
-        return CaseOutcome(case, "refused", f"{refusal[1]}: {diagnostic}")
-    if completed.returncode != 0:
-        status = (
-            f"signal {-completed.returncode}"
-            if completed.returncode < 0
-            else f"exit {completed.returncode}"
-        )
-        return CaseOutcome(case, "failed", f"{status}: {diagnostic}")
-    lines = completed.stdout.splitlines()
-    try:
-        if len(lines) != len(case.references):
+        if len(lines) != (len(case.references) if outcome == "measured" else 0):
             raise RunnerError("codec worker did not measure one component for each reference")
         components = tuple(
             component_errors(line, component, case) for component, line in enumerate(lines)
@@ -371,7 +392,7 @@ def measure_case(
     except RunnerError as error:
         # The cases already measured keep their results.
         return CaseOutcome(case, "failed", str(error))
-    return CaseOutcome(case, "measured", components=components)
+    return CaseOutcome(case, outcome, diagnostic, components)
 
 
 def print_outcome(outcome: CaseOutcome) -> None:
@@ -398,12 +419,26 @@ def print_outcome(outcome: CaseOutcome) -> None:
         )
 
 
-def execute(arguments: argparse.Namespace) -> int:
+def extended_codestreams() -> Journey:
+    return Journey(
+        load_extended_cases,
+        measure_case,
+        print_outcome,
+        (
+            "measured only: Annex H states no error bounds, so no result is a pass",
+            "Annex H states no reference order: a case whose order was inferred from "
+            "decoded samples cannot show that output components are in the right order",
+        ),
+    )
+
+
+def execute(arguments: argparse.Namespace, journey: Journey | None = None) -> int:
+    journey = journey or extended_codestreams()
     lock = common.load_lock(arguments.lock.resolve())
     testdata_root = arguments.testdata.resolve()
     common.verify_catalogue_checkout(testdata_root, lock)
     suite, pack, inventory, _, default_root = common.validate_contract(testdata_root, lock)
-    cases = select_cases(load_extended_cases(suite, inventory, lock), arguments.case)
+    cases = select_cases(journey.load(suite, inventory, lock), arguments.case)
     pack_root = (arguments.pack_root or default_root).resolve()
     asset_count, byte_count = common.verify_materialisation(pack_root, pack, inventory, lock)
     codec_identity = common.inspect_codec_identity(arguments.codec, False)
@@ -415,17 +450,14 @@ def execute(arguments: argparse.Namespace) -> int:
         f"verified archive SHA-256 {lock.archive_sha256}; {asset_count} assets "
         f"({byte_count} bytes); tree SHA-256 {lock.tree_sha256}"
     )
-    print("measured only: Annex H states no error bounds, so no result is a pass")
-    print(
-        "Annex H states no reference order: a case whose order was inferred from "
-        "decoded samples cannot show that output components are in the right order"
-    )
-    outcomes: list[CaseOutcome] = []
+    for statement in journey.statements:
+        print(statement)
+    outcomes: list[Any] = []
     with common.snapshot_codec(codec_identity) as codec_snapshot:
         common.print_codec_identity(codec_identity, codec_snapshot)
         for case in cases:
             outcomes.append(
-                measure_case(
+                journey.measure(
                     codec_snapshot.path,
                     pack_root,
                     case,
@@ -435,7 +467,7 @@ def execute(arguments: argparse.Namespace) -> int:
             )
     common.verify_codec_identity_unchanged(codec_identity)
     for outcome in outcomes:
-        print_outcome(outcome)
+        journey.show(outcome)
     counts = {
         name: sum(outcome.outcome == name for outcome in outcomes)
         for name in ("measured", "refused", "failed")
