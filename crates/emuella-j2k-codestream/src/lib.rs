@@ -22,6 +22,8 @@ pub use emuella_j2k_ht as ht;
 pub use emuella_j2k_tier1 as tier1;
 pub use emuella_j2k_transform as transform;
 
+/// General Part 1 encoding of caller-described component planes.
+pub mod general_encode;
 mod general_part1;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod general_part1_fixture;
