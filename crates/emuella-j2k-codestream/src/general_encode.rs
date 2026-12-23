@@ -13,11 +13,10 @@
 //! reversible 5-3 transform, which decodes to the samples given, and the
 //! irreversible 9-7 transform with step sizes the caller sets, and its
 //! [`GeneralEncodeCoding`] may differ from the other components'.
-//! [`encode_with_markers`] adds progression order changes, quality layers of
-//! classic code-blocks by coding passes, by size or by quality
-//! ([`GeneralEncodeLayers`]), comments, and the markers
-//! that point to packets or gather their headers, and [`encode_with_control`]
-//! limits, threads and a way to stop.
+//! [`encode_with_markers`] adds progression order changes, quality layers by
+//! coding passes, by size or by quality ([`GeneralEncodeLayers`]), comments,
+//! and the markers that point to packets or gather their headers, and
+//! [`encode_with_control`] limits, threads and a way to stop.
 //!
 //! `docs/general-encode.md` records the design, limits and staging. The
 //! bounded encoders elsewhere in this crate keep their own code and output.
@@ -290,8 +289,10 @@ pub enum GeneralEncodeBlockCoder {
     Mixed(GeneralEncodeHtPasses),
 }
 
-/// The coding passes of a high-throughput code-block. Neither choice changes
-/// what the codestream decodes to.
+/// The coding passes of a high-throughput code-block. With every pass, as
+/// without quality layers, neither choice changes what the codestream decodes
+/// to. Layers of a target size or quality have more places to end with
+/// [`Refinement`](Self::Refinement).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum GeneralEncodeHtPasses {

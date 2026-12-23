@@ -252,6 +252,7 @@ pub(super) fn rate(segments: &[Segment], passes: &mut [RatedPass], workspace: &m
     find_slopes(
         [(0, error)].into_iter().chain(ends),
         |before, after| f64::from(before) - f64::from(after),
+        true,
         1.0,
         workspace,
     );

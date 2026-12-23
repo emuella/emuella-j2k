@@ -395,13 +395,20 @@ fn threads_do_not_change_the_layers() {
 /// by hand.
 #[test]
 fn slopes_are_those_of_the_convex_hull() {
-    let slopes = |points: &[(usize, u128)], weight| {
+    let find = |points: &[(usize, u128)], shorter, weight| {
         let mut workspace = Slopes::default();
         workspace.slopes.push(7);
         let fall = |before, after| (before - after) as f64;
-        find_slopes(points.iter().copied(), fall, weight, &mut workspace);
+        find_slopes(
+            points.iter().copied(),
+            fall,
+            shorter,
+            weight,
+            &mut workspace,
+        );
         workspace.slopes
     };
+    let slopes = |points: &[_], weight| find(points, false, weight);
     let levels = |slopes: &[f64]| -> Vec<_> { slopes.iter().copied().map(slope_level).collect() };
     // 10 a byte and then 40 are 25 together; the fourth pass takes none away.
     let points = [(0, 1000), (10, 900), (20, 500), (30, 480), (31, 490)];
@@ -419,6 +426,11 @@ fn slopes_are_those_of_the_convex_hull() {
     assert!(first[0] > slope_level(1e30) && first[1] == slope_level(1.0));
     assert_eq!(slopes(&[(0, 0), (2, 0)], 1.0), [0]);
     assert!(slopes(&[(0, 9)], 1.0).is_empty());
+    // A shorter end that leaves as much error is worth nothing after a classic
+    // pass, and takes the place of a longer HT set.
+    let points = [(0, 1000), (20, 600), (10, 600), (30, 500)];
+    assert_eq!(slopes(&points, 1.0), levels(&[20.0, 10.0, 10.0]));
+    assert_eq!(find(&points, true, 1.0), levels(&[40.0, 40.0, 5.0]));
 
     assert!(slope_level(1e-60) == 1 && slope_level(1e60) < u16::MAX);
     assert_eq!(slope_level(2.0) - slope_level(1.0), 256);

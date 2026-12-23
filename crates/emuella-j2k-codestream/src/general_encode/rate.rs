@@ -226,6 +226,7 @@ pub(super) fn code(
     find_slopes(
         ends.zip(workspace.errors.iter().copied()),
         |before, after| (before - after) as f64,
+        false,
         weight.error,
         &mut workspace.slopes,
     );
@@ -279,10 +280,13 @@ struct Vertex<E> {
 
 /// Give each pass the slope of the convex hull's edge that it is under, given
 /// the length and the error after every number of passes from none. `fall` is
-/// how far one error is above another.
+/// how far one error is above another. With `shorter` a number of passes that
+/// leaves as much error as a longer one before it takes that one's place, as an
+/// HT set may.
 pub(super) fn find_slopes<E: Copy + PartialOrd>(
     points: impl Iterator<Item = (usize, E)>,
     fall: impl Fn(E, E) -> f64,
+    shorter: bool,
     weight: f64,
     workspace: &mut Slopes<E>,
 ) {
@@ -297,8 +301,8 @@ pub(super) fn find_slopes<E: Copy + PartialOrd>(
             let Some(last) = hull.last() else {
                 break f64::INFINITY;
             };
-            // An HT set may do as well as a longer one before it.
-            if error > last.error || error == last.error && length >= last.length {
+            let as_good = shorter && error == last.error && length < last.length;
+            if error >= last.error && !as_good {
                 break 0.0;
             }
             let slope = match length.checked_sub(last.length) {

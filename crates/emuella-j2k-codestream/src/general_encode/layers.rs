@@ -58,8 +58,9 @@ pub enum GeneralEncodeLayers<'a> {
     /// a fraction of the largest value of its component's precision. The
     /// encoder does not decode the image. It works the error out from the
     /// coefficients, for a decoder that reconstructs each to the middle of its
-    /// interval, so what a decoder gives differs somewhat;
-    /// `docs/general-encode.md` says by how much.
+    /// interval, so what a decoder gives may be several decibels below the
+    /// number, most of all in very smooth images. No bound is proved;
+    /// `docs/general-encode.md` has the shortfalls measured.
     ///
     /// The encoder reaches each number with the passes that lower the error
     /// most for their bytes.
