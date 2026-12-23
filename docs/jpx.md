@@ -88,8 +88,10 @@ it breaks, once, with the position of the first box that does.
 name of the rule.
 
 The existing entry points for JP2 and JPH files do not look for departures. They
-still decode a file of brand `jpx ` that also lists `jp2 ` or `jph `, whatever
-rule of Annex M it breaks, so that what they give for a file does not change.
+still decode a file of brand `jpx ` that also lists `jp2 `, as the JP2 file that
+it says it is, when it breaks one of these rules. That stays, so that what they
+give for a file does not change. When such a file lists `jph `, they refuse it as
+before, since a JPH file has that brand itself.
 
 | `JpxRule` | Text | The rule |
 |---|---|---|
