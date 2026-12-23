@@ -849,7 +849,8 @@ fn coefficients_are_quantised_as_equation_e_9() {
         let components = [component];
         let image = GeneralEncodeImage::new(2, 2, &components);
         let options = GeneralEncodeOptions::default().with_decomposition_levels(1);
-        let part = parts(&image, &options, whole(&image)).next().unwrap();
+        let grid = check_grid(&image, &options).unwrap();
+        let part = parts(&image, &options, &grid, grid.image).next().unwrap();
         quantize(&part, &plane, 2).unwrap()
     };
     // Step sizes 2^(8-8) = 1 in LL, 2^(9-8) = 2 in HL and LH, 2^(10-8) = 4

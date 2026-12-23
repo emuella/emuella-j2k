@@ -56,7 +56,10 @@ rule of the text. The core crate's `jpx::layer` module renders one compositing
 layer, as `decode_jpx_layer`: it decodes the components that the layer uses
 through the same entry points, and puts them on the layer's grid. `channels` says
 what each channel is for and what number each sample stands for, and `colour`
-converts the numbers with the functions that render JP2 files.
+converts the numbers with the functions that render JP2 files. The
+`jpx::composition` module executes the instructions of a Composition box, as
+`compose_jpx`: it has each layer rendered as it is needed, draws it on the
+picture, and tells the renderer how much work the picture may still take.
 
 The experimental [`emuella-j2k-capi`](c-abi-safety-contract.md) adapter sits
 above the safe public facade in a separate crate. It contains the
@@ -66,8 +69,11 @@ through a separate general decoder handle over the facade's `SourceDecoder`,
 whole-image and partial decode of the Part 1 and HTJ2K codestreams that the
 general Part 1 path admits. A container decoder handle reads a JP2 or JPH file
 into memory within a size ceiling and calls the facade's in-memory inspection,
-component-mode and rendered decode operations on it. The facade owns
-source parsing, admission, metadata and source-error provenance; the adapter
+component-mode and rendered decode operations on it. For
+[encoding](c-abi-safety-contract.md#encoding) it borrows the caller's planes and
+descriptions for the length of a call, gives them to the general encoder or the
+file writer, and keeps the bytes for the caller to copy or have written. The
+facade owns source parsing, admission, metadata and source-error provenance; the adapter
 owns only C representation, handle lifetimes, panic containment and failure
 translation.
 
@@ -87,8 +93,9 @@ boundary, and qualification record are documented in
 
 The CLI and Python crates are adapters; they must not become alternate codec
 implementations. The [Python binding](python-binding.md) calls the facade's
-in-memory inspection, component-mode and rendered decode operations and owns
-only request translation, numpy conversion and typed exceptions. The
+in-memory inspection, component-mode and rendered decode, general encode and
+file writing operations and owns only request translation, array conversion and
+typed exceptions. The
 test-support crate creates deterministic inputs through project-owned
 algorithms. External reference codecs and corpora are never runtime
 dependencies.

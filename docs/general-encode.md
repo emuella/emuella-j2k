@@ -125,7 +125,12 @@ steps for a rate or a quality target is separate work.
 coding passes, by size or by quality. A target of size or quality only chooses
 the pass at which each layer leaves a code-block, so its search sits between
 tile coding and packet writing, where each code-block's passes, lengths and
-bytes are held apart from the packets. Region of interest comes later.
+bytes are held apart from the packets.
+
+`GeneralEncodeRegion` is a [region of interest](#region-of-interest) of one
+component, a rectangle or a mask that the caller holds. How far the region is
+scaled up is not a parameter: the text gives a least number, and more would only
+cost bit-planes.
 
 ## What the encoder writes
 
@@ -152,12 +157,14 @@ bytes are held apart from the packets. Region of interest comes later.
 | Pointers | TLM for every tile-part, PLT for every packet |
 | Packet headers | In the bit stream, or all in PPM or all in PPT marker segments |
 | Comments | Any number of 1 to 65531 bytes, binary or ISO/IEC 8859-15, in the main header |
+| Region of interest | Maximum shift, of any samples of any component, in the main header; at most 15 magnitude bit-planes in each sub-band of that component |
 | Layers | 1 to 65535, each by the number of coding passes it holds, by size or by quality, over code-blocks of any kind |
 
 The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
-component whose coding or quantisation differs from what those say, any POC,
-COM, TLM and PPM in that order, the tile-parts and EOC. A tile-part header is
-SOT, any POC, PLT and PPT, and SOD. `Rsiz` is zero without HT code-blocks or a
+component whose coding or quantisation differs from what those say, with an RGN
+for each that has a region of interest, any POC, COM, TLM and PPM in that order,
+the tile-parts and EOC. A tile-part header is SOT, any POC, PLT and PPT, and
+SOD. `Rsiz` is zero without HT code-blocks or a
 [profile](#digital-cinema-profiles). A packet none of whose code-blocks holds a
 non-zero coefficient is written as an empty one.
 
@@ -599,10 +606,10 @@ coding:
 |---|---|
 | Kinds of code-block | Both in one tile-component where a component asks for both; otherwise all HT, or each tile-component of one kind where some components are classic |
 | HT sets | One a code-block, or several where more than one layer has a target |
-| Region of interest | None |
+| Region of interest | Whether any component has one |
 | Headers | Heterogeneous when a tile has its own progression order changes or packet headers are in PPT; otherwise homogeneous (Part 15 8.5, page 31) |
 | Transform | Whether a component that may have HT code-blocks uses the 9-7 transform |
-| Magnitude bound | The least that Part 15 8.7.3 (pages 32 and 33) allows for the bit-planes declared in the sub-bands of components that may have HT code-blocks, whether or not a coefficient reaches it |
+| Magnitude bound | The least that Part 15 8.7.3 (pages 32 and 33) allows for the bit-planes declared in the sub-bands of components that may have HT code-blocks, with those that a region of interest adds, whether or not a coefficient reaches it |
 
 COD and COC say of a component that its code-blocks are HT, or that they may be
 of both kinds, but not which passes the HT ones have, so components that differ
@@ -714,6 +721,75 @@ why bypass and termination on each pass are not allowed. Of the styles left,
 all apply to the classic blocks and only the vertically causal one to the HT
 ones.
 
+### Region of interest
+
+`GeneralEncodeComponent::with_region` marks samples of a component that are to
+be coded before all others, by the maximum shift method of Annex H (pages 156 to
+159). `Rectangle` gives columns and rows counted from the component's first
+sample, not from the reference grid's origin, and `Mask` a byte for each sample,
+which is in the region if it is not zero.
+
+**Mask.** The wavelet coefficients that the region's samples are made of are
+found as H.3.1 (page 157) directs, by going back through the inverse transform.
+Each of its lifting steps makes the samples of one parity from themselves and
+their two neighbours, so a step adds the neighbours of what is marked: two steps
+for the 5-3 transform and four for the 9-7. This is done on every level and in
+every tile, whose edges the transform does not cross. The result is the
+coefficients of H.3.1.1 (page 158) for the 5-3 transform and of H.3.1.2 for the
+9-7.
+
+**Scaling.** Those coefficients are multiplied by 2^s, and all others, the
+background, keep their values. `s` is the most magnitude bit-planes of any
+sub-band of the component, which satisfies equation H-6 (page 157) whatever the
+samples. So every bit of the region lies above every bit of the background, and
+a decoder tells the two by size alone: the mask is not in the codestream. RGN
+holds `s` (A.6.3, page 51). Each component has a mask and an `s` of its own
+(H.3.2, page 159), in the main header for all tiles.
+
+**Precision.** A sub-band of `M` bit-planes codes `M + s` (equation H-3, page
+156), and block coding here ends at 30. A component with a region therefore has
+at most 15 in each sub-band, which is checked from the parameters before
+anything is coded. The text lets a coder without that room drop the last bits of
+the background (H.3.4, page 159). This one refuses the image instead, so that
+all of it still decodes.
+
+| Samples, 5-3 | Guard bits that fit | |
+|---|---|---|
+| To 12 bits | 2 | Any image |
+| 13 bits | 1 | `MagnitudeOverflow` where coefficients exceed one guard bit |
+| 14 bits | 0 | `MagnitudeOverflow` where any coefficient exceeds its nominal range, as one sample at the lower end does |
+
+Components 1 and 2 under the reversible component transform take one bit less.
+With quantisation the limit is on the step, whatever the precision of the
+samples: the exponent and the guard bits less one are at most 15 together. When
+the encoder chooses the guard bits, it takes as many of its usual ones as fit.
+
+**Order.** In a code-block the region's coding passes come first by
+construction. Layers of a target size or quality also take every pass of every
+region of the image before any of a background, whatever either is worth, and
+components without a region count as background. Among the region's passes, and
+then among the others, the worth decides as [above](#layers-of-a-target-size).
+So once a layer holds anything of the background, the region is whole: exact
+with the 5-3 transform, and with the 9-7 as good as its steps make it. With both
+kinds of code-block, a last layer too small for the region can leave some bytes
+unused, because HT code-blocks then do not go on to the background either.
+Layers by coding passes hold the passes that the caller names. In them the
+region is ahead in each code-block, but a code-block of background alone gets
+passes too.
+
+The [worth of a pass](#what-a-coding-pass-is-worth) counts the region's
+coefficients as they are after a decoder has scaled them down. A target quality
+is therefore still one of the whole image.
+
+**Component transform.** A sample of the image is made of three components
+there. A region of the image is whole early only when the same samples are
+marked in all three, which the encoder leaves to the caller.
+
+A [cinema profile](#digital-cinema-profiles) has no region.
+
+Not offered: a different region or `s` for each tile, masks that take in whole
+sub-bands (H.3.5, page 159), and dropping bits of the background.
+
 ### Progression order changes
 
 A volume (`GeneralEncodeVolume`) is a range of resolution levels and a range of
@@ -776,6 +852,7 @@ refuses the same. The names are these:
   every other. Levels that a component does not have are not looked at.
 - `quantization`: the 5-3 transform in all components or the 9-7 in all. Steps
   are free.
+- `region`: no [region of interest](#region-of-interest).
 - `progression`, `tile_parts`: CPRL, and tile-parts by component.
 - `progression_volumes`, `tile_progressions`: none at 2K. At 4K, two for the
   image, in CPRL: every resolution level but the highest, then the highest. With
@@ -935,6 +1012,7 @@ the component transform:
 |---|---|
 | 5-3 | 4 |
 | 9-7 | 8, and 4 more in one component at a time |
+| Region of interest | 2 more in one component at a time |
 
 To that add 128 KiB for the state of the block coder, and a record for each
 code-block, codeword segment and packet of the tile, in every layer, and its
@@ -1026,10 +1104,16 @@ how many coded the image.
 The types are those above, re-exported, so that a component with its own
 sampling is described directly and no second model of the parameters exists.
 `general_encode_components` serves the images that the other encoders take:
-planes of one size. Its components can be changed before they are encoded.
+planes of one size. Its components can be changed before they are encoded. It
+takes an image of any `ColorModel`, CMYK included, since a codestream does not say
+what its components are. The other encoders take grey and RGB alone.
 
 Containers stay outside: a raw codestream is what the encoder returns, and the
 core crate's [file writer](file-writing.md) wraps it.
+
+The [C ABI](../crates/emuella-j2k-capi/README.md#encoding) takes the same
+parameters but for regions of interest and the digital cinema profiles, for
+codestreams and files, and returns the same bytes.
 
 ## Testing
 
@@ -1169,6 +1253,18 @@ either is right, so the encoder is checked in layers.
   components. Steps fine enough to leave no error must decode exactly,
   including steps unlike in every sub-band, which a step used in another's
   place would not.
+- **Region of interest.** The marks of a transformed plane are compared, for
+  both transforms at small sizes and every kind of origin, with the coefficients
+  that H.3.1.1 and H.3.1.2 give, taken sample by sample and level by level in
+  the test. Small cases, the bytes of RGN and the fields of CAP are worked by hand,
+  and the limit on bit-planes is tested at its last value and one past it.
+  `general_encode_region.rs` then decodes every prefix of eight layers through
+  the public `decode`, for every kind of code-block, a set of classic styles and
+  every progression, with both transforms, tiles, origins, sub-sampling and the
+  component transform. A component without a region must stay blank until the
+  region of the others equals that of the whole image, so a coefficient missing
+  from the mask fails it. The whole codestream must decode as one without a
+  region does, to the input samples where nothing is quantised.
 - **Threads, limits and cancellation.** The codestream of every kind of coding
   is compared over numbers of threads, by tiles and by code-blocks. Each limit
   is tested at the least value that one thread needs, which must serve any
@@ -1194,8 +1290,8 @@ either is right, so the encoder is checked in layers.
   the limit given, on one thread and on four, over tiles, precincts, component
   counts, transforms and coders.
 - **Fuzzing.** `general_encode_round_trip` in the codestream crate's fuzz
-  workspace takes an image, its coding, markers, threads and limits from its
-  input. An encode may refuse them as invalid, but not fail otherwise; what it
+  workspace takes an image, its regions of interest, coding, markers, threads
+  and limits from its input. An encode may refuse them as invalid, but not fail otherwise; what it
   writes must be the same on one thread and on several, and decode, to the input
   samples where nothing is quantised or left out. A limit may only refuse the
   encode, and that on output exactly when the codestream is longer. Each prefix
@@ -1447,6 +1543,38 @@ have several layers. Either reader gave exactly the same samples for the file as
 for the raw codestream, or refused both. FFmpeg was told that the files are JPEG
 2000, since it does not recognise JPH by itself.
 
+### Region of interest in other readers
+
+A third matrix drew 1200 classic and 1200 HT images, of up to 16 bits, about
+three quarters of them with a region: rectangles, discs or scattered samples.
+Our decoder read them all as it should. It also decoded each prefix of six
+layers of target sizes, and none had any background before the whole region. In
+24000 more images, drawn alike without the other readers, the same held, and a
+sixth layer with room for every coding pass completed the whole image.
+
+With classic code-blocks:
+
+- **OpenJPEG** gave the input samples for all 381 lossless components with a
+  region and without selective bypass. In prefixes of six layers of a target
+  size, with the 5-3 transform, it gave what our decoder gives in 1407 of 1440
+  and came within one level in the rest. With the 9-7 transform its greatest
+  error against the input was within twice ours for 95 in 100 components with a
+  region. The text leaves the point of an interval that a decoder reconstructs
+  open. OpenJPEG misreads nearly every component that has both a region and
+  selective bypass. The text counts the passes that are never bypassed from the
+  first bit-plane of the code-block with a non-zero element (D.6, page 125).
+  With a region that is one of the scaled coefficients, and FFmpeg reads these
+  components exactly.
+- **FFmpeg** gave the input samples for all 219 lossless components with a
+  region whose image has one in component 0, and misread 16 of 17 whose
+  component 0 has none.
+
+No reader we have reads a region in HT code-blocks: OpenJPEG and OpenJPH refuse
+the image, and FFmpeg gives wrong samples for most. **Regions in HT code-blocks
+are implemented from the text and self-checked**, by a decoder that reads the
+Part 4 codestreams which have them, as [Decoding profiles](decoding-profiles.md)
+records.
+
 ### What agreement shows
 
 - An OpenJPEG result checks the whole of a codestream but for the forms it
@@ -1575,7 +1703,8 @@ and one more place came back exactly from all four codestreams.
 | 11 | Quality layers of a target quality for classic code-blocks (implemented) |
 | 12 | Three guard bits for HT code-blocks, QCD with the steps that the component with the most levels needs, a wider black-box matrix, and time and memory beside the bounded profiles (implemented) |
 | 13 | Quality layers of every kind for HT code-blocks and for both kinds in one component (implemented) |
+| 14 | Regions of interest by maximum shift, for either transform, every kind of code-block and every way to fill layers (implemented) |
 | 15 | The 2K and 4K digital cinema profiles (implemented) |
 
-Region of interest and Part 2 are separate work on top of these. The core
-crate's [file writer](file-writing.md) adds containers.
+Part 2 is separate work on top of these. The core crate's
+[file writer](file-writing.md) adds containers.

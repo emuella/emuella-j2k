@@ -190,8 +190,11 @@ Whether it decodes the codestream inside is a matter of the [decoder's own
 limits](general-part1-decode.md), such as the bound on the packet state of a
 tile. It also takes definitions that the writer refuses: the two above, a
 channel of unspecified kind associated with a colour that the file's colour
-does not have, and opacity from an unsigned palette column that a signed
-component indexes.
+does not have, opacity from an unsigned palette column that a signed component
+indexes, and, beside a codestream with a component transform, channels 0, 1 and
+2 that are other than red, green and blue or other than components 0, 1 and 2.
+It undoes the transform of those components and gives the samples to the
+channels that the file defines.
 
 It [renders](jp2-presentation.md#general-presentation) fewer than it takes: not
 opacity that differs between colours or belongs to none, premultiplied opacity
@@ -311,10 +314,11 @@ channel definitions, resolutions and files of unspecified colour. It also tries
 every choice of up to three definitions of two channels, and of opacity beside
 three colours, on the writer and the reader, whose rules are separate code: the
 reader takes all that the writer does, and refuses all that the writer does but
-for the strictnesses above. `file_writing/metadata.rs` compares the metadata
-boxes with bytes worked by hand, reads them back, checks that decoding and
-inspection are as without them, and reads malformed boxes, every truncation of
-a file and damage to each of its bytes.
+for the strictnesses above, of which those of a signed index and of a component
+transform have tests of their own. `file_writing/metadata.rs` compares the
+metadata boxes with bytes worked by hand, reads them back, checks that decoding
+and inspection are as without them, and reads malformed boxes, every truncation
+of a file and damage to each of its bytes.
 One file with an ICC profile is read back with and without [black-point
 compensation](jp2-presentation.md#black-point-compensation). The 64-bit box
 length is checked with a small limit in its place, since the box that needs it

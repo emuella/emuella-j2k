@@ -50,6 +50,7 @@ mod markers;
 mod packet;
 mod quality;
 mod rate;
+mod region;
 mod sets;
 
 use alloc::vec::Vec;
@@ -89,6 +90,7 @@ pub use markers::{
     GeneralEncodeComment, GeneralEncodeMarkers, GeneralEncodePacketHeaders,
     GeneralEncodeTileProgression, GeneralEncodeVolume, MAX_COMMENT_BYTES,
 };
+pub use region::GeneralEncodeRegion;
 
 /// The most components a codestream may have (Table A.9, PDF page 42).
 pub const MAX_COMPONENTS: usize = 16_384;
@@ -481,6 +483,15 @@ pub struct GeneralEncodeComponent<'a> {
     /// Those must be ones that Part 1 allows even when no component follows
     /// them.
     pub coding: Option<&'a GeneralEncodeCoding>,
+    /// The samples to code before all others, or `None` where all matter
+    /// alike. It doubles the magnitude bit-planes, so each sub-band may have 15
+    /// at most. Under the reversible transform those hold samples of 12 bits
+    /// with two guard bits, of 13 with one and of 14 with none, and one bit less
+    /// in components 1 and 2 under the component transform. With fewer than two
+    /// guard bits, samples near the ends of their range can meet
+    /// [`GeneralEncodeError::MagnitudeOverflow`]; without any, one sample at
+    /// the lower end does.
+    pub region: Option<GeneralEncodeRegion<'a>>,
 }
 
 impl<'a> GeneralEncodeComponent<'a> {
@@ -505,6 +516,7 @@ impl<'a> GeneralEncodeComponent<'a> {
             quantization: GeneralEncodeQuantization::Reversible,
             guard_bits: None,
             coding: None,
+            region: None,
         }
     }
 
@@ -549,6 +561,21 @@ impl<'a> GeneralEncodeComponent<'a> {
     pub const fn with_coding(mut self, coding: &'a GeneralEncodeCoding) -> Self {
         self.coding = Some(coding);
         self
+    }
+
+    /// Returns this component with a region of interest.
+    #[must_use]
+    pub const fn with_region(mut self, region: GeneralEncodeRegion<'a>) -> Self {
+        self.region = Some(region);
+        self
+    }
+
+    /// The most magnitude bit-planes that a sub-band may have.
+    fn most_bitplanes(&self) -> u8 {
+        match self.region {
+            Some(_) => region::MAX_BITPLANES,
+            None => MAX_MAGNITUDE_BITPLANES,
+        }
     }
 
     /// The coding in force: the component's own, or that of the options.
@@ -622,6 +649,12 @@ impl<'a> GeneralEncodeImage<'a> {
     pub const fn with_origin(mut self, x: u32, y: u32) -> Self {
         self.origin = (x, y);
         self
+    }
+
+    /// Whether any component has a region of interest.
+    fn has_regions(&self) -> bool {
+        let mut components = self.components.iter();
+        components.any(|component| component.region.is_some())
     }
 }
 
@@ -814,11 +847,12 @@ pub enum GeneralEncodeError {
     SampleOutOfRange { component: u16, x: u32, y: u32 },
     /// A component's coefficients need more magnitude bit-planes than its
     /// guard bits provide. When the encoder chooses those, this arises only
-    /// where [`MAX_MAGNITUDE_BITPLANES`] leave no room for two. Without
-    /// quantisation that is in [`MAX_PRECISION`]-bit components under the
-    /// component transform, at the far extremes of their range; they encode
-    /// without that transform. With it, a step whose exponent is 30 or 31 can
-    /// be too fine for the coefficients.
+    /// where [`MAX_MAGNITUDE_BITPLANES`], or the half of them that a
+    /// [region](GeneralEncodeComponent::region) allows, leave no room for two.
+    /// Without quantisation or a region that is in [`MAX_PRECISION`]-bit
+    /// components under the component transform, at the far extremes of their
+    /// range; they encode without that transform. With quantisation, a step
+    /// whose exponent is 30 or 31 can be too fine for the coefficients.
     MagnitudeOverflow { component: u16 },
     /// The image needs more of a counted resource than this encoder admits.
     /// `requested` is the whole image's count of tiles or tile-components, or
@@ -1202,6 +1236,11 @@ impl Demand {
                     (true, true) => 3 * 4,
                     (true, false) => 4 + 3 * 8,
                 };
+                // The other transform's samples in 64 bits are gone by then.
+                let sample_bytes = match component.region {
+                    Some(_) if reversible => sample_bytes + region::MASK_BYTES,
+                    _ => sample_bytes,
+                };
                 planes = planes.max(samples.saturating_mul(sample_bytes));
                 let line = &mut lines[usize::from(reversible)];
                 let line_bytes = if reversible { 3 * 4 } else { 2 * 8 };
@@ -1442,15 +1481,30 @@ fn check_components(
         if let Err(message) = steps.check(levels) {
             return refuse("quantization", message);
         }
-        let allowed = steps.guard_bit_range(levels);
+        if let Some(Err(message)) = component.region.map(|region| region.check(rect)) {
+            return refuse("region", message);
+        }
+        let allowed = steps.guard_bit_range(levels, component.most_bitplanes());
         match component.guard_bits {
             Some(guard_bits) if guard_bits > MAX_GUARD_BITS => {
                 return refuse("guard_bits", "guard bits must be 0 to 7");
+            }
+            Some(guard_bits) if !allowed.contains(&guard_bits) && component.region.is_some() => {
+                return refuse(
+                    "guard_bits",
+                    "with a region every sub-band must have 1 to 15 magnitude bit-planes",
+                );
             }
             Some(guard_bits) if !allowed.contains(&guard_bits) => {
                 return refuse(
                     "guard_bits",
                     "every sub-band must have 1 to 30 magnitude bit-planes",
+                );
+            }
+            None if allowed.is_empty() && component.region.is_some() => {
+                return refuse(
+                    "region",
+                    "no guard bits give every sub-band 1 to 15 magnitude bit-planes",
                 );
             }
             None if allowed.is_empty() => {
@@ -1504,6 +1558,15 @@ fn check_samples(image: &GeneralEncodeImage<'_>, grid: &TileGrid) -> Result<()> 
                 parameter: "samples",
                 component: Some(index),
                 message: "the plane holds fewer rows than the component",
+            });
+        }
+        if let Some(region) = component.region
+            && !region.check_samples(rect)?
+        {
+            return Err(GeneralEncodeError::InvalidParameter {
+                parameter: "region",
+                component: Some(index),
+                message: "the mask holds fewer rows than the component",
             });
         }
     }
@@ -1839,17 +1902,21 @@ impl<'a> Steps<'a> {
         }))
     }
 
-    /// The guard bits that give every sub-band 1 to
-    /// [`MAX_MAGNITUDE_BITPLANES`] magnitude bit-planes; empty when none do.
+    /// The guard bits that give every sub-band 1 to `most` magnitude
+    /// bit-planes; empty when none do.
     /// A sub-band without coefficients is declared all the same, so it counts.
-    fn guard_bit_range(&self, levels: u8) -> RangeInclusive<u8> {
+    fn guard_bit_range(&self, levels: u8, most_bitplanes: u8) -> RangeInclusive<u8> {
         let (least, most) = self
             .every(levels)
             .fold((0, MAX_GUARD_BITS), |(least, most), step| {
-                (
-                    least.max(2_u8.saturating_sub(step.exponent)),
-                    most.min((MAX_MAGNITUDE_BITPLANES + 1).saturating_sub(step.exponent)),
-                )
+                match (most_bitplanes + 1).checked_sub(step.exponent) {
+                    Some(allowed) => (
+                        least.max(2_u8.saturating_sub(step.exponent)),
+                        most.min(allowed),
+                    ),
+                    // More than any guard bits.
+                    None => (u8::MAX, most),
+                }
             });
         least..=most
     }
@@ -1861,6 +1928,9 @@ struct Quantization<'a> {
     levels: u8,
     guard_bits: u8,
     steps: Steps<'a>,
+    /// The bit-planes that a region of interest is scaled up by, which its RGN
+    /// marker segment gives, or zero without one.
+    region_shift: u8,
 }
 
 impl<'a> Quantization<'a> {
@@ -1874,19 +1944,35 @@ impl<'a> Quantization<'a> {
         let steps = Steps::new(index, component, options);
         let coding = component.coding(options);
         let levels = coding.decomposition_levels;
-        let allowed = steps.guard_bit_range(levels);
+        let allowed = steps.guard_bit_range(levels, component.most_bitplanes());
         let preferred = match coding.block_coder {
             GeneralEncodeBlockCoder::Classic => PREFERRED_GUARD_BITS,
             _ => PREFERRED_HT_GUARD_BITS,
         }
         .min(*allowed.end());
-        Self {
+        let mut quantization = Self {
             levels,
             guard_bits: component
                 .guard_bits
                 .unwrap_or(preferred.max(*allowed.start())),
             steps,
+            region_shift: 0,
+        };
+        if component.region.is_some() {
+            // The least that clears the background whatever its coefficients
+            // (equation H-6, PDF page 157).
+            quantization.region_shift = quantization
+                .sub_bands()
+                .map(|(resolution, orientation)| quantization.bitplanes(resolution, orientation))
+                .fold(0, u8::max);
         }
+        quantization
+    }
+
+    /// The magnitude bit-planes that a sub-band codes, with those that a region
+    /// of interest adds (equation H-3, PDF page 156).
+    fn coded_bitplanes(&self, resolution: u8, orientation: Orientation) -> u8 {
+        self.bitplanes(resolution, orientation) + self.region_shift
     }
 
     /// The magnitude bit-planes of a sub-band, equation E-2 (PDF page 129).
@@ -1901,7 +1987,7 @@ impl<'a> Quantization<'a> {
     fn magnitude_bound(&self) -> u8 {
         let reversible = matches!(self.steps, Steps::Reversible { .. });
         let bound = |(resolution, orientation): (u8, Orientation)| {
-            let bitplanes = self.bitplanes(resolution, orientation);
+            let bitplanes = self.coded_bitplanes(resolution, orientation);
             if reversible {
                 bitplanes
             } else {
@@ -1909,14 +1995,16 @@ impl<'a> Quantization<'a> {
                 (bitplanes + 1).saturating_sub(level)
             }
         };
+        self.sub_bands().map(bound).fold(0, u8::max)
+    }
+
+    /// The resolution level and orientation of each sub-band.
+    fn sub_bands(&self) -> impl Iterator<Item = (u8, Orientation)> + use<> {
         let high = |resolution| {
             [Orientation::Hl, Orientation::Lh, Orientation::Hh]
                 .map(|orientation| (resolution, orientation))
         };
-        core::iter::once((0, Orientation::Ll))
-            .chain((1..=self.levels).flat_map(high))
-            .map(bound)
-            .fold(0, u8::max)
+        core::iter::once((0, Orientation::Ll)).chain((1..=self.levels).flat_map(high))
     }
 
     /// The bytes that [`put_quantization`] writes: Table A.28's style and
@@ -2064,7 +2152,7 @@ struct Tier1Workspace {
     rated: rate::Workspace,
     /// The coefficients of one code-block without their last bit-planes.
     halved: Vec<i32>,
-    sets: rate::Slopes<f32>,
+    sets: rate::Slopes<f64>,
 }
 
 /// Codes tiles one after another in the same storage.
@@ -2100,28 +2188,28 @@ impl<'e> TileCoder<'e> {
         let transformed = if options.component_transform { 3 } else { 0 };
         if options.component_transform && reversible {
             let mut planes = [Vec::new(), Vec::new(), Vec::new()];
-            for (plane, part) in planes.iter_mut().zip(parts(image, options, tile)) {
-                *plane = load_plane(grid, &part)?;
+            for (plane, part) in planes.iter_mut().zip(parts(image, options, grid, tile)) {
+                *plane = load_plane(&part)?;
             }
             let [red, green, blue] = &mut planes;
             forward_reversible_color_transform(red, green, blue)?;
-            for (part, plane) in parts(image, options, tile).zip(planes) {
+            for (part, plane) in parts(image, options, grid, tile).zip(planes) {
                 self.code_reversible(&part, plane)?;
             }
         } else if options.component_transform {
             let mut planes = [Vec::new(), Vec::new(), Vec::new()];
-            for (plane, part) in planes.iter_mut().zip(parts(image, options, tile)) {
-                *plane = widen(load_plane(grid, &part)?)?;
+            for (plane, part) in planes.iter_mut().zip(parts(image, options, grid, tile)) {
+                *plane = widen(load_plane(&part)?)?;
             }
             let [red, green, blue] = &mut planes;
             forward_irreversible_color_transform_f64(red, green, blue)?;
-            for (part, plane) in parts(image, options, tile).zip(planes) {
+            for (part, plane) in parts(image, options, grid, tile).zip(planes) {
                 self.code_irreversible(&part, plane)?;
             }
         }
-        for part in parts(image, options, tile).skip(transformed) {
+        for part in parts(image, options, grid, tile).skip(transformed) {
             self.execution.check()?;
-            let plane = load_plane(grid, &part)?;
+            let plane = load_plane(&part)?;
             if part.component.quantization.is_reversible() {
                 self.code_reversible(&part, plane)?;
             } else {
@@ -2135,20 +2223,20 @@ impl<'e> TileCoder<'e> {
         let stride = to_usize(part.geometry.rect.width())?;
         let lines = &mut self.workspace.lines;
         forward_wavelet(&part.geometry, &mut plane, stride, lines, self.execution)?;
-        self.code_coefficients(part, &plane, stride, 0.0)
+        self.code_coefficients(part, &mut plane, stride, 0.0)
     }
 
     fn code_irreversible(&mut self, part: &Part<'_>, mut plane: Vec<f64>) -> Result<()> {
         let stride = to_usize(part.geometry.rect.width())?;
         let lines = &mut self.workspace.real_lines;
         forward_irreversible_wavelet(&part.geometry, &mut plane, stride, lines, self.execution)?;
-        let coefficients = quantize(part, &plane, stride)?;
+        let mut coefficients = quantize(part, &plane, stride)?;
         let error = match self.coded.detail {
             Detail::CutsAndErrors => quality::quantiser_error(part, &plane, &coefficients, stride)?,
             _ => 0.0,
         };
         drop(plane);
-        self.code_coefficients(part, &coefficients, stride, error)
+        self.code_coefficients(part, &mut coefficients, stride, error)
     }
 
     /// Code the code-blocks of one tile-component's coefficients, which
@@ -2156,7 +2244,7 @@ impl<'e> TileCoder<'e> {
     fn code_coefficients(
         &mut self,
         part: &Part<'_>,
-        plane: &[i32],
+        plane: &mut [i32],
         stride: usize,
         quantiser_error: f64,
     ) -> Result<()> {
@@ -2165,6 +2253,8 @@ impl<'e> TileCoder<'e> {
                 component: part.index,
             });
         }
+        region::scale(part, plane, self.execution)?;
+        let plane = &*plane;
         let part = &Part {
             weights: match self.coded.detail.has_cuts() {
                 true => Some(rate::Weights::new(part)?),
@@ -2333,6 +2423,10 @@ struct Part<'a> {
     quantization: Quantization<'a>,
     /// Whether the component transform makes it.
     transformed: bool,
+    /// The whole component, which the tile has a part of.
+    whole: Rect,
+    /// Whether any component of the image has a region of interest.
+    has_regions: bool,
     /// What errors in each sub-band are worth, if that matters.
     weights: Option<rate::Weights>,
 }
@@ -2354,7 +2448,8 @@ impl Part<'_> {
         (0..=geometry.levels).flat_map(move |resolution| {
             raster(geometry.precincts(resolution)).flat_map(move |precinct| {
                 geometry.bands(resolution).flat_map(move |band| {
-                    let bitplanes = self.quantization.bitplanes(resolution, band.orientation);
+                    let quantization = &self.quantization;
+                    let bitplanes = quantization.coded_bitplanes(resolution, band.orientation);
                     let weight = self.weights.as_ref();
                     let weight = weight.map(|weights| weights.band(resolution, band.orientation));
                     geometry
@@ -2389,8 +2484,10 @@ impl Part<'_> {
 fn parts<'a>(
     image: &GeneralEncodeImage<'a>,
     options: &GeneralEncodeOptions,
+    grid: &TileGrid,
     tile: Rect,
 ) -> impl Iterator<Item = Part<'a>> {
+    let has_regions = image.has_regions();
     numbered(image).map(move |(index, component)| {
         let coding = component.coding(options);
         Part {
@@ -2401,6 +2498,8 @@ fn parts<'a>(
             coder: coding.block_coder,
             quantization: Quantization::new(index, component, options),
             transformed: options.component_transform && index < 3,
+            whole: grid.image.sampled(component.separation()),
+            has_regions,
             weights: None,
         }
     })
@@ -2408,9 +2507,9 @@ fn parts<'a>(
 
 /// Read a tile-component's samples, shifting unsigned ones to be symmetric
 /// about zero (G.1, PDF page 153).
-fn load_plane(grid: &TileGrid, part: &Part<'_>) -> Result<Vec<i32>> {
+fn load_plane(part: &Part<'_>) -> Result<Vec<i32>> {
     let component = part.component;
-    let whole = grid.image.sampled(component.separation());
+    let whole = part.whole;
     let rect = part.geometry.rect;
     let mut plane = Vec::new();
     if rect.is_empty() {
@@ -2978,6 +3077,7 @@ const COD: u16 = 0xff52;
 const COC: u16 = 0xff53;
 const QCD: u16 = 0xff5c;
 const QCC: u16 = 0xff5d;
+const RGN: u16 = 0xff5e;
 const SOT: u16 = 0xff90;
 const SOP: u16 = 0xff91;
 const EPH: u16 = 0xff92;
@@ -3580,8 +3680,9 @@ fn put_u32(output: &mut Vec<u8>, value: u32) {
 
 /// Write SOC, SIZ (A.5.1), COD (A.6.1) for component 0 and QCD (A.6.4) for the
 /// first component with as many steps as that needs, COC (A.6.2) and QCC
-/// (A.6.5) for each component that differs from them, and any POC and COM. TLM
-/// and PPM follow once the tile-parts are written.
+/// (A.6.5) for each component that differs from them, RGN (A.6.3) for each that
+/// has a region of interest, and any POC and COM. TLM and PPM follow once the
+/// tile-parts are written.
 fn write_main_header(
     output: &mut Store<'_, u8>,
     image: &GeneralEncodeImage<'_>,
@@ -3632,7 +3733,12 @@ fn write_main_header(
             usize::from(coding.marker_bytes()) + usize::from(quantization.marker_bytes())
         })
         .sum();
-    output.room(128 + 16 * components + values)?;
+    // RGN takes up to 8 bytes.
+    let regions = image
+        .components
+        .iter()
+        .filter(|component| component.region.is_some());
+    output.room(128 + 16 * components + values + 8 * regions.count())?;
 
     put_u16(output, SOC);
 
@@ -3715,14 +3821,21 @@ fn write_main_header(
             put_index(output, index);
             put_quantization(output, &quantization);
         }
+        if quantization.region_shift > 0 {
+            put_u16(output, RGN);
+            put_u16(output, 5 + u16::from(wide_index));
+            put_index(output, index);
+            // Srgn: maximum shift (Table A.25, PDF page 52).
+            output.push(0);
+            output.push(quantization.region_shift);
+        }
     }
     put_progression_changes(output, markers.progression_volumes, components, layers)?;
     put_comments(output, markers.comments)
 }
 
 /// Ccap15 of Part 15 A.3 (PDF pages 35 to 37) for a codestream that may have
-/// HT code-blocks, or `None` where no component asks for any. There is no
-/// region of interest.
+/// HT code-blocks, or `None` where no component asks for any.
 fn high_throughput_capability(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
@@ -3750,6 +3863,10 @@ fn high_throughput_capability(
     if layers.is_ok_and(|layers| layers.count() > 1 && layers.detail().has_cuts()) {
         // Each layer may have an HT set of its own of a code-block.
         capability |= 1 << 13;
+    }
+    if image.has_regions() {
+        // There is an RGN marker segment.
+        capability |= 1 << 12;
     }
     if !markers.tile_progressions.is_empty()
         || markers.packet_headers == GeneralEncodePacketHeaders::TilePartHeaders
