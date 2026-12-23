@@ -13,11 +13,28 @@ SPEC.loader.exec_module(audit)
 
 class UnsafeInventoryTests(unittest.TestCase):
     def setUp(self):
-        self.source = (ROOT / "crates/emuella-j2k-capi/src/lib.rs").read_text()
-        self.expected = json.loads((ROOT / "scripts/c-api-unsafe-inventory.json").read_text())
+        self.files = audit.sources()
+        self.source = self.files["src/lib.rs"]
+        self.expected = json.loads(audit.INVENTORY.read_text())
+
+    def audit(self, source, name="src/lib.rs"):
+        audit.audit(self.files | {name: source}, self.expected)
 
     def test_reviewed_inventory(self):
-        audit.audit(self.source, self.expected)
+        audit.audit(self.files, self.expected)
+
+    def test_new_operation_in_encoding(self):
+        encode = self.files["src/encode.rs"]
+        for anchor in ("unsafe { slice::from_raw_parts(pointer, count) }", "unsafe { write_pieces(&writer, &encoded.bytes) }"):
+            with self.subTest(anchor=anchor):
+                self.assertIn(anchor, encode)
+                changed = encode.replace(anchor, anchor + "; unsafe { pointer.read_volatile() }", 1)
+                with self.assertRaises(ValueError):
+                    self.audit(changed, "src/encode.rs")
+
+    def test_new_source_file_requires_review(self):
+        with self.assertRaises(ValueError):
+            self.audit("#[cfg(test)]\nmod tests;", "src/new.rs")
 
     def test_new_operation_before_and_after_decode_test_hook(self):
         for anchor in ("unsafe { pointer.read() }", "unsafe { checked_copy(destination, &error.message) }"):
@@ -25,19 +42,19 @@ class UnsafeInventoryTests(unittest.TestCase):
                 self.assertIn(anchor, self.source)
                 changed = self.source.replace(anchor, anchor + "; unsafe { pointer.read_volatile() }", 1)
                 with self.assertRaises(ValueError):
-                    audit.audit(changed, self.expected)
+                    self.audit(changed)
 
     def test_addition_inside_existing_delegation_block(self):
         anchor = "unsafe { checked_read(source, \"source\") }"
         self.assertIn(anchor, self.source)
         changed = self.source.replace(anchor, 'unsafe { pointer.read_volatile(); checked_read(source, "source") }', 1)
         with self.assertRaises(ValueError):
-            audit.audit(changed, self.expected)
+            self.audit(changed)
 
     def test_nested_block_requires_review(self):
         changed = self.source.replace("unsafe { pointer.read() }", "unsafe { { pointer.read() } }", 1)
         with self.assertRaises(ValueError):
-            audit.audit(changed, self.expected)
+            self.audit(changed)
 
 
 if __name__ == "__main__":

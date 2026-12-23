@@ -1,5 +1,5 @@
 //! Experimental C ABI for JPEG 2000 Part 1 and HTJ2K codestreams and JP2 and
-//! JPH files read from positioned sources.
+//! JPH files: decoding from positioned sources, and encoding.
 #![doc = include_str!("rust-safety.md")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -27,6 +27,9 @@ use emuella_j2k::{
     SampleFormat, SourceDecoder, TileSelection, execute_prepared_part1_decode,
     inspect_part1_source, prepare_part1_decode_from_source,
 };
+
+mod encode;
+pub use encode::*;
 
 pub type EmuellaJ2kStatus = u32;
 pub const EMUELLA_J2K_STATUS_OK: EmuellaJ2kStatus = 0;
@@ -568,12 +571,13 @@ impl AbiFailure {
 impl From<J2kError> for AbiFailure {
     fn from(error: J2kError) -> Self {
         let status = match error {
-            J2kError::InvalidParameter { .. } | J2kError::BufferTooSmall { .. } => {
-                EMUELLA_J2K_STATUS_INVALID_ARGUMENT
-            }
-            J2kError::InvalidInput { .. } | J2kError::TruncatedInput { .. } => {
-                EMUELLA_J2K_STATUS_INVALID_INPUT
-            }
+            J2kError::InvalidParameter { .. }
+            | J2kError::BufferTooSmall { .. }
+            | J2kError::LayerTargetTooSmall { .. }
+            | J2kError::LayerTargetTooHigh { .. } => EMUELLA_J2K_STATUS_INVALID_ARGUMENT,
+            J2kError::InvalidInput { .. }
+            | J2kError::TruncatedInput { .. }
+            | J2kError::SampleOutOfRange { .. } => EMUELLA_J2K_STATUS_INVALID_INPUT,
             J2kError::Unsupported { .. } => EMUELLA_J2K_STATUS_UNSUPPORTED,
             J2kError::Source { .. } => EMUELLA_J2K_STATUS_SOURCE_IO,
             J2kError::LimitExceeded { .. } => EMUELLA_J2K_STATUS_RESOURCE_LIMIT,

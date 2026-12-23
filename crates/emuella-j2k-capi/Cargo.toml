@@ -1,6 +1,6 @@
 [package]
 name = "emuella-j2k-capi"
-description = "Experimental C ABI for source-backed Emuella JPEG 2000 decode."
+description = "Experimental C ABI for Emuella JPEG 2000 decode and encode."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
