@@ -358,30 +358,30 @@ mod tests {
         }
     }
 
-    /// The worked example of B.4 (PDF pages 83 and 84): two components of
-    /// separations 1 and 2 on a grid of 1432 by 954, cut by an image origin
-    /// of (152, 234) and tiles of 396 by 297.
+    /// Tiles of 60 by 35 from (10, 4) start at columns 10, 70 and 130 and at
+    /// rows 4, 39, 74 and 109, and the image cuts the outer ones (equations
+    /// B-5 to B-12, PDF page 82).
     #[test]
-    fn tiles_follow_the_example_of_b_4() {
+    fn tiles_divide_the_image_and_its_components() {
         let grid = TileGrid {
-            image: rect(152, 234, 1432, 954),
-            tile_size: (396, 297),
-            tile_origin: (0, 0),
+            image: rect(37, 22, 181, 131),
+            tile_size: (60, 35),
+            tile_origin: (10, 4),
         };
-        assert_eq!(grid.image.sampled((1, 1)), rect(152, 234, 1432, 954));
-        assert_eq!(grid.image.sampled((2, 2)), rect(76, 117, 716, 477));
-        let columns = [(152, 396), (396, 792), (792, 1188), (1188, 1432)];
-        let rows = [(234, 297), (297, 594), (594, 891), (891, 954)];
+        assert_eq!(grid.image.sampled((1, 1)), rect(37, 22, 181, 131));
+        assert_eq!(grid.image.sampled((3, 2)), rect(13, 11, 61, 66));
+        let columns = [(37, 70), (70, 130), (130, 181)];
+        let rows = [(22, 39), (39, 74), (74, 109), (109, 131)];
         let tiles: Vec<_> = grid.tiles().collect();
-        assert_eq!((grid.count(), tiles.len()), (16, 16));
+        assert_eq!((grid.count(), tiles.len()), (12, 12));
         for (index, tile) in tiles.iter().enumerate() {
-            let ((x0, x1), (y0, y1)) = (columns[index % 4], rows[index / 4]);
+            let ((x0, x1), (y0, y1)) = (columns[index % 3], rows[index / 3]);
             assert_eq!(*tile, rect(x0, y0, x1, y1));
         }
-        // Interior tiles of the second component differ in height.
-        let size = |tile: Rect| (tile.width(), tile.height());
-        assert_eq!(size(tiles[5].sampled((2, 2))), (198, 148));
-        assert_eq!(size(tiles[9].sampled((2, 2))), (198, 149));
+        // Whole tiles of the second component differ in height: rows 39 and
+        // 109 halve to 20 and 55, and row 74 between them to 37.
+        assert_eq!(tiles[4].sampled((3, 2)), rect(24, 20, 44, 37));
+        assert_eq!(tiles[7].sampled((3, 2)), rect(24, 37, 44, 55));
     }
 
     /// Columns 5 to 11 of a component at one level, with precincts of two

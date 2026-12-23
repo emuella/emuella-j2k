@@ -8,8 +8,9 @@ counterpart of the [general Part 1 decode path](general-part1-decode.md).
 It is staged. This document records the design for the whole encoder and what
 each stage admits. The first three stages are implemented: any image area and
 tile grid, one quality layer, the reversible 5-3 and irreversible 9-7
-transforms, precincts, tile-parts and classic code-blocks. The module is a lower-level API of the codestream crate; the
-`emuella-j2k` facade does not offer it yet.
+transforms, precincts, tile-parts and classic code-blocks. The module is a
+lower-level API of the codestream crate; the `emuella-j2k` facade does not
+offer it yet.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
 revision `34e5d1639b9f121807e620c001893ca9d2c8f977`.
@@ -41,11 +42,12 @@ from `emuella-j2k-tier1`.
 ## Parameter model
 
 An image is an area of the reference grid and a list of components
-(`GeneralEncodeImage`, `GeneralEncodeComponent`). Each component has its own precision, signedness,
-sampling separations, quantisation and guard bits, and a plane of its own
-samples: little-endian, `ceil(precision / 8)` bytes each, sign-extended when
-signed, with a row stride. That is the form in which the decoder returns native
-planes, so what is decoded can be encoded again without conversion.
+(`GeneralEncodeImage`, `GeneralEncodeComponent`). Each component has its own
+precision, signedness, sampling separations, quantisation and guard bits, and a
+plane of its own samples: little-endian, `ceil(precision / 8)` bytes each,
+sign-extended when signed, with a row stride. That is the form in which the
+decoder returns native planes, so what is decoded can be encoded again without
+conversion.
 
 `GeneralEncodeOptions` says how to code the image. Its fields are codestream
 parameters, not presets: decomposition levels, code-block and precinct
@@ -213,9 +215,9 @@ component transform:
 | 9-7 | 8, and 4 more in one component at a time |
 
 To that add a record for each code-block and packet of the tile, and its coded
-data besides the output. The coded data and the output grow by doubling, so either may hold
-up to about twice its content, and three times while it moves to a larger
-buffer. Coefficients, tables and output are reserved fallibly.
+data besides the output. The coded data and the output grow by doubling, so
+either may hold up to about twice its content, and three times while it moves
+to a larger buffer. Coefficients, tables and output are reserved fallibly.
 
 The public stage adds caller-set limits on working and output bytes, checked
 from the image description before allocation, in the manner of
@@ -258,10 +260,9 @@ either is right, so the encoder is checked in layers.
   stuffing, a whole packet header, main-header fields, the quantisation fields
   of each style, step sizes, quantised indices and the packet order of each
   progression, from the grid's origin and off it, are compared with values
-  worked out by hand from the clauses, with inputs of our own. The tiles of the
-  worked example in B.4 (pages 83 to 85) come out as it gives them, and one
-  small codestream of several tiles and tile-parts is written out by hand
-  whole.
+  worked out by hand from the clauses, with inputs of our own. The tiles
+  of a cut grid are listed in the same way, and one small codestream of several
+  tiles and tile-parts is written out by hand whole.
 - **Round trips.** `crates/emuella-j2k-test-support/tests/general_encode.rs`
   encodes and decodes through the public `decode`, comparing every sample.
   Without quantisation the comparison is exact:
@@ -278,15 +279,15 @@ either is right, so the encoder is checked in layers.
   written out in the test.
 - **Error bounds.** With quantisation the same file holds every sample to the
   largest error that its steps allow, computed from equations E-3 to E-9 and
-  the response of a synthesis filter written out in the test, tile by tile.
-  The filter is itself held to a known response: a constant must come back as
-  that constant. The bounds cover every
-  precision, sign and content above over fine, unit and coarse steps, derived
-  and expounded, with and without the component transform; 0 to 30
-  decompositions with derived steps, and 31 and 32 with expounded ones; every count of guard bits; and every
-  progression over mixed components. Steps fine enough to leave no error must
-  decode exactly, including steps unlike in every sub-band, which a step used
-  in another's place would not.
+  the response of a synthesis filter written out in the test, tile by tile. The
+  filter is itself held to a known response: a constant must come back as that
+  constant. The bounds cover every precision, sign and content above over fine,
+  unit and coarse steps, derived and expounded, with and without the component
+  transform; 0 to 30 decompositions with derived steps, and 31 and 32 with
+  expounded ones; every count of guard bits; and every progression over mixed
+  components. Steps fine enough to leave no error must decode exactly,
+  including steps unlike in every sub-band, which a step used in another's
+  place would not.
 - **Extremes.** Images built from the signs of the filters' responses reach
   the worst-case coefficients at 25 to 27 bits. They round trip, or are
   refused as described above.
@@ -301,16 +302,15 @@ either is right, so the encoder is checked in layers.
   codestreams, of up to four components and 24 bits, to the input samples. In
   the second it read 500 more, of up to four components and 16 bits, mostly
   quantised, with random steps and guard bits: it accepted all 498 that were
-  encoded, decoded the lossless ones exactly and the others to within one
-  level of our decoder up to 12 bits and three at 16. The other two were
-  refused, because a guard-bit count set at random did not hold their
-  coefficients. In the third it read over 1300 at each of up to 8, 12 and 16
-  bits, which added random image and tile origins, tile grids, precincts,
-  tile-part divisions and reduced decodes. OpenJPEG accepted every codestream in which
-  each tile held a sample of each component at the resolution asked for,
-  decoded the lossless ones exactly, and came within one level of our decoder
-  up to 12 bits and three at 16. Where a tile-component was empty it refused
-  about half.
+  encoded, decoded the lossless ones exactly and the others to within one level
+  of our decoder up to 12 bits and three at 16. The other two were refused,
+  because a guard-bit count set at random did not hold their coefficients. In
+  the third it read over 1300 at each of up to 8, 12 and 16 bits, which added
+  random image and tile origins, tile grids, precincts, tile-part divisions and
+  reduced decodes. OpenJPEG accepted every codestream in which each tile held a
+  sample of each component at the resolution asked for, decoded the lossless
+  ones exactly, and came within one level of our decoder up to 12 bits and
+  three at 16. Where a tile-component was empty it refused about half.
 
 Components of 25 to 27 bits, with either transform, have been read by our own
 decoder alone: they are implemented from the text and self-checked. So are
