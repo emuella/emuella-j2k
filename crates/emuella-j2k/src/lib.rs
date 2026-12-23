@@ -144,13 +144,13 @@ pub use emuella_j2k_core::{
 // JPX files.
 pub use emuella_j2k_core::{
     JpxChannelDefinition, JpxChannelFormat, JpxChannelSource, JpxCodestream, JpxCodestreamHeader,
-    JpxColorMethod, JpxColorSpecification, JpxComposition, JpxCrop, JpxDeparture, JpxEntity,
-    JpxFile, JpxFragment, JpxFrame, JpxFrameLimits, JpxFrames, JpxGridResolution, JpxImageHeader,
-    JpxInstruction, JpxInstructionSet, JpxLayerHeader, JpxLimits, JpxMetadata, JpxMetadataBox,
-    JpxMetadataPlace, JpxOpacity, JpxPalette, JpxPixelFormat, JpxRegisteredCodestream,
-    JpxRegistration, JpxRequirement, JpxRequirements, JpxResolution, JpxRotation, JpxRule,
-    JpxSampleFormat, JpxVendorRequirement, compose_jpx, decode_jpx_layer, read_jpx,
-    read_jpx_codestream,
+    JpxColorMethod, JpxColorSpecification, JpxCompositingGroup, JpxComposition, JpxCrop,
+    JpxDeparture, JpxEntity, JpxFile, JpxFragment, JpxFrame, JpxFrameLimits, JpxFrames,
+    JpxGridResolution, JpxImageHeader, JpxInstruction, JpxInstructionSet, JpxLayerExtension,
+    JpxLayerHeader, JpxLimits, JpxMetadata, JpxMetadataBox, JpxMetadataPlace, JpxOpacity,
+    JpxPalette, JpxPixelFormat, JpxRegisteredCodestream, JpxRegistration, JpxRequirement,
+    JpxRequirements, JpxResolution, JpxRotation, JpxRule, JpxSampleFormat, JpxVendorRequirement,
+    compose_jpx, compose_jpx_thread, decode_jpx_layer, read_jpx, read_jpx_codestream,
 };
 
 // Motion JPEG 2000 files.
