@@ -54,7 +54,7 @@ pub use general_encode::{
     TransformError, encode_general, encode_general_into, encode_general_with,
     general_encode_components, general_encode_requirements,
 };
-pub use icc::apply_icc_profile;
+pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 
 #[cfg(test)]
 mod htj2k_encode_tests {
@@ -7043,6 +7043,22 @@ pub struct DecodeOptions {
     /// renders without this option renders the same with it, whatever the
     /// intent. It has no effect on [`DecodeMode::Components`].
     pub any_icc_profile: Option<IccRenderingIntent>,
+    /// Apply the black-point compensation of ISO 18619:2015 to the profiles
+    /// that [`any_icc_profile`](Self::any_icc_profile) renders.
+    ///
+    /// The luminance of the darkest colour that the profile can give then
+    /// becomes 0, and white does not move. A darkest colour lighter than L\* 50
+    /// counts as one of L\* 50, so it stays above black, and one with a tint
+    /// can keep a trace of it. `false` is the default. With `true`, a file is
+    /// [`J2kError::Unsupported`] under the ICC-absolute colorimetric intent and
+    /// when its profile is outside what
+    /// [`apply_icc_profile_with_black_point_compensation`] takes.
+    ///
+    /// It has no effect on any other file: not without
+    /// [`any_icc_profile`](Self::any_icc_profile), not in
+    /// [`DecodeMode::Components`], and not on a profile that Part 1 admits,
+    /// which renders the same whatever these options are.
+    pub icc_black_point_compensation: bool,
 }
 
 impl DecodeOptions {
@@ -7097,6 +7113,13 @@ impl DecodeOptions {
         self.any_icc_profile = any_icc_profile;
         self
     }
+
+    /// Returns these options with `icc_black_point_compensation` replaced.
+    #[must_use]
+    pub fn with_icc_black_point_compensation(mut self, icc_black_point_compensation: bool) -> Self {
+        self.icc_black_point_compensation = icc_black_point_compensation;
+        self
+    }
 }
 
 impl Default for DecodeOptions {
@@ -7109,6 +7132,7 @@ impl Default for DecodeOptions {
             target_layout: ComponentLayout::Planar,
             limits: DecodeLimits::default(),
             any_icc_profile: None,
+            icc_black_point_compensation: false,
         }
     }
 }
@@ -7602,7 +7626,8 @@ mod option_setter_tests {
             .with_target_layout(ComponentLayout::Interleaved)
             .with_allow_best_effort_backend_decode(true)
             .with_limits(DecodeLimits::default().with_max_output_samples(11))
-            .with_any_icc_profile(Some(IccRenderingIntent::Saturation));
+            .with_any_icc_profile(Some(IccRenderingIntent::Saturation))
+            .with_icc_black_point_compensation(true);
         assert_eq!(
             options,
             DecodeOptions {
@@ -7617,6 +7642,7 @@ mod option_setter_tests {
                     threads_set: false,
                 },
                 any_icc_profile: Some(IccRenderingIntent::Saturation),
+                icc_black_point_compensation: true,
             }
         );
         assert_eq!(

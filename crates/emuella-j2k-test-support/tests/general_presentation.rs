@@ -2152,6 +2152,136 @@ fn an_icc_profile_applies_to_decoded_components() {
     ));
 }
 
+#[test]
+fn black_point_compensation_applies_only_when_asked() {
+    let inks: [SyntheticComponent; 4] =
+        std::array::from_fn(|index| component(8, false, 180 + index as u32));
+    let refs = inks.iter().collect::<Vec<_>>();
+    let compensated = |intent| with_intent(intent).with_icc_black_point_compensation(true);
+    let profile = cmyk_profile();
+    // All four inks let through 3/128 of the paper's 0.75, which is 9/512. ISO
+    // 18619:2015 4.2.6 and 4.2.7 (PDF pages 16 and 17) then scale XYZ by
+    // 512/503 about the PCS white point.
+    let colour = |device: &[f64]| {
+        let xyz = printed(device);
+        let white = [0.9642, 1.0, 0.8249];
+        std::array::from_fn(|index| (512.0 * xyz[index] - 9.0 * white[index]) / 503.0)
+    };
+    let expected = srgb_planes(&refs, 8, colour);
+    let plain = srgb_planes(&refs, 8, printed);
+    assert_ne!(expected[1].bytes, plain[1].bytes);
+    for (brand, spec) in [(*b"jp2 ", spec()), (*b"jph ", ht_spec())] {
+        let input = file(
+            brand,
+            &encode(&spec, &inks),
+            &refs,
+            Some(&any_icc(&profile)),
+            &[],
+        );
+        renders_with(&input, &with_intent(RELATIVE), ColorModel::Rgb, &plain);
+        renders_with(&input, &compensated(RELATIVE), ColorModel::Rgb, &expected);
+        // Alone, it does not ask for the profile, and component mode has no
+        // use for either.
+        let alone = DecodeOptions::default().with_icc_black_point_compensation(true);
+        refused_with(&input, &alone, UnsupportedFeature::ColorModel);
+        let components = DecodeOptions::default().with_mode(DecodeMode::Components);
+        assert_eq!(
+            decode(
+                &input,
+                &compensated(RELATIVE).with_mode(DecodeMode::Components)
+            )
+            .unwrap(),
+            decode(&input, &components).unwrap()
+        );
+    }
+
+    let image = components_image(&refs, ComponentLayout::Planar);
+    let apply = emuella_j2k::apply_icc_profile_with_black_point_compensation;
+    let bytes = |planes: [Plane; 3]| ImageData::Planes(planes.map(|plane| plane.bytes).into());
+    assert_eq!(
+        apply(&image, &profile, RELATIVE).unwrap().data,
+        bytes(expected)
+    );
+    assert_eq!(
+        emuella_j2k::apply_icc_profile(&image, &profile, RELATIVE)
+            .unwrap()
+            .data,
+        bytes(plain)
+    );
+
+    // An intent, a data colour space and a profile that it does not serve are
+    // refused, not rendered without it.
+    let element = table(4, |_| [0; 3]);
+    let refused: [(Vec<u8>, IccRenderingIntent, &str); 3] = [
+        (
+            profile,
+            IccRenderingIntent::IccAbsoluteColorimetric,
+            "ICC-absolute",
+        ),
+        (
+            version_4(
+                icc_profile(b"prtr", b"4CLR", &[(b"A2B0", element.clone())]),
+                b"XYZ ",
+            ),
+            RELATIVE,
+            "data colour spaces",
+        ),
+        (
+            version_4(
+                icc_profile(
+                    b"prtr",
+                    b"CMYK",
+                    &[(b"A2B0", element), (b"B2A1", vec![0; 8])],
+                ),
+                b"XYZ ",
+            ),
+            RELATIVE,
+            "B2A0",
+        ),
+    ];
+    for (profile, intent, reason) in refused {
+        let input = jp2_colr(&encode(&spec(), &inks), &refs, &any_icc(&profile), &[]);
+        decode(&input, &with_intent(RELATIVE)).unwrap();
+        refused_with(&input, &compensated(intent), UnsupportedFeature::ColorModel);
+        for error in [
+            decode(&input, &compensated(intent)).unwrap_err(),
+            apply(&image, &profile, intent).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+}
+
+/// Part 1 states how a restricted profile renders, so the option leaves it
+/// alone. The function compensates it.
+#[test]
+fn a_restricted_profile_is_compensated_by_the_function_only() {
+    // A quarter of code FFFCh is 3FFFh, so black is a quarter of white: above
+    // the luminance of L* 50, 35937 / 195112, to which it is limited.
+    let grey = component(8, false, 184);
+    let entries = [0x3FFF, 0xFFFC];
+    let profile = icc_profile(b"scnr", b"GRAY", &[(b"kTRC", curv(&entries))]);
+    let codestream = encode(&spec(), std::slice::from_ref(&grey));
+    let input = jp2_colr(&codestream, &[&grey], &restricted_icc(&profile), &[]);
+    let plain = decode(&input, &DecodeOptions::default()).unwrap();
+    let options = with_intent(RELATIVE).with_icc_black_point_compensation(true);
+    assert_eq!(decode(&input, &options).unwrap(), plain);
+
+    let profile = version_4(profile, b"XYZ ");
+    let image = components_image(&[&grey], ComponentLayout::Planar);
+    let curve = table_curve(&entries);
+    let expected = srgb_planes(&[&grey], 8, |device| {
+        let level = (195_112.0 * curve(device[0]) - 35_937.0) / 159_175.0;
+        [0.9642, 1.0, 0.8249].map(|white| level * white)
+    });
+    assert_eq!(
+        emuella_j2k::apply_icc_profile_with_black_point_compensation(&image, &profile, RELATIVE)
+            .unwrap()
+            .data,
+        ImageData::Planes(expected.map(|plane| plane.bytes).into())
+    );
+}
+
 /// Each pixel of 15 channels reads 32,768 grid points, so 131,072 pixels are
 /// the most.
 #[test]
