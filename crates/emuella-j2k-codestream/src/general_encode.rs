@@ -2979,10 +2979,10 @@ impl Tile<'_> {
         let layers = self.layers.count();
         if layers > 1 {
             for_each_precinct(self.image, self.options, self.tile, |packet| {
-                self.execution.check()?;
                 let bands = self.bands(&packet)?;
                 let mut precinct = PrecinctHeaders::new(&bands, &self.coded.segments, self.layers)?;
                 for layer in 0..layers {
+                    self.execution.check()?;
                     precinct.write(layer, &mut headers.bytes)?;
                     headers.end_item()?;
                 }
