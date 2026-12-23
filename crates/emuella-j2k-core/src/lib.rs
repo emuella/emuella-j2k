@@ -63,12 +63,13 @@ pub use file_writer::{
 };
 pub use general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRequirements,
-    GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
-    GeneralEncodeTileProgression, GeneralEncodeVolume, encode_general, encode_general_into,
-    encode_general_with, general_encode_components, general_encode_requirements,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
+    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
+    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeStep,
+    GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
+    GeneralEncodeVolume, encode_general, encode_general_into, encode_general_with,
+    general_encode_components, general_encode_requirements,
 };
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 pub use jpx::{decode_jpx_layer, read_jpx, read_jpx_codestream};
@@ -16087,7 +16088,8 @@ pub enum J2kError {
         layer: u16,
         /// The bytes that the headers need.
         needed: u64,
-        /// The bytes of the target.
+        /// The bytes of the target, or the frame limit of a cinema
+        /// [`GeneralEncodeProfile`] where that is less.
         target: u64,
     },
     /// Every coding pass together does not give a general encode the peak
