@@ -190,57 +190,301 @@ fn samples_outside_their_precision_are_refused_where_they_are() {
     assert_eq!(attempt(27, false, i32::MIN, 4), refused);
 }
 
-/// 5793 by 5793 samples at zero levels are one band of more than 2^20 blocks
-/// of 4 by 4, a 2^32 - 1 column strip is one of 2^22 blocks of 1024 by 4, and
-/// 1024 strips of 2^30 columns have 2^15 precincts each at their full size.
+/// The code-block limit at its exact value and one past it, first as a band
+/// of 1024-column strips and then, coded, as one of 4 by 4 blocks.
 #[test]
-fn counted_resources_are_limited_before_coding() {
+fn code_blocks_in_a_sub_band_are_limited_before_coding() {
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(0);
+    let exceeded = |requested| {
+        Err(GeneralEncodeError::LimitExceeded {
+            resource: "code-blocks in a sub-band",
+            requested,
+            limit: MAX_SUBBAND_CODE_BLOCKS,
+        })
+    };
+    let strip = [grey(&[], 0)];
+    let count = |width| {
+        count_packets(
+            &GeneralEncodeImage::new(width, 1, &strip),
+            &options.with_code_block_exponents(10, 2),
+        )
+    };
+    assert_eq!(count(1 << 30), Ok(1 << 15));
+    assert_eq!(count((1 << 30) + 1), exceeded((1 << 20) + 1));
+
     let samples = vec![0; 5793 * 5793];
     let components = [grey(&samples, 5793)];
     let image = GeneralEncodeImage::new(5793, 5793, &components);
-    let options = GeneralEncodeOptions::default().with_code_block_exponents(2, 2);
-    assert_eq!(
-        encode(&image, &options.with_decomposition_levels(0)),
-        Err(GeneralEncodeError::LimitExceeded {
-            resource: "code-blocks in a sub-band",
-            requested: 1449 * 1449,
-            limit: MAX_SUBBAND_CODE_BLOCKS,
-        })
-    );
+    let options = options.with_code_block_exponents(2, 2);
+    assert_eq!(encode(&image, &options).map(|_| 0), exceeded(1449 * 1449));
     // One level leaves 725 by 725 blocks in each band.
-    let packets = plan_packets(&image, &options.with_decomposition_levels(1)).unwrap();
-    assert_eq!(packets.len(), 2);
-
-    let strip = [grey(&[], 0)];
-    let image = GeneralEncodeImage::new(u32::MAX, 1, &strip);
     assert_eq!(
-        plan_packets(
-            &image,
-            &options
-                .with_code_block_exponents(10, 2)
-                .with_decomposition_levels(0)
-        ),
-        Err(GeneralEncodeError::LimitExceeded {
-            resource: "code-blocks in a sub-band",
-            requested: 1 << 22,
-            limit: MAX_SUBBAND_CODE_BLOCKS,
-        })
+        count_packets(&image, &options.with_decomposition_levels(1)),
+        Ok(2)
     );
-    let strip = vec![grey(&[], 0); 1024];
-    let image = GeneralEncodeImage::new(1 << 30, 1, &strip);
-    assert!(matches!(
-        plan_packets(
-            &image,
-            &options
-                .with_code_block_exponents(10, 2)
-                .with_decomposition_levels(5)
-        ),
+}
+
+/// 2^30 columns are 2^15 precincts, or 10923 at a separation of three, and
+/// three times 10923 is one more than 2^15.
+#[test]
+fn packets_are_limited_before_coding() {
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(0)
+        .with_code_block_exponents(10, 2);
+    let count = |components: &[_]| {
+        count_packets(&GeneralEncodeImage::new(1 << 30, 1, components), &options)
+    };
+    let mut components = vec![grey(&[], 0); 128];
+    assert_eq!(count(&components), Ok(MAX_PACKETS));
+    components.pop();
+    components.extend([grey(&[], 0).with_separation(3, 1); 3]);
+    let exceeded = |requested| {
         Err(GeneralEncodeError::LimitExceeded {
             resource: "packets",
+            requested,
             limit: MAX_PACKETS,
-            ..
         })
-    ));
+    };
+    assert_eq!(count(&components), exceeded(MAX_PACKETS + 1));
+    // The count is of the whole image, not up to the limit.
+    components.resize(1024 + 3, grey(&[], 0));
+    assert_eq!(count(&components), exceeded((1025 << 15) + 1));
+}
+
+#[test]
+fn storage_and_tile_part_lengths_that_do_not_fit_are_refused() {
+    assert_eq!(
+        reserve(&mut Vec::<u64>::new(), usize::MAX / 8),
+        Err(GeneralEncodeError::AllocationFailed {
+            bytes: usize::MAX - 7
+        })
+    );
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(tile_part_length(u32::MAX as usize), Ok(u32::MAX));
+        assert_eq!(
+            tile_part_length(u32::MAX as usize + 1),
+            Err(GeneralEncodeError::SizeOverflow)
+        );
+    }
+}
+
+const fn step(exponent: u8, mantissa: u16) -> IrreversibleQuantizationStep {
+    IrreversibleQuantizationStep { exponent, mantissa }
+}
+
+#[test]
+fn quantisation_outside_part_1_is_refused() {
+    use GeneralEncodeQuantization::{Reversible, ScalarDerived, ScalarExpounded};
+
+    // Mid-grey, whose coefficients are all zero.
+    let samples = [128; 16];
+    let grey = grey(&samples, 4);
+    let attempt = |quantization, guard_bits: Option<u8>, levels| {
+        let mut component = grey.with_quantization(quantization);
+        component.guard_bits = guard_bits;
+        encode(
+            &GeneralEncodeImage::new(4, 4, &[component]),
+            &GeneralEncodeOptions::default().with_decomposition_levels(levels),
+        )
+        .map_err(|error| match error {
+            GeneralEncodeError::InvalidParameter {
+                parameter,
+                component: Some(0),
+                ..
+            } => parameter,
+            other => panic!("expected an invalid parameter, got {other:?}"),
+        })
+        .map(|_| ())
+    };
+    let steps = Err("quantization");
+    let guards = Err("guard_bits");
+
+    // Field widths.
+    assert_eq!(attempt(ScalarDerived(step(8, 2047)), None, 0), Ok(()));
+    assert_eq!(attempt(ScalarDerived(step(8, 2048)), None, 0), steps);
+    assert_eq!(attempt(ScalarDerived(step(31, 0)), None, 0), Ok(()));
+    assert_eq!(attempt(ScalarDerived(step(32, 0)), None, 0), steps);
+    assert_eq!(attempt(ScalarDerived(step(255, 0)), None, 0), steps);
+    // Equation E-5 takes one off for each level but the coarsest.
+    assert_eq!(attempt(ScalarDerived(step(4, 0)), None, 5), Ok(()));
+    assert_eq!(attempt(ScalarDerived(step(3, 0)), None, 5), steps);
+    assert_eq!(attempt(ScalarDerived(step(31, 0)), None, 32), steps);
+    // Thirty levels are the most that one exponent spreads over 30
+    // bit-planes.
+    assert_eq!(attempt(ScalarDerived(step(30, 0)), None, 30), Ok(()));
+    for exponent in 0..=31 {
+        assert_eq!(attempt(ScalarDerived(step(exponent, 0)), None, 31), steps);
+    }
+    // One step for each of 1 + 3 * 2 sub-bands, every one in range.
+    let seven = [step(9, 5); 7];
+    assert_eq!(attempt(ScalarExpounded(&seven), None, 2), Ok(()));
+    assert_eq!(attempt(ScalarExpounded(&seven[..6]), None, 2), steps);
+    assert_eq!(attempt(ScalarExpounded(&seven), None, 1), steps);
+    assert_eq!(attempt(ScalarExpounded(&[]), None, 0), steps);
+    for last in [step(32, 0), step(9, 2048)] {
+        let mut seven = seven;
+        seven[6] = last;
+        let component = grey.with_quantization(ScalarExpounded(&seven));
+        assert_eq!(
+            refusal(
+                &GeneralEncodeImage::new(4, 4, &[component]),
+                &GeneralEncodeOptions::default().with_decomposition_levels(2)
+            ),
+            ("quantization", Some(0))
+        );
+    }
+
+    // Guard bits: their own range, then 1 to 30 bit-planes a sub-band.
+    assert_eq!(attempt(Reversible, Some(7), 1), Ok(()));
+    assert_eq!(attempt(Reversible, Some(8), 1), guards);
+    assert_eq!(attempt(ScalarDerived(step(2, 0)), Some(0), 0), Ok(()));
+    assert_eq!(attempt(ScalarDerived(step(1, 0)), Some(0), 0), guards);
+    assert_eq!(attempt(ScalarDerived(step(0, 0)), Some(1), 0), guards);
+    assert_eq!(attempt(ScalarDerived(step(0, 0)), Some(2), 0), Ok(()));
+    assert_eq!(attempt(ScalarDerived(step(24, 0)), Some(7), 0), Ok(()));
+    assert_eq!(attempt(ScalarDerived(step(25, 0)), Some(7), 0), guards);
+    // An exponent of 0 needs two guard bits and one of 31 allows none.
+    let apart = [step(31, 0), step(1, 0), step(1, 0), step(1, 0)];
+    assert_eq!(attempt(ScalarExpounded(&apart), None, 1), steps);
+    let apart = [step(30, 0), step(1, 0), step(1, 0), step(1, 0)];
+    assert_eq!(attempt(ScalarExpounded(&apart), None, 1), Ok(()));
+
+    // The transforms do not mix.
+    let lossy = grey.with_quantization(ScalarDerived(step(8, 0)));
+    for components in [[grey, lossy], [lossy, grey]] {
+        assert_eq!(
+            refusal(
+                &GeneralEncodeImage::new(4, 4, &components),
+                &GeneralEncodeOptions::default()
+            ),
+            ("quantization", Some(1))
+        );
+    }
+}
+
+/// Guard bits without quantisation at 27 bits, where one decomposition's HH
+/// has an exponent of 29, or 30 in a difference component.
+#[test]
+fn guard_bits_leave_reversible_sub_bands_thirty_planes() {
+    let samples = [0; 16];
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(1);
+    let attempt = |guard_bits: [u8; 3], transform| {
+        let components = guard_bits.map(|guard_bits| {
+            GeneralEncodeComponent::new(27, false, &samples, 8).with_guard_bits(guard_bits)
+        });
+        match encode(
+            &GeneralEncodeImage::new(2, 2, &components),
+            &options.with_component_transform(transform),
+        ) {
+            Ok(_) => None,
+            Err(GeneralEncodeError::InvalidParameter {
+                parameter: "guard_bits",
+                component,
+                ..
+            }) => component,
+            Err(other) => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(attempt([2, 2, 2], false), None);
+    assert_eq!(attempt([2, 2, 3], false), Some(2));
+    assert_eq!(attempt([2, 1, 1], true), None);
+    assert_eq!(attempt([2, 2, 1], true), Some(1));
+}
+
+/// Guard bits that the caller sets are kept, and refused when a coefficient
+/// passes them: 8-bit samples of -128 fill one bit-plane more than an
+/// exponent of 8 has without guard bits.
+#[test]
+fn guard_bits_set_by_the_caller_are_not_raised() {
+    let attempt = |sample: u8, quantization, guard_bits| {
+        let samples = [sample];
+        let component = grey(&samples, 1)
+            .with_quantization(quantization)
+            .with_guard_bits(guard_bits);
+        encode(
+            &GeneralEncodeImage::new(1, 1, &[component]),
+            &GeneralEncodeOptions::default().with_decomposition_levels(0),
+        )
+        .map(|codestream| codestream[2 + 40 + 3 + 14 + 4] >> 5)
+    };
+    let overflow = Err(GeneralEncodeError::MagnitudeOverflow { component: 0 });
+    for quantization in [
+        GeneralEncodeQuantization::Reversible,
+        GeneralEncodeQuantization::ScalarDerived(step(8, 0)),
+    ] {
+        assert_eq!(attempt(0, quantization, 0), overflow);
+        assert_eq!(attempt(1, quantization, 0), Ok(0));
+        assert_eq!(attempt(255, quantization, 0), Ok(0));
+        for guard_bits in 1..=7 {
+            assert_eq!(attempt(0, quantization, guard_bits), Ok(guard_bits));
+        }
+    }
+    // A step of 2^-23: 63 of them are 29 bits and 64 are 30. An exponent of
+    // 31 leaves 30 bit-planes without guard bits and none for any.
+    let finest = GeneralEncodeQuantization::ScalarDerived(step(31, 0));
+    assert_eq!(attempt(128 + 127, finest, 0), Ok(0));
+    assert_eq!(attempt(0, finest, 0), overflow);
+}
+
+/// Equations E-3, E-4 and E-9 worked by hand for 8-bit components.
+#[test]
+fn coefficients_are_quantised_as_equation_e_9() {
+    let samples = [0; 4];
+    // One decomposition of two by two samples has a coefficient in each
+    // sub-band.
+    let quantized = |steps: &[IrreversibleQuantizationStep; 4], plane: [f64; 4]| {
+        let component =
+            grey(&samples, 2).with_quantization(GeneralEncodeQuantization::ScalarExpounded(steps));
+        let components = [component];
+        let image = GeneralEncodeImage::new(2, 2, &components);
+        let options = GeneralEncodeOptions::default().with_decomposition_levels(1);
+        let part = parts(&image, &options).next().unwrap();
+        quantize(&part, &plane, 2).unwrap()
+    };
+    // Step sizes 2^(8-8) = 1 in LL, 2^(9-8) = 2 in HL and LH, 2^(10-8) = 4
+    // in HH.
+    let equal = [step(8, 0); 4];
+    assert_eq!(
+        quantized(&equal, [72.9, 72.9, -72.9, -72.9]),
+        [72, 36, -36, -18]
+    );
+    // Neither sign rounds away from zero.
+    assert_eq!(quantized(&equal, [0.99, -1.99, 1.99, -3.99]), [0, 0, 0, 0]);
+    assert_eq!(quantized(&equal, [1.0, -2.0, 2.0, -4.0]), [1, -1, 1, -1]);
+    // 2^-2 * 1.5 = 0.375, 2^1 * (1 + 1/2048), 2^0 * (1 + 2047/2048) and
+    // 2^3 * 1.25 = 10.
+    let unlike = [step(10, 1024), step(8, 1), step(9, 2047), step(7, 512)];
+    assert_eq!(
+        quantized(&unlike, [3.0, 4.0, 4.0, 95.0]),
+        [8, 1, 2, 9],
+        "3 / 0.375, 4 / 2.00098, 4 / 1.99951 and 95 / 10"
+    );
+}
+
+/// The derived exponents of a first exponent of 10 at three levels, and the
+/// place of each expounded step, in the order of F.3.1.
+#[test]
+fn steps_reach_their_sub_bands() {
+    let derived = Steps::Derived(step(10, 77));
+    let exponents: Vec<_> = derived.every(3).map(|step| step.exponent).collect();
+    assert_eq!(exponents, [10, 10, 10, 10, 9, 9, 9, 8, 8, 8]);
+    assert!(derived.every(3).all(|step| step.mantissa == 77));
+
+    let steps: Vec<_> = (0..10).map(|index| step(10, index)).collect();
+    let expounded = Steps::Expounded(&steps);
+    for (resolution, orientation, place) in [
+        (0, Orientation::Ll, 0),
+        (1, Orientation::Hl, 1),
+        (1, Orientation::Lh, 2),
+        (1, Orientation::Hh, 3),
+        (2, Orientation::Hl, 4),
+        (3, Orientation::Lh, 8),
+        (3, Orientation::Hh, 9),
+    ] {
+        assert_eq!(expounded.step(resolution, orientation).mantissa, place);
+    }
+    assert!(expounded.every(3).eq(steps.iter().copied()));
 }
 
 /// Two guard bits wherever they fit, one at the top precision's difference
@@ -257,9 +501,11 @@ fn guard_bits_cover_the_coefficients_within_thirty_planes() {
         levels,
         code_block: (6, 6),
     };
+    let chosen = |geometry: &TileComponent, precision, plane: &[i32]| {
+        choose_guard_bits(geometry, &Steps::Reversible { precision }, None, plane, 2).unwrap()
+    };
     // Zero levels: LL only, of exponent `bits`, so `bits + G - 1` planes.
-    let single =
-        |bits, largest: i32| choose_guard_bits(&geometry(0), bits, &[0, -largest], 2).unwrap();
+    let single = |bits, largest: i32| chosen(&geometry(0), bits, &[0, -largest]);
     assert_eq!(single(8, 0), Some(2));
     assert_eq!(single(8, 511), Some(2));
     assert_eq!(single(8, 512), Some(3));
@@ -270,7 +516,7 @@ fn guard_bits_cover_the_coefficients_within_thirty_planes() {
     assert_eq!(single(28, 1 << 30), None);
     // One level: HH has exponent `bits + 2`, though this one is empty, and
     // the first coefficient is LL, the second HL.
-    let split = |bits, plane: [i32; 2]| choose_guard_bits(&geometry(1), bits, &plane, 2).unwrap();
+    let split = |bits, plane: [i32; 2]| chosen(&geometry(1), bits, &plane);
     assert_eq!(split(27, [0, 0]), Some(2));
     assert_eq!(split(28, [0, 0]), Some(1));
     assert_eq!(split(28, [(1 << 28) - 1, (1 << 29) - 1]), Some(1));
@@ -319,6 +565,82 @@ fn main_header_fields_follow_annex_a() {
     ) as usize;
     assert_eq!(codestream[expected.len() + 4..][..4], [0, 1, 0xff, 0x93]);
     assert_eq!(codestream[tile_part + length..], [0xff, 0xd9]);
+}
+
+/// The bytes of a header from its COD marker to its SOT marker.
+fn coding_segments(codestream: &[u8], components: usize) -> &[u8] {
+    let start = 2 + 40 + 3 * components;
+    let end = codestream
+        .windows(4)
+        .position(|bytes| bytes == [0xff, 0x90, 0, 10])
+        .unwrap();
+    &codestream[start..end]
+}
+
+/// COD, QCD and QCC of quantised components, written out by hand from Tables
+/// A.20 and A.28 to A.31.
+#[test]
+fn quantisation_fields_follow_annex_a() {
+    use GeneralEncodeQuantization::{ScalarDerived, ScalarExpounded};
+
+    let samples = [0; 16];
+    let expounded = [step(9, 1), step(31, 0), step(0, 0x7ff), step(10, 0x2a5)];
+    let base = grey(&samples, 4);
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(1)
+        .with_component_transform(true);
+
+    let components = [
+        base.with_quantization(ScalarDerived(step(9, 0x155))),
+        base.with_quantization(ScalarDerived(step(9, 0x155)))
+            .with_guard_bits(7),
+        base.with_quantization(ScalarDerived(step(9, 0x155)))
+            .with_guard_bits(2),
+        // Of another precision, which these fields do not carry.
+        GeneralEncodeComponent::new(3, true, &samples, 4)
+            .with_quantization(ScalarDerived(step(9, 0x155))),
+    ];
+    let codestream = encode(&GeneralEncodeImage::new(4, 4, &components), &options).unwrap();
+    #[rustfmt::skip]
+    assert_eq!(coding_segments(&codestream, 4), [
+        // COD: component transform on, one level, 64 by 64, 9-7.
+        0xff, 0x52, 0, 12, 0, 0, 0, 1, 1, 1, 4, 4, 0, 0,
+        // QCD: two guard bits, derived; 9 << 11 | 0x155.
+        0xff, 0x5c, 0, 5, 0x41, 0x49, 0x55,
+        // QCC of component 1, whose guard bits are seven.
+        0xff, 0x5d, 0, 6, 1, 0xe1, 0x49, 0x55,
+    ]);
+
+    // Exponents 0 and 31 leave no guard bits that suit both.
+    let expounded_components = [
+        base.with_quantization(ScalarDerived(step(9, 0x155)))
+            .with_guard_bits(0),
+        base.with_quantization(ScalarExpounded(&expounded[..])),
+    ];
+    assert_eq!(
+        refusal(
+            &GeneralEncodeImage::new(4, 4, &expounded_components),
+            &options.with_component_transform(false)
+        ),
+        ("quantization", Some(1))
+    );
+    let expounded = [step(9, 1), step(29, 0), step(0, 0x7ff), step(10, 0x2a5)];
+    let expounded_components = [
+        expounded_components[0],
+        base.with_quantization(ScalarExpounded(&expounded[..])),
+    ];
+    let codestream = encode(
+        &GeneralEncodeImage::new(4, 4, &expounded_components),
+        &options.with_component_transform(false),
+    )
+    .unwrap();
+    #[rustfmt::skip]
+    assert_eq!(coding_segments(&codestream, 2)[14..], [
+        // QCD: no guard bits, derived.
+        0xff, 0x5c, 0, 5, 0x01, 0x49, 0x55,
+        // QCC of component 1: 6 + 6 bytes, two guard bits, expounded.
+        0xff, 0x5d, 0, 12, 1, 0x42, 0x48, 0x01, 0xe8, 0x00, 0x07, 0xff, 0x52, 0xa5,
+    ]);
 }
 
 /// From 257 components a QCC names its component in two bytes.
@@ -420,10 +742,10 @@ fn progressions_interleave_precincts_by_grid_position() {
 }
 
 /// The largest sum of response magnitudes, relative to the input's, of any
-/// low-pass and any high-pass coefficient at `level` of the 5-3 transform of
-/// a line, with the signs of the input that reach each: the filters' worst
+/// low-pass and any high-pass coefficient at `level` of a transform of a
+/// line, with the signs of the input that reach each: the filters' worst
 /// case, measured from the transform's response to one large sample.
-fn worst_case(level: u8, length: usize) -> [(f64, Vec<i32>); 2] {
+fn worst_case(level: u8, length: usize, reversible: bool) -> [(f64, Vec<i32>); 2] {
     const SCALE: i32 = 1 << 24;
     let line = TileComponent {
         rect: Rect {
@@ -439,7 +761,14 @@ fn worst_case(level: u8, length: usize) -> [(f64, Vec<i32>); 2] {
     for input in 0..length {
         let mut plane = vec![0; length];
         plane[input] = SCALE;
-        forward_wavelet(&line, &mut plane, length, &mut Vec::new()).unwrap();
+        let plane = if reversible {
+            forward_wavelet(&line, &mut plane, length, &mut Vec::new()).unwrap();
+            plane.into_iter().map(f64::from).collect()
+        } else {
+            let mut plane = widen(plane).unwrap();
+            forward_irreversible_wavelet(&line, &mut plane, length, &mut Vec::new()).unwrap();
+            plane
+        };
         for (coefficient, value) in responses.iter_mut().zip(plane) {
             coefficient.push(value);
         }
@@ -450,8 +779,11 @@ fn worst_case(level: u8, length: usize) -> [(f64, Vec<i32>); 2] {
         responses[band]
             .iter()
             .map(|response| {
-                let sum: f64 = response.iter().map(|value| f64::from(value.abs())).sum();
-                let signs = response.iter().map(|value| value.signum()).collect();
+                let sum: f64 = response.iter().map(|value| value.abs()).sum();
+                let signs = response
+                    .iter()
+                    .map(|value| if *value < 0.0 { -1 } else { 1 })
+                    .collect();
                 (sum / f64::from(SCALE), signs)
             })
             .max_by(|a: &(f64, Vec<i32>), b| a.0.total_cmp(&b.0))
@@ -464,12 +796,16 @@ fn worst_case(level: u8, length: usize) -> [(f64, Vec<i32>); 2] {
 /// sixteen times, and one guard bit halves each. The two-dimensional worst
 /// cases are products of the one-dimensional ones, whose growth from level to
 /// level dies away: the filters' own gains tend to 1.72 and 2.87, whose
-/// products are 2.96, 4.94 and 8.24.
+/// products are 2.96, 4.94 and 8.24. Those of the 9-7 are smaller, neither
+/// component transform widens its input's range beyond the bit that the
+/// reversible one adds, and quantisation only takes from a magnitude.
 #[test]
 fn two_guard_bits_hold_the_filters_worst_case() {
     for level in 1..=6 {
-        let [(low, _), (high, _)] = worst_case(level, 8 << level);
+        let [(low, _), (high, _)] = worst_case(level, 8 << level, true);
         assert!(low < 1.72 && high < 2.87, "level {level}: {low} {high}");
+        let [(low, _), (high, _)] = worst_case(level, 8 << level, false);
+        assert!(low < 1.39 && high < 2.63, "level {level}: {low} {high}");
     }
 }
 
@@ -481,7 +817,7 @@ fn two_guard_bits_hold_the_filters_worst_case() {
 fn worst_case_images_round_trip_or_are_refused() {
     const LEVEL: u8 = 3;
     const SIDE: usize = 8 << LEVEL;
-    let lines = worst_case(LEVEL, SIDE).map(|(_, signs)| signs);
+    let lines = worst_case(LEVEL, SIDE, true).map(|(_, signs)| signs);
     let options = GeneralEncodeOptions::default().with_decomposition_levels(LEVEL);
     let bytes = |bits: u8, sign: i32, vertical: &[i32], horizontal: &[i32]| -> Vec<u8> {
         let half = 1_i32 << (bits - 1);

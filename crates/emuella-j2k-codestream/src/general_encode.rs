@@ -2,11 +2,12 @@
 //!
 //! [`encode`] writes a raw codestream from caller-described component planes,
 //! by construct rather than by profile. It writes one tile and one quality
-//! layer with the reversible 5-3 transform, for any component count,
-//! sampling, precision from 1 to [`MAX_PRECISION`] bits and signedness, 0 to
-//! 32 decompositions, every code-block size and all five progressions, with
-//! or without the reversible component transform. What it writes decodes to
-//! the samples it was given.
+//! layer, for any component count, sampling, precision from 1 to
+//! [`MAX_PRECISION`] bits and signedness, 0 to 32 decompositions, every
+//! code-block size and all five progressions, with or without the component
+//! transform. Each component's [`GeneralEncodeQuantization`] chooses between
+//! the reversible 5-3 transform, which decodes to the samples given, and the
+//! irreversible 9-7 transform with step sizes the caller sets.
 //!
 //! `docs/general-encode.md` records the design, limits and staging. The
 //! bounded encoders elsewhere in this crate keep their own code and output.
@@ -35,6 +36,7 @@ mod packet;
 
 use alloc::vec::Vec;
 use core::fmt;
+use core::ops::RangeInclusive;
 
 use crate::ProgressionOrder;
 use crate::tier1::{
@@ -42,8 +44,10 @@ use crate::tier1::{
     encode_baseline_code_block_with_strided_scratch,
 };
 use crate::transform::{
-    ComponentSampleRange, Reversible53Config, Reversible53Edges, TransformError,
-    forward_reversible_5_3, forward_reversible_color_transform,
+    ComponentSampleRange, Irreversible97Config, Irreversible97Edges, IrreversibleQuantizationStep,
+    Reversible53Config, Reversible53Edges, TransformError, forward_irreversible_9_7_f64,
+    forward_irreversible_color_transform_f64, forward_reversible_5_3,
+    forward_reversible_color_transform,
 };
 use geometry::{Band, Orientation, Rect, TileComponent};
 use packet::{CodedBlock, PrecinctBand, write_packet_header};
@@ -62,11 +66,42 @@ pub const MAX_PACKETS: u64 = 1 << 22;
 pub const MAX_SUBBAND_CODE_BLOCKS: u64 = 1 << 20;
 
 const MAX_DECOMPOSITION_LEVELS: u8 = 32;
-/// Guard bits written when the sub-bands leave room for them. Two hold any
-/// input: E.2 (PDF page 131) calls one and two typical, and the 5-3 filters'
-/// worst-case gains stay below what two provide.
+/// Guard bits written when the caller names none and the sub-bands leave room
+/// for them. Two hold any input: E.2 (PDF page 131) calls one and two
+/// typical, and both filters' worst-case gains stay below what two provide.
 const PREFERRED_GUARD_BITS: u8 = 2;
 const MAX_GUARD_BITS: u8 = 7;
+
+/// How a component's coefficients are quantised, which also chooses its
+/// wavelet transform: Part 1 pairs the reversible 5-3 transform with no
+/// quantisation and the irreversible 9-7 transform with scalar quantisation
+/// (Tables A.28 to A.30, PDF page 53).
+///
+/// A step is the exponent and mantissa that the codestream carries. For a
+/// component of `R` bits it stands for a step size of
+/// `2^(R + g - exponent) * (1 + mantissa / 2048)` (equations E-3 and E-4, PDF
+/// pages 129 and 130), where `g` is 0 in LL, 1 in HL and LH and 2 in HH. `R`
+/// is the component's own precision with or without the component transform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GeneralEncodeQuantization<'a> {
+    /// The 5-3 transform without quantisation, which loses nothing.
+    Reversible,
+    /// The 9-7 transform with one step, for LL. The other sub-bands follow
+    /// from it: they keep the mantissa, and the exponent falls by one with
+    /// each decomposition level finer than the coarsest (equation E-5, PDF
+    /// page 130). It must not fall below zero.
+    ScalarDerived(IrreversibleQuantizationStep),
+    /// The 9-7 transform with a step for each sub-band: LL, then HL, LH and
+    /// HH of each decomposition level from the coarsest to the finest.
+    ScalarExpounded(&'a [IrreversibleQuantizationStep]),
+}
+
+impl GeneralEncodeQuantization<'_> {
+    fn is_reversible(&self) -> bool {
+        matches!(self, Self::Reversible)
+    }
+}
 
 /// One component's native samples and how to code them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,10 +122,22 @@ pub struct GeneralEncodeComponent<'a> {
     pub samples: &'a [u8],
     /// Bytes from the start of one row to the next.
     pub stride_bytes: usize,
+    /// Quantisation and wavelet transform. All components must use the same
+    /// wavelet transform, but not the same steps.
+    pub quantization: GeneralEncodeQuantization<'a>,
+    /// Guard bits, 0 to 7, or `None` for the encoder's choice: two, unless
+    /// the sub-bands lack the room or the coefficients need more. A sub-band
+    /// has its exponent plus the guard bits less one magnitude bit-planes
+    /// (equation E-2, PDF page 129), which must be 1 to
+    /// [`MAX_MAGNITUDE_BITPLANES`]. Without quantisation the exponent is the
+    /// precision plus the sub-band's `g` above, plus one in components 1 and
+    /// 2 under the component transform.
+    pub guard_bits: Option<u8>,
 }
 
 impl<'a> GeneralEncodeComponent<'a> {
-    /// Describe a component with one sample at every reference-grid point.
+    /// Describe a component with one sample at every reference-grid point,
+    /// coded reversibly with the encoder's choice of guard bits.
     #[must_use]
     pub const fn new(
         bits_per_sample: u8,
@@ -105,6 +152,8 @@ impl<'a> GeneralEncodeComponent<'a> {
             vertical_separation: 1,
             samples,
             stride_bytes,
+            quantization: GeneralEncodeQuantization::Reversible,
+            guard_bits: None,
         }
     }
 
@@ -113,6 +162,20 @@ impl<'a> GeneralEncodeComponent<'a> {
     pub const fn with_separation(mut self, horizontal: u8, vertical: u8) -> Self {
         self.horizontal_separation = horizontal;
         self.vertical_separation = vertical;
+        self
+    }
+
+    /// Returns this component with `quantization` replaced.
+    #[must_use]
+    pub const fn with_quantization(mut self, quantization: GeneralEncodeQuantization<'a>) -> Self {
+        self.quantization = quantization;
+        self
+    }
+
+    /// Returns this component with its guard bits set rather than chosen.
+    #[must_use]
+    pub const fn with_guard_bits(mut self, guard_bits: u8) -> Self {
+        self.guard_bits = Some(guard_bits);
         self
     }
 
@@ -165,7 +228,9 @@ pub struct GeneralEncodeOptions {
     pub code_block_exponents: (u8, u8),
     /// Packet order.
     pub progression: ProgressionOrder,
-    /// Apply the reversible component transform to components 0 to 2.
+    /// Apply the component transform to components 0 to 2: the reversible one
+    /// before the 5-3 wavelet, the irreversible one before the 9-7. The
+    /// second alone costs up to 32 parts in a million of the largest sample.
     pub component_transform: bool,
 }
 
@@ -226,12 +291,17 @@ pub enum GeneralEncodeError {
     },
     /// A sample does not fit its component's precision and signedness.
     SampleOutOfRange { component: u16, x: u32, y: u32 },
-    /// A component's coefficients need more than
-    /// [`MAX_MAGNITUDE_BITPLANES`]. Only [`MAX_PRECISION`]-bit components
-    /// under the component transform can, at the far extremes of their
-    /// range; they encode without that transform.
+    /// A component's coefficients need more magnitude bit-planes than its
+    /// guard bits provide, or than [`MAX_MAGNITUDE_BITPLANES`] when the
+    /// encoder chooses them. Without quantisation the second arises only for
+    /// [`MAX_PRECISION`]-bit components under the component transform, at the
+    /// far extremes of their range; they encode without that transform. With
+    /// it, a step whose exponent is 30 or 31 can be too fine for the
+    /// coefficients.
     MagnitudeOverflow { component: u16 },
     /// The image needs more of a counted resource than this encoder admits.
+    /// `requested` is the whole image's count of packets, or the count in the
+    /// first sub-band over the limit.
     LimitExceeded {
         resource: &'static str,
         requested: u64,
@@ -264,7 +334,7 @@ impl fmt::Display for GeneralEncodeError {
             ),
             Self::MagnitudeOverflow { component } => write!(
                 f,
-                "coefficients of component {component} need more than {MAX_MAGNITUDE_BITPLANES} magnitude bit-planes"
+                "coefficients of component {component} need more magnitude bit-planes than its sub-bands may declare"
             ),
             Self::LimitExceeded {
                 resource,
@@ -304,15 +374,17 @@ pub type Result<T> = core::result::Result<T, GeneralEncodeError>;
 
 /// Encode an image as a raw Part 1 codestream.
 ///
-/// The output depends on the arguments alone. Working storage is about four
-/// bytes a sample of the largest component, or of components 0 to 2 together
-/// under the component transform, and the coded data once besides the output.
+/// The output depends on the arguments alone. Working storage holds the
+/// largest component's plane, or those of components 0 to 2 together under
+/// the component transform, and the coded data besides the output;
+/// `docs/general-encode.md` gives the sizes.
 ///
 /// # Errors
 /// Refuses parameters outside [`GeneralEncodeImage`] and
 /// [`GeneralEncodeOptions`]'s documented ranges, short planes and images over
 /// a limit before allocating working storage, then samples outside their
-/// declared precision. Returns no partial codestream.
+/// declared precision and coefficients outside their bit-planes. Returns no
+/// partial codestream.
 pub fn encode(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> Result<Vec<u8>> {
     check_options(options)?;
     check_image(image)?;
@@ -425,9 +497,40 @@ fn check_components(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptio
         if component.samples.len() < needed {
             return refuse("samples", "the plane holds fewer rows than the component");
         }
+        let reversible = component.quantization.is_reversible();
+        if image.components[0].quantization.is_reversible() != reversible {
+            return refuse(
+                "quantization",
+                "every component must use the same wavelet transform",
+            );
+        }
+        let levels = options.decomposition_levels;
+        let steps = Steps::new(index, component, options);
+        if let Err(message) = steps.check(levels) {
+            return refuse("quantization", message);
+        }
+        let allowed = steps.guard_bit_range(levels);
+        match component.guard_bits {
+            Some(guard_bits) if guard_bits > MAX_GUARD_BITS => {
+                return refuse("guard_bits", "guard bits must be 0 to 7");
+            }
+            Some(guard_bits) if !allowed.contains(&guard_bits) => {
+                return refuse(
+                    "guard_bits",
+                    "every sub-band must have 1 to 30 magnitude bit-planes",
+                );
+            }
+            None if allowed.is_empty() => {
+                return refuse(
+                    "quantization",
+                    "no guard bits give every sub-band 1 to 30 magnitude bit-planes",
+                );
+            }
+            _ => {}
+        }
     }
     if options.component_transform {
-        // G.2 (PDF page 154).
+        // G.2 and G.3 (PDF page 154).
         let [first, second, third, ..] = image.components else {
             return Err(invalid(
                 "component_transform",
@@ -503,13 +606,10 @@ impl Packet {
     }
 }
 
-/// List the tile's packets in progression order, checking the count of them
-/// and of each sub-band's code-blocks first. An empty resolution level has no
-/// packets (B.6, PDF page 86); an admitted component has no empty one.
-fn plan_packets(
-    image: &GeneralEncodeImage<'_>,
-    options: &GeneralEncodeOptions,
-) -> Result<Vec<Packet>> {
+/// Count the tile's packets, checking that number and each sub-band's
+/// code-blocks. An empty resolution level has no packets (B.6, PDF page 86);
+/// an admitted component has no empty one.
+fn count_packets(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> Result<u64> {
     let exceeded = |resource, requested, limit| {
         if requested > limit {
             return Err(GeneralEncodeError::LimitExceeded {
@@ -520,13 +620,13 @@ fn plan_packets(
         }
         Ok(())
     };
+    // At most 16384 components of 33 levels, each of 2^34 precincts.
     let mut count = 0_u64;
     for component in image.components {
         let geometry = tile_component(image, options, component);
         for resolution in 0..=geometry.levels {
             let precincts = geometry.precincts(resolution);
-            count = count.saturating_add(precincts.width().saturating_mul(precincts.height()));
-            exceeded("packets", count, MAX_PACKETS)?;
+            count += precincts.width() * precincts.height();
             for band in geometry.bands(resolution) {
                 exceeded(
                     "code-blocks in a sub-band",
@@ -536,6 +636,16 @@ fn plan_packets(
             }
         }
     }
+    exceeded("packets", count, MAX_PACKETS)?;
+    Ok(count)
+}
+
+/// List the tile's packets in progression order, checking the counts first.
+fn plan_packets(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+) -> Result<Vec<Packet>> {
+    let count = count_packets(image, options)?;
     let mut packets = Vec::new();
     reserve(&mut packets, to_usize(count)?)?;
     let mut first_block = 0_usize;
@@ -573,31 +683,141 @@ fn raster(cells: Rect) -> impl Iterator<Item = (u64, u64)> {
     (cells.y0..cells.y1).flat_map(move |y| (cells.x0..cells.x1).map(move |x| (x, y)))
 }
 
-/// Reversible quantisation parameters of one component (A.6.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Quantization {
-    guard_bits: u8,
-    /// The exponent of LL, to which each other sub-band adds its gain.
-    base_exponent: u8,
+/// The step sizes that a component's quantisation marker segment carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Steps<'a> {
+    /// Exponents alone, from the precision of the transformed samples.
+    Reversible {
+        precision: u8,
+    },
+    Derived(IrreversibleQuantizationStep),
+    Expounded(&'a [IrreversibleQuantizationStep]),
 }
 
-impl Quantization {
-    /// Equation E-10 (PDF page 131).
-    fn exponent(&self, orientation: Orientation) -> u8 {
-        self.base_exponent + orientation.log2_gain()
+impl<'a> Steps<'a> {
+    fn new(
+        index: u16,
+        component: &GeneralEncodeComponent<'a>,
+        options: &GeneralEncodeOptions,
+    ) -> Self {
+        match component.quantization {
+            GeneralEncodeQuantization::Reversible => {
+                // G.2.1 (PDF page 154): the difference components gain a bit.
+                let difference = options.component_transform && matches!(index, 1 | 2);
+                Self::Reversible {
+                    precision: component.bits_per_sample + u8::from(difference),
+                }
+            }
+            GeneralEncodeQuantization::ScalarDerived(step) => Self::Derived(step),
+            GeneralEncodeQuantization::ScalarExpounded(steps) => Self::Expounded(steps),
+        }
     }
 
+    /// Whether the steps are values of Table A.30 (PDF page 53) for each
+    /// sub-band of `levels` decompositions, or why not.
+    fn check(&self, levels: u8) -> core::result::Result<(), &'static str> {
+        let steps = match self {
+            Self::Reversible { .. } => &[],
+            Self::Derived(step) => {
+                if step.exponent < levels.saturating_sub(1) {
+                    return Err("the derived exponent falls below zero at the finest level");
+                }
+                core::slice::from_ref(step)
+            }
+            Self::Expounded(steps) => {
+                if steps.len() != 1 + 3 * usize::from(levels) {
+                    return Err("expounded quantisation needs a step for every sub-band");
+                }
+                steps
+            }
+        };
+        if steps
+            .iter()
+            .any(|step| step.exponent > 31 || step.mantissa > 0x7ff)
+        {
+            return Err("a step has an exponent of 0 to 31 and a mantissa of 0 to 2047");
+        }
+        Ok(())
+    }
+
+    /// The exponent and mantissa of a sub-band. They must have passed
+    /// [`check`](Self::check).
+    fn step(&self, resolution: u8, orientation: Orientation) -> IrreversibleQuantizationStep {
+        // Decomposition levels between the sub-band and the coarsest.
+        let finer = resolution.saturating_sub(1);
+        match self {
+            // Equation E-10 (PDF page 131).
+            Self::Reversible { precision } => IrreversibleQuantizationStep {
+                exponent: precision + orientation.log2_gain(),
+                mantissa: 0,
+            },
+            // Equation E-5 (PDF page 130).
+            Self::Derived(step) => IrreversibleQuantizationStep {
+                exponent: step.exponent - finer,
+                mantissa: step.mantissa,
+            },
+            Self::Expounded(steps) => {
+                let (high_x, high_y) = orientation.high();
+                let place = usize::from(high_x) + 2 * usize::from(high_y);
+                steps[3 * usize::from(finer) + place]
+            }
+        }
+    }
+
+    /// The steps of every sub-band, in codestream order (F.3.1, PDF page 133).
+    fn every(&self, levels: u8) -> impl Iterator<Item = IrreversibleQuantizationStep> {
+        core::iter::once(self.step(0, Orientation::Ll)).chain((1..=levels).flat_map(|resolution| {
+            [Orientation::Hl, Orientation::Lh, Orientation::Hh]
+                .map(|orientation| self.step(resolution, orientation))
+        }))
+    }
+
+    /// The guard bits that give every sub-band 1 to
+    /// [`MAX_MAGNITUDE_BITPLANES`] magnitude bit-planes; empty when none do.
+    /// A sub-band without coefficients is declared all the same, so it counts.
+    fn guard_bit_range(&self, levels: u8) -> RangeInclusive<u8> {
+        let (least, most) = self
+            .every(levels)
+            .fold((0, MAX_GUARD_BITS), |(least, most), step| {
+                (
+                    least.max(2_u8.saturating_sub(step.exponent)),
+                    most.min((MAX_MAGNITUDE_BITPLANES + 1).saturating_sub(step.exponent)),
+                )
+            });
+        least..=most
+    }
+}
+
+/// What one component's quantisation marker segment says (A.6.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Quantization<'a> {
+    guard_bits: u8,
+    steps: Steps<'a>,
+}
+
+impl Quantization<'_> {
     /// The magnitude bit-planes of a sub-band, equation E-2 (PDF page 129).
-    fn bitplanes(&self, orientation: Orientation) -> u8 {
-        self.exponent(orientation) + self.guard_bits - 1
+    fn bitplanes(&self, resolution: u8, orientation: Orientation) -> u8 {
+        self.steps.step(resolution, orientation).exponent + self.guard_bits - 1
+    }
+
+    /// The bytes that [`put_quantization`] writes: Table A.28's style and
+    /// guard bits, then one or two bytes a step (Tables A.29 and A.30).
+    fn marker_bytes(&self, levels: u8) -> u16 {
+        let sub_bands = 1 + 3 * u16::from(levels);
+        1 + match self.steps {
+            Steps::Reversible { .. } => sub_bands,
+            Steps::Derived(_) => 2,
+            Steps::Expounded(_) => 2 * sub_bands,
+        }
     }
 }
 
 /// The coded data of the tile, in component, resolution, precinct, sub-band
 /// and code-block order whatever the progression.
 #[derive(Default)]
-struct CodedTile {
-    quantization: Vec<Quantization>,
+struct CodedTile<'a> {
+    quantization: Vec<Quantization<'a>>,
     blocks: Vec<CodedBlock>,
     data: Vec<u8>,
 }
@@ -606,35 +826,70 @@ struct CodedTile {
 #[derive(Default)]
 struct Workspace {
     lines: Vec<i32>,
+    real_lines: Vec<f64>,
     tier1: CodeBlockEncodeScratch,
 }
 
-fn code_tile(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> Result<CodedTile> {
+fn code_tile<'a>(
+    image: &GeneralEncodeImage<'a>,
+    options: &GeneralEncodeOptions,
+) -> Result<CodedTile<'a>> {
     let mut tile = CodedTile::default();
     reserve(&mut tile.quantization, image.components.len())?;
     let mut workspace = Workspace::default();
-    let mut components = numbered(image);
-    if options.component_transform {
+    // Admission lets no image mix the two transforms.
+    let reversible = image.components[0].quantization.is_reversible();
+    let transformed = if options.component_transform { 3 } else { 0 };
+    if options.component_transform && reversible {
         let mut planes = [Vec::new(), Vec::new(), Vec::new()];
-        for (plane, (index, component)) in planes.iter_mut().zip(components.by_ref()) {
+        for (plane, (index, component)) in planes.iter_mut().zip(numbered(image)) {
             *plane = load_plane(image, index, component)?;
         }
         let [red, green, blue] = &mut planes;
         forward_reversible_color_transform(red, green, blue)?;
-        for ((index, component), plane) in numbered(image).zip(planes) {
-            // G.2.1 (PDF page 154): the difference components gain a bit.
-            let bits = component.bits_per_sample + u8::from(index > 0);
-            let geometry = tile_component(image, options, component);
-            code_component(index, &geometry, bits, plane, &mut workspace, &mut tile)?;
+        for (part, plane) in parts(image, options).zip(planes) {
+            code_reversible(&part, plane, &mut workspace, &mut tile)?;
+        }
+    } else if options.component_transform {
+        let mut planes = [Vec::new(), Vec::new(), Vec::new()];
+        for (plane, (index, component)) in planes.iter_mut().zip(numbered(image)) {
+            *plane = widen(load_plane(image, index, component)?)?;
+        }
+        let [red, green, blue] = &mut planes;
+        forward_irreversible_color_transform_f64(red, green, blue)?;
+        for (part, plane) in parts(image, options).zip(planes) {
+            code_irreversible(&part, plane, &mut workspace, &mut tile)?;
         }
     }
-    for (index, component) in components {
-        let plane = load_plane(image, index, component)?;
-        let geometry = tile_component(image, options, component);
-        let bits = component.bits_per_sample;
-        code_component(index, &geometry, bits, plane, &mut workspace, &mut tile)?;
+    for part in parts(image, options).skip(transformed) {
+        let plane = load_plane(image, part.index, part.component)?;
+        if reversible {
+            code_reversible(&part, plane, &mut workspace, &mut tile)?;
+        } else {
+            code_irreversible(&part, widen(plane)?, &mut workspace, &mut tile)?;
+        }
     }
     Ok(tile)
+}
+
+/// One component of the tile, with how it is coded.
+struct Part<'a> {
+    index: u16,
+    component: &'a GeneralEncodeComponent<'a>,
+    geometry: TileComponent,
+    steps: Steps<'a>,
+}
+
+fn parts<'a>(
+    image: &GeneralEncodeImage<'a>,
+    options: &GeneralEncodeOptions,
+) -> impl Iterator<Item = Part<'a>> {
+    numbered(image).map(|(index, component)| Part {
+        index,
+        component,
+        geometry: tile_component(image, options, component),
+        steps: Steps::new(index, component, options),
+    })
 }
 
 /// Read a component's samples, shifting unsigned ones to be symmetric about
@@ -684,23 +939,97 @@ fn load_plane(
     Ok(plane)
 }
 
-/// Transform one component's plane of `bits`-bit samples and code its
-/// code-blocks.
-fn code_component(
-    index: u16,
-    geometry: &TileComponent,
-    bits: u8,
+/// The plane in `f64`, which holds every sample and its transforms' every
+/// lifting step to far below the finest quantiser step.
+fn widen(plane: Vec<i32>) -> Result<Vec<f64>> {
+    let mut real = Vec::new();
+    reserve(&mut real, plane.len())?;
+    real.extend(plane.into_iter().map(f64::from));
+    Ok(real)
+}
+
+fn code_reversible<'a>(
+    part: &Part<'a>,
     mut plane: Vec<i32>,
     workspace: &mut Workspace,
-    tile: &mut CodedTile,
+    tile: &mut CodedTile<'a>,
 ) -> Result<()> {
-    let stride = to_usize(geometry.rect.width())?;
-    forward_wavelet(geometry, &mut plane, stride, &mut workspace.lines)?;
-    let guard_bits = choose_guard_bits(geometry, bits, &plane, stride)?
-        .ok_or(GeneralEncodeError::MagnitudeOverflow { component: index })?;
+    let stride = to_usize(part.geometry.rect.width())?;
+    forward_wavelet(&part.geometry, &mut plane, stride, &mut workspace.lines)?;
+    code_coefficients(part, &plane, stride, &mut workspace.tier1, tile)
+}
+
+fn code_irreversible<'a>(
+    part: &Part<'a>,
+    mut plane: Vec<f64>,
+    workspace: &mut Workspace,
+    tile: &mut CodedTile<'a>,
+) -> Result<()> {
+    let stride = to_usize(part.geometry.rect.width())?;
+    forward_irreversible_wavelet(
+        &part.geometry,
+        &mut plane,
+        stride,
+        &mut workspace.real_lines,
+    )?;
+    let coefficients = quantize(part, &plane, stride)?;
+    drop(plane);
+    code_coefficients(part, &coefficients, stride, &mut workspace.tier1, tile)
+}
+
+/// Quantise every sub-band by its step size (equation E-9, PDF page 130).
+fn quantize(part: &Part<'_>, plane: &[f64], stride: usize) -> Result<Vec<i32>> {
+    let geometry = &part.geometry;
+    let mut coefficients = Vec::new();
+    reserve(&mut coefficients, plane.len())?;
+    coefficients.resize(plane.len(), 0);
+    for resolution in 0..=geometry.levels {
+        for band in geometry.bands(resolution) {
+            // R_I of equation E-4 is the SIZ precision, whatever the
+            // component transform.
+            let step = part
+                .steps
+                .step(resolution, band.orientation)
+                .delta_f64(part.component.bits_per_sample, band.orientation.log2_gain())?;
+            let start = band_offset(&band, band.rect, stride)?;
+            let width = to_usize(band.rect.width())?;
+            for row in 0..to_usize(band.rect.height())? {
+                let start = start + row * stride;
+                for (index, value) in coefficients[start..start + width]
+                    .iter_mut()
+                    .zip(&plane[start..start + width])
+                {
+                    // The cast truncates towards zero, as E-9 does. It
+                    // saturates at a magnitude no guard bits admit.
+                    *index = (value / step) as i32;
+                }
+            }
+        }
+    }
+    Ok(coefficients)
+}
+
+/// Code the code-blocks of one component's coefficients.
+fn code_coefficients<'a>(
+    part: &Part<'a>,
+    plane: &[i32],
+    stride: usize,
+    scratch: &mut CodeBlockEncodeScratch,
+    tile: &mut CodedTile<'a>,
+) -> Result<()> {
+    let geometry = &part.geometry;
     let quantization = Quantization {
-        guard_bits,
-        base_exponent: bits,
+        guard_bits: choose_guard_bits(
+            geometry,
+            &part.steps,
+            part.component.guard_bits,
+            plane,
+            stride,
+        )?
+        .ok_or(GeneralEncodeError::MagnitudeOverflow {
+            component: part.index,
+        })?,
+        steps: part.steps,
     };
     for resolution in 0..=geometry.levels {
         for precinct in raster(geometry.precincts(resolution)) {
@@ -712,10 +1041,10 @@ fn code_component(
                     let coded = code_block(
                         &band,
                         block,
-                        quantization.bitplanes(band.orientation),
-                        &plane,
+                        quantization.bitplanes(resolution, band.orientation),
+                        plane,
                         stride,
-                        &mut workspace.tier1,
+                        scratch,
                         &mut tile.data,
                     )?;
                     tile.blocks.push(coded);
@@ -736,25 +1065,57 @@ fn forward_wavelet(
     lines: &mut Vec<i32>,
 ) -> Result<()> {
     for level in 0..geometry.levels {
-        let rect = geometry.rect.reduced(level);
-        let (width, height) = (to_usize(rect.width())?, to_usize(rect.height())?);
+        let [x0, y0, width, height] = level_area(geometry, level)?;
         let config = Reversible53Config {
             width,
             height,
             stride,
-            edges: Reversible53Edges::from_tile_origin(
-                to_usize(rect.x0)?,
-                to_usize(rect.y0)?,
-                width,
-                height,
-            ),
+            edges: Reversible53Edges::from_tile_origin(x0, y0, width, height),
             sample_range: ComponentSampleRange::signed(32),
         };
-        let needed = config.scratch_len();
-        reserve(lines, needed.saturating_sub(lines.len()))?;
-        lines.resize(needed.max(lines.len()), 0);
+        grow(lines, config.scratch_len())?;
         forward_reversible_5_3(plane, config, lines)?;
     }
+    Ok(())
+}
+
+/// Apply the forward 9-7 transform (F.4.8.2, PDF pages 151 and 152) as
+/// [`forward_wavelet`] does the 5-3.
+fn forward_irreversible_wavelet(
+    geometry: &TileComponent,
+    plane: &mut [f64],
+    stride: usize,
+    lines: &mut Vec<f64>,
+) -> Result<()> {
+    for level in 0..geometry.levels {
+        let [x0, y0, width, height] = level_area(geometry, level)?;
+        let config = Irreversible97Config {
+            width,
+            height,
+            stride,
+            edges: Irreversible97Edges::from_tile_origin(x0, y0, width, height),
+        };
+        grow(lines, config.scratch_len())?;
+        forward_irreversible_9_7_f64(plane, config, lines)?;
+    }
+    Ok(())
+}
+
+/// Origin, width and height of what is left to split after `level` levels.
+fn level_area(geometry: &TileComponent, level: u8) -> Result<[usize; 4]> {
+    let rect = geometry.rect.reduced(level);
+    Ok([
+        to_usize(rect.x0)?,
+        to_usize(rect.y0)?,
+        to_usize(rect.width())?,
+        to_usize(rect.height())?,
+    ])
+}
+
+/// Make scratch storage at least `length` elements long.
+fn grow<T: Copy + Default>(scratch: &mut Vec<T>, length: usize) -> Result<()> {
+    reserve(scratch, length.saturating_sub(scratch.len()))?;
+    scratch.resize(length.max(scratch.len()), T::default());
     Ok(())
 }
 
@@ -780,35 +1141,33 @@ fn band_offset(band: &Band, area: Rect, stride: usize) -> Result<usize> {
     Ok(row * stride + column)
 }
 
-/// The guard bits with which every sub-band's coefficients fit its magnitude
-/// bit-planes, or `None` when that takes more bit-planes than are coded.
+/// The guard bits set by the caller, or else chosen, or `None` when a
+/// sub-band's coefficients need more bit-planes than they or
+/// [`MAX_MAGNITUDE_BITPLANES`] give it.
 fn choose_guard_bits(
     geometry: &TileComponent,
-    bits: u8,
+    steps: &Steps<'_>,
+    set: Option<u8>,
     plane: &[i32],
     stride: usize,
 ) -> Result<Option<u8>> {
-    let mut required = 0;
-    let mut allowed = MAX_GUARD_BITS;
+    let allowed = steps.guard_bit_range(geometry.levels);
+    let mut required = *allowed.start();
     for resolution in 0..=geometry.levels {
         for band in geometry.bands(resolution) {
-            let magnitudes = if band.rect.is_empty() {
-                0
-            } else {
-                band_rows(&band, band.rect, plane, stride)?
-                    .flatten()
-                    .fold(0, |bits, coefficient| bits | coefficient.unsigned_abs())
-            };
+            if band.rect.is_empty() {
+                continue;
+            }
+            let magnitudes = band_rows(&band, band.rect, plane, stride)?
+                .flatten()
+                .fold(0, |bits, coefficient| bits | coefficient.unsigned_abs());
             let planes = (u32::BITS - magnitudes.leading_zeros()) as u8;
-            let exponent = bits + band.orientation.log2_gain();
-            // An empty band is declared all the same, so it bounds the
-            // choice too.
+            let exponent = steps.step(resolution, band.orientation).exponent;
             required = required.max((planes + 1).saturating_sub(exponent));
-            allowed = allowed.min((MAX_MAGNITUDE_BITPLANES + 1).saturating_sub(exponent));
         }
     }
-    let chosen = required.max(PREFERRED_GUARD_BITS.min(allowed));
-    Ok((chosen <= allowed).then_some(chosen))
+    let chosen = set.unwrap_or(required.max(PREFERRED_GUARD_BITS.min(*allowed.end())));
+    Ok((chosen >= required && allowed.contains(&chosen)).then_some(chosen))
 }
 
 /// Code one code-block, appending its bytes to `data`.
@@ -869,7 +1228,7 @@ fn write_codestream(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
     packets: Vec<Packet>,
-    tile: &CodedTile,
+    tile: &CodedTile<'_>,
 ) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     write_main_header(&mut output, image, options, &tile.quantization)?;
@@ -886,11 +1245,15 @@ fn write_codestream(
         write_packet(&mut output, image, options, &packet, tile)?;
     }
     // A.4.2 (PDF page 39): from the SOT marker to the end of the data.
-    let length =
-        u32::try_from(output.len() - tile_part).map_err(|_| GeneralEncodeError::SizeOverflow)?;
+    let length = tile_part_length(output.len() - tile_part)?;
     output[length_field..length_field + 4].copy_from_slice(&length.to_be_bytes());
     put_u16(&mut output, EOC);
     Ok(output)
+}
+
+/// Psot, whose 32 bits limit a tile-part to 2^32 - 1 bytes.
+fn tile_part_length(bytes: usize) -> Result<u32> {
+    u32::try_from(bytes).map_err(|_| GeneralEncodeError::SizeOverflow)
 }
 
 fn put_u16(output: &mut Vec<u8>, value: u16) {
@@ -907,18 +1270,21 @@ fn write_main_header(
     output: &mut Vec<u8>,
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
-    quantization: &[Quantization],
+    quantization: &[Quantization<'_>],
 ) -> Result<()> {
     let components = image.components.len();
     let count = u16::try_from(components).map_err(|_| GeneralEncodeError::SizeOverflow)?;
     let levels = options.decomposition_levels;
-    let sub_bands = 1 + 3 * u16::from(levels);
     let default = quantization.first().ok_or(GeneralEncodeError::Internal {
         message: "an image without components was coded",
     })?;
-    // At most 7 bytes and an exponent for each sub-band in every component's
-    // QCC, 3 bytes in its SIZ entry, and under 128 bytes besides.
-    reserve(output, 128 + components * (10 + usize::from(sub_bands)))?;
+    // At most 6 bytes and its quantisation in every component's QCC, 3 bytes
+    // in its SIZ entry, and under 128 bytes besides.
+    let values: usize = quantization
+        .iter()
+        .map(|quantization| usize::from(quantization.marker_bytes(levels)))
+        .sum();
+    reserve(output, 128 + 9 * components + values)?;
 
     put_u16(output, SOC);
 
@@ -962,12 +1328,12 @@ fn write_main_header(
         levels,
         options.code_block_exponents.0 - 2,
         options.code_block_exponents.1 - 2,
-        0, // code-block style
-        1, // 5-3 transform
+        0,                                                          // code-block style
+        u8::from(image.components[0].quantization.is_reversible()), // 9-7 or 5-3
     ]);
 
     put_u16(output, QCD);
-    put_u16(output, 3 + sub_bands);
+    put_u16(output, 2 + default.marker_bytes(levels));
     put_quantization(output, levels, default);
 
     let wide_index = components >= 257;
@@ -976,7 +1342,10 @@ fn write_main_header(
             continue;
         }
         put_u16(output, QCC);
-        put_u16(output, 4 + u16::from(wide_index) + sub_bands);
+        put_u16(
+            output,
+            3 + u16::from(wide_index) + quantization.marker_bytes(levels),
+        );
         if wide_index {
             put_u16(output, index);
         } else {
@@ -987,14 +1356,25 @@ fn write_main_header(
     Ok(())
 }
 
-/// Sqcd and SPqcd without quantisation: an exponent for LL, then for HL, LH
-/// and HH of each level from the coarsest (F.3.1, PDF page 133).
-fn put_quantization(output: &mut Vec<u8>, levels: u8, quantization: &Quantization) {
-    output.push(quantization.guard_bits << 5);
-    output.push(quantization.exponent(Orientation::Ll) << 3);
-    for _ in 0..levels {
-        for orientation in [Orientation::Hl, Orientation::Lh, Orientation::Hh] {
-            output.push(quantization.exponent(orientation) << 3);
+/// Write Sqcd and SPqcd (Tables A.28 to A.30, PDF page 53).
+fn put_quantization(output: &mut Vec<u8>, levels: u8, quantization: &Quantization<'_>) {
+    let guard_bits = quantization.guard_bits << 5;
+    let steps = &quantization.steps;
+    let packed = |step: IrreversibleQuantizationStep| {
+        ((u16::from(step.exponent) << 11) | step.mantissa).to_be_bytes()
+    };
+    match steps {
+        Steps::Reversible { .. } => {
+            output.push(guard_bits);
+            output.extend(steps.every(levels).map(|step| step.exponent << 3));
+        }
+        Steps::Derived(step) => {
+            output.push(guard_bits | 1);
+            output.extend(packed(*step));
+        }
+        Steps::Expounded(_) => {
+            output.push(guard_bits | 2);
+            output.extend(steps.every(levels).flat_map(packed));
         }
     }
 }
@@ -1005,7 +1385,7 @@ fn write_packet(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
     packet: &Packet,
-    tile: &CodedTile,
+    tile: &CodedTile<'_>,
 ) -> Result<()> {
     let component = &image.components[usize::from(packet.component)];
     let geometry = tile_component(image, options, component);
