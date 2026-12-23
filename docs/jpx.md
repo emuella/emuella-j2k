@@ -249,7 +249,7 @@ The pictures of a composition depend on these:
 | M.5.3.2.1, page 167 | The instructions can end in a sequence that nothing closes | What is drawn is a last picture, with a time of 0 |
 | M.11.10.2, page 210 | TICK is to be ignored when the instructions have no LIFE | They have a life of 0 then, and `tick` is 0 |
 | M.11.10.2.1, pages 210 and 211 | Widths and heights of 0 can be written, and a crop beyond the layer | With no width or height, nothing is drawn. A crop beyond the layer is an error |
-| M.5.3, page 166, and M.5.3.1 | Precision, rounding and the depth of the picture are not stated | As above. Colour and opacity are each rounded to the picture first, and mixed from there. For samples of 1, 2, 4, 8 and 16 bits that scaling is exact. For others the mixture has the error of the rounded opacity, which moves the colour by more than one step where the opacity is low |
+| M.5.3, page 166, and M.5.3.1 | Precision, rounding and the depth of the picture are not stated | As above. Colour and opacity are each rounded to the picture first, and mixed from there. For samples of 1, 2, 4 and 8 bits, and of 16 in a picture of 16, that scaling is exact. For others the mixture has the error of the rounded opacity, which moves the colour by more than one step where the opacity is low |
 
 The resolution of a layer and of the picture has no part in this: an instruction
 is in samples of both. Copying a layer to the picture does not convert its
