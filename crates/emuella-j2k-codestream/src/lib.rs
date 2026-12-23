@@ -1656,6 +1656,8 @@ struct TilePartOrderEntry {
 struct SourceHeaderScan {
     marker_bytes: Vec<u8>,
     codestream: Codestream,
+    /// The Part 2 signalling that a general scan admits.
+    part2: Option<part2::Part2Signalling>,
     payload_spans: BTreeMap<u16, Vec<SourcePayloadSpan>>,
     work: TilePartParseWork,
 }
@@ -2004,6 +2006,7 @@ fn scan_part1_source_headers_with_limits(
     }
 
     let mut siz = None;
+    let mut part2 = None;
     let mut coding_style = None;
     let mut capability = None;
     let mut profile = None;
@@ -2077,11 +2080,17 @@ fn scan_part1_source_headers_with_limits(
             Marker::Siz => {
                 let parsed = parse_siz(segment, marker_offset)?;
                 if parsed.capabilities & part2::PART2_RSIZ_BIT != 0 {
-                    part2::refuse_used_extensions(source, limits)?;
+                    if general {
+                        part2 = part2::admit_component_transforms(source, limits)?;
+                    } else {
+                        part2::refuse_used_extensions(source, limits)?;
+                    }
                 }
                 siz = Some(parsed);
             }
-            Marker::Cod => coding_style = Some(parse_cod(segment, marker_offset)?),
+            Marker::Cod => {
+                coding_style = Some(parse_cod_of(segment, marker_offset, siz.as_ref())?);
+            }
             Marker::Cap => set_once(
                 &mut capability,
                 parse_cap(segment, marker_offset)?,
@@ -2425,6 +2434,7 @@ fn scan_part1_source_headers_with_limits(
             tiles: selected_tile_states,
             progression,
         },
+        part2,
         payload_spans,
         work,
     })
@@ -2671,7 +2681,9 @@ fn parse_with_selected_region(
                 }
                 siz = Some(parsed);
             }
-            Marker::Cod => coding_style = Some(parse_cod(segment, marker_offset)?),
+            Marker::Cod => {
+                coding_style = Some(parse_cod_of(segment, marker_offset, siz.as_ref())?);
+            }
             Marker::Cap => set_once(
                 &mut capability,
                 parse_cap(segment, marker_offset)?,
@@ -16081,16 +16093,13 @@ fn single_part1_profile_tile<'a>(
 pub fn inspect_part1_source(
     source: &dyn source::CodestreamSource,
 ) -> Result<Part1SourceInspection> {
-    let scan = scan_part1_source_headers(
-        source,
-        TileRegionRequest {
-            x: 0,
-            y: 0,
-            width: u32::MAX,
-            height: u32::MAX,
-        },
-    )
-    .map_err(|error| match error {
+    let region = TileRegionRequest {
+        x: 0,
+        y: 0,
+        width: u32::MAX,
+        height: u32::MAX,
+    };
+    let source_error = |error| match error {
         CodestreamError::Source {
             offset,
             requested,
@@ -16103,11 +16112,28 @@ pub fn inspect_part1_source(
             message: format!("source inspection: {message}"),
         },
         error => error,
-    })?;
-    inspect_part1_source_codestream(&scan.codestream)
+    };
+    match scan_part1_source_headers(source, region) {
+        // The components that the transforms leave follow from the general
+        // admission.
+        Err(CodestreamError::Unsupported {
+            construct: UnsupportedConstruct::Part2Capabilities,
+            ..
+        }) => GeneralPart1Source::open_for_region(source, region)
+            .and_then(|opened| opened.inspect())
+            .map_err(source_error),
+        scan => {
+            let codestream = scan.map_err(source_error)?.codestream;
+            inspect_part1_source_codestream(&codestream, &codestream.siz)
+        }
+    }
 }
 
-fn inspect_part1_source_codestream(codestream: &Codestream) -> Result<Part1SourceInspection> {
+/// The geometry of `codestream` with the components of `siz`.
+fn inspect_part1_source_codestream(
+    codestream: &Codestream,
+    siz: &SizMarker,
+) -> Result<Part1SourceInspection> {
     if codestream.kind != CodestreamKind::J2k {
         return Err(unsupported(
             None,
@@ -16117,7 +16143,6 @@ fn inspect_part1_source_codestream(codestream: &Codestream) -> Result<Part1Sourc
         ));
     }
 
-    let siz = &codestream.siz;
     let components = siz
         .components
         .iter()
@@ -32882,6 +32907,25 @@ fn parse_siz(segment: &[u8], marker_offset: usize) -> Result<SizMarker> {
     })
 }
 
+/// Parse the COD segment of a codestream with `siz`. Where Rsiz declares the
+/// multiple component transforms of ISO/IEC 15444-2, COD may select those of
+/// Table A.8, which leave no Part 1 transform. A codestream that does so is
+/// refused before this unless the general path resolves its transforms.
+fn parse_cod_of(
+    segment: &[u8],
+    marker_offset: usize,
+    siz: Option<&SizMarker>,
+) -> Result<CodingStyleMarker> {
+    if matches!(segment.get(4), Some(2 | 4 | 6))
+        && siz.is_some_and(|siz| part2::declares_component_transforms(siz.capabilities))
+    {
+        let mut segment = segment.to_vec();
+        segment[4] = 0;
+        return parse_cod(&segment, marker_offset);
+    }
+    parse_cod(segment, marker_offset)
+}
+
 fn parse_cod(segment: &[u8], marker_offset: usize) -> Result<CodingStyleMarker> {
     if segment.len() < 10 {
         return Err(invalid(
@@ -33527,13 +33571,14 @@ fn resolve_effective_header_state(
         "codestream main header must contain exactly one COD marker",
     )?
     .ok_or(CodestreamError::SizeOverflow)?;
-    let mut main_cod = parse_cod(
+    let mut main_cod = parse_cod_of(
         checked_slice(
             input,
             main_cod_segment.data_offset,
             main_cod_segment.data_len,
         )?,
         main_cod_segment.offset,
+        Some(siz),
     )?;
     if kind == CodestreamKind::Htj2k {
         main_cod.entropy_coder = EntropyCoder::HtBlockCoding;
@@ -33660,9 +33705,10 @@ fn resolve_effective_header_state(
                 "tile part zero contains more than one COD marker",
             )?;
             if let Some(segment) = tile_cod_segment {
-                let mut cod = parse_cod(
+                let mut cod = parse_cod_of(
                     checked_slice(input, segment.data_offset, segment.data_len)?,
                     segment.offset,
+                    Some(siz),
                 )?;
                 if kind == CodestreamKind::Htj2k {
                     cod.entropy_coder = EntropyCoder::HtBlockCoding;

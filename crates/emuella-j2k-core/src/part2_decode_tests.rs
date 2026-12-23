@@ -1,0 +1,472 @@
+//! Decoding of codestreams with array-based component transforms through
+//! every public entry point.
+use super::*;
+use codestream::general_part1_fixture::{
+    SyntheticComponent, SyntheticSpec, encode, synthetic_component,
+};
+use codestream::part2::Part2Extension;
+use codestream::part2_fixture::{
+    CBD, COD, Collection, DECORRELATION, Elements, MCC, MCO, MCT, NLT, OFFSET, Segment, cbd,
+    component_transform, gamma_nlt, mcc, mco, mct, with_component_transforms,
+};
+
+const WIDTH: u32 = 37;
+const HEIGHT: u32 = 29;
+/// Row by row, the image components over the three codestream components.
+const MATRIX: [[i64; 3]; 4] = [[1, 1, 0], [0, 1, -1], [2, 0, 1], [1, -1, 1]];
+const OFFSETS: [i64; 4] = [128, 100, 90, -3];
+
+fn coded(ht: bool) -> (Vec<u8>, Vec<SyntheticComponent>) {
+    let mut spec = SyntheticSpec::new(WIDTH, HEIGHT);
+    spec.tile_size = Some((20, 16));
+    spec.decomposition_levels = 2;
+    if ht {
+        spec.code_block_style = 0x40;
+    }
+    let components = (0..3)
+        .map(|index| synthetic_component(7, true, WIDTH, HEIGHT, 7 + index))
+        .collect::<Vec<_>>();
+    (encode(&spec, &components), components)
+}
+
+/// A stream with the first `outputs` rows of [`MATRIX`], and its image
+/// components as little-endian planes of `depths`.
+fn stream(ht: bool, depths: &[(u8, bool)]) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let (bytes, components) = coded(ht);
+    let rows = &MATRIX[..depths.len()];
+    let matrix = rows
+        .iter()
+        .flatten()
+        .map(|element| *element as f32)
+        .collect::<Vec<_>>();
+    let offsets = OFFSETS[..depths.len()]
+        .iter()
+        .map(|offset| *offset as i16)
+        .collect::<Vec<_>>();
+    let outputs = (0..depths.len() as u16).collect::<Vec<_>>();
+    let main = [
+        (CBD, cbd(depths)),
+        (MCT, mct(DECORRELATION, 1, Elements::F32(&matrix))),
+        (MCT, mct(OFFSET, 2, Elements::I16(&offsets))),
+        (
+            MCC,
+            mcc(3, &[Collection::irreversible(&[0, 1, 2], &outputs, 1, 2)]),
+        ),
+        (MCO, mco(&[3])),
+    ];
+    let planes = rows
+        .iter()
+        .zip(OFFSETS)
+        .zip(depths)
+        .map(|((row, offset), (bits, signed))| {
+            let (low, high) = if *signed {
+                (-(1 << (bits - 1)), (1 << (bits - 1)) - 1)
+            } else {
+                (0, (1 << bits) - 1)
+            };
+            (0..components[0].samples.len())
+                .flat_map(|at| {
+                    let sum = row
+                        .iter()
+                        .zip(&components)
+                        .map(|(element, component)| element * component.samples[at])
+                        .sum::<i64>();
+                    (sum + offset).clamp(low, high).to_le_bytes()[..usize::from(bits.div_ceil(8))]
+                        .to_vec()
+                })
+                .collect()
+        })
+        .collect();
+    (with_component_transforms(&bytes, &main, &[]), planes)
+}
+
+fn planes(image: &Image) -> &[Vec<u8>] {
+    match &image.data {
+        ImageData::Planes(planes) => planes,
+        ImageData::Interleaved(_) => panic!("planar request returned interleaved samples"),
+    }
+}
+
+fn components() -> DecodeOptions {
+    DecodeOptions::default()
+        .with_mode(DecodeMode::Components)
+        .with_target_layout(ComponentLayout::Planar)
+}
+
+/// Decode into planes that `info` describes.
+fn into_planes(
+    image: &ImageInfo,
+    info: &[ComponentInfo],
+    decode: impl FnOnce(&mut ImageViewMut<'_>) -> Result<()>,
+) -> Result<Vec<Vec<u8>>> {
+    let row = |component: &ComponentInfo| {
+        component.width as usize * component.sample_format.bytes_per_sample()
+    };
+    let mut buffers = info
+        .iter()
+        .map(|component| vec![0xa5; row(component) * component.height as usize])
+        .collect::<Vec<_>>();
+    let mut planes = buffers
+        .iter_mut()
+        .zip(info)
+        .map(|(buffer, component)| {
+            PlaneMut::new(
+                buffer,
+                component.width,
+                component.height,
+                row(component),
+                component.sample_format,
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    decode(&mut ImageViewMut::Planar {
+        info: image,
+        planes: &mut planes,
+    })?;
+    Ok(buffers)
+}
+
+#[track_caller]
+fn refusal<T: core::fmt::Debug>(outcome: Result<T>) -> String {
+    match outcome {
+        Err(J2kError::Unsupported { detail, .. }) => detail,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// Every entry point returns the values of the matrix, in as many
+/// components as CBD declares.
+#[test]
+fn every_entry_point_decodes_component_transforms() {
+    let depths = [(8, false), (9, true), (8, false), (10, false)];
+    for ht in [false, true] {
+        let (input, expected) = stream(ht, &depths);
+        let metadata = inspect(&input, &InspectOptions::default()).unwrap();
+        assert_eq!(metadata.support, SupportStatus::Supported);
+        assert_eq!(metadata.image, None, "the components differ in depth");
+        let part2 = metadata.codestream.unwrap().part2.unwrap();
+        assert_eq!(part2.used, [Part2Extension::MultipleComponentTransform]);
+        assert_eq!(part2.reconstructed_components, Some(4));
+
+        let options = components();
+        let image = decode(&input, &options).unwrap();
+        assert_eq!(planes(&image), expected);
+        let shape = decode_shape(&input, &options).unwrap();
+        assert_eq!((shape.width, shape.height), (WIDTH, HEIGHT));
+        assert_eq!(
+            (shape.codestream_components, shape.output_components),
+            (4, 4)
+        );
+        assert_eq!(shape.image_info().unwrap(), image.info);
+        let info = decode_component_info(&input, &options).unwrap();
+        assert_eq!(info, image.component_info);
+        for (index, (component, depth)) in info.iter().zip(depths).enumerate() {
+            let format = component.sample_format;
+            assert_eq!((format.bits_per_sample, format.signed), depth);
+            assert_eq!(component.source_component, Some(index as u16));
+        }
+        let written = into_planes(&image.info, &info, |target| {
+            decode_into(&input, target, &options)
+        });
+        assert_eq!(written.unwrap(), expected);
+        let mut incremental = IncrementalDecoder::new();
+        incremental.feed(&input);
+        assert_eq!(incremental.decode(&options).unwrap(), image);
+        let workspace =
+            decode_htj2k_with_workspace(&input, &options, &mut Htj2kDecodeWorkspace::new());
+        assert_eq!(workspace.unwrap(), ht.then(|| image.clone()));
+
+        // A selection, in order, that shares one format may be interleaved.
+        let selected = components()
+            .with_requested_components(ComponentSelection::Indices(vec![2, 0]))
+            .with_target_layout(ComponentLayout::Interleaved);
+        let interleaved = expected[2]
+            .iter()
+            .zip(&expected[0])
+            .flat_map(|(first, second)| [*first, *second])
+            .collect::<Vec<_>>();
+        let image = decode(&input, &selected).unwrap();
+        assert_eq!(image.data, ImageData::Interleaved(interleaved.clone()));
+        let mut samples = vec![0; interleaved.len()];
+        let mut target = ImageViewMut::Interleaved {
+            info: &image.info,
+            samples: &mut samples,
+            stride_bytes: WIDTH as usize * 2,
+        };
+        decode_into(&input, &mut target, &selected).unwrap();
+        assert_eq!(samples, interleaved);
+        assert!(
+            refusal(decode(
+                &input,
+                &components().with_target_layout(ComponentLayout::Interleaved)
+            ))
+            .contains("share one grid and sample format")
+        );
+    }
+}
+
+#[test]
+fn partial_entry_points_decode_component_transforms() {
+    let (input, expected) = stream(false, &[(8, false), (9, true), (8, false), (10, false)]);
+    let region = Region {
+        x: 11,
+        y: 6,
+        width: 18,
+        height: 15,
+    };
+    let window = PartialDecodeOptions::default()
+        .with_target_layout(ComponentLayout::Planar)
+        .with_components(ComponentSelection::Indices(vec![3, 0]))
+        .with_region(Some(region));
+    let cropped = [3, 0].map(|index: usize| {
+        let bytes = expected[index].len() / (WIDTH * HEIGHT) as usize;
+        expected[index]
+            .chunks_exact(WIDTH as usize * bytes)
+            .skip(region.y as usize)
+            .take(region.height as usize)
+            .flat_map(|row| {
+                row[region.x as usize * bytes..][..region.width as usize * bytes].to_vec()
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(planes(&decode_partial(&input, &window).unwrap()), cropped);
+
+    let reduced = window
+        .clone()
+        .with_region(None)
+        .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 });
+    let tile = window
+        .clone()
+        .with_region(None)
+        .with_tile(Some(TileSelection {
+            tile_x: 1,
+            tile_y: 1,
+        }));
+    let source = SliceSource::new(&input);
+    let decoder = SourceDecoder::open(SliceSource::new(&input)).unwrap();
+    let index = Part1SourceIndex::new(SliceSource::new(&input)).unwrap();
+    for options in [&window, &reduced, &tile] {
+        let image = decode_partial(&input, options).unwrap();
+        assert_eq!(decoder.decode(options).unwrap(), image);
+        assert_eq!(decode_partial_info(&input, options).unwrap(), image.info);
+        let info = decode_partial_component_info(&input, options).unwrap();
+        assert_eq!(info, image.component_info);
+        let written = into_planes(&image.info, &info, |target| {
+            decode_partial_into(&input, target, options)
+        });
+        assert_eq!(written.unwrap(), planes(&image));
+        let prepared = prepare_part1_decode(&input, options).unwrap();
+        assert_eq!(prepared.component_info(), info);
+        let mut workspace = Part1DecodeWorkspace::new();
+        for _ in 0..2 {
+            let written = into_planes(prepared.info(), &info, |target| {
+                let options = Part1ExecutionOptions::default();
+                execute_prepared_part1_decode(&prepared, target, &mut workspace, &options).map(drop)
+            });
+            assert_eq!(written.unwrap(), planes(&image));
+        }
+    }
+    let request = Part1ComponentDecodeRequest {
+        component_indices: &[3, 0],
+        region: TileRegionRequest {
+            x: region.x,
+            y: region.y,
+            width: region.width,
+            height: region.height,
+        },
+        discard_levels: 0,
+        max_layers: None,
+    };
+    for prepared in [
+        prepare_part1_decode_from_source(&source, request).unwrap(),
+        index.prepare(request).unwrap(),
+    ] {
+        let info = prepared.component_info().to_vec();
+        let mut workspace = Part1DecodeWorkspace::new();
+        let written = into_planes(prepared.info(), &info, |target| {
+            let options = Part1ExecutionOptions::default();
+            execute_prepared_part1_decode(&prepared, target, &mut workspace, &options).map(drop)
+        });
+        assert_eq!(written.unwrap(), cropped);
+    }
+    let inspected = inspect_part1_source(&source).unwrap();
+    assert_eq!(inspected, index.inspect().unwrap());
+    assert_eq!(inspected.image.components, 4);
+    assert_eq!(inspected.components[1].sample_format.bits_per_sample, 9);
+
+    // The transformed codestream components have no route, and a request
+    // names image components.
+    let mut domain = window.clone();
+    domain.component_domain = ComponentDomain::Codestream;
+    for components in [vec![0], vec![1]] {
+        let options = domain
+            .clone()
+            .with_components(ComponentSelection::Indices(components));
+        let detail = refusal(decode_partial(&input, &options));
+        assert!(detail.contains("component transform"), "{detail}");
+        assert_eq!(refusal(decode_partial_info(&input, &options)), detail);
+        assert_eq!(refusal(decoder.info(&options)), detail);
+    }
+    let options = window.with_components(ComponentSelection::Indices(vec![4]));
+    assert!(decode_partial(&input, &options).is_err());
+}
+
+/// One or three image components on the image grid render as they are,
+/// whatever the codestream holds.
+#[test]
+fn image_components_render_as_those_of_other_raw_codestreams() {
+    for (count, model) in [(1, ColorModel::Grayscale), (3, ColorModel::Rgb)] {
+        let (input, expected) = stream(false, &[(8, false); 4][..count]);
+        let metadata = inspect(&input, &InspectOptions::default()).unwrap();
+        assert_eq!(metadata.image.unwrap().color_model, model);
+        let options = DecodeOptions::default();
+        let image = decode(&input, &options).unwrap();
+        assert_eq!(image.info.color_model, model);
+        assert_eq!(planes(&image), expected);
+        assert_eq!(
+            decode_shape(&input, &options)
+                .unwrap()
+                .image_info()
+                .unwrap(),
+            image.info
+        );
+        let written = into_planes(&image.info, &image.component_info, |target| {
+            decode_into(&input, target, &options)
+        });
+        assert_eq!(written.unwrap(), expected);
+    }
+    let rendered = DecodeOptions::default();
+    let (input, _) = stream(false, &[(8, false); 4]);
+    assert!(refusal(decode(&input, &rendered)).contains("one component or RGB from three"));
+    assert!(refusal(decode_shape(&input, &rendered)).contains("one component or RGB from three"));
+    let (input, expected) = stream(false, &[(8, false), (8, true), (8, false)]);
+    let image = decode(&input, &rendered).unwrap();
+    assert_eq!(planes(&image), expected);
+    let outcome = into_planes(&image.info, &image.component_info, |target| {
+        decode_into(&input, target, &rendered)
+    });
+    assert!(refusal(outcome).contains("one sample format"));
+
+    // Component registration would move a rendered component.
+    let (bytes, _) = coded(false);
+    let main = |offset| {
+        [
+            (0xff63, vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, offset]),
+            (CBD, cbd(&[(8, false); 3])),
+            (MCC, mcc(1, &[Collection::null(&[0, 1, 2], &[0, 1, 2])])),
+            (MCO, mco(&[1])),
+        ]
+    };
+    let registered = with_component_transforms(&bytes, &main(1), &[]);
+    assert!(refusal(decode(&registered, &rendered)).contains("registration"));
+    assert!(decode(&registered, &components()).is_ok());
+    let unmoved = with_component_transforms(&bytes, &main(0), &[]);
+    assert!(decode(&unmoved, &rendered).is_ok());
+}
+
+#[test]
+fn output_limits_count_image_components() {
+    let (input, _) = stream(false, &[(8, false); 4]);
+    let samples = u64::from(WIDTH * HEIGHT) * 4;
+    let limits = |maximum| DecodeLimits {
+        max_output_samples: maximum,
+        ..DecodeLimits::default()
+    };
+    let partial = PartialDecodeOptions::default().with_target_layout(ComponentLayout::Planar);
+    assert!(decode(&input, &components().with_limits(limits(samples))).is_ok());
+    let refused = limits(samples - 1);
+    for outcome in [
+        decode(&input, &components().with_limits(refused)).map(drop),
+        decode_shape(&input, &components().with_limits(refused)).map(drop),
+        decode_partial(&input, &partial.with_limits(refused)).map(drop),
+        inspect(
+            &input,
+            &InspectOptions {
+                limits: refused,
+                ..InspectOptions::default()
+            },
+        )
+        .map(drop),
+    ] {
+        assert!(
+            matches!(
+                outcome,
+                Err(J2kError::LimitExceeded { requested, .. }) if requested == samples
+            ),
+            "{outcome:?}"
+        );
+    }
+}
+
+/// What the general path does not decode is refused by name, with the same
+/// detail from inspection and from a decode.
+#[test]
+fn component_transforms_outside_the_service_are_refused_by_name() {
+    let (bytes, _) = coded(false);
+    let dependency = Collection {
+        kind: codestream::part2_fixture::DEPENDENCY,
+        ..Collection::irreversible(&[0, 1, 2], &[0, 1, 2], 1, 0)
+    };
+    let main: Vec<Segment> = vec![
+        (CBD, cbd(&[(8, false); 3])),
+        (
+            MCT,
+            mct(
+                codestream::part2_fixture::DEPENDENCY,
+                1,
+                Elements::F32(&[1.0; 3]),
+            ),
+        ),
+        (MCC, mcc(1, &[dependency])),
+        (MCO, mco(&[1])),
+    ];
+    let unsupported = with_component_transforms(&bytes, &main, &[]);
+    for input in [unsupported, component_transform().bytes()] {
+        let detail = refusal(decode(&input, &components()));
+        let metadata = inspect(&input, &InspectOptions::default()).unwrap();
+        let SupportStatus::Unsupported {
+            detail: inspected, ..
+        } = metadata.support
+        else {
+            panic!("{:?}", metadata.support);
+        };
+        assert_eq!(inspected, detail);
+        let partial = PartialDecodeOptions::default().with_target_layout(ComponentLayout::Planar);
+        for outcome in [
+            decode_shape(&input, &components()).map(drop),
+            decode_component_info(&input, &components()).map(drop),
+            decode_partial(&input, &partial).map(drop),
+            decode_partial_info(&input, &partial).map(drop),
+            decode_partial_component_info(&input, &partial).map(drop),
+            prepare_part1_decode(&input, &partial).map(drop),
+            SourceDecoder::open(SliceSource::new(&input)).map(drop),
+            Part1SourceIndex::new(SliceSource::new(&input)).map(drop),
+            inspect_part1_source(&SliceSource::new(&input)).map(drop),
+        ] {
+            assert_eq!(refusal(outcome), detail);
+        }
+    }
+
+    // Another extension beside the transforms names the ones in use.
+    let (input, _) = stream(false, &[(8, false); 3]);
+    let cod = input
+        .windows(2)
+        .position(|marker| marker == COD.to_be_bytes())
+        .unwrap();
+    let nlt = gamma_nlt();
+    let mut both = input[..cod].to_vec();
+    both.extend(NLT.to_be_bytes());
+    both.extend(u16::try_from(nlt.len() + 2).unwrap().to_be_bytes());
+    both.extend(&nlt);
+    both.extend(&input[cod..]);
+    both[6..8].copy_from_slice(&0x8300_u16.to_be_bytes());
+    let name = Part2Extension::NonLinearPointTransform.name();
+    let detail = refusal(decode(&both, &components()));
+    assert!(detail.contains(name), "{detail}");
+    let support = inspect(&both, &InspectOptions::default()).unwrap().support;
+    assert!(matches!(
+        support,
+        SupportStatus::Unsupported { detail, .. } if detail.contains(name)
+    ));
+}

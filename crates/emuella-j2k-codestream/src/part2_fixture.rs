@@ -2,6 +2,8 @@
 //!
 //! Every value is written from Annex A of that part. The tile-parts hold one
 //! empty packet, so that nothing here is decodable image data.
+//! [`with_component_transforms`] adds component transforms to a codestream that
+//! holds some.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -181,6 +183,168 @@ pub fn component_transform() -> Headers {
         )
         .main(MCT, join(&[0, 0, 0x02, 2, 0, 0], &offsets))
         .main(MCT, join(&[0, 0, 0x09, 7, 0, 0], &matrix))
+}
+
+/// A CBD payload that gives each image component its bit depth and sign.
+#[must_use]
+pub fn cbd(depths: &[(u8, bool)]) -> Vec<u8> {
+    let mut payload = (depths.len() as u16).to_be_bytes().to_vec();
+    payload.extend(
+        depths
+            .iter()
+            .map(|(bits, signed)| (bits - 1) | (u8::from(*signed) << 7)),
+    );
+    payload
+}
+
+/// The elements of an MCT array.
+#[derive(Debug, Clone, Copy)]
+pub enum Elements<'a> {
+    I16(&'a [i16]),
+    I32(&'a [i32]),
+    F32(&'a [f32]),
+    F64(&'a [f64]),
+}
+
+/// The array types of Table A.32.
+pub const DEPENDENCY: u8 = 0;
+pub const DECORRELATION: u8 = 1;
+pub const OFFSET: u8 = 2;
+
+/// An MCT payload that holds the whole array `index` of type `kind`.
+#[must_use]
+pub fn mct(kind: u8, index: u8, elements: Elements<'_>) -> Vec<u8> {
+    let (element_type, bytes): (u8, Vec<u8>) = match elements {
+        Elements::I16(values) => (0, values.iter().flat_map(|v| v.to_be_bytes()).collect()),
+        Elements::I32(values) => (1, values.iter().flat_map(|v| v.to_be_bytes()).collect()),
+        Elements::F32(values) => (2, values.iter().flat_map(|v| v.to_be_bytes()).collect()),
+        Elements::F64(values) => (3, values.iter().flat_map(|v| v.to_be_bytes()).collect()),
+    };
+    join(&[0, 0, element_type << 2 | kind, index, 0, 0], &bytes)
+}
+
+/// One array-based component collection of an MCC payload.
+#[derive(Debug, Clone, Copy)]
+pub struct Collection<'a> {
+    /// [`DEPENDENCY`] or [`DECORRELATION`].
+    pub kind: u8,
+    pub inputs: &'a [u16],
+    pub outputs: &'a [u16],
+    pub reversible: bool,
+    /// The transformation and offset arrays, or zero for none.
+    pub array: u8,
+    pub offsets: u8,
+}
+
+impl<'a> Collection<'a> {
+    /// A null transformation that moves `inputs` to `outputs`.
+    #[must_use]
+    pub fn null(inputs: &'a [u16], outputs: &'a [u16]) -> Self {
+        Self {
+            kind: DECORRELATION,
+            inputs,
+            outputs,
+            reversible: false,
+            array: 0,
+            offsets: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn irreversible(inputs: &'a [u16], outputs: &'a [u16], array: u8, offsets: u8) -> Self {
+        Self {
+            array,
+            offsets,
+            ..Self::null(inputs, outputs)
+        }
+    }
+
+    #[must_use]
+    pub fn reversible(inputs: &'a [u16], outputs: &'a [u16], array: u8, offsets: u8) -> Self {
+        Self {
+            reversible: true,
+            ..Self::irreversible(inputs, outputs, array, offsets)
+        }
+    }
+}
+
+/// An MCC payload that defines transformation stage `index`.
+#[must_use]
+pub fn mcc(index: u8, collections: &[Collection<'_>]) -> Vec<u8> {
+    let mut payload = vec![0, 0, index, 0, 0];
+    payload.extend((collections.len() as u16).to_be_bytes());
+    for collection in collections {
+        payload.push(collection.kind);
+        for list in [collection.inputs, collection.outputs] {
+            payload.extend((list.len() as u16 | 0x8000).to_be_bytes());
+            payload.extend(list.iter().flat_map(|index| index.to_be_bytes()));
+        }
+        payload.extend([
+            u8::from(collection.reversible),
+            collection.offsets,
+            collection.array,
+        ]);
+    }
+    payload
+}
+
+/// An MCO payload that applies `stages` in order.
+#[must_use]
+pub fn mco(stages: &[u8]) -> Vec<u8> {
+    join(&[stages.len() as u8], stages)
+}
+
+/// Turn a Part 1 codestream without a component transform into one that uses
+/// array-based ones: declare them in Rsiz, select them in the main COD, and
+/// add `main` to the main header and each entry of `tiles` to the first
+/// tile-part header of its tile.
+///
+/// # Panics
+///
+/// Panics when `bytes` is not a codestream whose tile-parts state their
+/// lengths.
+#[must_use]
+pub fn with_component_transforms(
+    bytes: &[u8],
+    main: &[Segment],
+    tiles: &[(u16, Vec<Segment>)],
+) -> Vec<u8> {
+    let word = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let mut output = bytes[..2].to_vec();
+    let mut at = 2;
+    while word(at) != 0xff90 {
+        let end = at + 2 + usize::from(word(at + 2));
+        let start = output.len();
+        output.extend(&bytes[at..end]);
+        match word(at) {
+            0xff51 => output[start + 4] |= 0x81,
+            COD => output[start + 8] = 2,
+            _ => {}
+        }
+        at = end;
+    }
+    for (code, payload) in main {
+        push(&mut output, *code, payload);
+    }
+    while word(at) == 0xff90 {
+        let end = at + u32::from_be_bytes(bytes[at + 6..at + 10].try_into().unwrap()) as usize;
+        let start = output.len();
+        output.extend(&bytes[at..at + 12]);
+        for (_, segments) in tiles
+            .iter()
+            .filter(|(tile, _)| *tile == word(at + 4) && bytes[at + 10] == 0)
+        {
+            for (code, payload) in segments {
+                push(&mut output, *code, payload);
+            }
+        }
+        output.extend(&bytes[at + 12..end]);
+        let length = (output.len() - start) as u32;
+        output[start + 6..start + 10].copy_from_slice(&length.to_be_bytes());
+        at = end;
+    }
+    output.extend(&bytes[at..]);
+    output
 }
 
 /// An ATK payload: kernel `index`, reversible with two lifting steps.
