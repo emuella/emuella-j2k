@@ -9,8 +9,7 @@ use super::{
     JpxVendorRequirement, Result,
 };
 use crate::{
-    ComponentSampleFormat, boxes, parse_bits_per_component, parse_image_header, resolution_fields,
-    validate_palette, validate_resolution,
+    ComponentSampleFormat, boxes, parse_bits_per_component, parse_image_header, validate_palette,
 };
 use alloc::format;
 use alloc::vec::Vec;
@@ -29,7 +28,7 @@ impl JpxSampleFormat {
 }
 
 /// Put `value` in `slot`, which another box of the same kind has not filled.
-fn once<T>(slot: &mut Option<T>, item: &Item<'_>, value: T) -> Result<()> {
+pub(super) fn once<T>(slot: &mut Option<T>, item: &Item<'_>, value: T) -> Result<()> {
     if slot.is_some() {
         return Err(item.error(format!(
             "a second {} box is in one header",
@@ -74,16 +73,12 @@ pub(super) fn codestream_box<'a>(
 
 /// Take a box that describes a compositing layer, and that the JP2 Header box
 /// can hold as well, into `header`, or return `false`. Colour Specification
-/// boxes are not among them.
+/// and Resolution boxes, which need more than their own bytes, are not among
+/// them.
 pub(super) fn layer_box(header: &mut JpxLayerHeader<'_>, item: &Item<'_>) -> Result<bool> {
     match item.kind() {
         boxes::CHANNEL_DEFINITION => {
             once(&mut header.channel_definitions, item, definitions(item)?)?;
-        }
-        boxes::RESOLUTION => {
-            validate_resolution(&item.data, &item.record)?;
-            let grids = resolution_fields(&item.data, &item.record)?;
-            once(&mut header.resolution, item, grids)?;
         }
         super::PIXEL_FORMAT => once(&mut header.pixel_formats, item, pixel_formats(item)?)?,
         _ => return Ok(false),
@@ -311,9 +306,9 @@ pub(super) fn color_specification<'a>(
         }
         _ => return Ok(None),
     };
-    // Table M.23 has no value 0, which only a file of another brand can use
-    // (page 195).
-    if approximation > 4 || (approximation == 0 && jpx_brand) {
+    // Table M.23 (page 195) is for files of this brand. JP2 has readers ignore
+    // the field (Part 1, I.5.3.3).
+    if jpx_brand && !(1..=4).contains(&approximation) {
         return Err(item.error("the APPROX field of a colr box is not legal"));
     }
     Ok(Some(JpxColorSpecification {

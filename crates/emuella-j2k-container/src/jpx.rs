@@ -11,8 +11,9 @@
 //! gives the bytes of one codestream, and refuses such a file.
 
 use crate::{
-    ContainerError, FileTypeBox, FourCc, ResolutionBox, boxes, checked_slice,
-    file_metadata::parse_url, parse_file_type, validate_signature,
+    BoxRecord, ContainerError, FileTypeBox, FourCc, ResolutionBox, boxes, checked_slice,
+    file_metadata::parse_url, parse_file_type, resolution_fields, validate_resolution,
+    validate_signature,
 };
 use alloc::borrow::Cow;
 use alloc::format;
@@ -25,7 +26,9 @@ mod headers;
 #[cfg(test)]
 mod tests;
 
-use boxes_in_file::{CROSS_REFERENCE, Item, Reader, join, name};
+use boxes_in_file::{
+    CROSS_REFERENCE, FRAGMENT_LIST, Item, Reader, fragment_list, join, name, placed,
+};
 
 const BRAND_JPX: FourCc = FourCc::new(*b"jpx ");
 /// The brands of the JPX baselines (M.9.2, pages 175 to 177).
@@ -86,7 +89,7 @@ const PLACED: [FourCc; 32] = [
     REQUIREMENTS,
     DATA_REFERENCES,
     FRAGMENT_TABLE,
-    FourCc::new(*b"flst"),
+    FRAGMENT_LIST,
     CROSS_REFERENCE,
     CODESTREAM_HEADER,
     LAYER_HEADER,
@@ -626,8 +629,13 @@ pub enum JpxMetadataPlace {
     Jp2Header,
     /// In the Codestream Header box of this number.
     CodestreamHeader(usize),
-    /// In the Compositing Layer Header box of this number.
+    /// In the Compositing Layer Header box of this number, or in its Colour
+    /// Group box.
     LayerHeader(usize),
+    /// In the Fragment Table box of the codestream of this number.
+    FragmentTable(usize),
+    /// In a Multiple Codestream box.
+    MultipleCodestreams,
 }
 
 /// What a [`JpxMetadataBox`] holds.
@@ -986,15 +994,82 @@ fn top_level<'a>(
 
 /// A Contiguous Codestream or Fragment Table box.
 fn codestream<'a>(reader: &mut Reader<'a>, file: &mut JpxFile<'a>, item: &Item<'a>) -> Result<()> {
-    file.codestreams.push(if item.kind() == FRAGMENT_TABLE {
-        JpxCodestream::Fragmented(reader.fragment_table(item)?)
+    let one = if item.kind() == FRAGMENT_TABLE {
+        JpxCodestream::Fragmented(fragment_table(reader, file, item)?)
     } else {
         JpxCodestream::Contiguous {
             offset: item.record.data_offset as u64,
             length: item.len() as u64,
         }
-    });
+    };
+    file.codestreams.push(one);
     Ok(())
+}
+
+/// The fragments of a Fragment Table box, which other boxes can be beside
+/// (M.11.3 and Figure M.9, page 186).
+fn fragment_table<'a>(
+    reader: &mut Reader<'a>,
+    file: &mut JpxFile<'a>,
+    item: &Item<'a>,
+) -> Result<Vec<JpxFragment>> {
+    let place = JpxMetadataPlace::FragmentTable(file.codestreams.len());
+    let mut fragments = None;
+    for child in reader.children(item)? {
+        if child.kind() == FRAGMENT_LIST {
+            let list = fragment_list(reader.input, &child.data, &child.record)?;
+            if fragments.replace(list).is_some() {
+                return Err(child.error("a second flst box is in one ftbl box"));
+            }
+        } else {
+            metadata(reader, &mut file.metadata, &child, place, None, 0)?;
+        }
+    }
+    fragments.ok_or_else(|| item.error("the ftbl box has no flst box"))
+}
+
+/// Read the Resolution box `item` into `slot` (Part 1, I.5.3.7, page 178).
+fn resolution<'a>(
+    reader: &mut Reader<'a>,
+    found: &mut Vec<JpxMetadataBox<'a>>,
+    slot: &mut Option<ResolutionBox>,
+    item: &Item<'a>,
+    place: JpxMetadataPlace,
+) -> Result<()> {
+    let mut grids = Vec::new();
+    for child in reader.children(item)? {
+        if !matches!(
+            child.kind(),
+            boxes::CAPTURE_RESOLUTION | boxes::DEFAULT_DISPLAY_RESOLUTION
+        ) {
+            metadata(reader, found, &child, place, None, 0)?;
+            continue;
+        }
+        let fields = child
+            .field::<10>(0)
+            .ok()
+            .filter(|_| child.len() == 10)
+            .ok_or_else(|| child.error("the length of a resc or resd box is not 10 bytes"))?;
+        grids.extend_from_slice(&18_u32.to_be_bytes());
+        grids.extend_from_slice(&child.kind().0);
+        grids.extend_from_slice(&fields);
+        // No more than the two that there can be, and one to refuse.
+        if grids.len() > 2 * 18 {
+            break;
+        }
+    }
+    // The two boxes alone, as the reader of JP2 files wants them.
+    let record = BoxRecord {
+        box_type: item.kind(),
+        header_offset: 0,
+        data_offset: 0,
+        data_len: grids.len(),
+        total_len: grids.len(),
+    };
+    let grids = validate_resolution(&grids, &record)
+        .and_then(|()| resolution_fields(&grids, &record))
+        .map_err(|error| placed(error, item.record.header_offset))?;
+    headers::once(slot, item, grids)
 }
 
 /// A Multiple Codestream box (M.11.23 and M.11.24, pages 225 to 227).
@@ -1022,10 +1097,14 @@ fn multiple_codestreams<'a>(
             }
             boxes::CONTIGUOUS_CODESTREAM | FRAGMENT_TABLE => codestream(reader, file, child)?,
             MULTIPLE_CODESTREAMS => multiple_codestreams(reader, file, child, depth)?,
-            kind if PLACED.contains(&kind) || is_metadata(kind) => {
-                return Err(child.misplaced("in a j2cx box"));
-            }
-            _ => {}
+            _ => metadata(
+                reader,
+                &mut file.metadata,
+                child,
+                JpxMetadataPlace::MultipleCodestreams,
+                None,
+                0,
+            )?,
         }
     }
     if file.codestreams.len() - before != info.u32(0)? as usize {
@@ -1045,6 +1124,14 @@ fn jp2_header<'a>(reader: &mut Reader<'a>, file: &mut JpxFile<'a>, item: &Item<'
             let colors = &mut file.default_layer_header.color_specifications;
             let one = headers::color_specification(child, jpx_brand)?;
             colors.get_or_insert_default().extend(one);
+        } else if child.kind() == boxes::RESOLUTION {
+            resolution(
+                reader,
+                &mut file.metadata,
+                &mut file.default_layer_header.resolution,
+                child,
+                JpxMetadataPlace::Jp2Header,
+            )?;
         } else if !headers::codestream_box(&mut file.default_codestream_header, child)?
             && !headers::layer_box(&mut file.default_layer_header, child)?
         {
@@ -1115,8 +1202,14 @@ fn layer_header<'a>(
                 if header.color_specifications.is_some() {
                     return Err(child.error("a second cgrp box is in one header"));
                 }
-                header.color_specifications = Some(color_group(reader, child, jpx_brand)?);
+                let found = &mut file.metadata;
+                let colors = color_group(reader, found, child, place, jpx_brand)?;
+                header.color_specifications = Some(colors);
                 return Ok(());
+            }
+            if child.kind() == boxes::RESOLUTION {
+                let slot = &mut header.resolution;
+                return resolution(reader, &mut file.metadata, slot, child, place);
             }
             if headers::layer_box(&mut header, child)?
                 || headers::own_layer_box(&mut header, child)?
@@ -1135,7 +1228,9 @@ fn layer_header<'a>(
 /// A Colour Group box (M.11.7.1, pages 192 and 193).
 fn color_group<'a>(
     reader: &mut Reader<'a>,
+    found: &mut Vec<JpxMetadataBox<'a>>,
     item: &Item<'a>,
+    place: JpxMetadataPlace,
     jpx_brand: bool,
 ) -> Result<Vec<JpxColorSpecification<'a>>> {
     let mut colors = Vec::new();
@@ -1143,26 +1238,18 @@ fn color_group<'a>(
         if child.kind() == CROSS_REFERENCE {
             reader.depart(JpxRule::CrossReferencePlace, child.record.header_offset);
         }
-        reader.resolved(&child, |_, child| {
+        reader.resolved(&child, |reader, child| {
             if child.kind() == boxes::COLOR_SPECIFICATION {
                 colors.extend(headers::color_specification(child, jpx_brand)?);
-            } else if PLACED.contains(&child.kind()) || is_metadata(child.kind()) {
-                return Err(child.misplaced("in a cgrp box"));
+                return Ok(());
             }
-            Ok(())
+            metadata(reader, found, child, place, None, 0)
         })?;
     }
     if headers::repeated_method(&colors) {
         return Err(item.error("a cgrp box has two colr boxes of one method that allows one"));
     }
     Ok(colors)
-}
-
-fn is_metadata(kind: FourCc) -> bool {
-    matches!(
-        kind,
-        ASSOCIATION | GROUP | LABEL | NUMBER_LIST | BINARY_FILTER | boxes::UUID
-    ) || PLAIN_METADATA.contains(&kind)
 }
 
 /// Add the metadata box `item`, and those inside it, to `found`. A box that is
@@ -1208,11 +1295,11 @@ fn metadata<'a>(
     if kind == ASSOCIATION && children.len() < 2 {
         return Err(item.error("an asoc box has fewer than two boxes"));
     }
-    if kind == ASSOCIATION && children[0].kind() == GROUP {
-        return Err(children[0].misplaced("the first of an asoc box"));
-    }
-    for child in children {
-        reader.resolved(&child, |reader, child| {
+    for (index, child) in children.iter().enumerate() {
+        reader.resolved(child, |reader, child| {
+            if kind == ASSOCIATION && index == 0 && child.kind() == GROUP {
+                return Err(child.misplaced("the first of an asoc box"));
+            }
             metadata(reader, found, child, place, Some(position), depth)
         })?;
     }
@@ -1444,8 +1531,9 @@ fn check_fragments(reader: &mut Reader<'_>, file: &JpxFile<'_>, items: &[Item<'_
 }
 
 /// The one place that keeps samples from a file that breaks a rule of
-/// [`JpxRule`]. Every route to the samples of a JPX file goes through
-/// [`read_codestream`], which asks here first.
+/// [`JpxRule`]. What is read as a JPX file gives its codestreams only through
+/// [`read_codestream`], which asks here first. A file that is also JP2 or JPH
+/// and is read as one does not come here.
 fn admit_samples(file: &JpxFile<'_>) -> Result<()> {
     let Some(departure) = file.departures.first() else {
         return Ok(());
@@ -1471,8 +1559,9 @@ fn admit_samples(file: &JpxFile<'_>) -> Result<()> {
 /// that is not of JPEG 2000. [`ContainerError::InvalidBox`] when there is no
 /// such codestream, or when it is not one of the size and the number of
 /// components that its Image Header box states. The number is not compared for a
-/// codestream of Part 2, whose transformations can change it. [`JpxError::LimitExceeded`] when more bytes would have to be joined
-/// than the limits of the reading admit.
+/// codestream of Part 2, whose transformations can change it.
+/// [`JpxError::LimitExceeded`] when more bytes would have to be joined than the
+/// limits of the reading admit.
 pub fn read_codestream<'a>(file: &JpxFile<'a>, index: usize) -> Result<Cow<'a, [u8]>> {
     admit_samples(file)?;
     let refused = |message: String| -> JpxError {

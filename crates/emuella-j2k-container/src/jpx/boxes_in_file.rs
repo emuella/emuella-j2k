@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub(super) const CROSS_REFERENCE: FourCc = FourCc::new(*b"cref");
-const FRAGMENT_LIST: FourCc = FourCc::new(*b"flst");
+pub(super) const FRAGMENT_LIST: FourCc = FourCc::new(*b"flst");
 
 /// The most superboxes, one inside another, that are read.
 pub(super) const MAX_DEPTH: usize = 32;
@@ -263,8 +263,12 @@ impl<'a> Reader<'a> {
         if box_type == CROSS_REFERENCE {
             return Err(item.error("a cref box refers to another cref box"));
         }
+        // A Cross-Reference box is not a superbox (M.11.4, page 188).
         let (list, _) = item.child(item.record.data_offset + 4)?;
-        let fragments = fragment_list(self.input, &item.data, &list, item)?;
+        if list.box_type != FRAGMENT_LIST || list.end_offset()? != item.record.end_offset()? {
+            return Err(item.error("the cref box does not hold one flst box and nothing after it"));
+        }
+        let fragments = fragment_list(self.input, &item.data, &list)?;
         if fragments
             .iter()
             .any(|fragment| fragment.data_reference != 0)
@@ -290,12 +294,6 @@ impl<'a> Reader<'a> {
             },
         })
     }
-
-    /// The fragments of a Fragment Table box (M.11.3, page 186).
-    pub(super) fn fragment_table(&mut self, table: &Item<'a>) -> Result<Vec<JpxFragment>> {
-        let (list, _) = table.child(table.record.data_offset)?;
-        fragment_list(self.input, &table.data, &list, table)
-    }
 }
 
 /// Refuse `requested` when it is above the limit of the given name.
@@ -310,7 +308,8 @@ fn within(limit: &'static str, requested: u64, maximum: u64) -> Result<()> {
     Ok(())
 }
 
-fn placed(error: ContainerError, position: usize) -> ContainerError {
+/// `error` at `position`, for one whose own is not a position in the file.
+pub(super) fn placed(error: ContainerError, position: usize) -> ContainerError {
     match error {
         ContainerError::InvalidBox {
             box_type, message, ..
@@ -337,24 +336,16 @@ fn placed(error: ContainerError, position: usize) -> ContainerError {
     }
 }
 
-/// Read the Fragment List box `list`, the last box of `holder` and the only
-/// one of those that it has (M.11.3.1, pages 186 and 187). Every fragment in
-/// this file is within `input`.
-fn fragment_list(
+/// Read the Fragment List box `list` in `data` (M.11.3.1, pages 186 and 187).
+/// Every fragment in this file is within `input`.
+pub(super) fn fragment_list(
     input: &[u8],
     data: &[u8],
     list: &BoxRecord,
-    holder: &Item<'_>,
 ) -> Result<Vec<JpxFragment>> {
     let malformed = |message: &str| -> JpxError {
         invalid(Some(list.header_offset), Some(list.box_type), message).into()
     };
-    if list.box_type != FRAGMENT_LIST || list.end_offset()? != holder.record.end_offset()? {
-        return Err(holder.error(format!(
-            "the {} box does not hold one flst box and nothing after it",
-            name(holder.kind())
-        )));
-    }
     if list.data_len < 2 {
         return Err(malformed("the flst box is shorter than its count"));
     }

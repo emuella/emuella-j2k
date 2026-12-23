@@ -473,6 +473,17 @@ fn reads_each_way_to_name_a_colourspace() {
         let group = superbox(b"cgrp", &[boxed(b"colr", contents)]);
         refused(&with_layer_header(&[group]), expected);
     }
+    // Only the brand of JPX files limits the field.
+    for approximation in [0, 5] {
+        let color = boxed(b"colr", &[1, 0, approximation, 0, 0, 0, 16]);
+        let mut input = with_layer_header(&[superbox(b"cgrp", &[color])]);
+        input[20..24].copy_from_slice(b"jp2 ");
+        let found = read(&input).unwrap();
+        assert_eq!(
+            found.color_specifications(0)[0].approximation,
+            approximation
+        );
+    }
     // What follows a number that no table lists is kept.
     let input = with_layer_header(&[superbox(
         b"cgrp",
@@ -561,9 +572,30 @@ fn a_layer_header_that_contradicts_itself_is_refused() {
         ),
         (vec![boxed(b"creg", &[0, 1])], "shorter than its fields"),
         (vec![boxed(b"res ", &[])], "resolution"),
+        (vec![boxed(b"res ", &[1; 5])], "Truncated"),
         (
-            vec![superbox(b"cgrp", &[boxed(b"xml ", b"")])],
-            "in a cgrp box",
+            vec![superbox(b"res ", &[boxed(b"resd", &[1; 9])])],
+            "is not 10 bytes",
+        ),
+        (
+            vec![superbox(b"res ", &[boxed(b"resd", &[0; 10])])],
+            "must be non-zero",
+        ),
+        (
+            vec![superbox(b"res ", &vec![boxed(b"resd", &[1; 10]); 2])],
+            "cannot repeat",
+        ),
+        (
+            vec![superbox(b"res ", &vec![boxed(b"resd", &[1; 10]); 9])],
+            "bounded size",
+        ),
+        (
+            vec![superbox(b"res ", &[enumerated(17)])],
+            "a colr box cannot be",
+        ),
+        (
+            vec![superbox(b"cgrp", &[ihdr(4, 3, 1, 7)])],
+            "a ihdr box cannot be",
         ),
         (vec![enumerated(17)], "a colr box cannot be"),
         (vec![ihdr(4, 3, 1, 7)], "a ihdr box cannot be"),
@@ -682,9 +714,9 @@ fn numbers_codestreams_through_every_kind_of_box() {
         (
             vec![
                 own(b""),
-                superbox(b"j2cx", &[info(1), own(b""), boxed(b"xml ", b"")]),
+                superbox(b"j2cx", &[info(1), own(b""), grey_header()]),
             ],
-            "a xml box cannot be in a j2cx box",
+            "a jp2h box cannot be",
         ),
         (vec![own(b""), info(0)], "a j2ci box cannot be"),
         (vec![], "no codestream outside"),
@@ -766,18 +798,20 @@ fn joins_fragments_within_the_limits() {
     assert!(refusal(read_codestream(&read(&none).unwrap(), 0)).contains("no whole header"));
 
     for (table, expected) in [
-        (boxed(b"ftbl", &[]), "Truncated"),
+        (boxed(b"ftbl", &[]), "no flst box"),
+        (boxed(b"ftbl", &[1; 7]), "Truncated"),
         (
             superbox(b"ftbl", &[boxed(b"flst", &[0])]),
             "shorter than its count",
         ),
+        (superbox(b"ftbl", &[boxed(b"free", &[0, 0])]), "no flst box"),
         (
-            superbox(b"ftbl", &[boxed(b"free", &[0, 0])]),
-            "one flst box",
+            superbox(b"ftbl", &vec![boxed(b"flst", &[0, 0]); 2]),
+            "a second flst box",
         ),
         (
-            superbox(b"ftbl", &[boxed(b"flst", &[0, 0]), boxed(b"free", b"")]),
-            "one flst box",
+            superbox(b"ftbl", &[boxed(b"flst", &[0, 0]), grey_header()]),
+            "a jp2h box cannot be",
         ),
         (
             boxed(b"ftbl", &[0, 0, 0, 0, b'f', b'l', b's', b't', 0, 0]),
@@ -786,6 +820,90 @@ fn joins_fragments_within_the_limits() {
     ] {
         refused(&[before.clone(), table].concat(), expected);
     }
+}
+
+/// The boxes of Part 1 and Part 2 that can be anywhere, those to ignore, and
+/// ones that no text has, in each superbox whose own boxes are few.
+#[test]
+fn other_boxes_can_be_inside_any_superbox() {
+    let whole = stream(4, 3, 1, b"tail");
+    let others = |label: &[u8]| {
+        [
+            boxed(b"free", &[1, 2, 3]),
+            boxed(b"xml ", label),
+            boxed(b"what", &[4]),
+        ]
+        .concat()
+    };
+    let around = |kind: &[u8; 4], label: &[u8], inside: &[Vec<u8>]| {
+        let mut boxes = vec![others(label)];
+        for one in inside {
+            boxes.extend([one.clone(), boxed(b"free", b""), boxed(b"new ", b"")]);
+        }
+        superbox(kind, &boxes)
+    };
+    let grid = |kind| boxed(kind, &[0, 9, 0, 1, 0, 8, 0, 1, 0, 0]);
+    let resolution = |label| around(b"res ", label, &[grid(b"resc"), grid(b"resd")]);
+    let list = |at: usize| fragment_list(&[(at, whole.len(), 0)]);
+    let default = superbox(
+        b"jp2h",
+        &[ihdr(4, 3, 1, 7), enumerated(17), resolution(b"default")],
+    );
+    let mut input = file(
+        &[13],
+        &[
+            default,
+            superbox(
+                b"jplh",
+                &[
+                    around(b"cgrp", b"colour", &[enumerated(17)]),
+                    resolution(b"layer"),
+                ],
+            ),
+        ],
+    );
+    let at = input.len() + 8;
+    input.extend(boxed(b"mdat", &whole));
+    input.extend(boxed(b"jp2c", &whole));
+    input.extend(around(b"ftbl", b"table", &[list(at)]));
+    let nested = [
+        boxed(b"j2ci", &[0, 0, 0, 1, 0, 0, 0, 0]),
+        around(b"ftbl", b"nested", &[list(at)]),
+        boxed(b"xml ", b"many"),
+        boxed(b"free", b""),
+    ];
+    input.extend(superbox(b"j2cx", &nested));
+
+    let found = read(&input).unwrap();
+    assert!(found.departures().is_empty());
+    assert_eq!(found.codestreams.len(), 3);
+    for index in 0..3 {
+        assert_eq!(read_codestream(&found, index).unwrap(), whole);
+    }
+    for header in [&found.default_layer_header, &found.layer_headers[0]] {
+        let grids = header.resolution.as_ref().unwrap();
+        for grid in [grids.capture.unwrap(), grids.default_display.unwrap()] {
+            assert_eq!((grid.vertical_numerator, grid.horizontal_numerator), (9, 8));
+        }
+    }
+    assert_eq!(found.color_specifications(0).len(), 1);
+    let listed: Vec<_> = found
+        .metadata
+        .iter()
+        .map(|one| (one.place, one.contents.clone()))
+        .collect();
+    let expected: [(_, &[u8]); 6] = [
+        (JpxMetadataPlace::Jp2Header, b"default"),
+        (JpxMetadataPlace::LayerHeader(0), b"colour"),
+        (JpxMetadataPlace::LayerHeader(0), b"layer"),
+        (JpxMetadataPlace::FragmentTable(1), b"table"),
+        (JpxMetadataPlace::FragmentTable(2), b"nested"),
+        (JpxMetadataPlace::MultipleCodestreams, b"many"),
+    ];
+    assert_eq!(
+        listed,
+        expected.map(|(place, text)| (place, JpxMetadata::Contents(Cow::Borrowed(text))))
+    );
 }
 
 #[test]
@@ -1084,6 +1202,10 @@ fn metadata_keeps_its_place_and_what_it_is_associated_with() {
         (
             superbox(b"asoc", &[boxed(b"grp ", b""), boxed(b"xml ", b"")]),
             "the first of an asoc",
+        ),
+        (
+            superbox(b"asoc", &[cref(b"grp ", &[]), boxed(b"xml ", b"")]),
+            "a grp box cannot be the first of an asoc",
         ),
         (associated(boxed(b"nlst", &[0, 0, 0, 1])), "reserved number"),
         (associated(boxed(b"nlst", &[3, 0, 0, 1])), "reserved number"),
