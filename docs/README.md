@@ -41,8 +41,8 @@ requests remain bounded while the project prepares its first release.
 - [General encoding](general-encode.md) records the design, public API, limits
   and staging of the construct-based encoder.
 - [Writing JP2 and JPH files](file-writing.md) describes the boxes written round
-  a codestream, the colour, ICC profiles, palettes and channels admitted, and
-  what is refused.
+  a codestream, the colour, ICC profiles, palettes, channels and metadata
+  admitted, and what is refused.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.

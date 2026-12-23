@@ -13,6 +13,13 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
+mod file_metadata;
+
+pub use file_metadata::{
+    FileMetadata, FileMetadataBox, FileMetadataError, FileMetadataLimits, FileMetadataPlace,
+    file_metadata_size, read_file_metadata, write_file_metadata,
+};
+
 /// JPEG 2000 family container kind identified from the file signature and brand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerKind {
@@ -320,6 +327,13 @@ pub mod boxes {
     pub const CONTIGUOUS_CODESTREAM: FourCc = FourCc::new(*b"jp2c");
     pub const XML: FourCc = FourCc::new(*b"xml ");
     pub const UUID: FourCc = FourCc::new(*b"uuid");
+    pub const UUID_INFO: FourCc = FourCc::new(*b"uinf");
+    /// ISO/IEC 15444-1 I.7.3.1 (PDF page 183) gives this type in characters
+    /// and in hexadecimal. Table I.2 (PDF page 166) gives the same characters,
+    /// which are normative, beside other hexadecimal digits.
+    pub const UUID_LIST: FourCc = FourCc::new(*b"ulst");
+    pub const DATA_ENTRY_URL: FourCc = FourCc::new(*b"url ");
+    pub const INTELLECTUAL_PROPERTY: FourCc = FourCc::new(*b"jp2i");
 
     pub const BRAND_JP2: FourCc = FourCc::new(*b"jp2 ");
     pub const BRAND_JPH: FourCc = FourCc::new(*b"jph ");
@@ -403,6 +417,11 @@ pub struct ContainerBoundary {
 
 /// Parse a JP2 or JPH container from a byte slice.
 pub fn parse(input: &[u8]) -> Result<Container> {
+    parse_structure(input, true)
+}
+
+/// [`parse`], copying the contents of no metadata box unless `keep_metadata`.
+fn parse_structure(input: &[u8], keep_metadata: bool) -> Result<Container> {
     if input.is_empty() {
         return Err(ContainerError::TruncatedInput {
             offset: 0,
@@ -484,7 +503,7 @@ pub fn parse(input: &[u8]) -> Result<Container> {
                     &children,
                     record,
                 )?;
-                for child in &children {
+                for child in children.iter().filter(|_| keep_metadata) {
                     match child.box_type {
                         boxes::XML | boxes::UUID => {
                             metadata.push(preserve_metadata(input, child)?);
@@ -501,6 +520,7 @@ pub fn parse(input: &[u8]) -> Result<Container> {
                 data_offset: record.data_offset,
                 data_len: record.data_len,
             }),
+            _ if !keep_metadata => {}
             boxes::XML | boxes::UUID => metadata.push(preserve_metadata(input, record)?),
             box_type
                 if box_type != boxes::SIGNATURE
