@@ -85,7 +85,9 @@ pub fn encode_general(
 /// that needs more than a limit of `control` is refused as
 /// [`J2kError::LimitExceeded`] with that field's name: before any working
 /// storage is reserved when [`general_encode_requirements`] already exceed it,
-/// and otherwise when its coded data reach it.
+/// and otherwise when its coded data reach it. A quality layer that cannot meet
+/// its target is [`J2kError::LayerTargetTooSmall`] or
+/// [`J2kError::LayerTargetTooHigh`].
 pub fn encode_general_with(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
@@ -238,10 +240,23 @@ fn encode_error(error: GeneralEncodeError) -> J2kError {
             requested,
             maximum: limit,
         },
-        GeneralEncodeError::LayerTargetTooSmall { needed, target, .. } => J2kError::LimitExceeded {
-            limit: "quality_layers",
-            requested: needed,
-            maximum: target,
+        GeneralEncodeError::LayerTargetTooSmall {
+            layer,
+            needed,
+            target,
+        } => J2kError::LayerTargetTooSmall {
+            layer,
+            needed,
+            target,
+        },
+        GeneralEncodeError::LayerTargetTooHigh {
+            layer,
+            reached,
+            target,
+        } => J2kError::LayerTargetTooHigh {
+            layer,
+            reached,
+            target,
         },
         GeneralEncodeError::Cancelled => J2kError::Cancelled,
         GeneralEncodeError::AllocationFailed { bytes } => J2kError::InvalidInput {
@@ -313,7 +328,23 @@ mod tests {
                     needed: 7,
                     target: 5,
                 },
-                exceeded("quality_layers"),
+                J2kError::LayerTargetTooSmall {
+                    layer: 3,
+                    needed: 7,
+                    target: 5,
+                },
+            ),
+            (
+                GeneralEncodeError::LayerTargetTooHigh {
+                    layer: 3,
+                    reached: 5,
+                    target: 7,
+                },
+                J2kError::LayerTargetTooHigh {
+                    layer: 3,
+                    reached: 5,
+                    target: 7,
+                },
             ),
             (GeneralEncodeError::Cancelled, J2kError::Cancelled),
             (

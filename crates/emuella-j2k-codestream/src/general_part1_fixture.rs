@@ -354,6 +354,96 @@ impl SyntheticKernel {
     }
 }
 
+/// The visual masking of ISO/IEC 15444-2 Annex E for the tile-components that
+/// `tile` and `component` name, or for all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyntheticMasking {
+    pub tile: Option<u16>,
+    pub component: Option<usize>,
+    pub minimum_level: u8,
+    pub respect_block_boundaries: bool,
+    pub window_width: u8,
+    pub bits_retained: u8,
+    /// In parts of 128, as `beta` is.
+    pub alpha: u8,
+    pub beta: u8,
+}
+
+impl SyntheticMasking {
+    /// The VMS segment.
+    pub fn segment(&self) -> part2_fixture::Segment {
+        let component = self.component.map_or(0xffff, |index| index as u16);
+        let mut payload = component.to_be_bytes().to_vec();
+        payload.extend([
+            self.minimum_level | u8::from(self.respect_block_boundaries) << 7,
+            self.window_width,
+            self.bits_retained,
+            self.alpha,
+            self.beta,
+        ]);
+        (part2_fixture::VMS, payload)
+    }
+
+    /// The indices of `band` in steps of `delta`, whose deadzone adjustment
+    /// is `deadzone` steps: each coefficient is masked by those before it as
+    /// a decoder has them (Equations E-1, E-5 and E-6).
+    fn quantised(
+        &self,
+        band: &Band<f64>,
+        (delta, deadzone): (f64, f64),
+        bitplanes: u8,
+        bits_per_sample: u8,
+        (block_x, block_y): (u8, u8),
+    ) -> Vec<i32> {
+        let alpha = f64::from(self.alpha) / 128.0;
+        let beta = f64::from(self.beta) / 128.0;
+        let gain = f64::from(1_u32 << band.gain);
+        let strength = (1000.0 / 2_f64.powi(i32::from(bits_per_sample) - 1)).powf(beta);
+        let reach = i64::from(self.window_width);
+        let dropped = u32::from(bitplanes.saturating_sub(self.bits_retained));
+        let (width, height) = (band.rect.width() as i64, band.rect.height() as i64);
+        let block = |x: i64, y: i64| {
+            let (x, y) = (band.rect.x0 + x as u64, band.rect.y0 + y as u64);
+            match self.respect_block_boundaries {
+                true => (x >> block_x, y >> block_y),
+                false => (0, 0),
+            }
+        };
+        let mut known = vec![0.0_f64; band.data.len()];
+        let mut indices = Vec::with_capacity(band.data.len());
+        for y in 0..height {
+            for x in 0..width {
+                let at = (y * width + x) as usize;
+                let (mut sum, mut count) = (0.0, 0);
+                for above in (y - reach).max(0)..=y {
+                    for beside in (x - reach).max(0)..(x + reach + 1).min(width) {
+                        let before = above < y || beside < x;
+                        if before && block(beside, above) == block(x, y) {
+                            sum += known[(above * width + beside) as usize].powf(beta);
+                            count += 1;
+                        }
+                    }
+                }
+                let factor = match count {
+                    0 => 1.0,
+                    _ => 1.0 + strength * sum / f64::from(count),
+                };
+                let masked = (band.data[at].abs() / gain).powf(alpha) / factor * gain;
+                let index = (masked / delta + deadzone).floor().max(0.0) as i32;
+                // A decoder reconstructs the middle of a step.
+                let held = match index {
+                    0 => 0,
+                    _ => (f64::from(index) + 0.5 - deadzone).floor().max(0.0) as i64,
+                };
+                let held = (held >> dropped << dropped) as f64;
+                known[at] = (held * delta / gain * factor).powf(1.0 / alpha);
+                indices.push(if band.data[at] < 0.0 { -index } else { index });
+            }
+        }
+        indices
+    }
+}
+
 /// A QPD or QPC marker segment of ISO/IEC 15444-2 A.3.11 and A.3.12: the
 /// quantisation of one precinct of a resolution level, with the fields of
 /// [`SyntheticSpec`] of the same names.
@@ -455,6 +545,10 @@ pub struct SyntheticSpec {
     /// How many times to halve each step of the irreversible transform. The
     /// reversible one takes as many more bit-planes.
     pub finer_steps: u8,
+    /// The visual masking of the irreversible coefficients before their
+    /// scalar quantisation: the first entry for a tile-component applies. The
+    /// caller adds the VMS segments.
+    pub visual_masking: Vec<SyntheticMasking>,
     /// Main-header and tile-part QPD and QPC marker segments.
     pub precinct_quantisers: Vec<SyntheticPrecinctQuantiser>,
     /// Write the SOT of precinct-dependent quantisation without any.
@@ -549,6 +643,7 @@ impl SyntheticSpec {
             deadzones: Vec::new(),
             trellis: false,
             finer_steps: 0,
+            visual_masking: Vec::new(),
             precinct_quantisers: Vec::new(),
             extended_sot: false,
             bypass_start: None,
@@ -1780,6 +1875,24 @@ fn resolve_marker(
                 let coding = &plans[*plan].components[*component];
                 let blocks = coding.block_exponents(band.resolution, band.depths);
                 trellis_quantised(band, delta, blocks)
+            } else if let Some(masking) = plans[*plan]
+                .spec
+                .visual_masking
+                .iter()
+                .find(|masking| {
+                    masking.tile.is_none_or(|tile| tile == plans[*plan].index)
+                        && masking.component.is_none_or(|index| index == *component)
+                })
+                .filter(|masking| masking.minimum_level <= band.resolution)
+            {
+                let coding = &plans[*plan].components[*component];
+                masking.quantised(
+                    band,
+                    (delta, deadzone),
+                    marker_spec.guard_bits + exponent - 1,
+                    bits_per_sample,
+                    coding.block_exponents(band.resolution, band.depths),
+                )
             } else {
                 band.data
                     .iter()
@@ -1801,6 +1914,10 @@ fn resolve_marker(
     assert!(
         marker.guard_bits <= 7,
         "synthetic quantisation needs too many guard bits"
+    );
+    assert!(
+        marker.guard_bits == marker_spec.guard_bits || marker_spec.visual_masking.is_empty(),
+        "masking counts on the bit-planes that the guard bits give"
     );
     for (plan, component, component_bands) in results {
         let effective = marker.effective(&band_levels(&component_bands));

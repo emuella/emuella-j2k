@@ -21,7 +21,7 @@ use crate::{
     unsupported,
 };
 
-mod power;
+pub(super) mod power;
 
 use power::power;
 

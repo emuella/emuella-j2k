@@ -1669,7 +1669,7 @@ impl From<transform::TransformError> for CodestreamError {
 
 /// Parse marker-level codestream metadata from a byte slice.
 pub fn parse(input: &[u8]) -> Result<Codestream> {
-    let (codestream, work) = parse_with_selected_region(input, None)?;
+    let (codestream, work) = parse_with_work(input)?;
     validate_packet_organisation_markers(input, &codestream, &work.tile_part_order)?;
     Ok(codestream)
 }
@@ -2338,7 +2338,7 @@ fn scan_part1_source_headers_with_limits(
                 && source_marker(
                     source,
                     next_source_offset
-                        .checked_add(12)
+                        .checked_add(sot_len as u64)
                         .ok_or(CodestreamError::SizeOverflow)?,
                 )? != Marker::Sod
             {
@@ -2349,8 +2349,9 @@ fn scan_part1_source_headers_with_limits(
                     "non-zero-origin source decode requires an exact SOT/SOD header for every unselected tile-part",
                 ));
             }
-            let inspected_header_bytes = if strict_native_origin { 14 } else { 12 };
-            let unread = psot.saturating_sub(inspected_header_bytes);
+            // The strict route also reads the SOD marker.
+            let inspected_header_bytes = sot_len + if strict_native_origin { 2 } else { 0 };
+            let unread = psot.saturating_sub(inspected_header_bytes as u64);
             source.record_bytes_not_read(unread, 0);
             if declared.is_some() {
                 work.tile_parts_skipped_via_tlm = work.tile_parts_skipped_via_tlm.saturating_add(1);
@@ -2633,10 +2634,7 @@ fn scan_selected_source_tile_part_header(
     }
 }
 
-fn parse_with_selected_region(
-    input: &[u8],
-    selected_region: Option<TileRegionRequest>,
-) -> Result<(Codestream, TilePartParseWork)> {
+fn parse_with_work(input: &[u8]) -> Result<(Codestream, TilePartParseWork)> {
     if input.is_empty() {
         return Err(CodestreamError::TruncatedInput {
             offset: 0,
@@ -2664,8 +2662,6 @@ fn parse_with_selected_region(
     let mut markers = Vec::new();
     let mut tiles = Vec::new();
     let mut saw_payload_boundary = false;
-    let mut tile_part_lengths_override = None;
-    let mut parse_work = TilePartParseWork::default();
 
     while offset < input.len() {
         let marker_offset = offset;
@@ -2698,19 +2694,6 @@ fn parse_with_selected_region(
         let data_len = segment_len - 2;
         require(input, data_offset, data_len)?;
         let segment = checked_slice(input, data_offset, data_len)?;
-        if marker == Marker::Sot
-            && tiles.is_empty()
-            && let (Some(region), Some(siz)) = (selected_region, siz.as_ref())
-            && let Some(indexed) =
-                parse_selected_tile_parts_from_tlm(input, siz, &markers, marker_offset, region)?
-        {
-            markers.extend(indexed.markers);
-            tiles = indexed.tiles;
-            tile_part_lengths_override = Some(indexed.tile_part_lengths);
-            parse_work = indexed.work;
-            saw_payload_boundary = true;
-            break;
-        }
         markers.push(MarkerSegment {
             marker,
             offset: marker_offset,
@@ -2752,7 +2735,9 @@ fn parse_with_selected_region(
             )?,
             Marker::Sot => {
                 let mut tile = parse_sot(segment, marker_offset)?;
-                if segment.len() != siz.as_ref().map_or(8, sot_payload_len) {
+                // An extended SOT is a use of Part 2, which this parse refused
+                // with SIZ where Rsiz declares it.
+                if segment.len() != 8 {
                     return Err(sot_length_error(marker_offset));
                 }
                 offset = data_offset
@@ -2787,22 +2772,19 @@ fn parse_with_selected_region(
         message: "codestream main header must contain SIZ marker",
     })?;
     validate_siz(&siz)?;
-    let selected_via_tlm = tile_part_lengths_override.is_some();
-    let tile_part_lengths = match tile_part_lengths_override {
-        Some(table) => Some(table),
-        None => parse_tile_part_length_table(input, &siz, &markers, &tiles)?,
-    };
-    if !selected_via_tlm {
-        validate_indexed_tile_part_sequence(&siz, &tiles)?;
-        parse_work.tile_part_order = tiles
+    let tile_part_lengths = parse_tile_part_length_table(input, &siz, &markers, &tiles)?;
+    validate_indexed_tile_part_sequence(&siz, &tiles)?;
+    let work = TilePartParseWork {
+        tile_part_order: tiles
             .iter()
             .map(|tile| TilePartOrderEntry {
                 tile_index: tile.tile_index,
                 tile_part_index: tile.tile_part_index,
                 payload_len: tile.payload_len,
             })
-            .collect();
-    }
+            .collect(),
+        ..TilePartParseWork::default()
+    };
     let main_header_end = markers
         .iter()
         .find(|segment| segment.marker == Marker::Sot)
@@ -2857,175 +2839,8 @@ fn parse_with_selected_region(
             tiles,
             progression,
         },
-        parse_work,
-    ))
-}
-
-struct SelectedTilePartParse {
-    markers: Vec<MarkerSegment>,
-    tiles: Vec<TilePartState>,
-    tile_part_lengths: TilePartLengthTable,
-    work: TilePartParseWork,
-}
-
-fn parse_selected_tile_parts_from_tlm(
-    input: &[u8],
-    siz: &SizMarker,
-    main_header_markers: &[MarkerSegment],
-    first_sot_offset: usize,
-    selected_region: TileRegionRequest,
-) -> Result<Option<SelectedTilePartParse>> {
-    let Some(declared) =
-        parse_declared_tile_part_lengths(input, siz, main_header_markers, first_sot_offset)?
-    else {
-        return Ok(None);
-    };
-    // Enumerate the grid first: it rejects grids beyond the 16-bit tile index
-    // before the selection table is sized from SIZ.
-    let tile_rects = tile_rects_for_siz(siz)?;
-    let tile_count = siz
-        .tile_count_x()?
-        .checked_mul(siz.tile_count_y()?)
-        .ok_or(CodestreamError::SizeOverflow)?;
-    let mut selected_tiles = alloc::vec![false; usize::try_from(tile_count)
-        .map_err(|_| CodestreamError::SizeOverflow)?];
-    let mut selected_tile_count = 0_usize;
-    for tile in tile_rects {
-        if tile_intersects_region(tile, selected_region) {
-            let selected = selected_tiles
-                .get_mut(usize::from(tile.tile_index))
-                .ok_or(CodestreamError::SizeOverflow)?;
-            selected_tile_count += usize::from(!*selected);
-            *selected = true;
-        }
-    }
-    if selected_tile_count == 0 {
-        return Ok(None);
-    }
-
-    let mut offset = first_sot_offset;
-    let mut entries = Vec::with_capacity(declared.len());
-    let mut markers = Vec::new();
-    let mut tiles = Vec::new();
-    let mut observed_sots = Vec::with_capacity(declared.len());
-    let mut work = TilePartParseWork::default();
-    for declared in &declared {
-        if read_marker(input, offset)? != Marker::Sot {
-            return Err(invalid(
-                Some(declared.marker_offset),
-                Some(Marker::Tlm),
-                "TLM tile-part offset does not point to SOT",
-            ));
-        }
-        let segment_len = usize::from(read_u16(input, offset + 2)?);
-        if segment_len != 10 {
-            return Err(invalid(
-                Some(offset),
-                Some(Marker::Sot),
-                "SOT marker segment length must be ten bytes",
-            ));
-        }
-        let data_offset = offset.checked_add(4).ok_or(CodestreamError::SizeOverflow)?;
-        let segment = checked_slice(input, data_offset, 8)?;
-        let mut tile = parse_sot(segment, offset)?;
-        if tile.tile_index != declared.tile_index {
-            return Err(invalid(
-                Some(declared.marker_offset),
-                Some(Marker::Tlm),
-                "TLM tile index disagrees with SOT Isot",
-            ));
-        }
-        let Some(psot) = tile.tile_part_length else {
-            return Ok(None);
-        };
-        if psot != declared.tile_part_length {
-            return Err(invalid(
-                Some(declared.marker_offset),
-                Some(Marker::Tlm),
-                "TLM tile-part length disagrees with SOT Psot",
-            ));
-        }
-        let tile_part_len = usize::try_from(psot).map_err(|_| CodestreamError::SizeOverflow)?;
-        require(input, offset, tile_part_len)?;
-        observed_sots.push(tile);
-        entries.push(TilePartLengthEntry {
-            tile_index: declared.tile_index,
-            tile_part_length: declared.tile_part_length,
-            sot_offset: offset,
-            marker_offset: declared.marker_offset,
-        });
-
-        if selected_tiles
-            .get(usize::from(tile.tile_index))
-            .copied()
-            .unwrap_or(false)
-        {
-            markers.push(MarkerSegment {
-                marker: Marker::Sot,
-                offset,
-                data_offset,
-                data_len: 8,
-            });
-            let payload_offset = retain_tile_part_header_markers(
-                input,
-                data_offset
-                    .checked_add(8)
-                    .ok_or(CodestreamError::SizeOverflow)?,
-                &mut markers,
-            )?;
-            let tile_part_end = offset
-                .checked_add(tile_part_len)
-                .ok_or(CodestreamError::SizeOverflow)?;
-            if payload_offset > tile_part_end {
-                return Err(invalid(
-                    Some(offset),
-                    Some(Marker::Sot),
-                    "SOT tile-part length ends before selected SOD payload",
-                ));
-            }
-            tile.payload_offset = Some(payload_offset);
-            tile.payload_len = Some(tile_part_end - payload_offset);
-            work.tile_part_order.push(TilePartOrderEntry {
-                tile_index: tile.tile_index,
-                tile_part_index: tile.tile_part_index,
-                payload_len: tile.payload_len,
-            });
-            tiles.push(tile);
-        } else {
-            work.tile_part_order.push(TilePartOrderEntry {
-                tile_index: tile.tile_index,
-                tile_part_index: tile.tile_part_index,
-                payload_len: None,
-            });
-            work.tile_parts_skipped_via_tlm = work.tile_parts_skipped_via_tlm.saturating_add(1);
-            work.tile_part_bytes_skipped_via_tlm = work
-                .tile_part_bytes_skipped_via_tlm
-                .saturating_add(u64::from(psot));
-        }
-        offset = offset
-            .checked_add(tile_part_len)
-            .ok_or(CodestreamError::SizeOverflow)?;
-    }
-
-    if read_marker(input, offset)? != Marker::Eoc {
-        return Ok(None);
-    }
-    validate_indexed_tile_part_sequence(siz, &observed_sots)?;
-    markers.push(MarkerSegment {
-        marker: Marker::Eoc,
-        offset,
-        data_offset: offset + 2,
-        data_len: 0,
-    });
-    Ok(Some(SelectedTilePartParse {
-        markers,
-        tiles,
-        tile_part_lengths: TilePartLengthTable {
-            entries,
-            fully_covers_codestream: true,
-        },
         work,
-    }))
+    ))
 }
 
 fn validate_indexed_tile_part_sequence(siz: &SizMarker, tiles: &[TilePartState]) -> Result<()> {
@@ -25787,6 +25602,17 @@ impl Part1SubbandTopology {
             }
         };
         projected.intersection(self.bounds)
+    }
+
+    /// The base two logarithm of the gain of the sub-band (ISO/IEC 15444-1
+    /// Table E.1).
+    fn log2_gain(self) -> u8 {
+        match (self.path, self.kind) {
+            (Some(path), _) => path.log2_gain(),
+            (None, PacketSubbandKind::LowLow) => 0,
+            (None, PacketSubbandKind::HighLow | PacketSubbandKind::LowHigh) => 1,
+            (None, PacketSubbandKind::HighHigh) => 2,
+        }
     }
 
     fn code_block_dimensions(self, coding_style: CodingStyleMarker) -> Result<(u64, u64)> {

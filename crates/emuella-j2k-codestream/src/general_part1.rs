@@ -40,6 +40,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 mod component_stages;
 mod kernel_synthesis;
+mod masking_stage;
 mod offset_stage;
 mod one_direction;
 mod point_stage;
@@ -56,9 +57,11 @@ use crate::part2::kernel::{Kernel, Kernels, Real};
 use crate::part2::point_transform::PointTransforms;
 use crate::part2::precinct_quantiser::PrecinctQuantisers;
 use crate::part2::quantiser::{Quantiser, Quantisers};
+use crate::part2::visual_masking::VisualMasks;
 use crate::part2::{
-    Part2Signalling, declares_only_part2, is_decoded_segment, is_decomposition_segment,
-    is_kernel_segment, is_precinct_quantisation_segment, precinct_length, trellis,
+    Part2Signalling, Part2VisualMasking, declares_only_part2, is_decoded_segment,
+    is_decomposition_segment, is_kernel_segment, is_precinct_quantisation_segment, precinct_length,
+    trellis,
 };
 
 pub(crate) use reuse::SourceReuse;
@@ -295,6 +298,7 @@ pub(crate) struct AdmittedTiles<'a> {
     pub(crate) points: Option<&'a PointTransforms>,
     pub(crate) offsets: Option<&'a DcOffsets>,
     pub(crate) quantisers: Option<&'a Quantisers>,
+    pub(crate) masks: Option<&'a VisualMasks>,
 }
 
 impl<'a> AdmittedTiles<'a> {
@@ -358,6 +362,8 @@ pub struct GeneralPart1Admission {
     offsets: Option<Arc<DcOffsets>>,
     /// The Part 2 quantisers, for a source that admits them.
     quantisers: Option<Arc<Quantisers>>,
+    /// The Part 2 visual masking, for a source that admits it.
+    masks: Option<Arc<VisualMasks>>,
     /// What the admission was resolved from, so that a decode can refuse an
     /// admission of another codestream.
     siz: SizMarker,
@@ -389,6 +395,7 @@ pub(crate) fn plan_with_part2(
         points: admitted.points.map(Arc::new),
         offsets: admitted.offsets.map(Arc::new),
         quantisers: admitted.quantisers.map(Arc::new),
+        masks: admitted.masks.map(Arc::new),
         siz: codestream.siz.clone(),
         input_len: input.len(),
         marker_segments: codestream.markers.len(),
@@ -976,6 +983,7 @@ pub(crate) fn decode_admitted_controlled_into(
         points: tiles.points,
         offsets: tiles.offsets,
         quantisers: tiles.quantisers,
+        masks: tiles.masks,
         stop: &stop,
         selections: &resolved.selections,
         selected: &resolved.selected,
@@ -1009,6 +1017,7 @@ impl GeneralPart1Admission {
             points: self.points.as_deref(),
             offsets: self.offsets.as_deref(),
             quantisers: self.quantisers.as_deref(),
+            masks: self.masks.as_deref(),
         }
     }
 
@@ -1221,6 +1230,7 @@ pub fn decode_general_part1(
             points: None,
             offsets: None,
             quantisers: None,
+            masks: None,
         },
         GeneralPart1Request {
             components,
@@ -1246,6 +1256,7 @@ struct Admitted {
     points: Option<PointTransforms>,
     offsets: Option<DcOffsets>,
     quantisers: Option<Quantisers>,
+    masks: Option<VisualMasks>,
 }
 
 /// [`admit`], resolving the extensions of `part2` for each tile. Without
@@ -1378,6 +1389,7 @@ fn admit_with_part2(
         .filter(|part2| part2.uses_component_transforms())
         .map(component_transform::Resolver::new)
         .transpose()?;
+    let masks = part2.and_then(VisualMasks::resolve);
     let mut tiles = Vec::new();
     tiles
         .try_reserve_exact(rects.len())
@@ -1416,6 +1428,14 @@ fn admit_with_part2(
             )?;
             if let Some(unplaced) = &mut unplaced {
                 unplaced.place(rect.tile_index, index, &topology);
+            }
+            if let Some(masks) = &masks {
+                masks.check(
+                    rect.tile_index,
+                    index,
+                    style.decomposition_levels,
+                    style.transform == WaveletTransform::Reversible53,
+                )?;
             }
         }
         let first = styles.first().ok_or(CodestreamError::SizeOverflow)?;
@@ -1458,6 +1478,7 @@ fn admit_with_part2(
         points,
         offsets: part2.map(DcOffsets::resolve).transpose()?.flatten(),
         quantisers: part2.and_then(Quantisers::resolve),
+        masks,
     })
 }
 
@@ -2625,6 +2646,7 @@ fn decode_admitted_with_work(
         points: tiles.points,
         offsets: tiles.offsets,
         quantisers: tiles.quantisers,
+        masks: tiles.masks,
         stop,
         selections: &selections,
         selected: &selected,
@@ -3146,6 +3168,7 @@ struct TileDecode<'a> {
     points: Option<&'a PointTransforms>,
     offsets: Option<&'a DcOffsets>,
     quantisers: Option<&'a Quantisers>,
+    masks: Option<&'a VisualMasks>,
     selections: &'a Selections,
     stop: &'a Stop<'a>,
     selected: &'a [u16],
@@ -3285,12 +3308,10 @@ impl TileDecode<'_> {
                 },
             )?;
             // A Part 2 component transform holds its irreversible inputs in
-            // `f64`.
-            let samples = if tile.array_transform.is_some() {
-                samples.saturating_mul(2)
-            } else {
-                samples
-            };
+            // `f64`, and visual masking a second plane beside each.
+            let doubled =
+                u32::from(tile.array_transform.is_some()) + u32::from(self.masks.is_some());
+            let samples = samples.saturating_mul(1 << doubled);
             total = total.saturating_add(samples);
             largest = largest.max(samples);
         }
@@ -3390,6 +3411,7 @@ impl TileDecode<'_> {
             self.transforms,
             self.offsets,
             self.quantisers,
+            self.masks,
             self.selections,
             self.stop,
             threads,
@@ -3502,6 +3524,7 @@ fn decode_tile(
     transforms: Option<&ComponentTransforms>,
     offsets: Option<&DcOffsets>,
     quantisers: Option<&Quantisers>,
+    masks: Option<&VisualMasks>,
     selections: &Selections,
     stop: &Stop<'_>,
     threads: &Threads,
@@ -3601,6 +3624,10 @@ fn decode_tile(
         )?;
     }
     let kernels = kept.as_ref().map_or(&own_kernels, |plan| &plan.kernels);
+    let mut masks_of_slots = Vec::new();
+    masks_of_slots
+        .try_reserve_exact(decode_set.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
     for (slot, index) in decode_set.iter().enumerate() {
         let style = *match (&kept, &header) {
             (Some(plan), _) => plan.styles.get(slot),
@@ -3640,6 +3667,11 @@ fn decode_tile(
                 "a reduction past a decomposition level that splits one direction scales the two directions unequally",
             ));
         }
+        let mask = masks.and_then(|masks| {
+            let retained = style.decomposition_levels - request.discard_levels;
+            masks.get(tile.rect.tile_index, *index, retained)
+        });
+        masks_of_slots.push(mask);
         windows.push(SlotWindow::new(
             topology,
             style.transform,
@@ -3654,9 +3686,11 @@ fn decode_tile(
             // their synthesis is checked against `i32`, and coefficients
             // left at zero must not raise an overflow a complete decode
             // would not. So does an arbitrary decomposition, whose bands these
-            // intervals do not describe, and a kernel that ATK defines, whose
-            // filters may read further.
-            topology.decomposition.is_none()
+            // intervals do not describe, a kernel that ATK defines, whose
+            // filters may read further, and visual masking across code-blocks,
+            // where a coefficient depends on all of those before it.
+            mask.is_none_or(|mask| mask.respect_block_boundaries)
+                && topology.decomposition.is_none()
                 && !matches!(kernels.get(slot), Some(Some(_)))
                 && !(style.transform == WaveletTransform::Reversible53
                     && component.bits_per_sample > MAX_NARROW_PRECISION),
@@ -3735,6 +3769,7 @@ fn decode_tile(
         bypass_bitplane: plan.bypass_bitplane,
         block_quantisers: &plan.quantisers,
         quantisers: quantisers.map(|quantisers| (quantisers, tile.rect.tile_index)),
+        masks: &masks_of_slots,
         reuse,
     };
     let offset = |component| offsets.and_then(|all| all.get(tile.rect.tile_index, component));
@@ -4091,6 +4126,8 @@ struct ComponentGeometry<'a> {
     block_quantisers: &'a [(PacketCodeBlockKey, Quantiser)],
     /// The Part 2 quantisers, and the tile to find them for.
     quantisers: Option<(&'a Quantisers, u16)>,
+    /// The visual masking of the slots whose retained resolutions have any.
+    masks: &'a [Option<Part2VisualMasking>],
     /// Where coefficient planes and code-block scratch are taken from and
     /// kept for later requests.
     reuse: Option<&'a SourceReuse>,
@@ -4701,6 +4738,11 @@ impl ComponentGeometry<'_> {
         self.kernels.get(slot)?.as_deref()
     }
 
+    /// The visual masking of `slot`, if any of its retained sub-bands has one.
+    fn mask(&self, slot: usize) -> Option<Part2VisualMasking> {
+        *self.masks.get(slot)?
+    }
+
     /// The arbitrary decomposition of `slot`, if it has one.
     fn decomposition(&self, slot: usize) -> Option<&Decomposition> {
         self.topologies.get(slot)?.decomposition.as_deref()
@@ -4844,6 +4886,36 @@ impl ComponentGeometry<'_> {
                 Ok::<_, CodestreamError>(())
             },
         )
+    }
+
+    /// A plane as large as its coefficient plane, set to zero, for each of
+    /// `slots` that has visual masking and returns samples. Without any, no
+    /// plane at all.
+    fn masked_planes<T: IrreversibleSample>(
+        &self,
+        slots: core::ops::Range<usize>,
+        transform: WaveletTransform,
+    ) -> Result<Vec<Vec<T>>> {
+        if self.masks.iter().all(Option::is_none) {
+            return Ok(Vec::new());
+        }
+        let mut planes = empty_planes(self.decode_set.len())?;
+        for slot in slots {
+            if self.mask(slot).is_none()
+                || self.style(slot)?.transform != transform
+                || !self.returns_samples(slot)?
+            {
+                continue;
+            }
+            let len = usize::try_from(self.plane_samples(slot)?)
+                .map_err(|_| CodestreamError::SizeOverflow)?;
+            let plane: &mut Vec<T> = planes.get_mut(slot).ok_or(CodestreamError::SizeOverflow)?;
+            plane
+                .try_reserve_exact(len)
+                .map_err(|_| CodestreamError::SizeOverflow)?;
+            plane.resize(len, T::ZERO);
+        }
+        Ok(planes)
     }
 
     /// Run `pass` for the slots whose wavelet transform is `transform`: once
@@ -5077,7 +5149,9 @@ impl ComponentGeometry<'_> {
             .try_reserve_exact(self.decode_set.len())
             .map_err(|_| CodestreamError::SizeOverflow)?;
         for slot in 0..self.decode_set.len() {
-            planes.push(self.plane_samples(slot)?);
+            // Visual masking holds a second plane beside the first.
+            let planes_held = 1 + u64::from(self.mask(slot).is_some());
+            planes.push(self.plane_samples(slot)?.saturating_mul(planes_held));
         }
         let weighted = |planes: &[u64]| {
             let mut planes = planes.iter().copied();
@@ -5100,7 +5174,7 @@ impl ComponentGeometry<'_> {
                     .is_ok_and(|samples| window_storage(plan) <= window_storage_allowance(samples))
             });
             let windowed = plan.is_some()
-                || self.retained_resolution(slot)? == 0
+                || (self.retained_resolution(slot)? == 0 && self.mask(slot).is_none())
                 || !self.returns_samples(slot)?;
             // What a decode keeps must not change how it synthesises, and so
             // its work: only a large plane's slot may exceed the allowance.
@@ -5364,8 +5438,9 @@ impl ComponentGeometry<'_> {
     /// lower resolution's origin is the next one's halved with ceiling. Any
     /// other slot synthesises whole, as do slots that return every sample,
     /// none, or only the unsynthesised lowest resolution, and slots with an
-    /// arbitrary decomposition, whose bands the plan does not know, or a
-    /// wavelet kernel that ATK defines, whose reach it does not.
+    /// arbitrary decomposition, whose bands the plan does not know, a wavelet
+    /// kernel that ATK defines, whose reach it does not, or visual masking,
+    /// whose stage takes a whole plane.
     fn window_plan(
         &self,
         slot: usize,
@@ -5373,7 +5448,11 @@ impl ComponentGeometry<'_> {
     ) -> Option<transform::WindowSynthesisPlan> {
         let output = self.windows.get(slot)?.output?;
         let retained = self.retained_resolution(slot).ok()?;
-        if retained == 0 || self.decomposition(slot).is_some() || self.kernel(slot).is_some() {
+        if retained == 0
+            || self.decomposition(slot).is_some()
+            || self.kernel(slot).is_some()
+            || self.mask(slot).is_some()
+        {
             return None;
         }
         let bounds = self
@@ -6115,7 +6194,8 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
             (T::ZERO, &[]),
             transform,
         )?;
-        let placed = Shared::new((&mut planes, &mut peaks, &mut *work));
+        let mut masked = geometry.masked_planes::<T>(pass.slots.clone(), transform)?;
+        let placed = Shared::new((&mut planes, &mut masked, &mut peaks, &mut *work));
         threads.for_each_code_block(
             pass.code_blocks,
             pass.indices(),
@@ -6166,10 +6246,27 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                     Some(peak) => peak,
                     None => largest_magnitude(contribution, &workspace.coefficient_scratch),
                 };
-                placed.with(|(planes, peaks, work)| {
+                placed.with(|(planes, masked, peaks, work)| {
                     let place = geometry.place(layout, slot, contribution)?;
                     let coefficients = &workspace.coefficient_scratch;
                     let plane = &mut planes[slot];
+                    if let Some(mask) = geometry.mask(slot) {
+                        // The magnitude bit-planes of the sub-band, without
+                        // those that Maxshift adds.
+                        let bitplanes = contribution
+                            .available_bitplanes
+                            .saturating_sub(shift.unwrap_or(0));
+                        let step = delta * T::of(1.0 / f64::from(1_u32 << gain.min(31)));
+                        let masked = masked.get_mut(slot).ok_or(CodestreamError::SizeOverflow)?;
+                        place.write(masked, contribution, coefficients, |coefficient| {
+                            let steps = masking_stage::whole_steps(
+                                quantiser,
+                                trellis_complete,
+                                coefficient,
+                            );
+                            T::scaled(mask.retained(steps, bitplanes) as i32, step)
+                        })?;
+                    }
                     match quantiser {
                         Quantiser::Scalar(0) => {
                             place.write(plane, contribution, coefficients, |coefficient| {
@@ -6220,6 +6317,30 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
             let stride = geometry
                 .slot_stride(slot)
                 .ok_or(CodestreamError::SizeOverflow)?;
+            if let Some(mask) = geometry.mask(slot) {
+                let mut masked =
+                    core::mem::take(masked.get_mut(slot).ok_or(CodestreamError::SizeOverflow)?);
+                masking_stage::expand(
+                    masking_stage::Run {
+                        plane,
+                        masked: &mut masked,
+                        stride,
+                        retained: geometry.retained_resolution(slot)?,
+                        stop: geometry.stop,
+                    },
+                    mask,
+                    geometry
+                        .decode_set
+                        .get(slot)
+                        .and_then(|index| siz.components.get(usize::from(*index)))
+                        .ok_or(CodestreamError::SizeOverflow)?,
+                    geometry
+                        .topologies
+                        .get(slot)
+                        .ok_or(CodestreamError::SizeOverflow)?,
+                    geometry.style(slot)?,
+                )?;
+            }
             let bands = layout.bands(slot);
             if let Some(plan) = &plans[slot]
                 && irreversible_synthesis_fits(&peaks[slot])
@@ -6764,7 +6885,7 @@ fn copy_band<T: Copy>(
 /// The sample type of irreversible reconstruction: `f32`, as the profile
 /// routes use, for components up to 16 bits, and `f64` above, where `f32`
 /// cannot hold the dequantised magnitudes exactly.
-trait IrreversibleSample: Pooled + Send + Sync + Real + core::ops::MulAssign {
+trait IrreversibleSample: Pooled + Send + Sync + Real + Into<f64> + core::ops::MulAssign {
     const ZERO: Self;
     const HALF: Self;
 
@@ -11136,6 +11257,7 @@ mod tests {
             points: None,
             offsets: None,
             quantisers: None,
+            masks: None,
             selections: &Selections::default(),
             stop: &Stop::new(None),
             selected,

@@ -32,6 +32,7 @@ fn every_decode_route_refuses_each_extension_by_name() {
                 | Part2Extension::PrecinctLengths
                 | Part2Extension::PrecinctDependentQuantisation
                 | Part2Extension::BlockCoderExtensions
+                | Part2Extension::VisualMasking
         ) {
             continue;
         }
@@ -131,19 +132,25 @@ fn every_decode_route_refuses_each_extension_by_name() {
 /// An HTJ2K codestream declares Part 15 and Part 2 in one CAP.
 #[test]
 fn an_htj2k_codestream_with_part_2_extensions_is_described_and_refused() {
-    let input = Headers::new(0xc008)
+    let input = Headers::new(0xc400)
         .main(fixture::CAP, [0, 2, 0, 0, 0, 0])
-        .main(fixture::VMS, [0xff, 0xff, 0x81, 4, 2, 90, 64])
+        .main(
+            fixture::RGN,
+            [0, 1, 9, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 5, 0, 0, 0, 6],
+        )
         .main(fixture::COD, [0, 0, 0, 1, 0, 1, 4, 4, 0x40, 1])
         .bytes();
     let metadata = inspect(&input, &InspectOptions::default()).unwrap();
     assert_eq!(metadata.format, InputFormat::Htj2kCodestream);
     let info = metadata.codestream.unwrap();
     assert_eq!(info.entropy_coder, Some(EntropyCoder::HtBlockCoding));
-    assert_eq!(info.part2.unwrap().used, [Part2Extension::VisualMasking]);
+    assert_eq!(
+        info.part2.unwrap().used,
+        [Part2Extension::ArbitraryRegionOfInterest]
+    );
     let options = DecodeOptions::default();
     let detail = refusal(decode(&input, &options));
-    assert!(detail.contains(Part2Extension::VisualMasking.name()));
+    assert!(detail.contains(Part2Extension::ArbitraryRegionOfInterest.name()));
     // This route hands an HTJ2K request on or refuses it, and does not decode.
     assert!(!matches!(
         decode_htj2k_with_workspace(&input, &options, &mut Htj2kDecodeWorkspace::new()),
@@ -171,6 +178,7 @@ fn inspection_describes_each_extension() {
                             | Part2Extension::TrellisCodedQuantisation
                             | Part2Extension::ArbitraryDecomposition
                             | Part2Extension::WholeSampleSymmetricKernel
+                            | Part2Extension::VisualMasking
                             | Part2Extension::PrecinctLengths
                             | Part2Extension::PrecinctDependentQuantisation
                             | Part2Extension::BlockCoderExtensions

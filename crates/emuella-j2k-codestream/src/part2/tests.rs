@@ -102,6 +102,7 @@ fn every_extension_is_parsed_and_refused_by_name() {
                 | Part2Extension::PrecinctLengths
                 | Part2Extension::PrecinctDependentQuantisation
                 | Part2Extension::BlockCoderExtensions
+                | Part2Extension::VisualMasking
         ) {
             assert_eq!(opened(), None);
             covered.push(extension);

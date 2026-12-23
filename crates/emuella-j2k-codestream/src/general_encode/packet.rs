@@ -153,7 +153,7 @@ impl<'a> PrecinctHeaders<'a> {
         if !blocks.try_fold(false, |any, block| {
             Ok::<_, GeneralEncodeError>(any || !contribution(block)?.segments.is_empty())
         })? {
-            // B.10.3 (PDF page 91): a packet that contributes nothing is one
+            // B.10.3 (PDF page 92): a packet that contributes nothing is one
             // zero bit. It tells nothing else, so the inclusion tag trees go
             // on from where the last other packet left them.
             bits.put(0, 1);

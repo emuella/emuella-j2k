@@ -201,10 +201,14 @@ changes, quality layers and the optional marker segments, and
 | `stop` | An `AtomicBool` that ends the encode with `J2kError::Cancelled` once set. |
 
 `GeneralEncodeLayers` gives the quality layers of classic code-blocks by coding
-passes, by `Bytes` or by `MillibitsPerSample`. A size counts the whole
-codestream with that layer as its last, and is never exceeded; one that the
-headers alone exceed is `J2kError::LimitExceeded` with the name
-`quality_layers`. One number sets the size of a codestream of one layer.
+passes, by `Bytes` or `MillibitsPerSample`, or by `PsnrMillidecibels`. A size
+counts the whole codestream with that layer as its last, and is never exceeded;
+one that the headers alone exceed is `J2kError::LayerTargetTooSmall`. A peak
+signal-to-noise ratio is met as the encoder estimates it, without decoding: a
+decoder may fall short, most in smooth images, and the [general encoding
+guide](general-encode.md#layers-of-a-target-quality) says by how much. One that
+every coding pass does not reach is `J2kError::LayerTargetTooHigh`. One number
+sets the size or quality of a codestream of one layer.
 
 A limit that an image exceeds is `J2kError::LimitExceeded` with the field's
 name. Both limits default to unlimited. `encode_general_into` appends to a
