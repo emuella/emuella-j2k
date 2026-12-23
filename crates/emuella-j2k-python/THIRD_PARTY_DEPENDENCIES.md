@@ -4,7 +4,7 @@
 
 Distribution target: `python` (`emuella-j2k-python`)
 
-Locked graph: repository `Cargo.lock` SHA-256 `0c4935df5c1d7297d637e6c19fc2ea99d57b1e768b8662053ae09593d23d542e`.
+Locked graph: repository `Cargo.lock` SHA-256 `1205e8073bf6376c6ea5b99184807ffc3f8eb6e725f6617d728054e27fea5e12`.
 
 This inventory is derived from `cargo metadata --locked --format-version 1`
 without a platform filter, so `runtime` is the conservative union of normal,

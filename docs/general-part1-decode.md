@@ -64,7 +64,11 @@ Cancellation is a caller-owned `AtomicBool`. The general decode checks it
 before each tile and before each code-block, and a set flag ends the decode
 with `J2kError::Cancelled`. Caller-owned targets are validated first and
 written only after a complete decode, so a cancelled or failed request leaves
-them unchanged. Only `SourceDecoder`'s `_with_stop` methods take a flag.
+them unchanged. The `_with_stop` methods of `SourceDecoder` and
+`SourceFileDecoder` take a flag, and so do `decode_with_stop`,
+`decode_partial_with_stop` and `decode_rendered_partial_with_stop` in memory.
+A rendered decode checks it once more before it converts colours, which then
+run to their end.
 
 `DecodeLimits::max_threads` (zero invalid, capped at
 `DecodeLimits::BUILT_IN_MAX_THREADS`) lets one general decode use that many
@@ -662,10 +666,8 @@ naming `plane.sample_format` when a selected component differs.
 These stages are the component path. Rendered output, including JP2 and JPH
 presentation of HTJ2K codestreams, comes from the
 [general presentation](jp2-presentation.md#general-presentation), which
-presents the components this path decodes. Rendered partial requests stay
-refused, apart from the
-[bounded sYCC rendered partial](architecture.md#bounded-sycc-rendered-partial-projection),
-which renders a window of this path's decode.
+presents the components this path decodes, for a whole image and for
+[a part of one](jp2-presentation.md#parts-of-an-image).
 
 ## Testing
 

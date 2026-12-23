@@ -69,7 +69,8 @@ without producing an exact-committed-tree verification claim.
 The gate also runs `sh scripts/check-python-binding.sh`, which builds the
 Python extension and checks its inspection, descriptions, refusals and arrays
 against the facade's answers for the project-authored general-path and
-container fixtures, and its encodes against the facade's bytes. The
+container fixtures, from memory and from paths and file objects, and its
+encodes against the facade's bytes. The
 comparisons of numpy arrays are skipped, with a printed notice, when the
 interpreter lacks numpy. See the
 [Python binding](python-binding.md#tests) for the test design.
@@ -981,7 +982,7 @@ runs cover shape, rendered descriptors, native separation, planar/interleaved
 owned output, padded caller adapters and rejection atomicity. Output-size
 preflight, malformed metadata, valid unsupported neighbours, out-of-table
 indices and late entropy failure have distinct tests. Existing high-precision
-greyscale, rendered partial sYCC and JPH contracts below are not widened by
+greyscale and JPH contracts below are not widened by
 those results.
 
 ### Direct high-precision greyscale
@@ -1010,9 +1011,27 @@ specification after the first. No protected corpus or external codec
 participates in these
 tests.
 
-### Rendered partial sYCC
+### Rendered parts of an image
 
-Layer 1 qualifies rendered partial decode with one project-authored in-memory
+The [general presentation's](jp2-presentation.md#parts-of-an-image) Layer 1
+suite takes parts of every file that it renders. `parts::agree` in
+`emuella-j2k-test-support` runs with each of them, and compares
+
+- the whole image, two of its corners and regions between with the same part of
+  the whole rendered image;
+- every reduction, from all layers and from the first, with the whole render of a
+  second file, whose codestream is written losslessly from the components that
+  `decode_partial` gives for the same request, and which keeps the first file's
+  boxes; and
+- regions of each of these with the same part of its whole image.
+
+Shape discovery and caller-owned output are held to the owned image in each case.
+Further tests sweep the windows and tiles of images whose origins, tile grids and
+sampling are not aligned, with HT and irreversible coding, and cover requests
+that name no part, limits, damage inside and outside the part, components without
+a sample at a resolution, and palette indices outside the table.
+
+A second suite holds sYCC to an oracle, on one project-authored in-memory
 129 × 65 JP2 fixture. It has reversible 5/3 coding with two decomposition
 levels, one tile, Y sampling at 1×1 and Cb/Cr sampling at 2×2. Non-linear
 algorithmic planes include periodic 0, 255 and 128 anchors. An independent test
@@ -1028,17 +1047,13 @@ decode and caller-owned decode agree; output descriptors carry absolute
 origins, unit separation and no source-component identity. Absent and all-zero
 CRG forms are equivalent.
 
-Prepared-plan evidence checks that the focused request expands to the source
-rectangle 64,32 + 18×10, invokes only the selective route, skips positive
-packet-body bytes, allocates no full output, and executes fewer code blocks and
-source-output samples than the full prepared request. The fail-closed matrix
-covers invalid regions and option combinations, raw inputs, incompatible SIZ
-and coding shapes, CRG variants, MCT, multiple codestreams, indirect or
-additional colour metadata, unrecognised metadata, malformed container and
-codestream boundaries, and partial 9/7. Caller-owned sentinels prove that
-preflight, target-validation and selected reconstruction failures do not
-publish partial output. Native JP2 and raw J2K component results remain the
-unchanged control.
+The work counts of the focused request show that it decodes fewer code-blocks and
+synthesises fewer samples than the whole image. A matrix of files a step from the fixture
+covers invalid regions and option combinations, incompatible SIZ and coding
+shapes, CRG variants, MCT, multiple codestreams, indirect or additional colour
+metadata, unrecognised metadata, malformed container and codestream boundaries,
+and 9/7. A file that `decode` renders has its part compared with the whole; every
+other one is refused with the caller's storage as it was.
 
 The project authority is ISO/IEC 15444-1:2024, clauses A.5.1, A.9.1, B.1–B.3,
 I.5.3.1.1, I.5.3.3 Table I.10 and J.14, retrieval revision
@@ -2293,9 +2308,8 @@ A, A.9–A.9.1 and Table A.42, PDF pages 61–62, states that CRG has no effect 
 codestream decoding. The selected raw component samples therefore remain
 unchanged. Rendered registration, component placement and resampling remain
 unsupported except for sYCC, whose subsampled channels the
-[general presentation](jp2-presentation.md#subsampled-sycc) and the
-[bounded rendered partial](architecture.md#bounded-sycc-rendered-partial-projection)
-hold on the image grid.
+[general presentation](jp2-presentation.md#subsampled-sycc) holds on the image
+grid.
 
 Synthetic POC-plus-SOP regressions cover signed coefficient realignment,
 windowed and full selected output, unaffected tiles, exact reconstruction, and

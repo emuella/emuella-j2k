@@ -71,33 +71,6 @@ fn writes(contents: &JpxContents<'_>, expected: &[Vec<u8>]) -> Vec<u8> {
     file
 }
 
-/// The profile of [`part2::icc_profile`] with the tags that every profile has
-/// (ICC.1, 8.2) and that decoding does not need.
-fn icc_profile() -> Vec<u8> {
-    let plain = part2::icc_profile();
-    let count = u32::from_be_bytes(plain[128..132].try_into().unwrap());
-    let (table, elements) = plain[132..].split_at(12 * count as usize);
-    let entry = |tag: &[u8], offset: u32, length: u32| {
-        [tag, &offset.to_be_bytes(), &length.to_be_bytes()].concat()
-    };
-    let mut profile = plain[..128].to_vec();
-    profile.extend((count + 3).to_be_bytes());
-    for one in table.chunks(12) {
-        let field = |at: usize| u32::from_be_bytes(one[at..at + 4].try_into().unwrap());
-        profile.extend(entry(&one[..4], field(4) + 36, field(8)));
-    }
-    let end = plain.len() as u32 + 36;
-    for (tag, offset, length) in [(b"desc", 0, 12), (b"cprt", 12, 12), (b"wtpt", 24, 20)] {
-        profile.extend(entry(tag, end + offset, length));
-    }
-    profile.extend(elements);
-    profile.extend(b"desc\0\0\0\0\0\0\0\0text\0\0\0\0\0\0\0\0XYZ \0\0\0\0");
-    profile.extend(&plain[68..80]);
-    let size = profile.len() as u32;
-    profile[..4].copy_from_slice(&size.to_be_bytes());
-    profile
-}
-
 fn metadata<'a>(place: Place, kind: &[u8; 4], contents: &'a [u8]) -> JpxMetadataBox<'a> {
     JpxMetadataBox::new(place, *kind, JpxMetadata::Contents(contents.into()))
 }
@@ -199,7 +172,7 @@ fn a_layer_has_every_box_that_describes_it() {
         vertical_exponent: 0,
         horizontal_exponent: 1,
     };
-    let profile = icc_profile();
+    let profile = part2::icc_profile();
     let mut layer = JpxLayerHeader::default();
     layer.color_specifications = Some(vec![
         color(21).with_precedence(-3),
@@ -297,7 +270,7 @@ fn a_layer_has_every_box_that_describes_it() {
 #[test]
 fn a_colour_is_of_any_method() {
     let stream = Stream::new((1, 1), &[plane(8, &[1]), plane(8, &[2]), plane(8, &[3])]);
-    let profile = icc_profile();
+    let profile = part2::icc_profile();
     let file = |requirements: &[u8], colors: &[Vec<u8>]| {
         [
             start(&[], requirements),
