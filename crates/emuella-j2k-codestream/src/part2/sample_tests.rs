@@ -16,7 +16,7 @@ use crate::general_part1_fixture::{
     SyntheticTileOverride, encode, synthetic_component,
 };
 use crate::part2_fixture::*;
-use crate::{GeneralPart1Request, ProgressionOrder, ReferenceGridRect};
+use crate::{CodestreamError, GeneralPart1Request, ProgressionOrder, ReferenceGridRect};
 
 /// num_nz of an adjustment of `parts` 32nds of a step.
 const fn nz(parts: i16) -> i16 {
@@ -743,4 +743,62 @@ fn another_extension_is_refused_by_name() {
     let mut input = with_dc_offsets(&input, &[], &[(1, vec![(VMS, masking.to_vec())])]);
     input[7] |= 0x08;
     assert!(refused(&input).1.contains("visual masking"));
+}
+
+/// One tile of `count` components of 4096 by 4096 samples, in code-blocks of
+/// 4 by 4 and without a coded sample. Every quantiser step has a deadzone
+/// adjustment, and the DC offset of component i is i.
+fn empty_components(count: u16) -> Vec<u8> {
+    let mut spec = SyntheticSpec::new(4, 4);
+    spec.decomposition_levels = 0;
+    spec.irreversible = true;
+    let samples = component(8, false, vec![128; 16]);
+    let mut bytes = encode(&spec, &vec![samples; usize::from(count)]);
+    let marker = |bytes: &[u8], code: u8| {
+        bytes
+            .windows(2)
+            .position(|pair| pair == [0xff, code])
+            .unwrap()
+    };
+    let siz = marker(&bytes, 0x51);
+    for at in [6, 10, 22, 26] {
+        bytes[siz + at..siz + at + 4].copy_from_slice(&4096_u32.to_be_bytes());
+    }
+    let cod = marker(&bytes, 0x52);
+    bytes[cod + 10..cod + 12].fill(0);
+    // One empty packet for each component.
+    let sot = marker(&bytes, 0x90);
+    bytes[sot + 6..sot + 10].copy_from_slice(&(14 + u32::from(count)).to_be_bytes());
+    bytes.truncate(marker(&bytes, 0x93) + 2);
+    bytes.extend(vec![0; usize::from(count)]);
+    bytes.extend([0xff, 0xd9]);
+    let offsets = (0..count).map(|index| index as i16).collect::<Vec<_>>();
+    let bytes = with_dc_offsets(&bytes, &[dco(Offsets::I16(&offsets))], &[]);
+    let payload = coarse(&bytes, &[nz(8)]);
+    with_quantisation(&bytes, &payload)
+}
+
+/// The bound on a tile's packet state covers these extensions too: a tile
+/// below it decodes with them, and one above it is refused by name, whichever
+/// component is requested.
+#[test]
+fn the_bound_on_packet_state_covers_extended_tiles() {
+    let request = GeneralPart1Request {
+        region: Some(ReferenceGridRect::new(4000, 4000, 4008, 4002).unwrap()),
+        components: Some(&[1]),
+        ..GeneralPart1Request::default()
+    };
+    for threads in [1, 2] {
+        let decode = |count| decode_request(&empty_components(count), request, threads);
+        assert_eq!(decode(2).unwrap(), [vec![1; 16]]);
+        let refusal = decode(64).unwrap_err();
+        assert!(
+            matches!(
+                refusal,
+                CodestreamError::Unsupported { message, .. }
+                    if message == "a tile's packet state is bounded to 2 GiB"
+            ),
+            "{refusal:?}"
+        );
+    }
 }

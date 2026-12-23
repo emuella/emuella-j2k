@@ -138,9 +138,11 @@ threads too. Set a budget when running several decodes at once, such as from
 a rayon parallel iterator. Threads take needed tiles first, one per tile, and
 threads left spare share a tile's code-blocks and synthesis. Output is
 identical to a serial decode. A thread the operating system refuses lowers the
-parallelism instead of failing the decode, and threads do not raise the
-decode's memory bound. Zero is `InvalidParameter`. Builds without the `std`
-feature ignore it.
+parallelism instead of failing the decode. More threads decode more tiles at
+once and so hold more memory, but only as many as keep their coefficient
+planes and packet state within
+[bounds that no number of threads raises](general-part1-decode.md). Zero is
+`InvalidParameter`. Builds without the `std` feature ignore it.
 `SourceDecoder` checks `max_output_samples` against every request, as a
 lowered budget is checked elsewhere, before any payload read.
 
