@@ -313,6 +313,14 @@ fn any_icc_profile_is_rendered_when_an_intent_is_given() {
     let error = fail(&folder, "decode in.jph a.png");
     assert!(error.contains("--icc-intent renders"), "{error}");
     assert_eq!(names(&folder), ["in.jph"]);
+    let text = succeed(&folder, "info in.jph");
+    let decodes = "Decodes         rendered with --icc-intent, and as components\n";
+    assert!(text.contains(decodes), "{text}");
+    let json = succeed(&folder, "info --json in.jph");
+    assert!(
+        json.contains("\"rendered\": true,\n    \"rendered_error\": null,\n    \"needs_icc_intent\": true,\n    \"components\": true"),
+        "{json}"
+    );
 
     let rendered = |options: DecodeOptions| {
         let options = options
@@ -389,6 +397,135 @@ fn a_link_that_leads_nowhere_is_a_file_that_exists() {
     std::os::unix::fs::symlink("elsewhere", folder.join("a.ppm")).unwrap();
     assert!(fail(&folder, "decode in.jp2 a.ppm").contains("exists"));
     assert!(!folder.join("elsewhere").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_a_file_changes_no_other_name_of_it() {
+    let folder = folder("other-names");
+    let input = srgb_file();
+    let picture = interleaved(&planes());
+    let written = |name: &str| pixmap(&folder.join(name), "P6", WIDTH as u32, HEIGHT as u32);
+    fs::write(folder.join("in.jp2"), &input).unwrap();
+    fs::hard_link(folder.join("in.jp2"), folder.join("a.ppm")).unwrap();
+    fs::write(folder.join("mine"), "mine").unwrap();
+    std::os::unix::fs::symlink("mine", folder.join("b.ppm")).unwrap();
+    std::os::unix::fs::symlink("in.jp2", folder.join("c.ppm")).unwrap();
+    for name in ["a.ppm", "b.ppm"] {
+        succeed(&folder, &format!("decode --force in.jp2 {name}"));
+        assert_eq!(written(name), picture);
+    }
+    assert!(fail(&folder, "decode --force in.jp2 c.ppm").contains("is the input"));
+    assert_eq!(fs::read(folder.join("in.jp2")).unwrap(), input);
+    assert_eq!(fs::read(folder.join("mine")).unwrap(), b"mine");
+    assert_eq!(
+        names(&folder),
+        ["a.ppm", "b.ppm", "c.ppm", "in.jp2", "mine"]
+    );
+}
+
+#[test]
+fn a_failed_replacement_keeps_every_file() {
+    let folder = folder("failed-replacement");
+    fs::write(folder.join("in.jp2"), srgb_file()).unwrap();
+    fs::write(folder.join("a_0.pgx"), "mine").unwrap();
+    // The last of three files cannot be written.
+    fs::create_dir(folder.join("a_2.pgx")).unwrap();
+    let error = fail(&folder, "decode --force in.jp2 a.pgx");
+    assert!(error.contains("cannot write a_2.pgx"), "{error}");
+    assert_eq!(fs::read(folder.join("a_0.pgx")).unwrap(), b"mine");
+    assert_eq!(names(&folder), ["a_0.pgx", "a_2.pgx", "in.jp2"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn output_that_cannot_be_written_is_an_error_and_a_device_is_kept() {
+    let folder = folder("output-errors");
+    fs::write(folder.join("in.jp2"), srgb_file()).unwrap();
+    for line in ["info in.jp2", "info --help", "decode --help", "--help"] {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_emuella-j2k"))
+            .args(line.split_whitespace())
+            .current_dir(&folder)
+            .stdout(full)
+            .output()
+            .unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{line}: {errors}");
+        assert!(
+            errors.starts_with("emuella-j2k: cannot write to standard output"),
+            "{line}: {errors}"
+        );
+    }
+    let error = fail(&folder, "decode --force --format pnm in.jp2 /dev/full");
+    assert!(error.contains("cannot write /dev/full"), "{error}");
+    assert!(Path::new("/dev/full").exists());
+    assert!(succeed(&folder, "decode --force --format pnm in.jp2 /dev/null").is_empty());
+}
+
+#[test]
+fn part_of_a_picture_is_rendered_only_where_the_guide_says() {
+    let folder = folder("rendered-parts");
+    fs::write(folder.join("in.jp2"), srgb_file()).unwrap();
+    fs::write(folder.join("in.j2k"), layered_codestream()).unwrap();
+    let small = |seed: usize| {
+        let plane = plane(seed);
+        let rows = plane.as_chunks::<WIDTH>().0.iter().step_by(2);
+        rows.flat_map(|row| row.iter().copied().step_by(2))
+            .collect()
+    };
+    let planes: [Vec<u8>; 3] = [plane(0), small(1), small(2)];
+    let components = [
+        GeneralEncodeComponent::new(8, false, &planes[0], WIDTH),
+        GeneralEncodeComponent::new(8, false, &planes[1], WIDTH / 2).with_separation(2, 2),
+        GeneralEncodeComponent::new(8, false, &planes[2], WIDTH / 2).with_separation(2, 2),
+    ];
+    let sycc = encode_general_file(
+        &GeneralEncodeImage::new(WIDTH as u32, HEIGHT as u32, &components),
+        &options(),
+        &GeneralEncodeMarkers::default(),
+        &GeneralEncodeControl::default(),
+        &FileWriteOptions::new(FileFormat::Jp2, FileColor::Sycc),
+    )
+    .unwrap();
+    fs::write(folder.join("sycc.jp2"), sycc).unwrap();
+    let before = names(&folder);
+    for input in ["in.jp2", "in.j2k", "sycc.jp2"] {
+        for option in [
+            "--tile 0,0",
+            "--reduce 1",
+            "--layers 1",
+            "--region 3,5,8,6 --layers 1",
+            "--region 3,5,8,6",
+        ] {
+            if (input, option) == ("sycc.jp2", "--region 3,5,8,6") {
+                continue;
+            }
+            let error = fail(&folder, &format!("decode {input} a.ppm {option}"));
+            assert!(
+                error.contains("--components all decodes"),
+                "{input} {option}: {error}"
+            );
+        }
+    }
+    assert_eq!(names(&folder), before);
+    // The window is that of the whole picture.
+    succeed(&folder, "decode sycc.jp2 whole.ppm");
+    succeed(&folder, "decode sycc.jp2 part.ppm --region 3,5,8,6");
+    let whole = pixmap(&folder.join("whole.ppm"), "P6", WIDTH as u32, HEIGHT as u32);
+    let window = whole
+        .as_chunks::<{ WIDTH * 3 }>()
+        .0
+        .iter()
+        .skip(5)
+        .take(6)
+        .flat_map(|row| &row[9..33])
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(pixmap(&folder.join("part.ppm"), "P6", 8, 6), window);
 }
 
 #[test]
@@ -564,6 +701,13 @@ fn a_raw_codestream_has_no_container_and_its_unlike_components_a_line_each() {
     let codestream = encode_general(&image, &options().with_decomposition_levels(1)).unwrap();
     fs::write(folder.join("in.j2k"), codestream).unwrap();
     let text = succeed(&folder, "info in.j2k");
+    // The two answers are those that `decode` gives.
+    assert!(
+        text.contains("Decodes         as components, but not rendered: "),
+        "{text}"
+    );
+    fail(&folder, "decode in.j2k a.pgx");
+    succeed(&folder, "decode in.j2k a.pgx --components all");
     let coding = "1 level of reversible 5/3, code-blocks 64 x 64";
     for line in [
         format!("Component 0     40 x 24, 8 bits unsigned, {coding}\n"),
@@ -590,7 +734,7 @@ fn a_part_2_codestream_is_described_by_the_extensions_it_uses() {
     fs::write(folder.join("in.j2k"), codestream).unwrap();
     let text = succeed(&folder, "info in.j2k");
     for line in [
-        "Decodes         yes\n",
+        "Decodes         rendered, and as components\n",
         "Components 0-2  40 x 24, 8 bits unsigned\n",
         "Part 2          variable DC offset\n",
     ] {
@@ -604,6 +748,7 @@ fn a_part_2_codestream_is_described_by_the_extensions_it_uses() {
     ] {
         assert!(json.contains(member), "{json}");
     }
+    succeed(&folder, "decode in.j2k a.ppm");
     succeed(&folder, "decode in.j2k a.pgx --components 1");
     assert!(
         fs::read(folder.join("a.pgx"))

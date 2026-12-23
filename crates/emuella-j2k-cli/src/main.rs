@@ -9,7 +9,7 @@ use emuella_j2k_core::{
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 mod arguments;
@@ -668,6 +668,14 @@ fn read_bounded(path: &Path, maximum: u64, label: &str) -> Result<Vec<u8>, Strin
         ));
     }
     fs::read(path).map_err(|error| format!("failed to read {label} {}: {error}", path.display()))
+}
+
+/// Print to standard output, which may be closed or full.
+fn print_text(text: &str) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|error| format!("cannot write to standard output: {error}"))
 }
 
 /// Read the input of `info` or `decode` into memory.
@@ -2118,10 +2126,7 @@ fn run_arguments(arguments: Vec<OsString>) -> Result<(), String> {
     let command = arguments.next().ok_or_else(|| usage().to_owned())?;
     let remaining = arguments.collect::<Vec<_>>();
     match command.to_str() {
-        Some("--help") => {
-            println!("{}", usage());
-            Ok(())
-        }
+        Some("--help") => print_text(&format!("{}\n", usage())),
         Some("info") => info::run(remaining),
         Some("decode") => decode::run(remaining),
         Some("inspect") if remaining.len() == 1 => run_inspect(Path::new(&remaining[0])),

@@ -14,7 +14,7 @@ pub(super) fn check(picture: &Picture<'_>) -> Result<(), String> {
         (Color::Grey, 1) | (Color::Rgb, 3) | (Color::Rgba, 4) => {}
         (_, count) => {
             return Err(format!(
-                "PNG holds greyscale, RGB or RGB with opacity, which these {count} components do not state; select one or three with --components, or write PGX files"
+                "PNG holds greyscale, RGB or RGB with straight opacity, which these {count} components are not said to be; select one or three with --components, or write PGX files"
             ));
         }
     }

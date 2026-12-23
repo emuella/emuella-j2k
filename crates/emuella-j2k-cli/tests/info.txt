@@ -1,5 +1,5 @@
 Format          JPH file, BYTES bytes
-Decodes         yes
+Decodes         rendered, and as components
 Image           40 x 24, 3 components, rgb
 Components 0-2  40 x 24, 8 bits unsigned, 2 levels of reversible 5/3, code-blocks 32 x 16
 Codestream      high-throughput block coding

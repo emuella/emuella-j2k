@@ -93,7 +93,7 @@ pub fn inspect_coding(input: &[u8]) -> Result<Option<CodingInfo>> {
     let Some(default) = parsed.effective_coding_style(0) else {
         return Ok(None);
     };
-    let components = parsed_part1_component_info(&parsed.siz, &ComponentSelection::All, None, 0)?
+    let components = component_grids(&parsed.siz)?
         .into_iter()
         .zip(0..)
         .map(|(component, index)| {
@@ -113,6 +113,37 @@ pub fn inspect_coding(input: &[u8]) -> Result<Option<CodingInfo>> {
         component_transform: default.multiple_component_transform,
         components,
     }))
+}
+
+/// Every component's grid, one without samples included (ISO/IEC 15444-1:2024
+/// B.2).
+fn component_grids(siz: &codestream::SizMarker) -> Result<Vec<ComponentInfo>> {
+    let image = siz.image_reference_rect().map_err(map_codestream_error)?;
+    let (x1, y1) = (image.x0() + image.width(), image.y0() + image.height());
+    siz.components
+        .iter()
+        .zip(0..)
+        .map(|(component, index)| {
+            let across = u32::from(component.horizontal_separation);
+            let down = u32::from(component.vertical_separation);
+            let (x_origin, y_origin) = (image.x0().div_ceil(across), image.y0().div_ceil(down));
+            let byte_order = (component.bits_per_sample > 8).then_some(SampleEndian::Little);
+            Ok(ComponentInfo {
+                source_component: Some(index),
+                width: x1.div_ceil(across) - x_origin,
+                height: y1.div_ceil(down) - y_origin,
+                x_origin,
+                y_origin,
+                horizontal_separation: component.horizontal_separation,
+                vertical_separation: component.vertical_separation,
+                sample_format: SampleFormat::with_byte_order(
+                    component.bits_per_sample,
+                    component.signed,
+                    byte_order,
+                )?,
+            })
+        })
+        .collect()
 }
 
 /// Read the first colour specification of a JP2 or JPH file.
@@ -246,6 +277,21 @@ mod tests {
                 ((4, 8, 1), (2, 1), (5, true), 1, transform, (8, 64)),
             ]
         );
+    }
+
+    #[test]
+    fn a_component_without_samples_is_described() {
+        let component = GeneralEncodeComponent::new(8, false, &SAMPLES, 8);
+        let image = GeneralEncodeImage::new(8, 8, core::slice::from_ref(&component));
+        let mut codestream = encode_general(&image, &GeneralEncodeOptions::default()).unwrap();
+        // The image starts at column 1, and samples are 200 columns apart.
+        codestream[19] = 1;
+        codestream[43] = 200;
+        let coding = inspect_coding(&codestream).unwrap().unwrap();
+        let grid = &coding.components[0].component;
+        assert_eq!((grid.x_origin, grid.width), (1, 0));
+        assert_eq!((grid.y_origin, grid.height), (0, 8));
+        assert_eq!(grid.horizontal_separation, 200);
     }
 
     #[test]

@@ -2,13 +2,14 @@
 
 use crate::arguments::{Argument, Arguments, set};
 use crate::json::Json;
-use crate::read_input;
+use crate::{print_text, read_input};
 use emuella_j2k_core::{
-    CodestreamKind, CodingInfo, ColorModel, ComponentInfo, FileColorInfo, FileMetadata,
-    FileMetadataBox, FileMetadataLimits, FileMetadataPlace, GridResolution, InputFormat,
-    InspectOptions, J2kError, Metadata, PartialDecodeOptions, ProgressionOrder, SampleFormat,
-    SupportStatus, UnsupportedFeature, WaveletTransform, decode_partial_component_info, inspect,
-    inspect_coding, inspect_file_color, read_file_metadata,
+    CodestreamKind, CodingInfo, ColorModel, ComponentInfo, ComponentLayout, DecodeMode,
+    DecodeOptions, FileColorInfo, FileMetadata, FileMetadataBox, FileMetadataLimits,
+    FileMetadataPlace, GridResolution, IccRenderingIntent, InputFormat, InspectOptions, J2kError,
+    Metadata, PartialDecodeOptions, ProgressionOrder, SampleFormat, WaveletTransform,
+    decode_partial_component_info, decode_shape, inspect, inspect_coding, inspect_file_color,
+    read_file_metadata,
 };
 use std::ffi::OsString;
 use std::fmt::{self, Write};
@@ -32,8 +33,7 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
             Argument::Option(name) => match name.as_str() {
                 "--json" => set(&mut json, &name, ())?,
                 "--help" => {
-                    print!("{HELP}");
-                    return Ok(());
+                    return print_text(HELP);
                 }
                 _ => return Err(format!("info has no option {name:?}\n{HELP}")),
             },
@@ -48,17 +48,77 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     let bytes = read_input(&input)?;
     let description = Description::read(&bytes)
         .map_err(|error| format!("cannot describe {}: {error}", input.display()))?;
-    if json.is_some() {
-        println!("{}", description.json());
+    print_text(&if json.is_some() {
+        format!("{}\n", description.json())
     } else {
-        print!("{}", description.text());
+        description.text()
+    })
+}
+
+/// What `decode` answers to the whole image, as far as the headers tell.
+struct Decodes {
+    /// Whether it renders, or why not.
+    rendered: Result<(), J2kError>,
+    /// Whether it renders only when `--icc-intent` is given.
+    needs_icc_intent: bool,
+    /// The components it gives with `--components all`, or why none.
+    components: Result<Vec<ComponentInfo>, J2kError>,
+}
+
+impl Decodes {
+    fn read(bytes: &[u8], color: Option<FileColorInfo>) -> Self {
+        let options = DecodeOptions::default()
+            .with_mode(DecodeMode::Rendered)
+            .with_target_layout(ComponentLayout::Planar);
+        let render = |options: &DecodeOptions| decode_shape(bytes, options).map(|_| ());
+        let mut rendered = render(&options);
+        let mut needs_icc_intent = false;
+        if rendered.is_err() && color == Some(FileColorInfo::AnyIccProfile) {
+            let options = options.with_any_icc_profile(Some(IccRenderingIntent::Perceptual));
+            rendered = render(&options);
+            needs_icc_intent = rendered.is_ok();
+        }
+        Self {
+            rendered,
+            needs_icc_intent,
+            components: decode_partial_component_info(bytes, &PartialDecodeOptions::default()),
+        }
     }
-    Ok(())
+
+    fn json(&self) -> Json {
+        fn reason<T>(result: &Result<T, J2kError>) -> Json {
+            Json::or_null(result.as_ref().err(), |error| {
+                Json::string(error.to_string())
+            })
+        }
+        Json::Object(vec![
+            ("rendered", self.rendered.is_ok().into()),
+            ("rendered_error", reason(&self.rendered)),
+            ("needs_icc_intent", self.needs_icc_intent.into()),
+            ("components", self.components.is_ok().into()),
+            ("components_error", reason(&self.components)),
+        ])
+    }
+
+    fn text(&self) -> String {
+        let intent = if self.needs_icc_intent {
+            " with --icc-intent"
+        } else {
+            ""
+        };
+        match (&self.rendered, &self.components) {
+            (Ok(()), Ok(_)) => format!("rendered{intent}, and as components"),
+            (Ok(()), Err(error)) => format!("rendered{intent}, but not as components: {error}"),
+            (Err(error), Ok(_)) => format!("as components, but not rendered: {error}"),
+            (Err(_), Err(error)) => format!("no: {error}"),
+        }
+    }
 }
 
 struct Description<'a> {
     bytes: usize,
     metadata: Metadata,
+    decodes: Decodes,
     /// What the main header says, where Part 1 alone describes it.
     coding: Option<CodingInfo>,
     /// The components, unless no decode reaches them.
@@ -73,14 +133,15 @@ impl<'a> Description<'a> {
     fn read(bytes: &'a [u8]) -> Result<Self, J2kError> {
         let metadata = inspect(bytes, &InspectOptions::default())?;
         let coding = inspect_coding(bytes)?;
+        let color = inspect_file_color(bytes)?;
+        let decodes = Decodes::read(bytes, color);
         let components = match &coding {
             Some(coding) => coding
                 .components
                 .iter()
                 .map(|component| component.component.clone())
                 .collect(),
-            None => decode_partial_component_info(bytes, &PartialDecodeOptions::default())
-                .unwrap_or_default(),
+            None => decodes.components.clone().unwrap_or_default(),
         };
         let boxes = if metadata.container.is_some() {
             read_file_metadata(bytes, &FileMetadataLimits::default())
@@ -89,8 +150,9 @@ impl<'a> Description<'a> {
         };
         Ok(Self {
             bytes: bytes.len(),
-            color: inspect_file_color(bytes)?,
+            color,
             metadata,
+            decodes,
             coding,
             components,
             boxes,
@@ -105,7 +167,7 @@ impl<'a> Description<'a> {
         Json::Object(vec![
             ("format", format_name(self.metadata.format).into()),
             ("bytes", Json::count(self.bytes)),
-            ("support", support_json(&self.metadata.support)),
+            ("decodes", self.decodes.json()),
             (
                 "image",
                 Json::or_null(self.metadata.image.as_ref(), |image| {
@@ -271,17 +333,7 @@ impl<'a> Description<'a> {
                 self.bytes
             ),
         );
-        match &self.metadata.support {
-            SupportStatus::Supported => text.line("Decodes", "yes"),
-            SupportStatus::Unsupported { feature, detail } => text.line(
-                "Decodes",
-                format_args!("no, {}: {detail}", feature_name(*feature)),
-            ),
-            SupportStatus::Unknown { detail } => {
-                text.line("Decodes", format_args!("unknown: {detail}"));
-            }
-            _ => text.line("Decodes", "unknown"),
-        }
+        text.line("Decodes", self.decodes.text());
         if let Some(image) = &self.metadata.image {
             text.line(
                 "Image",
@@ -484,22 +536,6 @@ fn plural(count: impl Into<u32>, noun: &str) -> String {
     format!("{noun}{ending}")
 }
 
-fn support_json(support: &SupportStatus) -> Json {
-    let (status, feature, detail) = match support {
-        SupportStatus::Supported => ("supported", None, None),
-        SupportStatus::Unsupported { feature, detail } => {
-            ("unsupported", Some(feature_name(*feature)), Some(detail))
-        }
-        SupportStatus::Unknown { detail } => ("unknown", None, Some(detail)),
-        _ => ("unknown", None, None),
-    };
-    Json::Object(vec![
-        ("status", status.into()),
-        ("feature", Json::or_null(feature, Json::from)),
-        ("detail", Json::or_null(detail, Json::string)),
-    ])
-}
-
 fn uuid(id: [u8; 16]) -> String {
     let mut text = String::new();
     for (index, byte) in id.iter().enumerate() {
@@ -590,23 +626,6 @@ fn format_description(format: InputFormat) -> &'static str {
         InputFormat::Jph => "JPH file",
         InputFormat::Htj2kCodestream => "HTJ2K codestream",
         _ => "unknown format",
-    }
-}
-
-fn feature_name(feature: UnsupportedFeature) -> &'static str {
-    match feature {
-        UnsupportedFeature::InputFormat => "input_format",
-        UnsupportedFeature::OutputFormat => "output_format",
-        UnsupportedFeature::ContainerBox => "container_box",
-        UnsupportedFeature::MarkerSegment => "marker_segment",
-        UnsupportedFeature::ProgressionOrder => "progression_order",
-        UnsupportedFeature::WaveletTransform => "wavelet_transform",
-        UnsupportedFeature::EntropyCoder => "entropy_coder",
-        UnsupportedFeature::ColorModel => "color_model",
-        UnsupportedFeature::ComponentLayout => "component_layout",
-        UnsupportedFeature::PartialDecodeMode => "partial_decode_mode",
-        UnsupportedFeature::IncrementalInput => "incremental_input",
-        _ => "other",
     }
 }
 

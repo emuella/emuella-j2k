@@ -30,7 +30,8 @@ emuella-j2k info [--json] INPUT
 
 `info` reads headers and boxes, and never decodes a sample. It tells the size,
 the components and their coding, the tiles and layers, what a container adds, and
-whether this version decodes the file. The coding is that of the main header,
+what `decode` gives of the whole image, as far as the headers tell: a rendered
+picture, the components, both or neither. The coding is that of the main header,
 which a tile may override for itself.
 
 Control characters in text that comes from the file are escaped, so a file
@@ -44,7 +45,7 @@ versions, so a reader should pass over those it does not know.
 |---|---|
 | `format` | `jp2`, `jph`, `j2k` or `htj2k` |
 | `bytes` | Size of the input |
-| `support` | `status` is `supported`, `unsupported` or `unknown`; `feature` and `detail` say why |
+| `decodes` | Whether `decode` gives the image `rendered`, and as `components` with `--components all`; `rendered_error` and `components_error` say why not. `needs_icc_intent` is true when only `--icc-intent` lets it be rendered |
 | `image` | `width`, `height`, number of `components` and `color_model` |
 | `components` | For each component: its `index`; the `width`, `height`, `x_origin` and `y_origin` of its own grid; its `horizontal_separation` and `vertical_separation` on the reference grid; `precision` in bits and `signed`; `decomposition_levels`, `transform`, `code_block_width` and `code_block_height` |
 | `codestream` | `kind` (`j2k` or `htj2k`), `tile_width`, `tile_height`, `tile_origin_x`, `tile_origin_y`, `layers`, `progression`, `component_transform` and `part2_extensions`, the names of the ISO/IEC 15444-2 extensions in use |
@@ -71,14 +72,17 @@ emuella-j2k decode [options] INPUT OUTPUT
 Without `--components`, `decode` renders the colours that the file describes: it
 applies its palette and channel definitions, and converts its colour space, to
 greyscale or sRGB, with opacity where the file has any. This is the
-[rendered decode](jp2-presentation.md) of the library, with its limits. In
-particular, a region, tile or reduction is rendered only for the
+[rendered decode](jp2-presentation.md) of the library, with its limits.
+
+In this version only the whole image is rendered, at its full size and with all
+its layers. `--tile`, `--reduce` and `--layers` need `--components`, and are
+refused without it. So is `--region`, except for the
 [sYCC 4:2:0 files](architecture.md#bounded-sycc-rendered-partial-projection) that
-the library's rendered partial decode admits, and is refused for others.
+the library's rendered partial decode admits.
 
 `--components` writes components as they are stored, before any palette or
-colour conversion, and serves every input that decodes, with a region, tile or
-reduction too. `all` takes every component, and a list such as `0` or `2,1,0`
+colour conversion, and takes a region, tile, reduction or number of layers for
+every input that decodes. `all` takes every component, and a list such as `0` or `2,1,0`
 takes some, in that order. One component is then written as greyscale and three
 as red, green and blue, whatever they are.
 
@@ -90,12 +94,14 @@ intent: `perceptual`, `relative`, `saturation` or `absolute`.
 
 ### Selection
 
+Except as told above, these options need `--components`.
+
 - `--region X,Y,WIDTH,HEIGHT` takes a rectangle of the image, counted in samples
   of the full-size image from its top left corner.
 - `--tile X,Y` takes one tile by its column and row, counted from 0. It does not
   go with `--region`.
-- `--reduce N` halves the size N times, rounding up, by leaving out the N finest
-  decomposition levels. `info` tells how many there are.
+- `--reduce N` leaves out the N finest decomposition levels, each of which halves
+  the width and height, to within a sample. `info` tells how many there are.
 - `--layers N` uses the first N quality layers.
 
 ### Formats
@@ -124,9 +130,15 @@ A picture that a format cannot hold is refused before any file is opened.
 ### Files
 
 `decode` never replaces a file unless `--force` is given. When any of its files
-exists, it writes none. It refuses an OUTPUT that names its own input. When
-writing fails, the files that it opened are removed, including those that
-`--force` had begun to replace.
+exists, it writes none. It refuses an OUTPUT that names its own input, or that is
+a symbolic link to it.
+
+`--force` writes each picture to a new file beside OUTPUT, named
+`.emuella-j2k-*.tmp`, and gives it the name of OUTPUT once every picture is
+written. When writing fails, the files that it made are removed and those that
+it was to replace are as they were. Other names of a replaced file, or the file
+that a symbolic link led to, keep what they held. An OUTPUT that is a device or a
+pipe is written to directly.
 
 ### Limits
 

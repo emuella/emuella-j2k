@@ -2,7 +2,7 @@
 
 use crate::arguments::{Argument, Arguments, number, set};
 use crate::picture::{self, Channel, Color, Format, Picture};
-use crate::{parse_max_threads, read_input};
+use crate::{parse_max_threads, print_text, read_input};
 use emuella_j2k_core::{
     ColorModel, ComponentLayout, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions,
     FileColorInfo, IccRenderingIntent, Image, ImageData, J2kError, PartialDecodeOptions, Region,
@@ -30,7 +30,7 @@ options:
   --components all|N,N,...     write stored components, counted from 0
   --region X,Y,WIDTH,HEIGHT    decode a rectangle of the full-size image
   --tile X,Y                   decode one tile, by its column and row from 0
-  --reduce N                   halve the size N times
+  --reduce N                   leave out the N finest levels; each halves the size
   --layers N                   use the first N quality layers only
   --icc-intent INTENT          render through any ICC profile, with the intent
                                perceptual, relative, saturation or absolute
@@ -38,6 +38,9 @@ options:
   --max-output-samples N       refuse an image of more samples
   --max-threads N              use at most N threads
   --help                       show this help
+
+--tile, --reduce and --layers need --components in this version. So does
+--region, but for the sYCC 4:2:0 files that the guide describes.
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -60,8 +63,7 @@ enum Source {
 
 pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     let Some(request) = parse(arguments)? else {
-        print!("{HELP}");
-        return Ok(());
+        return print_text(HELP);
     };
     let bytes = read_input(&request.input)?;
     let (image, srgb) = decode_image(&bytes, &request.source)
@@ -359,8 +361,18 @@ fn numbered(output: &Path, index: usize) -> PathBuf {
     output.with_file_name(name)
 }
 
-/// Write every picture, or leave no part of any: the files that this call
-/// opened are removed when one fails.
+/// One file being written.
+struct Target<'a> {
+    path: &'a Path,
+    /// The file that holds the picture until `path` is replaced.
+    temporary: Option<PathBuf>,
+    /// Whether this program made the file that it writes, and so may remove it.
+    made: bool,
+}
+
+/// Write every picture, or none: the files that this call made are removed when
+/// one fails, and a file that `--force` replaces stays whole until every
+/// picture is written beside it.
 fn write_files(pictures: &[(PathBuf, Picture<'_>)], request: &Request) -> Result<(), String> {
     for (path, _) in pictures {
         if !request.force && path.symlink_metadata().is_ok() {
@@ -370,44 +382,96 @@ fn write_files(pictures: &[(PathBuf, Picture<'_>)], request: &Request) -> Result
             return Err(format!("{} is the input", path.display()));
         }
     }
-    let mut opened = Vec::new();
-    let result = pictures.iter().try_for_each(|(path, picture)| {
-        let file = open(path, request.force)?;
-        opened.push(path);
-        let failed = |error: String| format!("cannot write {}: {error}", path.display());
+    let mut targets = Vec::new();
+    let mut result = pictures.iter().try_for_each(|(path, picture)| {
+        let (file, target) = open(path, request.force)?;
+        targets.push(target);
         let mut out = BufWriter::new(file);
-        picture::write(picture, request.format, &mut out).map_err(failed)?;
-        out.flush().map_err(|error| failed(error.to_string()))
+        picture::write(picture, request.format, &mut out)
+            .map_err(|error| cannot_write(path, error))?;
+        out.flush().map_err(|error| cannot_write(path, error))
     });
-    if result.is_err() {
-        for path in opened {
-            // `--force` may name a device, which is not this program's to
-            // remove.
-            if fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
-                // The first error is the one to report.
-                let _ = fs::remove_file(path);
+    if result.is_ok() {
+        result = targets.iter_mut().try_for_each(|target| {
+            if let Some(temporary) = &target.temporary {
+                // Renaming replaces the name. What another name of the old
+                // file holds, or a link led to, stays as it is.
+                fs::rename(temporary, target.path)
+                    .map_err(|error| cannot_write(target.path, error))?;
+                target.temporary = None;
+                target.made = false;
             }
+            Ok(())
+        });
+    }
+    if result.is_err() {
+        for target in targets.iter().filter(|target| target.made) {
+            // The first error is the one to report.
+            let _ = fs::remove_file(target.temporary.as_deref().unwrap_or(target.path));
         }
     }
     result
 }
 
-fn open(path: &Path, force: bool) -> Result<File, String> {
+/// Open a file for the picture that `path` is to hold, never one that exists
+/// unless it is a device or a pipe.
+fn open(path: &Path, force: bool) -> Result<(File, Target<'_>), String> {
     let mut options = OpenOptions::new();
     options.write(true);
-    if force {
-        options.create(true).truncate(true);
-    } else {
-        // Another program may have made the file since it was looked for.
-        options.create_new(true);
+    let existing = if force { fs::metadata(path).ok() } else { None };
+    if existing.is_some_and(|metadata| !metadata.is_file()) {
+        let file = options
+            .open(path)
+            .map_err(|error| cannot_write(path, error))?;
+        let target = Target {
+            path,
+            temporary: None,
+            made: false,
+        };
+        return Ok((file, target));
     }
-    options.open(path).map_err(|error| {
-        if error.kind() == ErrorKind::AlreadyExists {
-            exists(path)
-        } else {
-            format!("cannot write {}: {error}", path.display())
+    options.create_new(true);
+    if !force {
+        // Another program may have made the file since it was looked for.
+        let file = options.open(path).map_err(|error| {
+            if error.kind() == ErrorKind::AlreadyExists {
+                exists(path)
+            } else {
+                cannot_write(path, error)
+            }
+        })?;
+        let target = Target {
+            path,
+            temporary: None,
+            made: true,
+        };
+        return Ok((file, target));
+    }
+    let mut number = 0_u32;
+    loop {
+        let name = format!(".emuella-j2k-{}-{number}.tmp", std::process::id());
+        let temporary = path.with_file_name(name);
+        match options.open(&temporary) {
+            Ok(file) => {
+                let target = Target {
+                    path,
+                    temporary: Some(temporary),
+                    made: true,
+                };
+                return Ok((file, target));
+            }
+            Err(error)
+                if error.kind() == ErrorKind::AlreadyExists && number < u32::from(u16::MAX) =>
+            {
+                number += 1;
+            }
+            Err(error) => return Err(cannot_write(path, error)),
         }
-    })
+    }
+}
+
+fn cannot_write(path: &Path, error: impl std::fmt::Display) -> String {
+    format!("cannot write {}: {error}", path.display())
 }
 
 fn exists(path: &Path) -> String {
@@ -483,14 +547,13 @@ mod tests {
             )
         );
         assert_eq!(
-            request("--icc-intent relative --black-point-compensation --layers 1 a b.png")
+            request("--icc-intent relative --black-point-compensation a b.png")
                 .unwrap()
                 .source,
             Source::Rendered(
                 DecodeOptions::default()
                     .with_any_icc_profile(Some(IccRenderingIntent::MediaRelativeColorimetric))
                     .with_icc_black_point_compensation(true)
-                    .with_max_quality_layers(Some(1))
             )
         );
     }

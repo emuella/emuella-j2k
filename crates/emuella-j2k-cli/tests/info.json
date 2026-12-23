@@ -1,10 +1,12 @@
 {
   "format": "jph",
   "bytes": "BYTES",
-  "support": {
-    "status": "supported",
-    "feature": null,
-    "detail": null
+  "decodes": {
+    "rendered": true,
+    "rendered_error": null,
+    "needs_icc_intent": false,
+    "components": true,
+    "components_error": null
   },
   "image": {
     "width": 40,
