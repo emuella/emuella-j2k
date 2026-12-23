@@ -38,6 +38,20 @@ fn emuella_j2k::CodestreamSource::read_exact_at(&self, offset: u64, destination:
 fn emuella_j2k::CodestreamSource::metrics(&self) -> core::option::Option<emuella_j2k::SourceMetrics> { .. }
 #[doc(hidden)] fn emuella_j2k::CodestreamSource::record_coalesced_range(&self) { .. }
 #[doc(hidden)] fn emuella_j2k::CodestreamSource::record_bytes_not_read(&self, _tile_part_bytes: u64, _packet_body_bytes: u64) { .. }
+#[non_exhaustive] pub struct emuella_j2k::CodingInfo
+pub emuella_j2k::CodingInfo::layers: u16
+pub emuella_j2k::CodingInfo::progression_order: emuella_j2k::ProgressionOrder
+pub emuella_j2k::CodingInfo::component_transform: bool
+pub emuella_j2k::CodingInfo::components: alloc::vec::Vec<emuella_j2k::ComponentCodingInfo>
+impl core::clone::Clone for emuella_j2k::CodingInfo
+impl core::cmp::Eq for emuella_j2k::CodingInfo
+impl core::cmp::PartialEq for emuella_j2k::CodingInfo
+impl core::fmt::Debug for emuella_j2k::CodingInfo
+impl core::marker::Send for emuella_j2k::CodingInfo
+impl core::marker::Sync for emuella_j2k::CodingInfo
+impl core::marker::Unpin for emuella_j2k::CodingInfo
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::CodingInfo
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::CodingInfo
 #[non_exhaustive] pub enum emuella_j2k::ColorModel
 emuella_j2k::ColorModel::Grayscale
 emuella_j2k::ColorModel::Rgb
@@ -56,6 +70,21 @@ impl core::marker::Sync for emuella_j2k::ColorModel
 impl core::marker::Unpin for emuella_j2k::ColorModel
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::ColorModel
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ColorModel
+#[non_exhaustive] pub struct emuella_j2k::ComponentCodingInfo
+pub emuella_j2k::ComponentCodingInfo::component: emuella_j2k::ComponentInfo
+pub emuella_j2k::ComponentCodingInfo::decomposition_levels: u8
+pub emuella_j2k::ComponentCodingInfo::transform: emuella_j2k::WaveletTransform
+pub emuella_j2k::ComponentCodingInfo::code_block_width: u32
+pub emuella_j2k::ComponentCodingInfo::code_block_height: u32
+impl core::clone::Clone for emuella_j2k::ComponentCodingInfo
+impl core::cmp::Eq for emuella_j2k::ComponentCodingInfo
+impl core::cmp::PartialEq for emuella_j2k::ComponentCodingInfo
+impl core::fmt::Debug for emuella_j2k::ComponentCodingInfo
+impl core::marker::Send for emuella_j2k::ComponentCodingInfo
+impl core::marker::Sync for emuella_j2k::ComponentCodingInfo
+impl core::marker::Unpin for emuella_j2k::ComponentCodingInfo
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::ComponentCodingInfo
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ComponentCodingInfo
 #[non_exhaustive] pub enum emuella_j2k::ComponentDomain
 emuella_j2k::ComponentDomain::Image
 emuella_j2k::ComponentDomain::Codestream
@@ -341,6 +370,26 @@ impl<'a> core::marker::Sync for emuella_j2k::FileColor<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::FileColor<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileColor<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileColor<'a>
+#[non_exhaustive] pub enum emuella_j2k::FileColorInfo
+emuella_j2k::FileColorInfo::Grayscale
+emuella_j2k::FileColorInfo::Srgb
+emuella_j2k::FileColorInfo::Sycc
+emuella_j2k::FileColorInfo::OtherEnumerated
+pub emuella_j2k::FileColorInfo::OtherEnumerated::0: u32
+emuella_j2k::FileColorInfo::RestrictedIccProfile
+emuella_j2k::FileColorInfo::AnyIccProfile
+emuella_j2k::FileColorInfo::OtherMethod
+pub emuella_j2k::FileColorInfo::OtherMethod::0: u8
+impl core::clone::Clone for emuella_j2k::FileColorInfo
+impl core::cmp::Eq for emuella_j2k::FileColorInfo
+impl core::cmp::PartialEq for emuella_j2k::FileColorInfo
+impl core::fmt::Debug for emuella_j2k::FileColorInfo
+impl core::marker::Copy for emuella_j2k::FileColorInfo
+impl core::marker::Send for emuella_j2k::FileColorInfo
+impl core::marker::Sync for emuella_j2k::FileColorInfo
+impl core::marker::Unpin for emuella_j2k::FileColorInfo
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileColorInfo
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileColorInfo
 #[non_exhaustive] pub enum emuella_j2k::FileFormat
 emuella_j2k::FileFormat::Jp2
 emuella_j2k::FileFormat::Jph
@@ -2576,6 +2625,8 @@ pub emuella_j2k::PartialDecodeOptions::max_quality_layers: core::option::Option<
 pub emuella_j2k::PartialDecodeOptions::target_layout: emuella_j2k::ComponentLayout
 pub emuella_j2k::PartialDecodeOptions::limits: emuella_j2k::DecodeLimits
 pub emuella_j2k::PartialDecodeOptions::component_domain: emuella_j2k::ComponentDomain
+pub emuella_j2k::PartialDecodeOptions::any_icc_profile: core::option::Option<emuella_j2k::IccRenderingIntent>
+pub emuella_j2k::PartialDecodeOptions::icc_black_point_compensation: bool
 impl core::clone::Clone for emuella_j2k::PartialDecodeOptions
 impl core::cmp::Eq for emuella_j2k::PartialDecodeOptions
 impl core::cmp::PartialEq for emuella_j2k::PartialDecodeOptions
@@ -2586,8 +2637,10 @@ impl core::marker::Sync for emuella_j2k::PartialDecodeOptions
 impl core::marker::Unpin for emuella_j2k::PartialDecodeOptions
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::PartialDecodeOptions
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::PartialDecodeOptions
+pub fn emuella_j2k::PartialDecodeOptions::with_any_icc_profile(self, any_icc_profile: core::option::Option<emuella_j2k::IccRenderingIntent>) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_component_domain(self, component_domain: emuella_j2k::ComponentDomain) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_components(self, components: emuella_j2k::ComponentSelection) -> Self
+pub fn emuella_j2k::PartialDecodeOptions::with_icc_black_point_compensation(self, icc_black_point_compensation: bool) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_limits(self, limits: emuella_j2k::DecodeLimits) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_max_quality_layers(self, max_quality_layers: core::option::Option<u16>) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_region(self, region: core::option::Option<emuella_j2k::Region>) -> Self
@@ -3017,6 +3070,8 @@ pub fn emuella_j2k::execute_prepared_part1_decode(prepared: &emuella_j2k::Prepar
 pub fn emuella_j2k::general_encode_components(image: emuella_j2k::ImageView<'_>) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::GeneralEncodeComponent<'_>>>
 pub fn emuella_j2k::general_encode_requirements(image: &emuella_j2k::GeneralEncodeImage<'_>, options: &emuella_j2k::GeneralEncodeOptions, markers: &emuella_j2k::GeneralEncodeMarkers<'_>) -> emuella_j2k::Result<emuella_j2k::GeneralEncodeRequirements>
 pub fn emuella_j2k::inspect(input: &[u8], options: &emuella_j2k::InspectOptions) -> emuella_j2k::Result<emuella_j2k::Metadata>
+pub fn emuella_j2k::inspect_coding(input: &[u8]) -> emuella_j2k::Result<core::option::Option<emuella_j2k::CodingInfo>>
+pub fn emuella_j2k::inspect_file_color(input: &[u8]) -> emuella_j2k::Result<core::option::Option<emuella_j2k::FileColorInfo>>
 pub fn emuella_j2k::inspect_part1_source(source: &dyn emuella_j2k::CodestreamSource) -> emuella_j2k::Result<emuella_j2k::Part1SourceInspection>
 pub fn emuella_j2k::lossless_bypass_encode_requirements(info: &emuella_j2k::ImageInfo, options: &emuella_j2k::EncodeOptions, limits: &emuella_j2k::LosslessEncodeLimits) -> emuella_j2k::Result<emuella_j2k::LosslessEncodeRequirements>
 pub fn emuella_j2k::lossless_encode_requirements(info: &emuella_j2k::ImageInfo, options: &emuella_j2k::EncodeOptions, limits: &emuella_j2k::LosslessEncodeLimits) -> emuella_j2k::Result<emuella_j2k::LosslessEncodeRequirements>

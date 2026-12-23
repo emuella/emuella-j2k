@@ -279,8 +279,6 @@ pub struct SourceFileDecoder<S> {
     container: container::Container,
     metadata: Metadata,
     codestream: codestream::GeneralPart1Source<codestream::source::SubrangeSource<S>>,
-    /// Whether the codestream's box ends with EOC.
-    ends_at_eoc: bool,
 }
 
 impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
@@ -328,7 +326,6 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
         let codestream = open_codestream(source, offset, length, limits.codestream)?;
         let parsed = codestream.codestream();
         validate_container_header_against_siz(&container, parsed)?;
-        let ends_at_eoc = ends_with_eoc(codestream.source(), (offset, length))?;
         let format = match container.kind {
             container::ContainerKind::Jp2 => InputFormat::Jp2,
             container::ContainerKind::Jph => InputFormat::Jph,
@@ -366,7 +363,6 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
             container,
             metadata,
             codestream,
-            ends_at_eoc,
         })
     }
 
@@ -469,19 +465,20 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
         self.decode_components(options, Some(stop))
     }
 
-    /// Render a region of the image as [`decode_rendered_partial`] does, for
-    /// the one profile that it serves.
+    /// Render a part of the image as [`decode_rendered_partial`] does, reading
+    /// the payloads of the tiles that the part needs.
     ///
     /// # Errors
     /// As for [`decode_rendered_partial`], and [`J2kError::Source`] for a read
     /// that fails.
     pub fn decode_rendered_partial(&self, options: &PartialDecodeOptions) -> Result<Image> {
-        self.render_window(options, None)
+        self.render_part(options, None)
     }
 
     /// [`Self::decode_rendered_partial`] that stops with
     /// [`J2kError::Cancelled`] once `stop` is found set. The flag is checked
-    /// before each tile and each code-block.
+    /// before each tile and each code-block, and once more before the colours
+    /// are converted.
     ///
     /// # Errors
     /// [`J2kError::Cancelled`], and otherwise as for
@@ -491,7 +488,7 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
         options: &PartialDecodeOptions,
         stop: &AtomicBool,
     ) -> Result<Image> {
-        self.render_window(options, Some(stop))
+        self.render_part(options, Some(stop))
     }
 
     /// The image description that [`Self::decode_rendered_partial`] returns for
@@ -500,7 +497,7 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
     /// # Errors
     /// As for [`decode_rendered_partial_info`].
     pub fn rendered_partial_info(&self, options: &PartialDecodeOptions) -> Result<ImageInfo> {
-        bounded_sycc_output_info(self.rendered_window(options)?, options.target_layout)
+        self.partial_presentation(options)?.info()
     }
 
     /// Bytes of tile plans and decode storage the decoder keeps for later
@@ -558,49 +555,36 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
         general_part1_plan_image(decoded, plan, options)
     }
 
-    /// The region of a rendered window, once the file and the request are of
-    /// the profile that has them.
-    fn rendered_window(&self, options: &PartialDecodeOptions) -> Result<Region> {
+    fn partial_presentation(
+        &self,
+        options: &PartialDecodeOptions,
+    ) -> Result<general_presentation::PartialPlan<'_>> {
+        // The checks of the request that `decode_rendered_partial` makes.
         refuse_rendered_codestream_domain(options)?;
-        let maximum = options.limits.lowered_max_output_samples()?;
-        if self.metadata.format != InputFormat::Jp2 {
-            return Err(unsupported(
-                UnsupportedFeature::InputFormat,
-                "rendered partial decode requires one JP2 Part 1 image",
-            ));
+        if let Some(maximum) = options.limits.lowered_max_output_samples()? {
+            let parsed = self.codestream.codestream();
+            check_partial_output_samples(parsed, options, DecodeMode::Rendered, maximum)?;
         }
-        let region = validate_bounded_sycc_partial_options(&self.metadata, options)?;
-        if let Some(maximum) = maximum {
-            let samples = u64::from(region.width) * u64::from(region.height);
-            check_output_sample_limit(samples.checked_mul(3), maximum)?;
-        }
-        require_bounded_sycc_partial_profile(
+        refuse_rendered_partial_selection(options)?;
+        general_presentation::PartialPlan::for_file(
+            &self.outline.bytes,
             &self.container,
-            self.codestream.header_bytes(),
-            self.codestream.codestream(),
-            self.ends_at_eoc,
-        )?;
-        Ok(region)
+            &self.codestream,
+            options,
+        )
     }
 
-    fn render_window(
+    fn render_part(
         &self,
         options: &PartialDecodeOptions,
         stop: Option<&AtomicBool>,
     ) -> Result<Image> {
-        let region = self.rendered_window(options)?;
-        render_bounded_sycc_window(
-            self.codestream.codestream(),
-            region,
-            options.target_layout,
-            &options.limits,
-            |request| {
-                self.codestream
-                    .decode_with_work(request, general_part1_control(&options.limits, stop))
-            },
-        )
-        .map(|(image, _)| image)
-        .map_err(|error| self.source_place(error))
+        self.partial_presentation(options)?
+            .render(stop, |request, control| {
+                self.codestream.decode_with_work(request, control)
+            })
+            .map(|(image, _)| image)
+            .map_err(|error| self.source_place(error))
     }
 
     /// An error of reading the codestream, as the file's.
@@ -660,22 +644,6 @@ fn open_codestream<S: codestream::source::CodestreamSource>(
         ));
     }
     Ok(opened)
-}
-
-/// Whether the last two bytes of `source`, which is the box contents at
-/// `place`, are EOC.
-fn ends_with_eoc(
-    source: &dyn codestream::source::CodestreamSource,
-    place: (u64, u64),
-) -> Result<bool> {
-    let mut last = [0_u8; 2];
-    let Some(start) = place.1.checked_sub(2) else {
-        return Ok(false);
-    };
-    source
-        .read_exact_at(start, &mut last)
-        .map_err(|error| codestream_error(map_codestream_error(error.into()), place))?;
-    Ok(last == codestream::Marker::Eoc.code().to_be_bytes())
 }
 
 /// Check that a JPH file's codestream box holds one complete HTJ2K codestream

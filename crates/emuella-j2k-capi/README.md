@@ -165,7 +165,7 @@ rules, with `mode` in place of the reserved byte:
   premultiplied RGBA output. The image window, no reduction and the image
   component domain request the whole rendered image; the facade refuses an
   explicit component selection there. A region, tile or reduction goes to the
-  facade's rendered partial decode, which may refuse it.
+  facade's rendered partial decode, which serves the files that it renders whole.
 
 `emuella_j2k_container_decoder_describe` describes component-mode output
 without decoding. Rendered channels have no descriptors before decode, so a
@@ -208,10 +208,9 @@ other. `emuella_j2k_container_decode_with` and
 `emuella_j2k_container_decoder_rendered_shape_with` take an
 `EmuellaJ2kIccOptionsV0`, whose `any_profile_intent` lets the facade render
 through every profile that it can evaluate, with the intent that is named. Set
-`black_point_compensation` to one to map the profile's black to black. The
-options belong to a whole rendered image: beside a request in component mode, or
-for a region, tile or reduction, an intent fails with
-`EMUELLA_J2K_STATUS_INVALID_ARGUMENT`.
+`black_point_compensation` to one to map the profile's black to black. A region,
+tile or reduction takes the options as the whole image does. Beside a request in
+component mode, an intent fails with `EMUELLA_J2K_STATUS_INVALID_ARGUMENT`.
 
 ### Metadata
 

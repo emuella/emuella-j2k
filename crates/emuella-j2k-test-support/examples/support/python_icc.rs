@@ -5,7 +5,8 @@ use std::path::Path;
 
 use emuella_j2k::{
     DecodeMode, DecodeOptions, FileColor, FileFormat, FileWriteOptions, GeneralEncodeComponent,
-    GeneralEncodeImage, GeneralEncodeOptions, IccRenderingIntent, encode_general, wrap_codestream,
+    GeneralEncodeImage, GeneralEncodeOptions, IccRenderingIntent, PartialDecodeOptions, Region,
+    ResolutionLevel, encode_general, wrap_codestream,
 };
 use serde_json::{Value, json};
 
@@ -188,6 +189,46 @@ pub fn fixture(destination: &Path) -> Value {
                 "source": source.answer(&asked, destination),
             }));
         }
+    }
+    // A region at full resolution and one at half of it.
+    let region = Region {
+        x: 3,
+        y: 5,
+        width: 9,
+        height: 6,
+    };
+    for discard_levels in [0, 1] {
+        let options = PartialDecodeOptions::default()
+            .with_region(Some(region))
+            .with_resolution(match discard_levels {
+                0 => ResolutionLevel::Full,
+                discard_levels => ResolutionLevel::Reduced { discard_levels },
+            })
+            .with_any_icc_profile(Some(IccRenderingIntent::MediaRelativeColorimetric))
+            .with_icc_black_point_compensation(true);
+        let window = Some((region.x, region.y, region.width, region.height));
+        let mut request = super::request(true, window, None, discard_levels, &[], 0, false, 0);
+        request["any_icc_profile"] = json!("media_relative_colorimetric");
+        request["icc_black_point_compensation"] = json!(true);
+        let name = format!("any-icc-{}.planes", cases.len());
+        let whole = DecodeOptions::default()
+            .with_any_icc_profile(options.any_icc_profile)
+            .with_icc_black_point_compensation(true);
+        cases.push(json!({
+            "request": request,
+            "rendered_shape": super::rendered_shape(emuella_j2k::decode_shape(&bytes, &whole)),
+            "describe": super::describe(
+                &bytes,
+                Some(emuella_j2k::decode_rendered_partial_info(&bytes, &options).map(|_| ())),
+                &Default::default(),
+            ),
+            "decode": super::decoded(
+                emuella_j2k::decode_rendered_partial(&bytes, &options),
+                destination,
+                &name,
+            ),
+            "source": source.answer(&super::FileRequest::RenderedPartial(options), destination),
+        }));
     }
     json!({
         "source": source.opened(),

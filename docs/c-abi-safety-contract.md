@@ -349,9 +349,8 @@ compensation. They are options of a request and are not part of the structure of
 one, which has no room for them, so they are in a structure of their own,
 which the companion operations take and which may be null. The facade owns the
 evaluation and each refusal. The adapter refuses an unknown intent, black point
-compensation without an intent, and the options beside a request that would not
-use them: one in component mode, or one for a window or a reduction, which the
-facade renders without them.
+compensation without an intent, and an intent beside a request in component mode,
+which would not use it.
 
 ## Metadata
 

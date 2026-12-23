@@ -77,9 +77,8 @@ validates every other combination and refuses it with a typed exception.
 
 The ICC arguments are the facade's
 [`any_icc_profile` and `icc_black_point_compensation`](rust-api.md) options.
-They apply to rendering the whole image. As in the facade, a component-mode
-request, or a rendered request for a region, tile or reduction, does not use
-them.
+They apply to every rendered request, for the whole image or for a region, tile
+or reduction. As in the facade, a component-mode request does not use them.
 
 ### Results
 
