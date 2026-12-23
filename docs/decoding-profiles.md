@@ -275,6 +275,12 @@ All-component output, other selections, RGB presentation and JPH remain
 unsupported for this shape. The aggregate native component sample count is
 limited to 16 Mi samples before packet preparation.
 
+These shapes and limits bind the admission plan alone. A subsampled codestream
+that support classification hands to the general Part 1 path has
+[that path's limits](general-part1-decode.md#limits), and `decode_shape`,
+`decode_component_info` and `decode_into` serve the requests on it that
+`decode` serves.
+
 ### High-component native output
 
 A high-component admission predicate, kept from a retired native route,
