@@ -15,12 +15,13 @@ use emuella_j2k::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
     FileFormat, FileImageHeader, FileMetadata, FilePalette, FileWriteOptions,
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeStep,
-    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume, GridResolution,
-    J2kError, ProgressionOrder, ResolutionInfo, SampleFormat, encode_general_file,
-    encode_general_with, general_encode_requirements, wrap_codestream,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
+    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
+    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts,
+    GeneralEncodeTileProgression, GeneralEncodeVolume, GridResolution, J2kError, ProgressionOrder,
+    ResolutionInfo, SampleFormat, encode_general_file, encode_general_with,
+    general_encode_requirements, wrap_codestream,
 };
 use serde_json::{Value, json};
 
@@ -189,6 +190,10 @@ impl Cases {
         let mut case = python;
         case["name"] = name.into();
         case["requirements"] = requirements;
+        case["profile_bytes"] = json!([
+            options.profile.max_frame_bytes(),
+            options.profile.max_component_bytes(),
+        ]);
         let bytes = result.as_ref().ok().cloned();
         case["result"] = self.answer(result);
         self.cases.push(case);
@@ -253,6 +258,7 @@ pub fn write(destination: &Path) {
     coding(&mut cases);
     markers(&mut cases);
     layers(&mut cases);
+    profiles(&mut cases);
     files(&mut cases);
     refusals(&mut cases);
     std::fs::write(
@@ -746,6 +752,92 @@ fn layers(cases: &mut Cases) {
         }),
         &Request::new(64, 64, &components).control(control),
     );
+}
+
+/// The digital cinema profiles, and requests that break them.
+fn profiles(cases: &mut Cases) {
+    let planes = [0, 1, 2].map(|seed| Plane::new(64, 36, 12, false, seed));
+    let components = [0, 1, 2].map(|index: usize| planes[index].component());
+    let image = cases.array("H", 2, &[36, 64, 3], &interleave(&planes));
+    let mut precincts = [(8, 8); 33];
+    precincts[0] = (7, 7);
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(2)
+        .with_code_block_exponents(5, 5)
+        .with_precinct_exponents(precincts)
+        .with_progression(ProgressionOrder::Cprl)
+        .with_tile_parts(GeneralEncodeTileParts::ByComponent)
+        .with_component_transform(true);
+    let volumes = [
+        GeneralEncodeVolume::new(ProgressionOrder::Cprl).with_resolutions(0, 2),
+        GeneralEncodeVolume::new(ProgressionOrder::Cprl).with_resolutions(2, 3),
+    ];
+    let markers = GeneralEncodeMarkers::default()
+        .with_tile_part_lengths(true)
+        .with_quality_layers(GeneralEncodeLayers::Bytes(&[u64::MAX]));
+    let two_volumes = markers.with_progression_volumes(&volumes);
+    let rate = GeneralEncodeFrameRate::new;
+    let ntsc = GeneralEncodeProfile::Cinema2k(rate(24_000, 1001));
+    for (name, python, profile, markers) in [
+        (
+            "cinema-2k",
+            json!(["cinema_2k", [24_000, 1001]]),
+            ntsc,
+            markers,
+        ),
+        (
+            "cinema-4k",
+            json!(["cinema_4k", [30, 1]]),
+            GeneralEncodeProfile::Cinema4k(rate(30, 1)),
+            two_volumes,
+        ),
+        (
+            "cinema-4k-rate",
+            json!(["cinema_4k", [48, 1]]),
+            GeneralEncodeProfile::Cinema4k(rate(48, 1)),
+            two_volumes,
+        ),
+        (
+            "cinema-no-seconds",
+            json!(["cinema_2k", [24, 0]]),
+            GeneralEncodeProfile::Cinema2k(rate(24, 0)),
+            markers,
+        ),
+        // Volumes that only 4K has.
+        (
+            "cinema-2k-volumes",
+            json!(["cinema_2k", [24_000, 1001]]),
+            ntsc,
+            two_volumes,
+        ),
+    ] {
+        let mut encoder = json!({
+            "coding": {
+                "decomposition_levels": 2,
+                "code_block_size": [32, 32],
+                "precincts": [[128, 128], [256, 256], [256, 256]],
+            },
+            "progression": "CPRL",
+            "tile_parts": "by_component",
+            "component_transform": true,
+            "tile_part_lengths": true,
+            "layers": ["bytes", [null]],
+            "profile": python,
+        });
+        if !markers.progression_volumes.is_empty() {
+            encoder["progression_volumes"] = json!([
+                {"progression": "CPRL", "resolutions": [0, 2]},
+                {"progression": "CPRL", "resolutions": [2, 3]},
+            ]);
+        }
+        cases.add(
+            name,
+            json!({"image": image, "encoder": encoder, "call": {"precision": 12}}),
+            &Request::new(64, 36, &components)
+                .options(options.with_profile(profile))
+                .markers(markers),
+        );
+    }
 }
 
 /// A synthetic version 4.3 input profile of grey data with an identity curve.

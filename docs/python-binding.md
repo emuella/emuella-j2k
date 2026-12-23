@@ -239,11 +239,19 @@ Every parameter of `Encoder` is a keyword argument:
 | `packet_headers` | `"bit_stream"` | `"bit_stream"`, `"main_header"` or `"tile_part_headers"` |
 | `comments` | `[]` | a `str` for text, which ISO/IEC 8859-15 must hold, and `bytes` for binary data |
 | `layers` | `None` | one layer, or a kind and a number for each layer |
+| `profile` | `None` | `("cinema_2k", (frames, seconds))` or `("cinema_4k", (frames, seconds))`, such as `(24, 1)` or `(24000, 1001)` |
 | `max_threads`, `max_working_bytes`, `max_output_bytes` | `None` | the facade's limits, of which the defaults set none on storage |
 
 The kinds of `layers` are `"passes"`, `"bytes"`, `"millibits_per_sample"` and
 `"psnr_millidecibels"`, as `("bytes", [20_000, 80_000, None])`. `None` stands
 for every coding pass, in all but `"millibits_per_sample"`.
+
+A `profile` sets no other argument. An image or argument that breaks a
+constraint of the [profile](general-encode.md#digital-cinema-profiles) raises
+`InvalidArgumentError` with its name. `Encoder.max_frame_bytes` and
+`Encoder.max_component_bytes` are the sizes that the profile allows at its frame
+rate, or `None` without one, and `layers=("bytes", [None])` asks for the best
+frame that they have room for.
 
 `Coding(decomposition_levels=5, code_block_size=(64, 64), code_block_style=[],
 block_coder="classic", ht_passes=None, precincts=None)` takes sizes in samples,
