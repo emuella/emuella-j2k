@@ -438,6 +438,7 @@ fn the_fields_of_every_box_are_reported() {
                 channels: 2,
                 bits_per_sample: 16,
                 sample_rate: 8000 << 16,
+                sampling_rate: None,
             })],
         }
     );
@@ -1364,4 +1365,228 @@ fn a_box_in_the_movie_cannot_be_open_ended() {
             ..
         })
     ));
+}
+
+#[test]
+fn a_rate_above_what_the_entry_can_hold_is_in_its_own_box() {
+    let entry = |boxes: &[Vec<u8>]| {
+        let mut entry = pcm(b"raw ");
+        entry.extend(boxes.concat());
+        let len = entry.len() as u32;
+        entry[..4].copy_from_slice(&len.to_be_bytes());
+        entry
+    };
+    let input = audio_with(|t| {
+        let rate = full(b"srat", 0, &[&words(&[192_000])]);
+        t.stsd = stsd(&[entry(&[bx(b"free", &[&[1]]), rate])]);
+    });
+    let movie = Movie::read(&input).unwrap();
+    let Media::Audio { descriptions, .. } = &movie.tracks[1].media else {
+        panic!("not an audio track");
+    };
+    let [AudioDescription::OffsetBinary(description)] = descriptions[..] else {
+        panic!("not offset binary");
+    };
+    assert_eq!(description.sample_rate, 8000 << 16);
+    assert_eq!(description.sampling_rate, Some(192_000));
+
+    let with = |boxes: &[Vec<u8>]| audio_with(|t| t.stsd = stsd(&[entry(boxes)]));
+    invalid_box(&with(&[full(b"srat", 0, &[&words(&[0])])]), b"srat", "zero");
+    let rate = full(b"srat", 0, &[&words(&[1])]);
+    invalid_box(&with(&[rate.clone(), rate]), b"srat", "once");
+    let later = with(&[full(b"srat", VERSION_1, &[&words(&[1])])]);
+    unsupported(Movie::read(&later), b"srat");
+    let short = with(&[full(b"srat", 0, &[&[0; 3]])]);
+    assert!(Movie::read(&short).is_err());
+}
+
+/// What a track shows at a time: the edit, the media time and the sample.
+type Shown = Option<(Option<usize>, u64, u32)>;
+
+fn shown(input: &[u8], time: u64, timescale: u32) -> Result<Shown> {
+    let movie = Movie::read(input)?;
+    let shown = movie.tracks[0].sample_at(time, timescale.try_into().unwrap())?;
+    Ok(shown.map(|shown| (shown.edit, shown.media_time, shown.sample.index)))
+}
+
+/// The movie counts 600 to the second and the media 30 000, so 50 of the media
+/// to one of the movie.
+#[test]
+fn media_without_edits_starts_with_the_movie() {
+    let input = video_with(|t| {
+        t.edts = Vec::new();
+        t.ctts = Vec::new();
+    });
+    // Samples start at 0, 1001 and 2002, and the last ends at 2502.
+    let expected: [(u64, u32, Shown); 11] = [
+        (0, 600, Some((None, 0, 0))),
+        // 20 and 21 of the movie are 1000 and 1050 of the media.
+        (20, 600, Some((None, 1000, 0))),
+        (21, 600, Some((None, 1050, 1))),
+        (40, 600, Some((None, 2000, 1))),
+        (41, 600, Some((None, 2050, 2))),
+        (50, 600, Some((None, 2500, 2))),
+        (51, 600, None),
+        // In units of the media, the first and last of a sample are exact.
+        (1000, 30_000, Some((None, 1000, 0))),
+        (1001, 30_000, Some((None, 1001, 1))),
+        (2502, 30_000, None),
+        (u64::MAX, u32::MAX, None),
+    ];
+    for (time, timescale, expected) in expected {
+        assert_eq!(
+            shown(&input, time, timescale).unwrap(),
+            expected,
+            "{time}/{timescale}"
+        );
+    }
+    // Rounded down: 1/29 of a second is 1034 and 14/29.
+    assert_eq!(shown(&input, 1, 29).unwrap(), Some((None, 1034, 1)));
+}
+
+/// An edit list that starts late, plays a part twice as long as a sample from
+/// its middle, holds one, and then plays another part.
+#[test]
+fn edits_move_repeat_and_hold_the_media() {
+    let edits: [&[u32]; 5] = [
+        &[12, u32::MAX, ONE],
+        &[30, 500, ONE],
+        &[0, 77, ONE],
+        &[6, 2100, 0],
+        &[10, 1, ONE],
+    ];
+    let input = video_with(|t| {
+        t.edts = bx(b"edts", &[&table(b"elst", &edits)]);
+        t.ctts = Vec::new();
+    });
+    // The edits start at 0, 12, 42, 42 and 48 of the movie, and end at 58. The
+    // third has no duration, so nothing is in it.
+    let expected: [(u64, u32, Shown); 13] = [
+        (0, 600, None),
+        (11, 600, None),
+        (12, 600, Some((Some(1), 500, 0))),
+        // 500 and 50 for each of ten.
+        (22, 600, Some((Some(1), 1000, 0))),
+        (23, 600, Some((Some(1), 1050, 1))),
+        (41, 600, Some((Some(1), 1950, 1))),
+        (42, 600, Some((Some(3), 2100, 2))),
+        (47, 600, Some((Some(3), 2100, 2))),
+        (48, 600, Some((Some(4), 1, 0))),
+        (57, 600, Some((Some(4), 451, 0))),
+        (58, 600, None),
+        // 11.98 of the movie is before the media starts, and 12.04 is 2 of the
+        // media after.
+        (599, 30_000, None),
+        (602, 30_000, Some((Some(1), 502, 0))),
+    ];
+    for (time, timescale, expected) in expected {
+        assert_eq!(
+            shown(&input, time, timescale).unwrap(),
+            expected,
+            "{time}/{timescale}"
+        );
+    }
+}
+
+/// Four samples of 7 that are decoded in one order and shown in another. Their
+/// decoding times are 0, 7, 14 and 21.
+fn reordered(offsets: &[&[u32]]) -> Vec<u8> {
+    video_with(|t| {
+        t.edts = Vec::new();
+        t.stts = table(b"stts", &[&[4, 7]]);
+        t.ctts = table(b"ctts", offsets);
+        t.sizes = stsz(&[1, 1, 1, 1]);
+        t.stsc = table(b"stsc", &[&[1, 4, 1]]);
+        t.chunks = table(b"stco", &[&[40]]);
+    })
+}
+
+#[test]
+fn samples_are_found_by_when_they_are_shown() {
+    // Shown at 21, 7, 14 and 28.
+    let input = reordered(&[&[1, 21], &[2, 0], &[1, 7]]);
+    let expected = [
+        (6, None),
+        (7, Some(1)),
+        (13, Some(1)),
+        (14, Some(2)),
+        (20, Some(2)),
+        (21, Some(0)),
+        (27, Some(0)),
+        (28, Some(3)),
+        (34, Some(3)),
+        (35, None),
+    ];
+    for (time, index) in expected {
+        let shown = shown(&input, time, 30_000).unwrap();
+        assert_eq!(shown, index.map(|index| (None, time, index)), "{time}");
+    }
+}
+
+#[test]
+fn a_time_that_can_be_read_in_two_ways_is_refused_by_name() {
+    // Shown at 0, 7, 19 and 26: nothing is shown from 14 to 18.
+    let gap = reordered(&[&[2, 0], &[2, 5]]);
+    assert_eq!(shown(&gap, 13, 30_000).unwrap(), Some((None, 13, 1)));
+    unsupported(shown(&gap, 14, 30_000), b"ctts");
+    unsupported(shown(&gap, 18, 30_000), b"ctts");
+    assert_eq!(shown(&gap, 19, 30_000).unwrap(), Some((None, 19, 2)));
+    assert_eq!(shown(&gap, 33, 30_000).unwrap(), None);
+
+    // Shown at 0, 12, 14 and 21: two are shown from 14 to 18.
+    let overlap = reordered(&[&[1, 0], &[1, 5], &[2, 0]]);
+    assert_eq!(shown(&overlap, 13, 30_000).unwrap(), Some((None, 13, 1)));
+    unsupported(shown(&overlap, 14, 30_000), b"ctts");
+    unsupported(shown(&overlap, 18, 30_000), b"ctts");
+    assert_eq!(shown(&overlap, 19, 30_000).unwrap(), Some((None, 19, 2)));
+
+    // The last sample starts at 2002, and lasts for a time that is not stated.
+    let no_end = video_with(|t| {
+        t.edts = Vec::new();
+        t.ctts = Vec::new();
+        t.stts = table(b"stts", &[&[2, 1001], &[1, 0]]);
+    });
+    assert_eq!(shown(&no_end, 2001, 30_000).unwrap(), Some((None, 2001, 1)));
+    assert_eq!(shown(&no_end, 2002, 30_000).unwrap(), Some((None, 2002, 2)));
+    unsupported(shown(&no_end, 2003, 30_000), b"stts");
+
+    // The last edit starts at 10 of the movie, and likewise.
+    let no_end = video_with(|t| {
+        t.edts = bx(
+            b"edts",
+            &[&table(b"elst", &[&[10, u32::MAX, ONE], &[0, 0, ONE]])],
+        );
+    });
+    assert_eq!(shown(&no_end, 9, 600).unwrap(), None);
+    unsupported(shown(&no_end, 10, 600), b"elst");
+}
+
+/// Times and durations of all 64 bits, for which no sum is too large.
+#[test]
+fn the_latest_times_are_mapped_without_a_wrap() {
+    let longest = |media_time: u64| {
+        video_with(|t| {
+            let [first, second] = [(u64::MAX - 1).to_be_bytes(), media_time.to_be_bytes()];
+            let edits = [&words(&[1])[..], &first, &second, &words(&[ONE])].concat();
+            t.edts = bx(b"edts", &[&full(b"elst", VERSION_1, &[&edits])]);
+        })
+    };
+    let last = i64::MAX as u64;
+    assert_eq!(shown(&longest(last), u64::MAX, 600).unwrap(), None);
+    assert_eq!(shown(&longest(last), u64::MAX, u32::MAX).unwrap(), None);
+    assert_eq!(
+        shown(&longest(1001), 0, 600).unwrap(),
+        Some((Some(0), 1001, 1))
+    );
+}
+
+#[test]
+fn a_track_that_is_not_read_has_no_sample_at_a_time() {
+    let mut other = video();
+    other.tkhd = tkhd(9);
+    other.stsd = stsd(&[bx(b"avc1", &[&video_fields()])]);
+    let input = file(&[video(), other]);
+    let movie = Movie::read(&input).unwrap();
+    let second = 600.try_into().unwrap();
+    unsupported(movie.tracks[1].sample_at(0, second), b"avc1");
 }

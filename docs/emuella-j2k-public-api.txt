@@ -1143,6 +1143,412 @@ impl core::marker::Sync for emuella_j2k::MetadataRecord
 impl core::marker::Unpin for emuella_j2k::MetadataRecord
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::MetadataRecord
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::MetadataRecord
+#[non_exhaustive] pub enum emuella_j2k::Mj2AudioDescription
+emuella_j2k::Mj2AudioDescription::OffsetBinary
+pub emuella_j2k::Mj2AudioDescription::OffsetBinary::0: emuella_j2k::Mj2PcmDescription
+emuella_j2k::Mj2AudioDescription::TwosComplement
+pub emuella_j2k::Mj2AudioDescription::TwosComplement::0: emuella_j2k::Mj2PcmDescription
+emuella_j2k::Mj2AudioDescription::Other
+pub emuella_j2k::Mj2AudioDescription::Other::0: [u8; 4]
+impl core::clone::Clone for emuella_j2k::Mj2AudioDescription
+impl core::cmp::Eq for emuella_j2k::Mj2AudioDescription
+impl core::cmp::PartialEq for emuella_j2k::Mj2AudioDescription
+impl core::fmt::Debug for emuella_j2k::Mj2AudioDescription
+impl core::marker::Copy for emuella_j2k::Mj2AudioDescription
+impl core::marker::Send for emuella_j2k::Mj2AudioDescription
+impl core::marker::Sync for emuella_j2k::Mj2AudioDescription
+impl core::marker::Unpin for emuella_j2k::Mj2AudioDescription
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2AudioDescription
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2AudioDescription
+#[non_exhaustive] pub struct emuella_j2k::Mj2CleanAperture
+pub emuella_j2k::Mj2CleanAperture::width: [u32; 2]
+pub emuella_j2k::Mj2CleanAperture::height: [u32; 2]
+pub emuella_j2k::Mj2CleanAperture::horizontal_offset: (i32, u32)
+pub emuella_j2k::Mj2CleanAperture::vertical_offset: (i32, u32)
+impl core::clone::Clone for emuella_j2k::Mj2CleanAperture
+impl core::cmp::Eq for emuella_j2k::Mj2CleanAperture
+impl core::cmp::PartialEq for emuella_j2k::Mj2CleanAperture
+impl core::fmt::Debug for emuella_j2k::Mj2CleanAperture
+impl core::marker::Copy for emuella_j2k::Mj2CleanAperture
+impl core::marker::Send for emuella_j2k::Mj2CleanAperture
+impl core::marker::Sync for emuella_j2k::Mj2CleanAperture
+impl core::marker::Unpin for emuella_j2k::Mj2CleanAperture
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2CleanAperture
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2CleanAperture
+#[non_exhaustive] pub struct emuella_j2k::Mj2Codestream<'a>
+pub emuella_j2k::Mj2Codestream::prefix: &'a [u8]
+pub emuella_j2k::Mj2Codestream::body: &'a [u8]
+impl<'a> core::clone::Clone for emuella_j2k::Mj2Codestream<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::Mj2Codestream<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::Mj2Codestream<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::Mj2Codestream<'a>
+impl<'a> core::marker::Copy for emuella_j2k::Mj2Codestream<'a>
+impl<'a> core::marker::Send for emuella_j2k::Mj2Codestream<'a>
+impl<'a> core::marker::Sync for emuella_j2k::Mj2Codestream<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::Mj2Codestream<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Codestream<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Codestream<'a>
+#[non_exhaustive] pub struct emuella_j2k::Mj2Edit
+pub emuella_j2k::Mj2Edit::duration: u64
+pub emuella_j2k::Mj2Edit::content: emuella_j2k::Mj2EditContent
+impl core::clone::Clone for emuella_j2k::Mj2Edit
+impl core::cmp::Eq for emuella_j2k::Mj2Edit
+impl core::cmp::PartialEq for emuella_j2k::Mj2Edit
+impl core::fmt::Debug for emuella_j2k::Mj2Edit
+impl core::marker::Copy for emuella_j2k::Mj2Edit
+impl core::marker::Send for emuella_j2k::Mj2Edit
+impl core::marker::Sync for emuella_j2k::Mj2Edit
+impl core::marker::Unpin for emuella_j2k::Mj2Edit
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Edit
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Edit
+#[non_exhaustive] pub enum emuella_j2k::Mj2EditContent
+emuella_j2k::Mj2EditContent::Empty
+emuella_j2k::Mj2EditContent::Media
+pub emuella_j2k::Mj2EditContent::Media::0: u64
+emuella_j2k::Mj2EditContent::Dwell
+pub emuella_j2k::Mj2EditContent::Dwell::0: u64
+impl core::clone::Clone for emuella_j2k::Mj2EditContent
+impl core::cmp::Eq for emuella_j2k::Mj2EditContent
+impl core::cmp::PartialEq for emuella_j2k::Mj2EditContent
+impl core::fmt::Debug for emuella_j2k::Mj2EditContent
+impl core::marker::Copy for emuella_j2k::Mj2EditContent
+impl core::marker::Send for emuella_j2k::Mj2EditContent
+impl core::marker::Sync for emuella_j2k::Mj2EditContent
+impl core::marker::Unpin for emuella_j2k::Mj2EditContent
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2EditContent
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2EditContent
+#[non_exhaustive] pub enum emuella_j2k::Mj2FieldCoding
+emuella_j2k::Mj2FieldCoding::Whole
+emuella_j2k::Mj2FieldCoding::TwoFields
+pub emuella_j2k::Mj2FieldCoding::TwoFields::0: emuella_j2k::Mj2FieldOrder
+impl core::clone::Clone for emuella_j2k::Mj2FieldCoding
+impl core::cmp::Eq for emuella_j2k::Mj2FieldCoding
+impl core::cmp::PartialEq for emuella_j2k::Mj2FieldCoding
+impl core::fmt::Debug for emuella_j2k::Mj2FieldCoding
+impl core::marker::Copy for emuella_j2k::Mj2FieldCoding
+impl core::marker::Send for emuella_j2k::Mj2FieldCoding
+impl core::marker::Sync for emuella_j2k::Mj2FieldCoding
+impl core::marker::Unpin for emuella_j2k::Mj2FieldCoding
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2FieldCoding
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2FieldCoding
+#[non_exhaustive] pub enum emuella_j2k::Mj2FieldOrder
+emuella_j2k::Mj2FieldOrder::Unknown
+emuella_j2k::Mj2FieldOrder::TopFirst
+emuella_j2k::Mj2FieldOrder::BottomFirst
+impl core::clone::Clone for emuella_j2k::Mj2FieldOrder
+impl core::cmp::Eq for emuella_j2k::Mj2FieldOrder
+impl core::cmp::PartialEq for emuella_j2k::Mj2FieldOrder
+impl core::fmt::Debug for emuella_j2k::Mj2FieldOrder
+impl core::marker::Copy for emuella_j2k::Mj2FieldOrder
+impl core::marker::Send for emuella_j2k::Mj2FieldOrder
+impl core::marker::Sync for emuella_j2k::Mj2FieldOrder
+impl core::marker::Unpin for emuella_j2k::Mj2FieldOrder
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2FieldOrder
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2FieldOrder
+#[non_exhaustive] pub struct emuella_j2k::Mj2Frame<'t, 'a>
+pub emuella_j2k::Mj2Frame::sample: emuella_j2k::Mj2Sample<'a>
+pub emuella_j2k::Mj2Frame::first: emuella_j2k::Mj2Codestream<'a>
+pub emuella_j2k::Mj2Frame::second: core::option::Option<emuella_j2k::Mj2Codestream<'a>>
+emuella_j2k::Mj2Frame: private fields
+impl<'t, 'a> core::clone::Clone for emuella_j2k::Mj2Frame<'t, 'a>
+impl<'t, 'a> core::fmt::Debug for emuella_j2k::Mj2Frame<'t, 'a>
+impl<'t, 'a> core::marker::Copy for emuella_j2k::Mj2Frame<'t, 'a>
+impl<'t, 'a> core::marker::Send for emuella_j2k::Mj2Frame<'t, 'a>
+impl<'t, 'a> core::marker::Sync for emuella_j2k::Mj2Frame<'t, 'a>
+impl<'t, 'a> core::marker::Unpin for emuella_j2k::Mj2Frame<'t, 'a>
+impl<'t, 'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Frame<'t, 'a>
+impl<'t, 'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Frame<'t, 'a>
+impl<'t, 'a> pub fn emuella_j2k::Mj2Frame<'t, 'a>::decode(&self, picture: emuella_j2k::Mj2Picture, options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
+impl<'t, 'a> pub fn emuella_j2k::Mj2Frame<'t, 'a>::decode_partial(&self, picture: emuella_j2k::Mj2Picture, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
+impl<'t, 'a> pub fn emuella_j2k::Mj2Frame<'t, 'a>::decode_rendered_partial(&self, picture: emuella_j2k::Mj2Picture, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
+#[non_exhaustive] pub struct emuella_j2k::Mj2FrameDescription<'a>
+pub emuella_j2k::Mj2FrameDescription::width: u32
+pub emuella_j2k::Mj2FrameDescription::height: u32
+pub emuella_j2k::Mj2FrameDescription::components: u16
+pub emuella_j2k::Mj2FrameDescription::horizontal_resolution: u32
+pub emuella_j2k::Mj2FrameDescription::vertical_resolution: u32
+pub emuella_j2k::Mj2FrameDescription::depth: u16
+pub emuella_j2k::Mj2FrameDescription::jp2_header: &'a [u8]
+pub emuella_j2k::Mj2FrameDescription::fields: emuella_j2k::Mj2FieldCoding
+pub emuella_j2k::Mj2FrameDescription::original_format: core::option::Option<emuella_j2k::Mj2OriginalFormat>
+pub emuella_j2k::Mj2FrameDescription::profiles: core::option::Option<&'a [[u8; 4]]>
+pub emuella_j2k::Mj2FrameDescription::prefix: &'a [u8]
+pub emuella_j2k::Mj2FrameDescription::subsampling: core::option::Option<emuella_j2k::Mj2Subsampling>
+pub emuella_j2k::Mj2FrameDescription::pixel_aspect_ratio: core::option::Option<emuella_j2k::Mj2PixelAspectRatio>
+pub emuella_j2k::Mj2FrameDescription::clean_aperture: core::option::Option<emuella_j2k::Mj2CleanAperture>
+impl<'a> core::clone::Clone for emuella_j2k::Mj2FrameDescription<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::Mj2FrameDescription<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::Mj2FrameDescription<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::Mj2FrameDescription<'a>
+impl<'a> core::marker::Send for emuella_j2k::Mj2FrameDescription<'a>
+impl<'a> core::marker::Sync for emuella_j2k::Mj2FrameDescription<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::Mj2FrameDescription<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2FrameDescription<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2FrameDescription<'a>
+pub struct emuella_j2k::Mj2Frames<'t, 'a>
+emuella_j2k::Mj2Frames: private fields
+impl<'t, 'a> core::clone::Clone for emuella_j2k::Mj2Frames<'t, 'a>
+impl<'t, 'a> core::fmt::Debug for emuella_j2k::Mj2Frames<'t, 'a>
+impl<'t, 'a> core::iter::traits::iterator::Iterator for emuella_j2k::Mj2Frames<'t, 'a>
+impl<'t, 'a> core::iter::traits::iterator::Iterator for emuella_j2k::Mj2Frames<'t, 'a> { type Item = core::result::Result<emuella_j2k::Mj2Frame<'t, 'a>, emuella_j2k::J2kError> }
+impl<'t, 'a> core::marker::Send for emuella_j2k::Mj2Frames<'t, 'a>
+impl<'t, 'a> core::marker::Sync for emuella_j2k::Mj2Frames<'t, 'a>
+impl<'t, 'a> core::marker::Unpin for emuella_j2k::Mj2Frames<'t, 'a>
+impl<'t, 'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Frames<'t, 'a>
+impl<'t, 'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Frames<'t, 'a>
+#[non_exhaustive] pub enum emuella_j2k::Mj2GraphicsMode
+emuella_j2k::Mj2GraphicsMode::Copy
+emuella_j2k::Mj2GraphicsMode::Transparent
+emuella_j2k::Mj2GraphicsMode::Alpha
+emuella_j2k::Mj2GraphicsMode::PremultipliedBlackAlpha
+emuella_j2k::Mj2GraphicsMode::ComponentAlpha
+emuella_j2k::Mj2GraphicsMode::Other
+pub emuella_j2k::Mj2GraphicsMode::Other::0: u16
+impl core::clone::Clone for emuella_j2k::Mj2GraphicsMode
+impl core::cmp::Eq for emuella_j2k::Mj2GraphicsMode
+impl core::cmp::PartialEq for emuella_j2k::Mj2GraphicsMode
+impl core::fmt::Debug for emuella_j2k::Mj2GraphicsMode
+impl core::marker::Copy for emuella_j2k::Mj2GraphicsMode
+impl core::marker::Send for emuella_j2k::Mj2GraphicsMode
+impl core::marker::Sync for emuella_j2k::Mj2GraphicsMode
+impl core::marker::Unpin for emuella_j2k::Mj2GraphicsMode
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2GraphicsMode
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2GraphicsMode
+#[non_exhaustive] pub struct emuella_j2k::Mj2Matrix
+pub emuella_j2k::Mj2Matrix::a: i32
+pub emuella_j2k::Mj2Matrix::b: i32
+pub emuella_j2k::Mj2Matrix::c: i32
+pub emuella_j2k::Mj2Matrix::d: i32
+pub emuella_j2k::Mj2Matrix::tx: i32
+pub emuella_j2k::Mj2Matrix::ty: i32
+impl core::clone::Clone for emuella_j2k::Mj2Matrix
+impl core::cmp::Eq for emuella_j2k::Mj2Matrix
+impl core::cmp::PartialEq for emuella_j2k::Mj2Matrix
+impl core::fmt::Debug for emuella_j2k::Mj2Matrix
+impl core::marker::Copy for emuella_j2k::Mj2Matrix
+impl core::marker::Send for emuella_j2k::Mj2Matrix
+impl core::marker::Sync for emuella_j2k::Mj2Matrix
+impl core::marker::Unpin for emuella_j2k::Mj2Matrix
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Matrix
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Matrix
+#[non_exhaustive] pub enum emuella_j2k::Mj2Media<'a>
+#[non_exhaustive] emuella_j2k::Mj2Media::Video
+pub emuella_j2k::Mj2Media::Video::graphics_mode: emuella_j2k::Mj2GraphicsMode
+pub emuella_j2k::Mj2Media::Video::opcolor: [u16; 3]
+pub emuella_j2k::Mj2Media::Video::descriptions: alloc::vec::Vec<emuella_j2k::Mj2VideoDescription<'a>>
+#[non_exhaustive] emuella_j2k::Mj2Media::Audio
+pub emuella_j2k::Mj2Media::Audio::balance: i16
+pub emuella_j2k::Mj2Media::Audio::descriptions: alloc::vec::Vec<emuella_j2k::Mj2AudioDescription>
+#[non_exhaustive] emuella_j2k::Mj2Media::Other
+pub emuella_j2k::Mj2Media::Other::formats: alloc::vec::Vec<[u8; 4]>
+impl<'a> core::clone::Clone for emuella_j2k::Mj2Media<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::Mj2Media<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::Mj2Media<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::Mj2Media<'a>
+impl<'a> core::marker::Send for emuella_j2k::Mj2Media<'a>
+impl<'a> core::marker::Sync for emuella_j2k::Mj2Media<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::Mj2Media<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Media<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Media<'a>
+#[non_exhaustive] pub struct emuella_j2k::Mj2Movie<'a>
+pub emuella_j2k::Mj2Movie::compatible_brands: alloc::vec::Vec<[u8; 4]>
+pub emuella_j2k::Mj2Movie::timescale: u32
+pub emuella_j2k::Mj2Movie::duration: core::option::Option<u64>
+pub emuella_j2k::Mj2Movie::creation_time: u64
+pub emuella_j2k::Mj2Movie::modification_time: u64
+pub emuella_j2k::Mj2Movie::rate: i32
+pub emuella_j2k::Mj2Movie::volume: i16
+pub emuella_j2k::Mj2Movie::matrix: emuella_j2k::Mj2Matrix
+pub emuella_j2k::Mj2Movie::tracks: alloc::vec::Vec<emuella_j2k::Mj2Track<'a>>
+impl<'a> core::clone::Clone for emuella_j2k::Mj2Movie<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::Mj2Movie<'a>
+impl<'a> core::marker::Send for emuella_j2k::Mj2Movie<'a>
+impl<'a> core::marker::Sync for emuella_j2k::Mj2Movie<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::Mj2Movie<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Movie<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Movie<'a>
+impl<'a> pub fn emuella_j2k::Mj2Movie<'a>::read(input: &'a [u8]) -> emuella_j2k::Result<Self>
+impl<'a> pub fn emuella_j2k::Mj2Movie<'a>::track(&self, id: u32) -> core::option::Option<&emuella_j2k::Mj2Track<'a>>
+#[non_exhaustive] pub enum emuella_j2k::Mj2OriginalFieldOrder
+emuella_j2k::Mj2OriginalFieldOrder::Unknown
+emuella_j2k::Mj2OriginalFieldOrder::TopEarlier
+emuella_j2k::Mj2OriginalFieldOrder::TopLater
+impl core::clone::Clone for emuella_j2k::Mj2OriginalFieldOrder
+impl core::cmp::Eq for emuella_j2k::Mj2OriginalFieldOrder
+impl core::cmp::PartialEq for emuella_j2k::Mj2OriginalFieldOrder
+impl core::fmt::Debug for emuella_j2k::Mj2OriginalFieldOrder
+impl core::marker::Copy for emuella_j2k::Mj2OriginalFieldOrder
+impl core::marker::Send for emuella_j2k::Mj2OriginalFieldOrder
+impl core::marker::Sync for emuella_j2k::Mj2OriginalFieldOrder
+impl core::marker::Unpin for emuella_j2k::Mj2OriginalFieldOrder
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2OriginalFieldOrder
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2OriginalFieldOrder
+#[non_exhaustive] pub enum emuella_j2k::Mj2OriginalFormat
+emuella_j2k::Mj2OriginalFormat::Whole
+emuella_j2k::Mj2OriginalFormat::TwoFields
+pub emuella_j2k::Mj2OriginalFormat::TwoFields::0: emuella_j2k::Mj2OriginalFieldOrder
+impl core::clone::Clone for emuella_j2k::Mj2OriginalFormat
+impl core::cmp::Eq for emuella_j2k::Mj2OriginalFormat
+impl core::cmp::PartialEq for emuella_j2k::Mj2OriginalFormat
+impl core::fmt::Debug for emuella_j2k::Mj2OriginalFormat
+impl core::marker::Copy for emuella_j2k::Mj2OriginalFormat
+impl core::marker::Send for emuella_j2k::Mj2OriginalFormat
+impl core::marker::Sync for emuella_j2k::Mj2OriginalFormat
+impl core::marker::Unpin for emuella_j2k::Mj2OriginalFormat
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2OriginalFormat
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2OriginalFormat
+#[non_exhaustive] pub struct emuella_j2k::Mj2PcmDescription
+pub emuella_j2k::Mj2PcmDescription::channels: u16
+pub emuella_j2k::Mj2PcmDescription::bits_per_sample: u16
+pub emuella_j2k::Mj2PcmDescription::sample_rate: u32
+pub emuella_j2k::Mj2PcmDescription::sampling_rate: core::option::Option<u32>
+impl core::clone::Clone for emuella_j2k::Mj2PcmDescription
+impl core::cmp::Eq for emuella_j2k::Mj2PcmDescription
+impl core::cmp::PartialEq for emuella_j2k::Mj2PcmDescription
+impl core::fmt::Debug for emuella_j2k::Mj2PcmDescription
+impl core::marker::Copy for emuella_j2k::Mj2PcmDescription
+impl core::marker::Send for emuella_j2k::Mj2PcmDescription
+impl core::marker::Sync for emuella_j2k::Mj2PcmDescription
+impl core::marker::Unpin for emuella_j2k::Mj2PcmDescription
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2PcmDescription
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2PcmDescription
+#[non_exhaustive] pub enum emuella_j2k::Mj2Picture
+emuella_j2k::Mj2Picture::Frame
+emuella_j2k::Mj2Picture::FirstField
+emuella_j2k::Mj2Picture::SecondField
+emuella_j2k::Mj2Picture::TopField
+emuella_j2k::Mj2Picture::BottomField
+impl core::clone::Clone for emuella_j2k::Mj2Picture
+impl core::cmp::Eq for emuella_j2k::Mj2Picture
+impl core::cmp::PartialEq for emuella_j2k::Mj2Picture
+impl core::fmt::Debug for emuella_j2k::Mj2Picture
+impl core::marker::Copy for emuella_j2k::Mj2Picture
+impl core::marker::Send for emuella_j2k::Mj2Picture
+impl core::marker::Sync for emuella_j2k::Mj2Picture
+impl core::marker::Unpin for emuella_j2k::Mj2Picture
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Picture
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Picture
+#[non_exhaustive] pub struct emuella_j2k::Mj2PixelAspectRatio
+pub emuella_j2k::Mj2PixelAspectRatio::horizontal_spacing: u32
+pub emuella_j2k::Mj2PixelAspectRatio::vertical_spacing: u32
+impl core::clone::Clone for emuella_j2k::Mj2PixelAspectRatio
+impl core::cmp::Eq for emuella_j2k::Mj2PixelAspectRatio
+impl core::cmp::PartialEq for emuella_j2k::Mj2PixelAspectRatio
+impl core::fmt::Debug for emuella_j2k::Mj2PixelAspectRatio
+impl core::marker::Copy for emuella_j2k::Mj2PixelAspectRatio
+impl core::marker::Send for emuella_j2k::Mj2PixelAspectRatio
+impl core::marker::Sync for emuella_j2k::Mj2PixelAspectRatio
+impl core::marker::Unpin for emuella_j2k::Mj2PixelAspectRatio
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2PixelAspectRatio
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2PixelAspectRatio
+#[non_exhaustive] pub struct emuella_j2k::Mj2Presented<'a>
+pub emuella_j2k::Mj2Presented::edit: core::option::Option<usize>
+pub emuella_j2k::Mj2Presented::media_time: u64
+pub emuella_j2k::Mj2Presented::sample: emuella_j2k::Mj2Sample<'a>
+impl<'a> core::clone::Clone for emuella_j2k::Mj2Presented<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::Mj2Presented<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::Mj2Presented<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::Mj2Presented<'a>
+impl<'a> core::marker::Copy for emuella_j2k::Mj2Presented<'a>
+impl<'a> core::marker::Send for emuella_j2k::Mj2Presented<'a>
+impl<'a> core::marker::Sync for emuella_j2k::Mj2Presented<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::Mj2Presented<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Presented<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Presented<'a>
+#[non_exhaustive] pub struct emuella_j2k::Mj2Sample<'a>
+pub emuella_j2k::Mj2Sample::index: u32
+pub emuella_j2k::Mj2Sample::offset: u64
+pub emuella_j2k::Mj2Sample::data: &'a [u8]
+pub emuella_j2k::Mj2Sample::description: usize
+pub emuella_j2k::Mj2Sample::decode_time: u64
+pub emuella_j2k::Mj2Sample::duration: u32
+pub emuella_j2k::Mj2Sample::composition_time: u64
+impl<'a> core::clone::Clone for emuella_j2k::Mj2Sample<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::Mj2Sample<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::Mj2Sample<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::Mj2Sample<'a>
+impl<'a> core::marker::Copy for emuella_j2k::Mj2Sample<'a>
+impl<'a> core::marker::Send for emuella_j2k::Mj2Sample<'a>
+impl<'a> core::marker::Sync for emuella_j2k::Mj2Sample<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::Mj2Sample<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Sample<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Sample<'a>
+pub struct emuella_j2k::Mj2Samples<'a>
+emuella_j2k::Mj2Samples: private fields
+impl<'a> core::clone::Clone for emuella_j2k::Mj2Samples<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::Mj2Samples<'a>
+impl<'a> core::iter::traits::iterator::Iterator for emuella_j2k::Mj2Samples<'a>
+impl<'a> core::iter::traits::iterator::Iterator for emuella_j2k::Mj2Samples<'a> { type Item = emuella_j2k::Mj2Sample<'a> }
+impl<'a> core::marker::Send for emuella_j2k::Mj2Samples<'a>
+impl<'a> core::marker::Sync for emuella_j2k::Mj2Samples<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::Mj2Samples<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Samples<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Samples<'a>
+#[non_exhaustive] pub struct emuella_j2k::Mj2Subsampling
+pub emuella_j2k::Mj2Subsampling::horizontal: u8
+pub emuella_j2k::Mj2Subsampling::vertical: u8
+pub emuella_j2k::Mj2Subsampling::horizontal_offset: u8
+pub emuella_j2k::Mj2Subsampling::vertical_offset: u8
+impl core::clone::Clone for emuella_j2k::Mj2Subsampling
+impl core::cmp::Eq for emuella_j2k::Mj2Subsampling
+impl core::cmp::PartialEq for emuella_j2k::Mj2Subsampling
+impl core::fmt::Debug for emuella_j2k::Mj2Subsampling
+impl core::marker::Copy for emuella_j2k::Mj2Subsampling
+impl core::marker::Send for emuella_j2k::Mj2Subsampling
+impl core::marker::Sync for emuella_j2k::Mj2Subsampling
+impl core::marker::Unpin for emuella_j2k::Mj2Subsampling
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Subsampling
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Subsampling
+#[non_exhaustive] pub struct emuella_j2k::Mj2Track<'a>
+pub emuella_j2k::Mj2Track::id: u32
+pub emuella_j2k::Mj2Track::enabled: bool
+pub emuella_j2k::Mj2Track::in_movie: bool
+pub emuella_j2k::Mj2Track::in_preview: bool
+pub emuella_j2k::Mj2Track::size_is_aspect_ratio: bool
+pub emuella_j2k::Mj2Track::creation_time: u64
+pub emuella_j2k::Mj2Track::modification_time: u64
+pub emuella_j2k::Mj2Track::duration: core::option::Option<u64>
+pub emuella_j2k::Mj2Track::layer: i16
+pub emuella_j2k::Mj2Track::alternate_group: i16
+pub emuella_j2k::Mj2Track::volume: i16
+pub emuella_j2k::Mj2Track::matrix: emuella_j2k::Mj2Matrix
+pub emuella_j2k::Mj2Track::width: u32
+pub emuella_j2k::Mj2Track::height: u32
+pub emuella_j2k::Mj2Track::edits: alloc::vec::Vec<emuella_j2k::Mj2Edit>
+pub emuella_j2k::Mj2Track::timescale: u32
+pub emuella_j2k::Mj2Track::media_duration: core::option::Option<u64>
+pub emuella_j2k::Mj2Track::language: [u8; 3]
+pub emuella_j2k::Mj2Track::handler: [u8; 4]
+pub emuella_j2k::Mj2Track::media: emuella_j2k::Mj2Media<'a>
+emuella_j2k::Mj2Track: private fields
+impl<'a> core::clone::Clone for emuella_j2k::Mj2Track<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::Mj2Track<'a>
+impl<'a> core::marker::Send for emuella_j2k::Mj2Track<'a>
+impl<'a> core::marker::Sync for emuella_j2k::Mj2Track<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::Mj2Track<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Track<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Track<'a>
+impl<'a> pub fn emuella_j2k::Mj2Track<'a>::frame(&self, index: u32) -> emuella_j2k::Result<core::option::Option<emuella_j2k::Mj2Frame<'_, 'a>>>
+impl<'a> pub fn emuella_j2k::Mj2Track<'a>::frames_from(&self, index: u32) -> emuella_j2k::Result<emuella_j2k::Mj2Frames<'_, 'a>>
+impl<'a> pub fn emuella_j2k::Mj2Track<'a>::sample(&self, index: u32) -> emuella_j2k::Result<core::option::Option<emuella_j2k::Mj2Sample<'a>>>
+impl<'a> pub fn emuella_j2k::Mj2Track<'a>::sample_at(&self, time: u64, timescale: u32) -> emuella_j2k::Result<core::option::Option<emuella_j2k::Mj2Presented<'a>>>
+impl<'a> pub fn emuella_j2k::Mj2Track<'a>::sample_count(&self) -> core::option::Option<u32>
+impl<'a> pub fn emuella_j2k::Mj2Track<'a>::sample_duration(&self) -> core::option::Option<u64>
+impl<'a> pub fn emuella_j2k::Mj2Track<'a>::samples_from(&self, index: u32) -> emuella_j2k::Result<emuella_j2k::Mj2Samples<'a>>
+#[non_exhaustive] pub enum emuella_j2k::Mj2VideoDescription<'a>
+emuella_j2k::Mj2VideoDescription::MotionJpeg2000
+pub emuella_j2k::Mj2VideoDescription::MotionJpeg2000::0: alloc::boxed::Box<emuella_j2k::Mj2FrameDescription<'a>>
+emuella_j2k::Mj2VideoDescription::Other
+pub emuella_j2k::Mj2VideoDescription::Other::0: [u8; 4]
+impl<'a> core::clone::Clone for emuella_j2k::Mj2VideoDescription<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::Mj2VideoDescription<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::Mj2VideoDescription<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::Mj2VideoDescription<'a>
+impl<'a> core::marker::Send for emuella_j2k::Mj2VideoDescription<'a>
+impl<'a> core::marker::Sync for emuella_j2k::Mj2VideoDescription<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::Mj2VideoDescription<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2VideoDescription<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2VideoDescription<'a>
 #[non_exhaustive] pub enum emuella_j2k::OutputFormat
 emuella_j2k::OutputFormat::Jp2
 emuella_j2k::OutputFormat::J2kCodestream

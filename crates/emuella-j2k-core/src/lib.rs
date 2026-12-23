@@ -33,6 +33,7 @@ mod general_presentation;
 mod ht_high_component;
 mod icc;
 mod jp2_presentation;
+mod mj2;
 mod native_planes;
 mod part1_component_zero;
 mod part2_decode;
@@ -59,6 +60,13 @@ pub use general_encode::{
     encode_general_with, general_encode_components, general_encode_requirements,
 };
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
+pub use mj2::{
+    Mj2AudioDescription, Mj2CleanAperture, Mj2Codestream, Mj2Edit, Mj2EditContent, Mj2FieldCoding,
+    Mj2FieldOrder, Mj2Frame, Mj2FrameDescription, Mj2Frames, Mj2GraphicsMode, Mj2Matrix, Mj2Media,
+    Mj2Movie, Mj2OriginalFieldOrder, Mj2OriginalFormat, Mj2PcmDescription, Mj2Picture,
+    Mj2PixelAspectRatio, Mj2Presented, Mj2Sample, Mj2Samples, Mj2Subsampling, Mj2Track,
+    Mj2VideoDescription,
+};
 
 #[cfg(test)]
 mod htj2k_encode_tests {
