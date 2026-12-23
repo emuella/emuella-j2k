@@ -78,9 +78,17 @@ impl<'a> Colour<'a> {
             JpxColorMethod::Vendor { .. } => Err(refused(
                 "a colour specification of the vendor method has no meaning that the file states",
             )),
-            JpxColorMethod::Parameterized { .. } => Err(refused(
-                "a parameterised colourspace, of Rec. ITU-T H.273, is not implemented",
-            )),
+            JpxColorMethod::Parameterized {
+                primaries,
+                transfer,
+                matrix,
+                full_range,
+            } => Err(refused(format!(
+                "the parameterised colourspace of ColourPrimaries {primaries}, \
+                 TransferCharacteristics {transfer}, MatrixCoefficients {matrix} and \
+                 VideoFullRangeFlag {} is not implemented: it is defined by Rec. ITU-T H.273",
+                u8::from(*full_range)
+            ))),
             _ => Err(refused("a colour specification method is not known")),
         }
     }

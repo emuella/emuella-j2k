@@ -1241,6 +1241,18 @@ impl<'a> core::marker::Sync for emuella_j2k::JpxColorSpecification<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::JpxColorSpecification<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxColorSpecification<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxColorSpecification<'a>
+#[non_exhaustive] pub struct emuella_j2k::JpxCompositingGroup<'a>
+pub emuella_j2k::JpxCompositingGroup::layer_headers: core::ops::range::Range<usize>
+pub emuella_j2k::JpxCompositingGroup::instruction_sets: alloc::vec::Vec<emuella_j2k::JpxInstructionSet<'a>>
+impl<'a> core::clone::Clone for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::marker::Send for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::marker::Sync for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxCompositingGroup<'a>
 #[non_exhaustive] pub struct emuella_j2k::JpxComposition<'a>
 pub emuella_j2k::JpxComposition::width: u32
 pub emuella_j2k::JpxComposition::height: u32
@@ -1314,6 +1326,7 @@ pub emuella_j2k::JpxFile::layers: usize
 pub emuella_j2k::JpxFile::has_composition: bool
 pub emuella_j2k::JpxFile::composition: core::option::Option<emuella_j2k::JpxComposition<'a>>
 pub emuella_j2k::JpxFile::layer_extensions: usize
+pub emuella_j2k::JpxFile::extensions: alloc::vec::Vec<emuella_j2k::JpxLayerExtension<'a>>
 pub emuella_j2k::JpxFile::data_references: alloc::vec::Vec<&'a str>
 pub emuella_j2k::JpxFile::metadata: alloc::vec::Vec<emuella_j2k::JpxMetadataBox<'a>>
 emuella_j2k::JpxFile: private fields
@@ -1329,11 +1342,14 @@ impl<'a> pub fn emuella_j2k::JpxFile<'a>::color_specifications(&self, index: usi
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::component_format(&self, index: usize, component: u16) -> core::option::Option<emuella_j2k::JpxSampleFormat>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::component_mapping(&self, index: usize) -> core::option::Option<&[emuella_j2k::JpxChannelSource]>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::departures(&self) -> &[emuella_j2k::JpxDeparture]
+impl<'a> pub fn emuella_j2k::JpxFile<'a>::entities(&self, index: usize, repetition: u32) -> core::option::Option<alloc::vec::Vec<emuella_j2k::JpxEntity>>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::image_header(&self, index: usize) -> core::option::Option<&emuella_j2k::JpxImageHeader>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::layer_codestreams(&self, index: usize) -> alloc::vec::Vec<usize>
+impl<'a> pub fn emuella_j2k::JpxFile<'a>::layer_count(&self) -> usize
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::opacity(&self, index: usize) -> core::option::Option<&emuella_j2k::JpxOpacity<'a>>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::palette(&self, index: usize) -> core::option::Option<&emuella_j2k::JpxPalette<'a>>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::pixel_formats(&self, index: usize) -> core::option::Option<&[emuella_j2k::JpxPixelFormat]>
+impl<'a> pub fn emuella_j2k::JpxFile<'a>::presentation_threads(&self) -> usize
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::registration(&self, index: usize) -> core::option::Option<&emuella_j2k::JpxRegistration>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::resolution(&self, index: usize) -> core::option::Option<&emuella_j2k::JpxResolution>
 #[non_exhaustive] pub struct emuella_j2k::JpxFragment
@@ -1353,6 +1369,7 @@ impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxFragment
 #[non_exhaustive] pub struct emuella_j2k::JpxFrame
 pub emuella_j2k::JpxFrame::image: emuella_j2k::Image
 pub emuella_j2k::JpxFrame::duration: core::option::Option<u64>
+pub emuella_j2k::JpxFrame::start: core::option::Option<u64>
 impl core::clone::Clone for emuella_j2k::JpxFrame
 impl core::cmp::Eq for emuella_j2k::JpxFrame
 impl core::cmp::PartialEq for emuella_j2k::JpxFrame
@@ -1457,10 +1474,30 @@ impl<'a> core::marker::Sync for emuella_j2k::JpxInstructionSet<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::JpxInstructionSet<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxInstructionSet<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxInstructionSet<'a>
+pub const fn emuella_j2k::JpxInstructionSet<'_>::reserved(&self) -> core::option::Option<&'static str>
 pub fn emuella_j2k::JpxInstructionSet<'_>::instruction(&self, index: usize) -> core::option::Option<emuella_j2k::JpxInstruction>
 pub fn emuella_j2k::JpxInstructionSet<'_>::instructions(&self) -> impl core::iter::traits::iterator::Iterator<Item = emuella_j2k::JpxInstruction> + '_
 pub fn emuella_j2k::JpxInstructionSet<'_>::is_empty(&self) -> bool
 pub fn emuella_j2k::JpxInstructionSet<'_>::len(&self) -> usize
+#[non_exhaustive] pub struct emuella_j2k::JpxLayerExtension<'a>
+pub emuella_j2k::JpxLayerExtension::repetitions: u32
+pub emuella_j2k::JpxLayerExtension::codestream_headers: alloc::vec::Vec<emuella_j2k::JpxCodestreamHeader<'a>>
+pub emuella_j2k::JpxLayerExtension::layer_headers: alloc::vec::Vec<emuella_j2k::JpxLayerHeader<'a>>
+pub emuella_j2k::JpxLayerExtension::groups: alloc::vec::Vec<emuella_j2k::JpxCompositingGroup<'a>>
+pub emuella_j2k::JpxLayerExtension::threads: usize
+pub emuella_j2k::JpxLayerExtension::frames: core::option::Option<u32>
+pub emuella_j2k::JpxLayerExtension::start: core::option::Option<u32>
+pub emuella_j2k::JpxLayerExtension::first_codestream: usize
+pub emuella_j2k::JpxLayerExtension::first_layer: usize
+impl<'a> core::clone::Clone for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::marker::Send for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::marker::Sync for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxLayerExtension<'a>
 #[non_exhaustive] pub struct emuella_j2k::JpxLayerHeader<'a>
 pub emuella_j2k::JpxLayerHeader::color_specifications: core::option::Option<alloc::vec::Vec<emuella_j2k::JpxColorSpecification<'a>>>
 pub emuella_j2k::JpxLayerHeader::channel_definitions: core::option::Option<alloc::vec::Vec<emuella_j2k::JpxChannelDefinition>>
@@ -1538,6 +1575,14 @@ pub emuella_j2k::JpxMetadataPlace::LayerHeader::0: usize
 emuella_j2k::JpxMetadataPlace::FragmentTable
 pub emuella_j2k::JpxMetadataPlace::FragmentTable::0: usize
 emuella_j2k::JpxMetadataPlace::MultipleCodestreams
+emuella_j2k::JpxMetadataPlace::LayerExtension
+pub emuella_j2k::JpxMetadataPlace::LayerExtension::0: usize
+emuella_j2k::JpxMetadataPlace::ExtensionCodestreamHeader
+pub emuella_j2k::JpxMetadataPlace::ExtensionCodestreamHeader::extension: usize
+pub emuella_j2k::JpxMetadataPlace::ExtensionCodestreamHeader::header: usize
+emuella_j2k::JpxMetadataPlace::ExtensionLayerHeader
+pub emuella_j2k::JpxMetadataPlace::ExtensionLayerHeader::extension: usize
+pub emuella_j2k::JpxMetadataPlace::ExtensionLayerHeader::header: usize
 impl core::clone::Clone for emuella_j2k::JpxMetadataPlace
 impl core::cmp::Eq for emuella_j2k::JpxMetadataPlace
 impl core::cmp::PartialEq for emuella_j2k::JpxMetadataPlace
@@ -1676,6 +1721,7 @@ emuella_j2k::JpxRule::FragmentsListed
 emuella_j2k::JpxRule::BaselineFragmentOrder
 emuella_j2k::JpxRule::BaselineHeaderPosition
 emuella_j2k::JpxRule::CrossReferencePlace
+emuella_j2k::JpxRule::ExtensionMetadataPlace
 impl core::clone::Clone for emuella_j2k::JpxRule
 impl core::cmp::Eq for emuella_j2k::JpxRule
 impl core::cmp::PartialEq for emuella_j2k::JpxRule
@@ -2935,6 +2981,7 @@ impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::WaveletTransform
 pub fn emuella_j2k::apply_icc_profile(image: &emuella_j2k::Image, profile: &[u8], intent: emuella_j2k::IccRenderingIntent) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::apply_icc_profile_with_black_point_compensation(image: &emuella_j2k::Image, profile: &[u8], intent: emuella_j2k::IccRenderingIntent) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::compose_jpx<'f, 'a>(file: &'f emuella_j2k::JpxFile<'a>, options: &emuella_j2k::DecodeOptions, limits: &emuella_j2k::JpxFrameLimits) -> emuella_j2k::Result<emuella_j2k::JpxFrames<'f, 'a>>
+pub fn emuella_j2k::compose_jpx_thread<'f, 'a>(file: &'f emuella_j2k::JpxFile<'a>, thread: usize, options: &emuella_j2k::DecodeOptions, limits: &emuella_j2k::JpxFrameLimits) -> emuella_j2k::Result<emuella_j2k::JpxFrames<'f, 'a>>
 pub fn emuella_j2k::decode(input: &[u8], options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::decode_component_info(input: &[u8], options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::ComponentInfo>>
 pub fn emuella_j2k::decode_htj2k_with_workspace(input: &[u8], options: &emuella_j2k::DecodeOptions, workspace: &mut emuella_j2k::Htj2kDecodeWorkspace) -> emuella_j2k::Result<core::option::Option<emuella_j2k::Image>>

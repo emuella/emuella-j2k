@@ -3,6 +3,8 @@
 use super::*;
 use alloc::vec;
 
+mod extensions;
+
 /// A box of the given type.
 fn boxed(kind: &[u8; 4], contents: &[u8]) -> Vec<u8> {
     let mut one = (contents.len() as u32 + 8).to_be_bytes().to_vec();
@@ -1247,43 +1249,6 @@ fn metadata_keeps_its_place_and_what_it_is_associated_with() {
     );
 }
 
-#[test]
-fn what_is_not_composed_is_noted() {
-    let extension = boxed(b"jclx", b"not read");
-    let own = |fill| boxed(b"jp2c", &stream(4, 3, 1, fill));
-    let mut boxes = vec![
-        grey_header(),
-        boxed(b"jpch", &[]),
-        boxed(b"jplh", &[]),
-        superbox(b"comp", &[copt(0), inst(&[0; 8], &[])]),
-        extension.clone(),
-        extension,
-        own(b"a"),
-        own(b"b"),
-    ];
-    let input = file(&[], &boxes);
-    let found = read(&input).unwrap();
-    assert!(found.has_composition && found.composition.is_some());
-    assert_eq!(found.layer_extensions, 2);
-    // The second codestream's header is in an extension, and no layer is
-    // counted for it.
-    assert_eq!(found.layers, 1);
-    assert!(found.image_header(0).is_some() && found.image_header(1).is_none());
-    assert!(found.component_format(1, 0).is_none() && found.component_mapping(1).is_none());
-    assert!(read_codestream(&found, 1).unwrap().ends_with(b"b"));
-    boxes.push(boxed(b"jplh", &[]));
-    refused(&file(&[], &boxes), "after a jclx box");
-    for missing in 1..=3 {
-        let mut boxes = boxes[..6].to_vec();
-        let late = boxes.remove(missing);
-        boxes.push(late);
-        refused(&file(&[], &boxes), "a jclx box cannot be before");
-    }
-    boxes.pop();
-    boxes.push(boxes[3].clone());
-    refused(&file(&[], &boxes), "a second comp box");
-}
-
 /// The options of a picture of 6 by 5.
 fn copt(repeats: u8) -> Vec<u8> {
     boxed(b"copt", &[0, 0, 0, 5, 0, 0, 0, 6, repeats])
@@ -1440,9 +1405,39 @@ fn a_rotation_is_one_that_the_table_has() {
         assert_eq!(read(1 + u32::from(turns)).unwrap(), turned(turns, false));
         assert_eq!(read(17 + u32::from(turns)).unwrap(), turned(turns, true));
     }
+}
+
+/// What the standard reserves is for the reader of the instructions to refuse.
+/// The rest of the file does not depend on it.
+#[test]
+fn instructions_that_use_what_is_reserved_are_described() {
+    let set = |kind: [u8; 2], fields: &[u32]| {
+        let head = [kind[0], kind[1], 0, 3, 0, 0, 0, 1];
+        let input = composed(&[copt(0), inst(&head, fields)]);
+        let file = read(&input).unwrap();
+        assert!(read_codestream(&file, 0).is_ok());
+        let set = &file.composition.unwrap().instruction_sets[0];
+        let count = set.instructions().count();
+        (set.reserved(), set.len(), count, set.repeats, set.tick)
+    };
     for field in [5, 8, 15, 16, 21, 32, 33, 0x101, 0x8000_0001, u32::MAX] {
-        assert!(refusal(read(field)).starts_with("unsupported: an instruction of an inst box"));
+        let (reserved, len, count, ..) = set([0, 64], &[1, field, 1]);
+        assert!(reserved.unwrap().contains("a reserved rotation"));
+        assert_eq!((len, count), (3, 1));
     }
+    for (kind, fields) in [
+        ([0, 4], &[][..]),
+        ([0, 16], &[1]),
+        ([0, 128 + 8], &[1, u32::MAX]),
+        ([128, 1], &[1, 2]),
+    ] {
+        let (reserved, len, count, repeats, tick) = set(kind, fields);
+        assert!(reserved.unwrap().contains("parameters that are reserved"));
+        assert_eq!((len, count, repeats), (0, 0, Some(3)));
+        assert_eq!(tick, u32::from(kind[1] & 8 != 0));
+    }
+    let (reserved, len, ..) = set([0, 64], &[1]);
+    assert_eq!((reserved, len), (None, 1));
 }
 
 #[test]
@@ -1485,21 +1480,10 @@ fn a_composition_that_is_not_whole_is_refused() {
             one([0, 8], &[1, 0x8000_0000]),
             "invalid: an instruction of an inst box has a NEXT-USE",
         ),
+        // The rotation before it is reserved.
         (
-            one([0, 4], &[]),
-            "unsupported: an inst box has instruction parameters",
-        ),
-        (
-            one([0, 16], &[]),
-            "unsupported: an inst box has instruction parameters",
-        ),
-        (
-            one([0, 128], &[]),
-            "unsupported: an inst box has instruction parameters",
-        ),
-        (
-            one([128, 1], &[1, 2]),
-            "unsupported: an inst box has instruction parameters",
+            one([0, 72], &[1, 0, 5, 1, 0x8000_0000, 1]),
+            "invalid: an instruction of an inst box has a NEXT-USE",
         ),
     ] {
         refused(&composed(&children), expected);
@@ -1828,14 +1812,20 @@ fn exercise(input: &[u8]) -> bool {
         let _ = (file.component_format(index, 0), file.palette(index));
         let _ = file.component_mapping(index);
     }
-    for set in file
-        .composition
-        .iter()
+    let groups = file.extensions.iter().flat_map(|one| &one.groups);
+    let sets = groups.flat_map(|one| &one.instruction_sets);
+    let composition = file.composition.iter();
+    for set in composition
         .flat_map(|one| &one.instruction_sets)
+        .chain(sets)
     {
-        assert_eq!(set.instructions().count(), set.len());
+        assert!(set.instructions().count() == set.len() || set.reserved().is_some());
     }
-    for index in 0..file.layers.min(8) {
+    for index in 0..file.metadata.len() {
+        let _ = (file.entities(index, 0), file.entities(index, u32::MAX - 1));
+    }
+    let count = file.layer_count();
+    for index in (0..count.min(8)).chain(count.checked_sub(1)) {
         let _ = (
             file.layer_codestreams(index),
             file.color_specifications(index),

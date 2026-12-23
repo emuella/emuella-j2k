@@ -23,6 +23,7 @@ use core::fmt;
 
 mod boxes_in_file;
 mod composition;
+mod extensions;
 mod headers;
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,7 @@ use boxes_in_file::{
 };
 
 pub use composition::{JpxComposition, JpxCrop, JpxInstruction, JpxInstructionSet, JpxRotation};
+pub use extensions::{JpxCompositingGroup, JpxLayerExtension, layer_codestreams};
 
 const BRAND_JPX: FourCc = FourCc::new(*b"jpx ");
 /// The brands of the JPX baselines (M.9.2, pages 175 to 177).
@@ -50,6 +52,7 @@ const COMPOSITION: FourCc = FourCc::new(*b"comp");
 const COMPOSITION_OPTIONS: FourCc = FourCc::new(*b"copt");
 const INSTRUCTION_SET: FourCc = FourCc::new(*b"inst");
 const LAYER_EXTENSIONS: FourCc = FourCc::new(*b"jclx");
+const LAYER_EXTENSIONS_INFO: FourCc = FourCc::new(*b"jlxi");
 const MULTIPLE_CODESTREAMS: FourCc = FourCc::new(*b"j2cx");
 const MULTIPLE_CODESTREAMS_INFO: FourCc = FourCc::new(*b"j2ci");
 const MEDIA_DATA: FourCc = FourCc::new(*b"mdat");
@@ -106,7 +109,7 @@ const PLACED: [FourCc; 32] = [
     COMPOSITION_OPTIONS,
     INSTRUCTION_SET,
     LAYER_EXTENSIONS,
-    FourCc::new(*b"jlxi"),
+    LAYER_EXTENSIONS_INFO,
     MULTIPLE_CODESTREAMS,
     MULTIPLE_CODESTREAMS_INFO,
     NUMBER_LIST,
@@ -205,6 +208,10 @@ pub enum JpxRule {
     /// Compositing Layer Header or Association box. This is of one in a Colour
     /// Group or Composition box.
     CrossReferencePlace,
+    /// M.11.21 (page 223): in a Compositing Layer Extensions box, nothing is
+    /// between the Codestream Header boxes and the last compositing group but
+    /// the boxes of the groups. This is of metadata there.
+    ExtensionMetadataPlace,
 }
 
 impl JpxRule {
@@ -217,6 +224,7 @@ impl JpxRule {
             Self::BaselineFragmentOrder => "M.9.2.5",
             Self::BaselineHeaderPosition => "M.9.2.7",
             Self::CrossReferencePlace => "M.11.4",
+            Self::ExtensionMetadataPlace => "M.11.21",
         }
     }
 }
@@ -239,6 +247,9 @@ impl fmt::Display for JpxRule {
                 "the JP2 Header box is too late in the file for a JPX baseline file"
             }
             Self::CrossReferencePlace => "a Cross-Reference box is in a Colour Group box",
+            Self::ExtensionMetadataPlace => {
+                "metadata is before or among the groups of a Compositing Layer Extensions box"
+            }
         })
     }
 }
@@ -279,8 +290,8 @@ pub struct JpxFile<'a> {
     /// What the JP2 Header box has for compositing layers.
     pub default_layer_header: JpxLayerHeader<'a>,
     /// The Codestream Header boxes at the top level, each for the codestream
-    /// of its number. There is none, or one for each codestream unless
-    /// Compositing Layer Extensions boxes have more.
+    /// of its number. There is none, or one for each codestream that has none
+    /// in [`Self::extensions`].
     pub codestream_headers: Vec<JpxCodestreamHeader<'a>>,
     /// The Compositing Layer Header boxes at the top level, each for the layer
     /// of its number. There can be fewer than layers.
@@ -291,15 +302,20 @@ pub struct JpxFile<'a> {
     /// Whether a Composition box says how to compose the layers:
     /// [`Self::composition`] has what it says.
     pub has_composition: bool,
-    /// The Composition box. Its instructions are for [`Self::layers`].
+    /// The Composition box. Its instructions are for [`Self::layers`]. Those of
+    /// [`Self::extensions`] are for others.
     pub composition: Option<JpxComposition<'a>>,
-    /// The number of Compositing Layer Extensions boxes, whose contents are
-    /// not read.
+    /// The number of Compositing Layer Extensions boxes.
     pub layer_extensions: usize,
+    /// Those boxes, in order. Their layers follow [`Self::layers`], and
+    /// [`Self::layer_count`] counts all.
+    pub extensions: Vec<JpxLayerExtension<'a>>,
     /// The URLs of the Data Reference box. Reference 1 is the first.
     pub data_references: Vec<&'a str>,
     /// The metadata boxes, each before those inside it.
     pub metadata: Vec<JpxMetadataBox<'a>>,
+    /// The layers, those of the extensions included, when there are any.
+    all_layers: usize,
     departures: Vec<JpxDeparture>,
     input: Input<'a>,
     max_bytes: u64,
@@ -510,7 +526,8 @@ pub enum JpxColorMethod<'a> {
         /// Its parameters.
         parameters: Cow<'a, [u8]>,
     },
-    /// By code points of Rec. ITU-T H.273.
+    /// By code points of Rec. ITU-T H.273, as the file has them. Whether that
+    /// text lists each value is not checked.
     Parameterized {
         /// ColourPrimaries.
         primaries: u16,
@@ -643,6 +660,25 @@ pub enum JpxMetadataPlace {
     FragmentTable(usize),
     /// In a Multiple Codestream box.
     MultipleCodestreams,
+    /// In the Compositing Layer Extensions box of this number, and in no header
+    /// there: once, whatever the box repeats.
+    LayerExtension(usize),
+    /// In a Codestream Header box of a Compositing Layer Extensions box, and so
+    /// of one codestream in each repetition.
+    ExtensionCodestreamHeader {
+        /// The number of the extension.
+        extension: usize,
+        /// The number of the header in it.
+        header: usize,
+    },
+    /// In a Compositing Layer Header box of a Compositing Layer Extensions box,
+    /// and so of one layer in each repetition.
+    ExtensionLayerHeader {
+        /// The number of the extension.
+        extension: usize,
+        /// The number of the header in it.
+        header: usize,
+    },
 }
 
 /// What a [`JpxMetadataBox`] holds.
@@ -672,7 +708,8 @@ pub enum JpxMetadata<'a> {
 }
 
 /// What a Number List box stands for (Table M.42, page 214). The number is as
-/// the file has it, and need not be one of the file's.
+/// the file has it, and need not be one of the file's. In a Compositing Layer
+/// Extensions box it follows the repetition: see [`JpxFile::entities`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JpxEntity {
@@ -692,19 +729,18 @@ impl<'a> JpxFile<'a> {
     }
 
     /// The Codestream Header box of codestream `index`, or an empty one when
-    /// only defaults describe it. `None` when there is no such codestream, or
-    /// when its header is in a Compositing Layer Extensions box.
+    /// only defaults describe it. `None` when there is no such codestream.
     fn own_header(&self, index: usize) -> Option<Option<&JpxCodestreamHeader<'a>>> {
         let own = self.codestream_headers.get(index);
-        let elsewhere = own.is_none() && self.layer_extensions != 0;
-        (index < self.codestreams.len() && !elsewhere).then_some(own)
+        let own = own.or_else(|| self.extended_codestream(index));
+        (index < self.codestreams.len()).then_some(own)
     }
 
     /// The Image Header box that describes codestream `index`.
     ///
     /// This and the methods after it give `None` as well when there is no such
-    /// codestream, and when a Compositing Layer Extensions box can have its
-    /// header.
+    /// codestream or layer. The numbers of both include those that Compositing
+    /// Layer Extensions boxes give.
     #[must_use]
     pub fn image_header(&self, index: usize) -> Option<&JpxImageHeader> {
         let own = self.own_header(index)?;
@@ -746,27 +782,21 @@ impl<'a> JpxFile<'a> {
     }
 
     /// The codestreams that make layer `index`, in the order of their channels
-    /// (M.5.1.1 and M.5.1.2, page 164). None when there is no such layer.
+    /// (M.5.1.1 and M.5.1.2, page 164). None when there is no such layer, or
+    /// when the boxes contradict one another on it: then the layer cannot be
+    /// rendered, and that gives the reason.
     #[must_use]
     pub fn layer_codestreams(&self, index: usize) -> Vec<usize> {
-        if index >= self.layers {
-            return Vec::new();
-        }
-        match self.registration(index) {
-            Some(registration) => registration
-                .codestreams
-                .iter()
-                .map(|one| usize::from(one.codestream))
-                .collect(),
-            None => Vec::from([index]),
-        }
+        layer_codestreams(self, index).unwrap_or_default()
     }
 
     /// The Codestream Registration box of layer `index`. Every layer has one,
-    /// or none does.
+    /// or none does. The numbers are as they are in the file, and
+    /// [`Self::layer_codestreams`] has the codestreams that they stand for,
+    /// which differ in a Compositing Layer Extensions box.
     #[must_use]
     pub fn registration(&self, index: usize) -> Option<&JpxRegistration> {
-        self.layer_headers.get(index)?.registration.as_ref()
+        self.own_layer(index)?.registration.as_ref()
     }
 
     /// `pick` from the header of layer `index`, or from the defaults.
@@ -775,11 +805,10 @@ impl<'a> JpxFile<'a> {
         index: usize,
         pick: impl for<'f> Fn(&'f JpxLayerHeader<'a>) -> Option<&'f T>,
     ) -> Option<&T> {
-        if index >= self.layers {
+        if index >= self.layer_count() {
             return None;
         }
-        self.layer_headers
-            .get(index)
+        self.own_layer(index)
             .and_then(&pick)
             .or_else(|| pick(&self.default_layer_header))
     }
@@ -804,7 +833,7 @@ impl<'a> JpxFile<'a> {
     /// The Opacity box of layer `index`, which has no default.
     #[must_use]
     pub fn opacity(&self, index: usize) -> Option<&JpxOpacity<'a>> {
-        self.layer_headers.get(index)?.opacity.as_ref()
+        self.own_layer(index)?.opacity.as_ref()
     }
 
     /// The Resolution box that applies to layer `index`.
@@ -867,8 +896,10 @@ pub fn read_jpx<'a>(input: &'a [u8], limits: &JpxLimits) -> Result<JpxFile<'a>> 
         has_composition: false,
         composition: None,
         layer_extensions: 0,
+        extensions: Vec::new(),
         data_references: Vec::new(),
         metadata: Vec::new(),
+        all_layers: 0,
         departures: Vec::new(),
         input: Input(input),
         max_bytes: limits.max_bytes,
@@ -877,6 +908,7 @@ pub fn read_jpx<'a>(input: &'a [u8], limits: &JpxLimits) -> Result<JpxFile<'a>> 
         reader.depart(JpxRule::MinorVersion, boxes[1].record.header_offset);
     }
     top_level(&mut reader, &mut file, &boxes[2..])?;
+    extensions::number(&mut file, &boxes)?;
     check_codestreams(&mut reader, &file, &boxes)?;
     check_layers(&mut file, &boxes)?;
     check_fragments(&mut reader, &file, &boxes);
@@ -960,11 +992,13 @@ fn top_level<'a>(
                 return Err(item.misplaced("after a jclx box"));
             }
             CODESTREAM_HEADER => {
-                let own = codestream_header(reader, file, item)?;
+                let place = JpxMetadataPlace::CodestreamHeader(file.codestream_headers.len());
+                let own = codestream_header(reader, file, item, place)?;
                 file.codestream_headers.push(own);
             }
             LAYER_HEADER => {
-                let own = layer_header(reader, file, item)?;
+                let place = JpxMetadataPlace::LayerHeader(file.layer_headers.len());
+                let own = layer_header(reader, file, item, place)?;
                 file.layer_headers.push(own);
             }
             // M.11.21 (page 222).
@@ -975,7 +1009,10 @@ fn top_level<'a>(
             {
                 return Err(item.misplaced("before the comp box, a jpch box and a jplh box"));
             }
-            LAYER_EXTENSIONS => file.layer_extensions += 1,
+            LAYER_EXTENSIONS => {
+                file.layer_extensions += 1;
+                extensions::extension(reader, file, item)?;
+            }
             boxes::CONTIGUOUS_CODESTREAM | FRAGMENT_TABLE => {
                 if nested {
                     return Err(item.misplaced("after a j2cx box"));
@@ -1181,8 +1218,8 @@ fn codestream_header<'a>(
     reader: &mut Reader<'a>,
     file: &mut JpxFile<'a>,
     item: &Item<'a>,
+    place: JpxMetadataPlace,
 ) -> Result<JpxCodestreamHeader<'a>> {
-    let place = JpxMetadataPlace::CodestreamHeader(file.codestream_headers.len());
     let mut header = JpxCodestreamHeader::default();
     for child in reader.children(item)? {
         reader.resolved(&child, |reader, child| {
@@ -1200,8 +1237,8 @@ fn layer_header<'a>(
     reader: &mut Reader<'a>,
     file: &mut JpxFile<'a>,
     item: &Item<'a>,
+    place: JpxMetadataPlace,
 ) -> Result<JpxLayerHeader<'a>> {
-    let place = JpxMetadataPlace::LayerHeader(file.layer_headers.len());
     let jpx_brand = file.brand == BRAND_JPX.0;
     let mut header = JpxLayerHeader::default();
     for child in reader.children(item)? {
@@ -1358,30 +1395,36 @@ fn check_codestreams(
         return Err(items[1].error("the file has no codestream outside j2cx boxes"));
     }
     let headers = items.iter().filter(|one| one.kind() == CODESTREAM_HEADER);
+    // With extensions, they are counted already.
     if let Some(first) = headers.clone().next()
-        && (file.codestream_headers.len() > file.codestreams.len()
-            || file.layer_extensions == 0
-                && file.codestream_headers.len() != file.codestreams.len())
+        && file.extensions.is_empty()
+        && file.codestream_headers.len() != file.codestreams.len()
     {
         return Err(first.error("the file does not have a jpch box for each codestream"));
     }
     if file.codestream_headers.is_empty() {
-        return check_header(reader, file, 0, &items[1]);
+        return check_header(reader, file, None, &items[1]);
     }
-    for (index, item) in headers.enumerate() {
-        check_header(reader, file, index, item)?;
+    for (item, own) in headers.zip(&file.codestream_headers) {
+        check_header(reader, file, Some(own), item)?;
+    }
+    let extensions = items.iter().filter(|one| one.kind() == LAYER_EXTENSIONS);
+    for (item, extension) in extensions.zip(&file.extensions) {
+        for own in &extension.codestream_headers {
+            check_header(reader, file, Some(own), item)?;
+        }
     }
     Ok(())
 }
 
-/// What describes codestream `index` is whole and agrees with itself.
+/// What describes a codestream with the header `own` is whole and agrees with
+/// itself.
 fn check_header(
     reader: &mut Reader<'_>,
     file: &JpxFile<'_>,
-    index: usize,
+    own: Option<&JpxCodestreamHeader<'_>>,
     item: &Item<'_>,
 ) -> Result<()> {
-    let own = file.codestream_headers.get(index);
     let own_image = own.and_then(|own| own.image.as_ref());
     let Some(image) = own_image.or(file.default_codestream_header.image.as_ref()) else {
         return Err(item.error("no ihdr box describes a codestream"));
@@ -1437,11 +1480,9 @@ fn check_header(
 /// Number the compositing layers (M.5.1.1, page 164, and M.11.7, page 192).
 fn check_layers(file: &mut JpxFile<'_>, items: &[Item<'_>]) -> Result<()> {
     let mut headers = items.iter().filter(|one| one.kind() == LAYER_HEADER);
-    let registered = file
-        .layer_headers
-        .iter()
-        .filter(|header| header.registration.is_some())
-        .count();
+    let extended = file.extensions.iter().flat_map(|one| &one.layer_headers);
+    let all = || file.layer_headers.iter().chain(extended.clone());
+    let registered = all().filter(|header| header.registration.is_some()).count();
     if registered == 0 {
         if let Some(extra) = headers.nth(file.top_level_codestreams) {
             return Err(extra.error("there are more jplh boxes than codestreams and no creg box"));
@@ -1465,11 +1506,11 @@ fn check_layers(file: &mut JpxFile<'_>, items: &[Item<'_>]) -> Result<()> {
             }
         }
     }
+    extensions::check_layers(file, items, registered != 0)?;
     let colored = |header: &JpxLayerHeader<'_>| header.color_specifications.is_some();
-    if !colored(&file.default_layer_header)
-        && !file.layer_headers.iter().any(colored)
-        && file.layer_extensions == 0
-    {
+    let extended = file.extensions.iter().flat_map(|one| &one.layer_headers);
+    let mut all = file.layer_headers.iter().chain(extended);
+    if !colored(&file.default_layer_header) && !all.any(colored) {
         return Err(items[1].error("no colr box is in a jp2h or cgrp box"));
     }
     Ok(())

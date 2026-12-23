@@ -178,6 +178,26 @@ class FacadeParity(unittest.TestCase):
                         case["requirements"], Case(self.root, case).requirements
                     )
 
+    def test_profiles(self):
+        answers = {}
+        for case in self.cases:
+            if "encoder" in case:
+                encoder = Case(self.root, case).encoder()
+                with self.subTest(case=case["name"]):
+                    self.assertEqual(
+                        [encoder.max_frame_bytes, encoder.max_component_bytes],
+                        case["profile_bytes"],
+                    )
+                if "profile" in case["encoder"]:
+                    answers[case["name"]] = case["result"]
+        # The codestream declares its profile, and other cases break one.
+        for name, declared in (("cinema-2k", 3), ("cinema-4k", 4)):
+            codestream = (self.root / answers.pop(name)["file"]).read_bytes()
+            self.assertEqual(int.from_bytes(codestream[6:8], "big"), declared)
+        self.assertEqual(len(answers), 3)
+        for answer in answers.values():
+            self.assertEqual(answer["error"]["exception"], "InvalidArgumentError")
+
     @unittest.skipIf(numpy is None, "numpy is not installed")
     def test_numpy_arrays_of_any_strides(self):
         def contiguous(samples, item_format, shape):
@@ -291,6 +311,7 @@ class Arguments(unittest.TestCase):
             ("progression", lambda: emuella_j2k.ProgressionVolume("lrcp")),
             ("tile_parts", lambda: emuella_j2k.Encoder(tile_parts="layer")),
             ("packet_headers", lambda: emuella_j2k.Encoder(packet_headers="none")),
+            ("profile", lambda: emuella_j2k.Encoder(profile=("cinema", (24, 1)))),
             ("comments", lambda: emuella_j2k.Encoder(comments=["\u4e00"])),
             ("layers", lambda: emuella_j2k.Encoder(layers=("rate", [1]))),
             ("layers", lambda: emuella_j2k.Encoder(layers=("passes", [256]))),

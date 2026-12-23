@@ -48,7 +48,9 @@ last](motion-jpeg-2000.md#where-the-movie-box-goes). The JP2 file writer makes
 and checks the JP2 Header box.
 
 The container crate's `jpx` module reads the structure of [JPX files](jpx.md):
-their codestreams, headers, defaults, reader requirements and metadata. The core
+their codestreams, headers, defaults, reader requirements and metadata. Its
+`extensions` module reads the boxes whose headers repeat, and works out which
+repetition a codestream or a layer is of when it is asked for. The core
 crate maps its errors, and the facade offers it as `read_jpx` and
 `read_jpx_codestream`. The entry points for raw codestreams decode what these
 give. One function in the module refuses the codestreams of files that break a
@@ -59,7 +61,9 @@ what each channel is for and what number each sample stands for, and `colour`
 converts the numbers with the functions that render JP2 files. The
 `jpx::composition` module executes the instructions of a Composition box, as
 `compose_jpx`: it has each layer rendered as it is needed, draws it on the
-picture, and tells the renderer how much work the picture may still take.
+picture, and tells the renderer how much work the picture may still take. For
+`compose_jpx_thread` it goes on, stage by stage, with the instructions of layer
+extensions.
 
 The experimental [`emuella-j2k-capi`](c-abi-safety-contract.md) adapter sits
 above the safe public facade in a separate crate. It contains the
@@ -95,9 +99,10 @@ boundary, and qualification record are documented in
 
 The CLI and Python crates are adapters; they must not become alternate codec
 implementations. The [Python binding](python-binding.md) calls the facade's
-in-memory inspection, component-mode and rendered decode, general encode and
-file writing operations and owns only request translation, array conversion and
-typed exceptions. The
+inspection, component-mode and rendered decode, positioned-source decode,
+metadata reading, general encode and file writing operations and owns only
+request translation, reads from Python file objects, array conversion and typed
+exceptions. The
 test-support crate creates deterministic inputs through project-owned
 algorithms. External reference codecs and corpora are never runtime
 dependencies.

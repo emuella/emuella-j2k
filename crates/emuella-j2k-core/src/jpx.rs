@@ -7,7 +7,7 @@ use alloc::borrow::Cow;
 mod composition;
 mod layer;
 
-pub use composition::{JpxFrame, JpxFrameLimits, JpxFrames, compose_jpx};
+pub use composition::{JpxFrame, JpxFrameLimits, JpxFrames, compose_jpx, compose_jpx_thread};
 pub use layer::decode_jpx_layer;
 
 /// Read what a JPX file has: its codestreams, the headers that describe them

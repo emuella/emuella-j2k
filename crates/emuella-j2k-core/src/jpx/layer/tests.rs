@@ -1144,8 +1144,33 @@ fn icc_profiles_convert_channels_of_every_pixel_format() {
     let planes = [plane(8, &[1]); 3];
     let vendor = boxed(b"colr", &[&[4, 0, 1][..], &[7; 16], b"own"].concat());
     unsupported_by(render(&coloured(vendor, &planes, &[])), "vendor method");
-    let parameterised = boxed(b"colr", &[5, 0, 1, 0, 1, 0, 13, 0, 1, 0]);
-    unsupported_by(render(&coloured(parameterised, &planes, &[])), "H.273");
+}
+
+/// No value of the four fields is taken to mean a colourspace, and the refusal
+/// says which the file has. The low bits of the last byte are reserved.
+#[test]
+fn parameterised_colour_is_refused_by_its_code_points() {
+    let planes = [plane(8, &[1]), plane(8, &[2]), plane(8, &[3])];
+    for (fields, [primaries, transfer, matrix, full_range]) in [
+        ([0, 0, 0, 0, 0, 0, 0], [0; 4]),
+        ([0, 1, 0, 13, 0, 0, 0x80], [1, 13, 0, 1]),
+        ([0, 1, 0, 13, 0, 1, 0x7f], [1, 13, 1, 0]),
+        ([1, 2, 3, 4, 5, 6, 0xff], [258, 772, 1286, 1]),
+        ([0xff; 7], [65535, 65535, 65535, 1]),
+    ] {
+        let named = format!(
+            "ColourPrimaries {primaries}, TransferCharacteristics {transfer}, \
+             MatrixCoefficients {matrix} and VideoFullRangeFlag {full_range} is not \
+             implemented: it is defined by Rec. ITU-T H.273"
+        );
+        let colr = |precedence| boxed(b"colr", &[&[5, precedence, 1][..], &fields].concat());
+        unsupported_by(render(&coloured(colr(0), &planes, &[])), &named);
+        // Another specification of the same colourspace is rendered instead.
+        let stream = Stream::new((1, 1), &planes);
+        let both = colours(&[colr(1), space(16)]);
+        let file = several(&[5], &[(&stream, vec![])], &[both]);
+        shows(&file, ColorModel::Rgb, (1, 1), &[&[1], &[2], &[3]]);
+    }
 }
 
 #[test]
