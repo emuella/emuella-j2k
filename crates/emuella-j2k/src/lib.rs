@@ -123,12 +123,13 @@ pub use emuella_j2k_core::{
 // General encode.
 pub use emuella_j2k_core::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRequirements,
-    GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
-    GeneralEncodeTileProgression, GeneralEncodeVolume, encode_general, encode_general_into,
-    encode_general_with, general_encode_components, general_encode_requirements,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
+    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
+    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeStep,
+    GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
+    GeneralEncodeVolume, encode_general, encode_general_into, encode_general_with,
+    general_encode_components, general_encode_requirements,
 };
 
 // JP2 and JPH files.
