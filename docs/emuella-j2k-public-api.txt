@@ -44,6 +44,7 @@ emuella_j2k::ColorModel::Rgb
 emuella_j2k::ColorModel::Rgba
 emuella_j2k::ColorModel::RgbaPremultiplied
 emuella_j2k::ColorModel::YCbCr
+emuella_j2k::ColorModel::Cmyk
 emuella_j2k::ColorModel::Unknown
 impl core::clone::Clone for emuella_j2k::ColorModel
 impl core::cmp::Eq for emuella_j2k::ColorModel
@@ -2773,6 +2774,7 @@ pub fn emuella_j2k::decode_component_info(input: &[u8], options: &emuella_j2k::D
 pub fn emuella_j2k::decode_htj2k_with_workspace(input: &[u8], options: &emuella_j2k::DecodeOptions, workspace: &mut emuella_j2k::Htj2kDecodeWorkspace) -> emuella_j2k::Result<core::option::Option<emuella_j2k::Image>>
 pub fn emuella_j2k::decode_into(input: &[u8], target: &mut emuella_j2k::ImageViewMut<'_>, options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<()>
 pub fn emuella_j2k::decode_into_with_workspace(input: &[u8], target: &mut emuella_j2k::ImageViewMut<'_>, options: &emuella_j2k::DecodeOptions, workspace: &mut emuella_j2k::Part1DecodeWorkspace) -> emuella_j2k::Result<()>
+pub fn emuella_j2k::decode_jpx_layer(file: &emuella_j2k::JpxFile<'_>, layer: usize, options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::decode_partial(input: &[u8], options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::decode_partial_component_info(input: &[u8], options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::ComponentInfo>>
 pub fn emuella_j2k::decode_partial_info(input: &[u8], options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::ImageInfo>
