@@ -825,13 +825,13 @@ fn headers(rsiz: u16, segments: &[Vec<u8>]) -> Headers {
 #[test]
 fn headers_that_name_no_usable_kernel_are_rejected() {
     let (_, valid) = wide_reversible().segment(SyntheticNumbers::I8);
-    assert!(open(&headers(0x8080, &[valid.clone()]).bytes()).is_ok());
+    assert!(open(&headers(0x8080, std::slice::from_ref(&valid)).bytes()).is_ok());
 
     let undefined = "the marker segment refers to an index that no applicable header defines";
     assert_eq!(rejected(&headers(0x8080, &[]).bytes()), undefined);
     let (_, other) = odd_reversible().segment(SyntheticNumbers::I8);
     assert_eq!(
-        rejected(&headers(0x8080, &[other.clone()]).bytes()),
+        rejected(&headers(0x8080, std::slice::from_ref(&other)).bytes()),
         undefined
     );
     // A definition in the tile-part header serves the main COD too.
@@ -842,26 +842,26 @@ fn headers_that_name_no_usable_kernel_are_rejected() {
     wrong.steps[0].offset = 1.0;
     wrong.steps[0].coefficients = vec![3.0];
     let (_, wrong) = wrong.segment(SyntheticNumbers::I8);
-    let message = rejected(&headers(0x8080, &[wrong.clone()]).bytes());
+    let message = rejected(&headers(0x8080, std::slice::from_ref(&wrong)).bytes());
     assert!(message.contains("normalisation"), "{message}");
-    let replaced = headers(0x8080, &[wrong.clone()]).tile(ATK_CODE, valid.clone());
+    let replaced = headers(0x8080, std::slice::from_ref(&wrong)).tile(ATK_CODE, valid.clone());
     assert!(open(&replaced.bytes()).is_ok());
     let mut unused = wrong;
     unused[1] = 77;
     assert!(open(&headers(0x8080, &[unused, valid.clone()]).bytes()).is_ok());
 
     // Rsiz declares each category of kernel by a bit of its own.
-    let message = rejected(&headers(0x8040, &[valid.clone()]).bytes());
+    let message = rejected(&headers(0x8040, std::slice::from_ref(&valid)).bytes());
     assert!(message.contains("which Rsiz does not declare"), "{message}");
-    assert!(open(&headers(0x80c0, &[valid.clone()]).bytes()).is_ok());
+    assert!(open(&headers(0x80c0, std::slice::from_ref(&valid)).bytes()).is_ok());
     let arbitrary = crate::part2_fixture::kernel(2, false);
-    let message = rejected(&headers(0x8080, &[arbitrary.clone()]).bytes());
+    let message = rejected(&headers(0x8080, std::slice::from_ref(&arbitrary)).bytes());
     assert!(message.contains("which Rsiz does not declare"), "{message}");
     let (_, message) = refused(&headers(0x80c0, &[arbitrary]).bytes());
     assert!(message.contains("Annex H"), "{message}");
 
     // Quantisation for the other reversibility.
-    let mut mismatched = headers(0x8080, &[valid.clone()]);
+    let mut mismatched = headers(0x8080, std::slice::from_ref(&valid));
     mismatched.main[1].1 = join(&[0x42], &[0x48; 14]);
     let error = open(&mismatched.bytes()).err().unwrap();
     assert!(
@@ -869,7 +869,7 @@ fn headers_that_name_no_usable_kernel_are_rejected() {
         "{error:?}"
     );
     // The kernel of one component alone.
-    let coc = headers(0x8080, &[valid.clone()])
+    let coc = headers(0x8080, std::slice::from_ref(&valid))
         .main(COC, vec![1, 0, 2, 4, 4, 0, 9])
         .main(QCC, join(&[1, 0x40, 64], &[72; 6]));
     assert_eq!(rejected(&coc.bytes()), undefined);
@@ -883,7 +883,7 @@ fn a_tile_needs_the_kernels_that_its_components_use() {
     let (_, valid) = wide_reversible().segment(SyntheticNumbers::I8);
     let coc = |component, index| vec![component, 0, 2, 4, 4, 0, index];
     let headers = |main: u8, tile: &[(u8, u8)]| {
-        let headers = headers(0x8080, &[valid.clone()]).main(COC, coc(2, main));
+        let headers = headers(0x8080, std::slice::from_ref(&valid)).main(COC, coc(2, main));
         tile.iter()
             .fold(headers, |headers, (component, index)| {
                 headers.tile(COC, coc(*component, *index))

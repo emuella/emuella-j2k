@@ -1913,18 +1913,18 @@ pub(crate) fn tile_component_styles(
 }
 
 /// The wavelet kernel of each component of `components` in one tile, or `None`
-/// for a Part 1 transform.
+/// for a Part 1 transform. The list is empty when no coding style names one.
 fn tile_kernels(
     kernels: Option<&Kernels>,
     tile_index: u16,
     components: &[u16],
 ) -> Result<Vec<Option<Arc<Kernel>>>> {
+    let Some(kernels) = kernels else {
+        return Ok(Vec::new());
+    };
     components
         .iter()
-        .map(|component| match kernels {
-            Some(kernels) => Ok(kernels.get(Some(tile_index), Some(*component))?.cloned()),
-            None => Ok(None),
-        })
+        .map(|component| Ok(kernels.get(Some(tile_index), Some(*component))?.cloned()))
         .collect()
 }
 
@@ -3581,7 +3581,7 @@ fn decode_tile(
             // intervals do not describe, and a kernel that ATK defines, whose
             // filters may read further.
             topology.decomposition.is_none()
-                && kernels[slot].is_none()
+                && !matches!(kernels.get(slot), Some(Some(_)))
                 && !(style.transform == WaveletTransform::Reversible53
                     && component.bits_per_sample > MAX_NARROW_PRECISION),
         )?);

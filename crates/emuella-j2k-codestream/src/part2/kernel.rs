@@ -376,7 +376,7 @@ impl<'a, T: Copy> Line<'a, T> {
         for (pair, sample) in samples.chunks_mut(2).zip(first) {
             pair[0] = *sample;
         }
-        for (pair, sample) in samples.chunks_exact_mut(2).zip(second) {
+        for (pair, sample) in samples.as_chunks_mut::<2>().0.iter_mut().zip(second) {
             pair[1] = *sample;
         }
     }
