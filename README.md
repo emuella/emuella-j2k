@@ -26,7 +26,7 @@ when deciding whether a particular input and output request is covered.
   [JPX file](https://github.com/emuella/emuella-j2k/blob/main/docs/jpx.md), and
   decode any one of its codestreams, render any one of its compositing layers or
   play the pictures that they make together.
-  Layers are not composed or animated.
+  Layer extensions are not composed.
 - Decode selected classic Part 1 and HTJ2K (HTONLY and HTMIX) profiles as
   rendered pixels or native components, according to the input and request.
   For enumerated greyscale, sRGB and sYCC JP2 and JPH files, palettes,

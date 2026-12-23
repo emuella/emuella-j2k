@@ -168,7 +168,8 @@ pub struct JpxFrame {
 ///   one instruction;
 /// - [`J2kError::InvalidInput`] for a crop that is not within its layer; and
 /// - [`J2kError::LimitExceeded`], naming the field of [`JpxFrameLimits`], before
-///   a picture takes more than that admits.
+///   a picture takes more instructions or work than that admits, or once one more
+///   layer would be held than it does.
 pub fn compose_jpx<'f, 'a>(
     file: &'f JpxFile<'a>,
     options: &DecodeOptions,
