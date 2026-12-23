@@ -409,9 +409,14 @@ installer brings numpy with the package. That version is the first for Python
 3.13, the oldest Python that the package supports.
 
 numpy is not bundled: no file of it is in the wheel or the source distribution,
-and whoever installs it receives its licence files with it. It is under
-BSD-3-Clause, and its recent distributions declare
-`BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0` for all that they include.
+and whoever installs it receives its licence files with it. numpy itself is under
+BSD-3-Clause, and the metadata of its recent releases gives the expression
+`BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0`. Its binary wheels also
+contain libraries under further licences: OpenBLAS and LAPACK under forms of the
+BSD licence, and the GCC runtime under the GPL with the GCC runtime exception.
+The wheel of 2.1.0 for x86-64 Linux has libquadmath too, under LGPL-2.1-or-later.
+The licence file in each wheel is the complete list.
+
 The `numpy` crate that the package's `THIRD_PARTY_DEPENDENCIES.md` lists is
 another work, the Rust bindings to numpy, which the extension does contain.
 
