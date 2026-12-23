@@ -133,7 +133,7 @@ impl Path {
 
     /// The base two logarithm of the gain of the band: that of each split's
     /// part, multiplied along the path.
-    fn log2_gain(&self) -> u8 {
+    pub(crate) fn log2_gain(&self) -> u8 {
         self.steps().iter().fold(0, |gain, (split, child)| {
             let (high_x, high_y) = split.high(*child);
             gain + u8::from(high_x) + u8::from(high_y)

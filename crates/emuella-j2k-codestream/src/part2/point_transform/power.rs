@@ -8,7 +8,7 @@ use core::f64::consts::{LN_2, LOG2_E, SQRT_2};
 ///
 /// The relative error is a few units in the last place for each binary order
 /// of magnitude of the result.
-pub(super) fn power(base: f64, exponent: f64) -> f64 {
+pub(in crate::part2) fn power(base: f64, exponent: f64) -> f64 {
     if base == 0.0 {
         return 0.0;
     }

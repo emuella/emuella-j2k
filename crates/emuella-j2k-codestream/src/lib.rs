@@ -25789,6 +25789,17 @@ impl Part1SubbandTopology {
         projected.intersection(self.bounds)
     }
 
+    /// The base two logarithm of the gain of the sub-band (ISO/IEC 15444-1
+    /// Table E.1).
+    fn log2_gain(self) -> u8 {
+        match (self.path, self.kind) {
+            (Some(path), _) => path.log2_gain(),
+            (None, PacketSubbandKind::LowLow) => 0,
+            (None, PacketSubbandKind::HighLow | PacketSubbandKind::LowHigh) => 1,
+            (None, PacketSubbandKind::HighHigh) => 2,
+        }
+    }
+
     fn code_block_dimensions(self, coding_style: CodingStyleMarker) -> Result<(u64, u64)> {
         Ok((
             checked_pow2_u64(

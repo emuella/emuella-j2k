@@ -4561,6 +4561,7 @@ unsafe { decoder(&mut source) };
             decomposition_fixture(),
             kernel_fixture(),
             precinct_fixture(),
+            masking_fixture(),
         ]) {
             for options in [None, Some(&explicit)] {
                 let mut source = general_source(&fixture.bytes);
@@ -4575,7 +4576,7 @@ unsafe { decoder(&mut source) };
                     // Under a Part 2 transform or DC offset the facade refuses
                     // codestream components, and so does each call.
                     let refuses = !fixture.name.starts_with("general-")
-                        && !["trellis", "decomposition", "kernel", "precinct"]
+                        && !["trellis", "decomposition", "kernel", "precinct", "masking"]
                             .contains(&fixture.name);
                     if refuses && case.codestream_domain {
                         assert!(matches!(expected, Err(J2kError::Unsupported { .. })));
