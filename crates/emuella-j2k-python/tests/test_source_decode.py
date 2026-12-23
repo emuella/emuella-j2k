@@ -1,7 +1,7 @@
 """The Python binding's `SourceDecoder` against the facade's, and its reads.
 
 The manifest that `test_general_decode.py` describes has, as `source`, the
-answers of the facade's `SourceDecoder` to each request. Arrays need numpy; the
+answers of the facade's `SourceDecoder` to each request of a raw codestream. Arrays need numpy; the
 reads, failures and refusals do not.
 """
 
@@ -60,31 +60,46 @@ class ShortReads(io.BytesIO):
 class FacadeParity(unittest.TestCase):
     """A path and a file object answer as the facade's `SourceDecoder` does."""
 
+    opener = emuella_j2k.SourceDecoder
+
     @classmethod
     def setUpClass(cls):
-        cls.root, manifest = general.load_manifest()
+        cls.root, cls.manifest = general.load_manifest()
         cls.cases = [
-            (fixture, index, general.request_kwargs(case["request"]), case["source"])
-            for fixture in manifest["fixtures"]
+            (fixture, index, cls.arguments(case["request"]), case["source"])
+            for fixture in cls.manifest["fixtures"]
+            if cls.opens(fixture)
             for index, case in enumerate(fixture["cases"])
             if "source" in case
         ]
-        for _, _, kwargs, _ in cls.cases:
-            assert kwargs.pop("mode") == "components"
+
+    @staticmethod
+    def opens(fixture):
+        return fixture["info"]["container"] is None
+
+    @staticmethod
+    def arguments(request):
+        kwargs = general.request_kwargs(request)
+        assert kwargs.pop("mode") == "components"
+        return kwargs
+
+    def sources(self, fixture):
+        """Each way to give a file, as `(kind, source)`."""
+        path = self.root / fixture["file"]
+        data = path.read_bytes()
+        return (
+            ("path", path),
+            ("name", str(path)),
+            ("memory", io.BytesIO(data)),
+            ("short", ShortReads(data)),
+        )
 
     def compare(self, name, check):
         """Check each request of each source against the facade's answer to `name`."""
         for fixture, index, kwargs, source in self.cases:
-            path = self.root / fixture["file"]
-            data = path.read_bytes()
-            for kind, opened in (
-                ("path", path),
-                ("name", str(path)),
-                ("memory", io.BytesIO(data)),
-                ("short", ShortReads(data)),
-            ):
+            for kind, opened in self.sources(fixture):
                 with self.subTest(fixture=fixture["name"], case=index, source=kind):
-                    check(emuella_j2k.SourceDecoder(opened), kwargs, source[name])
+                    check(type(self).opener(opened), kwargs, source[name])
 
     def assert_refusal(self, expected, call):
         with self.assertRaises(getattr(emuella_j2k, expected["exception"])) as raised:
@@ -358,9 +373,9 @@ class Failures(unittest.TestCase):
         with self.assertRaises(TypeError):
             decoder.decode(cancel=True)
 
-    def test_files_are_for_decoder(self):
+    def test_files_are_for_the_other_decoder(self):
         grey = emuella_j2k.wrap_codestream(self.data, emuella_j2k.FileOptions("grayscale"))
-        with self.assertRaisesRegex(emuella_j2k.UnsupportedError, "Decoder") as raised:
+        with self.assertRaisesRegex(emuella_j2k.UnsupportedError, "SourceFileDecoder") as raised:
             emuella_j2k.SourceDecoder(io.BytesIO(grey))
         self.assertEqual(raised.exception.feature, "input_format")
 

@@ -77,6 +77,8 @@ class Case:
             arguments["samples"] = self.image(arguments.pop("component"))
             if "coding" in arguments:
                 arguments["coding"] = self.coding(image["coding"])
+            if isinstance(image.get("region"), dict):
+                arguments["region"] = self.image(image["region"])
             return emuella_j2k.Component(**arguments)
         return self.make_array(self.value(image["samples"]), image["format"], image["shape"])
 
@@ -279,6 +281,50 @@ class Arguments(unittest.TestCase):
         self.refuse("8-bit items cannot hold 9", lambda: encoder.encode(grey(), precision=9))
         self.refuse("'HWC', 'CHW'", lambda: encoder.encode(grey(), layout="WHC"))
 
+    def test_regions(self):
+        encoder = emuella_j2k.Encoder()
+
+        def encode(region, samples=None):
+            samples = grey(4, 8) if samples is None else samples
+            return encoder.encode(emuella_j2k.Component(samples, region=region))
+
+        for region, pattern in (
+            (grey(4, 4), "`region`: the mask has the shape \\[4, 4\\], and its component \\[4, 8\\]"),
+            (grey(8, 4), "`region`: the mask has the shape"),
+            (memoryview(bytes(32)), "`region`: the mask has the shape \\[32\\]"),
+            (memoryview(bytes(32)).cast("B", shape=[4, 8, 1]), "`region`: the mask has the shape"),
+            (memoryview(b"").cast("B"), "`region`: an array of shape \\[0\\]"),
+            (memoryview(bytes(64)).cast("H", shape=[4, 8]), "`region`: a mask .* format 'H'"),
+            (memoryview(bytes(128)).cast("f", shape=[4, 8]), "`region`: a mask .* format 'f'"),
+            (memoryview(bytes(32)).cast("c", shape=[4, 8]), "`region`: a mask .* format 'c'"),
+            ((0, 0, 0, 1), "`region`"),
+            ((1, 0, 8, 4), "`region`"),
+        ):
+            with self.subTest(pattern=pattern):
+                self.refuse(pattern, lambda: encode(region))
+        for region, exception in (
+            ([0, 0, 1, 1], TypeError),
+            ("mask", TypeError),
+            (7, TypeError),
+            ((0, 0, 1), ValueError),
+            ((0, 0, 1, None), TypeError),
+            ((0, 0, 1, -1), OverflowError),
+            ((0, 0, 1, 1 << 32), OverflowError),
+        ):
+            with self.subTest(region=region):
+                self.refuse("", lambda: encode(region), exception)
+        # The mask is one of the component's own rows and columns.
+        half = emuella_j2k.Component(grey(4, 4), separation=(2, 2), region=grey(4, 4))
+        self.assertTrue(encoder.encode([grey(), half]))
+        # A mask is read again by each encode, as the samples are.
+        mask = bytearray(32)
+        component = emuella_j2k.Component(
+            grey(4, 8), region=memoryview(mask).cast("B", shape=[4, 8])
+        )
+        empty = encoder.encode(component)
+        mask[9] = 1
+        self.assertNotEqual(encoder.encode(component), empty)
+
     def test_shapes(self):
         encoder = emuella_j2k.Encoder()
         half = emuella_j2k.Component(grey(4, 4), separation=(2, 2))
@@ -300,8 +346,13 @@ class Arguments(unittest.TestCase):
         encoder = emuella_j2k.Encoder(max_working_bytes=1 << 28)
         for side, limit in ((1 << 16, "max_working_bytes"), (1 << 30, "code-blocks")):
             image = numpy.broadcast_to(numpy.uint8(1), (side, side))
-            with self.subTest(side=side):
-                self.refuse(limit, lambda: encoder.encode(image), emuella_j2k.ResourceLimitError)
+            for described in (image, emuella_j2k.Component(image, region=image)):
+                with self.subTest(side=side):
+                    self.refuse(
+                        limit, lambda: encoder.encode(described), emuella_j2k.ResourceLimitError
+                    )
+        component = emuella_j2k.Component(grey(), region=image)
+        self.refuse("`region`: the mask has the shape", lambda: encoder.encode(component))
         image = numpy.broadcast_to(numpy.uint8(1), (4, 4, 1 << 30))
         self.refuse("components", lambda: encoder.encode(image))
 
@@ -509,6 +560,34 @@ class RoundTrips(unittest.TestCase):
                 rendered = decoder.decode(mode="rendered")
                 self.assertEqual(rendered.color_model, "rgba")
                 self.assertTrue(numpy.array_equal(numpy.dstack(rendered.planes), image))
+
+    def test_a_region_is_exact_before_the_rest(self):
+        # Each spelling of one region of the image, in a component of its own.
+        image = self.noise((64, 80), numpy.uint8, 8)
+        mask = numpy.zeros((64, 80), bool)
+        mask[16:40, 24:56] = True
+        whole = emuella_j2k.Encoder().encode(image)
+        layers = ("bytes", [len(whole) * 3 // 5, None])
+        encoder = emuella_j2k.Encoder(layers=layers)
+        decoded = []
+        for region in (
+            (24, 16, 32, 24),
+            mask,
+            mask.astype("i1") * -3,
+            numpy.asfortranarray(mask),
+            numpy.pad(mask, 1)[1:-1, 1:-1],
+            mask[::-1, ::-1].copy()[::-1, ::-1],
+        ):
+            data = encoder.encode(emuella_j2k.Component(image, region=region))
+            decoder = emuella_j2k.Decoder(data)
+            (first,) = decoder.decode(max_quality_layers=1).planes
+            self.assertTrue(numpy.array_equal(first[mask], image[mask]))
+            self.assertFalse(numpy.array_equal(first, image))
+            self.assertTrue(numpy.array_equal(decoder.decode().planes[0], image))
+            decoded.append(data)
+        self.assertEqual(len(set(decoded)), 1)
+        (first,) = emuella_j2k.Decoder(encoder.encode(image)).decode(max_quality_layers=1).planes
+        self.assertFalse(numpy.array_equal(first[mask], image[mask]))
 
     def test_layers_approach_the_image(self):
         x = numpy.arange(96)

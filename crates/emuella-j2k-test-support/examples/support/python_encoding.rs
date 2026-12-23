@@ -7,7 +7,7 @@
 //! and the bytes it returns, or its refusal. Every image is made here from
 //! arithmetic. The facade reads packed little-endian samples; the array of the
 //! Python call may have wider items, another byte order or interleaved
-//! components.
+//! components. The region of a component is a rectangle or such an array.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,7 @@ use emuella_j2k::{
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
     GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
     GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
-    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts,
     GeneralEncodeTileProgression, GeneralEncodeVolume, GridResolution, J2kError, ProgressionOrder,
     ResolutionInfo, SampleFormat, encode_general_file, encode_general_with,
     general_encode_requirements, wrap_codestream,
@@ -258,6 +258,7 @@ pub fn write(destination: &Path) {
     coding(&mut cases);
     markers(&mut cases);
     layers(&mut cases);
+    regions(&mut cases);
     profiles(&mut cases);
     files(&mut cases);
     refusals(&mut cases);
@@ -547,6 +548,139 @@ fn coding(cases: &mut Cases) {
             },
         }),
         &Request::new(70, 41, &components).options(two_levels),
+    );
+}
+
+/// Regions of interest, whose passes the first of two layers has room for.
+fn regions(cases: &mut Cases) {
+    let rectangle = |x, y, width, height| GeneralEncodeRegion::Rectangle {
+        x,
+        y,
+        width,
+        height,
+    };
+    let plane = Plane::new(40, 36, 8, false, 0);
+    let array = cases.plane(&plane);
+    let markers = GeneralEncodeMarkers::default()
+        .with_quality_layers(GeneralEncodeLayers::Bytes(&[900, u64::MAX]));
+    let encoder = json!({"layers": ["bytes", [900, null]]});
+    for (name, python, region) in [
+        ("region", [5, 6, 20, 9], rectangle(5, 6, 20, 9)),
+        ("region-of-all", [0, 0, 40, 36], rectangle(0, 0, 40, 36)),
+        ("region-of-nothing", [5, 6, 0, 9], rectangle(5, 6, 0, 9)),
+        ("region-outside", [21, 6, 20, 9], rectangle(21, 6, 20, 9)),
+        (
+            "region-far-outside",
+            [u32::MAX, 0, u32::MAX, 1],
+            rectangle(u32::MAX, 0, u32::MAX, 1),
+        ),
+    ] {
+        cases.add(
+            name,
+            json!({"image": {"component": array, "region": python}, "encoder": encoder}),
+            &Request::new(40, 36, &[plane.component().with_region(region)]).markers(markers),
+        );
+    }
+
+    // A disc, whose items need only differ from zero.
+    let inside = |x: usize, y: usize| (x as i64 - 22).pow(2) + (y as i64 - 15).pow(2) < 90;
+    let disc = |value: fn(usize) -> i64| {
+        (0..40 * 36)
+            .map(|index| match inside(index % 40, index / 40) {
+                true => value(index),
+                false => 0,
+            })
+            .collect::<Vec<_>>()
+    };
+    for (name, format, values) in [
+        ("region-mask", "B", disc(|index| 1 + index as i64 % 255)),
+        ("region-mask-signed", "b", disc(|_| -128)),
+        ("region-mask-bool", "?", disc(|_| 1)),
+        ("region-mask-empty", "?", vec![0; 40 * 36]),
+    ] {
+        let mask = cases.array(format, 1, &[36, 40], &values);
+        let samples = items(&values, 1, false);
+        let region = GeneralEncodeRegion::Mask {
+            samples: &samples,
+            stride_bytes: 40,
+        };
+        cases.add(
+            name,
+            json!({"image": {"component": array, "region": mask}, "encoder": encoder}),
+            &Request::new(40, 36, &[plane.component().with_region(region)]).markers(markers),
+        );
+    }
+
+    // One region of the image, in the rows and columns of each component.
+    let colour = [0, 1, 2].map(|seed| Plane::new(40, 36, 8, false, seed));
+    let components = colour
+        .each_ref()
+        .map(|plane| plane.component().with_region(rectangle(8, 12, 16, 8)));
+    let image = colour
+        .each_ref()
+        .map(|plane| json!({"component": cases.plane(plane), "region": [8, 12, 16, 8]}));
+    cases.add(
+        "region-of-colour",
+        json!({
+            "image": image,
+            "encoder": {
+                "component_transform": true,
+                "coding": {"block_coder": "high_throughput"},
+                "tile_size": [32, 32],
+            },
+        }),
+        &Request::new(40, 36, &components).options(
+            GeneralEncodeOptions::default()
+                .with_component_transform(true)
+                .with_block_coder(GeneralEncodeBlockCoder::HighThroughput(
+                    GeneralEncodeHtPasses::Cleanup,
+                ))
+                .with_tile_size(32, 32),
+        ),
+    );
+    let chroma = Plane::new(20, 18, 8, false, 1);
+    let mask = (0..20 * 18)
+        .map(|index| index / 20 % 2)
+        .collect::<Vec<i64>>();
+    let samples = items(&mask, 1, false);
+    let components = [
+        plane.component().with_region(rectangle(8, 12, 16, 8)),
+        chroma
+            .component()
+            .with_separation(2, 2)
+            .with_region(GeneralEncodeRegion::Mask {
+                samples: &samples,
+                stride_bytes: 20,
+            }),
+        plane.component(),
+    ];
+    let image = json!([
+        {"component": array, "region": [8, 12, 16, 8]},
+        {
+            "component": cases.plane(&chroma),
+            "separation": [2, 2],
+            "region": cases.array("B", 1, &[18, 20], &mask),
+        },
+        array,
+    ]);
+    cases.add(
+        "regions-of-components",
+        json!({"image": image}),
+        &Request::new(40, 36, &components),
+    );
+    // Twenty-six bit-planes leave no room for a region's shift.
+    let deep = Plane::new(16, 16, 26, false, 0);
+    let array = cases.plane(&deep);
+    cases.add(
+        "region-too-deep",
+        json!({"image": {
+            "component": array, "precision": 26, "region": [1, 1, 2, 2],
+        }}),
+        &Request::new(
+            16,
+            16,
+            &[deep.component().with_region(rectangle(1, 1, 2, 2))],
+        ),
     );
 }
 
