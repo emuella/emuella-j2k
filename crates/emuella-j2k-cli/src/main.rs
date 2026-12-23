@@ -12,6 +12,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+mod measure;
+
 const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_REFERENCE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_COMPARISON_SAMPLES: u64 = 100_000_000;
@@ -21,7 +23,7 @@ const RENDERED_LIMIT_EXCEEDED: &str = "rendered samples exceed the comparison li
 const RENDERED_REFUSED: &str = "the codec refused the rendered comparison";
 
 fn usage() -> &'static str {
-    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] [--general-only] [--max-threads N] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N [--general-only] [--max-threads N]"
+    "usage:\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] [--general-only] [--max-threads N] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k measure-pgx [--max-threads N] INPUT REFERENCE..."
 }
 
 /// The full-image comparison of one reconstructed image component with an
@@ -2093,6 +2095,7 @@ fn run_arguments(arguments: Vec<OsString>) -> Result<(), String> {
     match command.to_str() {
         Some("inspect") if remaining.len() == 1 => run_inspect(Path::new(&remaining[0])),
         Some("compare-pgx") => run_compare(remaining),
+        Some("measure-pgx") => measure::run(remaining),
         Some("compare-rendered-tiff-rgb") => run_rendered_compare(remaining),
         Some("compare-component-pgm") => run_component_pgm_compare(remaining),
         _ => Err(usage().to_owned()),

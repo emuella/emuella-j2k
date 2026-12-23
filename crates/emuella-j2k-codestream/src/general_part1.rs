@@ -44,7 +44,8 @@ mod threads;
 
 use crate::part2::Part2Signalling;
 use crate::part2::component_transform::{
-    self, CodedPlanes, ComponentTransforms, MAX_COMPONENT_TRANSFORM_OPERATIONS, TransformPlan,
+    self, CodedPlanes, ComponentTransforms, MAX_COMPONENT_TRANSFORM_OPERATIONS, Selections,
+    TransformPlan,
 };
 
 pub(crate) use reuse::SourceReuse;
@@ -283,22 +284,34 @@ impl<'a> AdmittedTiles<'a> {
             .map_or(&codestream.siz, ComponentTransforms::image_siz)
     }
 
-    /// The codestream components that `tile` reconstructs for the image
+    /// What the Part 2 component transforms of `tiles` do for the image
     /// components `selected`.
-    fn decode_set(
-        &self,
-        siz: &SizMarker,
-        tile: GeneralPart1Tile,
-        selected: &[u16],
-        before_component_transform: bool,
-    ) -> Vec<u16> {
-        match (self.transforms, tile.array_transform) {
-            (Some(transforms), Some(_)) => transforms.coded_components(siz, selected),
-            _ => decode_set(
+    fn select(&self, tiles: &[GeneralPart1Tile], selected: &[u16]) -> Result<Selections> {
+        match self.transforms {
+            Some(transforms) => transforms.select(
                 selected,
-                tile.component_transform && !before_component_transform,
+                tiles.iter().filter_map(|tile| tile.array_transform),
             ),
+            None => Ok(Selections::default()),
         }
+    }
+}
+
+/// The codestream components that `tile` reconstructs for the image
+/// components `selected`, for which `selections` holds what the Part 2
+/// component transforms do.
+fn tile_decode_set(
+    tile: GeneralPart1Tile,
+    selections: &Selections,
+    selected: &[u16],
+    before_component_transform: bool,
+) -> Result<Vec<u16>> {
+    match tile.array_transform {
+        Some(plan) => Ok(selections.selection(plan)?.coded().to_vec()),
+        None => Ok(decode_set(
+            selected,
+            tile.component_transform && !before_component_transform,
+        )),
     }
 }
 
@@ -920,6 +933,7 @@ pub(crate) fn decode_admitted_controlled_into(
         payloads,
         transforms: tiles.transforms,
         stop: &stop,
+        selections: &resolved.selections,
         selected: &resolved.selected,
         request,
         region: resolved.region,
@@ -1043,13 +1057,20 @@ pub fn general_part1_decomposition_levels(
             Some((outputs, windows))
         }
     };
-    let mut fewest = u8::MAX;
+    let selections = tiles.select(&admission.tiles, &selected)?;
+    // A tile whose transform reads no codestream component limits nothing.
+    let mut fewest = MAX_DECOMPOSITION_LEVELS;
     let mut fewest_touched: Option<u8> = None;
     for tile in &admission.tiles {
         let styles =
             tile_component_styles(&headers.state, siz.component_count(), tile.rect.tile_index)?;
-        let mut tile_fewest = u8::MAX;
-        for index in tiles.decode_set(siz, *tile, &selected, request.before_component_transform) {
+        let mut tile_fewest = MAX_DECOMPOSITION_LEVELS;
+        for index in tile_decode_set(
+            *tile,
+            &selections,
+            &selected,
+            request.before_component_transform,
+        )? {
             let style = styles
                 .get(usize::from(index))
                 .ok_or(CodestreamError::SizeOverflow)?;
@@ -2023,6 +2044,9 @@ struct ResolvedRequest {
     outputs: Vec<u16>,
     windows: Vec<ReducedWindow>,
     needed: Vec<GeneralPart1Tile>,
+    /// What the Part 2 component transforms of the `needed` tiles do for the
+    /// request.
+    selections: Selections,
 }
 
 fn resolve_request(
@@ -2085,6 +2109,7 @@ fn resolve_request(
             needed.push(*tile);
         }
     }
+    let selections = tiles.select(&needed, &selected)?;
     Ok(ResolvedRequest {
         selected,
         region,
@@ -2093,6 +2118,7 @@ fn resolve_request(
         outputs,
         windows,
         needed,
+        selections,
     })
 }
 
@@ -2173,8 +2199,23 @@ fn resolve_bounded_request(
                 .iter()
                 .any(|tile| tile.array_transform.is_some()) =>
         {
-            coded = transforms.coded_components(siz, &resolved.selected);
-            check_transform_operations(codestream, transforms, &resolved, request.discard_levels)?;
+            // Another tile may hold the selected components untransformed.
+            if resolved
+                .needed
+                .iter()
+                .all(|tile| tile.array_transform.is_some())
+            {
+                coded.clear();
+            }
+            coded.extend(resolved.selections.coded());
+            coded.sort_unstable();
+            coded.dedup();
+            component_stages::check_operations(
+                codestream,
+                transforms,
+                &resolved,
+                request.discard_levels,
+            )?;
             true
         }
         _ => false,
@@ -2214,49 +2255,6 @@ fn resolve_bounded_request(
         ));
     }
     Ok(resolved)
-}
-
-/// Refuse a request whose Part 2 component transforms would cost more than
-/// [`MAX_COMPONENT_TRANSFORM_OPERATIONS`].
-fn check_transform_operations(
-    codestream: &Codestream,
-    transforms: &ComponentTransforms,
-    resolved: &ResolvedRequest,
-    discard_levels: u8,
-) -> Result<()> {
-    let siz = &codestream.siz;
-    let mut operations = 0_u64;
-    let samplings = transforms.samplings(&resolved.selected);
-    for tile in &resolved.needed {
-        let Some(plan) = tile.array_transform else {
-            continue;
-        };
-        for sampling in &samplings {
-            let grid = ComponentParameters {
-                bits_per_sample: 1,
-                signed: false,
-                horizontal_separation: sampling.0,
-                vertical_separation: sampling.1,
-            };
-            let window =
-                ReducedWindow::new(resolved.region, sampling.0, sampling.1, discard_levels)?;
-            let Some(placement) = window.placement(siz, tile.rect, &grid, discard_levels)? else {
-                continue;
-            };
-            operations = operations.saturating_add(transforms.plan(plan)?.operations(
-                *sampling,
-                u64::from(placement.width) * u64::from(placement.height),
-            ));
-        }
-    }
-    if operations > MAX_COMPONENT_TRANSFORM_OPERATIONS {
-        return Err(general_unsupported(
-            None,
-            UnsupportedConstruct::PacketDecode,
-            "the Part 2 component transforms of the request exceed the bounded number of operations",
-        ));
-    }
-    Ok(())
 }
 
 fn decode_admitted(
@@ -2302,6 +2300,7 @@ fn decode_admitted_with_work(
         outputs,
         windows,
         needed,
+        selections,
     } = resolve_bounded_request(codestream, tiles, request)?;
 
     // The only tile of a request usually returns whole planes, which become
@@ -2345,16 +2344,19 @@ fn decode_admitted_with_work(
                   (mut tile_samples, tile_work): TileSamples|
      -> Result<()> {
         work.add(&tile_work);
-        for (((index, plane), (stride, len)), window) in
-            outputs.iter().zip(&mut planes).zip(&extents).zip(&windows)
+        for (slot, (((index, plane), (stride, len)), window)) in outputs
+            .iter()
+            .zip(&mut planes)
+            .zip(&extents)
+            .zip(&windows)
+            .enumerate()
         {
             let component = siz
                 .components
                 .get(usize::from(*index))
                 .ok_or(CodestreamError::SizeOverflow)?;
-            let samples = tile_samples
-                .iter_mut()
-                .find(|(decoded, _)| decoded == index)
+            let samples = component_position(&tile_samples, slot, *index)
+                .and_then(|position| tile_samples.get_mut(position))
                 .map(|(_, samples)| samples)
                 .ok_or(CodestreamError::SizeOverflow)?;
             let Some(placement) = window.placement(siz, tile.rect, component, discard_levels)?
@@ -2383,6 +2385,7 @@ fn decode_admitted_with_work(
         payloads,
         transforms: tiles.transforms,
         stop,
+        selections: &selections,
         selected: &selected,
         request,
         region,
@@ -2429,6 +2432,15 @@ fn decode_admitted_with_work(
         },
         work,
     ))
+}
+
+/// Where `samples` holds component `index`: at `slot` where a tile returns the
+/// components of a request in their order, which may be many.
+fn component_position(samples: &[(u16, Vec<u8>)], slot: usize, index: u16) -> Option<usize> {
+    if samples.get(slot).is_some_and(|(held, _)| *held == index) {
+        return Some(slot);
+    }
+    samples.iter().position(|(held, _)| *held == index)
 }
 
 /// An output plane of `len` zero bytes.
@@ -2551,9 +2563,8 @@ impl<'a, 'b> TargetRows<'a, 'b> {
                     .components
                     .get(usize::from(*index))
                     .ok_or(CodestreamError::SizeOverflow)?;
-                let samples = tile_samples
-                    .iter()
-                    .find(|(decoded, _)| decoded == index)
+                let samples = component_position(tile_samples, slot, *index)
+                    .and_then(|position| tile_samples.get(position))
                     .map(|(_, samples)| samples.as_slice())
                     .ok_or(CodestreamError::SizeOverflow)?;
                 let Some(placement) =
@@ -2891,6 +2902,7 @@ struct TileDecode<'a> {
     codestream: &'a Codestream,
     payloads: TilePayloads<'a>,
     transforms: Option<&'a ComponentTransforms>,
+    selections: &'a Selections,
     stop: &'a Stop<'a>,
     selected: &'a [u16],
     request: GeneralPart1Request<'a>,
@@ -2975,16 +2987,12 @@ impl TileDecode<'_> {
         for tile in tiles {
             let samples = weighted_decode_samples(
                 &self.codestream.siz,
-                &AdmittedTiles {
-                    tiles,
-                    transforms: self.transforms,
-                }
-                .decode_set(
-                    &self.codestream.siz,
+                &tile_decode_set(
                     *tile,
+                    self.selections,
                     self.selected,
                     self.request.before_component_transform,
-                ),
+                )?,
                 |component| {
                     Ok(tile_component_placement(
                         self.codestream,
@@ -3094,6 +3102,7 @@ impl TileDecode<'_> {
             scope,
             self.payloads,
             self.transforms,
+            self.selections,
             self.stop,
             threads,
             tile,
@@ -3193,6 +3202,7 @@ fn decode_tile(
     scope: &CodestreamPacketScope<'_>,
     payloads: TilePayloads<'_>,
     transforms: Option<&ComponentTransforms>,
+    selections: &Selections,
     stop: &Stop<'_>,
     threads: &Threads,
     tile: GeneralPart1Tile,
@@ -3208,12 +3218,14 @@ fn decode_tile(
     let siz = &scope.codestream.siz;
     let component_transform = tile.component_transform && !request.before_component_transform;
     let array_transform = match (transforms, tile.array_transform) {
-        (Some(transforms), Some(plan)) => Some((transforms, transforms.plan(plan)?)),
+        (Some(transforms), Some(plan)) => Some(component_stages::TileTransform::new(
+            transforms, selections, plan,
+        )?),
         (None, None) | (Some(_), None) => None,
         (None, Some(_)) => return Err(foreign_admission()),
     };
     let decode_set = match array_transform {
-        Some((transforms, _)) => transforms.coded_components(siz, selected),
+        Some(transform) => transform.selection.coded().to_vec(),
         None => decode_set(selected, component_transform),
     };
     let key = plans.map(|_| PlanKey {
@@ -3499,17 +3511,24 @@ fn decode_tile(
         }
     }
 
-    if let Some((transforms, plan)) = array_transform {
-        let samples = component_stages::transform(
-            transforms,
-            plan,
+    if let Some(transform) = array_transform {
+        let samples = transform.apply(
             CodedPlanes {
-                components: &decode_set,
                 reversible: &reversible,
                 irreversible: &wide,
             },
-            siz,
-            selected,
+            |sampling| {
+                let window =
+                    ReducedWindow::new(region, sampling.0, sampling.1, request.discard_levels)?;
+                usize::try_from(component_stages::grid_samples(
+                    siz,
+                    tile.rect,
+                    &window,
+                    sampling,
+                    request.discard_levels,
+                )?)
+                .map_err(|_| CodestreamError::SizeOverflow)
+            },
             threads,
             stop,
         )?;
@@ -10135,6 +10154,7 @@ mod tests {
                 codestream: &parsed,
                 payloads: TilePayloads::Input,
                 transforms: None,
+                selections: &Selections::default(),
                 stop: &Stop::new(None),
                 selected: &selected,
                 request,

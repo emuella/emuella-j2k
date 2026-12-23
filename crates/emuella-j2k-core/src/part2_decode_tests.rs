@@ -1,4 +1,4 @@
-//! Decoding of codestreams with array-based component transforms through
+//! Decoding of codestreams with multiple component transforms through
 //! every public entry point.
 use super::*;
 use codestream::general_part1_fixture::{
@@ -6,8 +6,9 @@ use codestream::general_part1_fixture::{
 };
 use codestream::part2::Part2Extension;
 use codestream::part2_fixture::{
-    CBD, COD, Collection, DECORRELATION, Elements, MCC, MCO, MCT, NLT, OFFSET, Segment, cbd,
-    component_transform, gamma_nlt, mcc, mco, mct, with_component_transforms,
+    CBD, COD, Collection, DECORRELATION, DEPENDENCY, Elements, MCC, MCO, MCT, NLT, OFFSET, Segment,
+    cbd, component_transform, gamma_nlt, mcc, mco, mct, with_component_transforms,
+    with_selected_component_transforms,
 };
 
 const WIDTH: u32 = 37;
@@ -399,26 +400,61 @@ fn output_limits_count_image_components() {
     }
 }
 
+/// One tile's stages may be a dependency transform and a wavelet. A request
+/// for one component returns its plane of the whole decode.
+#[test]
+fn dependency_and_wavelet_transforms_decode_in_one_order() {
+    let (bytes, components) = coded(false);
+    let all = [0, 1, 2];
+    let main: Vec<Segment> = vec![
+        (CBD, cbd(&[(16, true); 3])),
+        (MCT, mct(DEPENDENCY, 1, Elements::I16(&[1, 2, -3, 1, 4]))),
+        (
+            MCC,
+            mcc(1, &[Collection::reversible(&all, &all, 1, 0).dependency()]),
+        ),
+        (MCC, mcc(2, &[Collection::wavelet(&all, 1, 1, 0)])),
+        (MCO, mco(&[1, 2])),
+    ];
+    let input = with_selected_component_transforms(&bytes, 6, &main, &[]);
+    let mut expected = vec![Vec::new(); 3];
+    for at in 0..components[0].samples.len() {
+        let coded = |index: usize| components[index].samples[at];
+        // Equation J-14.
+        let first = coded(0);
+        let second = (first + 1).div_euclid(2) + coded(1);
+        let third = (-3 * first + second + 2).div_euclid(4) + coded(2);
+        // One level of 5-3 with two low coefficients and one high one.
+        let update = (2 * third + 2).div_euclid(4);
+        let (low, high) = (first - update, second - update);
+        let between = third + (low + high).div_euclid(2);
+        for (plane, sample) in expected.iter_mut().zip([low, between, high]) {
+            plane.extend(i16::try_from(sample).unwrap().to_le_bytes());
+        }
+    }
+    let options = self::components();
+    assert_eq!(planes(&decode(&input, &options).unwrap()), expected);
+    for (index, plane) in expected.iter().enumerate() {
+        let selection = ComponentSelection::Indices(vec![index as u16]);
+        let options = options.clone().with_requested_components(selection.clone());
+        assert_eq!(planes(&decode(&input, &options).unwrap()), [plane.clone()]);
+        let partial = PartialDecodeOptions::default()
+            .with_components(selection)
+            .with_target_layout(ComponentLayout::Planar);
+        let decoded = decode_partial(&input, &partial).unwrap();
+        assert_eq!(planes(&decoded), [plane.clone()]);
+    }
+}
+
 /// What the general path does not decode is refused by name, with the same
 /// detail from inspection and from a decode.
 #[test]
 fn component_transforms_outside_the_service_are_refused_by_name() {
     let (bytes, _) = coded(false);
-    let dependency = Collection {
-        kind: codestream::part2_fixture::DEPENDENCY,
-        ..Collection::irreversible(&[0, 1, 2], &[0, 1, 2], 1, 0)
-    };
+    // The COD of this stream selects array-based transforms alone.
     let main: Vec<Segment> = vec![
         (CBD, cbd(&[(8, false); 3])),
-        (
-            MCT,
-            mct(
-                codestream::part2_fixture::DEPENDENCY,
-                1,
-                Elements::F32(&[1.0; 3]),
-            ),
-        ),
-        (MCC, mcc(1, &[dependency])),
+        (MCC, mcc(1, &[Collection::wavelet(&[0, 1, 2], 1, 1, 0)])),
         (MCO, mco(&[1])),
     ];
     let unsupported = with_component_transforms(&bytes, &main, &[]);

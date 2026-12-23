@@ -1,4 +1,4 @@
-//! Decoding of raw codestreams that use the array-based multiple component
+//! Decoding of raw codestreams that use the multiple component
 //! transformations of ISO/IEC 15444-2:2021 Annex J.
 //!
 //! The Part 1 parse that the other routes start with refuses every Part 2
