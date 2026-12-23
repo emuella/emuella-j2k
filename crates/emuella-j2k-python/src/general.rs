@@ -611,9 +611,9 @@ fn plane_array<'py>(
 /// - `max_quality_layers`: a positive leading-layer limit;
 /// - `component_domain`: `"image"` (default) or `"codestream"`;
 /// - `max_threads` and `max_output_samples`: decode limits;
-/// - `any_icc_profile`: the intent with which to render the whole image through
-///   an ICC profile that Part 1 readers need not support, `"perceptual"`,
-///   `"media_relative_colorimetric"`, `"saturation"` or
+/// - `any_icc_profile`: the intent with which to render the image or a part of
+///   it through an ICC profile that Part 1 readers need not support,
+///   `"perceptual"`, `"media_relative_colorimetric"`, `"saturation"` or
 ///   `"icc_absolute_colorimetric"`; without it, such a profile is refused;
 /// - `icc_black_point_compensation`: whether that rendering maps the profile's
 ///   black to that of the output.

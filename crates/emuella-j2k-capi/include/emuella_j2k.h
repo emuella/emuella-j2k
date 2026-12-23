@@ -591,8 +591,9 @@ typedef struct EmuellaJ2kContainerDecodeRequestV0 {
 } EmuellaJ2kContainerDecodeRequestV0;
 
 /**
- * How a rendered request treats an ICC profile that Part 1 does not admit. A null pointer to this structure is as one with every field after
- * `reserved` zero, and refuses such a file.
+ * How a rendered request treats an ICC profile that Part 1 does not admit. A
+ * null pointer to this structure is as one with every field after `reserved`
+ * zero, and refuses such a file.
  *
  * The options change nothing for a file that renders without them.
  */
