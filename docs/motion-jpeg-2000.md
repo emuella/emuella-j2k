@@ -446,7 +446,8 @@ file of the same codestream and header: greyscale, sRGB, sYCC whole and with
 halved chroma, reordered channels, opacity and a palette. Frames of two fields
 are compared with the samples that were split and encoded, for odd and even
 heights, both orders and every range of lines of a small frame. Damaged
-codestreams are compared with the same damage in a JP2 file.
+codestreams, and those that use extensions of Part 2, are compared with the same
+in a JP2 file.
 
 Those in `crates/emuella-j2k-core/src/mj2/write/tests.rs` compare a whole file of
 frames, audio and edits, byte for byte, with one worked by hand from the text,
@@ -464,7 +465,8 @@ of two fields: Part 1 blocks, HT cleanup passes, HT refinement passes, and both
 kinds of block in one codestream, each reversible and quantised, at 8, 10, 12 and
 16 bits, with opacity, and with a palette of 12 bits. A frame must have the lines
 of two still files made of its fields. Without quantisation it must also have the
-samples that were encoded.
+samples that were encoded. A clean aperture larger than the frame must be
+reported as it was written and change no picture.
 
 Two fuzz targets are in the codestream fuzz workspace:
 

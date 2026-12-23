@@ -45,7 +45,7 @@ impl<'a> Choices<'a> {
             .map(|part| part.max(1))
     }
 
-    fn coding(&mut self) -> GeneralEncodeOptions {
+    fn coding(&mut self, colours: bool) -> GeneralEncodeOptions {
         let passes = [
             GeneralEncodeHtPasses::Cleanup,
             GeneralEncodeHtPasses::Refinement,
@@ -53,7 +53,7 @@ impl<'a> Choices<'a> {
         GeneralEncodeOptions::default()
             .with_decomposition_levels(self.below(4))
             .with_code_block_exponents(2 + self.below(4), 2 + self.below(4))
-            .with_component_transform(self.one_in(3))
+            .with_component_transform(colours && self.one_in(3))
             .with_block_coder(match self.below(3) {
                 0 => GeneralEncodeBlockCoder::Classic,
                 1 => GeneralEncodeBlockCoder::HighThroughput(passes),
@@ -220,9 +220,12 @@ impl Track<'_> {
                 plane
             })
             .collect();
-        let coding = choices.coding();
-        let step = choices
-            .one_in(3)
+        let coding = choices.coding(matches!(
+            video.presentation,
+            Presentation::Colour | Presentation::Opacity
+        ));
+        // A palette's entries have no neighbours that would do as well.
+        let step = (video.presentation != Presentation::Palette && choices.one_in(3))
             .then(|| GeneralEncodeStep::new(video.bits + choices.below(4), 77))
             .and_then(Result::ok);
         let duration = if choices.one_in(4) {
@@ -273,9 +276,8 @@ impl Track<'_> {
             }
         };
         if let Err(error) = result {
-            // A component transform needs three components alike, the step may
-            // not suit the sub-bands, fields need a line each, and chroma in
-            // half of the lines not every height.
+            // The step may not suit the sub-bands, fields need a line each, and
+            // chroma in half of the lines not every height.
             let chroma = video.presentation == Presentation::HalfBoth;
             assert!(
                 codestreams.is_err() || parts.len() == 2 && (half == 0 || chroma),
@@ -308,6 +310,19 @@ impl Track<'_> {
             .expect("whole samples of audio");
         self.durations.extend((0..count).map(|_| 1));
         self.audio.extend(samples);
+    }
+
+    /// Whether there is media, and it ends before the last time that a movie of
+    /// this timescale can state.
+    fn can_be_written(&self, movie_timescale: u32) -> bool {
+        let media: u64 = self.durations.iter().map(|each| u64::from(*each)).sum();
+        let timescale = match (&self.kind, &self.options) {
+            (Kind::Audio(options), _) => options.sample_rate,
+            (Kind::Video(_), Some(options)) => options.timescale,
+            (Kind::Video(_), None) => panic!("a track of frames"),
+        };
+        let units = u128::from(media) * u128::from(movie_timescale);
+        media > 0 && units.div_ceil(timescale.into()) < u64::MAX.into()
     }
 
     /// Edits that the writer may refuse.
@@ -558,12 +573,11 @@ fuzz_target!(|data: &[u8]| {
             track.edits.clear();
             writer.set_edits(number, &[]).expect("a track of this file");
         }
-        if tracks.iter().any(|track| track.durations.is_empty()) {
+        let mut all = tracks.iter();
+        if !all.all(|track| track.can_be_written(movie_options.timescale)) {
             assert!(writer.finish(&mut file).is_err());
             return;
         }
-        // Media that lasts for longer than the movie's timescale can say is
-        // out of reach here.
         assert!(matches!(
             error,
             J2kError::InvalidParameter {
