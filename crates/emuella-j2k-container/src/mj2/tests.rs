@@ -1261,7 +1261,7 @@ fn a_structure_that_the_text_does_not_allow_is_an_error() {
     invalid_box(&file(&[video(), video()]), b"trak", "same identifier");
 
     type Change = fn(&mut TrackBoxes);
-    let cases: [(&[u8; 4], &str, Change); 26] = [
+    let cases: [(&[u8; 4], &str, Change); 24] = [
         (b"tkhd", "zero", |t| t.tkhd = tkhd(0)),
         (b"tkhd", "projective", |t| t.tkhd[8 + 40 + 11] = 1),
         (b"trak", "`tkhd`", |t| t.tkhd = Vec::new()),
@@ -1294,14 +1294,6 @@ fn a_structure_that_the_text_does_not_allow_is_an_error() {
         (b"pasp", "zero", |t| {
             t.stsd = stsd(&[mjp2(&[jp2h(40, 31), bx(b"pasp", &[&words(&[1, 0])])])]);
         }),
-        (b"clap", "zero", |t| {
-            let clap = bx(b"clap", &[&words(&[1, 1, 0, 1, 0, 1, 0, 1])]);
-            t.stsd = stsd(&[mjp2(&[jp2h(40, 31), clap])]);
-        }),
-        (b"clap", "zero", |t| {
-            let clap = bx(b"clap", &[&words(&[1, 1, 1, 1, 0, 1, 0, 0])]);
-            t.stsd = stsd(&[mjp2(&[jp2h(40, 31), clap])]);
-        }),
         (b"elst", "last edit", |t| {
             t.edts = bx(b"edts", &[&table(b"elst", &[&[1, u32::MAX, ONE]])]);
         }),
@@ -1320,6 +1312,34 @@ fn a_structure_that_the_text_does_not_allow_is_an_error() {
             .width,
         65_536
     );
+}
+
+#[test]
+fn a_clean_aperture_needs_positive_sizes_and_denominators() {
+    let with = |fields: &[u32; 8]| {
+        let clap = bx(b"clap", &[&words(fields)]);
+        video_with(|t| t.stsd = stsd(&[mjp2(&[jp2h(40, 31), clap.clone()])]))
+    };
+    let most = i32::MAX as u32;
+    let least = 1_u32 << 31;
+    let input = with(&[most, 1, 1, most, least, 1, 0, most]);
+    assert_eq!(
+        description(&Movie::read(&input).unwrap()).clean_aperture,
+        Some(CleanAperture {
+            width: [most, 1],
+            height: [1, most],
+            horizontal_offset: (i32::MIN, 1),
+            vertical_offset: (0, most),
+        })
+    );
+    // All but the numerators of the two offsets.
+    for field in [0, 1, 2, 3, 5, 7] {
+        for value in [0, u32::MAX, least, least + 1] {
+            let mut fields = [1; 8];
+            fields[field] = value;
+            invalid_box(&with(&fields), b"clap", "above zero");
+        }
+    }
 }
 
 #[test]

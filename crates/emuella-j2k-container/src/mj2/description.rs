@@ -151,8 +151,8 @@ pub struct PixelAspectRatio {
 }
 
 /// A part of the picture, each of its measures a numerator and a denominator
-/// in pixels (Part 12, 12.1.4, pages 190 and 191). Only an offset can be zero or
-/// below it.
+/// in pixels (Part 12, 12.1.4, pages 190 and 191). The numerator of an offset can
+/// be zero or below it, and everything else is from 1 to `i32::MAX`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CleanAperture {
@@ -183,7 +183,9 @@ pub struct PcmDescription {
     pub channels: u16,
     /// Bits in the sample of one channel.
     pub bits_per_sample: u16,
-    /// Samples per second, a 16.16 fixed-point number.
+    /// Samples per second, a 16.16 fixed-point number, as the entry's own field
+    /// states it. An `srat` box in the entry, which states a rate above what this
+    /// field can hold, is newer than Part 3 and is not read.
     pub sample_rate: u32,
 }
 
@@ -421,22 +423,20 @@ fn read_pixel_aspect_ratio(input: &[u8], record: &BoxRecord) -> Result<PixelAspe
     })
 }
 
+/// The eight fields are signed, and only the numerator of an offset may be zero
+/// or below it.
 fn read_clean_aperture(input: &[u8], record: &BoxRecord) -> Result<CleanAperture> {
     let mut fields = Fields::of(input, record)?;
-    let aperture = CleanAperture {
-        width: [fields.u32()?, fields.u32()?],
-        height: [fields.u32()?, fields.u32()?],
-        horizontal_offset: (fields.i32()?, fields.u32()?),
-        vertical_offset: (fields.i32()?, fields.u32()?),
+    let positive = |fields: &mut Fields<'_>| {
+        u32::try_from(fields.i32()?)
+            .ok()
+            .filter(|&value| value != 0)
+            .ok_or_else(|| at(record, "a size or a denominator must be above zero"))
     };
-    let [positive_width, positive_height] =
-        [aperture.width, aperture.height].map(|size| !size.contains(&0));
-    if !positive_width
-        || !positive_height
-        || aperture.horizontal_offset.1 == 0
-        || aperture.vertical_offset.1 == 0
-    {
-        return Err(at(record, "a size or a denominator must not be zero"));
-    }
-    Ok(aperture)
+    Ok(CleanAperture {
+        width: [positive(&mut fields)?, positive(&mut fields)?],
+        height: [positive(&mut fields)?, positive(&mut fields)?],
+        horizontal_offset: (fields.i32()?, positive(&mut fields)?),
+        vertical_offset: (fields.i32()?, positive(&mut fields)?),
+    })
 }

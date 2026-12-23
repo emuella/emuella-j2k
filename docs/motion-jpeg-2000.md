@@ -50,7 +50,7 @@ words.
 | `minf` | Part 12 8.4.4, page 51 | Holds the media information | None found. |
 | `vmhd` | Part 12 12.1.2, page 189; Part 3 4.6, page 10, and clause 7, page 13 | Graphics mode and its colour | Part 12 defines one mode. Part 3 defines five, and Part 3 takes precedence (clause 4, page 8). |
 | `smhd` | Part 12 12.2.2, page 195; Part 3 clause 7, page 13 | Balance | None found. |
-| `dinf`, `dref` | Part 12 8.7.1 and 8.7.2, pages 68 to 71 | Whether the samples are in this file | Part 12 now has entries that count offsets from an `imda` box. They are refused, as is another file. |
+| `dinf`, `dref` | Part 12 8.7.1 and 8.7.2, pages 68 to 71 | Whether the samples are in this file | Part 12 now has entries that count offsets from an `imda` box. They are refused, as is another file. The flag that says the samples are in this file is honoured on `urn ` too, though Part 12 asks for `url ` with it. |
 | `stbl` | Part 12 8.5.1, pages 52 and 53 | Holds the tables | None found. |
 | `stsd` | Part 12 8.5.2, pages 53 to 55; Part 3 6.1, pages 10 to 12 | The sample entries | Part 12 now has version 1, for a newer audio entry. It is read as version 0 for video and refused for the audio of Part 3. |
 | `mjp2` | Part 3 6.1, pages 10 to 12; Part 12 12.1.3, page 190 | Size, resolution, depth, and the boxes below | None found in the fields. |
@@ -60,12 +60,12 @@ words.
 | `jp2p` | Part 3 6.1, pages 11 and 12 | Profiles, as brands | Not a box of Part 12. |
 | `jp2x` | Part 3 6.1, pages 11 and 12 | The start of each codestream | Not a box of Part 12. |
 | `jsub` | Part 3 6.1, page 12, and Annex C, pages 25 and 26 | Where chroma samples lie | Not a box of Part 12. |
-| `pasp`, `clap` | Part 12 12.1.4, pages 190 and 191 | The shape of a pixel, and the part of the picture to show | Part 3 does not name them, and whether the 2005 text has them is not known. They are reported, and frames are not changed. |
-| `raw `, `twos` | Part 3 6.1, pages 10 to 12; Part 12 12.2.3, pages 195 to 197 | Channels, sample size and rate | Part 12 now has a second layout, for version 1 of `stsd`, which is refused. |
-| `stts` | Part 12 8.6.1.2, pages 57 and 58 | Decoding times and durations | Part 12 forbids a duration of zero except for the last sample. Whether the 2005 text did is not known. Such a file is an error. |
+| `pasp`, `clap` | Part 12 12.1.4, pages 190 and 191 | The shape of a pixel, and the part of the picture to show. Only the numerators of the offsets in `clap` may be zero or negative | Part 3 does not name them, and whether the 2005 text has them is not known. They are reported, and frames are not changed. |
+| `raw `, `twos` | Part 3 6.1, pages 10 to 12; Part 12 12.2.3, pages 195 to 197 | Channels, sample size and rate | Part 12 now has a second layout, for version 1 of `stsd`, which is refused. It also has the `srat` box, for a rate that the entry's own field cannot hold. That box is skipped, so the rate reported is the field's. Sample times use the media timescale and do not depend on it. |
+| `stts` | Part 12 8.6.1.1 and 8.6.1.2, pages 56 to 58 | Decoding times and durations | Part 12 forbids a duration of zero except for the last sample. Whether the 2005 text did is not known. Such a file is an error. |
 | `ctts` | Part 12 8.6.1.3, pages 58 to 60 | Composition times | Version 1, with signed offsets, is not needed for the first version (Annex E.2, page 256). It is refused. |
 | `stsz`, `stz2` | Part 12 8.7.3, pages 71 and 72 | The size of each sample | None found. |
-| `stsc` | Part 12 8.7.4, pages 72 and 73 | Which samples are in which chunk | None found. |
+| `stsc` | Part 12 8.7.4, pages 72 and 73 | Which samples are in which chunk | None found. A run of chunks without samples is an error here. Part 12 does not forbid it by name. |
 | `stco`, `co64` | Part 12 8.7.5, page 73 | Where each chunk is, from the start of the file | An offset from an `imda` box is new, as above. |
 | `jp2c` in a sample | Part 3 6.1, page 11 | The codestream of a frame or field | Not a box of Part 12. The last box of a sample may have a length of zero. |
 
@@ -130,7 +130,7 @@ These are errors in the file, `ContainerError::InvalidBox` or `TruncatedInput`:
   too short for its fields;
 - no `mjp2` video track, or two tracks with one identifier;
 - a timescale of zero, a projective matrix, an empty last edit, a pixel side of
-  zero, or a value that the text does not define for the fields of a frame;
+  zero, a size or a denominator in `clap` that is not above zero, or a value that the text does not define for the fields of a frame;
 - sample tables that do not agree with each other on the number of samples and
   chunks, or a chunk that is not wholly in the file;
 - a sample entry whose width or height differs from its image header (Part 3
