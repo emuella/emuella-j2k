@@ -41,7 +41,11 @@ tracks, their timing, and where each frame's codestreams are. It shares the
 JP2 Header box reader with JP2 and JPH files and decodes nothing. The core
 crate's `mj2` module decodes the pictures: it hands each codestream, with the
 JP2 Header box of its sample entry, to the functions that decode JP2 files, and
-puts the lines of two fields together.
+puts the lines of two fields together. `Mj2Writer`, in the same module, writes
+these files. It appends each frame to the caller's buffer and keeps only where
+the frame went, and the [movie box comes
+last](motion-jpeg-2000.md#where-the-movie-box-goes). The JP2 file writer makes
+and checks the JP2 Header box.
 
 The container crate's `jpx` module reads the structure of [JPX files](jpx.md):
 their codestreams, headers, defaults, reader requirements and metadata. The core

@@ -320,23 +320,23 @@ pub fn encode_general_file_into(
 
 /// What a file's header says of its codestream, or must not contradict.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Description {
+pub(super) struct Description {
     /// `Xsiz - XOsiz` and `Ysiz - YOsiz`.
-    width: u32,
-    height: u32,
+    pub(super) width: u32,
+    pub(super) height: u32,
     /// `Ssiz` of each component: 1 to [`MAX_COMPONENTS`] of a codestream, and
     /// each 1 to [`MAX_COMPONENT_BITS`] bits.
-    components: Vec<container::ComponentSampleFormat>,
+    pub(super) components: Vec<container::ComponentSampleFormat>,
     /// Whether any tile uses the multiple component transformation.
-    component_transform: bool,
+    pub(super) component_transform: bool,
     /// Whether this is an HTJ2K codestream (ISO/IEC 15444-15 6.1) rather than
     /// a Part 1 one.
-    high_throughput: bool,
+    pub(super) high_throughput: bool,
 }
 
 impl Description {
     /// Describe the complete Part 1 or HTJ2K codestream that `bytes` hold.
-    fn of_codestream(bytes: &[u8], parsed: &codestream::Codestream) -> Result<Self> {
+    pub(super) fn of_codestream(bytes: &[u8], parsed: &codestream::Codestream) -> Result<Self> {
         let siz = &parsed.siz;
         let high_throughput = parsed.kind == codestream::CodestreamKind::Htj2k;
         // The four most significant bits of Rsiz are zero for Part 1 alone and
@@ -398,7 +398,10 @@ impl Description {
 
     /// Describe the codestream that the general encoder writes for `image`,
     /// refusing only what a header could not describe.
-    fn of_image(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> Result<Self> {
+    pub(super) fn of_image(
+        image: &GeneralEncodeImage<'_>,
+        options: &GeneralEncodeOptions,
+    ) -> Result<Self> {
         let refuse = |parameter, message| Err(J2kError::InvalidParameter { parameter, message });
         if image.width == 0 || image.height == 0 {
             return refuse("image", "the image area must not be empty");
@@ -435,7 +438,7 @@ impl Description {
     }
 
     /// Check that `bytes`, which the encoder wrote, are what this describes.
-    fn check_encoded(&self, bytes: &[u8]) -> Result<()> {
+    pub(super) fn check_encoded(&self, bytes: &[u8]) -> Result<()> {
         let encoded = codestream::parse(bytes)
             .map_err(map_codestream_error)
             .and_then(|parsed| Self::of_codestream(bytes, &parsed));
@@ -487,6 +490,13 @@ impl Description {
                 );
             }
         }
+        self.check_header(options)
+    }
+
+    /// Check that a JP2 header box with `options` may describe this
+    /// codestream, of whichever kind it is.
+    pub(super) fn check_header(&self, options: &FileWriteOptions<'_>) -> Result<()> {
+        let refuse = |parameter, message| Err(J2kError::InvalidParameter { parameter, message });
         if let Some(header) = options.header {
             if (header.width, header.height) != (self.width, self.height) {
                 return refuse(
@@ -523,7 +533,7 @@ impl Description {
 
     /// Write the signature, file type and JP2 header boxes: I.5.1 to I.5.3
     /// (PDF pages 166 to 181), in the order of Figure I.7 (PDF page 168), and
-    /// ISO/IEC 15444-15 D.2 to D.4 (PDF pages 62 and 63).
+    /// ISO/IEC 15444-15 D.3 (PDF page 62).
     fn write_boxes(
         &self,
         output: &mut Vec<u8>,
@@ -535,7 +545,16 @@ impl Description {
         };
         container::write_signature_box(output)?;
         container::write_file_type_box(output, kind, 0, &[])?;
+        container::write_jp2_header_box(output, &self.header_contents(options)?)
+    }
 
+    /// The boxes in a JP2 header box with `options`, which
+    /// [`check_header`](Self::check_header) has taken: I.5.3 (PDF pages 167 to
+    /// 181) and ISO/IEC 15444-15 D.2 and D.4 (PDF pages 62 and 63).
+    pub(super) fn header_contents(
+        &self,
+        options: &FileWriteOptions<'_>,
+    ) -> container::Result<Vec<u8>> {
         let mut header = Vec::new();
         // I.5.3.1 and I.5.3.2: BPC 255 where components differ, and only then
         // a bits per component box.
@@ -614,7 +633,7 @@ impl Description {
         if let Some(resolution) = &options.resolution {
             write_resolution_box(&mut header, resolution)?;
         }
-        container::write_jp2_header_box(output, &header)
+        Ok(header)
     }
 }
 
@@ -678,16 +697,16 @@ fn write_resolution_box(
 
 /// The channels that a colour describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Channels {
+pub(super) struct Channels {
     /// How many there are: none of an unspecified colour.
-    count: usize,
+    pub(super) count: usize,
     /// Whether they are red, green and blue in that order.
     rgb: bool,
 }
 
 impl Channels {
     /// The channels of `color`, if a file of `format` may specify it.
-    fn of(format: FileFormat, color: FileColor<'_>) -> Result<Self> {
+    pub(super) fn of(format: FileFormat, color: FileColor<'_>) -> Result<Self> {
         match color {
             FileColor::Grayscale => Ok(Self {
                 count: 1,
@@ -733,7 +752,7 @@ impl Channels {
 /// `output`, its length: in `LBox` up to `longest` bytes, and beyond that in
 /// an `XLBox`, which moves the contents 8 bytes on (I.4, PDF pages 164 and
 /// 165).
-fn close_box(output: &mut Vec<u8>, start: usize, longest: u32) -> Result<()> {
+pub(super) fn close_box(output: &mut Vec<u8>, start: usize, longest: u32) -> Result<()> {
     let length = output.len() - start;
     let length_field = match u32::try_from(length) {
         Ok(length) if length <= longest => length,
@@ -749,7 +768,7 @@ fn close_box(output: &mut Vec<u8>, start: usize, longest: u32) -> Result<()> {
 }
 
 /// Make room for `bytes` more, or say that there is none.
-fn reserve(output: &mut Vec<u8>, bytes: usize) -> Result<()> {
+pub(super) fn reserve(output: &mut Vec<u8>, bytes: usize) -> Result<()> {
     output
         .try_reserve(bytes)
         .map_err(|_| J2kError::InvalidInput {

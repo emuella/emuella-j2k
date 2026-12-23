@@ -4,10 +4,10 @@
 and their samples. An `Mj2Frame` decodes its pictures, whole, by field or in
 part, as components or rendered. `Mj2Track::sample_at` applies the edit list.
 Samples of audio are given as they are stored, with their description, and are
-not decoded. Nothing writes an MJ2 file.
+not decoded. [`Mj2Writer`](#writing) writes such a file a frame at a time.
 
 `emuella_j2k_container::mj2` finds everything in the file, and
-`emuella-j2k-core` decodes. The facade offers both under the names that start
+`emuella-j2k-core` decodes and writes. The facade offers both under the names that start
 with `Mj2`.
 
 Clauses that name Part 3 are of ISO/IEC 15444-3:2007, retrieval revision
@@ -274,6 +274,150 @@ reads.
 Decoding a picture copies the header and one codestream at a time, and then has
 the bounds of a JP2 file, with `DecodeLimits` for the whole picture.
 
+## Writing
+
+`Mj2Writer` writes a file one call at a time:
+
+| Function | What it does |
+|---|---|
+| `new` | Starts the file. `Mj2WriteOptions` has the movie's timescale, creation time, matrix and volume |
+| `add_video_track`, `add_audio_track` | Add a track, described by `Mj2VideoOptions` or `Mj2AudioOptions`, and return its number |
+| `write_frame` | Adds a frame of codestreams that exist: one, or its two fields |
+| `encode_frame` | Encodes a frame with the [general encoder](general-encode.md), as one codestream or as two fields, and adds it |
+| `write_audio` | Adds samples of audio, copied as they are |
+| `set_edits` | Gives a track an edit list |
+| `finish` | Ends the file with the movie box |
+
+A frame lasts for the duration that is given with it, in units of its track's
+timescale, and starts when the one before it ends. A track of audio has its
+sample rate as its timescale. The first frame of a track gives the size,
+components and sampling that every other must have. Frames of one track may be
+coded in different ways.
+
+The colour, palette, channels and resolution of a track are those that
+[a JP2 file](file-writing.md) may have, and the same code writes and checks
+them. It also applies its checks to every codestream, which must be complete and
+have nothing after it. Its packets are not decoded.
+
+`encode_frame` divides a frame for a track of two fields. Each component gives
+its first line, and every second one after that, to the top field, and the
+others to the bottom one. Part 3 6.1 (page 11) says this of the frame's lines
+and does not mention those of a component with fewer. The reader puts them
+together in the same way. With half of the frame's lines, chroma needs a frame
+whose height is 0, 1 or 3 more than a multiple of 4: six lines have three of
+chroma, but two fields of three lines have two each. Other heights are refused.
+
+### Where the movie box goes
+
+The movie box is the last of the file, after all of the media. It says how long
+each frame is and where, which is known only when the last one has been written.
+At the end, it can say that without a change to anything before it. So the file
+is what the calls append, in their order, and the caller may write out what each
+one appends and forget it. No function needs to go back in the output, and it
+may be a pipe.
+
+For the same reason each call that adds media appends a media data box of its
+own, whose length is known when it is written. One box for all of the media
+would need its length filled in at the end. Part 12 8.1.1 (page 37) allows any
+number of these boxes, and 7.3.4 (page 35) asks only that `ftyp` come before
+them and before `moov`.
+
+This has two costs. A program that reads the file as it arrives must have all of
+it before it can show the first frame. And each call costs 8 bytes for its box
+and 4 or 8 for its place in the chunk offsets, so audio is best given in parts
+of a second or so rather than a few samples at a time.
+
+The writer keeps no media. It keeps the size and place of each frame, and the
+runs of equal durations: at most a few tens of bytes a frame. `encode_frame`
+holds one encoded frame at a time.
+
+### Every box that is written
+
+Boxes are in this order, with those of a track repeated for each. Reserved
+fields have the values that the text gives them.
+
+| Box | Contents | Text |
+|---|---|---|
+| `jP  ` | Fixed | Part 3 4.7, page 10 |
+| `ftyp` | Brand `mjp2`, minor version 0, and `mjp2` alone in the list | Part 3 clause 5, page 10 |
+| `mdat` | One for each call: a frame, as one `jp2c` box for each codestream, or samples of audio | Part 12 8.1.1, page 37; Part 3 6.1, page 11 |
+| `moov` | The rest | Part 12 8.2.1, page 39 |
+| `mvhd` | Creation time, also as the time of the last change; timescale; the duration of the longest track; rate 1; volume; matrix; and the number for the next track | Part 12 8.2.2, pages 39 and 40 |
+| `trak`, `tkhd` | Flags, with the one for a preview the same as that for the movie; times; number; duration; layer; alternate group; volume; matrix; and size, which is that of the frame unless the caller gives another | Part 12 8.3.1 and 8.3.2, pages 41 to 44 |
+| `edts`, `elst` | The edits, where there are any | Part 12 8.6.5 and 8.6.6, pages 65 to 68 |
+| `mdia`, `mdhd` | Times, timescale, the sum of the samples' durations, and language | Part 12 8.4.1 and 8.4.2, pages 49 and 50 |
+| `hdlr` | `vide` or `soun`, with an empty name | Part 12 8.4.3, pages 50 and 51 |
+| `minf`, `vmhd` or `smhd` | Graphics mode and its colour, or balance | Part 12 8.4.4, page 51, 12.1.2, page 189, and 12.2.2, page 195; Part 3 4.6, page 10 |
+| `dinf`, `dref` | One `url ` entry, which says that the media is in this file | Part 12 8.7.1 and 8.7.2, pages 68 to 71 |
+| `stbl`, `stsd` | One sample entry | Part 12 8.5.1 and 8.5.2, pages 52 to 55 |
+| `mjp2` | Size, resolution, depth, `jp2h`, and those of `fiel`, `orfo`, `pasp` and `clap` that the options call for | Part 3 6.1, pages 10 to 12; Part 12 12.1.3 and 12.1.4, pages 190 and 191 |
+| `raw ` or `twos` | Channels, bits and rate | Part 3 6.1, pages 10 to 12; Part 12 12.2.3, pages 195 to 197 |
+| `stts` | The runs of equal durations | Part 12 8.6.1, pages 56 to 58 |
+| `stsc` | The runs of chunks with as many samples. A chunk is what one call added | Part 12 8.7.4, page 72 |
+| `stsz` | One size, or that of each frame | Part 12 8.7.3, page 71 |
+| `stco` or `co64` | Where each chunk is | Part 12 8.7.5, page 73 |
+
+`mvhd`, `tkhd`, `mdhd` and `elst` are of version 1 only where a time or a
+duration does not fit in version 0, and `co64` is there only where an offset
+does not fit in `stco`. So a file has a longer form only where the shorter one
+cannot hold it.
+
+Some values are choices or follow from others:
+
+- The resolution in the sample entry is the default display resolution of the
+  options, that of capture where there is no other, and 72 pixels per inch where
+  there is neither (Part 12 12.1.3, page 190). It is that of the component with
+  the highest resolution (Part 3 6.1, page 11), rounded to the nearest 65536th.
+  One that rounds to zero or does not fit is refused.
+- The depth says opacity, greyscale or colour, from the channels that the
+  options define.
+- The graphics mode is the one that Part 3 4.6 (page 10) gives for the opacity
+  among the channels. A caller may choose the mode that copies, or, without
+  opacity, the one that leaves out a colour. Another choice is refused, since it
+  would contradict the channels.
+- The name of the compressor is 16 characters after a byte with that number. Part 3
+  6.1 gives 15 for the length of the name that it recommends, which would cut
+  its last digit off. No reader needs the name.
+- The duration of a track without edits is its media's, rounded up to a unit of
+  the movie's timescale, so that the end of the last frame is not left out.
+
+### What is not written
+
+These are refused with `Unsupported`:
+
+- audio of other than 8 or 16 bits, which Part 3 does not describe; and
+- audio above 65535 samples a second. Part 12 12.2.3 (page 195) calls for a
+  newer sample entry there, which a reader made for Part 3 does not know. This
+  project's reader takes a file that states such a rate only as the media's
+  timescale.
+
+These are refused with `InvalidParameter`, which names the option or argument:
+
+- a timescale, a sample rate, a number of channels, a frame's duration or an
+  edit's duration of zero;
+- a frame that is not one that its track may have, fields that do not make a
+  frame, and a frame that is wider or higher than 65535;
+- an edit that starts after the end of its track's media or lasts beyond it, or
+  a list that ends with an empty one. `finish` finds these, so that edits may be
+  set at any time;
+- a file without a track of frames, or with a track that has no samples; and
+- any call after `finish`.
+
+A call that fails appends nothing and changes nothing. A caller may leave that
+frame out and go on, or put the edits right and call `finish` again.
+
+The writer has no option for these: composition offsets (`ctts`), frames of no
+duration, a rate other than 1, codestream prefixes (`jp2x`), profiles (`jp2p`),
+the place of chroma samples (`jsub`), more than one sample entry in a track,
+metadata boxes, a still image in the same file, or a movie box before the media.
+
+Part 3 6.1 (page 11) describes a frame by the codestream of a JP2 file. HTJ2K is
+newer than Part 3, and nothing that this project holds says whether it may be in
+an MJ2 file. `write_frame` takes an HTJ2K codestream and `encode_frame` makes
+one where its options ask for that, because the pictures are the same however
+this is read. A caller that writes for other readers should prefer Part 1
+codestreams.
+
 ## Evidence
 
 This is implemented from the text and self-checked: no other program has read
@@ -291,3 +435,14 @@ halved chroma, reordered channels, opacity and a palette. Frames of two fields
 are compared with the samples that were split and encoded, for odd and even
 heights, both orders and every range of lines of a small frame. Damaged
 codestreams are compared with the same damage in a JP2 file.
+
+Those in `crates/emuella-j2k-core/src/mj2/write/tests.rs` compare a whole file of
+frames, audio and edits, byte for byte, with one worked by hand from the text,
+and the boxes of each option with their own bytes. They check the choice between
+the 32-bit and 64-bit forms at its limits, and resolutions worked by hand. They
+then read files with `Mj2Movie`: the frame at each edge of an edit, the bytes of
+the audio, and every picture against the samples that were encoded or a JP2 file
+of them, for each kind of colour and opacity, a palette, both field orders and
+heights from 2 to 12. The last of these show that the reader and the writer
+agree, and not that either is right. Each refusal is checked to leave the file
+as it would be without the call.
