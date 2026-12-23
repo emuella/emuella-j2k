@@ -11,12 +11,12 @@ error. It is the encoding counterpart of the
 [JP2 or JPH file](file-writing.md).
 
 This document records its design and what it admits: any image area and tile
-grid, quality layers by coding passes or by size, the reversible 5-3 and irreversible 9-7
-transforms, precincts, tile-parts, progression order changes, the optional
-marker segments, classic code-blocks of every style, high-throughput (HT)
-code-blocks, both kinds in one component, and components that differ in how
-they are coded. It was built in [stages](#stages), of which hardening and
-measurement are still to come.
+grid, quality layers by coding passes or by size, the reversible 5-3 and
+irreversible 9-7 transforms, precincts, tile-parts, progression order changes,
+the optional marker segments, classic code-blocks of every style,
+high-throughput (HT) code-blocks, both kinds in one component, and components
+that differ in how they are coded. It was built in [stages](#stages), of which
+hardening and measurement are still to come.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
 revision `34e5d1639b9f121807e620c001893ca9d2c8f977`. Those that name Part 15
