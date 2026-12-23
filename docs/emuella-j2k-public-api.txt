@@ -657,9 +657,9 @@ impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodePacketHe
 #[non_exhaustive] pub enum emuella_j2k::GeneralEncodeQuantization<'a>
 emuella_j2k::GeneralEncodeQuantization::Reversible
 emuella_j2k::GeneralEncodeQuantization::ScalarDerived
-pub emuella_j2k::GeneralEncodeQuantization::ScalarDerived::0: emuella_j2k::IrreversibleQuantizationStep
+pub emuella_j2k::GeneralEncodeQuantization::ScalarDerived::0: emuella_j2k::GeneralEncodeStep
 emuella_j2k::GeneralEncodeQuantization::ScalarExpounded
-pub emuella_j2k::GeneralEncodeQuantization::ScalarExpounded::0: &'a [emuella_j2k::IrreversibleQuantizationStep]
+pub emuella_j2k::GeneralEncodeQuantization::ScalarExpounded::0: &'a [emuella_j2k::GeneralEncodeStep]
 impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodeQuantization<'a>
 impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodeQuantization<'a>
 impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodeQuantization<'a>
@@ -684,6 +684,38 @@ impl core::marker::Sync for emuella_j2k::GeneralEncodeRequirements
 impl core::marker::Unpin for emuella_j2k::GeneralEncodeRequirements
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeRequirements
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeRequirements
+pub struct emuella_j2k::GeneralEncodeStep
+emuella_j2k::GeneralEncodeStep: private fields
+impl core::clone::Clone for emuella_j2k::GeneralEncodeStep
+impl core::cmp::Eq for emuella_j2k::GeneralEncodeStep
+impl core::cmp::PartialEq for emuella_j2k::GeneralEncodeStep
+impl core::fmt::Debug for emuella_j2k::GeneralEncodeStep
+impl core::marker::Copy for emuella_j2k::GeneralEncodeStep
+impl core::marker::Send for emuella_j2k::GeneralEncodeStep
+impl core::marker::Sync for emuella_j2k::GeneralEncodeStep
+impl core::marker::Unpin for emuella_j2k::GeneralEncodeStep
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeStep
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeStep
+pub const fn emuella_j2k::GeneralEncodeStep::exponent(self) -> u8
+pub const fn emuella_j2k::GeneralEncodeStep::mantissa(self) -> u16
+pub const fn emuella_j2k::GeneralEncodeStep::new(exponent: u8, mantissa: u16) -> core::result::Result<Self, emuella_j2k::GeneralEncodeStepError>
+#[non_exhaustive] pub enum emuella_j2k::GeneralEncodeStepError
+emuella_j2k::GeneralEncodeStepError::ExponentOutOfRange
+pub emuella_j2k::GeneralEncodeStepError::ExponentOutOfRange::exponent: u8
+emuella_j2k::GeneralEncodeStepError::MantissaOutOfRange
+pub emuella_j2k::GeneralEncodeStepError::MantissaOutOfRange::mantissa: u16
+impl core::clone::Clone for emuella_j2k::GeneralEncodeStepError
+impl core::cmp::Eq for emuella_j2k::GeneralEncodeStepError
+impl core::cmp::PartialEq for emuella_j2k::GeneralEncodeStepError
+impl core::error::Error for emuella_j2k::GeneralEncodeStepError
+impl core::fmt::Debug for emuella_j2k::GeneralEncodeStepError
+impl core::fmt::Display for emuella_j2k::GeneralEncodeStepError
+impl core::marker::Copy for emuella_j2k::GeneralEncodeStepError
+impl core::marker::Send for emuella_j2k::GeneralEncodeStepError
+impl core::marker::Sync for emuella_j2k::GeneralEncodeStepError
+impl core::marker::Unpin for emuella_j2k::GeneralEncodeStepError
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeStepError
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeStepError
 #[non_exhaustive] pub enum emuella_j2k::GeneralEncodeTileParts
 emuella_j2k::GeneralEncodeTileParts::Single
 emuella_j2k::GeneralEncodeTileParts::ByResolution
@@ -914,22 +946,6 @@ impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::InspectOptions
 pub fn emuella_j2k::InspectOptions::with_classify_support(self, classify_support: bool) -> Self
 pub fn emuella_j2k::InspectOptions::with_limits(self, limits: emuella_j2k::DecodeLimits) -> Self
 pub fn emuella_j2k::InspectOptions::with_preserve_raw_metadata(self, preserve_raw_metadata: bool) -> Self
-pub struct emuella_j2k::IrreversibleQuantizationStep
-pub emuella_j2k::IrreversibleQuantizationStep::exponent: u8
-pub emuella_j2k::IrreversibleQuantizationStep::mantissa: u16
-impl core::clone::Clone for emuella_j2k::IrreversibleQuantizationStep
-impl core::cmp::Eq for emuella_j2k::IrreversibleQuantizationStep
-impl core::cmp::PartialEq for emuella_j2k::IrreversibleQuantizationStep
-impl core::fmt::Debug for emuella_j2k::IrreversibleQuantizationStep
-impl core::marker::Copy for emuella_j2k::IrreversibleQuantizationStep
-impl core::marker::Send for emuella_j2k::IrreversibleQuantizationStep
-impl core::marker::Sync for emuella_j2k::IrreversibleQuantizationStep
-impl core::marker::Unpin for emuella_j2k::IrreversibleQuantizationStep
-impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::IrreversibleQuantizationStep
-impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::IrreversibleQuantizationStep
-pub const fn emuella_j2k::IrreversibleQuantizationStep::new(exponent: u8, mantissa: u16) -> core::result::Result<Self, emuella_j2k::TransformError>
-pub fn emuella_j2k::IrreversibleQuantizationStep::delta(self, component_precision: u8, subband_gain: u8) -> core::result::Result<f32, emuella_j2k::TransformError>
-pub fn emuella_j2k::IrreversibleQuantizationStep::delta_f64(self, component_precision: u8, subband_gain: u8) -> core::result::Result<f64, emuella_j2k::TransformError>
 #[non_exhaustive] pub enum emuella_j2k::J2kError
 emuella_j2k::J2kError::InvalidParameter
 pub emuella_j2k::J2kError::InvalidParameter::parameter: &'static str
@@ -1567,37 +1583,6 @@ impl core::marker::Sync for emuella_j2k::TileSize
 impl core::marker::Unpin for emuella_j2k::TileSize
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::TileSize
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::TileSize
-pub enum emuella_j2k::TransformError
-emuella_j2k::TransformError::EmptyPlane
-emuella_j2k::TransformError::StrideTooSmall
-emuella_j2k::TransformError::PlaneTooSmall
-emuella_j2k::TransformError::ScratchTooSmall
-pub emuella_j2k::TransformError::ScratchTooSmall::required: usize
-pub emuella_j2k::TransformError::ScratchTooSmall::actual: usize
-emuella_j2k::TransformError::InvalidEdges
-emuella_j2k::TransformError::InvalidSampleRange
-emuella_j2k::TransformError::SampleOutOfRange
-pub emuella_j2k::TransformError::SampleOutOfRange::index: usize
-pub emuella_j2k::TransformError::SampleOutOfRange::value: i32
-emuella_j2k::TransformError::ComponentLengthMismatch
-emuella_j2k::TransformError::ArithmeticOverflow
-emuella_j2k::TransformError::InvalidQuantizationStep
-emuella_j2k::TransformError::NonFiniteSample
-pub emuella_j2k::TransformError::NonFiniteSample::index: usize
-emuella_j2k::TransformError::InvalidWindow
-emuella_j2k::TransformError::SizeOverflow
-impl core::clone::Clone for emuella_j2k::TransformError
-impl core::cmp::Eq for emuella_j2k::TransformError
-impl core::cmp::PartialEq for emuella_j2k::TransformError
-impl core::error::Error for emuella_j2k::TransformError
-impl core::fmt::Debug for emuella_j2k::TransformError
-impl core::fmt::Display for emuella_j2k::TransformError
-impl core::marker::Copy for emuella_j2k::TransformError
-impl core::marker::Send for emuella_j2k::TransformError
-impl core::marker::Sync for emuella_j2k::TransformError
-impl core::marker::Unpin for emuella_j2k::TransformError
-impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::TransformError
-impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::TransformError
 #[non_exhaustive] pub enum emuella_j2k::UnsupportedFeature
 emuella_j2k::UnsupportedFeature::InputFormat
 emuella_j2k::UnsupportedFeature::OutputFormat
