@@ -2,7 +2,7 @@
 //!
 //! Every value is written from Annex A of that part. The tile-parts hold one
 //! empty packet, so that nothing here is decodable image data.
-//! [`with_component_transforms`] adds component transforms to a codestream that
+//! The functions that start with `with` add extensions to a codestream that
 //! holds some.
 
 use alloc::vec;
@@ -367,7 +367,7 @@ pub fn with_selected_component_transforms(
     main: &[Segment],
     tiles: &[(u16, Vec<Segment>)],
 ) -> Vec<u8> {
-    let mut output = with_segments(bytes, 0x81, main, tiles);
+    let mut output = with_segments(bytes, 0x8100, main, tiles);
     let mut at = 2;
     while output[at..at + 2] != COD.to_be_bytes() {
         at += 2 + usize::from(u16::from_be_bytes([output[at + 2], output[at + 3]]));
@@ -389,7 +389,120 @@ pub fn with_point_transforms(
     main: &[Segment],
     tiles: &[(u16, Vec<Segment>)],
 ) -> Vec<u8> {
-    with_segments(bytes, 0x82, main, tiles)
+    with_segments(bytes, 0x8200, main, tiles)
+}
+
+/// Declare variable DC offsets in a codestream without component transforms
+/// of Part 2, and add the segments of `main` and `tiles` as
+/// [`with_component_transforms`] does.
+///
+/// # Panics
+///
+/// Panics as [`with_component_transforms`] does.
+#[must_use]
+pub fn with_dc_offsets(bytes: &[u8], main: &[Segment], tiles: &[(u16, Vec<Segment>)]) -> Vec<u8> {
+    with_segments(bytes, 0x8001, main, tiles)
+}
+
+/// The offsets of a DCO segment (Table A.21).
+#[derive(Debug, Clone, Copy)]
+pub enum Offsets<'a> {
+    U8(&'a [u8]),
+    I16(&'a [i16]),
+    F32(&'a [f32]),
+    F64(&'a [f64]),
+}
+
+/// A DCO segment with an offset for each component.
+#[must_use]
+pub fn dco(offsets: Offsets<'_>) -> Segment {
+    let (kind, bytes): (u8, Vec<u8>) = match offsets {
+        Offsets::U8(values) => (0, values.to_vec()),
+        Offsets::I16(values) => (1, values.iter().flat_map(|v| v.to_be_bytes()).collect()),
+        Offsets::F32(values) => (2, values.iter().flat_map(|v| v.to_be_bytes()).collect()),
+        Offsets::F64(values) => (3, values.iter().flat_map(|v| v.to_be_bytes()).collect()),
+    };
+    (DCO, join(&[kind], &bytes))
+}
+
+/// Declare variable scalar quantisation and replace the payload of the QCD
+/// segment in the main header.
+///
+/// # Panics
+///
+/// Panics when `bytes` has no such segment.
+#[must_use]
+pub fn with_quantisation(bytes: &[u8], payload: &[u8]) -> Vec<u8> {
+    let mut output = with_segments(bytes, 0x8002, &[], &[]);
+    let mut at = 2;
+    while output[at..at + 2] != QCD.to_be_bytes() {
+        assert_ne!(output[at..at + 2], [0xff, 0x90]);
+        at += 2 + usize::from(u16::from_be_bytes([output[at + 2], output[at + 3]]));
+    }
+    let end = at + 2 + usize::from(u16::from_be_bytes([output[at + 2], output[at + 3]]));
+    let mut segment = Vec::new();
+    push(&mut segment, QCD, payload);
+    output.splice(at..end, segment);
+    output
+}
+
+/// Give a codestream of `layers` layers, whose tile-part headers hold PLT and
+/// whose packets are ordered by precinct, the RLT segments that its packets
+/// need: an index, then lengths of 32 bits when `wide` and 16 bits otherwise.
+///
+/// # Panics
+///
+/// Panics as [`with_component_transforms`] does.
+#[must_use]
+pub fn with_precinct_lengths(bytes: &[u8], layers: usize, wide: bool) -> Vec<u8> {
+    let mut tiles = Vec::new();
+    let mut at = bytes
+        .windows(2)
+        .position(|marker| marker == [0xff, 0x90])
+        .unwrap();
+    while bytes[at..at + 2] == [0xff, 0x90] {
+        let length = u32::from_be_bytes(bytes[at + 6..at + 10].try_into().unwrap()) as usize;
+        let plt = bytes[at..at + length]
+            .windows(2)
+            .position(|marker| marker == [0xff, 0x58])
+            .unwrap()
+            + at;
+        let end = plt + 2 + usize::from(u16::from_be_bytes([bytes[plt + 2], bytes[plt + 3]]));
+        let mut packets = vec![0_u32];
+        for byte in &bytes[plt + 5..end] {
+            let packet = packets.last_mut().unwrap();
+            *packet = *packet << 7 | u32::from(byte & 0x7f);
+            if byte & 0x80 == 0 {
+                packets.push(0);
+            }
+        }
+        packets.pop();
+        let precincts = packets
+            .chunks(layers)
+            .map(|packets| packets.iter().sum())
+            .collect::<Vec<u32>>();
+        let lengths = rlt(&precincts, wide);
+        let descriptor = (precincts.len() as u16) << 1 | u16::from(wide);
+        let index = join(
+            &(lengths.1.len() as u32 + 4).to_be_bytes(),
+            &descriptor.to_be_bytes(),
+        );
+        let tile = u16::from_be_bytes([bytes[at + 4], bytes[at + 5]]);
+        assert_eq!(bytes[at + 10], 0, "one tile-part for each tile");
+        tiles.push((tile, vec![(RLT, index), lengths]));
+        at += length;
+    }
+    with_segments(bytes, 0x8000, &[], &tiles)
+}
+
+/// An RLT segment with precinct lengths of 32 or 16 bits.
+#[must_use]
+pub fn rlt(lengths: &[u32], wide: bool) -> Segment {
+    let mut payload = (0x8000_0000 | u32::from(wide)).to_be_bytes().to_vec();
+    for length in lengths {
+        payload.extend(&length.to_be_bytes()[if wide { 0 } else { 2 }..]);
+    }
+    (RLT, payload)
 }
 
 /// The transformation of an NLT marker segment (Table A.44).
@@ -441,12 +554,12 @@ pub fn nlt(
     (NLT, payload)
 }
 
-/// Set the bits of `capabilities` in the high byte of Rsiz and add `main` to
+/// Set the bits of `capabilities` in Rsiz and add `main` to
 /// the main header and each entry of `tiles` to the first tile-part header of
 /// its tile.
 fn with_segments(
     bytes: &[u8],
-    capabilities: u8,
+    capabilities: u16,
     main: &[Segment],
     tiles: &[(u16, Vec<Segment>)],
 ) -> Vec<u8> {
@@ -458,7 +571,8 @@ fn with_segments(
         let start = output.len();
         output.extend(&bytes[at..end]);
         if word(at) == 0xff51 {
-            output[start + 4] |= capabilities;
+            let rsiz = word(at + 4) | capabilities;
+            output[start + 4..start + 6].copy_from_slice(&rsiz.to_be_bytes());
         }
         at = end;
     }

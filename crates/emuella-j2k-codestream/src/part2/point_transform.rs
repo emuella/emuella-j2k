@@ -399,4 +399,4 @@ fn rounded_ratio(numerator: u128, denominator: u128, shift: i64) -> i64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

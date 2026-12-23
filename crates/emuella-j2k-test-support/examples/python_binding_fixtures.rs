@@ -268,6 +268,7 @@ fn main() {
     for general in capi::general_fixtures().into_iter().chain([
         capi::component_transform_fixture(),
         capi::point_transform_fixture(),
+        capi::offset_and_deadzone_fixture(),
     ]) {
         let file = format!("{}.j2k", general.name);
         std::fs::write(destination.join(&file), &general.bytes).unwrap();
