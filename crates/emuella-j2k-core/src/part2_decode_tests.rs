@@ -506,3 +506,105 @@ fn component_transforms_outside_the_service_are_refused_by_name() {
         SupportStatus::Unsupported { detail, .. } if detail.contains(name)
     ));
 }
+
+/// A version 2 profile of linear RGB data with a matrix model.
+fn icc_profile() -> Vec<u8> {
+    let fixed = |value: f64| ((value * 65536.0).round() as i32).to_be_bytes();
+    let xyz = |value: [f64; 3]| [&b"XYZ \0\0\0\0"[..], &value.map(fixed).concat()].concat();
+    let curve = || b"curv\0\0\0\0\0\0\0\0".to_vec();
+    let tags = [
+        (b"rTRC", curve()),
+        (b"gTRC", curve()),
+        (b"bTRC", curve()),
+        (b"rXYZ", xyz([0.5, 0.25, 0.0])),
+        (b"gXYZ", xyz([0.25, 0.5, 0.125])),
+        (b"bXYZ", xyz([0.125, 0.125, 0.5])),
+    ];
+    let mut profile = vec![0; 128];
+    profile[8] = 2;
+    profile[12..24].copy_from_slice(b"mntrRGB XYZ ");
+    profile[36..40].copy_from_slice(b"acsp");
+    profile[68..80].copy_from_slice(&[0.9642, 1.0, 0.8249].map(fixed).concat());
+    profile.extend((tags.len() as u32).to_be_bytes());
+    let mut offset = 132 + 12 * tags.len();
+    for (tag, element) in &tags {
+        profile.extend(*tag);
+        profile.extend((offset as u32).to_be_bytes());
+        profile.extend((element.len() as u32).to_be_bytes());
+        offset += element.len();
+    }
+    for (_, element) in &tags {
+        profile.extend(element);
+    }
+    let size = profile.len() as u32;
+    profile[..4].copy_from_slice(&size.to_be_bytes());
+    profile
+}
+
+/// A file of `brand` holding `codestream`, whose three 8-bit channels have the
+/// profile of [`icc_profile`] by colour specification method `method`.
+fn icc_file(brand: &[u8; 4], method: u8, codestream: &[u8]) -> Vec<u8> {
+    let boxed = |kind: &[u8; 4], content: &[u8]| {
+        let length = (content.len() as u32 + 8).to_be_bytes();
+        [&length[..], kind, content].concat()
+    };
+    let header = [
+        boxed(
+            b"ihdr",
+            &[
+                &HEIGHT.to_be_bytes()[..],
+                &WIDTH.to_be_bytes(),
+                &[0, 3, 7, 7, 0, 0],
+            ]
+            .concat(),
+        ),
+        boxed(b"colr", &[&[method, 0, 0][..], &icc_profile()].concat()),
+    ]
+    .concat();
+    [
+        boxed(b"jP  ", &[13, 10, 0x87, 10]),
+        boxed(b"ftyp", &[&brand[..], &[0; 4], brand].concat()),
+        boxed(b"jp2h", &header),
+        boxed(b"jp2c", codestream),
+    ]
+    .concat()
+}
+
+/// No file is presented from transformed components: an ICC profile, asked for
+/// or not, does not get one past the refusal.
+#[test]
+fn icc_files_with_component_transforms_are_refused_by_name() {
+    for (brand, ht) in [(b"jp2 ", false), (b"jph ", true)] {
+        let (transformed, _) = stream(ht, &[(8, false); 3]);
+        let mut spec = SyntheticSpec::new(WIDTH, HEIGHT);
+        if ht {
+            spec.code_block_style = 0x40;
+        }
+        let channels = (0..3)
+            .map(|index| synthetic_component(8, false, WIDTH, HEIGHT, 7 + index))
+            .collect::<Vec<_>>();
+        let plain = encode(&spec, &channels);
+        for method in [2, 3] {
+            for intent in [None, Some(IccRenderingIntent::Perceptual)] {
+                let options = DecodeOptions::default().with_any_icc_profile(intent);
+                // The same file without the transforms renders where asked.
+                let control = decode(&icc_file(brand, method, &plain), &options);
+                assert_eq!(control.is_ok(), method == 2 || intent.is_some());
+                let file = icc_file(brand, method, &transformed);
+                for detail in [
+                    refusal(decode(&file, &options)),
+                    refusal(decode_shape(&file, &options)),
+                    refusal(decode(
+                        &file,
+                        &options.clone().with_mode(DecodeMode::Components),
+                    )),
+                ] {
+                    assert!(
+                        detail.contains("Part 2 multiple component transformation"),
+                        "{detail}"
+                    );
+                }
+            }
+        }
+    }
+}

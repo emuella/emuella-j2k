@@ -1,5 +1,6 @@
 //! The transform from device values to the PCS that a profile gives for a
-//! rendering intent (ICC.1:2010 6.2, 6.3 and 8.10.2).
+//! rendering intent (ICC.1:2010 6.2, 6.3 and 8.10.2, and ICC.1:2001-04 0.8,
+//! 6.3 and Annex A for version 2).
 
 use crate::element::{type_signature, xyz_element};
 use crate::error::{Error, Result, Signature, UnsupportedFeature, malformed, unsupported};
@@ -117,14 +118,24 @@ impl<'a> Model<'a> {
 
     fn lut(profile: &Profile<'a>, element: &'a [u8]) -> Result<Self> {
         let header = profile.header();
+        let element_type = type_signature(element)?;
+        // ICC.1:2001-04 6.4.1 to 6.4.3 (PDF pages 38 to 39).
+        if header.is_version_2() && !matches!(&element_type, b"mft1" | b"mft2") {
+            return Err(malformed(
+                "a version 2 lookup table is neither lut8Type nor lut16Type",
+            ));
+        }
         // Before the tables, whose contents would have no meaning.
-        if header.pcs == Pcs::Xyz && type_signature(element)? == *b"mft1" {
+        if header.pcs == Pcs::Xyz && element_type == *b"mft1" {
             return Err(unsupported(
                 UnsupportedFeature::LookupTable,
                 "a lut8Type has no encoding of PCSXYZ",
             ));
         }
-        let lut = Lut::parse(element)?;
+        // A version 2 matrix applies to any input in XYZ (ICC.1:2001-04 6.5.7
+        // and 6.5.8, PDF pages 55 and 58), a version 4 one to PCSXYZ only.
+        let xyz_data = header.is_version_2() && header.colour_space == ColourSpace::Xyz;
+        let lut = Lut::read(element, xyz_data)?;
         if lut.inputs() != header.colour_space.channels() {
             return Err(malformed(
                 "a lookup table's inputs do not match the data colour space",
@@ -137,14 +148,9 @@ impl<'a> Model<'a> {
     /// offers one without a lookup table.
     fn without_lut(profile: &Profile<'a>) -> Result<Self> {
         let header = profile.header();
-        let device = header.class != DeviceClass::ColourSpace;
-        if device && header.colour_space == ColourSpace::Grey {
+        if GreyModel::check(header).is_ok() {
             profile.grey_model().map(Self::Grey)
-        } else if device
-            && header.class != DeviceClass::Output
-            && header.colour_space.channels() == 3
-            && header.pcs == Pcs::Xyz
-        {
+        } else if MatrixModel::check(header).is_ok() {
             profile.matrix_model().map(Self::Matrix)
         } else {
             Err(Error::MissingTag {
@@ -154,19 +160,25 @@ impl<'a> Model<'a> {
     }
 }
 
+/// Version 2 does not define these tags, so they mean nothing in it.
 fn has_floating_point_transform(profile: &Profile<'_>) -> bool {
-    [b"D2B0", b"D2B1", b"D2B2", b"D2B3"]
-        .into_iter()
-        .any(|tag| !matches!(profile.tag(Signature(*tag)), Ok(None)))
+    !profile.header().is_version_2()
+        && [b"D2B0", b"D2B1", b"D2B2", b"D2B3"]
+            .into_iter()
+            .any(|tag| !matches!(profile.tag(Signature(*tag)), Ok(None)))
 }
 
-/// The factors of Equations 4 to 6 (6.3.2.2).
+/// The factors of Equations 4 to 6 (6.3.2.2, and ICC.1:2001-04 A.3, PDF page
+/// 75, for version 2).
 fn absolute_scale(profile: &Profile<'_>) -> Result<[f64; 3]> {
     let white = xyz_element(profile.required(b"wtpt")?)?;
     if white.iter().any(|component| *component < 0.0) {
         return Err(malformed("the media white point has a negative value"));
     }
-    if profile.header().class == DeviceClass::Display && !is_d50(white) {
+    // ICC.1:2001-04 A.3.1.4 (PDF page 78) only recommends this white point, for
+    // a viewer who adapts to the display.
+    let header = profile.header();
+    if header.class == DeviceClass::Display && !header.is_version_2() && !is_d50(white) {
         return Err(malformed(
             "a display profile's media white point is not the PCS illuminant",
         ));
@@ -184,7 +196,8 @@ fn decode(lut_type: LutType, pcs: Pcs, [x, y, z]: [f64; 3]) -> PcsColour {
         (Pcs::Xyz, _) => PcsColour::Xyz([x, y, z].map(|value| value * (65535.0 / 32768.0))),
         // Tables 39 and 40: FF00h is 100.0 and 127.0, and 8000h is 0. Values
         // of L* above 100 are not to be used, while those of a* and b* above
-        // 127 are valid.
+        // 127 are valid. ICC.1:2001-04 Tables 81 and 82 (PDF page 76) say the
+        // same for version 2.
         (Pcs::Lab, LutType::Lut16) => PcsColour::Lab([
             (x * (65535.0 / 65280.0)).min(1.0) * 100.0,
             y * (65535.0 / 256.0) - 128.0,

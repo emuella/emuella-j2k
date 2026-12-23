@@ -1,21 +1,23 @@
 # emuella-j2k-icc
 
-This dependency-free Rust package reads ICC profiles of major version 4 within
-stated bounds and converts device values of 1 to 15 channels, such as RGB, grey,
-CMYK, L\*a\*b\* and named colours, through the profile connection space (PCS) to
-sRGB, linear sRGB or D50 XYZ. It evaluates grey and three-component matrix
-models and lookup tables, under each of the four rendering intents. It is
-`no_std` with `alloc` and contains no unsafe code.
+This dependency-free Rust package reads ICC profiles of major versions 2 and 4
+within stated bounds and converts device values of 1 to 15 channels, such as
+RGB, grey, CMYK, L\*a\*b\* and named colours, through the profile connection
+space (PCS) to sRGB, linear sRGB or D50 XYZ. It evaluates grey and
+three-component matrix models and lookup tables, under each of the four
+rendering intents. It is `no_std` with `alloc` and contains no unsafe code.
 
-Its authority is ICC.1:2010 (profile version 4.3), read from the reviewed
-retrieval revision `f5cfea6325d627acd80467b4193ebdde46bf055c`. The conversion
-from the PCS to sRGB is that of ISO/IEC 15444-1:2024 J.8.3 instead. The package
-is implemented from those texts and self-checked: its tests use hand-built
-elements and values worked from the text, and no independent implementation has
-checked it. Two points are read from ICC.1:2022 (profile version 4.4) instead,
-because it corrects them: parametric function type 4, and negative values in a
-matrix column. Nothing else is read from that edition. Clause and page
-references below are to ICC.1:2010, by PDF page, unless they name another text.
+Its authority for version 4 is ICC.1:2010 (profile version 4.3), read from the
+reviewed retrieval revision `f5cfea6325d627acd80467b4193ebdde46bf055c`. For
+version 2 it is ICC.1:2001-04 (profile version 2.4), under
+[Version 2](#version-2). The conversion from the PCS to sRGB is that of ISO/IEC
+15444-1:2024 J.8.3 instead. The package is implemented from those texts and
+self-checked: its tests use hand-built elements and values worked from the text,
+and no independent implementation has checked it. Two points of version 4 are
+read from ICC.1:2022 (profile version 4.4) instead, because it corrects them:
+parametric function type 4, and negative values in a matrix column. Nothing else
+is read from that edition. Clause and page references below are to ICC.1:2010,
+by PDF page, unless they name another text.
 
 It converts one colour at a time, to these three outputs only. It does not
 convert to another profile's device values, write profiles or apply black-point
@@ -130,6 +132,48 @@ Three points of the text needed a choice:
   illuminant. The ICC-absolute intent refuses one that is not, to the same
   rounding as the header's illuminant.
 
+## Version 2
+
+A profile whose major version is 2 is read by ICC.1:2001-04, whatever its minor
+version. Its Annex F (pages 101 to 102) says that `curveType` tags follow one
+rule for few entries and that the PCS encodings did not change, so no earlier
+edition is needed. Page references in this section are to ICC.1:2001-04, by PDF
+page.
+
+The two texts agree on most of what this package evaluates: the tag table (6.2,
+pages 26 to 27), `curveType` (6.5.3, page 50), `lut16Type` and `lut8Type`
+(6.5.7 and 6.5.8, pages 53 to 59), the grey and matrix models (6.3.1 to 6.3.3,
+pages 28 to 34), the choice of tag for an intent (0.8, pages 12 to 13, and
+Table 20, page 28), the 16-bit and 8-bit PCS encodings (A.2 and A.3, pages 75
+to 76) and the equations of the ICC-absolute intent (A.3, page 75). A profile
+that uses only these converts to the same values under either version. The rest
+of this README applies to version 2 as well, except for these differences:
+
+| Subject | Version 2 |
+| --- | --- |
+| Size (6.1.1, page 21) | The size field is still the exact length, but need not be a multiple of four. |
+| Reserved bytes (Table 9, page 21) | Bytes 84 to 127 are reserved without a value, so they are not checked. |
+| Rendering intent (6.1.11, pages 25 to 26) | Only the lower 16 bits of the header field are the ICC's, so the others are ignored. |
+| Curves (6.4.5, 6.4.19 and 6.4.21, pages 39 to 42) | `curveType` only. A `parametricCurveType` is malformed. |
+| Lookup tables (6.4.1 to 6.4.3, pages 38 to 39) | `lut16Type` or `lut8Type` only. A `lutAToBType` is malformed. |
+| Lookup-table matrix (6.5.7 and 6.5.8, pages 55 and 58) | It applies to any input in the XYZ colour space, so a profile whose data colour space is XYZ may have one other than the identity. It multiplies the clipped device values, and the input tables clip its results. `Lut::parse`, which does not know the profile, accepts the identity only. |
+| Matrix model (6.3.1.2 and 6.3.2.2, pages 29 to 33) | Any three-component input profile, but only RGB display profiles. |
+| Matrix columns (5.3.10 and 6.5.26, pages 18 and 72) | Values are non-negative. The exception below is read from an edition for version 4, so it does not extend to version 2. |
+| Display white point (A.3.1.4, page 78) | The PCS white point is only recommended, for a viewer who adapts to the display. The ICC-absolute intent therefore applies its equations to any `wtpt`, and gives the colours of a display that states another white with that cast. |
+| `D2B0` to `D2B3` | Not defined, so these tags are ignored and never named as the reason for a refusal. |
+
+The text of version 2 needed three choices, which version 4 states:
+
+- **Sampled curves.** Page 50 gives the entries of a `curveType` without their
+  spacing or a method between them. They are spaced uniformly and interpolated
+  linearly, as in version 4.
+- **Grey profiles with a PCS of L\*a\*b\*.** Page 42 describes `kTRC` for
+  PCSXYZ. Here its value is the achromatic channel of either PCS, as 6.3.1.1
+  (page 28) puts it: 0 to 100 of L\*, with a\* and b\* of 0.
+- **A tag that is absent.** Clause 6.3 (page 27) leaves the use of a profile
+  that lacks an optional tag to the reader. The order of
+  [Colour conversion](#colour-conversion) applies.
+
 ## What is read
 
 | Element | Reading |
@@ -174,7 +218,7 @@ as page 69 also requires.
 
 `Error::Unsupported` names a profile that may be valid but is not evaluated:
 
-- a major version other than 4;
+- a major version other than 2 and 4;
 - DeviceLink, Abstract and NamedColor profiles. Images cannot embed the first
   two (8.6 and 8.8, pages 45 to 46), and a NamedColor profile has no model of
   device values;
@@ -189,13 +233,15 @@ as page 69 also requires.
 - the grey model of a profile that is not an input, display or output profile
   of grey data (8.3.4, 8.4.4 and 8.5.3).
 
-`Error::Truncated` and `Error::Malformed` name data that contradicts the text:
+`Error::Truncated` and `Error::Malformed` name data that contradicts the text,
+which [Version 2](#version-2) changes in places:
 
 - a profile whose length differs from its size field or is not a multiple of
   four;
 - a header value outside its table, a nonzero reserved byte in the header, or
   a PCS illuminant that does not round to 0.9642, 1.0 and 0.8249, except zero in
   a ColorSpace profile;
+- an element type or a negative matrix column that version 2 does not have;
 - a tag that is misaligned, starts inside the header or tag table, or ends
   after the profile;
 - a tag that is asked for and appears twice in the tag table;
@@ -235,16 +281,18 @@ lookup tables at and between grid points, up to 15 channels; worked colours for
 each encoding, data colour space, rendering intent and output, and each choice
 of tag; each refusal; every truncation of two profiles and three lookup tables;
 and every single-byte change to four profiles and to the first 320 bytes of the
-lookup tables.
-The `icc_profile` target of the
-[codestream fuzz workspace](../emuella-j2k-codestream/fuzz/Cargo.toml) parses
-arbitrary bytes as a curve, as a lookup table, as a profile, and as the tag table
-and elements that follow a valid header. It also builds lookup tables of each
-type with a valid layout and the bytes as their contents, alone and in a profile
-of each PCS. It converts under every intent to every output. It checks that every
-result is finite, and that curves, lookup tables and sRGB stay within 0 to 1. With
-`cargo-fuzz` and a nightly toolchain, run it from
-`crates/emuella-j2k-codestream`:
+lookup tables. For version 2 it covers worked colours of matrix, grey, CMYK and
+other lookup-table profiles, each difference in the table above, equal results
+from the same profile marked as either version, and every truncation of and
+single-byte change to four profiles. The `icc_profile` target of the [codestream
+fuzz workspace](../emuella-j2k-codestream/fuzz/Cargo.toml) parses arbitrary
+bytes as a curve, as a lookup table, as a profile, and as the tag table and
+elements that follow a valid header of version 2 or 4. It also builds lookup
+tables of each type with a valid layout and the bytes as their contents, alone
+and in a profile of each version and PCS. It converts under every intent to
+every output. It checks that every result is finite, and that curves, lookup
+tables and sRGB stay within 0 to 1. With `cargo-fuzz` and a nightly toolchain,
+run it from `crates/emuella-j2k-codestream`:
 
 ```sh
 cargo +nightly fuzz run icc_profile
