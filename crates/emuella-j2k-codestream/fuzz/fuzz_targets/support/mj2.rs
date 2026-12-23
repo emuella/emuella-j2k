@@ -244,6 +244,9 @@ fn boxed(kind: &[u8; 4], contents: &[u8]) -> Vec<u8> {
 
 fn rendered_part(frame: &Mj2Frame<'_, '_>, whole: &Image, limits: DecodeLimits) {
     let (width, height) = (whole.info.width, whole.info.height);
+    if width == 0 || height == 0 {
+        return;
+    }
     let (x, y) = (width / 3, height / 3);
     let region = Region {
         x,
@@ -285,7 +288,7 @@ pub fn in_turn(top: &Image, bottom: &Image) -> Vec<Vec<u8>> {
     let lines = |image: &Image, component: usize| -> Vec<Vec<u8>> {
         let plane = &planes(image)[component];
         let height = image.component_info[component].height as usize;
-        let line = (plane.len() / height).max(1);
+        let line = plane.len().checked_div(height).unwrap_or(0).max(1);
         plane.chunks_exact(line).map(<[u8]>::to_vec).collect()
     };
     (0..planes(top).len())

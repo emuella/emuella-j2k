@@ -514,10 +514,11 @@ the order of the fields and the tables of samples stayed as FFmpeg wrote them:
   and without opacity, and sYCC with whole and halved chroma, of 8 to 16 bits,
   with one tile or several. For greyscale with opacity, which its header box
   calls sYCC, the script also put the colour right.
-- It was also asked for SOP markers. On one thread, every file had them wrong
-  from the second frame on. On its usual number of threads, a few files did. Such
-  a file is an error here, and OpenJPEG 2.5.4 complains of the same frames and
-  not of the first. The 84 files have no SOP markers.
+- When asked for SOP markers, it wrote damaged packet headers after them: on one
+  thread in every file, from the second frame on; on its usual number of
+  threads, in a few files. The markers themselves are right. Such a file is an
+  error here, and OpenJPEG 2.5.4 complains of the same frames and not of the
+  first. The 84 files have no SOP markers.
 - 7 files with durations and edits of its own gave the same time for each
   picture as FFmpeg does, except the one with an edit that starts inside a
   sample. That differs as above.
