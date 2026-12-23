@@ -353,6 +353,7 @@ class Arguments(unittest.TestCase):
                 self.refuse(f"invalid parameter `{parameter}`", call)
 
     def test_wrong_types(self):
+        name = "12345678-1234-5678-1234-567812345678"
         for index, call in enumerate(
             (
                 lambda: emuella_j2k.Encoder("LRCP"),
@@ -365,16 +366,17 @@ class Arguments(unittest.TestCase):
                 lambda: emuella_j2k.Coding(code_block_style="bypass"),
                 lambda: emuella_j2k.FileOptions(),
                 lambda: emuella_j2k.FileOptions("srgb", metadata=[("xml", "text")]),
+                lambda: emuella_j2k.FileOptions("srgb", metadata=[("uuid", name, b"")]),
+                lambda: emuella_j2k.FileOptions("srgb", metadata=[("uuid_info", [name], "")]),
                 lambda: emuella_j2k.wrap_codestream(b"", None),
                 lambda: emuella_j2k.wrap_codestream("text", emuella_j2k.FileOptions("srgb")),
             )
         ):
             with self.subTest(case=index), self.assertRaises(TypeError):
                 call()
-        with self.assertRaises(ValueError):
-            emuella_j2k.FileOptions("srgb", metadata=[("xml",)])
-        with self.assertRaises(IndexError):
-            emuella_j2k.FileOptions("srgb", metadata=[()])
+        for box in ((), ("xml",)):
+            with self.subTest(box=box), self.assertRaises(ValueError):
+                emuella_j2k.FileOptions("srgb", metadata=[box])
         with self.assertRaises(OverflowError):
             emuella_j2k.Encoder(guard_bits=-1)
 

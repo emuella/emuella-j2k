@@ -302,9 +302,11 @@ file = encoder.encode_file(rgba, options)
 
 ### Threads and cancellation
 
-A call first checks everything but the samples, `max_working_bytes` included.
-It then copies the arrays while it holds the global interpreter lock, and
-encodes the copy without that lock. Other threads run meanwhile, may change the
+A call first checks the image's description and the encoder's parameters,
+`max_working_bytes` included. It then copies the arrays while it holds the
+global interpreter lock, and encodes the copy without that lock. `encode_file`
+checks its `FileOptions` against the image after the copy, before it encodes.
+Other threads run meanwhile, may change the
 arrays and may share the encoder. The copy is as large as the arrays and is not
 counted in `max_working_bytes`.
 
