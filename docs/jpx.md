@@ -28,7 +28,7 @@ Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 | `jplh` | M.11.7, pages 191 and 192 | A header for each compositing layer, in order | |
 | `ihdr`, `bpcc` | M.11.5.1 and M.11.5.2, pages 188 to 190; Part 1 I.5.3.2 | Size, components, depths and compression type | Whether the depths are those of the codestream |
 | `pclr`, `cmap` | Part 1 I.5.3.4 and I.5.3.5 | The palette, and what each channel is made from | |
-| `cgrp`, `colr` | M.11.7.1 to M.11.7.3, pages 192 to 199 | Every specification, by any of the five methods | What an ICC profile, a vendor's method or an enumerated colourspace holds. Whether a `cgrp` box has a `colr` box of a method that is read |
+| `cgrp`, `colr` | M.11.7.1 to M.11.7.3, pages 192 to 199 | Every specification, by any of the five methods | What an ICC profile, a vendor's method or an enumerated colourspace holds. Whether Rec. ITU-T H.273 lists the code points of a parameterised one. Whether a `cgrp` box has a `colr` box of a method that is read |
 | `cdef` | M.11.7.5, pages 202 and 203 | The kind and association of each channel | Whether the channels exist, until the layer is rendered |
 | `opct` | M.11.7.6, pages 203 and 204 | The kind of opacity, and the key colour | Whether the key fits the channels, until the layer is rendered |
 | `creg` | M.11.7.7, pages 204 to 206 | The codestreams of a layer, and where each lies on the layer's grid | |
@@ -160,6 +160,27 @@ the conversion, and results are clipped to that of the image.
 What `decode` renders of a JP2 file, a layer with the same boxes and one colour
 specification gives alike.
 
+### Parameterised colour
+
+A `colr` box of the parameterised method has four code points of Rec. ITU-T H.273 |
+ISO/IEC 23091-2 (M.11.7.3.4, pages 198 and 199). `JpxColorMethod::Parameterized`
+gives them as the file has them. No layer is rendered by them, since their
+meaning is in that text, which is not at hand:
+
+- **ColourPrimaries and TransferCharacteristics.** ISO/IEC 18181-1:2024, Tables
+  E.5 and E.6 (page 31, retrieval revision
+  `58533a1f796911abd208df7cc5283a73e4d7160f`), names some values, and its notes
+  say that these are a selection of those of ISO/IEC 23091-2. It has the white
+  point apart from the primaries, and leaves most transfer functions to further
+  texts.
+- **MatrixCoefficients and VideoFullRangeFlag.** No text at hand gives the
+  meaning of any value.
+
+Without the last two, not even red, green and blue samples can be told from
+luminance and chrominance. The refusal names the four values. A layer that also
+has a specification that can be rendered is rendered by that one, and
+`read_jpx_codestream` gives the codestreams without their colour.
+
 ## Composing the layers
 
 `compose_jpx` gives the pictures that the layers make by the instructions of the
@@ -258,6 +279,9 @@ an error of the reading.
 | M.5.1.1, page 164, and M.11.23, page 225 | Without `creg` boxes, each codestream is a layer. The other text wants a codestream at the top level for each layer that no `jclx` box describes | Without `creg` and `jclx` boxes, `layers` counts every codestream, those in `j2cx` boxes too. `jplh` boxes may not outnumber the codestreams of the top level. With a `jclx` box, each layer has a `jplh` box, and without `creg` boxes they may not outnumber the codestreams |
 | M.11.12, page 214 | It describes `nlst` as part of an association, and does not say that it is nowhere else | It is an error outside `asoc` and `grp ` boxes |
 | M.11.7.2, page 195 | The values of APPROX that are legal are for files of brand `jpx ` | In a file of another brand, any value is read |
+| M.11.7.2, pages 194 and 195 | Table M.22 lists the parameterised method, 5, and Table M.24 has methods 1 to 4 only | It is read, as M.11.7.3.4 defines its contents |
+| M.11.7.1, pages 192 and 193 | It says which methods a layer can have once and which more than once, and does not name the parameterised one | Any number are read |
+| Table M.28bis, page 199 | The last seven bits of the parameterised method are reserved, without a value | They are ignored |
 | M.11.4, page 188 | A `cref` box in a `cgrp` box is not directly in one of the boxes that the rule names, but a `cgrp` box is itself in a `jplh` box | The strict one: it is a departure. The colour is still read |
 | M.11.4, page 188 | A `cref` box in a `comp` box is in a box that the rule does not name | It is a departure. What it refers to is still read |
 | M.11.10 and M.11.10.2, pages 208 and 209 | The figure of the Composition box labels its instruction sets otherwise than the clause that states their type | `inst`, the stated type |
@@ -353,7 +377,8 @@ These are `J2kError::Unsupported`:
 | scRGB, in colour and grey (25 and 26) | IEC 61966-2-2 defines it |
 | CMY (11) | No conversion to another colourspace is stated, and there is no label for it |
 | CIELab without parameters, or for another illuminant than D50 | No default illuminant is stated here, and the white points of the others are not |
-| The vendor and parameterised methods | The first has no meaning that the file states. The second uses Rec. ITU-T H.273, and is not implemented |
+| The vendor method | It has no meaning that the file states |
+| The parameterised method | Rec. ITU-T H.273 defines it. [Parameterised colour](#parameterised-colour) says what is known |
 | A signed channel of CMYK or for an ICC profile | The value of 0 is not stated for the first, and the ICC does not define the second (page 193) |
 | CMYK with an opacity | There is no colour model for the two together |
 | Premultiplied opacity with colour that is converted, or with bi-level samples where 0 is white | The conversion is not of the premultiplied values |
