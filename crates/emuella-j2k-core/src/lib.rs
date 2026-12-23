@@ -32,6 +32,7 @@ mod ht_high_component;
 mod jp2_presentation;
 mod native_planes;
 mod part1_component_zero;
+mod part2_inspection;
 mod restricted_icc;
 
 #[cfg(test)]
@@ -6657,6 +6658,9 @@ pub struct CodestreamInfo {
     pub progression_order: Option<ProgressionOrder>,
     pub transform: Option<WaveletTransform>,
     pub entropy_coder: Option<EntropyCoder>,
+    /// ISO/IEC 15444-2 signalling, when Rsiz declares that part. Such a
+    /// codestream is refused by decode when it uses an extension.
+    pub part2: Option<Part2Info>,
 }
 
 /// Raw codestream family reported by inspection.
@@ -8047,7 +8051,9 @@ fn inspect_with_general_part1(
     }
     let maximum = options.limits.lowered_max_output_samples()?;
     let (metadata, general) = inspect_metadata(input, options)?;
-    if let Some(maximum) = maximum {
+    if let Some(maximum) = maximum
+        && !part2_inspection::describes(&metadata)
+    {
         // The smallest full decode: every component at full resolution on its
         // own sampled grid. Rendered output can need more; decode checks that.
         let requested = requested_output_samples(
@@ -8068,7 +8074,19 @@ fn inspect_metadata(
     options: &InspectOptions,
 ) -> Result<(Metadata, GeneralPart1Inspection)> {
     if input.starts_with(&[0xff, 0x4f]) {
-        let codestream = codestream::parse(input).map_err(map_codestream_error)?;
+        let codestream = match codestream::parse(input) {
+            Ok(codestream) => codestream,
+            Err(
+                refusal @ codestream::CodestreamError::Unsupported {
+                    construct: codestream::UnsupportedConstruct::Part2Capabilities,
+                    ..
+                },
+            ) => {
+                return part2_inspection::inspect(input, options, refusal)
+                    .map(|metadata| (metadata, GeneralPart1Inspection::NotAttempted));
+            }
+            Err(error) => return Err(map_codestream_error(error)),
+        };
         #[cfg(feature = "std")]
         codestream::validate_part15_packet_signalling(input, &codestream)
             .map_err(map_codestream_error)?;
@@ -13205,6 +13223,7 @@ pub use codestream::source::{
     CodestreamSource, SliceSource, SourceError, SourceErrorKind, SourceMetrics,
 };
 pub use codestream::{Part1ComponentDecodeRequest, TileRegionRequest};
+pub use part2_inspection::{Part2Extension, Part2Info, Part2MarkerSegment};
 
 /// Reusable validated raw Part 1 headers bound to one immutable positioned source.
 ///
@@ -16097,9 +16116,9 @@ fn metadata_from_container(
         Metadata {
             format,
             image,
-            codestream: parsed_codestream
-                .as_ref()
-                .map(codestream_info_from_codestream),
+            codestream: parsed_codestream.as_ref().map(|codestream| {
+                codestream_info_from_codestream(codestream, primary_codestream.unwrap_or_default())
+            }),
             container: Some(ContainerInfo {
                 brand: Some(container.file_type.brand.as_ascii_lossy()),
                 compatible_brands: container
@@ -16515,7 +16534,7 @@ fn metadata_from_codestream(
     let metadata = Metadata {
         format,
         image,
-        codestream: Some(codestream_info_from_codestream(&codestream)),
+        codestream: Some(codestream_info_from_codestream(&codestream, input)),
         container: None,
         support,
         records: Vec::new(),
@@ -16530,7 +16549,10 @@ fn metadata_from_codestream(
     (metadata, general)
 }
 
-fn codestream_info_from_codestream(codestream: &codestream::Codestream) -> CodestreamInfo {
+fn codestream_info_from_codestream(
+    codestream: &codestream::Codestream,
+    bytes: &[u8],
+) -> CodestreamInfo {
     let coding_style = codestream.uniform_effective_coding_style();
     CodestreamInfo {
         kind: CodestreamKind::from_codestream(codestream.kind),
@@ -16548,6 +16570,7 @@ fn codestream_info_from_codestream(codestream: &codestream::Codestream) -> Codes
             codestream::CodestreamKind::J2k => EntropyCoder::ClassicTier1,
             codestream::CodestreamKind::Htj2k => EntropyCoder::HtBlockCoding,
         }),
+        part2: part2_inspection::declared_info(codestream, bytes),
     }
 }
 
@@ -16714,36 +16737,43 @@ fn unsupported_feature_from_construct(
 }
 
 fn image_info_from_codestream(codestream: &codestream::Codestream) -> Option<ImageInfo> {
-    let sample_format = sample_format_from_codestream(codestream)?;
-    let color_model = match codestream.siz.component_count() {
+    let formats: Vec<_> = codestream
+        .siz
+        .components
+        .iter()
+        .map(|component| (component.bits_per_sample, component.signed))
+        .collect();
+    planar_image_info(
+        codestream.image_width(),
+        codestream.image_height(),
+        &formats,
+    )
+}
+
+/// A planar image of components with one common depth and signedness.
+fn planar_image_info(width: u32, height: u32, formats: &[(u8, bool)]) -> Option<ImageInfo> {
+    let (bits_per_sample, signed) = *formats.first()?;
+    if formats
+        .iter()
+        .any(|format| *format != (bits_per_sample, signed))
+    {
+        return None;
+    }
+    let byte_order = (bits_per_sample > 8).then_some(SampleEndian::Little);
+    let color_model = match formats.len() {
         1 => ColorModel::Grayscale,
         3 => ColorModel::Rgb,
         _ => ColorModel::Unknown,
     };
     ImageInfo::new(
-        codestream.image_width(),
-        codestream.image_height(),
-        codestream.siz.component_count(),
-        sample_format,
+        width,
+        height,
+        u16::try_from(formats.len()).ok()?,
+        SampleFormat::with_byte_order(bits_per_sample, signed, byte_order).ok()?,
         color_model,
         ComponentLayout::Planar,
     )
     .ok()
-}
-
-fn sample_format_from_codestream(codestream: &codestream::Codestream) -> Option<SampleFormat> {
-    let first = *codestream.siz.components.first()?;
-    if codestream.siz.components.iter().any(|component| {
-        component.bits_per_sample != first.bits_per_sample || component.signed != first.signed
-    }) {
-        return None;
-    }
-    let byte_order = if first.bits_per_sample <= 8 {
-        None
-    } else {
-        Some(SampleEndian::Little)
-    };
-    SampleFormat::with_byte_order(first.bits_per_sample, first.signed, byte_order).ok()
 }
 
 fn progression_order_from_codestream(
@@ -22685,6 +22715,8 @@ mod htj2k_workspace_fallback_tests;
 mod large_image_tests;
 #[cfg(all(test, feature = "std"))]
 mod owned_baseline_parity_tests;
+#[cfg(test)]
+mod part2_inspection_tests;
 #[cfg(all(test, feature = "std"))]
 mod prepared_family_parity_tests;
 #[cfg(all(test, feature = "std"))]
