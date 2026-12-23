@@ -426,12 +426,12 @@ impl GeneralEncodeDeadzone<'_> {
     }
 }
 
-/// The quantiser index of a coefficient of `magnitude` steps (Equation C-4,
-/// PDF page 55), without its sign.
-pub(super) fn quantiser_index(magnitude: f64, adjustment: i16) -> f64 {
-    (magnitude + f64::from(adjustment) / 32768.0)
-        .floor()
-        .max(0.0)
+/// The quantiser index of a coefficient of `value` steps (Equation C-4, PDF
+/// page 55). It saturates at a magnitude that no guard bits admit.
+pub(super) fn quantiser_index(value: f64, adjustment: i16) -> i32 {
+    // The cast truncates, which is the floor of what is not negative.
+    let magnitude = (value.abs() + f64::from(adjustment) / 32768.0).max(0.0);
+    magnitude.copysign(value) as i32
 }
 
 /// How a component is coded once Part 2 has had its say.

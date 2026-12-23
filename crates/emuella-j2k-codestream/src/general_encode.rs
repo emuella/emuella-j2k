@@ -2613,8 +2613,7 @@ fn quantize(part: &Part<'_>, plane: &[f64], stride: usize) -> Result<Vec<i32>> {
                     .zip(&plane[start..start + width]);
                 if adjustment != 0 {
                     for (index, value) in pairs {
-                        let magnitude = part2::quantiser_index(value.abs() / step, adjustment);
-                        *index = magnitude.copysign(*value) as i32;
+                        *index = part2::quantiser_index(value / step, adjustment);
                     }
                     continue;
                 }
