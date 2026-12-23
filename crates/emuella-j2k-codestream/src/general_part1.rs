@@ -39,6 +39,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 mod component_stages;
+mod offset_stage;
 mod point_stage;
 mod reuse;
 mod threads;
@@ -47,8 +48,10 @@ use crate::part2::component_transform::{
     self, CodedPlanes, ComponentTransforms, MAX_COMPONENT_TRANSFORM_OPERATIONS, Selections,
     TransformPlan,
 };
+use crate::part2::dc_offset::DcOffsets;
+use crate::part2::deadzone::Deadzones;
 use crate::part2::point_transform::PointTransforms;
-use crate::part2::{Part2Signalling, is_transform_segment};
+use crate::part2::{Part2Signalling, is_decoded_segment, precinct_length};
 
 pub(crate) use reuse::SourceReuse;
 pub use reuse::{GENERAL_PART1_RETAINED_PLAN_BYTES, GENERAL_PART1_RETAINED_WORKSPACE_BYTES};
@@ -268,13 +271,14 @@ pub fn admit_general_part1_codestream(input: &[u8], codestream: &Codestream) -> 
     admit(Some(input), codestream).map(|_| ())
 }
 
-/// Admitted tiles, with the Part 2 component and point transforms that they
-/// name.
+/// Admitted tiles, with what Part 2 extensions do to their samples.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AdmittedTiles<'a> {
     pub(crate) tiles: &'a [GeneralPart1Tile],
     pub(crate) transforms: Option<&'a ComponentTransforms>,
     pub(crate) points: Option<&'a PointTransforms>,
+    pub(crate) offsets: Option<&'a DcOffsets>,
+    pub(crate) deadzones: Option<&'a Deadzones>,
 }
 
 impl<'a> AdmittedTiles<'a> {
@@ -334,6 +338,10 @@ pub struct GeneralPart1Admission {
     transforms: Option<Arc<ComponentTransforms>>,
     /// The Part 2 point transforms, for a source that admits them.
     points: Option<Arc<PointTransforms>>,
+    /// The Part 2 DC offsets, for a source that admits them.
+    offsets: Option<Arc<DcOffsets>>,
+    /// The Part 2 deadzone adjustments, for a source that admits them.
+    deadzones: Option<Arc<Deadzones>>,
     /// What the admission was resolved from, so that a decode can refuse an
     /// admission of another codestream.
     siz: SizMarker,
@@ -353,22 +361,22 @@ pub fn plan_general_part1_codestream(
 }
 
 /// [`plan_general_part1_codestream`] for a codestream whose headers use the
-/// component or point transformations of `part2`.
+/// extensions of `part2`.
 pub(crate) fn plan_with_part2(
     input: &[u8],
     codestream: &Codestream,
     part2: Option<&Part2Signalling>,
 ) -> Result<GeneralPart1Admission> {
-    admit_with_part2(Some(input), codestream, part2).map(|(tiles, transforms, points)| {
-        GeneralPart1Admission {
-            tiles,
-            transforms: transforms.map(Arc::new),
-            points: points.map(Arc::new),
-            siz: codestream.siz.clone(),
-            input_len: input.len(),
-            marker_segments: codestream.markers.len(),
-            header_digest: header_digest(input, codestream),
-        }
+    admit_with_part2(Some(input), codestream, part2).map(|admitted| GeneralPart1Admission {
+        tiles: admitted.tiles,
+        transforms: admitted.transforms.map(Arc::new),
+        points: admitted.points.map(Arc::new),
+        offsets: admitted.offsets.map(Arc::new),
+        deadzones: admitted.deadzones.map(Arc::new),
+        siz: codestream.siz.clone(),
+        input_len: input.len(),
+        marker_segments: codestream.markers.len(),
+        header_digest: header_digest(input, codestream),
     })
 }
 
@@ -943,6 +951,8 @@ pub(crate) fn decode_admitted_controlled_into(
         payloads,
         transforms: tiles.transforms,
         points: tiles.points,
+        offsets: tiles.offsets,
+        deadzones: tiles.deadzones,
         stop: &stop,
         selections: &resolved.selections,
         selected: &resolved.selected,
@@ -974,6 +984,8 @@ impl GeneralPart1Admission {
             tiles: &self.tiles,
             transforms: self.transforms.as_deref(),
             points: self.points.as_deref(),
+            offsets: self.offsets.as_deref(),
+            deadzones: self.deadzones.as_deref(),
         }
     }
 
@@ -1176,6 +1188,8 @@ pub fn decode_general_part1(
             tiles: &tiles,
             transforms: None,
             points: None,
+            offsets: None,
+            deadzones: None,
         },
         GeneralPart1Request {
             components,
@@ -1191,20 +1205,25 @@ pub fn decode_general_part1(
 /// Admit a codestream tile by tile. With `input`, tile-header markers are
 /// resolved; without it, they are refused.
 fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPart1Tile>> {
-    admit_with_part2(input, codestream, None).map(|(tiles, ..)| tiles)
+    admit_with_part2(input, codestream, None).map(|admitted| admitted.tiles)
 }
 
-/// [`admit`], resolving the component and point transformations of `part2` for
-/// each tile. Without `part2` a codestream that uses one is refused.
+/// What an admission resolves.
+struct Admitted {
+    tiles: Vec<GeneralPart1Tile>,
+    transforms: Option<ComponentTransforms>,
+    points: Option<PointTransforms>,
+    offsets: Option<DcOffsets>,
+    deadzones: Option<Deadzones>,
+}
+
+/// [`admit`], resolving the extensions of `part2` for each tile. Without
+/// `part2` a codestream that uses one is refused.
 fn admit_with_part2(
     input: Option<&[u8]>,
     codestream: &Codestream,
     part2: Option<&Part2Signalling>,
-) -> Result<(
-    Vec<GeneralPart1Tile>,
-    Option<ComponentTransforms>,
-    Option<PointTransforms>,
-)> {
+) -> Result<Admitted> {
     // An HTJ2K codestream is admitted when its CAP marker declares Part 15
     // alone. Ccap^15 bits 14 and 15 then declare the code-block population:
     // HTONLY, HTDECLARED or MIXED (ISO/IEC 15444-15 clauses 8.2 and A.3.2,
@@ -1372,7 +1391,16 @@ fn admit_with_part2(
         )?,
         None => None,
     };
-    Ok((tiles, transforms, points))
+    if let Some(part2) = part2 {
+        precinct_length::check(part2, codestream)?;
+    }
+    Ok(Admitted {
+        tiles,
+        transforms,
+        points,
+        offsets: part2.map(DcOffsets::resolve).transpose()?.flatten(),
+        deadzones: part2.and_then(Deadzones::resolve),
+    })
 }
 
 /// True when the component transform that COD selects applies to components 0
@@ -1909,7 +1937,7 @@ pub(crate) fn tile_component_quantization(
 fn reject_unadmitted_markers(
     codestream: &Codestream,
     tile_headers_readable: bool,
-    part2_transforms: bool,
+    part2_extensions: bool,
 ) -> Result<()> {
     let first_tile_offset = codestream
         .markers
@@ -1955,7 +1983,7 @@ fn reject_unadmitted_markers(
                 "capability and profile declarations are outside the general Part 1 path",
             )),
             Marker::Unknown(code) if Marker::Unknown(code).is_reserved_parameterless() => None,
-            marker if part2_transforms && is_transform_segment(marker) => None,
+            marker if part2_extensions && is_decoded_segment(marker) => None,
             Marker::Unknown(_) => Some((
                 UnsupportedConstruct::MarkerSegment,
                 "unknown marker segments are outside the general Part 1 path",
@@ -2125,6 +2153,13 @@ fn resolve_request(
             Some(Marker::Cod),
             UnsupportedConstruct::Transform,
             "codestream components are not returned before a Part 2 point transform",
+        ));
+    }
+    if request.before_component_transform && tiles.offsets.is_some() {
+        return Err(general_unsupported(
+            Some(Marker::Cod),
+            UnsupportedConstruct::Transform,
+            "codestream components are not returned before a Part 2 DC offset",
         ));
     }
 
@@ -2430,6 +2465,8 @@ fn decode_admitted_with_work(
         payloads,
         transforms: tiles.transforms,
         points: tiles.points,
+        offsets: tiles.offsets,
+        deadzones: tiles.deadzones,
         stop,
         selections: &selections,
         selected: &selected,
@@ -2949,6 +2986,8 @@ struct TileDecode<'a> {
     payloads: TilePayloads<'a>,
     transforms: Option<&'a ComponentTransforms>,
     points: Option<&'a PointTransforms>,
+    offsets: Option<&'a DcOffsets>,
+    deadzones: Option<&'a Deadzones>,
     selections: &'a Selections,
     stop: &'a Stop<'a>,
     selected: &'a [u16],
@@ -3149,6 +3188,8 @@ impl TileDecode<'_> {
             scope,
             self.payloads,
             self.transforms,
+            self.offsets,
+            self.deadzones,
             self.selections,
             self.stop,
             threads,
@@ -3259,6 +3300,8 @@ fn decode_tile(
     scope: &CodestreamPacketScope<'_>,
     payloads: TilePayloads<'_>,
     transforms: Option<&ComponentTransforms>,
+    offsets: Option<&DcOffsets>,
+    deadzones: Option<&Deadzones>,
     selections: &Selections,
     stop: &Stop<'_>,
     threads: &Threads,
@@ -3441,8 +3484,10 @@ fn decode_tile(
         discard_levels: request.discard_levels,
         stop,
         undecided_mixed: &plan.undecided_mixed,
+        deadzones: deadzones.map(|deadzones| (deadzones, tile.rect.tile_index)),
         reuse,
     };
+    let offset = |component| offsets.and_then(|all| all.get(tile.rect.tile_index, component));
     // A tile whose irreversible components include one above 16 bits
     // reconstructs all of them in `f64`, so that a component transform
     // combines one sample type; `f32` cannot hold their magnitudes exactly.
@@ -3466,7 +3511,8 @@ fn decode_tile(
     // the next.
     let mut storage = Scratch::new(reuse);
     // The selected reversible components of at most 16 bits outside the
-    // component transform may be packed as their code-blocks are placed.
+    // component transform, with the DC level shift of Part 1, may be packed as
+    // their code-blocks are placed.
     let mut packable = Vec::new();
     packable
         .try_reserve_exact(decode_set.len())
@@ -3480,6 +3526,7 @@ fn decode_tile(
             style.transform == WaveletTransform::Reversible53
                 && component.bits_per_sample <= MAX_NARROW_PRECISION
                 && array_transform.is_none()
+                && offset(*index).is_none()
                 && selected.contains(index)
                 && !(component_transform && decode_set.starts_with(&[0, 1, 2]) && slot < 3),
         );
@@ -3631,8 +3678,17 @@ fn decode_tile(
                 .components
                 .get(usize::from(*index))
                 .ok_or(CodestreamError::SizeOverflow)?;
-            let packed = match style.transform {
-                WaveletTransform::Reversible53
+            let packed = match (style.transform, offset(*index)) {
+                (WaveletTransform::Reversible53, Some(offset)) => {
+                    offset_stage::pack(component, offset, &reversible, threads, stop)?
+                }
+                (WaveletTransform::Irreversible97, Some(offset)) if wide_irreversible => {
+                    offset_stage::pack(component, offset, &wide, threads, stop)?
+                }
+                (WaveletTransform::Irreversible97, Some(offset)) => {
+                    offset_stage::pack(component, offset, &irreversible, threads, stop)?
+                }
+                (WaveletTransform::Reversible53, None)
                     if component.bits_per_sample > MAX_NARROW_PRECISION =>
                 {
                     wide_component_samples_to_bytes(
@@ -3640,18 +3696,18 @@ fn decode_tile(
                         reversible.iter().map(|sample| Ok(i64::from(*sample))),
                     )?
                 }
-                WaveletTransform::Reversible53 => match packed {
+                (WaveletTransform::Reversible53, None) => match packed {
                     Some(packed) => packed,
                     None => reversible_component_samples_to_bytes(threads, component, &reversible)?,
                 },
-                WaveletTransform::Irreversible97 if wide_irreversible => {
+                (WaveletTransform::Irreversible97, None) if wide_irreversible => {
                     wide_component_samples_to_bytes(
                         component,
                         wide.iter()
                             .map(|sample| round_ties_even_f64_to_i64(*sample)),
                     )?
                 }
-                WaveletTransform::Irreversible97 => {
+                (WaveletTransform::Irreversible97, None) => {
                     irreversible_component_samples_to_bytes(component, &irreversible)?
                 }
             };
@@ -3776,6 +3832,8 @@ struct ComponentGeometry<'a> {
     /// Ascending indices of the contributions whose mixed code-block method
     /// no packet decides.
     undecided_mixed: &'a [usize],
+    /// The Part 2 deadzone adjustments, and the tile to find them for.
+    deadzones: Option<(&'a Deadzones, u16)>,
     /// Where coefficient planes and code-block scratch are taken from and
     /// kept for later requests.
     reuse: Option<&'a SourceReuse>,
@@ -4381,6 +4439,26 @@ impl SlotWindow {
 }
 
 impl ComponentGeometry<'_> {
+    /// The deadzone adjustment of a contribution to `slot`, in parts of 2^15
+    /// of a step, which is zero for the Part 1 quantiser.
+    fn deadzone(&self, slot: usize, contribution: &PacketCodeBlockContribution) -> i16 {
+        let (Some((deadzones, tile)), Some(component)) =
+            (self.deadzones, self.decode_set.get(slot))
+        else {
+            return 0;
+        };
+        // The sub-bands in the order of QCD: LL, then HL, LH and HH of each
+        // resolution (ISO/IEC 15444-1 A.6.4).
+        let orientation = match contribution.subband {
+            PacketSubbandKind::LowLow => 0,
+            PacketSubbandKind::HighLow => 1,
+            PacketSubbandKind::LowHigh => 2,
+            PacketSubbandKind::HighHigh => 3,
+        };
+        let below = usize::from(contribution.resolution.saturating_sub(1)) * 3;
+        deadzones.get(tile, *component, below + orientation)
+    }
+
     /// Refuse contribution `index` when it is the zero-length placeholder of
     /// a mixed code-block whose method no packet decides: read as classic
     /// its included passes would decode through the end-of-data fill, but
@@ -5677,17 +5755,27 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                     Some(peak) => peak,
                     None => largest_magnitude(contribution, &workspace.coefficient_scratch),
                 };
+                let deadzone = geometry.deadzone(slot, contribution);
                 placed.with(|(planes, peaks, work)| {
-                    geometry.place(layout, slot, contribution)?.write(
-                        &mut planes[slot],
-                        contribution,
-                        &workspace.coefficient_scratch,
-                        |coefficient| T::scaled(coefficient, scale),
-                    )?;
+                    let place = geometry.place(layout, slot, contribution)?;
+                    let coefficients = &workspace.coefficient_scratch;
+                    let plane = &mut planes[slot];
+                    if deadzone == 0 {
+                        place.write(plane, contribution, coefficients, |coefficient| {
+                            T::scaled(coefficient, scale)
+                        })?;
+                    } else {
+                        place.write(plane, contribution, coefficients, |coefficient| {
+                            T::adjusted(coefficient, deadzone, scale)
+                        })?;
+                    }
                     // In half steps.
                     debug_assert!(
                         largest / 2 <= declared_magnitude(contribution.available_bitplanes, shift)
                     );
+                    // A wider deadzone moves every magnitude out by at most one
+                    // step.
+                    let largest = largest.saturating_add(if deadzone < 0 { 2 } else { 0 });
                     record_peak(&mut peaks[slot], contribution, largest, scale.magnitude());
                     work.code_block(contribution);
                     Ok(())
@@ -6202,6 +6290,11 @@ trait IrreversibleSample:
     /// A doubled half-step coefficient scaled by `scale`.
     fn scaled(coefficient: i32, scale: Self) -> Self;
 
+    /// [`Self::scaled`], with the magnitude of a coefficient that is not zero
+    /// first reduced by `deadzone` parts of 2^15 of a step (Equations C-1 and
+    /// C-3 of ISO/IEC 15444-2).
+    fn adjusted(coefficient: i32, deadzone: i16, scale: Self) -> Self;
+
     /// One level of 9-7 synthesis (F.3.8).
     fn synthesise(
         plane: &mut [Self],
@@ -6263,6 +6356,10 @@ impl IrreversibleSample for f32 {
         coefficient as f32 * scale
     }
 
+    fn adjusted(coefficient: i32, deadzone: i16, scale: Self) -> Self {
+        f64::adjusted(coefficient, deadzone, scale.into()) as Self
+    }
+
     fn synthesise(
         plane: &mut [Self],
         config: transform::Irreversible97Config,
@@ -6322,6 +6419,13 @@ impl IrreversibleSample for f64 {
 
     fn scaled(coefficient: i32, scale: Self) -> Self {
         f64::from(coefficient) * scale
+    }
+
+    fn adjusted(coefficient: i32, deadzone: i16, scale: Self) -> Self {
+        // In half steps, where a coefficient that is not zero is at least
+        // three and the adjustment below two, so no sign changes.
+        let adjustment = f64::from(deadzone) / f64::from(1 << 14);
+        f64::from(coefficient) * scale - f64::from(coefficient.signum()) * adjustment * scale
     }
 
     fn synthesise(
@@ -10212,6 +10316,8 @@ mod tests {
                 payloads: TilePayloads::Input,
                 transforms: None,
                 points: None,
+                offsets: None,
+                deadzones: None,
                 selections: &Selections::default(),
                 stop: &Stop::new(None),
                 selected: &selected,

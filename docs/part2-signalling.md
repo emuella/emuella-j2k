@@ -2,9 +2,11 @@
 
 Status: headers are parsed and inspected. Raw codestreams whose only extensions
 are multiple component transforms
-([Part 2 component transforms](part2-component-transforms.md)) and non-linear
-point transforms ([Part 2 point transforms](part2-point-transforms.md)) are
-decoded; every other extension is refused.
+([Part 2 component transforms](part2-component-transforms.md)), non-linear
+point transforms ([Part 2 point transforms](part2-point-transforms.md)),
+variable DC offsets, variable scalar quantisation and precinct lengths
+([Part 2 offsets and deadzones](part2-offsets-and-deadzones.md)) are decoded;
+every other extension is refused.
 
 A codestream that uses ISO/IEC 15444-2 sets bit 15 of Rsiz. The parser in
 `crates/emuella-j2k-codestream/src/part2.rs` then reads every header of the
@@ -26,7 +28,7 @@ and depths come from CBD and the main-header NLT when they apply
 components differ in depth or signedness.
 
 Decoding, partial decoding, source indexing and prepared requests refuse a
-codestream that uses any extension but component and point transforms, with
+codestream that uses any extension but these five, with
 `J2kError::Unsupported` and `UnsupportedFeature::MarkerSegment`. The detail names
 the first such extension in the order of `Part2Extension`. The refusal precedes any packet work and leaves caller storage unwritten.
 
@@ -59,7 +61,9 @@ These checks concern signalling. Rules that need the transform itself belong to
 the decoder of each extension: the element counts of Annex J to the
 [component transforms](part2-component-transforms.md#refused-by-name), the
 tables and depths of Annex K to the
-[point transforms](part2-point-transforms.md#refused-by-name), and the
+[point transforms](part2-point-transforms.md#refused-by-name), the values of
+DC offsets and the sum of precinct lengths to
+[offsets and deadzones](part2-offsets-and-deadzones.md#refused-by-name), and the
 precinct count of an arbitrary decomposition to a later one. So do these,
 which the parser does not check: the total byte count that an RLT index
 declares, the filter category of an ATK against the kernel that Rsiz declares,
@@ -109,8 +113,9 @@ The Layer 2 inspection journey reads `mct1.j2k`, `mct2.j2k`, `mct3o.j2k` and
 ([optional corpus verification](testing.md#optional-corpus-verification)).
 It proves that their headers parse, and nothing about their pixels. The
 evidence for decoding is with
-[Part 2 component transforms](part2-component-transforms.md#evidence) and
-[Part 2 point transforms](part2-point-transforms.md#evidence).
+[Part 2 component transforms](part2-component-transforms.md#evidence),
+[Part 2 point transforms](part2-point-transforms.md#evidence) and
+[Part 2 offsets and deadzones](part2-offsets-and-deadzones.md#evidence).
 
 ## References
 

@@ -861,9 +861,10 @@ impl<'a> Plan<'a> {
                 "interleaved rendered output requires one sample format across its channels; use planar output",
             ));
         }
-        // Every rendered channel is a plane on the image grid.
+        // Every rendered channel is a plane on the image grid, and so is every
+        // device channel, of which an ICC profile may take more.
         let pixels = u64::from(parsed.image_width()) * u64::from(parsed.image_height());
-        let samples = pixels * formats.len() as u64;
+        let samples = pixels * outputs.len().max(formats.len()) as u64;
         options.limits.lowered_max_output_samples()?;
         check_output_sample_limit(Some(samples), options.limits.max_output_samples)?;
         if let Some(Converted {
@@ -876,8 +877,9 @@ impl<'a> Plan<'a> {
         if outputs.len() > formats.len()
             || !codestream::general_part1_components_are_bounded(&parsed.siz)
         {
-            // Channels that an ICC profile converts to fewer need more
-            // decoded samples than the rendered ones counted above.
+            // Components that an ICC profile converts to fewer channels may
+            // pass the general path's bound on decoded samples, which the
+            // caller's limit above does not state.
             //
             // A single tile of the HTJ2K lossless profile with a component
             // above 64 Mi samples has only the general path's bound of

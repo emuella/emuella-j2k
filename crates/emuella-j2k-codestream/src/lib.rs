@@ -2081,7 +2081,7 @@ fn scan_part1_source_headers_with_limits(
                 let parsed = parse_siz(segment, marker_offset)?;
                 if parsed.capabilities & part2::PART2_RSIZ_BIT != 0 {
                     if general {
-                        part2 = part2::admit_transforms(source, limits)?;
+                        part2 = part2::admit_decoded(source, limits)?;
                     } else {
                         part2::refuse_used_extensions(source, limits)?;
                     }
@@ -33382,6 +33382,7 @@ fn component_selector(
 fn parse_quantization_declaration(
     input: &[u8],
     segment: &MarkerSegment,
+    siz: &SizMarker,
     payload_offset: usize,
     expected_subbands: usize,
     coding_style: CodingStyleMarker,
@@ -33394,6 +33395,8 @@ fn parse_quantization_declaration(
             "quantization marker is truncated before its payload",
         )
     })?;
+    let part1 = part2::deadzone::part1_payload(siz.capabilities, payload);
+    let payload = part1.as_deref().unwrap_or(payload);
     let validated = parse_quantization_marker_payload(
         payload,
         expected_subbands,
@@ -33551,6 +33554,7 @@ fn parse_component_quantization_declarations(
             declaration: parse_quantization_declaration(
                 input,
                 segment,
+                siz,
                 selector_len,
                 coding_style_subband_count(style)?,
                 style,
@@ -33648,8 +33652,14 @@ fn resolve_effective_header_state(
         .into_iter()
         .max()
         .unwrap_or(coding_style_subband_count(main_cod)?);
-    let main_qcd =
-        parse_quantization_declaration(input, main_qcd_segment, 0, main_qcd_expected, main_cod)?;
+    let main_qcd = parse_quantization_declaration(
+        input,
+        main_qcd_segment,
+        siz,
+        0,
+        main_qcd_expected,
+        main_cod,
+    )?;
     let main_poc_segment = parse_single_marker(
         main_markers.iter(),
         Marker::Poc,
@@ -33788,6 +33798,7 @@ fn resolve_effective_header_state(
                 tile_state.qcd = Some(parse_quantization_declaration(
                     input,
                     segment,
+                    siz,
                     0,
                     expected_subbands,
                     coc_default,
