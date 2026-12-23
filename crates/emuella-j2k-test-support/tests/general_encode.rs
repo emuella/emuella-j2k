@@ -16,6 +16,9 @@ use emuella_j2k_core::{
     decode_partial,
 };
 
+/// Component stages of Part 2.
+#[path = "general_encode/arrays.rs"]
+mod arrays;
 /// Part 2 beside everything above.
 #[path = "general_encode/part2.rs"]
 mod part2;

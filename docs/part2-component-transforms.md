@@ -20,6 +20,9 @@ A tile with stages has no DC level shift: the offsets of its arrays take the
 place of the Part 1 shift (J.2, page 130). A tile whose MCO names no stage keeps
 that shift (J.2.1, page 131).
 
+The general encoder [writes the irreversible decorrelation](part2-encoding.md#component-stages)
+and none of the others.
+
 ## Supported
 
 - One collection or many in a stage, and one stage or many, with intermediate
