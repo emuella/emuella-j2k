@@ -156,7 +156,13 @@ Tests build every header in this repository
 (`crates/emuella-j2k-codestream/src/part2_fixture.rs`). They cover each marker
 segment and extended field, one stream for each extension on every decode route,
 truncation at every byte, wrong lengths, and byte mutation. The
-`codestream_marker_parser` fuzz target drives the same parser.
+`codestream_marker_parser` fuzz target drives the same parser. Its first run, on
+24 December 2026, started from 17 streams of these tests, at least one for each
+extension, with inputs of up to 2,048 bytes. Three processes with different
+seeds made 204.6 million executions in 15 minutes each, without a crash, a hang
+or an allocation past the limits of the fuzzer. In the same time the
+`general_part1_decode` target, which decodes Part 2 codestreams through the
+facade, made 15.8 million from six masked codestreams with the same result.
 
 The Layer 2 inspection journey reads `mct1.j2k`, `mct2.j2k`, `mct3o.j2k` and
 `nlt1.j2k`

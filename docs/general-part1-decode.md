@@ -744,7 +744,7 @@ byte of three small codestreams is damaged in turn without a panic, and a
 decode that then succeeds keeps the codestream's geometry. A test checks the
 one-pass per-tile resolution against the per-component A.6 search, and the
 `general_part1_decode` fuzz target drives admission and decode with
-arbitrary input. Core tests count admissions to confirm that decode and
+arbitrary input, and decodes Part 2 codestreams through the facade. Core tests count admissions to confirm that decode and
 `decode_shape` admit a codestream once, check that a selected transformed
 component equals the same component of a full decode, and confirm that
 caller-owned output of components of mixed format is refused without
