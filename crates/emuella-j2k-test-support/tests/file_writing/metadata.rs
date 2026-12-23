@@ -389,6 +389,46 @@ fn malformed_metadata_is_refused() {
     ));
 }
 
+/// Bytes that are not a JP2 or JPH file. Without the boxes of one, they are
+/// refused by the box length that their first bytes happen to give.
+#[test]
+fn what_is_not_a_file_is_refused_by_kind() {
+    let codestream = Picture::new(1, 1, &[8]).codestream(&classic());
+    let mut other_brand = file_with(&[], &[], &[]);
+    let brand = other_brand.windows(4).position(|at| at == b"jp2 ").unwrap();
+    for at in [brand, brand + 8] {
+        other_brand[at..at + 4].copy_from_slice(b"none");
+    }
+    for input in [&codestream[..], &[0xff, 0x4f], &other_brand] {
+        assert!(
+            matches!(read(input), Err(J2kError::Unsupported { .. })),
+            "{input:?}"
+        );
+    }
+    for input in [
+        &b""[..],
+        b"\xff",
+        b"\0\0\0\x0c",
+        b"\0\0\0\x0cjP  ",
+        b"text, whose first bytes are a great length",
+    ] {
+        assert!(
+            matches!(read(input), Err(J2kError::TruncatedInput { .. })),
+            "{input:?}"
+        );
+    }
+    for input in [
+        &[0; 64][..],
+        &[0, 0, 0, 7, 0, 0, 0, 0],
+        &boxed(b"free", b""),
+    ] {
+        assert!(
+            matches!(read(input), Err(J2kError::InvalidInput { .. })),
+            "{input:?}"
+        );
+    }
+}
+
 /// Every truncation, and damage to every byte, is read or refused, and what
 /// is read lies in the file. A truncation is read only where a box ends.
 #[test]

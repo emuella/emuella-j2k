@@ -1,0 +1,76 @@
+//! The metadata boxes of a file for Python.
+//!
+//! The facade finds the boxes and checks them; this module owns only their
+//! spelling, which is the one that `FileOptions` takes.
+
+use emuella_j2k_core::{
+    FileMetadata, FileMetadataBox, FileMetadataLimits, FileMetadataPlace,
+    read_file_metadata as read,
+};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyList};
+
+use crate::general::{codec_error, internal};
+
+/// Register the metadata function on the module.
+pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(read_file_metadata, module)?)
+}
+
+/// Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or
+/// JPH file, in the file's order, without its codestream.
+///
+/// Each is a dictionary. `place` is `"file"`, or `"jp2_header"` for a box in
+/// the JP2 Header box. `box` is a tuple as the `metadata` of `FileOptions`
+/// takes it, with contents and UUIDs as `bytes`.
+#[pyfunction]
+#[pyo3(signature = (data, *, max_boxes=None, max_bytes=None))]
+fn read_file_metadata<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    max_boxes: Option<usize>,
+    max_bytes: Option<u64>,
+) -> PyResult<Bound<'py, PyList>> {
+    let mut limits = FileMetadataLimits::default();
+    if let Some(boxes) = max_boxes {
+        limits = limits.with_max_boxes(boxes);
+    }
+    if let Some(bytes) = max_bytes {
+        limits = limits.with_max_bytes(bytes);
+    }
+    let boxes = py
+        .detach(|| read(data, &limits))
+        .map_err(|error| codec_error(py, error))?;
+    let list = PyList::empty(py);
+    for found in &boxes {
+        list.append(metadata_box(py, found)?)?;
+    }
+    Ok(list)
+}
+
+fn metadata_box<'py>(py: Python<'py>, found: &FileMetadataBox<'_>) -> PyResult<Bound<'py, PyDict>> {
+    let place = match found.place {
+        FileMetadataPlace::File => "file",
+        FileMetadataPlace::Jp2Header => "jp2_header",
+        _ => return Err(internal("the facade found metadata in an unknown place")),
+    };
+    let contents = |bytes: &[u8]| PyBytes::new(py, bytes);
+    let metadata = match found.metadata {
+        FileMetadata::Xml(document) => ("xml", contents(document)).into_pyobject(py)?.into_any(),
+        FileMetadata::Uuid { id, data } => ("uuid", contents(&id), contents(data))
+            .into_pyobject(py)?
+            .into_any(),
+        FileMetadata::UuidInfo { ids, url } => {
+            let ids: Vec<_> = ids.iter().map(|id| contents(id)).collect();
+            ("uuid_info", ids, url).into_pyobject(py)?.into_any()
+        }
+        FileMetadata::IntellectualProperty(data) => ("intellectual_property", contents(data))
+            .into_pyobject(py)?
+            .into_any(),
+        _ => return Err(internal("the facade found metadata of an unknown kind")),
+    };
+    let dict = PyDict::new(py);
+    dict.set_item("place", place)?;
+    dict.set_item("box", metadata)?;
+    Ok(dict)
+}

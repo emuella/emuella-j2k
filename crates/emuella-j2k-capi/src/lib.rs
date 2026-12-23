@@ -1,5 +1,5 @@
 //! Experimental C ABI for JPEG 2000 Part 1 and HTJ2K codestreams and JP2 and
-//! JPH files read from positioned sources.
+//! JPH files: decoding from positioned sources, and encoding.
 #![doc = include_str!("rust-safety.md")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -16,9 +16,9 @@ use std::sync::{Mutex, OnceLock};
 use emuella_j2k::{CodestreamSource, SourceError, SourceErrorKind};
 use emuella_j2k::{
     ColorModel, ComponentLayout, DecodeMode, DecodeOptions, DecodeShape, GridResolution,
-    InputFormat, InspectOptions, Metadata, SupportStatus, UnsupportedFeature, decode,
-    decode_component_info, decode_partial, decode_partial_component_info, decode_partial_info,
-    decode_rendered_partial, decode_rendered_partial_info, decode_shape, inspect,
+    InputFormat, InspectOptions, Metadata, SupportStatus, UnsupportedFeature,
+    decode_component_info, decode_partial_component_info, decode_partial_info,
+    decode_rendered_partial_info, decode_shape, inspect,
 };
 use emuella_j2k::{
     ComponentDomain, ComponentInfo, ComponentSelection, DecodeLimits, Image, ImageData, ImageInfo,
@@ -28,12 +28,26 @@ use emuella_j2k::{
     inspect_part1_source, prepare_part1_decode_from_source,
 };
 
+mod cancel;
+mod encode;
+mod files;
+pub use cancel::*;
+pub use encode::*;
+pub use files::*;
+
 pub type EmuellaJ2kStatus = u32;
 pub const EMUELLA_J2K_STATUS_OK: EmuellaJ2kStatus = 0;
+/// An argument that this library refuses before it reads or codes anything, or
+/// a parameter that the codec names.
 pub const EMUELLA_J2K_STATUS_INVALID_ARGUMENT: EmuellaJ2kStatus = 1;
+/// Damaged or truncated input, or a sample outside its declared precision. The
+/// codec also reports so an image whose dimensions, stride or step overflow its
+/// arithmetic, and one that the system has no memory for.
 pub const EMUELLA_J2K_STATUS_INVALID_INPUT: EmuellaJ2kStatus = 2;
 pub const EMUELLA_J2K_STATUS_UNSUPPORTED: EmuellaJ2kStatus = 3;
 pub const EMUELLA_J2K_STATUS_SOURCE_IO: EmuellaJ2kStatus = 4;
+/// A stated limit was exceeded, or this library had no memory for a file or
+/// metadata that it holds.
 pub const EMUELLA_J2K_STATUS_RESOURCE_LIMIT: EmuellaJ2kStatus = 5;
 pub const EMUELLA_J2K_STATUS_INTERNAL: EmuellaJ2kStatus = 6;
 pub const EMUELLA_J2K_STATUS_PANIC: EmuellaJ2kStatus = 7;
@@ -568,15 +582,17 @@ impl AbiFailure {
 impl From<J2kError> for AbiFailure {
     fn from(error: J2kError) -> Self {
         let status = match error {
-            J2kError::InvalidParameter { .. } | J2kError::BufferTooSmall { .. } => {
-                EMUELLA_J2K_STATUS_INVALID_ARGUMENT
-            }
-            J2kError::InvalidInput { .. } | J2kError::TruncatedInput { .. } => {
-                EMUELLA_J2K_STATUS_INVALID_INPUT
-            }
+            J2kError::InvalidParameter { .. }
+            | J2kError::BufferTooSmall { .. }
+            | J2kError::LayerTargetTooSmall { .. }
+            | J2kError::LayerTargetTooHigh { .. } => EMUELLA_J2K_STATUS_INVALID_ARGUMENT,
+            J2kError::InvalidInput { .. }
+            | J2kError::TruncatedInput { .. }
+            | J2kError::SampleOutOfRange { .. } => EMUELLA_J2K_STATUS_INVALID_INPUT,
             J2kError::Unsupported { .. } => EMUELLA_J2K_STATUS_UNSUPPORTED,
             J2kError::Source { .. } => EMUELLA_J2K_STATUS_SOURCE_IO,
             J2kError::LimitExceeded { .. } => EMUELLA_J2K_STATUS_RESOURCE_LIMIT,
+            J2kError::Cancelled => EMUELLA_J2K_STATUS_CANCELLED,
             J2kError::InternalInvariant { .. } => EMUELLA_J2K_STATUS_INTERNAL,
             // A variant added by a later core release has no dedicated status yet.
             _ => EMUELLA_J2K_STATUS_INTERNAL,
@@ -2202,51 +2218,11 @@ pub unsafe extern "C" fn emuella_j2k_general_decode(
     output: *mut *mut EmuellaJ2kImage,
     error_output: *mut *mut EmuellaJ2kError,
 ) -> EmuellaJ2kStatus {
-    let operation = || {
-        // SAFETY: The export contract supplies exclusive, disjoint output storage for this
-        // value.
-        unsafe { checked_write(output, ptr::null_mut(), "image_output") }?;
-        // SAFETY: The caller guarantees the matching live handle remains valid for this call;
-        // null and alignment are checked.
-        let decoder = unsafe {
-            handle_ref::<EmuellaJ2kGeneralDecoder, GeneralDecoderState>(decoder, "general_decoder")
-        }?;
-        // SAFETY: The export supplies a readable request prefix and, after size validation,
-        // the complete request.
-        let options = unsafe { general_request(request) }?;
-        #[cfg(test)]
-        if FORCE_DECODE_PANIC.with(|force| force.replace(false)) {
-            panic!("C ABI general panic containment test");
-        }
-        let image = decoder.decode(&options).map_err(AbiFailure::from)?;
-        if !matches!(image.data, ImageData::Planes(_)) {
-            return Err(AbiFailure {
-                status: EMUELLA_J2K_STATUS_INTERNAL,
-                feature: EMUELLA_J2K_FEATURE_NONE,
-                message: "general decode returned a non-planar image".into(),
-            });
-        }
-        let image = Box::new(ImageState { image, work: None });
-        // SAFETY: The export contract supplies exclusive, disjoint output storage for this
-        // value.
-        unsafe {
-            checked_write(
-                output,
-                Box::into_raw(image).cast::<EmuellaJ2kImage>(),
-                "image_output",
-            )
-        }
-    };
-    // SAFETY: The export contract reserves the error slot and keeps any workspace alive
-    // through panic recovery. The closure upholds each individual pointer obligation.
-    unsafe { boundary(error_output, ptr::null(), operation) }
-}
-
-/// A JP2 or JPH file read once into Rust-owned memory, with the facade's
-/// inspection of it. Every request calls the facade's in-memory operations.
-struct ContainerDecoderState {
-    bytes: Vec<u8>,
-    metadata: Metadata,
+    // SAFETY: The export's obligations are those of the companion, and a null
+    // cancellation handle has none.
+    unsafe {
+        emuella_j2k_general_decode_cancellable(decoder, request, ptr::null(), output, error_output)
+    }
 }
 
 /// A translated container request.
@@ -2513,7 +2489,8 @@ fn container_options(
 /// with `UNSUPPORTED`: open it with `emuella_j2k_general_decoder_create`.
 /// Damaged input fails closed with its typed status. A file whose rendering
 /// inspection refuses still opens, since its components may decode; read the
-/// refusal with `emuella_j2k_container_decoder_info`.
+/// refusal with `emuella_j2k_container_decoder_info`. To read a file only as
+/// requests need it, use `emuella_j2k_container_decoder_create_positioned`.
 ///
 /// # Safety
 /// All source, callback, context, output and error-output obligations of
@@ -2552,7 +2529,10 @@ pub unsafe extern "C" fn emuella_j2k_container_decoder_create(
                     .into(),
             });
         }
-        let decoder = Box::new(ContainerDecoderState { bytes, metadata });
+        let decoder = Box::new(ContainerDecoderState::Memory {
+            bytes,
+            metadata: Box::new(metadata),
+        });
         // SAFETY: The export supplies exclusive, disjoint output storage for the new handle.
         unsafe {
             checked_write(
@@ -2616,7 +2596,7 @@ pub unsafe extern "C" fn emuella_j2k_container_decoder_info(
                 "container_decoder",
             )
         }?;
-        let info = container_info(&decoder.metadata)?;
+        let info = container_info(decoder.metadata())?;
         // SAFETY: The export contract supplies exclusive, disjoint output storage for this
         // value.
         unsafe { checked_write(output, info, "container_info_output") }
@@ -2650,24 +2630,16 @@ pub unsafe extern "C" fn emuella_j2k_container_decoder_rendered_shape(
     output: *mut EmuellaJ2kRenderedShapeV0,
     error_output: *mut *mut EmuellaJ2kError,
 ) -> EmuellaJ2kStatus {
-    let operation = || {
-        // SAFETY: The caller guarantees the matching live handle remains valid for this call;
-        // null and alignment are checked.
-        let decoder = unsafe {
-            handle_ref::<EmuellaJ2kContainerDecoder, ContainerDecoderState>(
-                decoder,
-                "container_decoder",
-            )
-        }?;
-        let shape =
-            decode_shape(&decoder.bytes, &DecodeOptions::default()).map_err(AbiFailure::from)?;
-        // SAFETY: The export contract supplies exclusive, disjoint output storage for this
-        // value.
-        unsafe { checked_write(output, rendered_shape(&shape), "rendered_shape_output") }
-    };
-    // SAFETY: The export contract reserves the error slot and keeps any workspace alive
-    // through panic recovery. The closure upholds each individual pointer obligation.
-    unsafe { boundary(error_output, ptr::null(), operation) }
+    // SAFETY: The export's obligations are those of the companion, and null ICC
+    // options have none.
+    unsafe {
+        emuella_j2k_container_decoder_rendered_shape_with(
+            decoder,
+            ptr::null(),
+            output,
+            error_output,
+        )
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -2713,22 +2685,7 @@ pub unsafe extern "C" fn emuella_j2k_container_decoder_describe(
         // SAFETY: The export supplies a readable request prefix and, after size validation,
         // the complete request.
         let request = unsafe { container_request(request) }?;
-        let bytes = decoder.bytes.as_slice();
-        let inspection = match request {
-            ContainerRequest::Components(options) => InspectionState {
-                image: decode_partial_info(bytes, &options).map_err(AbiFailure::from)?,
-                components: decode_partial_component_info(bytes, &options)
-                    .map_err(AbiFailure::from)?,
-            },
-            ContainerRequest::Rendered(options) => {
-                decode_component_info(bytes, &options).map_err(AbiFailure::from)?;
-                return Err(rendered_description_refusal());
-            }
-            ContainerRequest::RenderedPartial(options) => {
-                decode_rendered_partial_info(bytes, &options).map_err(AbiFailure::from)?;
-                return Err(rendered_description_refusal());
-            }
-        };
+        let inspection = decoder.describe(&request)?;
         let inspection = Box::new(inspection);
         // SAFETY: The export contract supplies exclusive, disjoint output storage for this
         // value.
@@ -2754,14 +2711,18 @@ pub unsafe extern "C" fn emuella_j2k_container_decoder_describe(
 /// for a window or reduction, and applies only the presentation the facade
 /// admits; its channel descriptors report `EMUELLA_J2K_SOURCE_COMPONENT_NONE`
 /// and `emuella_j2k_image_color_model` reports the rendered model. Refusals
-/// keep the facade's typed status and feature, so rendering any-ICC colour
-/// returns `UNSUPPORTED` with `EMUELLA_J2K_FEATURE_COLOR_MODEL`. The image
+/// keep the facade's typed status and feature, so rendering an ICC profile that
+/// Part 1 does not admit returns `UNSUPPORTED` with
+/// `EMUELLA_J2K_FEATURE_COLOR_MODEL`; `emuella_j2k_container_decode_with` takes
+/// the options that render it, and a cancellation handle. The image
 /// carries no work observations. Failure clears `output` to null and
 /// publishes no partial image. Concurrent calls on one decoder are permitted.
 ///
 /// # Safety
 /// `decoder` must be null or an exact live container decoder from this
-/// library, kept alive for the call. `request` must contain a readable,
+/// library, kept alive for the call. The source and callback obligations of one
+/// that reads its file on demand still apply, including concurrent callback
+/// safety. `request` must contain a readable,
 /// initialised size/version prefix and, when it advertises the supported full
 /// size, the complete initialised request. `output` must provide writable
 /// storage for one value of its declared type.
@@ -2779,53 +2740,18 @@ pub unsafe extern "C" fn emuella_j2k_container_decode(
     output: *mut *mut EmuellaJ2kImage,
     error_output: *mut *mut EmuellaJ2kError,
 ) -> EmuellaJ2kStatus {
-    let operation = || {
-        // SAFETY: The export contract supplies exclusive, disjoint output storage for this
-        // value.
-        unsafe { checked_write(output, ptr::null_mut(), "image_output") }?;
-        // SAFETY: The caller guarantees the matching live handle remains valid for this call;
-        // null and alignment are checked.
-        let decoder = unsafe {
-            handle_ref::<EmuellaJ2kContainerDecoder, ContainerDecoderState>(
-                decoder,
-                "container_decoder",
-            )
-        }?;
-        // SAFETY: The export supplies a readable request prefix and, after size validation,
-        // the complete request.
-        let request = unsafe { container_request(request) }?;
-        #[cfg(test)]
-        if FORCE_DECODE_PANIC.with(|force| force.replace(false)) {
-            panic!("C ABI container panic containment test");
-        }
-        let bytes = decoder.bytes.as_slice();
-        let image = match request {
-            ContainerRequest::Components(options) => decode_partial(bytes, &options),
-            ContainerRequest::Rendered(options) => decode(bytes, &options),
-            ContainerRequest::RenderedPartial(options) => decode_rendered_partial(bytes, &options),
-        }
-        .map_err(AbiFailure::from)?;
-        if !matches!(image.data, ImageData::Planes(_)) {
-            return Err(AbiFailure {
-                status: EMUELLA_J2K_STATUS_INTERNAL,
-                feature: EMUELLA_J2K_FEATURE_NONE,
-                message: "container decode returned a non-planar image".into(),
-            });
-        }
-        let image = Box::new(ImageState { image, work: None });
-        // SAFETY: The export contract supplies exclusive, disjoint output storage for this
-        // value.
-        unsafe {
-            checked_write(
-                output,
-                Box::into_raw(image).cast::<EmuellaJ2kImage>(),
-                "image_output",
-            )
-        }
-    };
-    // SAFETY: The export contract reserves the error slot and keeps any workspace alive
-    // through panic recovery. The closure upholds each individual pointer obligation.
-    unsafe { boundary(error_output, ptr::null(), operation) }
+    // SAFETY: The export's obligations are those of the companion, and null ICC
+    // options and a null cancellation handle have none.
+    unsafe {
+        emuella_j2k_container_decode_with(
+            decoder,
+            request,
+            ptr::null(),
+            ptr::null(),
+            output,
+            error_output,
+        )
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -2909,13 +2835,13 @@ mod tests {
     use super::*;
     use static_assertions::assert_impl_all;
 
-    struct TestSource {
-        bytes: Vec<u8>,
-        fail_reads: bool,
-        reads: Mutex<Vec<(u64, usize)>>,
+    pub(crate) struct TestSource {
+        pub(crate) bytes: Vec<u8>,
+        pub(crate) fail_reads: bool,
+        pub(crate) reads: Mutex<Vec<(u64, usize)>>,
     }
 
-    unsafe extern "C" fn test_read_at(
+    pub(crate) unsafe extern "C" fn test_read_at(
         context: *mut c_void,
         offset: u64,
         destination: *mut u8,
@@ -2995,7 +2921,7 @@ mod tests {
         })
     }
 
-    fn source_descriptor(source: &mut TestSource) -> EmuellaJ2kSourceV0 {
+    pub(crate) fn source_descriptor(source: &mut TestSource) -> EmuellaJ2kSourceV0 {
         EmuellaJ2kSourceV0 {
             struct_size: size_of::<EmuellaJ2kSourceV0>(),
             abi_version: EMUELLA_J2K_ABI_VERSION,
@@ -4303,7 +4229,7 @@ unsafe { decoder(&mut source) };
 
     assert_impl_all!(GeneralDecoderState: Send, Sync);
 
-    fn general_source(bytes: &[u8]) -> Box<TestSource> {
+    pub(crate) fn general_source(bytes: &[u8]) -> Box<TestSource> {
         Box::new(TestSource {
             bytes: bytes.to_vec(),
             reads: Mutex::new(Vec::new()),
@@ -4311,7 +4237,7 @@ unsafe { decoder(&mut source) };
         })
     }
 
-    fn general_request_for(case: &GeneralCase) -> EmuellaJ2kGeneralDecodeRequestV0 {
+    pub(crate) fn general_request_for(case: &GeneralCase) -> EmuellaJ2kGeneralDecodeRequestV0 {
         let mut request = EmuellaJ2kGeneralDecodeRequestV0 {
             struct_size: size_of::<EmuellaJ2kGeneralDecodeRequestV0>(),
             abi_version: EMUELLA_J2K_ABI_VERSION,
@@ -4338,7 +4264,7 @@ unsafe { decoder(&mut source) };
 
     // SAFETY: the caller must keep the source allocation and bytes stable until
     // the returned decoder is destroyed and all its callbacks have finished.
-    unsafe fn general_create(
+    pub(crate) unsafe fn general_create(
         source: &mut TestSource,
         options: Option<&EmuellaJ2kSourceIndexOptionsV0>,
     ) -> (EmuellaJ2kStatus, *mut EmuellaJ2kGeneralDecoder) {
@@ -4971,12 +4897,13 @@ unsafe { decoder(&mut source) };
     }
 
     include!("../tests/native/container_fixtures.rs");
+    include!("../tests/native/file_fixtures.rs");
 
     assert_impl_all!(ContainerDecoderState: Send, Sync);
 
     // SAFETY: the source must stay live for this call only; the returned
     // decoder retains no source.
-    unsafe fn container_create(
+    pub(crate) unsafe fn container_create(
         source: &mut TestSource,
         options: Option<&EmuellaJ2kContainerOptionsV0>,
     ) -> (
@@ -4997,7 +4924,7 @@ unsafe { decoder(&mut source) };
     }
 
     // SAFETY: `error` must be null or a live error handle, released here.
-    unsafe fn take_refusal(error: *mut EmuellaJ2kError) -> [u8; 2] {
+    pub(crate) unsafe fn take_refusal(error: *mut EmuellaJ2kError) -> [u8; 2] {
         let mut feature = 0xee;
         // SAFETY: The caller supplies a live error handle; the output is local storage.
         unsafe {
@@ -5011,7 +4938,9 @@ unsafe { decoder(&mut source) };
         }
     }
 
-    fn container_request_for(case: &ContainerCase) -> EmuellaJ2kContainerDecodeRequestV0 {
+    pub(crate) fn container_request_for(
+        case: &ContainerCase,
+    ) -> EmuellaJ2kContainerDecodeRequestV0 {
         let mut request = EmuellaJ2kContainerDecodeRequestV0 {
             struct_size: size_of::<EmuellaJ2kContainerDecodeRequestV0>(),
             abi_version: EMUELLA_J2K_ABI_VERSION,
@@ -5242,6 +5171,7 @@ unsafe { decoder(&mut source) };
             reserved: 0,
             max_file_bytes: 1 << 20,
         };
+        // The third is a decoder that reads the file on demand.
         for fixture in container_fixtures() {
             // The fixtures' own expectations, independent of the C ABI.
             match (fixture.rendered, CONTAINER_CASES[0].facade(&fixture.bytes)) {
@@ -5255,20 +5185,27 @@ unsafe { decoder(&mut source) };
                 )),
                 (rendered, result) => panic!("{}: {rendered:?} {:?}", fixture.name, result.err()),
             }
-            for options in [None, Some(&explicit)] {
+            for options in [Some(None), Some(Some(&explicit)), None] {
                 let mut source = general_source(&fixture.bytes);
-                // SAFETY: The boxed source is live for the call.
-                let (status, decoder, error) = unsafe { container_create(&mut source, options) };
+                // SAFETY: The boxed source is live until the decoder is destroyed below.
+                let (status, decoder, error) = unsafe {
+                    match options {
+                        Some(options) => container_create(&mut source, options),
+                        None => files::tests::positioned_create(&mut source, None, None),
+                    }
+                };
                 assert_eq!(status, EMUELLA_J2K_STATUS_OK, "{}", fixture.name);
                 assert!(error.is_null());
-                assert_eq!(
-                    *source.reads.lock().unwrap(),
-                    [(0, fixture.bytes.len())],
-                    "{}: one whole-file read",
-                    fixture.name
-                );
-                // No request reads the source again.
-                source.fail_reads = true;
+                if options.is_some() {
+                    assert_eq!(
+                        *source.reads.lock().unwrap(),
+                        [(0, fixture.bytes.len())],
+                        "{}: one whole-file read",
+                        fixture.name
+                    );
+                    // No request reads the source again.
+                    source.fail_reads = true;
+                }
 
                 let mut info = EmuellaJ2kContainerInfoV0::default();
                 // SAFETY: The decoder is live; the output is local storage.

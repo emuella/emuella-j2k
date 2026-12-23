@@ -56,8 +56,9 @@ requests remain bounded while the project prepares its first release.
   lists every box that is read or written, the readings chosen between two
   editions of the text, and what is refused.
 - [JPX files](jpx.md) lists every box that the reader of JPX files uses, how a
-  caller takes one codestream to decode or renders one compositing layer, the
-  rules that a file may break and still be described, and what is refused.
+  caller takes one codestream to decode, renders one compositing layer or plays
+  the pictures that the layers make together, the rules that a file may break and
+  still be described, and what is refused.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.
@@ -66,9 +67,11 @@ requests remain bounded while the project prepares its first release.
   [rate control](encoder-rate-control-calibration.md) and
   [lossy HTJ2K](ht-lossy-public-api.md) contain encoder limits and evidence.
 - [C ABI safety contract](c-abi-safety-contract.md) covers the experimental
-  native interface.
-- [Python binding](python-binding.md) covers the experimental in-memory
-  inspection and decode to numpy arrays, and its typed exceptions.
+  native interface, for decoding and encoding.
+- [Python binding](python-binding.md) covers the experimental
+  inspection, decode to numpy arrays from memory or as needed from a path or
+  file object, metadata reading and encode from arrays, and its typed
+  exceptions.
 
 ## Integrate or contribute
 

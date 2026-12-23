@@ -213,6 +213,43 @@ pub(crate) fn classify_jp2(
     }
 }
 
+/// Resolve a rendered request for a JP2 or JPH file whose boxes are `file` and
+/// whose codestream is read from `source`.
+pub(crate) fn for_file<'a, S: codestream::source::CodestreamSource>(
+    file: &'a [u8],
+    container: &container::Container,
+    source: &'a codestream::GeneralPart1Source<S>,
+    options: &DecodeOptions,
+) -> Result<Plan<'a>> {
+    let any_icc = options.any_icc_profile.map(|intent| icc::Request {
+        intent,
+        black_point_compensation: options.icc_black_point_compensation,
+    });
+    let (outputs, color_model, converted) =
+        resolve_jp2(file, container, source.codestream(), any_icc)?;
+    Plan::new(
+        source.header_bytes(),
+        source.codestream().clone(),
+        source.admission().clone(),
+        outputs,
+        color_model,
+        converted,
+        options,
+    )
+}
+
+/// Check that a JP2 or JPH file renders with the default options. `file` holds
+/// its boxes and `headers` its codestream's marker segments.
+pub(crate) fn check_file(
+    file: &[u8],
+    container: &container::Container,
+    headers: &[u8],
+    parsed: &codestream::Codestream,
+) -> Result<()> {
+    let (outputs, _, converted) = resolve_jp2(file, container, parsed, None)?;
+    check_grid(headers, parsed, &outputs, upsamples(converted.as_ref()))
+}
+
 /// Whether the general presentation applies to a file's codestream: a Part 1
 /// codestream in a JP2 file, or an HTJ2K codestream in a JP2 or JPH file
 /// (ISO/IEC 15444-15:2019 D.5). Support classification already refuses a
@@ -941,16 +978,44 @@ impl<'a> Plan<'a> {
         }
     }
 
-    pub(crate) fn decode(self, options: &DecodeOptions) -> Result<Image> {
+    pub(crate) fn decode(
+        self,
+        options: &DecodeOptions,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Image> {
+        let (codestream, parsed, admission) = (self.codestream, &self.parsed, &self.admission);
+        let control = codestream::GeneralPart1Control::default();
+        let control = match stop {
+            Some(stop) => control.with_stop(stop),
+            None => control,
+        };
+        self.render(options, stop, |request| {
+            codestream::decode_general_part1_controlled(
+                codestream, parsed, admission, request, control,
+            )
+        })
+    }
+
+    /// The rendered image, whose components `decode` reconstructs.
+    pub(crate) fn render(
+        &self,
+        options: &DecodeOptions,
+        stop: Option<&AtomicBool>,
+        decode: impl FnOnce(
+            codestream::GeneralPart1Request<'_>,
+        ) -> codestream::Result<Option<codestream::DecodedImage>>,
+    ) -> Result<Image> {
         let sources = reconstructed_sources(&self.outputs);
-        let decoded = codestream::decode_general_part1_planned(
-            self.codestream,
-            &self.parsed,
-            &self.admission,
-            Some(&sources),
-            None,
-        )
-        .map_err(map_codestream_error)?;
+        let decoded = decode(codestream::GeneralPart1Request {
+            components: Some(&sources),
+            ..codestream::GeneralPart1Request::default()
+        })
+        .map_err(map_codestream_error)?
+        .ok_or(J2kError::Cancelled)?;
+        // The projection and the colour conversion below do not look again.
+        if stop.is_some_and(|stop| stop.load(core::sync::atomic::Ordering::Relaxed)) {
+            return Err(J2kError::Cancelled);
+        }
         let width = self.parsed.image_width();
         let height = self.parsed.image_height();
         if decoded.components.len() != sources.len() {
@@ -1110,14 +1175,16 @@ fn held_index(axis: Axis, window_start: u32, coordinate: u32) -> usize {
 /// area the window's samples come from, and the window is then held to the
 /// image grid and converted as the general presentation of the whole image
 /// is, so that it equals the same window of that presentation. Returns the
-/// planes and the decode's work; `Ok(None)` when `control` stopped the
-/// decode.
+/// planes and the decode's work; `Ok(None)` when `decode`, which decodes the
+/// area, was stopped.
 pub(crate) fn render_sycc_window(
-    codestream: &[u8],
     parsed: &codestream::Codestream,
-    admission: &codestream::GeneralPart1Admission,
     region: Region,
-    control: codestream::GeneralPart1Control<'_>,
+    decode: impl FnOnce(
+        codestream::GeneralPart1Request<'_>,
+    ) -> codestream::Result<
+        Option<(codestream::DecodedImage, codestream::GeneralPart1Work)>,
+    >,
 ) -> Result<Option<([Vec<u8>; 3], codestream::GeneralPart1Work)>> {
     const SOURCES: [u16; 3] = [0, 1, 2];
     let axes = SOURCES
@@ -1161,17 +1228,11 @@ pub(crate) fn render_sycc_window(
     let (area_y0, area_y1) = held_span(y0, y1, &vertical);
     let area = codestream::geometry::ReferenceGridRect::new(area_x0, area_y0, area_x1, area_y1)
         .map_err(map_codestream_error)?;
-    let Some((decoded, work)) = codestream::decode_general_part1_controlled_with_work(
-        codestream,
-        parsed,
-        admission,
-        codestream::GeneralPart1Request {
-            components: Some(&SOURCES),
-            region: Some(area),
-            ..codestream::GeneralPart1Request::default()
-        },
-        control,
-    )
+    let Some((decoded, work)) = decode(codestream::GeneralPart1Request {
+        components: Some(&SOURCES),
+        region: Some(area),
+        ..codestream::GeneralPart1Request::default()
+    })
     .map_err(map_codestream_error)?
     else {
         return Ok(None);

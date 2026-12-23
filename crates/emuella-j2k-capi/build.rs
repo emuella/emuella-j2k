@@ -8,13 +8,15 @@ fn main() {
     let config = cbindgen::Config::from_file(crate_dir.join("cbindgen.toml"))
         .expect("valid cbindgen configuration");
     cbindgen::Builder::new()
-        // The ABI is defined in one source file; avoid nested Cargo discovery
+        // The ABI is defined in these source files; avoid nested Cargo discovery
         // when this library is verified from an unpacked package archive.
         .with_src(crate_dir.join("src/lib.rs"))
+        .with_src(crate_dir.join("src/encode.rs"))
         .with_config(config)
         .generate()
         .expect("generate C API header")
         .write_to_file(output);
     println!("cargo:rerun-if-changed=src/lib.rs");
+    println!("cargo:rerun-if-changed=src/encode.rs");
     println!("cargo:rerun-if-changed=cbindgen.toml");
 }

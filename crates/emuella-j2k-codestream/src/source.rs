@@ -361,6 +361,11 @@ impl<S: CodestreamSource> SubrangeSource<S> {
         })
     }
 
+    /// The source that holds the range.
+    pub fn inner(&self) -> &S {
+        &self.inner
+    }
+
     pub fn into_inner(self) -> S {
         self.inner
     }

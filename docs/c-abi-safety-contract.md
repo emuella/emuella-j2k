@@ -7,10 +7,10 @@ promise.
 ## Purpose
 
 `emuella-j2k` needs a native boundary suitable for independently built C and
-C++ consumers, initially a read-only GDAL JPEG 2000 driver. The boundary must
-preserve the codec's safe-Rust architecture, support GDAL virtual I/O without
-materialising an entire NITF image segment, and remain independently packageable
-from any one consumer.
+C++ consumers, first a read-only GDAL JPEG 2000 driver and now also programs
+that encode. The boundary must preserve the codec's safe-Rust architecture,
+support GDAL virtual I/O without materialising an entire NITF image segment, and
+remain independently packageable from any one consumer.
 
 This record fixes the ownership, threading, callback, error, panic, versioning
 and unsafe-code rules that govern the implementation. The original design did
@@ -31,8 +31,9 @@ public C header deterministically from explicitly C-compatible Rust
 declarations. The installed C ABI, rather than Rust or C++ ABI, will be the
 binary contract for consumers after major-one qualification.
 
-The initial implementation is read-only and source-backed. Its intended
-capabilities are:
+The initial implementation was read-only and source-backed, and
+[encoding](#encoding) was added to it later. The capabilities of the initial
+implementation are:
 
 - create a decoder over an immutable positioned-read source;
 - discover raw Part 1 image and component properties;
@@ -93,9 +94,15 @@ NITF `IC=C8` image segment. The
 [general raw-codestream amendment](#general-raw-codestream-admission) admits raw
 HTJ2K codestreams through the facade's general Part 1 path, and the
 [JP2 and JPH amendment](#jp2-and-jph-admission) admits those containers through
-the facade's in-memory operations. Encoding, direct decode into foreign
-storage, asynchronous work and custom allocators are later additive decisions. The C ABI must not describe an input
-as supported merely because the Rust inspector can parse it.
+the facade's in-memory operations. The [encoding amendment](#encoding) admits
+the facade's general encoder and file writer. Later amendments admit
+[cancellation](#cancellation),
+[JP2 and JPH files read on demand](#files-read-on-demand),
+[any ICC profile](#icc-options), [metadata](#metadata) and
+[more encoding parameters](#cinema-profiles-and-regions-of-interest). Direct
+decode into foreign storage, asynchronous work and custom allocators are later additive decisions.
+The C ABI must not describe an input as supported merely because the Rust
+inspector can parse it.
 
 ## General raw-codestream admission
 
@@ -128,15 +135,16 @@ descriptors and its copy operation, and carry no work observations.
 The amendment adds no raw operation and no prohibited construct. Its exports
 delegate to the six existing raw-operation sites, and the reviewed inventory
 grows only by those delegation entries. Inline component indices avoid any
-foreign slice. Encoding, direct foreign output, asynchronous work and
-cancellation across the boundary, allocation callbacks and ABI major one remain
-outside this authority; the next section authorises JP2 and JPH traversal.
+foreign slice. Encoding, direct foreign output, asynchronous work, cancellation
+across the boundary, allocation callbacks and ABI major one are outside this
+amendment; the next sections authorise JP2 and JPH traversal, encoding and
+cancellation.
 
 ## JP2 and JPH admission
 
 This amendment authorises a separate container decoder handle over JP2 and JPH
-files. The facade traverses these containers only in memory, so opening the
-handle reads the whole source once, in one positioned read from offset zero,
+files that are held in memory; a [later amendment](#files-read-on-demand) adds
+the reading of a file on demand. Opening the handle reads the whole source once, in one positioned read from offset zero,
 into a Rust-owned buffer, and calls the facade's `inspect` on it. The handle
 then retains the bytes and the inspection result, and no later call reads the
 source; the source, context and callback obligations therefore end when
@@ -182,14 +190,199 @@ colour-model feature.
 The handle holds no mutable state, so concurrent calls on one handle are
 permitted.
 
-The trade-off is memory: a container decoder holds the whole file, bounded by
-the ceiling, rather than reading on demand. Source-backed container traversal
-would need a facade operation over positioned reads and is a later additive
-decision. The amendment adds no raw operation and no prohibited construct; its
+The trade-off is memory: a container decoder made this way holds the whole file,
+bounded by the ceiling. The amendment adds no raw operation and no prohibited construct; its
 exports delegate to the six existing raw-operation sites, and the reviewed
 inventory grows only by those delegation entries. Encoding, direct foreign
-output, asynchronous work and cancellation across the boundary, allocation
-callbacks and ABI major one remain outside this authority.
+output, asynchronous work, cancellation across the boundary, allocation
+callbacks and ABI major one are outside this amendment.
+
+## Encoding
+
+This amendment authorises encoding of caller-owned planes with the facade's
+general encoder, raw or in a JP2 or JPH file, and the wrapping of a codestream
+that the caller already has. The adapter calls only the facade's safe
+`general_encode_requirements`, `encode_general_with`, `encode_general_file` and
+`wrap_codestream`. Coding, admission, limits, threads, every check of one
+parameter against another and every box remain facade-owned; the
+[general encoding](general-encode.md) and [file writing](file-writing.md)
+records describe them. The adapter's own work is to turn plain data into the
+facade's values. It refuses what no facade value can hold: an unknown number, a
+non-zero reserved field, a count or span out of bounds, a value beyond the
+facade's type, and a value beside the choice that would leave it unused.
+Precinct sizes are the exception: a coding may give one for each resolution
+level that any image can have, as the facade's own does, and those above its
+levels are not used.
+
+An encode takes an image and, by pointers that may be null, options, markers, a
+control and a file description. Each of these, and each component, coding, image
+header, palette and writer, begins with `struct_size` and `abi_version`, so that
+later parameters are fields appended to the structure that they belong to. Small
+elements of arrays, such as a quantisation step, a volume, a comment, a channel
+or a metadata box, have fixed layouts without a prefix. The components form an
+array whose stride is the `struct_size` of its first element, which every
+element must repeat, so an array of a later, larger structure is still read
+correctly.
+
+These descriptions need arrays of the caller's, as decode requests do not: the
+planes, the elements above, comment text, a profile and metadata. Copying whole
+planes only to avoid borrowing them would double the memory of an encode. The
+amendment therefore adds one raw operation, a borrow of a foreign array as a
+shared slice, with these rules:
+
+- the element is a byte, an integer or a structure of the C ABI, every bit
+  pattern of which is a value, so reading it cannot make an invalid one; choices
+  and booleans are integers until they are checked;
+- a null or misaligned pointer, or a count whose bytes exceed the largest object
+  or wrap the address space, is refused before the borrow, and a zero count
+  borrows nothing and ignores its pointer;
+- a count in a structure is held to a stated bound first;
+- the borrow is of a value that lives in the export's own call, so the compiler
+  refuses to let it leave the call. No handle keeps a caller's pointer; and
+- the caller keeps the storage unwritten until the call returns. Worker threads
+  of the facade only read it, and are done before it returns.
+
+What the adapter copies from these arrays is a bounded number of elements times
+a fixed size, however large the caller says that they are. The bounds are of
+elements. Several elements may name one array: components may share a coding, its
+steps and its precincts, tile progressions their volumes, and metadata boxes
+their identifiers and data. Of these only the volumes would let a small
+description name much, so they have a bound over all of them together; the
+others are bounded by the bound of the array times that of the elements that name
+it. The planes, text, profile and metadata are never copied by the adapter.
+
+The facade's own memory is bounded by `max_working_bytes`, and the encoded bytes
+by `max_output_bytes`. Their defaults are the facade's. A caller whose
+parameters come from someone it does not trust must set both, because one does
+not bound the other: a small image with many tiles or components needs working
+memory that its output does not show.
+The requirements operation reports what an encode will need, from a description
+whose sample pointers and sizes it does not read.
+
+A successful encode or wrap publishes one immutable Rust-owned handle that holds
+all the bytes. The caller learns their size and either copies them whole into
+storage of its own, or has them passed to a writer callback in order and in
+bounded pieces. A copy into less capacity than the bytes need writes nothing.
+The writer is the second raw operation that the amendment adds. It runs on the
+calling thread only, after the encode is complete, with no lock held and nothing
+of the library's borrowed but the handle's immutable bytes, and its first
+non-zero status ends the call as `WRITER_IO`. Pieces already written stay
+written, which only the consumer can undo; the handle is unaffected and may be
+written again.
+
+The trade-off is that a codestream is in memory whole before its first byte
+is written, as it is in the facade, within the output limit. An encoder that
+streams would need a facade operation of its own and is a later additive
+decision. So are encoding from a positioned-read source and writing directly into
+caller storage while encoding. Asynchronous work, allocation callbacks and ABI
+major one remain outside this authority.
+
+## Cancellation
+
+This amendment authorises a caller to stop a decode or an encode that is
+running. The facade already checks an atomic flag while it works. The boundary
+needs a flag that both languages may use at once, and C++ and older C have no
+layout in common with a Rust atomic. The flag is therefore the library's, behind
+an opaque handle: `emuella_j2k_cancel_create` makes it unset,
+`emuella_j2k_cancel_request` sets it, `emuella_j2k_cancel_reset` clears it, and
+`emuella_j2k_cancel_destroy` releases it. A flag that the caller owned would need
+a foreign atomic reference, which is another raw operation, for nothing more.
+
+An operation that can be stopped is a companion of the one that cannot, with the
+handle as one more parameter. The structures that exist do not change, so a
+caller that does not cancel is unaffected. The rules are:
+
+- one handle may be given to any number of operations, at once or in turn, and
+  a request stops all of those that are running;
+- a request may be made from any thread, from a source callback and from a writer
+  callback. It only stores a flag, and neither waits nor allocates;
+- a stopped operation returns `CANCELLED`, which no other cause reports, and
+  publishes nothing, as any failure does. The decoder that it used may be used
+  again;
+- an operation given a handle that is already set stops before it codes or
+  decodes anything. It may first refuse its request, so that a request that is
+  not valid reports why;
+- the request is seen at the next tile or code-block, not at once, and an
+  operation that has passed its last check completes with `OK`. A source read
+  that is waiting is not interrupted; its callback may return a failure instead;
+- the handle outlives each call that it is given to. Reset is for a caller that
+  knows that none of those is running, since one that has not yet seen the
+  request may then miss it.
+
+The amendment adds no raw operation: the exports borrow the handle and release
+it as those of any other handle do.
+
+## Files read on demand
+
+This amendment authorises a container decoder that reads its JP2 or JPH file
+through the positioned-read callback as requests need it, over the facade's
+`SourceFileDecoder`. `emuella_j2k_container_decoder_create_positioned` reads the
+headers of the file's top-level boxes, the contents of its signature, File Type
+and JP2 Header boxes, and the marker segments of its codestream's headers. A
+decode then reads the packets of the tiles that it needs. The size of the file
+has no ceiling. In its place there are two on what is kept: the number of boxes
+and the bytes of their contents, and the header bytes, markers and tile-parts of
+the codestream that the general decoder already limits.
+
+The handle is of the type that exists, so every operation on a container decoder
+serves both. Its obligations differ: the source, its context and its callback
+must stay valid and unchanged for as long as the handle exists, as those of a
+general decoder must, and concurrent use of the handle may call the callback
+concurrently.
+
+It fails closed as the decoder in memory does, and for the same reasons, because
+the facade judges the boxes with the same parser. The codestream is not read
+whole when the handle is created, which has two effects. Damage in the packets
+of an HTJ2K codestream is found by the request that reads them. And a file whose
+codestream the general path does not admit is refused at creation, where the
+decoder in memory opens it and refuses the request. The facade's
+[presentation record](jp2-presentation.md) states both.
+
+The amendment adds no raw operation. The source callback is invoked in the one
+place that it already is.
+
+## ICC options
+
+This amendment authorises a rendered request through any ICC profile that the
+facade evaluates, with the caller's rendering intent and black point
+compensation. They are options of a request and are not part of the structure of
+one, which has no room for them, so they are in a structure of their own,
+which the companion operations take and which may be null. The facade owns the
+evaluation and each refusal. The adapter refuses an unknown intent, black point
+compensation without an intent, and the options beside a request that would not
+use them: one in component mode, or one for a window or a reduction, which the
+facade renders without them.
+
+## Metadata
+
+This amendment authorises reading a file's XML, UUID, UUID Info and Intellectual
+Property boxes through the facade's `read_source_file_metadata`.
+`emuella_j2k_file_metadata_read` returns an immutable handle that owns the
+contents of the boxes, within the same two limits on boxes and bytes. Because the
+handle copies what the facade read before that is released, the call can briefly
+hold about twice `max_bytes`. The handle keeps neither the source nor its
+context. The kinds are the numbers that the encoder
+takes, so that boxes that were read can be written, and each box says whether it
+was at the top level or in the JP2 Header box. The contents cross the boundary
+by the existing bounded copy, whole or not at all. They are the file's bytes and
+are not to be trusted: the library does not parse XML, resolve an address or
+follow a link.
+
+## Cinema profiles and regions of interest
+
+This amendment authorises the encoder's digital cinema profiles and its regions
+of interest. As the encoding amendment provides, they are fields at the end of
+the structures that they belong to: the profile and its frame rate in the
+options, and the region in the component. An encoder structure of the size that
+it had before is still accepted, and has neither. The adapter reads as many
+bytes as `struct_size` states, never more, and refuses a size between two
+versions, which no header has declared. In an array of components the stride
+remains the size of the first.
+
+A mask is one more array of the caller's, borrowed for the call by the rules
+above, with its stride and length checked by the facade. The facade owns the
+admission of both and what they do; [cinema profiles](general-encode.md) and
+regions are described there.
 
 ## Boundary and dependency direction
 
@@ -249,8 +442,8 @@ Only fixed-width integers, `size_t`, raw pointers, function pointers and
 - byte spans always carry an explicit capacity or length;
 - arithmetic converting offsets, dimensions, strides and capacities is checked;
   and
-- structures never contain a Rust-owned field or a pointer whose target layout
-  is not itself part of the C contract.
+- structures never contain a Rust-owned field, an opaque handle or a pointer
+  whose target layout is not itself part of the C contract.
 
 Extensible input structures begin with `struct_size` and `abi_version` fields.
 The implementation checks the minimum size before reading a field, ignores
@@ -271,12 +464,17 @@ The initial handle rules are:
 
 | Value | Owner | Lifetime and release |
 |---|---|---|
-| Source context | Consumer | Must remain valid and immutable in identity until every decoder using it is destroyed and all calls have returned; Rust never releases it |
+| Source context | Consumer | Must remain valid and immutable in identity until every decoder using it is destroyed and all calls have returned; a container decoder made in memory and a metadata handle use it only while they are created; Rust never releases it |
 | Decoder | Rust library | Created through the ABI and destroyed exactly once after its operations have quiesced |
 | Workspace | Rust library | Created through the ABI; exclusively borrowed by one active call and destroyed exactly once when idle |
 | Image | Rust library | Immutable after publication; destroyed exactly once after all borrowed observations and copies finish |
 | Error | Rust library | Immutable after publication; destroyed exactly once after diagnostic copies finish |
+| Encoded bytes | Rust library | Immutable after publication; destroyed exactly once after all copies and writes finish |
+| File metadata | Rust library | Immutable after publication; destroyed exactly once after all copies finish |
+| Cancellation flag | Rust library | Created through the ABI; may be set, cleared and read from any thread, and destroyed exactly once after every call that it was given to has returned |
 | Destination buffer | Consumer | Valid and exclusively writable for the complete synchronous copy call |
+| Encoder input | Consumer | Every structure, plane and array that an encode or wrap call names stays valid and unwritten until that call returns; Rust keeps no pointer to it |
+| Writer context | Consumer | Used only by the callback, during the call that names it; Rust never releases it |
 
 A null handle passed to a destroy operation is a no-op. Reusing a non-null
 handle after destruction, destroying a copied handle twice, or destroying a
@@ -303,7 +501,8 @@ For the decoder's complete lifetime, the consumer guarantees that:
 - source length and bytes do not change;
 - callbacks use the platform C calling convention and return normally;
 - callbacks do not retain the temporary destination pointer;
-- callbacks do not re-enter Emuella using a related handle;
+- callbacks do not re-enter Emuella using a related handle, except to request
+  cancellation;
 - callbacks do not destroy or mutate an Emuella handle; and
 - callbacks are safe for concurrent invocation.
 
@@ -325,7 +524,31 @@ retained headers and metadata; compressed bodies stay with the callback source.
 The first implementation may serialise a cursor-based source internally or in
 the consumer adapter, but that serialisation must not weaken the public
 concurrent-callback contract. Asynchronous callbacks, callback unregistration
-and callback-owned context release are outside the initial ABI.
+and callback-owned context release are outside the initial ABI. A callback that
+must give up a read returns a failure; [cancellation](#cancellation) does not
+interrupt it.
+
+## Writer callbacks
+
+`emuella_j2k_encoded_write` passes encoded bytes to a consumer's callback, on
+the calling thread and one piece after another. Each piece has the offset of its
+first byte, starting at zero and without gaps, and at least one and at most
+`max_piece_bytes` bytes. The callback must take the whole piece or return a
+non-zero status; a short write is not representable.
+
+During the call the consumer guarantees that:
+
+- the context pointer remains valid;
+- the callback uses the platform C calling convention and returns normally;
+- it does not write to the piece, read beyond its length or keep its pointer;
+  and
+- it does not destroy the handle that is being written.
+
+It may otherwise use the library, the handle that is being written included,
+because no lock is held and the handle does not change. The rules for C++
+exceptions are those of source callbacks. A failure is reported as `WRITER_IO`
+with the callback's status and the offset of the refused piece in the
+diagnostic.
 
 ## Threading contract
 
@@ -336,7 +559,14 @@ handle, not inferred from C pointer constness:
 - every concurrent decode uses a distinct workspace and distinct output;
 - a workspace has at most one active operation, though it may move between
   threads while idle;
-- an image and an error are immutable and may be observed concurrently;
+- an image, encoded bytes and an error are immutable and may be observed
+  concurrently;
+- an encode holds no state between calls, so concurrent encodes may share their
+  input, which each only reads; its worker threads end their use of that input
+  before it returns;
+- a writer callback runs on the calling thread;
+- a cancellation flag is atomic, and any thread may request, reset or observe it
+  during any call;
 - creating or destroying a handle is not concurrent with another operation on
   that handle; and
 - source callbacks may run concurrently, including from internal codec workers.
@@ -357,7 +587,9 @@ categories are conceptually:
 - invalid or truncated input;
 - unsupported input or request;
 - source I/O failure;
+- writer callback failure;
 - allocation or resource-limit failure;
+- cancellation by the caller;
 - internal invariant failure; and
 - contained Rust panic.
 
@@ -365,6 +597,16 @@ Exact numeric values and names are fixed by the generated version-one header,
 not by this design-only record. Unknown status values must remain representable
 by consumers. Expected invalid, unsupported, I/O and resource outcomes are
 ordinary errors and must never be implemented with panic.
+
+The status follows the kind of error that the facade gives, and the adapter does
+not judge a message. The facade reports a size that overflows its arithmetic, and
+an allocation that the system refuses, as invalid input: a stride, a step or
+dimensions whose products do not fit describe no image, and a description too
+large for memory is not told apart from one. A caller sees `INVALID_INPUT` for
+these, with the cause in the diagnostic, whether they come from a file or from
+its own arguments. `RESOURCE_LIMIT` is for a stated limit, and for an allocation
+that the adapter itself makes. `INVALID_ARGUMENT` is for what the adapter
+refuses before the facade is called, and for a parameter that the facade names.
 
 Detailed diagnostics use an optional immutable Rust-owned error handle returned
 for the failed call. Error messages are UTF-8, informational and not a stable
@@ -445,19 +687,24 @@ The initial C API permits only these unsafe categories:
    including the exactly-once destruction path;
 3. checked reads from C plain-data input pointers and checked writes to scalar
    or handle output pointers;
-4. a checked copy between Rust storage and a caller-provided byte range; and
-5. invocation of a validated foreign positioned-read callback.
+4. a checked copy between Rust storage and a caller-provided byte range;
+5. invocation of a validated foreign positioned-read or writer callback; and
+6. a checked borrow of a foreign array of plain data for the synchronous call.
 
-Categories 2 through 5 retain six raw-operation sites: callback invocation,
-plain-data read, output write, opaque-handle borrow, allocation reconstruction
-and byte copy. `scripts/check-c-api.sh` checks a reviewed inventory of every
-production unsafe block, including helper delegation, through
-`scripts/audit-c-api-unsafe.py`. Changes to an operation or delegation expression
+Categories 2 through 6 have eight raw-operation sites. Six date from decoding:
+read callback invocation, plain-data read, output write, opaque-handle borrow,
+allocation reconstruction and byte copy. [Encoding](#encoding) adds writer
+callback invocation and the borrow of a foreign array. `scripts/check-c-api.sh`
+checks a reviewed inventory of every production unsafe block, including helper
+delegation, by source file through `scripts/audit-c-api-unsafe.py`, which fails
+on a source file that the inventory does not name. The gate also refuses
+`from_raw_parts` anywhere but in its one place in the encoding source. Changes to an operation or delegation expression
 require updating that inventory after review. Its deliberately narrow source
 recognition rejects unfamiliar block shapes; it complements the compiler lint
 and independent safety review rather than claiming to parse arbitrary Rust.
-Regression probes reject added operations before and after the decode test
-hook, within a delegation block, and inside nested blocks. Each
+It reads the whole of a file, so that production code after a test module, or in a
+file named for tests, is refused. Regression probes reject added operations
+before and after the decode test hook, within a delegation block, and inside nested blocks. Each
 raw operation must remain local, carry a `// SAFETY:` comment explaining its
 validity, alignment, aliasing, length, lifetime and concurrency preconditions,
 and immediately return to safe types.
@@ -471,7 +718,7 @@ conceal unchecked preconditions. Adding a raw operation or a prohibited
 construct still requires an amended design record and independent safety
 review; neither larger blocks nor macros may conceal such a change.
 
-The initial implementation prohibits:
+The implementation prohibits:
 
 - `unsafe trait` or `unsafe impl`, including manual `Send`/`Sync`;
 - `static mut`, mutable foreign globals or unsynchronised global handle state;
@@ -512,6 +759,24 @@ malformed restricted ICC profile. They also cover the single whole-file read, th
 file-size ceiling, request validation, fail-closed creation on damaged and
 truncated files and raw codestreams, panic containment and, in Rust,
 concurrent requests on one container decoder.
+For encoding, Rust tests give every parameter that the C ABI has to it and to
+the facade and require equal bytes, or the same refusal, for raw codestreams, files and wrapped
+codestreams. They cover malformed prefixes, reserved fields, counts, spans,
+alignment and choices of every structure, larger structures of later versions,
+the bound over shared volumes, limits, thread counts, every truncation of a
+codestream to wrap, whole-or-nothing copies, pieces and failures of a writer,
+concurrent copies of one handle and panic containment. Native C11/C++17 shared
+and static tests assert every layout, encode mirrored project-authored images,
+and compare the bytes, copied and written, with those that the facade gave the
+fixture generator.
+For cancellation, Rust tests stop decodes and encodes before they start, from a
+source callback and from another thread, and use the same decoder afterwards. For
+files read on demand they compare every result, or refusal, with the decoder in
+memory, and check that a request reads only the bytes that it needs, that each
+truncation and each damaged box fails closed, and that the limits hold. They
+compare the ICC options, metadata, cinema profiles and regions with the facade,
+and read encoder structures of each earlier size. Native tests assert the new
+layouts and run each operation.
 Compile-fail Rust consumer tests independently require unsafe calls for each
 pointer-dependent export, with safe version queries as positive controls. The
 reversible-MCT regional regression also checks exact one-plane output through
@@ -561,9 +826,8 @@ inspection operation, including mixed-language concurrent decoder calls with
 distinct workspaces and outputs. It resolves the current symbol names,
 plain-data layouts, status values, ABI queries and package targets in its
 generated header. Major one still requires the remaining gates above and
-explicit supported-platform export controls. Beyond the general
-raw-codestream and JP2 and JPH admissions above, a later increment must not add
-encoding, direct foreign output, asynchronous work, allocation callbacks or
+explicit supported-platform export controls. Beyond the amendments above, a later
+increment must not add direct foreign output, asynchronous work, allocation callbacks or
 further codec or container admission under the authority of this record alone.
 
 This contract is based on the Rust Reference's

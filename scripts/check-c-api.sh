@@ -3,16 +3,19 @@ set -eu
 
 repository_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 crate="$repository_root/crates/emuella-j2k-capi"
-capi_source="$crate/src/lib.rs"
 
 # Review every production unsafe block, including explicit helper delegation.
 python3 "$repository_root/scripts/audit-c-api-unsafe.py"
 python3 "$repository_root/scripts/test-c-api-unsafe-audit.py"
-if grep -E 'unsafe (impl|trait)|transmute|static mut|extern "C-unwind"|from_raw_parts' \
-  "$capi_source"; then
+if grep -rE 'unsafe (impl|trait)|transmute|static mut|extern "C-unwind"|from_raw_parts_mut' \
+  "$crate/src" --include='*.rs' \
+  || grep -rl from_raw_parts "$crate/src" --include='*.rs' --exclude=tests.rs \
+    | grep -v '/src/encode\.rs$'; then
   echo "prohibited unsafe construct in C API boundary" >&2
   exit 1
 fi
+# Encoding borrows the caller's arrays in one place.
+test "$(grep -c from_raw_parts "$crate/src/encode.rs")" -eq 1
 
 cleanup_target=false
 if [ -z "${CARGO_TARGET_DIR:-}" ]; then
