@@ -22,26 +22,82 @@ pub enum GeneralEncodeLayers<'a> {
     /// Every component must use
     /// [`GeneralEncodeBlockCoder::Classic`](super::GeneralEncodeBlockCoder::Classic).
     Passes(&'a [u8]),
+    /// One layer for each number, 1 to 65535 of them. The number is the most
+    /// bytes that the codestream may have if it holds that layer and those
+    /// before it alone, headers and markers counted, so the numbers never
+    /// fall. `u64::MAX` as the last stands for every coding pass.
+    ///
+    /// The encoder chooses the passes that lower the squared error of the
+    /// samples most for their bytes, in fractions of each component's range.
+    /// A layer never exceeds its number, and falls short of it where the next
+    /// pass does not fit.
+    /// [`GeneralEncodeError::LayerTargetTooSmall`] refuses a number that the
+    /// headers alone exceed.
+    ///
+    /// Every component must use
+    /// [`GeneralEncodeBlockCoder::Classic`](super::GeneralEncodeBlockCoder::Classic).
+    Bytes(&'a [u64]),
+    /// As [`Bytes`](Self::Bytes), with each size given in thousandths of a bit
+    /// for each sample of every component, rounded down to a whole byte.
+    /// Without subsampling, 1000 is one bit a pixel for one component and
+    /// three bits for three.
+    MillibitsPerSample(&'a [u32]),
+}
+
+/// The sizes that layers of a target size may reach.
+#[derive(Clone, Copy)]
+pub(super) enum Targets<'a> {
+    Bytes(&'a [u64]),
+    MillibitsPerSample(&'a [u32]),
+}
+
+impl Targets<'_> {
+    /// The most bytes of the codestream up to `layer`, for an image of so many
+    /// component samples.
+    pub(super) fn bytes(&self, layer: u16, samples: u64) -> u64 {
+        match self {
+            Self::Bytes(bytes) => bytes[usize::from(layer)],
+            Self::MillibitsPerSample(rates) => {
+                let millibits = u128::from(samples) * u128::from(rates[usize::from(layer)]);
+                u64::try_from(millibits / 8000).unwrap_or(u64::MAX)
+            }
+        }
+    }
+}
+
+/// The number of layers that have a number each (SGcod, Table A.14, PDF page
+/// 48).
+fn count<T: PartialOrd>(numbers: &[T], falling: &'static str) -> Result<u16> {
+    let refuse = |message| Err(invalid("quality_layers", message));
+    match u16::try_from(numbers.len()) {
+        Ok(0) | Err(_) => refuse("there must be 1 to 65535 layers"),
+        Ok(_) if !numbers.is_sorted() => refuse(falling),
+        Ok(count) => Ok(count),
+    }
 }
 
 impl<'a> GeneralEncodeLayers<'a> {
     /// The layers to write, if they can be written.
     pub(super) fn checked(&self) -> Result<Layers<'a>> {
-        match *self {
-            Self::One => Ok(Layers::One),
-            Self::Passes(passes) => {
-                let refuse = |message| Err(invalid("quality_layers", message));
-                let count = match u16::try_from(passes.len()) {
-                    Ok(count @ 1..) => count,
-                    // SGcod, Table A.14 (PDF page 48).
-                    _ => return refuse("there must be 1 to 65535 layers"),
-                };
-                if !passes.is_sorted() {
-                    return refuse("a layer cannot hold fewer passes than the one before");
-                }
-                Ok(Layers::Passes { passes, count })
-            }
-        }
+        const SMALLER: &str = "a layer's target cannot be below that of the one before";
+        Ok(match *self {
+            Self::One => Layers::One,
+            Self::Passes(passes) => Layers::Passes {
+                passes,
+                count: count(
+                    passes,
+                    "a layer cannot hold fewer passes than the one before",
+                )?,
+            },
+            Self::Bytes(bytes) => Layers::Rated {
+                count: count(bytes, SMALLER)?,
+                targets: Targets::Bytes(bytes),
+            },
+            Self::MillibitsPerSample(rates) => Layers::Rated {
+                count: count(rates, SMALLER)?,
+                targets: Targets::MillibitsPerSample(rates),
+            },
+        })
     }
 }
 
@@ -53,6 +109,11 @@ pub(super) enum Layers<'a> {
         passes: &'a [u8],
         count: u16,
     },
+    /// The layer that each [`Segment`] names.
+    Rated {
+        targets: Targets<'a>,
+        count: u16,
+    },
     /// The passes that a function of the code-block and the layer gives, never
     /// fewer than in the layer before.
     #[cfg(test)]
@@ -62,48 +123,69 @@ pub(super) enum Layers<'a> {
     },
 }
 
+/// How closely Tier-1 has to tell what it coded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Detail {
+    /// Codeword segments, which no layer divides.
+    Segments,
+    /// Every coding pass as a [`Segment`] of its own, and at most so many of a
+    /// code-block.
+    Passes(u8),
+    /// The same of all passes, with what it takes to end the block at any.
+    Cuts,
+}
+
 impl Layers<'_> {
     pub(super) fn count(&self) -> u16 {
         match *self {
             Self::One => 1,
-            Self::Passes { count, .. } => count,
+            Self::Passes { count, .. } | Self::Rated { count, .. } => count,
             #[cfg(test)]
             Self::Each { count, .. } => count,
         }
     }
 
-    /// The most coding passes that the layers hold of any code-block, if one
-    /// may end within a codeword segment, so that every pass needs a length of
-    /// its own.
-    pub(super) fn most_passes(&self) -> Option<u8> {
+    /// What the layers need to know of the coded data. A layer may end within
+    /// a codeword segment unless there is only one.
+    pub(super) fn detail(&self) -> Detail {
         match *self {
-            Self::One => None,
-            Self::Passes { passes, .. } => passes.last().copied(),
+            Self::One => Detail::Segments,
+            Self::Passes { passes, .. } => Detail::Passes(passes.last().copied().unwrap_or(0)),
+            Self::Rated { .. } => Detail::Cuts,
             #[cfg(test)]
-            Self::Each { .. } => Some(u8::MAX),
+            Self::Each { .. } => Detail::Passes(u8::MAX),
         }
     }
 
-    /// The most passes of `block` that the layers up to `layer` hold.
-    fn passes(&self, block: &CodedBlock, layer: u16) -> u8 {
-        match *self {
+    /// How many of `own`, the segments of `block`, the layers up to `layer`
+    /// hold.
+    fn held(&self, block: &CodedBlock, own: &[Segment], layer: u16) -> usize {
+        let most = match *self {
             Self::One => block.passes,
             Self::Passes { passes, .. } => passes[usize::from(layer)],
+            Self::Rated { .. } => return own.partition_point(|segment| segment.layer <= layer),
             #[cfg(test)]
             Self::Each { passes, .. } => passes(block, layer),
-        }
+        };
+        let mut passes = 0_u8;
+        own.iter()
+            .take_while(|segment| {
+                passes = passes.saturating_add(segment.passes);
+                passes <= most
+            })
+            .count()
     }
 
     /// The first layer that has a pass of `block`, or the number of layers if
     /// none has.
     pub(super) fn first(&self, block: &CodedBlock, segments: &[Segment]) -> Result<u16> {
         let (mut low, mut high) = (0, self.count());
-        let Some(first) = block.own(segments)?.first() else {
+        let Some(first) = block.own(segments)?.get(..1) else {
             return Ok(high);
         };
         while low < high {
             let middle = low.midpoint(high);
-            if self.passes(block, middle) < first.passes {
+            if self.held(block, first, middle) == 0 {
                 low = middle + 1;
             } else {
                 high = middle;
@@ -120,16 +202,7 @@ impl Layers<'_> {
         layer: u16,
     ) -> Result<Contribution<'s>> {
         let own = block.own(segments)?;
-        let held = |layer| {
-            let most = self.passes(block, layer);
-            let mut passes = 0_u8;
-            own.iter()
-                .take_while(|segment| {
-                    passes = passes.saturating_add(segment.passes);
-                    passes <= most
-                })
-                .count()
-        };
+        let held = |layer| self.held(block, own, layer);
         let start = layer.checked_sub(1).map_or(0, held);
         let segments = own
             .get(start..held(layer))
