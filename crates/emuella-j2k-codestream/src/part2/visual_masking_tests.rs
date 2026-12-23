@@ -617,7 +617,7 @@ fn coefficients_that_leave_the_range_are_rejected() {
     );
     assert!(matches!(
         decode_request(&input, GeneralPart1Request::default(), 1),
-        Err(CodestreamError::InvalidMarker { message, .. }) if message.contains("non-finite")
+        Err(CodestreamError::InvalidMarker { message, .. }) if message.contains("inverse of visual masking")
     ));
 }
 
