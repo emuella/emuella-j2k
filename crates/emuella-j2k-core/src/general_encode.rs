@@ -8,11 +8,12 @@ use emuella_j2k_codestream::general_encode::{self as encoder, GeneralEncodeError
 
 pub use emuella_j2k_codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRequirements,
-    GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
-    GeneralEncodeTileProgression, GeneralEncodeVolume,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
+    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
+    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeStep,
+    GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
+    GeneralEncodeVolume,
 };
 
 /// Encode an image as a raw codestream of the structure that `options`
