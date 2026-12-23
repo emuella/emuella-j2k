@@ -70,7 +70,9 @@ fn read_source_file_metadata<'py>(
     let metadata = py
         .detach(|| read_source(&source, &limits))
         .map_err(|error| source.error(py, error))?;
-    let boxes = metadata.boxes().map_err(|error| codec_error(py, error))?;
+    let boxes = py
+        .detach(|| metadata.boxes())
+        .map_err(|error| codec_error(py, error))?;
     metadata_list(py, &boxes)
 }
 

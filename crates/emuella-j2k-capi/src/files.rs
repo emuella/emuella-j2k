@@ -36,7 +36,9 @@ pub struct EmuellaJ2kBoxLimitsV0 {
     pub abi_version: u32,
     pub reserved: u32,
     /// Most bytes in the contents of the boxes that are kept, together, or zero
-    /// for 256 MiB. The contents of a codestream box are never kept.
+    /// for 256 MiB. The contents of a codestream box are never kept. Those of a
+    /// JP2 Header box can take up to 30 times their length in memory, if they
+    /// are nothing but empty boxes, which `max_boxes` does not count.
     pub max_bytes: u64,
     /// Most boxes, or zero for 65536.
     pub max_boxes: u32,
@@ -504,8 +506,9 @@ impl FileMetadataState {
 /// file without such boxes gives a handle to none.
 ///
 /// The handle keeps a copy of what was read, so this call can briefly hold
-/// about twice the `max_bytes` of `limits`. Allow for that where memory is
-/// scarce.
+/// about twice the `max_bytes` of `limits`, and up to 30 times the length of a
+/// JP2 Header box that is made of empty boxes. Allow for that where memory is
+/// scarce or the file is not trusted.
 ///
 /// The contents are the file's, and are not to be trusted: the library parses
 /// no XML and follows no URL.

@@ -211,8 +211,16 @@ impl FileOutline {
 pub struct SourceFileLimits {
     /// The most boxes at the top level of the file, and the most bytes in the
     /// contents of those that are read whole: the signature, File Type and
-    /// JP2 Header boxes. Each box takes up to 240 bytes of memory besides its
-    /// contents while the file is open, and up to 400 while it is being opened.
+    /// JP2 Header boxes.
+    ///
+    /// Each of the boxes that are counted takes up to 240 bytes of memory
+    /// besides its contents while the file is open, and up to 400 while it is
+    /// being opened. The boxes within the JP2 Header box and the brands in the
+    /// File Type box are not counted, and each takes memory too: contents made
+    /// of nothing but empty boxes take up to 20 times their length while the
+    /// file is open, and up to 30 times while it is being opened. Set
+    /// [`FileMetadataLimits::max_bytes`] with that in mind for a file that is
+    /// not trusted.
     pub boxes: FileMetadataLimits,
     /// The most header bytes, markers and tile-parts of a codestream.
     pub codestream: Part1SourceIndexLimits,
@@ -701,7 +709,9 @@ impl SourceFileMetadata {
 /// returned, and the contents of the signature, File Type and JP2 Header boxes,
 /// which are read, as well as those of the metadata boxes. Each box at the top
 /// level takes up to 400 bytes of memory besides its contents while the file is
-/// read, and up to 110 in the result.
+/// read, and up to 110 in the result. The contents of the JP2 Header box take up
+/// to 30 times their length while the file is read, if they are nothing but
+/// empty boxes, which `limits` bound only where they are returned.
 ///
 /// # Errors
 /// As for [`read_file_metadata`], and [`J2kError::Source`] for a read that
@@ -756,7 +766,8 @@ mod tests {
 
         // `SourceFileLimits::boxes` states what a box takes: this outline, and
         // the records that the container parser keeps, each in a vector with
-        // room for at most twice as many.
+        // room for at most twice as many. A box within the JP2 Header box has
+        // the same records and no place in the outline.
         let outline = 8 + 2 * size_of::<OutlineBox>();
         let record = 2 * size_of::<container::BoxRecord>();
         let metadata = 2 * size_of::<container::MetadataBox>();

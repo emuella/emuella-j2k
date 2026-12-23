@@ -519,3 +519,24 @@ impl SourceDecoder {
         py.detach(|| self.decoder.release_retained());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A thread that codes for one request may take up work of another within
+    /// a file object's method, where no check of the caller sees it.
+    #[test]
+    fn a_thread_has_no_second_turn_within_its_own() {
+        let turn = Turn::default();
+        let first = turn.wait().unwrap();
+        assert!(turn.is_mine());
+        assert!(turn.wait().is_none());
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| !turn.is_mine() && turn.wait().is_some());
+            drop(first);
+            assert!(other.join().unwrap());
+        });
+        assert!(turn.wait().is_some());
+    }
+}

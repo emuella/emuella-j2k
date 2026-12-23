@@ -1,8 +1,8 @@
 """The Python binding's `SourceDecoder` against the facade's, and its reads.
 
 The manifest that `test_general_decode.py` describes has, as `source`, the
-answers of the facade's `SourceDecoder` to each request of a raw codestream. Arrays need numpy; the
-reads, failures and refusals do not.
+answers of the facade's `SourceDecoder` to each request of a raw codestream.
+Arrays need numpy; the reads, failures and refusals do not.
 """
 
 import gc

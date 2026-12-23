@@ -145,7 +145,9 @@ Requests take all the arguments of `Decoder`, with one difference: component
 requests are served as `SourceDecoder` serves them. Opening reads the headers of
 the file's boxes, the contents of those that describe the image and the headers
 of the codestream, and passes over the rest. `max_boxes` and `max_bytes` limit
-the first two and raise `ResourceLimitError`. The facade's
+the first two and raise `ResourceLimitError`; lower `max_bytes`, which is 256 MiB,
+for a file that is not trusted, because the boxes within those contents can take
+many times their length in memory. The facade's
 [files read on demand](jp2-presentation.md#files-read-on-demand) says what is
 refused at another time than in memory.
 
