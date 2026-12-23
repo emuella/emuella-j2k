@@ -36,6 +36,9 @@ when deciding whether a particular input and output request is covered.
 - Put a complete codestream, or the general encoder's, in a JP2 or JPH file
   with greyscale, sRGB, sYCC or ICC colour, and
   [palettes, opacity, resolution and metadata](https://github.com/emuella/emuella-j2k/blob/main/docs/file-writing.md).
+- Read Motion JPEG 2000 files: decode frames and fields, find the one that an
+  edit list shows at a time, and take
+  [uncompressed audio samples](https://github.com/emuella/emuella-j2k/blob/main/docs/motion-jpeg-2000.md).
 - Request component, reduced-resolution or regional output for selected
   profiles. These routes have distinct input, geometry and output limits; see
   the [decoder contracts](https://github.com/emuella/emuella-j2k/blob/main/docs/decoding-profiles.md).

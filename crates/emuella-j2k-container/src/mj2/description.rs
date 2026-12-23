@@ -18,10 +18,15 @@ const PREFIX: FourCc = FourCc::new(*b"jp2x");
 const SUBSAMPLING: FourCc = FourCc::new(*b"jsub");
 const PIXEL_ASPECT_RATIO: FourCc = FourCc::new(*b"pasp");
 const CLEAN_APERTURE: FourCc = FourCc::new(*b"clap");
+const SAMPLING_RATE: FourCc = FourCc::new(*b"srat");
 
 /// Bytes of a video sample entry before its boxes: 8 of any sample entry and
 /// 70 of any video one (Part 12, 8.5.2, page 54, and 12.1.3, page 190).
 const VIDEO_FIELDS: usize = 78;
+
+/// Bytes of an audio sample entry before its boxes: 8 of any sample entry and
+/// 20 of any audio one (Part 12, 8.5.2, page 54, and 12.2.3, page 195).
+const AUDIO_FIELDS: usize = 28;
 
 /// A sample entry of a video track.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +41,8 @@ pub enum VideoDescription<'a> {
 /// What an `mjp2` sample entry says of its frames.
 ///
 /// The width and height agree with those of the JP2 Header box. Nothing else
-/// that both state is compared, so `depth` and the resolutions are as given.
+/// that both state is compared here, so `depth` and the resolutions are as
+/// given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FrameDescription<'a> {
@@ -184,9 +190,12 @@ pub struct PcmDescription {
     /// Bits in the sample of one channel.
     pub bits_per_sample: u16,
     /// Samples per second, a 16.16 fixed-point number, as the entry's own field
-    /// states it. An `srat` box in the entry, which states a rate above what this
-    /// field can hold, is newer than Part 3 and is not read.
+    /// states it. This field cannot hold a rate above 65535.
     pub sample_rate: u32,
+    /// Whole samples per second, as an `srat` box in the entry states them.
+    /// Where the box is there, Part 12 makes this the rate. The box is newer
+    /// than Part 3, so an older reader knows `sample_rate` alone.
+    pub sampling_rate: Option<u32>,
 }
 
 /// A sample entry that has been found and not yet read.
@@ -335,8 +344,7 @@ impl Entry {
         )))
     }
 
-    /// Reads the fixed fields of an audio sample entry (Part 12, 12.2.3, pages
-    /// 195 to 197), and none of the boxes after them.
+    /// Reads an audio sample entry (Part 12, 12.2.3, pages 195 to 197).
     pub(super) fn audio(&self, input: &[u8]) -> Result<AudioDescription> {
         let format = self.format();
         if !matches!(format, RAW_AUDIO | TWOS_COMPLEMENT_AUDIO) {
@@ -353,10 +361,25 @@ impl Entry {
         let channels = fields.u16()?;
         let bits_per_sample = fields.u16()?;
         fields.take::<4>()?;
+        let sample_rate = fields.u32()?;
+        let [sampling_rate] = find(
+            Boxes::after(input, &self.record, AUDIO_FIELDS)?,
+            [SAMPLING_RATE],
+        )?;
+        let sampling_rate = sampling_rate
+            .map(|record| {
+                let (_, _, mut fields) = full_box(input, &record, 0)?;
+                match fields.u32()? {
+                    0 => Err(at(&record, "a sampling rate must not be zero")),
+                    rate => Ok(rate),
+                }
+            })
+            .transpose()?;
         let description = PcmDescription {
             channels,
             bits_per_sample,
-            sample_rate: fields.u32()?,
+            sample_rate,
+            sampling_rate,
         };
         Ok(if format == RAW_AUDIO {
             AudioDescription::OffsetBinary(description)
