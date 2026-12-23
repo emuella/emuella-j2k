@@ -10,8 +10,8 @@ use emuella_j2k_codestream::general_encode::{
 use emuella_j2k_codestream::{ProgressionOrder, decode_general_part1};
 use libfuzzer_sys::fuzz_target;
 
-/// What an encode may use here. Neither is met by an image of this size, so an
-/// encode refused for either is a finding.
+/// What an encode may use unless the input sets less. Neither is met by an image
+/// of this size, so an encode refused for either is a finding.
 const WORKING_BYTES: u64 = 64 << 20;
 const OUTPUT_BYTES: u64 = 16 << 20;
 
@@ -91,7 +91,9 @@ struct Described {
 
 // The general encoder over small images: the first bytes choose the image, its
 // components, their coding, the markers and the threads, and the rest are the
-// samples, repeated. An encode may refuse a choice, but not for its limits.
+// samples, repeated. An encode may refuse a choice, but not for limits that no
+// such image meets. Under limits that the input chooses it may, and it changes
+// nothing else.
 // What it writes must decode, to the samples given where nothing is quantised or
 // left out, and must not depend on the threads. The first quality layers of it
 // must decode as one layer of their coding passes does, and those of a target
@@ -177,6 +179,8 @@ fuzz_target!(|data: &[u8]| {
         .with_comments(if choices.flag() { &comments } else { &[] })
         .with_progression_volumes(if choices.flag() { &volumes } else { &[] });
     let threads = 2 + usize::from(choices.below(3));
+    // From nothing to more than most images here need.
+    let [working, output] = [17, 12].map(|end| u64::from(choices.byte()) << choices.below(end));
 
     let count = 1 + choices.below(4);
     let mut described: Vec<Described> = (0..count)
@@ -283,6 +287,20 @@ fuzz_target!(|data: &[u8]| {
         encoded,
         "{threads} threads changed the result"
     );
+    let within = |working, output| {
+        let control = control
+            .with_max_threads(threads)
+            .with_max_working_bytes(working)
+            .with_max_output_bytes(output);
+        encode_with_control(&image, &options, &markers, &control)
+    };
+    match within(working, output) {
+        Err(GeneralEncodeError::LimitExceeded {
+            resource: "working bytes" | "output bytes",
+            ..
+        }) => {}
+        limited => assert_eq!(limited, encoded, "a limit changed the result"),
+    }
     let codestream = match encoded {
         Ok(codestream) => codestream,
         Err(
@@ -309,7 +327,19 @@ fuzz_target!(|data: &[u8]| {
         }
         Err(error) => panic!("an image in range failed: {error}"),
     };
-    requirements(&image, &options, &markers).expect("an encoded image has requirements");
+    let least = requirements(&image, &options, &markers)
+        .expect("an encoded image has requirements")
+        .working_bytes;
+    assert!(
+        working >= least || within(working, OUTPUT_BYTES).is_err(),
+        "an encode needs {least} bytes and took {working}"
+    );
+    assert_eq!(
+        within(WORKING_BYTES, output).is_ok(),
+        codestream.len() as u64 <= output,
+        "{output} bytes of output for {}",
+        codestream.len()
+    );
     let decoded = decode_general_part1(&codestream, None, None).expect("the codestream decodes");
     assert_eq!(decoded.components.len(), native.len());
     for (index, (component, (_, plane))) in decoded.components.iter().zip(&native).enumerate() {
