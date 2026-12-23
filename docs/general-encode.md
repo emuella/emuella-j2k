@@ -165,11 +165,11 @@ one image has one main header however its description divides between options
 and components. COC and QCC are written only where what they say would differ:
 precincts of a level that a component does not have, or one derived step at two
 numbers of levels, make no difference. A QCC speaks for its own component alone
-(A.6.5, page 53), so it holds the steps of that component's sub-bands and no
-more. COD and COC list precinct sizes only
-when one in use is below the maximum. The text does not say that components
-under a QCC may be left out of the count, so component 0 has a QCC of its own
-where another component has more levels, unless its step is derived.
+(A.6.5, pages 53 and 54), so it holds the steps of that component's sub-bands
+and no more. COD and COC list precinct sizes only when one in use is below the
+maximum. The text does not say that components under a QCC may be left out of
+the count, so component 0 has a QCC of its own where another component has more
+levels, unless its step is derived.
 
 ### Tiles and tile-parts
 
@@ -1040,25 +1040,29 @@ What a reader leaves out or takes otherwise, with the images concerned:
   not a power of two, more than 16 bits, classic components beside HT ones,
   more than 32 tile-parts in a tile, or sets of components for which it has no
   pixel format. It refuses PPT in a tile of several tile-parts and does not
-  read PPM there. Two more causes make it report damage or give wrong samples
-  in valid codestreams, which it does not read otherwise once the choice is
-  changed:
-  - Where a component of HT code-blocks has one guard bit, 67 of 477, with
-    coefficients that fill every bit-plane the guard bit leaves. The text
-    admits these, OpenJPEG and OpenJPH read them, and with two guard bits, or
-    three for two of them, FFmpeg does too. The encoder chooses three.
-  - Where small precincts meet RPCL, PCRL or CPRL and a tile or volume begins
-    off their grid, 101 of 2763. If the first precinct of a resolution begins
-    at a multiple of its size past the tile's corner, its packet comes at that
-    later position (B.12.1.3 to B.12.1.5, pages 97 and 98), and FFmpeg takes
-    it at another. OpenJPEG and OpenJPH read them as we do, and in a
-    progression by layer or resolution, or with precincts of the largest size,
-    FFmpeg does. That rule foretells 30 of the 35 examined closely; the other
-    five have the same precincts and progressions.
+  read PPM there. In 164 other images, valid by the text, it reported damage or
+  gave wrong samples. Encoding each of them again with one choice changed at a
+  time gave two causes:
+  - 66 of 477 images in which a component of HT code-blocks has one guard bit.
+    Their coefficients fill every bit-plane that the guard bit leaves. The text
+    admits these. OpenJPEG read the 63 whose forms it takes, as we do. FFmpeg
+    reads all 66 with three guard bits, which the encoder chooses by itself, and
+    none with another packet order or precincts of the largest size instead.
+  - 98 images with small precincts and RPCL, PCRL or CPRL, for the image or in a
+    volume. FFmpeg reads all of them with precincts of the largest size. In 93
+    the first precinct of some resolution begins at a multiple of its size past
+    the tile's corner, and the text places its packet at that later position
+    (B.12.1.3 to B.12.1.5, pages 97 and 98). That is not enough by itself:
+    FFmpeg read 178 others with such a precinct. The other five are in RPCL and
+    have a tile with a resolution that holds no samples, for which the text has
+    no precincts, as have 41 that it read. Which packet it expects there is not
+    known to us. OpenJPEG read 88 of the 98 as we do, and refused ten for both
+    kinds of code-block in a component.
 
-  It refused 11 others: three with TLM and more tile-parts than it takes, and
-  eight of one component without decomposition levels in a position order. A
-  lone component with separations of its own it returned at another size (23).
+  It refused 15 others. Thirteen are one component without decomposition levels
+  with volumes in a position order; it reads them in LRCP without volumes. Two
+  have TLM and tiles in several tile-parts; it reads them with undivided tiles.
+  A lone component with separations of its own it returned at another size (23).
 - **OpenJPH** refuses derived steps (1910), volumes, PPM and PPT, which it says
   it does not support though it goes on to read some, component transforms over
   unlike levels, and sets of components that its output formats cannot hold
@@ -1075,7 +1079,7 @@ What a reader leaves out or takes otherwise, with the images concerned:
   not established that their decoders of them are independent. OpenJPH adds a
   second reading of the marker segments, packets and transforms around them.
 - FFmpeg is the only reader of components with both kinds of code-block, and
-  with OpenJPEG the second one of HT code-blocks. It covers 8 to 16 bits.
+  with OpenJPEG the second one of HT code-blocks. It reads up to 16 bits.
 - None of them is known to act on what CAP says of the magnitude bound and of
   heterogeneous headers. Those fields are implemented from the text and
   self-checked. So are PPT over several tile-parts of a tile, no guard bits at
@@ -1083,16 +1087,19 @@ What a reader leaves out or takes otherwise, with the images concerned:
   both kinds of code-block or a component transform over unlike levels.
 
 Agreement on quantised samples is an observation of these images and not a
-bound. At up to 13 bits OpenJPEG came within one level of our decoder, at 14
-and 15 within two, and at 16 within five. FFmpeg came within one level at 8
-bits, and at 16 but for three images of up to five. OpenJPH came within one
-level at 16 bits here; in another set of 400 images it was four levels away in
-two. Above 16 bits OpenJPEG's distance grows with the precision, while ours
-from the input stays small: the median image was within 3 to 6 levels of the
-input at 17 to 27 bits, and OpenJPEG's result about 10 levels off at 17 bits
-and 4600 at 27, a nearly constant fraction of the range. Of OpenJPH only the
-low 16 bits of such samples could be compared. They agreed in 159 images, the
-lossless ones among them exactly.
+bound. At up to 13 bits OpenJPEG came within one level of our decoder, at 14 and
+15 within two, and at 16 within five. FFmpeg came within one level at 8 bits,
+and at 16 but for three images of up to five. OpenJPH came within one level at
+16 bits here but for two images, in which a component of 16 bits beside a deeper
+one came back 65535 away in some sample, for a cause not found, where OpenJPEG
+was within four; in another set of 400 images it was four levels away in two.
+Above 16 bits OpenJPEG's distance grows with the precision, while ours from the
+input stays small. Over the quantised components of each precision that keep all
+their passes, the median of our greatest difference from the input was 3 to 5
+levels at 17 to 27 bits. OpenJPEG's was 5 at 17 bits and about 4200 at 27,
+roughly in proportion to the range. Of OpenJPH only the low 16 bits of such
+samples could be compared. They agreed in 159 images, the lossless ones among
+them exactly.
 
 ### The older HT encoder without a rate target
 
@@ -1130,7 +1137,7 @@ their requests.
 | 8-bit grey, two levels, HT with 9-7 | 220 | 36 | 13.2 | 12.0 |
 | 16-bit grey, two levels, HT with 9-7 | 244 | 38 | 13.2 | 12.0 |
 
-Sizes were within 35 bytes of each other, but in the last two rows. There the
+Sizes were within 36 bytes of each other, but in the last two rows. There the
 bounded encoder searches for the best steps at a rate, and the general one is
 given steps that yield as many bytes, so those times show what the search costs
 and not a faster coder. Built with the `parallel` feature the bounded lossless
@@ -1141,7 +1148,7 @@ The same 8-bit grey image took the general encoder 134 ms in HT code-blocks
 with cleanup passes alone, 187 ms with refinement passes and 344 ms with both
 kinds, and the RGB one 406, 565 and 1051 ms. Limits, cancellation, threads and
 all that came after them cost no time that these runs can tell: the encoder as
-it was before them was within three per cent in all twelve cases of coder and
+it was before them was within four per cent in all twelve cases of coder and
 image.
 
 More threads on an image of one tile, in ms:
@@ -1156,7 +1163,7 @@ More threads on an image of one tile, in ms:
 
 Transforms of a tile run on one thread, which leaves about 90 ms of the grey
 image and 280 ms of the RGB one that no number of threads shortens. Eight
-threads held 3 to 13 per cent more memory than one at 8 bits, and up to 30 per
+threads held 2 to 17 per cent more memory than one at 8 bits, and 24 to 30 per
 cent more at 16.
 
 A grey image of 4080 samples a side took 958 ms in classic code-blocks and
@@ -1170,8 +1177,8 @@ one per cent of the samples. Neither is thus worth a cache.
 
 A grey image of 17000 samples a side, 289 million in all, was encoded whole and
 in tiles of 1024 in both kinds of code-block. Our decoder refuses to decode that
-many samples at once. Regions of 700 by 500 at its corners, centre and edge
-came back exactly from all four codestreams.
+many samples at once. Regions of 700 by 500 at two corners, the centre
+and one more place came back exactly from all four codestreams.
 
 ## Stages
 
