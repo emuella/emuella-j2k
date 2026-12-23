@@ -29523,6 +29523,12 @@ fn classify_htj2k_profile_markers(
             "the native HTJ2K lossless profile requires an HTJ2K codestream",
         ));
     }
+    if part2::may_use_decompositions(codestream) {
+        return Err(Htj2kLosslessProfileDiagnostic::new(
+            UnsupportedConstruct::Part2Capabilities,
+            "native HTJ2K decode does not implement a Part 2 arbitrary decomposition",
+        ));
+    }
     if htj2k_tile_header_cod(codestream).is_some() {
         return Err(Htj2kLosslessProfileDiagnostic::new(
             UnsupportedConstruct::MarkerSegment,
@@ -32854,8 +32860,9 @@ pub fn htj2k_lossless_profile_unsupported_construct(
 ///
 /// The codestream's length bounds the packet state that this sets up. Tiles
 /// beyond that bound, which only a header that declares far more code-blocks
-/// than its codestream has bytes reaches, are not checked here; decoding a
-/// tile checks its own packets.
+/// than its codestream has bytes reaches, are not checked here. Nor is a
+/// codestream that signals Part 2 and holds a DFS or ADS marker segment
+/// (ISO/IEC 15444-2 A.3.3 and A.3.4). Decoding a tile checks its own packets.
 #[cfg(feature = "std")]
 pub fn validate_part15_packet_signalling(input: &[u8], codestream: &Codestream) -> Result<()> {
     if ht_tile_window::envelope(codestream) {
@@ -32871,12 +32878,7 @@ pub fn validate_part15_packet_signalling(input: &[u8], codestream: &Codestream) 
     if part15.multiple_ht_sets_allowed || part15.code_block_mode == Part15CodeBlockMode::Mixed {
         return Ok(());
     }
-    // Only the path that decodes an arbitrary decomposition knows its packets.
-    if codestream
-        .markers
-        .iter()
-        .any(|segment| part2::is_decomposition_segment(segment.marker))
-    {
+    if part2::may_use_decompositions(codestream) {
         return Ok(());
     }
     let Ok(tile_rects) = tile_rects(codestream) else {

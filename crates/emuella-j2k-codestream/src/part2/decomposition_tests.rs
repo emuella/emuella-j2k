@@ -1007,6 +1007,52 @@ fn packet_state_is_bounded_by_the_sub_bands_of_the_structure() {
     }
 }
 
+/// The walks that classify an HTJ2K codestream do not enter one with an
+/// arbitrary decomposition, whether a tile uses it or only the main header
+/// describes it, so its sub-bands cost them nothing.
+#[test]
+fn classification_leaves_the_packets_to_the_decode() {
+    let mut style = cod(0, 0, 0, 0x81, 1);
+    style[8] = 0x40;
+    let main = Headers::new(0xc020)
+        .main(0xff50, [0, 2, 0, 0, 0, 9])
+        .main(COD, style)
+        .main(DFS_CODE, dfs(1, &[1, 1]).1)
+        .main(fixture::QCD, join(&[0x40], &[72; 7]));
+    for input in [main.bytes(), empty_tiles(1, 1 << 13, true)] {
+        let source = open(&input).unwrap();
+        let parsed = source.codestream();
+        crate::validate_part15_packet_signalling(&input, parsed).unwrap();
+        assert!(!crate::is_htj2k_native_component_grid_profile(
+            &input, parsed
+        ));
+        let (construct, _) =
+            crate::htj2k_lossless_profile_unsupported_construct(&input, parsed).unwrap();
+        assert_eq!(construct, crate::UnsupportedConstruct::Part2Capabilities);
+    }
+
+    // Packets with two HT sets, where Ccap^15 allows one. The walk finds them
+    // until a DFS segment joins them, and the decode finds them then too.
+    let mut input = crate::encode_htj2k_two_layer_multiple_set_test_fixture(true).unwrap();
+    let parsed = crate::parse(&input).unwrap();
+    assert!(crate::validate_part15_packet_signalling(&input, &parsed).is_err());
+    input[6..8].copy_from_slice(&0xc020_u16.to_be_bytes());
+    let qcd = input.windows(2).position(|two| two == [0xff, 0x5c]);
+    input.splice(
+        qcd.unwrap()..qcd.unwrap(),
+        [0xff, 0x72, 0, 5, 1, 1, 0b0100_0000],
+    );
+    let source = open(&input).unwrap();
+    crate::validate_part15_packet_signalling(&input, source.codestream()).unwrap();
+    assert!(matches!(
+        decode_request(&input, GeneralPart1Request::default(), 1),
+        Err(CodestreamError::InvalidMarker {
+            marker: Some(crate::Marker::Cap),
+            ..
+        })
+    ));
+}
+
 /// Altered headers and packets decode or fail, within the time of a test.
 #[test]
 fn altered_codestreams_do_not_panic() {

@@ -320,7 +320,8 @@ impl SignallingBudget {
     }
 
     /// Take the bytes of `tile`, or return `false` when the budget does not
-    /// hold them, with the sub-bands of Part 1.
+    /// hold them. Neither walk enters a codestream with an arbitrary
+    /// decomposition, so its sub-bands are those of Part 1.
     pub(super) fn take(
         &mut self,
         siz: &SizMarker,
