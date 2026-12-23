@@ -32,7 +32,7 @@ pub struct JpxFrameLimits {
     /// The most samples that are worked on for one picture: for each layer that
     /// is decoded for it, those of its codestreams' components and of its
     /// channels, with a sample for each byte of its codestreams and ICC
-    /// profiles and for each of its channels in each of its colour
+    /// profiles, for each of its channels and for each of its colour
     /// specifications; for each instruction, those that it draws; and for each
     /// picture that is left out before it, those of a picture. Defaults to 2^30.
     pub max_frame_samples: u64,

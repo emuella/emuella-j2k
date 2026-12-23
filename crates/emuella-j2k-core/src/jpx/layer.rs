@@ -14,7 +14,7 @@ use super::map_error;
 use crate::general_presentation::{Axis, channel_format, native_value};
 use crate::*;
 use alloc::format;
-use channels::{Channel, Number, Opacity, Used, layer_channels, table};
+use channels::{Channel, Meanings, Number, Opacity, layer_channels, table};
 use colour::{Colour, Conversion};
 
 /// Pixels that are worked on together.
@@ -162,11 +162,11 @@ pub(super) fn render_layer(
     }
 
     let channels = layer_channels(file, &members)?;
-    charge((specifications.len() as u64).saturating_mul(channels.len() as u64))?;
+    charge((specifications.len() as u64).saturating_add(channels.len() as u64))?;
+    let mut meanings = Meanings::new(file, layer, &channels);
     let (used, rendering) = colour::choose(specifications, |specification| {
         let colour = Colour::new(&specification.method, options)?;
-        let mut used = Used::default();
-        let meaning = channels::meaning(file, layer, &channels, colour.channels(), &mut used)?;
+        let (used, meaning) = meanings.of(colour.channels())?;
         Ok((used, Rendering::new(colour, meaning)?))
     })?;
     if options.target_layout == ComponentLayout::Interleaved

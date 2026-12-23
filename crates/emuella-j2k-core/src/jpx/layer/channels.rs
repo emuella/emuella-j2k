@@ -4,6 +4,7 @@
 use super::{Member, disagreement, invalid};
 use crate::general_presentation::{channel_format, unsupported_presentation};
 use crate::*;
+use alloc::collections::BTreeMap;
 use alloc::format;
 
 /// Bits that stand for a number that is not an integer.
@@ -111,7 +112,7 @@ fn stored_value(bytes: &[u8], format: JpxSampleFormat) -> i64 {
 }
 
 /// The channels whose samples the image needs, in the order of their first use.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Used(Vec<usize>);
 
 impl Used {
@@ -131,6 +132,7 @@ impl Used {
 }
 
 /// What a channel's samples stand for (M.11.7.8, pages 206 and 207).
+#[derive(Clone)]
 pub(super) struct Number {
     /// The channel, by its place in [`Used`].
     pub(super) slot: usize,
@@ -269,12 +271,14 @@ pub(super) fn power_of_two(exponent: i64) -> f64 {
 }
 
 /// What the layer's channels are for.
+#[derive(Clone)]
 pub(super) struct Meaning {
     /// The channel of each colour, in order.
     pub(super) colours: Vec<Number>,
     pub(super) opacity: Option<Opacity>,
 }
 
+#[derive(Clone)]
 pub(super) enum Opacity {
     Channel {
         number: Number,
@@ -353,18 +357,69 @@ pub(super) fn entries(
     Ok(entries)
 }
 
-/// Which channels carry the `colours` colours and the opacity of `layer`.
-pub(super) fn meaning(
-    file: &JpxFile<'_>,
+/// What each colour specification of a layer makes of its channels. That
+/// depends on the number of its colours alone, and a layer can have many
+/// specifications and many channels, so it is worked out once for each number.
+pub(super) struct Meanings<'a> {
+    file: &'a JpxFile<'a>,
     layer: usize,
+    channels: &'a [Channel<'a>],
+    /// What the file says of the channels, whatever the colours are.
+    stated: Option<Result<(Vec<Entry>, Numbers<'a>)>>,
+    /// By number of colours.
+    known: BTreeMap<usize, Result<(Used, Meaning)>>,
+}
+
+impl<'a> Meanings<'a> {
+    /// Those of `layer`, which has `channels`.
+    pub(super) fn new(file: &'a JpxFile<'a>, layer: usize, channels: &'a [Channel<'a>]) -> Self {
+        Self {
+            file,
+            layer,
+            channels,
+            stated: None,
+            known: BTreeMap::new(),
+        }
+    }
+
+    /// Which channels carry `colours` colours and the opacity of the layer.
+    pub(super) fn of(&mut self, colours: usize) -> Result<(Used, Meaning)> {
+        let Self {
+            file,
+            layer,
+            channels,
+            stated,
+            known,
+        } = self;
+        let work = || {
+            let (entries, numbers) = stated
+                .get_or_insert_with(|| {
+                    let entries = entries(file, *layer, channels)?;
+                    let numbers = Numbers::new(file.pixel_formats(*layer), channels, &entries)?;
+                    Ok((entries, numbers))
+                })
+                .as_ref()
+                .map_err(Clone::clone)?;
+            let mut used = Used::default();
+            let opacity = file.opacity(*layer);
+            let meaning = meaning(opacity, channels, entries, numbers, colours, &mut used)?;
+            Ok((used, meaning))
+        };
+        known.entry(colours).or_insert_with(work).clone()
+    }
+}
+
+/// Which of `channels` carry the `colours` colours and the opacity of a layer
+/// that has `opacity`.
+fn meaning(
+    opacity: Option<&JpxOpacity<'_>>,
     channels: &[Channel<'_>],
+    entries: &[Entry],
+    numbers: &Numbers<'_>,
     colours: usize,
     used: &mut Used,
 ) -> Result<Meaning> {
-    let entries = entries(file, layer, channels)?;
-    let opacity = file.opacity(layer);
-    let numbers = Numbers::new(file.pixel_formats(layer), channels, &entries)?;
-    let roles = Roles::new(&entries, &numbers, colours)?;
+    let roles = Roles::new(entries, numbers, colours)?;
     let colours = roles
         .colours
         .iter()
@@ -468,8 +523,31 @@ pub(super) struct Numbers<'a> {
     channels: &'a [Channel<'a>],
     /// By channel, when the layer has a Pixel Format box.
     formats: Option<Vec<Option<JpxChannelFormat>>>,
-    /// The channels of exponents, with the association of each.
-    exponents: Vec<(usize, u16)>,
+    exponents: Exponents,
+}
+
+/// The channels of exponents.
+#[derive(Default)]
+struct Exponents {
+    all: Option<Exponent>,
+    by_association: BTreeMap<u16, Exponent>,
+}
+
+/// What there is of the channels of exponents in one place.
+#[derive(Clone, Copy, PartialEq)]
+enum Exponent {
+    One(usize),
+    Several,
+}
+
+impl Exponent {
+    /// `this` with `other` beside it.
+    fn with(this: Option<Self>, other: Option<Self>) -> Option<Self> {
+        match (this, other) {
+            (Some(this), Some(other)) if this != other => Some(Self::Several),
+            _ => this.or(other),
+        }
+    }
 }
 
 impl<'a> Numbers<'a> {
@@ -495,13 +573,23 @@ impl<'a> Numbers<'a> {
         let mut numbers = Self {
             channels,
             formats,
-            exponents: Vec::new(),
+            exponents: Exponents::default(),
         };
-        numbers.exponents = entries
-            .iter()
-            .filter(|entry| entry.association != NO_COLOUR && numbers.is_exponent(entry.channel))
-            .map(|entry| (entry.channel, entry.association))
-            .collect();
+        for entry in entries {
+            if entry.association == NO_COLOUR || !numbers.is_exponent(entry.channel) {
+                continue;
+            }
+            let one = Some(Exponent::One(entry.channel));
+            let Exponents {
+                all,
+                by_association,
+            } = &mut numbers.exponents;
+            *all = Exponent::with(*all, one);
+            let own = by_association.get(&entry.association).copied();
+            if let Some(own) = Exponent::with(own, one) {
+                by_association.insert(entry.association, own);
+            }
+        }
         Ok(numbers)
     }
 
@@ -509,18 +597,21 @@ impl<'a> Numbers<'a> {
     /// that each channel of mantissas has one of exponents (M.11.7.8, page 207).
     /// `entries` are those that the numbers are made with.
     pub(super) fn check(&self, entries: &[Entry]) -> Result<()> {
+        let mut associations = alloc::vec![Vec::new(); self.channels.len()];
+        for entry in entries {
+            associations[entry.channel].push(entry.association);
+        }
         for (channel, stated) in self.formats.iter().flatten().enumerate() {
             let Some(stated) = *stated else { continue };
             fits(stated, self.channels[channel].format)?;
             if stated != JpxChannelFormat::Mantissa {
                 continue;
             }
-            let own = entries.iter().filter(|entry| entry.channel == channel);
-            let mut associations: Vec<_> = own.map(|entry| entry.association).collect();
-            if associations.is_empty() {
-                associations.push(NO_COLOUR);
+            let own = &mut associations[channel];
+            if own.is_empty() {
+                own.push(NO_COLOUR);
             }
-            for association in associations {
+            for &association in own.iter() {
                 match self.exponent(association) {
                     Ok(_) | Err(J2kError::Unsupported { .. }) => {}
                     Err(other) => return Err(other),
@@ -575,20 +666,21 @@ impl<'a> Numbers<'a> {
     /// `association`: one of the same colour or of the whole image, and any for
     /// a mantissa of the whole image (page 207, note 2).
     fn exponent(&self, association: u16) -> Result<usize> {
-        let mut found = self
-            .exponents
-            .iter()
-            .filter(|(_, other)| *other == association || *other == 0 || association == 0)
-            .map(|(channel, _)| *channel);
-        let channel = found
-            .next()
-            .ok_or_else(|| invalid("a channel of mantissas has no channel of exponents"))?;
-        if found.any(|other| other != channel) {
-            return Err(unsupported_presentation(
+        let of = |association| self.exponents.by_association.get(association).copied();
+        let found = if association == 0 {
+            self.exponents.all
+        } else {
+            Exponent::with(of(&association), of(&0))
+        };
+        match found {
+            Some(Exponent::One(channel)) => Ok(channel),
+            Some(Exponent::Several) => Err(unsupported_presentation(
                 "a channel of mantissas with several channels of exponents has no one meaning",
-            ));
+            )),
+            None => Err(invalid(
+                "a channel of mantissas has no channel of exponents",
+            )),
         }
-        Ok(channel)
     }
 }
 

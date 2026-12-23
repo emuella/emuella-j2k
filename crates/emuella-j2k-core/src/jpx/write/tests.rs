@@ -102,6 +102,10 @@ fn metadata<'a>(place: Place, kind: &[u8; 4], contents: &'a [u8]) -> JpxMetadata
     JpxMetadataBox::new(place, *kind, JpxMetadata::Contents(contents.into()))
 }
 
+/// One region that the codestream has a coded one for: a rectangle of one
+/// sample, two across and one down (M.11.16, pages 217 and 218).
+const REGION: [u8; 20] = [1, 1, 0, 9, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
+
 fn label(place: Place, text: &str) -> JpxMetadataBox<'_> {
     JpxMetadataBox::new(place, *b"lbl ", JpxMetadata::Label(text.into()))
 }
@@ -222,7 +226,7 @@ fn a_layer_has_every_box_that_describes_it() {
     ]);
     contents.layer_headers = vec![layer];
     contents.metadata = vec![
-        metadata(Place::CodestreamHeader(0), b"roid", &[1, 0]),
+        metadata(Place::CodestreamHeader(0), b"roid", &REGION),
         label(Place::CodestreamHeader(0), "indexes"),
         metadata(Place::LayerHeader(0), b"xml ", b"<a/>"),
         label(Place::LayerHeader(0), "colours"),
@@ -256,7 +260,7 @@ fn a_layer_has_every_box_that_describes_it() {
                 boxed(b"lbl ", b"indexes"),
                 boxed(b"pclr", &palette),
                 boxed(b"cmap", &mapping),
-                boxed(b"roid", &[1, 0]),
+                boxed(b"roid", &REGION),
             ]
             .concat(),
         ),
@@ -645,7 +649,9 @@ fn layers_are_composed_and_extended_with_metadata_everywhere() {
     let file = writes(&contents, &expected);
 
     let read = read(&file);
-    assert_eq!(read.metadata.len(), contents.metadata.len());
+    let mut back = contents.clone();
+    back.metadata = read.metadata.clone();
+    assert_eq!(write_jpx(&back).as_ref(), Ok(&file));
     let pictures = |thread| {
         compose_jpx_thread(
             &read,

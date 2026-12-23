@@ -518,6 +518,17 @@ fn metadata_where_it_cannot_be_is_refused() {
     }
     let xml = |place| metadata(place, b"xml ", b"<a/>");
     let stream = grey((1, 1), &[1]);
+    // The profile of a printing process (M.11.15.1, page 216), and checksums of
+    // all bytes before the box (M.11.17, pages 220 and 221).
+    let mut profile = icc_profile();
+    profile[12..16].copy_from_slice(b"prtr");
+    let reproductions = boxed(b"gtso", &profile);
+    const MD5: [u8; 18] = [0; 18];
+    const SHA_1: [u8; 22] = {
+        let mut contents = [0; 22];
+        contents[0] = 1;
+        contents
+    };
     let contents = || {
         let mut contents = greys([&stream]);
         contents.codestream_headers = vec![JpxCodestreamHeader::default()];
@@ -529,9 +540,9 @@ fn metadata_where_it_cannot_be_is_refused() {
             asoc(Place::File).with_parent(0),
             metadata(Place::File, b"hxml", b"<b>").with_parent(3),
             xml(Place::File).with_parent(3),
-            metadata(Place::File, b"chck", &[0, 0, 1]),
-            metadata(Place::File, b"drep", &[0]),
-            metadata(Place::Jp2Header, b"roid", &[1, 0]),
+            metadata(Place::File, b"chck", &MD5),
+            metadata(Place::File, b"drep", &reproductions),
+            metadata(Place::Jp2Header, b"roid", &REGION),
         ];
         contents
     };
@@ -633,19 +644,36 @@ fn metadata_where_it_cannot_be_is_refused() {
                 );
             }),
             ("ROI Description", |c| {
-                add(c, [metadata(Place::LayerHeader(0), b"roid", &[1, 0])]);
+                add(c, [metadata(Place::LayerHeader(0), b"roid", &REGION)]);
             }),
-            ("Digital Signature", |c| {
+            ("a type and a source", |c| {
                 add(c, [metadata(Place::File, b"chck", &[6, 0, 1])]);
             }),
-            ("Digital Signature", |c| {
+            ("a type and a source", |c| {
                 add(c, [metadata(Place::File, b"chck", &[0, 2, 1])]);
             }),
-            ("Digital Signature", |c| {
+            ("a type and a source", |c| {
                 add(c, [metadata(Place::File, b"chck", &[0, 1, 1])]);
             }),
-            ("Digital Signature", |c| {
-                add(c, [metadata(Place::Jp2Header, b"chck", &[0, 0, 1])]);
+            ("a type and a source", |c| {
+                add(c, [metadata(Place::Jp2Header, b"chck", &MD5)]);
+            }),
+            ("a type and a source", |c| {
+                let signature = metadata(Place::File, b"chck", &MD5).with_parent(0);
+                let other = label(Place::File, "a").with_parent(0);
+                add(c, [asoc(Place::File), signature, other]);
+            }),
+            ("length that its type has", |c| {
+                add(c, [metadata(Place::File, b"chck", &MD5[..17])]);
+            }),
+            ("length that its type has", |c| {
+                add(c, [metadata(Place::File, b"chck", &SHA_1[..21])]);
+            }),
+            ("length that its type has", |c| {
+                add(c, [metadata(Place::File, b"chck", &[2, 0, 1])]);
+            }),
+            ("length that its type has", |c| {
+                add(c, [metadata(Place::File, b"chck", &[3, 0])]);
             }),
             ("one Desired Reproductions", |c| {
                 add(c, [metadata(Place::File, b"drep", &[])]);
@@ -668,6 +696,83 @@ fn metadata_where_it_cannot_be_is_refused() {
             }),
         ],
     );
+}
+
+/// Table M.51 (page 221): a range begins with a box beside the signature, and
+/// has only whole boxes.
+#[test]
+fn a_signature_is_of_whole_boxes() {
+    let stream = grey((1, 1), &[1]);
+    // A signature in an Association box, and one that is in none.
+    let write = |ranges: [(u64, u64); 2]| {
+        let fields = |(from, length): (u64, u64)| {
+            let range = [from.to_be_bytes(), length.to_be_bytes()].concat();
+            [&[1, 1][..], &range, &[7; 20]].concat()
+        };
+        let [within, beside] = ranges.map(fields);
+        let mut contents = greys([&stream]);
+        contents.metadata = vec![
+            asoc(Place::File),
+            label(Place::File, "a").with_parent(0),
+            metadata(Place::File, b"xml ", b"<a/>").with_parent(0),
+            metadata(Place::File, b"chck", &within).with_parent(0),
+            metadata(Place::File, b"chck", &beside),
+        ];
+        write_jpx(&contents)
+    };
+    let all = (0, 0);
+    // From one of the boxes in the association up to the end of the file is
+    // whole boxes too, wherever the box is.
+    let header = write([all; 2]).unwrap_err();
+    assert!(matches!(
+        header,
+        J2kError::InvalidParameter {
+            parameter: "metadata",
+            message
+        } if message.contains("begins with a box that is beside it")
+    ));
+    // The signature box, the File Type box, the Reader Requirements box and the
+    // JP2 Header box of a grey file, and then the association: its header, a
+    // label of 9 bytes, 12 bytes of XML and signatures of 46.
+    let association = 12 + 20 + 21 + 45_u64;
+    let (first, end) = (association + 8, association + 8 + 9 + 12 + 46);
+    let file = write([(first, 21), all]).unwrap();
+    let at = |offset: u64| &file[offset as usize + 4..][..4];
+    assert_eq!((at(association), at(first)), (&b"asoc"[..], &b"lbl "[..]));
+    assert_eq!((at(end), at(end + 46)), (&b"chck"[..], &b"jp2c"[..]));
+    let length = file.len() as u64;
+
+    let sound = [
+        [(first, 9), (0, 12)],
+        [(first + 9, 12), (association, end - association)],
+        [(first, end - first), (0, length)],
+        [(first, 0), (end + 46, 0)],
+        [(first + 9, length - first - 9), (end, 46)],
+    ];
+    for ranges in sound {
+        let file = write(ranges).unwrap();
+        assert_eq!(file.len() as u64, length);
+    }
+    let unsound = [
+        // Not at a box, or not at the end of one.
+        [(first + 1, 8), all],
+        [(first, 8), all],
+        [(first, 22), all],
+        [(first, 21), (4, 0)],
+        [(first, 21), (0, 13)],
+        // Not beside the signature.
+        [(association, end - association), all],
+        [(first, end - first + 46), all],
+        [(first, 21), (first, 9)],
+        // Not in the file.
+        [(first, 21), (length, 0)],
+        [(first, 21), (0, length + 1)],
+        [(first, 21), (u64::MAX, 0)],
+        [(first, 21), (12, u64::MAX)],
+    ];
+    for ranges in unsound {
+        assert_eq!(write(ranges), Err(header.clone()), "{ranges:?}");
+    }
 }
 
 /// M.11.3 (pages 186 and 187), M.11.23 and M.11.24 (pages 225 to 227).
