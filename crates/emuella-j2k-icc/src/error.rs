@@ -20,6 +20,9 @@ pub enum UnsupportedFeature {
     DeviceClass,
     /// A parametricCurveType function type (ICC.1:2010 10.16).
     CurveFunction,
+    /// A lookup table that does not give the three components of a PCS
+    /// colour.
+    LookupTable,
     /// The computational model asked of a profile whose class, data colour
     /// space or PCS does not permit it (ICC.1:2010 clause 8 and Annex F).
     Model,
@@ -42,7 +45,7 @@ pub enum Error {
     },
     /// The model needs a tag that the profile does not hold.
     MissingTag { tag: Signature },
-    /// Storage for a curve could not be allocated.
+    /// Storage for curves could not be allocated.
     OutOfMemory,
 }
 
