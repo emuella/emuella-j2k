@@ -30,8 +30,8 @@ requests remain bounded while the project prepares its first release.
   readings chosen and the evidence.
 - [Part 2 point transforms](part2-point-transforms.md) does the same for the
   non-linear curves applied to each decoded sample.
-- [General encoding](general-encode.md) records the design, limits and staging
-  of the construct-based encoder, which the facade does not offer yet.
+- [General encoding](general-encode.md) records the design, public API, limits
+  and staging of the construct-based encoder.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.
