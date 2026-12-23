@@ -22,11 +22,13 @@ use alloc::vec::Vec;
 use core::fmt;
 
 mod boxes_in_file;
+mod build;
 mod composition;
 mod extensions;
 mod headers;
 #[cfg(test)]
 mod tests;
+pub mod write;
 
 use boxes_in_file::{
     CROSS_REFERENCE, FRAGMENT_LIST, Item, Reader, fragment_list, join, name, placed, within,

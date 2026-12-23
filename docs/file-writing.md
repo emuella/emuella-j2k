@@ -8,7 +8,8 @@ code is `file_writer` in `emuella-j2k-core`.
 
 The other encoders that write JP2 or JPH, listed in the
 [profile guide](supported-profiles.md#i-want-to-encode-an-image), keep their
-own code and output bytes.
+own code and output bytes. So does the writer of
+[JPX files](jpx.md#writing-a-file), which admits the same ICC profiles.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
 revision `34e5d1639b9f121807e620c001893ca9d2c8f977`. Those that name Part 15

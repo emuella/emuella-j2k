@@ -18,7 +18,7 @@ pub(super) struct Channel<'a> {
     /// The palette column that the component selects from.
     pub(super) column: Option<u8>,
     /// Of the component, or of the palette column.
-    format: JpxSampleFormat,
+    pub(super) format: JpxSampleFormat,
 }
 
 /// Every channel, by number: those of the first codestream, and then those of

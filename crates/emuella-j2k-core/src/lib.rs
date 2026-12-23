@@ -42,6 +42,9 @@ mod part2_inspection;
 mod restricted_icc;
 
 pub use emuella_j2k_codestream::ProgressionOrder;
+pub use emuella_j2k_container::jpx::write::{
+    JpxCodestreamGroup, JpxCodestreamItem, JpxCodestreamSource, JpxContents, JpxVendorFeature,
+};
 pub use emuella_j2k_container::jpx::{
     JpxChannelDefinition, JpxChannelFormat, JpxChannelSource, JpxCodestream, JpxCodestreamHeader,
     JpxColorMethod, JpxColorSpecification, JpxCompositingGroup, JpxComposition, JpxCrop,
@@ -76,7 +79,7 @@ pub use general_encode::{
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 pub use jpx::{
     JpxFrame, JpxFrameLimits, JpxFrames, compose_jpx, compose_jpx_thread, decode_jpx_layer,
-    read_jpx, read_jpx_codestream,
+    read_jpx, read_jpx_codestream, write_jpx, write_jpx_into,
 };
 pub use mj2::{
     Mj2AudioDescription, Mj2AudioEncoding, Mj2AudioOptions, Mj2CleanAperture, Mj2Codestream,
