@@ -7,11 +7,11 @@
 
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
-    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent,
-    GeneralEncodeControl, GeneralEncodeError, GeneralEncodeHtPasses, GeneralEncodeImage,
-    GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
-    encode, encode_with_control, encode_with_markers,
+    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeStep,
+    GeneralEncodeTileParts, GeneralEncodeVolume, encode, encode_with_control, encode_with_markers,
 };
 use emuella_j2k_codestream::tier1::{
     CodeBlockDimensions, CodeBlockDistortionScratch, CodeBlockEncodeSpec, Subband,
@@ -493,6 +493,85 @@ fn layers_of_a_target_size_lower_the_error() {
                 errors.is_sorted_by(|one, next| one > next),
                 "{coder:?} {turn} {errors:?}"
             );
+        }
+    }
+}
+
+/// The entries of TLM are wider once a tile-part may be long, so a few more
+/// passes in one layer can take many bytes from the next. The ends of classic
+/// code-blocks are chosen before their layers and those of HT code-blocks are
+/// not, so where a codestream has both, the early layers must leave room for
+/// the classic ones: neighbouring targets hold about as much of either.
+#[test]
+fn neighbouring_target_sizes_hold_as_much_in_both_kinds_of_code_block() {
+    const SIDE: usize = 1024;
+    // Noise in one tile, and in few code-blocks of another component's.
+    let mut state = 0x9e37_79b9_u32;
+    let mut plane = |noisy: &dyn Fn(usize, usize) -> bool| -> Vec<u8> {
+        (0..SIDE * SIDE)
+            .map(|index| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                match noisy(index % SIDE, index / SIDE) {
+                    true => (state >> 24) as u8,
+                    false => 128,
+                }
+            })
+            .collect()
+    };
+    let tile = plane(&|x, y| x < 256 && y < 256);
+    let one = plane(&|x, y| x < 16 && y < 16);
+    let some = plane(&|x, y| x < 256 && y < 256 && (x / 16 + y / 16) % 8 == 0);
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(1)
+        .with_code_block_exponents(4, 4)
+        .with_precinct_exponents([(5, 5); 33])
+        .with_tile_size(256, 256)
+        .with_tile_parts(GeneralEncodeTileParts::ByResolution)
+        .with_progression(ProgressionOrder::Rlcp);
+    let coding = GeneralEncodeCoding::default()
+        .with_decomposition_levels(1)
+        .with_code_block_exponents(4, 4)
+        .with_precinct_exponents([(5, 5); 33]);
+    let markers = GeneralEncodeMarkers::default();
+    let markers = [
+        markers.with_tile_part_lengths(true),
+        markers.with_packet_lengths(true),
+        markers.with_packet_headers(GeneralEncodePacketHeaders::MainHeader),
+        markers.with_packet_headers(GeneralEncodePacketHeaders::TilePartHeaders),
+    ];
+    let cases = markers.iter().map(|markers| (markers, &some));
+    for (number, (markers, few)) in cases.chain([(&markers[0], &one)]).enumerate() {
+        for (coder, _) in &CODERS[1..] {
+            let own = coding.with_block_coder(*coder);
+            let components = [
+                GeneralEncodeComponent::new(8, false, &tile, SIDE).with_coding(&own),
+                GeneralEncodeComponent::new(8, false, few, SIDE).with_coding(&coding),
+            ];
+            let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &components);
+            let mut before = [u64::MAX; 2];
+            let apart = if number % 4 == 0 { 125 } else { 1000 };
+            for target in (68_500..=69_500).step_by(apart) {
+                let layers = [target, target];
+                let markers = markers.with_quality_layers(GeneralEncodeLayers::Bytes(&layers));
+                let codestream = encode_with_markers(&image, &options, &markers).unwrap();
+                assert!((target - 150..=target).contains(&(codestream.len() as u64)));
+                let decoded = prefix(&codestream, 2);
+                let errors = [(&tile, 0), (few, 1)].map(|(plane, component)| -> u64 {
+                    let samples = plane.iter().zip(&decoded[component]);
+                    samples
+                        .map(|(one, other)| u64::from(one.abs_diff(*other)).pow(2))
+                        .sum()
+                });
+                for (error, before) in errors.into_iter().zip(before) {
+                    assert!(
+                        error / 11 <= before / 10,
+                        "{number} {coder:?} {target}: {errors:?} after {before}"
+                    );
+                }
+                before = errors;
+            }
         }
     }
 }
