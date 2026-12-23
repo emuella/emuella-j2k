@@ -5,8 +5,9 @@
 use super::*;
 use emuella_j2k::{
     FileChannelAssociation as Association, FileChannelDefinition as Definition,
-    FileChannelKind as Kind, FileChannelSource as Source, FilePalette, GridResolution,
-    IccRenderingIntent, InspectOptions, ResolutionInfo, inspect,
+    FileChannelKind as Kind, FileChannelSource as Source, FilePalette, GeneralEncodeLayers,
+    GridResolution, IccRenderingIntent, InspectOptions, ResolutionInfo, encode_general_with,
+    inspect,
 };
 
 const RELATIVE: IccRenderingIntent = IccRenderingIntent::MediaRelativeColorimetric;
@@ -225,6 +226,39 @@ fn opacity_follows_the_colours_or_has_been_multiplied_into_them() {
     assert_eq!(
         rendered(&file, &DecodeOptions::default()),
         (ColorModel::Rgba, picture.samples())
+    );
+}
+
+/// Quality layers are the codestream's and channels are the header's, so that
+/// a file takes both.
+#[test]
+fn a_file_of_defined_channels_holds_quality_layers() {
+    let picture = Picture::new(16, 16, &[8, 8]);
+    let channels = [Definition::color(0, 1), Definition::opacity(1)];
+    let file = jp2(FileColor::Grayscale).with_channels(&channels);
+    let components = picture.components();
+    let image = GeneralEncodeImage::new(picture.width, picture.height, &components);
+    let markers =
+        GeneralEncodeMarkers::default().with_quality_layers(GeneralEncodeLayers::Passes(&[4, 255]));
+    let control = GeneralEncodeControl::default();
+    let encoded = encode_general_file(&image, &classic(), &markers, &control, &file).unwrap();
+    let codestream = encode_general_with(&image, &classic(), &markers, &control).unwrap();
+    assert_eq!(encoded, wrap_codestream(&codestream, &file).unwrap());
+
+    // SGcod starts with the progression order and two bytes of layers, after
+    // the marker, Lcod and Scod.
+    let cod = codestream
+        .windows(2)
+        .position(|marker| marker == [0xff, 0x52])
+        .unwrap();
+    assert_eq!(codestream[cod + 6..cod + 8], [0, 2]);
+    let [luma, alpha] = [0, 1].map(|index| picture.channels[index].samples.clone());
+    assert_eq!(
+        rendered(&encoded, &DecodeOptions::default()),
+        (
+            ColorModel::Rgba,
+            vec![luma.clone(), luma.clone(), luma, alpha]
+        )
     );
 }
 
