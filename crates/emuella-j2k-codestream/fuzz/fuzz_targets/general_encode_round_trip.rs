@@ -4,8 +4,9 @@ use emuella_j2k_codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError,
     GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep,
-    GeneralEncodeTileParts, GeneralEncodeVolume, encode_with_control, requirements,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeQuantization,
+    GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
+    encode_with_control, requirements,
 };
 use emuella_j2k_codestream::{ProgressionOrder, decode_general_part1};
 use libfuzzer_sys::fuzz_target;
