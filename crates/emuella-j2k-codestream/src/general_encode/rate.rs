@@ -1005,7 +1005,7 @@ impl<'s, 'e> Search<'s, 'e> {
             // Where the classic ones end before their region of interest does,
             // HT ones have nothing beyond theirs either.
             let least = match end.slope {
-                REGION.. if self.has_regions => REGION,
+                REGION.. if self.has_regions && self.has_classic => REGION,
                 _ => 0,
             };
             size = self.fill_layer(last, most, (end, size), least, true)?;

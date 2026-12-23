@@ -1541,7 +1541,8 @@ A third matrix drew 1200 classic and 1200 HT images, of up to 16 bits, about
 three quarters of them with a region: rectangles, discs or scattered samples.
 Our decoder read them all as it should. It also decoded each prefix of six
 layers of target sizes, and none had any background before the whole region. In
-24000 more images, drawn alike without the other readers, the same held.
+24000 more images, drawn alike without the other readers, the same held, and a
+sixth layer with room for every coding pass completed the whole image.
 
 With classic code-blocks:
 

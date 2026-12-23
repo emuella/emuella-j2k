@@ -136,8 +136,8 @@ fn without_regions<'a>(
 
 /// Layers of eight sizes above `least`: as soon as one holds anything of the
 /// last component, which has no region, it holds the whole region of the
-/// others. All of them together are the whole image, as an encode without
-/// regions is.
+/// others. The last has room for every coding pass, and all of them together
+/// are the whole image, as an encode without regions is.
 ///
 /// Returns how many of the prefixes have the whole region and not the whole
 /// image.
@@ -156,7 +156,9 @@ fn assert_region_first(
     assert!(whole == planes(&plain, None), "{name}: another image");
 
     let length = 2 * plain.len() as u64;
-    let targets: Vec<_> = (1..=8).map(|part| least + length * part / 16).collect();
+    let mut targets: Vec<_> = (1..=8).map(|part| least + length * part / 16).collect();
+    // HT code-blocks take more bytes for every layer that refines them.
+    targets[7] += 16 * length;
     let markers =
         GeneralEncodeMarkers::default().with_quality_layers(GeneralEncodeLayers::Bytes(&targets));
     let layered = encode_with_markers(image, options, &markers).unwrap();
@@ -172,6 +174,10 @@ fn assert_region_first(
             "{name}: {layers} layers have some of the background before all of the region"
         );
         early += usize::from(is_whole && decoded != whole);
+        assert!(
+            layers < 8 || decoded == whole,
+            "{name}: not the whole image"
+        );
     }
     early
 }
@@ -272,6 +278,54 @@ fn a_region_is_whole_before_anything_else_is_coded() {
         }
     }
     assert!(early > 2 * usize::from(turn), "{early} of {turn}");
+}
+
+/// Once the region is whole, a layer takes as much of the background as it has
+/// room for, whatever codes it.
+#[test]
+fn the_background_fills_what_the_region_leaves() {
+    let mut noise = Noise(0x5851_f42d);
+    let size = 96;
+    let mut plane = Plane::new(&mut noise, (0, size), 8, 1, 256);
+    let mask = (0..size * size).map(|at| u8::from(at % size < 16 && at / size < 16));
+    plane.mask = Some(mask.collect());
+    let components = [plane.component()];
+    let image = GeneralEncodeImage::new(size, size, &components);
+    for coder in CODERS {
+        let options = GeneralEncodeOptions::default()
+            .with_decomposition_levels(3)
+            .with_code_block_exponents(4, 4)
+            .with_block_coder(coder);
+        let whole = encode(&image, &options).unwrap();
+        let decoded = planes(&whole, None);
+        let length = whole.len() as u64;
+        for targets in [
+            &[length * 6 / 10][..],
+            &[length * 9 / 10],
+            &[length * 3 / 10, length * 8 / 10],
+        ] {
+            let markers = GeneralEncodeMarkers::default()
+                .with_quality_layers(GeneralEncodeLayers::Bytes(targets));
+            let codestream = encode_with_markers(&image, &options, &markers).unwrap();
+            let target = targets[targets.len() - 1];
+            assert!(
+                codestream.len() as u64 > target * 9 / 10,
+                "{coder:?} {targets:?}: {}",
+                codestream.len()
+            );
+            let layered = planes(&codestream, None);
+            assert!(plane.of_region(&layered[0]) == plane.of_region(&decoded[0]));
+        }
+        for targets in [&[10 * length][..], &[length / 2, 10 * length]] {
+            let markers = GeneralEncodeMarkers::default()
+                .with_quality_layers(GeneralEncodeLayers::Bytes(targets));
+            let codestream = encode_with_markers(&image, &options, &markers).unwrap();
+            assert!(
+                planes(&codestream, None) == decoded,
+                "{coder:?} {targets:?}"
+            );
+        }
+    }
 }
 
 /// HT code-blocks do not go on to the background with the bytes that a classic
