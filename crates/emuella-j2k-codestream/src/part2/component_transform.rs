@@ -30,11 +30,14 @@ use crate::{
     unsupported,
 };
 
-/// The component indices and intermediate components that resolving every tile
-/// of a codestream may visit. Tiles without marker segments of their own share
-/// a plan, and an array is converted once, so only a codestream of many
-/// overriding tiles comes near it.
-const MAX_RESOLUTION_VISITS: u64 = 1 << 24;
+/// The bytes that the plans of a codestream may take together. MCO can name a
+/// collection up to 255 times and every tile can override it, so the plans may
+/// be far larger than the marker segments. Every index that resolution reads
+/// costs at least a byte, so this bounds its work too.
+const MAX_PLAN_BYTES: usize = 64 << 20;
+
+/// What an allocation may cost beyond its contents.
+const ALLOCATION_BYTES: usize = 32;
 
 /// The operations that the transforms of one request may cost
 /// ([`TransformPlan::operations`]). A full matrix over the largest admitted
@@ -249,7 +252,8 @@ pub(crate) struct Resolver<'a> {
     plans: Vec<TransformPlan>,
     /// The sampling factors of each image component, once a plan sets them.
     sampled: bool,
-    visits: u64,
+    /// The bytes charged for `plans` ([`Builder::charge`]).
+    plan_bytes: usize,
 }
 
 impl<'a> Resolver<'a> {
@@ -313,7 +317,7 @@ impl<'a> Resolver<'a> {
             liftings: BTreeMap::new(),
             plans: Vec::new(),
             sampled: false,
-            visits: 0,
+            plan_bytes: 0,
         })
     }
 
@@ -378,7 +382,7 @@ impl<'a> Resolver<'a> {
             in_force,
             matrices: &mut self.matrices,
             liftings: &mut self.liftings,
-            visits: &mut self.visits,
+            plan_bytes: &mut self.plan_bytes,
         };
         let inputs = self
             .siz
@@ -452,15 +456,18 @@ struct Builder<'a, 'b> {
     in_force: InForce<'a, 'b>,
     matrices: &'b mut BTreeMap<usize, Arc<Vec<f64>>>,
     liftings: &'b mut BTreeMap<usize, Arc<Lifting>>,
-    visits: &'b mut u64,
+    plan_bytes: &'b mut usize,
 }
 
 impl Builder<'_, '_> {
-    fn visit(&mut self, visits: usize) -> Result<()> {
-        *self.visits = self
-            .visits
-            .saturating_add(u64::try_from(visits).unwrap_or(u64::MAX));
-        if *self.visits > MAX_RESOLUTION_VISITS {
+    /// Account for storage before it is allocated: `elements` of `size` bytes
+    /// each, in `allocations`.
+    fn charge(&mut self, allocations: usize, elements: usize, size: usize) -> Result<()> {
+        *self.plan_bytes = elements
+            .saturating_mul(size)
+            .saturating_add(allocations * ALLOCATION_BYTES)
+            .saturating_add(*self.plan_bytes);
+        if *self.plan_bytes > MAX_PLAN_BYTES {
             return Err(unsupported(
                 None,
                 Some(MCC),
@@ -478,7 +485,12 @@ impl Builder<'_, '_> {
         order: &[u8],
         image_components: usize,
     ) -> Result<TransformPlan> {
-        self.visit(inputs.len())?;
+        // The plan in a vector that may grow to twice its length, a node of
+        // its map of operations, its stages, and its inputs, whose kinds may
+        // also be the key that shares it.
+        self.charge(4, 2, size_of::<TransformPlan>())?;
+        self.charge(1, order.len(), size_of::<Stage>())?;
+        self.charge(2, inputs.len(), size_of::<Row>() + size_of::<bool>())?;
         let mut stages = Vec::new();
         stages
             .try_reserve_exact(order.len())
@@ -498,10 +510,7 @@ impl Builder<'_, '_> {
         for (position, (offset, collections)) in definitions.iter().enumerate() {
             // NI_k (Equation J-1): the components that a stage reads.
             let outputs = match definitions.get(position + 1) {
-                Some((_, next)) => {
-                    self.visit(next.iter().map(|collection| collection.inputs.len()).sum())?;
-                    read_components(next)
-                }
+                Some((_, next)) => read_components(next),
                 None => image_components,
             };
             let available = stages
@@ -530,14 +539,13 @@ impl Builder<'_, '_> {
         available: &[Row],
         outputs: usize,
     ) -> Result<Stage> {
-        self.visit(
-            collections
-                .iter()
-                .map(|collection| collection.inputs.len() + collection.outputs.len() + 1)
-                .sum::<usize>()
-                .saturating_add(available.len())
-                .saturating_add(outputs),
+        self.charge(1, available.len(), size_of::<bool>())?;
+        self.charge(
+            2,
+            outputs,
+            2 * (size_of::<Option<Row>>() + size_of::<usize>()),
         )?;
+        self.charge(1, collections.len(), size_of::<Collection>())?;
         let mut touched = vec![false; available.len()];
         let mut rows = vec![None; outputs];
         let mut resolved = Vec::new();
@@ -545,6 +553,14 @@ impl Builder<'_, '_> {
             .try_reserve_exact(collections.len())
             .map_err(|_| CodestreamError::SizeOverflow)?;
         for collection in collections {
+            // Its inputs, outputs and offsets, and its entry in the map of
+            // operations.
+            self.charge(3, collection.inputs.len(), size_of::<u16>())?;
+            self.charge(
+                1,
+                collection.outputs.len(),
+                size_of::<u16>() + collection.offsets.map_or(0, |_| size_of::<f64>()),
+            )?;
             let mut sampling = None;
             let mut real = false;
             for input in &collection.inputs {

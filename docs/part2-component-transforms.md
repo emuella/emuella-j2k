@@ -64,8 +64,8 @@ selects, because a stage may read any of them.
 | Requests for codestream components (`ComponentDomain::Codestream`) | The samples before the stages have no public description |
 | `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |
 | Image components above 32 bits | The limit of the general path |
-| A request above 2^38 multiply-adds and sample moves, or tiles that define transforms without a practical bound | Fails before any packet is decoded |
-| Transforms that need more than 8 MiB of working storage for each thread | See [Bounds](#bounds) |
+| A request above 2^38 multiply-adds and sample moves | Fails before any packet is decoded |
+| Transforms that take more than 64 MiB to describe, or more than 8 MiB of working storage for each thread | See [Bounds](#bounds) |
 | The cases that the next section marks as refused | The text does not settle the samples |
 
 Segments that contradict each other are invalid input. These are the rules
@@ -101,9 +101,13 @@ Page numbers are PDF pages of ISO/IEC 15444-2:2021.
 
 ## Bounds
 
-Every size is checked against the marker segments present before storage is
-allocated for it. An array is converted once however many collections and tiles
-name it, and tiles without segments of their own share one plan.
+Opening a codestream resolves its marker segments into a plan for each tile. An
+array is converted once however many collections and tiles name it, and tiles
+without segments of their own share one plan. MCO may repeat a stage and tiles
+may override it, so the plans can still be much larger than the segments. Their
+storage is charged to one limit of 64 MiB for the codestream before it is
+allocated, and a codestream that needs more is refused. The converted arrays are
+not part of that limit, since they stay proportional to the MCT segments.
 
 The stages run over short runs of samples. A thread holds one run of every
 component before and after a stage, in integers, real numbers or both as the

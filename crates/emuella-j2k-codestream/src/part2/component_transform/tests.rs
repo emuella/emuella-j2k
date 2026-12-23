@@ -1211,3 +1211,111 @@ fn transforms_beyond_the_storage_of_a_thread_are_refused() {
         )
     );
 }
+
+/// The bytes that the plans of a codestream keep.
+fn retained(bytes: &[u8]) -> usize {
+    fn heap<T>(items: &Vec<T>) -> usize {
+        items.capacity() * size_of::<T>()
+    }
+    let source = open(bytes).unwrap();
+    let plans = &source
+        .admission()
+        .admitted_tiles()
+        .transforms
+        .unwrap()
+        .plans;
+    let stages = plans.iter().flat_map(|plan| &plan.stages);
+    let collections = stages.clone().flat_map(|stage| &stage.collections);
+    heap(plans)
+        + plans
+            .iter()
+            .map(|plan| heap(&plan.inputs) + heap(&plan.stages))
+            .sum::<usize>()
+        + stages
+            .map(|stage| heap(&stage.collections) + heap(&stage.rows) + heap(&stage.nulls))
+            .sum::<usize>()
+        + collections
+            .map(|collection| {
+                heap(&collection.inputs)
+                    + heap(&collection.outputs)
+                    + match &collection.operator {
+                        super::Operator::IntegerOffsets(offsets) => heap(offsets),
+                        super::Operator::Matrix { offsets, .. } => offsets.as_ref().map_or(0, heap),
+                        super::Operator::Lifting { offsets, .. } => {
+                            offsets.as_ref().map_or(0, heap)
+                        }
+                        super::Operator::Copy => 0,
+                    }
+            })
+            .sum::<usize>()
+}
+
+/// Check that the plans of `stream(count)` stay within their limit for every
+/// count up to one short of `most`, beyond which the stream is refused.
+#[track_caller]
+fn assert_plans_are_bounded(most: usize, stream: impl Fn(usize) -> Vec<u8>) {
+    let (mut accepted, mut beyond) = (1, most);
+    while beyond - accepted > 1 {
+        let count = accepted.midpoint(beyond);
+        match open(&stream(count)) {
+            Ok(_) => accepted = count,
+            Err(_) => beyond = count,
+        }
+    }
+    let kept = retained(&stream(accepted));
+    assert!(
+        (super::MAX_PLAN_BYTES / 4..=super::MAX_PLAN_BYTES).contains(&kept),
+        "{accepted} keep {kept}"
+    );
+    for count in [beyond, most] {
+        assert_eq!(
+            refused(&stream(count)),
+            (
+                UnsupportedConstruct::Part2Capabilities,
+                "the tiles of the codestream define more component transforms than the decoder resolves"
+            )
+        );
+    }
+}
+
+/// Many collections, in a stage that MCO repeats and in stages that tiles
+/// resolve again.
+#[test]
+fn repeated_stages_and_tiles_have_a_bounded_plan() {
+    const COLLECTIONS: u16 = 3_000;
+    let mut spec = SyntheticSpec::new(16, 16);
+    spec.decomposition_levels = 0;
+    spec.tile_size = Some((1, 1));
+    let coded = encode(
+        &spec,
+        &[SyntheticComponent {
+            bits_per_sample: 8,
+            signed: true,
+            samples: vec![1; 256],
+        }],
+    );
+    let all = (0..COLLECTIONS).collect::<Vec<_>>();
+    let each = all
+        .iter()
+        .map(core::slice::from_ref)
+        .map(|index| Collection::reversible(index, index, 0, 1))
+        .collect::<Vec<_>>();
+    let stream = |repeats: usize, tiles: u16| {
+        let order = [&[1][..], &vec![2; repeats]].concat();
+        let segments = main(
+            &vec![(8, true); all.len()],
+            &[
+                (MCC, mcc(1, &[Collection::null(&vec![0; all.len()], &all)])),
+                (MCC, mcc(2, &each)),
+                (MCO, mco(&order)),
+                offsets(1, &[0]),
+            ],
+        );
+        let tiles = (0..tiles)
+            .map(|tile| (tile, vec![(MCO, mco(&order))]))
+            .collect::<Vec<_>>();
+        with_component_transforms(&coded, &segments, &tiles)
+    };
+    assert_plans_are_bounded(254, |repeats| stream(repeats, 0));
+    assert_plans_are_bounded(256, |tiles| stream(1, tiles as u16));
+}
