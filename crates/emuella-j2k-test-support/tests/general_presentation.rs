@@ -2761,6 +2761,9 @@ fn files_with_part_2_codestreams_are_refused_by_name() {
         let plain = encode(&spec, &rgb);
         spec.irreversible = true;
         spec.deadzones = vec![1 << 14];
+        let adjusted = encode(&spec, &rgb);
+        spec.deadzones.clear();
+        spec.trellis = true;
         for (name, codestream) in [
             ("Annex K", with_point_transforms(&plain, &curves, &[])),
             (
@@ -2772,7 +2775,8 @@ fn files_with_part_2_codestreams_are_refused_by_name() {
                 "Annex B",
                 with_dc_offsets(&plain, &[], &[(0, offsets.clone())]),
             ),
-            ("Annex C", encode(&spec, &rgb)),
+            ("Annex C", adjusted),
+            ("Annex D", encode(&spec, &rgb)),
             ("A.3.14", with_precinct_lengths(&plain, 1, true)),
         ] {
             // The codestream by itself decodes.

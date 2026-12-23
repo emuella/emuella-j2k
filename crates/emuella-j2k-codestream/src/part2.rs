@@ -8,7 +8,7 @@
 //! Part 1 parse of such a codestream passes; it names an extension in use. The
 //! general source path passes `admit_decoded` instead, which lets through a
 //! codestream whose only extensions are those that the private
-//! `component_transform`, `point_transform`, `dc_offset` and `deadzone`
+//! `component_transform`, `point_transform`, `dc_offset` and `quantiser`
 //! modules resolve, and precinct lengths, which `precinct_length` checks.
 //!
 //! A codestream whose Rsiz does not signal Part 2 is never walked. The
@@ -29,15 +29,18 @@ use super::{
 
 pub(crate) mod component_transform;
 pub(crate) mod dc_offset;
-pub(crate) mod deadzone;
 mod describe;
 pub(crate) mod point_transform;
 pub(crate) mod precinct_length;
+pub(crate) mod quantiser;
 #[cfg(test)]
 mod sample_tests;
 mod segments;
 #[cfg(test)]
 mod tests;
+pub(crate) mod trellis;
+#[cfg(test)]
+mod trellis_tests;
 
 pub use segments::{
     Part2ArrayKind, Part2AtkStep, Part2CodingStyle, Part2ComponentDepth, Part2ComponentTransform,
@@ -160,7 +163,7 @@ impl Part2Extension {
                 "Part 2 variable scalar quantisation (ISO/IEC 15444-2 Annex C) is decoded from a raw codestream by the general path alone"
             }
             Self::TrellisCodedQuantisation => {
-                "Part 2 trellis coded quantisation (ISO/IEC 15444-2 Annex D) is not implemented"
+                "Part 2 trellis coded quantisation (ISO/IEC 15444-2 Annex D) is decoded from a raw codestream by the general path alone"
             }
             Self::VisualMasking => {
                 "Part 2 visual masking (ISO/IEC 15444-2 Annex E) is not implemented"
@@ -413,6 +416,7 @@ fn undecoded_use(uses: &[Part2Use]) -> Option<&Part2Use> {
                 | Part2Extension::NonLinearPointTransform
                 | Part2Extension::VariableDcOffset
                 | Part2Extension::VariableScalarQuantisation
+                | Part2Extension::TrellisCodedQuantisation
                 | Part2Extension::PrecinctLengths
         )
     })
@@ -429,9 +433,9 @@ fn use_refusal(used: &Part2Use) -> CodestreamError {
 
 /// The signalling of a codestream whose only extensions are the multiple
 /// component transformation, the non-linear point transformation, variable DC
-/// offsets, variable scalar quantisation and precinct lengths, for the path
-/// that decodes them, or `None` when the headers use no extension. Any other
-/// extension is refused by name.
+/// offsets, variable scalar quantisation, trellis coded quantisation and
+/// precinct lengths, for the path that decodes them, or `None` when the
+/// headers use no extension. Any other extension is refused by name.
 pub(crate) fn admit_decoded(
     source: &dyn CodestreamSource,
     limits: Option<Part1SourceIndexLimits>,

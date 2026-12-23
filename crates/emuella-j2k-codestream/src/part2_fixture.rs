@@ -433,7 +433,8 @@ pub fn dco(offsets: Offsets<'_>) -> Segment {
 /// Panics when `bytes` has no such segment.
 #[must_use]
 pub fn with_quantisation(bytes: &[u8], payload: &[u8]) -> Vec<u8> {
-    let mut output = with_segments(bytes, 0x8002, &[], &[]);
+    let trellis = payload.first().is_some_and(|style| style & 0x1f > 5);
+    let mut output = with_segments(bytes, if trellis { 0x8004 } else { 0x8002 }, &[], &[]);
     let mut at = 2;
     while output[at..at + 2] != QCD.to_be_bytes() {
         assert_ne!(output[at..at + 2], [0xff, 0x90]);
