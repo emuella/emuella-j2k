@@ -7,10 +7,11 @@ use std::sync::atomic::AtomicBool;
 use emuella_j2k::{
     ColorModel, ComponentLayout, DecodeMode, DecodeOptions, GeneralEncodeBlockCoder,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeTileParts, ImageData, ImageInfo, ImageView,
-    IrreversibleQuantizationStep, J2kError, Plane, ProgressionOrder, SampleEndian, SampleFormat,
-    decode, encode_general, encode_general_into, encode_general_with, general_encode_components,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeTileParts,
+    GeneralEncodeVolume, ImageData, ImageInfo, ImageView, IrreversibleQuantizationStep, J2kError,
+    Plane, ProgressionOrder, SampleEndian, SampleFormat, decode, encode_general,
+    encode_general_into, encode_general_with, general_encode_components,
     general_encode_requirements,
 };
 
@@ -106,6 +107,69 @@ fn the_number_of_threads_does_not_change_the_codestream() {
             assert!(decoded(&serial) == exact, "the round trip is not exact");
         }
     }
+}
+
+#[test]
+fn quality_layers_come_through_the_facade() {
+    let planes = planes(WIDTH, HEIGHT);
+    let components = components(&planes, WIDTH);
+    let image = GeneralEncodeImage::new(WIDTH as u32, HEIGHT as u32, &components);
+    let options = GeneralEncodeOptions::default().with_component_transform(true);
+    let layers = GeneralEncodeLayers::Passes(&[4, 10, 255]);
+    let volumes = [
+        GeneralEncodeVolume::new(ProgressionOrder::Rlcp).with_end_layer(2),
+        GeneralEncodeVolume::new(ProgressionOrder::Cprl),
+    ];
+    let control = GeneralEncodeControl::default();
+    for options in [options, options.with_tile_size(150, 170)] {
+        for markers in [markers(), markers().with_progression_volumes(&volumes)] {
+            let markers = markers.with_quality_layers(layers);
+            let encoded = |threads| {
+                let control = control.with_max_threads(threads);
+                encode_general_with(&image, &options, &markers, &control).unwrap()
+            };
+            let codestream = encoded(1);
+            for threads in [2, 5] {
+                assert!(encoded(threads) == codestream, "{threads} threads");
+            }
+            assert_eq!(decoded(&codestream), planes);
+            let error = |layers| {
+                let request = DecodeOptions::default()
+                    .with_mode(DecodeMode::Components)
+                    .with_target_layout(ComponentLayout::Planar)
+                    .with_max_quality_layers(Some(layers));
+                let ImageData::Planes(partial) = decode(&codestream, &request).unwrap().data else {
+                    panic!("planes were asked for");
+                };
+                let samples = partial.concat();
+                let pairs = samples.as_chunks::<2>().0.iter();
+                pairs
+                    .zip(planes.concat().as_chunks::<2>().0)
+                    .map(|(one, other)| {
+                        let difference =
+                            u16::from_le_bytes(*one).abs_diff(u16::from_le_bytes(*other));
+                        u64::from(difference).pow(2)
+                    })
+                    .sum::<u64>()
+            };
+            let errors = [1, 2, 3].map(error);
+            assert!(errors[0] > 4 * errors[1] && errors[1] > 0 && errors[2] == 0);
+        }
+    }
+
+    let ht = GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Cleanup);
+    let layered = GeneralEncodeMarkers::default().with_quality_layers(layers);
+    let result = encode_general_with(&image, &options.with_block_coder(ht), &layered, &control);
+    assert!(
+        matches!(
+            result,
+            Err(J2kError::InvalidParameter {
+                parameter: "quality_layers",
+                ..
+            })
+        ),
+        "{result:?}"
+    );
 }
 
 #[test]

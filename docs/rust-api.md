@@ -23,6 +23,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Encode lossless HTJ2K raw or JPH | `encode_htj2k`, `encode_htj2k_jph`, `Htj2kEncodeOptions` | [Zero/one-level reversible HT profile](architecture.md#bounded-reversible-htj2k-encode-and-jph-output) |
 | Encode target-rate HTJ2K raw or JPH | `encode_htj2k_lossy`, `encode_htj2k_lossy_jph`, `Htj2kLossyEncodeOptions` | [Two-level irreversible HT profile](ht-lossy-public-api.md); invalid and unattainable rates fail |
 | Encode by codestream structure: any tile grid, sampling, component count, precision to 27 bits, quantiser steps, progression, markers and classic or HT code-blocks, to a raw codestream | `encode_general`, `encode_general_with`, `encode_general_into`, `general_encode_requirements`, `general_encode_components`, `GeneralEncodeImage`, `GeneralEncodeComponent`, `GeneralEncodeOptions`, `GeneralEncodeMarkers`, `GeneralEncodeControl` | [General encoding](general-encode.md), [choices below](#general-encoding) |
+| Write a JP2 or JPH file with enumerated or ICC colour, round a codestream or an image | `wrap_codestream`, `wrap_codestream_into`, `encode_general_file`, `encode_general_file_into`, `FileWriteOptions`, `FileFormat`, `FileColor`, `FileImageHeader` | [Writing JP2 and JPH files](file-writing.md) |
 
 Native `DecodeMode::Components` preserves codestream component meaning.
 Rendered mode applies only admitted colour/palette/channel/alpha projections.
@@ -137,9 +138,11 @@ threads too. Set a budget when running several decodes at once, such as from
 a rayon parallel iterator. Threads take needed tiles first, one per tile, and
 threads left spare share a tile's code-blocks and synthesis. Output is
 identical to a serial decode. A thread the operating system refuses lowers the
-parallelism instead of failing the decode, and threads do not raise the
-decode's memory bound. Zero is `InvalidParameter`. Builds without the `std`
-feature ignore it.
+parallelism instead of failing the decode. More threads decode more tiles at
+once and so hold more memory, but only as many as keep their coefficient
+planes and packet state within
+[bounds that no number of threads raises](general-part1-decode.md). Zero is
+`InvalidParameter`. Builds without the `std` feature ignore it.
 `SourceDecoder` checks `max_output_samples` against every request, as a
 lowered budget is checked elsewhere, before any payload read.
 
@@ -186,7 +189,8 @@ and `GeneralEncodeCoding` how one component differs from the rest. No option
 sets a rate: choose the steps, or one of the target-rate encoders.
 
 `encode_general_with` adds `GeneralEncodeMarkers`, which holds progression order
-changes and the optional marker segments, and `GeneralEncodeControl`:
+changes, quality layers by coding passes and the optional marker segments, and
+`GeneralEncodeControl`:
 
 | Field | Meaning |
 |---|---|
@@ -200,6 +204,8 @@ name. Both limits default to unlimited. `encode_general_into` appends to a
 `Vec<u8>`, which keeps what it held if the encode fails. The
 [general encoding guide](general-encode.md) has each parameter's range, the use
 of storage and threads, and what has been checked independently.
+`encode_general_file` puts the same codestream in a
+[JP2 or JPH file](file-writing.md).
 
 ## Features, layers and local API reference
 

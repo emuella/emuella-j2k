@@ -636,6 +636,37 @@ pub fn write_color_specification_box(
     write_box(output, boxes::COLOR_SPECIFICATION, &contents)
 }
 
+/// Append a colour specification box that holds an ICC profile, by the
+/// restricted method (`METH` 2, ISO/IEC 15444-1 I.5.3.3) or the method for any
+/// input profile (`METH` 3, ISO/IEC 15444-15 D.4.2). `PREC` and `APPROX` are
+/// zero. The profile is written as given: whether the method admits it is for
+/// the caller to establish.
+pub fn write_icc_color_specification_box(
+    output: &mut Vec<u8>,
+    method: ColorSpecificationMethod,
+    profile: &[u8],
+) -> Result<()> {
+    let method = match method {
+        ColorSpecificationMethod::RestrictedIccProfile => 2,
+        ColorSpecificationMethod::AnyIccProfile => 3,
+        ColorSpecificationMethod::Enumerated | ColorSpecificationMethod::Vendor(_) => {
+            return Err(invalid(
+                None,
+                Some(boxes::COLOR_SPECIFICATION),
+                "only the ICC methods carry a profile",
+            ));
+        }
+    };
+    let capacity = profile
+        .len()
+        .checked_add(3)
+        .ok_or(ContainerError::SizeOverflow)?;
+    let mut contents = Vec::with_capacity(capacity);
+    contents.extend_from_slice(&[method, 0, 0]);
+    contents.extend_from_slice(profile);
+    write_box(output, boxes::COLOR_SPECIFICATION, &contents)
+}
+
 /// Append a JP2 Header superbox from child box bytes.
 pub fn write_jp2_header_box(output: &mut Vec<u8>, child_boxes: &[u8]) -> Result<()> {
     write_box(output, boxes::JP2_HEADER, child_boxes)
@@ -1919,6 +1950,29 @@ mod tests {
         let mut bytes = Vec::new();
         write_box(&mut bytes, box_type, payload).unwrap();
         bytes
+    }
+
+    #[test]
+    fn an_icc_colour_specification_holds_the_profile_after_its_method() {
+        for (method, code) in [
+            (ColorSpecificationMethod::RestrictedIccProfile, 2),
+            (ColorSpecificationMethod::AnyIccProfile, 3),
+        ] {
+            let mut bytes = Vec::new();
+            write_icc_color_specification_box(&mut bytes, method, &[7, 8]).unwrap();
+            assert_eq!(
+                bytes,
+                [0, 0, 0, 13, b'c', b'o', b'l', b'r', code, 0, 0, 7, 8]
+            );
+        }
+        for method in [
+            ColorSpecificationMethod::Enumerated,
+            ColorSpecificationMethod::Vendor(5),
+        ] {
+            let mut bytes = Vec::new();
+            write_icc_color_specification_box(&mut bytes, method, &[7, 8]).unwrap_err();
+            assert!(bytes.is_empty());
+        }
     }
 
     fn image_header(components: u16, bpc: u8) -> Vec<u8> {

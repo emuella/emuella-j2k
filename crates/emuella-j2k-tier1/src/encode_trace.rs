@@ -102,6 +102,14 @@ impl<'a> Encoder<'a> {
         self.inner.current_segment_len()
     }
 
+    pub(super) fn current_segment(&self) -> &[u8] {
+        self.inner.current_segment()
+    }
+
+    pub(super) fn mark(&self, raw: bool) -> mq::PassMark {
+        self.inner.mark(raw)
+    }
+
     pub(super) fn finish(&mut self) {
         self.inner.finish();
         self.record(Event::Finish {

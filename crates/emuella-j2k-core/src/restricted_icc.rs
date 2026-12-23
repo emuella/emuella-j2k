@@ -62,12 +62,12 @@ fn refuse(detail: &'static str) -> J2kError {
     unsupported(UnsupportedFeature::ColorModel, detail)
 }
 
-fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
     let pair = bytes.get(at..at.checked_add(2)?)?;
     Some(u16::from_be_bytes([pair[0], pair[1]]))
 }
 
-fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
     let word = bytes.get(at..at.checked_add(4)?)?;
     Some(u32::from_be_bytes([word[0], word[1], word[2], word[3]]))
 }
@@ -140,7 +140,7 @@ pub(crate) fn parse(profile: &[u8]) -> Result<Profile> {
 }
 
 /// A validated tag table (ICC.1:2010 7.3).
-struct Tags<'a> {
+pub(crate) struct Tags<'a> {
     profile: &'a [u8],
     count: usize,
 }
@@ -148,7 +148,7 @@ struct Tags<'a> {
 impl<'a> Tags<'a> {
     /// Check that every entry lies within the profile, after the tag table
     /// and on a four-byte boundary.
-    fn read(profile: &'a [u8]) -> Result<Self> {
+    pub(crate) fn read(profile: &'a [u8]) -> Result<Self> {
         let malformed = || refuse("the restricted ICC profile tag table is malformed or truncated");
         let count = usize::try_from(read_u32(profile, HEADER).ok_or_else(malformed)?)
             .map_err(|_| malformed())?;
@@ -178,10 +178,18 @@ impl<'a> Tags<'a> {
         Some((signature, offset, size))
     }
 
+    /// Whether any tag has `signature`.
+    pub(crate) fn contains(&self, signature: &[u8; 4]) -> bool {
+        (0..self.count).any(|index| {
+            self.entry(index)
+                .is_some_and(|(tag, _, _)| &tag == signature)
+        })
+    }
+
     /// The data of the one tag with `signature`. A missing tag means the
     /// profile is not of the class its header names; a repeated one is
     /// ambiguous.
-    fn find(&self, signature: &[u8; 4]) -> Result<&'a [u8]> {
+    pub(crate) fn find(&self, signature: &[u8; 4]) -> Result<&'a [u8]> {
         let mut found = None;
         for index in 0..self.count {
             let Some((tag, offset, size)) = self.entry(index) else {

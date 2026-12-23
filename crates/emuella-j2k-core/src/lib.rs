@@ -26,6 +26,7 @@ use core::sync::atomic::AtomicBool;
 
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_container as container;
+mod file_writer;
 mod general_encode;
 mod general_presentation;
 #[cfg(feature = "std")]
@@ -40,14 +41,18 @@ mod restricted_icc;
 
 pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_icc::RenderingIntent as IccRenderingIntent;
+pub use file_writer::{
+    FileColor, FileFormat, FileImageHeader, FileWriteOptions, encode_general_file,
+    encode_general_file_into, wrap_codestream, wrap_codestream_into,
+};
 pub use general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeTileParts,
-    GeneralEncodeTileProgression, GeneralEncodeVolume, IrreversibleQuantizationStep,
-    TransformError, encode_general, encode_general_into, encode_general_with,
-    general_encode_components, general_encode_requirements,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRequirements,
+    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume,
+    IrreversibleQuantizationStep, TransformError, encode_general, encode_general_into,
+    encode_general_with, general_encode_components, general_encode_requirements,
 };
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 
@@ -6899,10 +6904,11 @@ pub struct DecodeLimits {
     /// does, should set a budget. A thread the operating
     /// system refuses lowers the parallelism rather than failing the decode.
     /// Threaded output equals serial output bit for bit, and a failing
-    /// threaded decode reports the error the serial decode reports. Threads
-    /// do not raise the decode's memory bound: concurrent workers hold the
-    /// working sets of distinct needed tiles, whose sum the general path
-    /// bounds for every request before decoding, and a thread sharing a
+    /// threaded decode reports the error the serial decode reports. Tiles
+    /// decoded at once each hold their working set, so more threads may hold
+    /// more memory, but no number of them raises the bounds on it: only as
+    /// many tiles decode at once as keep their coefficient planes and their
+    /// packet state within the general path's bounds, and a thread sharing a
     /// tile's work adds only one code-block's scratch or two synthesis lines.
     /// A column pass shared among threads adds references to its level's
     /// rows, at most a sixteenth of that level's bytes. Builds without the
@@ -16286,6 +16292,27 @@ fn metadata_from_container(
     ))
 }
 
+/// Where the parsed codestream ends, just after its EOC marker, or `None` if
+/// it stops before one. A last tile-part with `Psot` zero runs to that marker
+/// (ISO/IEC 15444-1:2024 A.4.2, PDF page 39), which the parser finds without
+/// listing.
+fn codestream_end(parsed: &codestream::Codestream) -> Option<usize> {
+    if let Some(eoc) = parsed
+        .markers
+        .last()
+        .filter(|segment| segment.marker == codestream::Marker::Eoc)
+    {
+        return eoc.offset.checked_add(2);
+    }
+    let last = parsed.tiles.last()?;
+    if last.tile_part_length.is_some() {
+        return None;
+    }
+    last.payload_offset?
+        .checked_add(last.payload_len?)?
+        .checked_add(2)
+}
+
 fn validate_jph_codestreams(
     input: &[u8],
     container: &container::Container,
@@ -16315,12 +16342,9 @@ fn validate_jph_codestreams(
                 ),
             });
         }
-        let terminal_eoc = parsed
-            .markers
-            .last()
-            .filter(|segment| segment.marker == codestream::Marker::Eoc);
-        if terminal_eoc.is_none_or(|segment| segment.offset.checked_add(2) != Some(bytes.len())) {
-            let relative = terminal_eoc.map_or(bytes.len(), |segment| segment.offset);
+        let end = codestream_end(&parsed);
+        if end != Some(bytes.len()) {
+            let relative = end.map_or(bytes.len(), |end| end - 2);
             return Err(J2kError::InvalidInput {
                 offset: Some(record.data_offset.saturating_add(relative) as u64),
                 message: alloc::format!(

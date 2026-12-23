@@ -211,6 +211,14 @@ impl Decomposition {
         &self.bands
     }
 
+    /// Bytes that the lists allocate.
+    fn bytes(&self) -> u64 {
+        fn held<T>(values: &Vec<T>) -> u64 {
+            crate::packet_state::allocation(values.capacity() as u64, size_of::<T>() as u64)
+        }
+        held(&self.levels) + held(&self.bands) + held(&self.starts) + held(&self.nodes)
+    }
+
     /// The splits that yield the resolution levels up to `resolution`.
     pub(crate) fn nodes(&self, resolution: u8) -> impl Iterator<Item = &Node> {
         self.nodes
@@ -967,6 +975,11 @@ impl<'a> TileDecompositions<'a> {
         let built = Arc::new(structure.build()?);
         self.built.insert(structure, Arc::clone(&built));
         Ok(Some(built))
+    }
+
+    /// Bytes that the sub-bands listed so far allocate.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.built.values().map(|built| built.bytes()).sum()
     }
 }
 
