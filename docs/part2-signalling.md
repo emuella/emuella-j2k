@@ -50,8 +50,8 @@ every decode route.
 
 Two limits hold for every extension. JP2 and JPH files that hold a codestream
 using one are refused, since they declare Part 1 or Part 15 codestreams. A
-[JPX file](jpx.md) may hold one, and a caller takes its codestreams one by one
-to decode. The encoder writes no Part 2 codestream.
+[JPX file](jpx.md) may hold one, and a caller takes its codestreams or its
+compositing layers one by one to decode. The encoder writes no Part 2 codestream.
 
 ## What callers see
 

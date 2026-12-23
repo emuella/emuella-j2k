@@ -790,19 +790,36 @@ fn a_file_that_a_jp2_reader_opens_looks_as_it_does_there() {
         any_icc_profile: Some(IccRenderingIntent::MediaRelativeColorimetric),
         ..DecodeOptions::default()
     };
-    let cases: [(Vec<u8>, &[Plane<'_>], Vec<Vec<u8>>); 9] = [
-        (space(17), &three[..1], vec![]),
-        (space(16), &three, vec![]),
-        (space(16), &four, vec![opaque.clone()]),
-        (space(18), &three, vec![]),
-        (space(18), &four, vec![opaque.clone()]),
-        (space(18), &deep, vec![]),
-        (profile(2), &three, vec![]),
-        (profile(2), &deep, vec![]),
-        (profile(2), &four, vec![opaque]),
-    ];
-    for (index, (space, planes, more)) in cases.into_iter().enumerate() {
-        let file = coloured(space, planes, &more);
+    let subsampled = |origin: (u32, u32)| {
+        let planes = [
+            (8, false, (1, 1), &a[..15]),
+            (8, false, (2, 2), &b[..6]),
+            (8, false, (2, 2), &c[..6]),
+        ];
+        let stream = Stream::coded(
+            (5, 3),
+            &planes,
+            |image| image.with_origin(origin.0, origin.1),
+            &GeneralEncodeOptions::default(),
+        );
+        one(&[5], &stream, &[space(18)])
+    };
+    for (index, file) in [
+        coloured(space(17), &three[..1], &[]),
+        coloured(space(16), &three, &[]),
+        coloured(space(16), &four, &[opaque.clone()]),
+        coloured(space(18), &three, &[]),
+        coloured(space(18), &four, &[opaque.clone()]),
+        coloured(space(18), &deep, &[]),
+        coloured(profile(2), &three, &[]),
+        coloured(profile(2), &deep, &[]),
+        coloured(profile(2), &four, &[opaque]),
+        subsampled((0, 0)),
+        subsampled((1, 1)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut stream = file[start(1, &[5]).len()..].to_vec();
         let colr = stream.windows(4).position(|kind| kind == b"colr");
         stream[colr.unwrap() + 6] = 0;
@@ -814,7 +831,8 @@ fn a_file_that_a_jp2_reader_opens_looks_as_it_does_there() {
         .concat();
         for options in [&options, &DecodeOptions::default()] {
             let expected = decode(&jp2, options).unwrap();
-            assert_eq!(render_with(&file, options).unwrap(), expected, "{index}");
+            let image = render_with(&file, options).unwrap();
+            assert_eq!(image, expected, "{index}");
         }
     }
 }
