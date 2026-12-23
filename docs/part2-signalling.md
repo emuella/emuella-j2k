@@ -7,10 +7,12 @@ point transforms ([Part 2 point transforms](part2-point-transforms.md)),
 variable DC offsets, variable scalar quantisation and precinct lengths
 ([Part 2 offsets and deadzones](part2-offsets-and-deadzones.md)), trellis
 coded quantisation
-([Part 2 trellis coded quantisation](part2-trellis-quantisation.md)), and
+([Part 2 trellis coded quantisation](part2-trellis-quantisation.md)),
 arbitrary decomposition styles
-([Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md)) are
-decoded; every other extension is refused.
+([Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md)), and
+whole-sample symmetric kernels
+([Part 2 symmetric kernels](part2-symmetric-kernels.md)) are decoded; every
+other extension is refused.
 
 A codestream that uses ISO/IEC 15444-2 sets bit 15 of Rsiz. The parser in
 `crates/emuella-j2k-codestream/src/part2.rs` then reads every header of the
@@ -69,13 +71,15 @@ the decoder of each extension: the element counts of Annex J to the
 tables and depths of Annex K to the
 [point transforms](part2-point-transforms.md#refused-by-name), the values of
 DC offsets and the sum of precinct lengths to
-[offsets and deadzones](part2-offsets-and-deadzones.md#refused-by-name), and the
+[offsets and deadzones](part2-offsets-and-deadzones.md#refused-by-name), the
 precinct count and the structure strings to the
-[arbitrary decomposition](part2-arbitrary-decomposition.md#refused-by-name).
-Later decoders own these, which the parser does not check: the total byte count that an RLT index
-declares, the filter category of an ATK against the kernel that Rsiz declares,
-the consistency of RGN styles between main and tile-part headers (A.2.5), and
-equal non-zero TNsot values across the tile-parts of a tile.
+[arbitrary decomposition](part2-arbitrary-decomposition.md#refused-by-name), and
+the normalisation of a kernel to the
+[symmetric kernels](part2-symmetric-kernels.md#refused-by-name).
+Later decoders own these, which the parser does not check: the total byte count
+that an RLT index declares, the consistency of RGN styles between main and
+tile-part headers (A.2.5), and equal non-zero TNsot values across the tile-parts
+of a tile.
 
 ## Readings of the text
 
@@ -123,8 +127,9 @@ evidence for decoding is with
 [Part 2 component transforms](part2-component-transforms.md#evidence),
 [Part 2 point transforms](part2-point-transforms.md#evidence),
 [Part 2 offsets and deadzones](part2-offsets-and-deadzones.md#evidence),
-[Part 2 trellis coded quantisation](part2-trellis-quantisation.md#evidence) and
-[Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md#evidence).
+[Part 2 trellis coded quantisation](part2-trellis-quantisation.md#evidence),
+[Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md#evidence) and
+[Part 2 symmetric kernels](part2-symmetric-kernels.md#evidence).
 
 ## References
 

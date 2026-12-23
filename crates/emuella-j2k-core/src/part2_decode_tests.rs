@@ -954,6 +954,52 @@ fn every_entry_point_decodes_an_arbitrary_decomposition() {
     }
 }
 
+/// Kernels of ATK in COD and in the COC of one component of a tile, whose
+/// samples return as they were coded.
+#[test]
+fn every_entry_point_decodes_symmetric_kernels() {
+    use codestream::general_part1_fixture::{SyntheticKernel, SyntheticNumbers, SyntheticStep};
+    let step = |coefficients: &[f64], offset, exponent| SyntheticStep {
+        coefficients: coefficients.to_vec(),
+        offset,
+        exponent,
+    };
+    let kernel = |index, starts_odd, steps| SyntheticKernel {
+        index,
+        starts_odd,
+        scale: None,
+        steps,
+    };
+    let steps = vec![step(&[-5.0, 1.0], 4.0, 3), step(&[1.0], 2.0, 2)];
+    let main = kernel(2, false, steps);
+    let steps = vec![step(&[1.0, -1.0], 1.0, 1), step(&[-3.0], 1.0, 2)];
+    let own = kernel(255, true, steps);
+    for ht in [false, true] {
+        let mut spec = SyntheticSpec::new(WIDTH, HEIGHT);
+        spec.tile_size = Some((20, 16));
+        spec.code_block_style = if ht { 0x40 } else { 0 };
+        spec.transform_with(&main);
+        let mut coding = spec.clone();
+        coding.transform_with(&own);
+        spec.decomposition_segments = vec![main.segment(SyntheticNumbers::I8)];
+        let mut tile = SyntheticTileOverride::new(1, spec.clone());
+        tile.coding.decomposition_segments = vec![own.segment(SyntheticNumbers::F32)];
+        tile.component_coding = vec![(2, coding)];
+        spec.tile_overrides = vec![tile];
+        let components = (0..3)
+            .map(|index| synthetic_component(8, false, WIDTH, HEIGHT, 7 + index))
+            .collect::<Vec<_>>();
+        let input = encode(&spec, &components);
+        let decoded = entry_points_agree(&input, ht, &[Part2Extension::WholeSampleSymmetricKernel]);
+        for (component, decoded) in components.iter().zip(&decoded) {
+            let decoded = decoded.iter().map(|sample| i64::from(*sample));
+            assert_eq!(component.samples, decoded.collect::<Vec<_>>());
+        }
+        let image = decode(&input, &DecodeOptions::default()).unwrap();
+        assert_eq!(planes(&image), decoded);
+    }
+}
+
 /// HT code-blocks with the trellis take any number of components and sides
 /// that the limits on HT decoding once left out.
 #[test]

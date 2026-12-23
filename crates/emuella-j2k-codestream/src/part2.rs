@@ -31,6 +31,7 @@ pub(crate) mod component_transform;
 pub(crate) mod dc_offset;
 pub(crate) mod decomposition;
 mod describe;
+pub(crate) mod kernel;
 pub(crate) mod point_transform;
 pub(crate) mod precinct_length;
 pub(crate) mod quantiser;
@@ -57,6 +58,11 @@ pub(crate) const PART2_RSIZ_BIT: u16 = 0x8000;
 const COMPONENT_TRANSFORM_RSIZ_BIT: u16 = 0x0100;
 /// Rsiz bit 5: the codestream may use arbitrary decomposition styles.
 const ARBITRARY_DECOMPOSITION_RSIZ_BIT: u16 = 0x0020;
+/// Rsiz bits 7 and 6: the codestream may use whole-sample symmetric kernels,
+/// and arbitrary ones.
+const SYMMETRIC_KERNEL_RSIZ_BIT: u16 = 0x0080;
+const ARBITRARY_KERNEL_RSIZ_BIT: u16 = 0x0040;
+const KERNEL_RSIZ_BITS: u16 = SYMMETRIC_KERNEL_RSIZ_BIT | ARBITRARY_KERNEL_RSIZ_BIT;
 /// Rsiz bits 13 and 12, which Table A.2 requires to be zero.
 const RESERVED_RSIZ_BITS: u16 = 0x3000;
 /// Ccap^2 bits 15 and 14 (Table A.49, PDF page 51).
@@ -175,7 +181,7 @@ impl Part2Extension {
                 "a Part 2 arbitrary decomposition style (ISO/IEC 15444-2 Annex F) is decoded from a raw codestream by the general path alone"
             }
             Self::WholeSampleSymmetricKernel => {
-                "a Part 2 whole-sample symmetric transformation kernel (ISO/IEC 15444-2 Annex G) is not implemented"
+                "a Part 2 whole-sample symmetric transformation kernel (ISO/IEC 15444-2 Annex G) is decoded from a raw codestream by the general path alone"
             }
             Self::ArbitraryKernel => {
                 "a Part 2 arbitrary transformation kernel (ISO/IEC 15444-2 Annex H) is not implemented"
@@ -421,6 +427,7 @@ fn undecoded_use(uses: &[Part2Use]) -> Option<&Part2Use> {
                 | Part2Extension::VariableScalarQuantisation
                 | Part2Extension::TrellisCodedQuantisation
                 | Part2Extension::ArbitraryDecomposition
+                | Part2Extension::WholeSampleSymmetricKernel
                 | Part2Extension::PrecinctLengths
         )
     })
@@ -438,9 +445,9 @@ fn use_refusal(used: &Part2Use) -> CodestreamError {
 /// The signalling of a codestream whose only extensions are the multiple
 /// component transformation, the non-linear point transformation, variable DC
 /// offsets, variable scalar quantisation, trellis coded quantisation,
-/// arbitrary decomposition and precinct lengths, for the path that decodes
-/// them, or `None` when the headers use no extension. Any other extension is
-/// refused by name.
+/// arbitrary decomposition, whole-sample symmetric kernels and precinct
+/// lengths, for the path that decodes them, or `None` when the headers use no
+/// extension. Any other extension is refused by name.
 pub(crate) fn admit_decoded(
     source: &dyn CodestreamSource,
     limits: Option<Part1SourceIndexLimits>,
@@ -457,13 +464,23 @@ pub(crate) fn admit_decoded(
 pub(crate) fn is_decoded_segment(marker: Marker) -> bool {
     matches!(
         marker,
-        segments::NLT | segments::DCO | segments::DFS | segments::ADS | segments::RLT
+        segments::NLT
+            | segments::DCO
+            | segments::DFS
+            | segments::ADS
+            | segments::ATK
+            | segments::RLT
     ) || component_transform::is_segment(marker)
 }
 
 /// Whether `marker` starts a DFS or ADS marker segment.
 pub(crate) fn is_decomposition_segment(marker: Marker) -> bool {
     matches!(marker, segments::DFS | segments::ADS)
+}
+
+/// Whether `marker` starts an ATK marker segment.
+pub(crate) fn is_kernel_segment(marker: Marker) -> bool {
+    marker == segments::ATK
 }
 
 /// Whether `codestream` signals Part 2 and holds a DFS or ADS marker segment,

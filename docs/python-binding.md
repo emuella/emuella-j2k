@@ -17,8 +17,9 @@ codestream, which may use the
 [point transforms](part2-point-transforms.md),
 [DC offsets, deadzone adjustments and precinct
 lengths](part2-offsets-and-deadzones.md),
-[trellis coded quantisation](part2-trellis-quantisation.md), and
-[arbitrary decomposition](part2-arbitrary-decomposition.md), or a JP2 or JPH
+[trellis coded quantisation](part2-trellis-quantisation.md),
+[arbitrary decomposition](part2-arbitrary-decomposition.md), and
+[symmetric kernels](part2-symmetric-kernels.md), or a JP2 or JPH
 file. It copies the data and inspects it once.
 Damaged or truncated input fails closed with a typed exception, usually
 `InvalidInputError`, there or at the first request that reaches the damage.

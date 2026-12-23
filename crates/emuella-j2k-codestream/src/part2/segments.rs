@@ -12,8 +12,8 @@ use super::super::{
     CodestreamError, Marker, Result, SizMarker, UnsupportedConstruct, invalid, unsupported,
 };
 use super::{
-    CCAP2_BLOCK_CODER, CCAP2_PRCL, Definitions, Part2Extension, Part2Header, Part2Segment,
-    array_key,
+    ARBITRARY_KERNEL_RSIZ_BIT, CCAP2_BLOCK_CODER, CCAP2_PRCL, Definitions, Part2Extension,
+    Part2Header, Part2Segment, SYMMETRIC_KERNEL_RSIZ_BIT, array_key,
 };
 
 pub(super) const DCO: Marker = Marker::Unknown(0xff70);
@@ -657,7 +657,7 @@ pub(super) fn parse(fields: &mut Fields<'_>, context: &Context<'_>) -> Result<Pa
         VMS => visual_masking(fields)?,
         DFS => downsampling_style(fields)?,
         ADS => decomposition_style(fields)?,
-        ATK => kernel(fields)?,
+        ATK => kernel(fields, context)?,
         CBD => component_bit_depths(fields)?,
         MCO => {
             let count = usize::from(fields.u8()?);
@@ -1030,7 +1030,7 @@ fn decomposition_style(fields: &mut Fields<'_>) -> Result<Part2SegmentContent> {
     })
 }
 
-fn kernel(fields: &mut Fields<'_>) -> Result<Part2SegmentContent> {
+fn kernel(fields: &mut Fields<'_>, context: &Context<'_>) -> Result<Part2SegmentContent> {
     let field = fields.u16()?;
     let index = field as u8;
     let kind = match field >> 8 & 7 {
@@ -1048,6 +1048,18 @@ fn kernel(fields: &mut Fields<'_>) -> Result<Part2SegmentContent> {
         index >= 2 && field & 0x8000 == 0 && (symmetric_extension || !whole_sample_symmetric),
         RESERVED,
     )?;
+    let (capability, undeclared) = if whole_sample_symmetric {
+        (
+            SYMMETRIC_KERNEL_RSIZ_BIT,
+            "ATK gives a whole-sample symmetric kernel, which Rsiz does not declare",
+        )
+    } else {
+        (
+            ARBITRARY_KERNEL_RSIZ_BIT,
+            "ATK gives an arbitrary kernel, which Rsiz does not declare",
+        )
+    };
+    fields.require(context.declares(capability), undeclared)?;
     let scale = (!reversible)
         .then(|| fields.elements(kind, 1))
         .transpose()?;
