@@ -33,11 +33,17 @@ use alloc::vec::Vec;
 /// # Errors
 /// [`J2kError::LimitExceeded`], naming the field of [`FileMetadataLimits`],
 /// before more is stored than that admits. [`J2kError::Unsupported`] for a raw
-/// codestream, which has no boxes, and for a file that is neither JP2 nor JPH.
-/// [`J2kError::TruncatedInput`] or [`J2kError::InvalidInput`] for a file whose
-/// boxes [`inspect`] would refuse, for a metadata box before the File Type box,
-/// for a UUID box without a whole UUID, and for a UUID Info box that is in the
-/// JP2 Header box or malformed. One such box refuses the whole reading.
+/// codestream, which has no boxes, and for a file of the JPEG 2000 family whose
+/// File Type box names neither JP2 nor JPH. [`J2kError::TruncatedInput`] or
+/// [`J2kError::InvalidInput`] for a file whose boxes [`inspect`] would refuse,
+/// for a metadata box before the File Type box, for a UUID box without a whole
+/// UUID, and for a UUID Info box that is in the JP2 Header box or malformed. One
+/// such box refuses the whole reading.
+///
+/// Input that has no boxes and is not a raw codestream is not told from a
+/// damaged file. It is [`J2kError::TruncatedInput`] where it is shorter than a
+/// box header, or than the box length that its first bytes read as, and
+/// [`J2kError::InvalidInput`] otherwise.
 pub fn read_file_metadata<'a>(
     input: &'a [u8],
     limits: &FileMetadataLimits,

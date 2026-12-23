@@ -27,13 +27,29 @@ pyo3::create_exception!(
     emuella_j2k,
     J2kError,
     PyException,
-    "Base class of the typed errors that `Decoder` and its results raise."
+    "Base class of the typed errors that the codec's classes and functions raise."
 );
 pyo3::create_exception!(
     emuella_j2k,
     InvalidArgumentError,
     J2kError,
     "A request argument or option combination is invalid."
+);
+pyo3::create_exception!(
+    emuella_j2k,
+    SampleRangeError,
+    InvalidArgumentError,
+    "A sample to encode is outside its component's precision. The attributes \
+     `component`, `x` and `y` give its component, column and row."
+);
+pyo3::create_exception!(
+    emuella_j2k,
+    LayerTargetError,
+    InvalidArgumentError,
+    "A quality layer cannot meet its target. The attribute `layer` counts from \
+     0 and `target` is its number. `needed` is the bytes that its headers alone \
+     take, or None; `reached` is the ratio, in thousandths of a decibel, that \
+     it has with every coding pass, or None."
 );
 pyo3::create_exception!(
     emuella_j2k,
@@ -58,7 +74,13 @@ pyo3::create_exception!(
     emuella_j2k,
     ResourceLimitError,
     J2kError,
-    "The request needs more than a decode limit allows."
+    "The request needs more than a limit allows."
+);
+pyo3::create_exception!(
+    emuella_j2k,
+    CancelledError,
+    J2kError,
+    "A `CancelFlag` stopped the encode."
 );
 pyo3::create_exception!(
     emuella_j2k,
@@ -77,16 +99,19 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "InvalidArgumentError",
         py.get_type::<InvalidArgumentError>(),
     )?;
+    module.add("SampleRangeError", py.get_type::<SampleRangeError>())?;
+    module.add("LayerTargetError", py.get_type::<LayerTargetError>())?;
     module.add("InvalidInputError", py.get_type::<InvalidInputError>())?;
     module.add("UnsupportedError", py.get_type::<UnsupportedError>())?;
     module.add("SourceError", py.get_type::<SourceError>())?;
     module.add("ResourceLimitError", py.get_type::<ResourceLimitError>())?;
+    module.add("CancelledError", py.get_type::<CancelledError>())?;
     module.add("InternalError", py.get_type::<InternalError>())?;
     Ok(())
 }
 
 /// Map a facade error to its typed exception by variant.
-fn codec_error(py: Python<'_>, error: CodecError) -> PyErr {
+pub(crate) fn codec_error(py: Python<'_>, error: CodecError) -> PyErr {
     let message = error.to_string();
     match error {
         CodecError::InvalidParameter { .. } | CodecError::BufferTooSmall { .. } => {
@@ -98,9 +123,57 @@ fn codec_error(py: Python<'_>, error: CodecError) -> PyErr {
         CodecError::Unsupported { feature, .. } => unsupported(py, feature_name(feature), message),
         CodecError::Source { .. } => SourceError::new_err(message),
         CodecError::LimitExceeded { .. } => ResourceLimitError::new_err(message),
-        // `InternalInvariant`; `Cancelled`, which cannot occur because no stop
-        // flag crosses this binding; and any variant a later core release adds.
+        CodecError::SampleOutOfRange { component, x, y } => with_attributes(
+            py,
+            SampleRangeError::new_err(message),
+            &[
+                ("component", Some(component.into())),
+                ("x", Some(x.into())),
+                ("y", Some(y.into())),
+            ],
+        ),
+        CodecError::LayerTargetTooSmall {
+            layer,
+            needed,
+            target,
+        } => with_attributes(
+            py,
+            LayerTargetError::new_err(message),
+            &[
+                ("layer", Some(layer.into())),
+                ("target", Some(target)),
+                ("needed", Some(needed)),
+                ("reached", None),
+            ],
+        ),
+        CodecError::LayerTargetTooHigh {
+            layer,
+            reached,
+            target,
+        } => with_attributes(
+            py,
+            LayerTargetError::new_err(message),
+            &[
+                ("layer", Some(layer.into())),
+                ("target", Some(target.into())),
+                ("needed", None),
+                ("reached", Some(reached.into())),
+            ],
+        ),
+        CodecError::Cancelled => CancelledError::new_err(message),
+        // `InternalInvariant`, and any variant a later core release adds.
         _ => InternalError::new_err(message),
+    }
+}
+
+fn with_attributes(py: Python<'_>, error: PyErr, attributes: &[(&str, Option<u64>)]) -> PyErr {
+    let value = error.value(py);
+    match attributes
+        .iter()
+        .try_for_each(|(name, number)| value.setattr(*name, *number))
+    {
+        Ok(()) => error,
+        Err(failure) => failure,
     }
 }
 
@@ -112,7 +185,7 @@ fn unsupported(py: Python<'_>, feature: &'static str, message: String) -> PyErr 
     }
 }
 
-fn invalid(message: &str) -> PyErr {
+pub(crate) fn invalid(message: &str) -> PyErr {
     InvalidArgumentError::new_err(message.to_owned())
 }
 
