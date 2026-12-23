@@ -207,6 +207,19 @@ impl GraphicsMode {
             other => Self::Other(other),
         }
     }
+
+    /// The number that a Video Media Header box has for this mode.
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        match self {
+            Self::Copy => 0,
+            Self::Transparent => 0x24,
+            Self::Alpha => 0x100,
+            Self::PremultipliedBlackAlpha => 0x102,
+            Self::ComponentAlpha => 0x110,
+            Self::Other(code) => code,
+        }
+    }
 }
 
 /// A transformation of the plane (Part 3, 4.6, page 9): `x' = ax + cy + tx`
@@ -223,6 +236,18 @@ pub struct Matrix {
     pub ty: i32,
 }
 
+impl Matrix {
+    /// The transformation that changes nothing.
+    pub const IDENTITY: Self = Self::new([0x1_0000, 0, 0, 0x1_0000], [0, 0]);
+
+    /// Describe a transformation by `a`, `b`, `c` and `d`, and then `tx` and
+    /// `ty`.
+    #[must_use]
+    pub const fn new([a, b, c, d]: [i32; 4], [tx, ty]: [i32; 2]) -> Self {
+        Self { a, b, c, d, tx, ty }
+    }
+}
+
 /// One entry of an edit list (Part 12, 8.6.6, pages 66 to 68).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -231,6 +256,14 @@ pub struct Edit {
     pub duration: u64,
     /// What the edit shows.
     pub content: EditContent,
+}
+
+impl Edit {
+    /// Describe an edit of `duration` units of the movie's timescale.
+    #[must_use]
+    pub const fn new(duration: u64, content: EditContent) -> Self {
+        Self { duration, content }
+    }
 }
 
 /// What an edit shows.

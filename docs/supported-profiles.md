@@ -76,15 +76,16 @@ relying on region, caller-buffer or workspace behaviour.
 | U8/U16_LE greyscale or RGB to lossy HTJ2K raw or JPH | Exactly two irreversible levels, checked rate and resource envelope; unattainable rates fail | [Lossy HT public API](ht-lossy-public-api.md) |
 | Any image to a raw Part 1 or HTJ2K codestream described by its parameters | Quality layers of classic and HT code-blocks by coding passes, bytes, bits a sample or PSNR, and precision to 27 bits; several HT sets in a code-block, which more than one layer of a target gives HT ones, are self-checked and unread by the other decoders tried | [General encoding](general-encode.md) |
 | The same, or an existing complete Part 1 or HTJ2K codestream, to JP2 or JPH | Unsigned greyscale, sRGB or sYCC, or an ICC profile that the format admits, with palettes, opacity and other channel definitions, resolution, and XML, UUID, UUID Info and Intellectual Property boxes | [Writing JP2 and JPH files](file-writing.md) |
+| The same, as the frames of a Motion JPEG 2000 file | One size and one set of components for a track, whole frames or two fields, colour as in a JP2 file, with uncompressed audio and edit lists | [Writing Motion JPEG 2000](motion-jpeg-2000.md#writing) |
 
 These rows are independent profiles. Container availability for one encoder
 does not make it available for another. Input layout, precision, dimensions,
 rate and output-capacity restrictions belong to the linked contracts.
 
-The last two rows are the [general encoder](general-encode.md), called as
-`encode_general` or `encode_general_file` and described by codestream
-parameters rather than by profile, and the file writer that it shares with
-`wrap_codestream`. The encoder takes any tile grid, component count and
+The last three rows are the [general encoder](general-encode.md), called as
+`encode_general`, `encode_general_file` or `Mj2Writer::encode_frame` and
+described by codestream parameters rather than by profile, and the file writers
+that it shares with `wrap_codestream` and `Mj2Writer::write_frame`. The encoder takes any tile grid, component count and
 sampling, writes classic or HT code-blocks, lossless or quantised with step
 sizes that the caller sets, and offers progression order changes and the
 optional marker segments. The other encoders keep their own routes and output.

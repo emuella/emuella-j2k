@@ -61,11 +61,12 @@ pub use general_encode::{
 };
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 pub use mj2::{
-    Mj2AudioDescription, Mj2CleanAperture, Mj2Codestream, Mj2Edit, Mj2EditContent, Mj2FieldCoding,
-    Mj2FieldOrder, Mj2Frame, Mj2FrameDescription, Mj2Frames, Mj2GraphicsMode, Mj2Matrix, Mj2Media,
-    Mj2Movie, Mj2OriginalFieldOrder, Mj2OriginalFormat, Mj2PcmDescription, Mj2Picture,
-    Mj2PixelAspectRatio, Mj2Presented, Mj2Sample, Mj2Samples, Mj2Subsampling, Mj2Track,
-    Mj2VideoDescription,
+    Mj2AudioDescription, Mj2AudioEncoding, Mj2AudioOptions, Mj2CleanAperture, Mj2Codestream,
+    Mj2Edit, Mj2EditContent, Mj2FieldCoding, Mj2FieldOrder, Mj2Frame, Mj2FrameDescription,
+    Mj2Frames, Mj2GraphicsMode, Mj2Matrix, Mj2Media, Mj2Movie, Mj2OriginalFieldOrder,
+    Mj2OriginalFormat, Mj2PcmDescription, Mj2Picture, Mj2PixelAspectRatio, Mj2Presented, Mj2Sample,
+    Mj2Samples, Mj2Subsampling, Mj2Track, Mj2TrackOptions, Mj2VideoDescription, Mj2VideoOptions,
+    Mj2WriteOptions, Mj2Writer,
 };
 
 #[cfg(test)]

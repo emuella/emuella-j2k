@@ -156,6 +156,17 @@ pub struct PixelAspectRatio {
     pub vertical_spacing: u32,
 }
 
+impl PixelAspectRatio {
+    /// Describe a pixel that is `horizontal` wide where it is `vertical` high.
+    #[must_use]
+    pub const fn new(horizontal: u32, vertical: u32) -> Self {
+        Self {
+            horizontal_spacing: horizontal,
+            vertical_spacing: vertical,
+        }
+    }
+}
+
 /// A part of the picture, each of its measures a numerator and a denominator
 /// in pixels (Part 12, 12.1.4, pages 190 and 191). The numerator of an offset can
 /// be zero or below it, and everything else is from 1 to `i32::MAX`.
@@ -166,6 +177,20 @@ pub struct CleanAperture {
     pub height: [u32; 2],
     pub horizontal_offset: (i32, u32),
     pub vertical_offset: (i32, u32),
+}
+
+impl CleanAperture {
+    /// Describe a part of the picture by its width and height, and by how far
+    /// its centre is to the right of and below that of the picture.
+    #[must_use]
+    pub const fn new(size: [[u32; 2]; 2], offset: [(i32, u32); 2]) -> Self {
+        Self {
+            width: size[0],
+            height: size[1],
+            horizontal_offset: offset[0],
+            vertical_offset: offset[1],
+        }
+    }
 }
 
 /// A sample entry of an audio track.

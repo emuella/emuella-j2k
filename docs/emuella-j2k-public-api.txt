@@ -1160,6 +1160,41 @@ impl core::marker::Sync for emuella_j2k::Mj2AudioDescription
 impl core::marker::Unpin for emuella_j2k::Mj2AudioDescription
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2AudioDescription
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2AudioDescription
+#[non_exhaustive] pub enum emuella_j2k::Mj2AudioEncoding
+emuella_j2k::Mj2AudioEncoding::OffsetBinary
+emuella_j2k::Mj2AudioEncoding::TwosComplement
+impl core::clone::Clone for emuella_j2k::Mj2AudioEncoding
+impl core::cmp::Eq for emuella_j2k::Mj2AudioEncoding
+impl core::cmp::PartialEq for emuella_j2k::Mj2AudioEncoding
+impl core::fmt::Debug for emuella_j2k::Mj2AudioEncoding
+impl core::marker::Copy for emuella_j2k::Mj2AudioEncoding
+impl core::marker::Send for emuella_j2k::Mj2AudioEncoding
+impl core::marker::Sync for emuella_j2k::Mj2AudioEncoding
+impl core::marker::Unpin for emuella_j2k::Mj2AudioEncoding
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2AudioEncoding
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2AudioEncoding
+#[non_exhaustive] pub struct emuella_j2k::Mj2AudioOptions
+pub emuella_j2k::Mj2AudioOptions::encoding: emuella_j2k::Mj2AudioEncoding
+pub emuella_j2k::Mj2AudioOptions::channels: u16
+pub emuella_j2k::Mj2AudioOptions::bits_per_sample: u16
+pub emuella_j2k::Mj2AudioOptions::sample_rate: u32
+pub emuella_j2k::Mj2AudioOptions::balance: i16
+pub emuella_j2k::Mj2AudioOptions::volume: i16
+pub emuella_j2k::Mj2AudioOptions::track: emuella_j2k::Mj2TrackOptions
+impl core::clone::Clone for emuella_j2k::Mj2AudioOptions
+impl core::cmp::Eq for emuella_j2k::Mj2AudioOptions
+impl core::cmp::PartialEq for emuella_j2k::Mj2AudioOptions
+impl core::fmt::Debug for emuella_j2k::Mj2AudioOptions
+impl core::marker::Copy for emuella_j2k::Mj2AudioOptions
+impl core::marker::Send for emuella_j2k::Mj2AudioOptions
+impl core::marker::Sync for emuella_j2k::Mj2AudioOptions
+impl core::marker::Unpin for emuella_j2k::Mj2AudioOptions
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2AudioOptions
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2AudioOptions
+pub const fn emuella_j2k::Mj2AudioOptions::new(encoding: emuella_j2k::Mj2AudioEncoding, channels: u16, bits_per_sample: u16, sample_rate: u32) -> Self
+pub const fn emuella_j2k::Mj2AudioOptions::with_balance(self, balance: i16) -> Self
+pub const fn emuella_j2k::Mj2AudioOptions::with_track(self, track: emuella_j2k::Mj2TrackOptions) -> Self
+pub const fn emuella_j2k::Mj2AudioOptions::with_volume(self, volume: i16) -> Self
 #[non_exhaustive] pub struct emuella_j2k::Mj2CleanAperture
 pub emuella_j2k::Mj2CleanAperture::width: [u32; 2]
 pub emuella_j2k::Mj2CleanAperture::height: [u32; 2]
@@ -1175,6 +1210,7 @@ impl core::marker::Sync for emuella_j2k::Mj2CleanAperture
 impl core::marker::Unpin for emuella_j2k::Mj2CleanAperture
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2CleanAperture
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2CleanAperture
+pub const fn emuella_j2k::Mj2CleanAperture::new(size: [[u32; 2]; 2], offset: [(i32, u32); 2]) -> Self
 #[non_exhaustive] pub struct emuella_j2k::Mj2Codestream<'a>
 pub emuella_j2k::Mj2Codestream::prefix: &'a [u8]
 pub emuella_j2k::Mj2Codestream::body: &'a [u8]
@@ -1201,6 +1237,7 @@ impl core::marker::Sync for emuella_j2k::Mj2Edit
 impl core::marker::Unpin for emuella_j2k::Mj2Edit
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Edit
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Edit
+pub const fn emuella_j2k::Mj2Edit::new(duration: u64, content: emuella_j2k::Mj2EditContent) -> Self
 #[non_exhaustive] pub enum emuella_j2k::Mj2EditContent
 emuella_j2k::Mj2EditContent::Empty
 emuella_j2k::Mj2EditContent::Media
@@ -1314,6 +1351,7 @@ impl core::marker::Sync for emuella_j2k::Mj2GraphicsMode
 impl core::marker::Unpin for emuella_j2k::Mj2GraphicsMode
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2GraphicsMode
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2GraphicsMode
+pub const fn emuella_j2k::Mj2GraphicsMode::code(self) -> u16
 #[non_exhaustive] pub struct emuella_j2k::Mj2Matrix
 pub emuella_j2k::Mj2Matrix::a: i32
 pub emuella_j2k::Mj2Matrix::b: i32
@@ -1331,6 +1369,8 @@ impl core::marker::Sync for emuella_j2k::Mj2Matrix
 impl core::marker::Unpin for emuella_j2k::Mj2Matrix
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Matrix
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Matrix
+pub const emuella_j2k::Mj2Matrix::IDENTITY: Self = _
+pub const fn emuella_j2k::Mj2Matrix::new([a, b, c, d]: [i32; 4], [tx, ty]: [i32; 2]) -> Self
 #[non_exhaustive] pub enum emuella_j2k::Mj2Media<'a>
 #[non_exhaustive] emuella_j2k::Mj2Media::Video
 pub emuella_j2k::Mj2Media::Video::graphics_mode: emuella_j2k::Mj2GraphicsMode
@@ -1441,6 +1481,7 @@ impl core::marker::Sync for emuella_j2k::Mj2PixelAspectRatio
 impl core::marker::Unpin for emuella_j2k::Mj2PixelAspectRatio
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2PixelAspectRatio
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2PixelAspectRatio
+pub const fn emuella_j2k::Mj2PixelAspectRatio::new(horizontal: u32, vertical: u32) -> Self
 #[non_exhaustive] pub struct emuella_j2k::Mj2Presented<'a>
 pub emuella_j2k::Mj2Presented::edit: core::option::Option<usize>
 pub emuella_j2k::Mj2Presented::media_time: u64
@@ -1535,6 +1576,27 @@ impl<'a> pub fn emuella_j2k::Mj2Track<'a>::sample_at(&self, time: u64, timescale
 impl<'a> pub fn emuella_j2k::Mj2Track<'a>::sample_count(&self) -> core::option::Option<u32>
 impl<'a> pub fn emuella_j2k::Mj2Track<'a>::sample_duration(&self) -> core::option::Option<u64>
 impl<'a> pub fn emuella_j2k::Mj2Track<'a>::samples_from(&self, index: u32) -> emuella_j2k::Result<emuella_j2k::Mj2Samples<'a>>
+#[non_exhaustive] pub struct emuella_j2k::Mj2TrackOptions
+pub emuella_j2k::Mj2TrackOptions::enabled: bool
+pub emuella_j2k::Mj2TrackOptions::in_movie: bool
+pub emuella_j2k::Mj2TrackOptions::alternate_group: i16
+pub emuella_j2k::Mj2TrackOptions::language: [u8; 3]
+impl core::clone::Clone for emuella_j2k::Mj2TrackOptions
+impl core::cmp::Eq for emuella_j2k::Mj2TrackOptions
+impl core::cmp::PartialEq for emuella_j2k::Mj2TrackOptions
+impl core::default::Default for emuella_j2k::Mj2TrackOptions
+impl core::fmt::Debug for emuella_j2k::Mj2TrackOptions
+impl core::marker::Copy for emuella_j2k::Mj2TrackOptions
+impl core::marker::Send for emuella_j2k::Mj2TrackOptions
+impl core::marker::Sync for emuella_j2k::Mj2TrackOptions
+impl core::marker::Unpin for emuella_j2k::Mj2TrackOptions
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2TrackOptions
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2TrackOptions
+pub const fn emuella_j2k::Mj2TrackOptions::new() -> Self
+pub const fn emuella_j2k::Mj2TrackOptions::with_alternate_group(self, alternate_group: i16) -> Self
+pub const fn emuella_j2k::Mj2TrackOptions::with_enabled(self, enabled: bool) -> Self
+pub const fn emuella_j2k::Mj2TrackOptions::with_in_movie(self, in_movie: bool) -> Self
+pub const fn emuella_j2k::Mj2TrackOptions::with_language(self, language: [u8; 3]) -> Self
 #[non_exhaustive] pub enum emuella_j2k::Mj2VideoDescription<'a>
 emuella_j2k::Mj2VideoDescription::MotionJpeg2000
 pub emuella_j2k::Mj2VideoDescription::MotionJpeg2000::0: alloc::boxed::Box<emuella_j2k::Mj2FrameDescription<'a>>
@@ -1549,6 +1611,80 @@ impl<'a> core::marker::Sync for emuella_j2k::Mj2VideoDescription<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::Mj2VideoDescription<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2VideoDescription<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2VideoDescription<'a>
+#[non_exhaustive] pub struct emuella_j2k::Mj2VideoOptions<'a>
+pub emuella_j2k::Mj2VideoOptions::timescale: u32
+pub emuella_j2k::Mj2VideoOptions::color: emuella_j2k::FileColor<'a>
+pub emuella_j2k::Mj2VideoOptions::palette: core::option::Option<emuella_j2k::FilePalette<'a>>
+pub emuella_j2k::Mj2VideoOptions::channels: &'a [emuella_j2k::FileChannelDefinition]
+pub emuella_j2k::Mj2VideoOptions::resolution: core::option::Option<emuella_j2k::ResolutionInfo>
+pub emuella_j2k::Mj2VideoOptions::fields: emuella_j2k::Mj2FieldCoding
+pub emuella_j2k::Mj2VideoOptions::original_format: core::option::Option<emuella_j2k::Mj2OriginalFormat>
+pub emuella_j2k::Mj2VideoOptions::graphics_mode: core::option::Option<emuella_j2k::Mj2GraphicsMode>
+pub emuella_j2k::Mj2VideoOptions::opcolor: [u16; 3]
+pub emuella_j2k::Mj2VideoOptions::pixel_aspect_ratio: core::option::Option<emuella_j2k::Mj2PixelAspectRatio>
+pub emuella_j2k::Mj2VideoOptions::clean_aperture: core::option::Option<emuella_j2k::Mj2CleanAperture>
+pub emuella_j2k::Mj2VideoOptions::display_size: core::option::Option<[u32; 2]>
+pub emuella_j2k::Mj2VideoOptions::matrix: emuella_j2k::Mj2Matrix
+pub emuella_j2k::Mj2VideoOptions::layer: i16
+pub emuella_j2k::Mj2VideoOptions::track: emuella_j2k::Mj2TrackOptions
+impl<'a> core::clone::Clone for emuella_j2k::Mj2VideoOptions<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::Mj2VideoOptions<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::Mj2VideoOptions<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::Mj2VideoOptions<'a>
+impl<'a> core::marker::Copy for emuella_j2k::Mj2VideoOptions<'a>
+impl<'a> core::marker::Send for emuella_j2k::Mj2VideoOptions<'a>
+impl<'a> core::marker::Sync for emuella_j2k::Mj2VideoOptions<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::Mj2VideoOptions<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2VideoOptions<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2VideoOptions<'a>
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::new(timescale: u32, color: emuella_j2k::FileColor<'a>) -> Self
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::with_channels(self, channels: &'a [emuella_j2k::FileChannelDefinition]) -> Self
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::with_clean_aperture(self, aperture: emuella_j2k::Mj2CleanAperture) -> Self
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::with_display_size(self, width: u32, height: u32) -> Self
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::with_fields(self, fields: emuella_j2k::Mj2FieldCoding) -> Self
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::with_graphics_mode(self, mode: emuella_j2k::Mj2GraphicsMode, opcolor: [u16; 3]) -> Self
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::with_layer(self, layer: i16) -> Self
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::with_matrix(self, matrix: emuella_j2k::Mj2Matrix) -> Self
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::with_original_format(self, original_format: emuella_j2k::Mj2OriginalFormat) -> Self
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::with_palette(self, palette: emuella_j2k::FilePalette<'a>) -> Self
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::with_pixel_aspect_ratio(self, ratio: emuella_j2k::Mj2PixelAspectRatio) -> Self
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::with_resolution(self, resolution: emuella_j2k::ResolutionInfo) -> Self
+impl<'a> pub const fn emuella_j2k::Mj2VideoOptions<'a>::with_track(self, track: emuella_j2k::Mj2TrackOptions) -> Self
+#[non_exhaustive] pub struct emuella_j2k::Mj2WriteOptions
+pub emuella_j2k::Mj2WriteOptions::timescale: u32
+pub emuella_j2k::Mj2WriteOptions::creation_time: u64
+pub emuella_j2k::Mj2WriteOptions::matrix: emuella_j2k::Mj2Matrix
+pub emuella_j2k::Mj2WriteOptions::volume: i16
+impl core::clone::Clone for emuella_j2k::Mj2WriteOptions
+impl core::cmp::Eq for emuella_j2k::Mj2WriteOptions
+impl core::cmp::PartialEq for emuella_j2k::Mj2WriteOptions
+impl core::fmt::Debug for emuella_j2k::Mj2WriteOptions
+impl core::marker::Copy for emuella_j2k::Mj2WriteOptions
+impl core::marker::Send for emuella_j2k::Mj2WriteOptions
+impl core::marker::Sync for emuella_j2k::Mj2WriteOptions
+impl core::marker::Unpin for emuella_j2k::Mj2WriteOptions
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2WriteOptions
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2WriteOptions
+pub const fn emuella_j2k::Mj2WriteOptions::new(timescale: u32) -> Self
+pub const fn emuella_j2k::Mj2WriteOptions::with_creation_time(self, creation_time: u64) -> Self
+pub const fn emuella_j2k::Mj2WriteOptions::with_matrix(self, matrix: emuella_j2k::Mj2Matrix) -> Self
+pub const fn emuella_j2k::Mj2WriteOptions::with_volume(self, volume: i16) -> Self
+pub struct emuella_j2k::Mj2Writer<'a>
+emuella_j2k::Mj2Writer: private fields
+impl<'a> core::fmt::Debug for emuella_j2k::Mj2Writer<'a>
+impl<'a> core::marker::Send for emuella_j2k::Mj2Writer<'a>
+impl<'a> core::marker::Sync for emuella_j2k::Mj2Writer<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::Mj2Writer<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Writer<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Writer<'a>
+impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::add_audio_track(&mut self, options: &emuella_j2k::Mj2AudioOptions) -> emuella_j2k::Result<u32>
+impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::add_video_track(&mut self, options: &emuella_j2k::Mj2VideoOptions<'a>) -> emuella_j2k::Result<u32>
+impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::encode_frame(&mut self, output: &mut alloc::vec::Vec<u8>, track: u32, image: &emuella_j2k::GeneralEncodeImage<'_>, options: &emuella_j2k::GeneralEncodeOptions, markers: &emuella_j2k::GeneralEncodeMarkers<'_>, control: &emuella_j2k::GeneralEncodeControl<'_>, duration: u32) -> emuella_j2k::Result<()>
+impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::finish(&mut self, output: &mut alloc::vec::Vec<u8>) -> emuella_j2k::Result<()>
+impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::new(output: &mut alloc::vec::Vec<u8>, options: &emuella_j2k::Mj2WriteOptions) -> emuella_j2k::Result<Self>
+impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::set_edits(&mut self, track: u32, edits: &[emuella_j2k::Mj2Edit]) -> emuella_j2k::Result<()>
+impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::write_audio(&mut self, output: &mut alloc::vec::Vec<u8>, track: u32, samples: &[u8]) -> emuella_j2k::Result<()>
+impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::write_frame(&mut self, output: &mut alloc::vec::Vec<u8>, track: u32, codestreams: &[&[u8]], duration: u32) -> emuella_j2k::Result<()>
 #[non_exhaustive] pub enum emuella_j2k::OutputFormat
 emuella_j2k::OutputFormat::Jp2
 emuella_j2k::OutputFormat::J2kCodestream
