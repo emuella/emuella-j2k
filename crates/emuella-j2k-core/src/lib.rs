@@ -33,6 +33,7 @@ mod general_presentation;
 mod ht_high_component;
 mod icc;
 mod jp2_presentation;
+mod jpx;
 mod mj2;
 mod native_planes;
 mod part1_component_zero;
@@ -41,8 +42,18 @@ mod part2_inspection;
 mod restricted_icc;
 
 pub use emuella_j2k_codestream::ProgressionOrder;
+pub use emuella_j2k_container::jpx::{
+    JpxChannelDefinition, JpxChannelFormat, JpxChannelSource, JpxCodestream, JpxCodestreamHeader,
+    JpxColorMethod, JpxColorSpecification, JpxDeparture, JpxEntity, JpxFile, JpxFragment,
+    JpxImageHeader, JpxLayerHeader, JpxLimits, JpxMetadata, JpxMetadataBox, JpxMetadataPlace,
+    JpxOpacity, JpxPalette, JpxPixelFormat, JpxRegisteredCodestream, JpxRegistration,
+    JpxRequirement, JpxRequirements, JpxRule, JpxSampleFormat, JpxVendorRequirement,
+};
 pub use emuella_j2k_container::{
     FileMetadata, FileMetadataBox, FileMetadataLimits, FileMetadataPlace,
+};
+pub use emuella_j2k_container::{
+    GridResolution as JpxGridResolution, ResolutionBox as JpxResolution,
 };
 pub use emuella_j2k_icc::RenderingIntent as IccRenderingIntent;
 pub use file_writer::{
@@ -60,6 +71,7 @@ pub use general_encode::{
     encode_general_with, general_encode_components, general_encode_requirements,
 };
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
+pub use jpx::{read_jpx, read_jpx_codestream};
 pub use mj2::{
     Mj2AudioDescription, Mj2AudioEncoding, Mj2AudioOptions, Mj2CleanAperture, Mj2Codestream,
     Mj2Edit, Mj2EditContent, Mj2FieldCoding, Mj2FieldOrder, Mj2Frame, Mj2FrameDescription,
@@ -16042,9 +16054,9 @@ pub enum J2kError {
     },
     /// The request exceeds a caller-selected budget: of [`DecodeLimits`],
     /// reported before decode work or output allocation begins, or of
-    /// [`GeneralEncodeControl`] or [`FileMetadataLimits`]. The general encoder
-    /// also reports the counts above its own bounds, such as those of tiles,
-    /// in this way.
+    /// [`GeneralEncodeControl`], [`FileMetadataLimits`] or [`JpxLimits`]. The
+    /// general encoder also reports the counts above its own bounds, such as
+    /// those of tiles, in this way.
     LimitExceeded {
         /// Name of the exceeded field, or of what the encoder counts.
         limit: &'static str,
@@ -22883,6 +22895,8 @@ mod ht_route_parity_tests;
 mod ht_window_tests;
 #[cfg(all(test, feature = "std"))]
 mod htj2k_workspace_fallback_tests;
+#[cfg(test)]
+mod jpx_tests;
 #[cfg(all(test, feature = "std"))]
 mod large_image_tests;
 #[cfg(all(test, feature = "std"))]

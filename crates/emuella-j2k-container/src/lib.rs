@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 mod file_metadata;
+pub mod jpx;
 pub mod mj2;
 
 pub use file_metadata::{
@@ -110,29 +111,35 @@ impl Container {
         }) else {
             return Ok(None);
         };
-        let mut resolution = ResolutionBox {
-            capture: None,
-            default_display: None,
-        };
-        for child in parse_box_range(input, record.data_offset, record.end_offset()?)? {
-            let fields = checked_slice(input, child.data_offset, 10)?;
-            let value = |offset: usize| u16::from_be_bytes([fields[offset], fields[offset + 1]]);
-            let grid = GridResolution {
-                vertical_numerator: value(0),
-                vertical_denominator: value(2),
-                horizontal_numerator: value(4),
-                horizontal_denominator: value(6),
-                vertical_exponent: fields[8] as i8,
-                horizontal_exponent: fields[9] as i8,
-            };
-            match child.box_type {
-                boxes::CAPTURE_RESOLUTION => resolution.capture = Some(grid),
-                boxes::DEFAULT_DISPLAY_RESOLUTION => resolution.default_display = Some(grid),
-                _ => {}
-            }
-        }
-        Ok(Some(resolution))
+        resolution_fields(input, record).map(Some)
     }
+}
+
+/// The fields of the Resolution box `record`, which [`validate_resolution`]
+/// has admitted.
+fn resolution_fields(input: &[u8], record: &BoxRecord) -> Result<ResolutionBox> {
+    let mut resolution = ResolutionBox {
+        capture: None,
+        default_display: None,
+    };
+    for child in parse_box_range(input, record.data_offset, record.end_offset()?)? {
+        let fields = checked_slice(input, child.data_offset, 10)?;
+        let value = |offset: usize| u16::from_be_bytes([fields[offset], fields[offset + 1]]);
+        let grid = GridResolution {
+            vertical_numerator: value(0),
+            vertical_denominator: value(2),
+            horizontal_numerator: value(4),
+            horizontal_denominator: value(6),
+            vertical_exponent: fields[8] as i8,
+            horizontal_exponent: fields[9] as i8,
+        };
+        match child.box_type {
+            boxes::CAPTURE_RESOLUTION => resolution.capture = Some(grid),
+            boxes::DEFAULT_DISPLAY_RESOLUTION => resolution.default_display = Some(grid),
+            _ => {}
+        }
+    }
+    Ok(resolution)
 }
 
 /// Resolution box (`res `) contents (ISO/IEC 15444-1 I.5.3.7).
@@ -1024,7 +1031,13 @@ fn container_kind(file_type: &FileTypeBox) -> Result<ContainerKind> {
     Err(ContainerError::Unsupported {
         offset: None,
         box_type: Some(boxes::FILE_TYPE),
-        message: "file type box does not declare jp2 or jph compatibility".to_string(),
+        message: if file_type.compatible_brands.contains(&FourCc::new(*b"jpx ")) {
+            "the compositing layers of a JPX file are not rendered, but its codestreams can be \
+             read one by one"
+        } else {
+            "file type box does not declare jp2 or jph compatibility"
+        }
+        .to_string(),
     })
 }
 
