@@ -115,7 +115,9 @@ volumes, layers and comments are lists that the caller owns: markers borrow
 them, while options stay plain values without a lifetime.
 
 Steps are the exponents and mantissas of the marker segment rather than sizes
-in sample units, so nothing is rounded on the caller's behalf. There is no
+in sample units, so nothing is rounded unseen. A caller that has a size takes
+`GeneralEncodeStep::derived_for_size`, which gives the nearest step for scalar
+derived quantisation and refuses a size that no exponent reaches. There is no
 default step: what loss is acceptable is the caller's to say, and choosing
 steps for a rate or a quality target is separate work.
 

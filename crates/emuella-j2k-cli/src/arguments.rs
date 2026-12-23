@@ -1,4 +1,4 @@
-//! Command lines of the `info` and `decode` commands.
+//! Command lines of the `info`, `decode` and `encode` commands.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;

@@ -100,7 +100,7 @@ fn every_decode_route_refuses_each_extension_by_name() {
         named(refusal(decode_partial_info(&input, &partial)));
         named(refusal(decode_partial_component_info(&input, &partial)));
         named(refusal(decode_partial_into(&input, &mut target, &partial)));
-        // Rendered partial decoding takes only JP2 files.
+        // A raw codestream that needs Part 2 is rendered whole or not at all.
         assert!(matches!(
             decode_rendered_partial(&input, &partial),
             Err(J2kError::Unsupported { .. })
