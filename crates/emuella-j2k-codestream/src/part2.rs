@@ -4,9 +4,11 @@
 //! marker segments and new values or fields in SOT, COD, COC, QCD, QCC, RGN
 //! and POC. This module walks the headers of a codestream whose Rsiz signals
 //! Part 2, parses all of them into bounded types, and records which extensions
-//! the codestream uses. Nothing here decodes: [`refuse_used_extensions`] is
-//! the gate that every Part 1 parse of such a codestream passes, and it names
-//! the first extension that the codec does not implement.
+//! the codestream uses. `refuse_used_extensions` is the gate that every
+//! Part 1 parse of such a codestream passes; it names an extension in use. The
+//! general source path passes `admit_component_transforms` instead, which lets
+//! through a codestream whose only extension is the multiple component
+//! transformation that the private `component_transform` module implements.
 //!
 //! A codestream whose Rsiz does not signal Part 2 is never walked. The
 //! readings chosen where Annex A misprints a field are recorded in
@@ -24,6 +26,7 @@ use super::{
     validate_main_header_signalling, validate_siz,
 };
 
+pub(crate) mod component_transform;
 mod describe;
 mod segments;
 #[cfg(test)]
@@ -39,6 +42,8 @@ pub use segments::{
 
 /// Rsiz bit 15: the codestream uses ISO/IEC 15444-2 (Table A.2, PDF page 27).
 pub(crate) const PART2_RSIZ_BIT: u16 = 0x8000;
+/// Rsiz bit 8: the codestream may use multiple component transforms.
+const COMPONENT_TRANSFORM_RSIZ_BIT: u16 = 0x0100;
 /// Rsiz bits 13 and 12, which Table A.2 requires to be zero.
 const RESERVED_RSIZ_BITS: u16 = 0x3000;
 /// Ccap^2 bits 15 and 14 (Table A.49, PDF page 51).
@@ -136,7 +141,7 @@ impl Part2Extension {
     pub(crate) fn refusal(self) -> &'static str {
         match self {
             Self::MultipleComponentTransform => {
-                "the Part 2 multiple component transformation (ISO/IEC 15444-2 Annex J) is not implemented"
+                "the Part 2 multiple component transformation (ISO/IEC 15444-2 Annex J) is decoded from a raw codestream by the general path alone"
             }
             Self::NonLinearPointTransform => {
                 "the Part 2 non-linear point transformation (ISO/IEC 15444-2 Annex K) is not implemented"
@@ -368,7 +373,8 @@ pub fn parse_part2_signalling(input: &[u8]) -> Result<Option<Part2Signalling>> {
     walk_headers(&SliceSource::new(input), None).map(Some)
 }
 
-/// Refuse a codestream that uses a Part 2 extension, naming the first one.
+/// Refuse a codestream that uses a Part 2 extension, naming the first one
+/// that no path decodes, or otherwise the first one.
 ///
 /// Called by every Part 1 parse once SIZ is read with Rsiz bit 15 set. A
 /// codestream that only declares extensions passes: its headers hold nothing
@@ -377,16 +383,47 @@ pub(crate) fn refuse_used_extensions(
     source: &dyn CodestreamSource,
     limits: Option<Part1SourceIndexLimits>,
 ) -> Result<()> {
-    let signalling = walk_headers(source, limits)?;
-    let Some(first) = signalling.uses.first() else {
-        return Ok(());
-    };
-    Err(unsupported(
-        Some(first.offset),
-        Some(first.marker),
+    let uses = walk_headers(source, limits)?.uses;
+    match undecoded_use(&uses).or(uses.first()) {
+        Some(used) => Err(use_refusal(used)),
+        None => Ok(()),
+    }
+}
+
+/// The first use of an extension that [`admit_component_transforms`] refuses.
+fn undecoded_use(uses: &[Part2Use]) -> Option<&Part2Use> {
+    uses.iter()
+        .find(|used| used.extension != Part2Extension::MultipleComponentTransform)
+}
+
+fn use_refusal(used: &Part2Use) -> CodestreamError {
+    unsupported(
+        Some(used.offset),
+        Some(used.marker),
         UnsupportedConstruct::Part2Capabilities,
-        first.extension.refusal(),
-    ))
+        used.extension.refusal(),
+    )
+}
+
+/// The signalling of a codestream whose only extension is the multiple
+/// component transformation, for the path that decodes it, or `None` when the
+/// headers use no extension. Any other extension is refused by name.
+pub(crate) fn admit_component_transforms(
+    source: &dyn CodestreamSource,
+    limits: Option<Part1SourceIndexLimits>,
+) -> Result<Option<Part2Signalling>> {
+    let signalling = walk_headers(source, limits)?;
+    match undecoded_use(&signalling.uses) {
+        Some(other) => Err(use_refusal(other)),
+        None => Ok((!signalling.uses.is_empty()).then_some(signalling)),
+    }
+}
+
+/// Whether COD may select the component transforms of Table A.8, which it can
+/// only when Rsiz declares them.
+pub(crate) fn declares_component_transforms(rsiz: u16) -> bool {
+    let declared = PART2_RSIZ_BIT | COMPONENT_TRANSFORM_RSIZ_BIT;
+    rsiz & declared == declared
 }
 
 /// Refuse, by name, the first extension that `rsiz` declares.

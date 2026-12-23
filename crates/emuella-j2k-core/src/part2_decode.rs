@@ -1,0 +1,204 @@
+//! Decoding of raw codestreams that use the array-based multiple component
+//! transformations of ISO/IEC 15444-2:2021 Annex J.
+//!
+//! The Part 1 parse that the other routes start with refuses every Part 2
+//! extension by name. Only the general source path resolves these
+//! transformations, so each entry point asks [`open`] first and hands such a
+//! codestream to it. See `docs/part2-component-transforms.md`.
+
+use super::*;
+use crate::codestream::part2::{self, Part2Extension};
+
+/// Bits 15 and 8 of Rsiz: a Part 2 codestream that declares multiple
+/// component transformations (Table A.2).
+const RSIZ: u16 = 0x8100;
+
+/// Whether SIZ declares multiple component transformations.
+pub(super) fn declares(siz: &codestream::SizMarker) -> bool {
+    siz.capabilities & RSIZ == RSIZ
+}
+
+/// A codestream with multiple component transformations, open for decoding.
+pub(super) struct Part2Decoder<'a>(pub(super) codestream::GeneralPart1Source<SliceSource<'a>>);
+
+/// Open `input` when it is a raw codestream whose only Part 2 extension is
+/// multiple component transformations, and otherwise return `None`, which
+/// leaves it to the established routes and their refusals. Without the two
+/// bits of Rsiz this reads no further than SIZ.
+pub(super) fn open(input: &[u8]) -> Result<Option<Part2Decoder<'_>>> {
+    let declared = input.get(..8).is_some_and(|start| {
+        start[..4] == [0xff, 0x4f, 0xff, 0x51]
+            && u16::from_be_bytes([start[6], start[7]]) & RSIZ == RSIZ
+    });
+    if !declared {
+        return Ok(None);
+    }
+    let Ok(Some(signalling)) = part2::parse_part2_signalling(input) else {
+        return Ok(None);
+    };
+    open_signalled(input, &signalling)
+}
+
+/// [`open`] for a codestream whose signalling is parsed.
+pub(super) fn open_signalled<'a>(
+    input: &'a [u8],
+    signalling: &part2::Part2Signalling,
+) -> Result<Option<Part2Decoder<'a>>> {
+    if !matches!(
+        signalling.uses.as_slice(),
+        [used] if used.extension == Part2Extension::MultipleComponentTransform
+    ) {
+        return Ok(None);
+    }
+    codestream::GeneralPart1Source::open(SliceSource::new(input), Part1SourceIndexLimits::default())
+        .map(|source| Some(Part2Decoder(source)))
+        .map_err(map_codestream_error)
+}
+
+impl Part2Decoder<'_> {
+    #[cfg(feature = "std")]
+    pub(super) fn is_htj2k(&self) -> bool {
+        self.0.codestream().kind == codestream::CodestreamKind::Htj2k
+    }
+
+    /// Plan a partial request, which this path serves in component mode.
+    pub(super) fn plan_partial(
+        &self,
+        options: &PartialDecodeOptions,
+    ) -> Result<GeneralPart1Partial<'_>> {
+        plan_general_source_request(&self.0, options)
+    }
+
+    pub(super) fn decode_partial(&self, options: &PartialDecodeOptions) -> Result<Image> {
+        self.decode_plan(self.plan_partial(options)?, options)
+    }
+
+    pub(super) fn decode_partial_into(
+        &self,
+        options: &PartialDecodeOptions,
+        target: &mut ImageViewMut<'_>,
+        storage: Option<&codestream::GeneralPart1Storage>,
+    ) -> Result<()> {
+        let options = options.clone().with_target_layout(layout(target));
+        let plan = self.plan_partial(&options)?;
+        self.decode_plan_into(plan, &options, target, storage)
+    }
+
+    /// Plan a full decode. A rendered request takes one component as
+    /// greyscale and three as RGB, on the image grid, as other raw
+    /// codestreams render.
+    fn plan(
+        &self,
+        input: &[u8],
+        options: &DecodeOptions,
+    ) -> Result<(GeneralPart1Partial<'_>, PartialDecodeOptions)> {
+        validate_full_decode_options(input, options)?;
+        let partial = PartialDecodeOptions::default()
+            .with_components(options.requested_components.clone())
+            .with_max_quality_layers(options.max_quality_layers)
+            .with_target_layout(options.target_layout)
+            .with_limits(options.limits);
+        let mut plan = self.plan_partial(&partial)?;
+        if options.mode == DecodeMode::Rendered {
+            general_presentation::refuse_raw_count(plan.info.components)?;
+            for component in &mut plan.component_info {
+                general_presentation::refuse_subsampling(
+                    component.horizontal_separation,
+                    component.vertical_separation,
+                )?;
+                component.source_component = None;
+            }
+            general_presentation::refuse_registration(self.0.header_bytes(), self.0.codestream())?;
+        }
+        Ok((plan, partial))
+    }
+
+    pub(super) fn decode(&self, input: &[u8], options: &DecodeOptions) -> Result<Image> {
+        let (plan, partial) = self.plan(input, options)?;
+        self.decode_plan(plan, &partial)
+    }
+
+    pub(super) fn decode_into(
+        &self,
+        input: &[u8],
+        options: &DecodeOptions,
+        target: &mut ImageViewMut<'_>,
+        storage: Option<&codestream::GeneralPart1Storage>,
+    ) -> Result<()> {
+        let options = options.clone().with_target_layout(layout(target));
+        let (plan, partial) = self.plan(input, &options)?;
+        if options.mode == DecodeMode::Rendered
+            && plan
+                .component_info
+                .iter()
+                .any(|component| component.sample_format != plan.info.sample_format)
+        {
+            return Err(unsupported(
+                UnsupportedFeature::ComponentLayout,
+                "caller-owned output requires one sample format across the rendered channels",
+            ));
+        }
+        self.decode_plan_into(plan, &partial, target, storage)
+    }
+
+    pub(super) fn shape(&self, input: &[u8], options: &DecodeOptions) -> Result<DecodeShape> {
+        let (plan, _) = self.plan(input, options)?;
+        let components = self.0.admission().image_siz().component_count();
+        Ok(DecodeShape {
+            width: plan.info.width,
+            height: plan.info.height,
+            codestream_components: components,
+            colour_channels: components,
+            output_components: plan.info.components,
+            sample_format: plan.info.sample_format,
+            layout: options.target_layout,
+            byte_order: plan.info.sample_format.byte_order,
+            color_model: plan.info.color_model,
+            mode: options.mode,
+        })
+    }
+
+    pub(super) fn component_info(
+        &self,
+        input: &[u8],
+        options: &DecodeOptions,
+    ) -> Result<Vec<ComponentInfo>> {
+        self.plan(input, options)
+            .map(|(plan, _)| plan.component_info)
+    }
+
+    fn decode_plan(
+        &self,
+        plan: GeneralPart1Partial<'_>,
+        options: &PartialDecodeOptions,
+    ) -> Result<Image> {
+        let (decoded, _) = self
+            .0
+            .decode_with_work(plan.request(), general_part1_control(&options.limits, None))
+            .map_err(map_codestream_error)?
+            .ok_or(J2kError::Cancelled)?;
+        general_part1_plan_image(decoded, plan, options)
+    }
+
+    fn decode_plan_into(
+        &self,
+        plan: GeneralPart1Partial<'_>,
+        options: &PartialDecodeOptions,
+        target: &mut ImageViewMut<'_>,
+        storage: Option<&codestream::GeneralPart1Storage>,
+    ) -> Result<()> {
+        if matches!(target, ImageViewMut::Planar { .. }) {
+            validate_decode_target_components(&plan.info, &plan.component_info, target)?;
+        } else {
+            validate_decode_target(&plan.info, target)?;
+        }
+        decode_general_source_plan_into(&self.0, plan, options, target, None, storage).map(drop)
+    }
+}
+
+fn layout(target: &ImageViewMut<'_>) -> ComponentLayout {
+    match target {
+        ImageViewMut::Planar { .. } => ComponentLayout::Planar,
+        ImageViewMut::Interleaved { .. } => ComponentLayout::Interleaved,
+    }
+}
