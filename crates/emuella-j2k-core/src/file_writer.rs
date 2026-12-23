@@ -6,7 +6,12 @@
 //! ISO/IEC 15444-15:2019 Annex D (retrieval revision
 //! `10baf9472429d52f5d6b5f9b7a892dbed395b1db`).
 
+mod channels;
 mod icc_admission;
+
+pub use channels::{
+    FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FilePalette,
+};
 
 use crate::*;
 use alloc::vec::Vec;
@@ -49,6 +54,10 @@ pub enum FileColor<'a> {
     /// Any input ICC profile (`METH` 3, ISO/IEC 15444-15 D.4.2), in a JPH file
     /// only.
     AnyIccProfile(&'a [u8]),
+    /// No colour specification, and an image header that says that the colour
+    /// is unknown (`UnkC` 1, ISO/IEC 15444-15 D.2), in a JPH file only. No
+    /// channel is then a colour.
+    Unspecified,
 }
 
 /// An image header that a caller already holds, for the writer to check.
@@ -81,6 +90,27 @@ impl<'a> FileImageHeader<'a> {
 }
 
 /// What to write round a codestream.
+///
+/// ```
+/// use emuella_j2k_core::{
+///     FileChannelDefinition, FileColor, FileFormat, FileWriteOptions, GridResolution,
+///     ResolutionInfo,
+/// };
+///
+/// // Blue, green and red with an opacity channel, captured at 300 dots per
+/// // inch: 300 / 0.0254 is 30000 / 254 * 10^2 points per metre.
+/// let channels = [
+///     FileChannelDefinition::color(0, 3),
+///     FileChannelDefinition::color(1, 2),
+///     FileChannelDefinition::color(2, 1),
+///     FileChannelDefinition::opacity(3),
+/// ];
+/// let capture = GridResolution::new((30_000, 254, 2), (30_000, 254, 2));
+/// let options = FileWriteOptions::new(FileFormat::Jp2, FileColor::Srgb)
+///     .with_channels(&channels)
+///     .with_resolution(ResolutionInfo::new(Some(capture), None));
+/// # let _ = options;
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FileWriteOptions<'a> {
@@ -90,6 +120,14 @@ pub struct FileWriteOptions<'a> {
     pub color: FileColor<'a>,
     /// A header that the codestream must agree with, or `None`.
     pub header: Option<FileImageHeader<'a>>,
+    /// A palette and the channels made with it, or `None` where each
+    /// component is a channel.
+    pub palette: Option<FilePalette<'a>>,
+    /// What every channel is, or nothing where the channels are the colours of
+    /// [`Self::color`], in their order.
+    pub channels: &'a [FileChannelDefinition],
+    /// The grid resolutions of the image, or `None`.
+    pub resolution: Option<ResolutionInfo>,
 }
 
 impl<'a> FileWriteOptions<'a> {
@@ -100,6 +138,9 @@ impl<'a> FileWriteOptions<'a> {
             format,
             color,
             header: None,
+            palette: None,
+            channels: &[],
+            resolution: None,
         }
     }
 
@@ -108,6 +149,27 @@ impl<'a> FileWriteOptions<'a> {
     #[must_use]
     pub const fn with_header(mut self, header: FileImageHeader<'a>) -> Self {
         self.header = Some(header);
+        self
+    }
+
+    /// Returns these options with a palette and the channels made with it.
+    #[must_use]
+    pub const fn with_palette(mut self, palette: FilePalette<'a>) -> Self {
+        self.palette = Some(palette);
+        self
+    }
+
+    /// Returns these options with a definition of every channel.
+    #[must_use]
+    pub const fn with_channels(mut self, channels: &'a [FileChannelDefinition]) -> Self {
+        self.channels = channels;
+        self
+    }
+
+    /// Returns these options with the grid resolutions of the image.
+    #[must_use]
+    pub const fn with_resolution(mut self, resolution: ResolutionInfo) -> Self {
+        self.resolution = Some(resolution);
         self
     }
 }
@@ -136,16 +198,24 @@ impl<'a> FileWriteOptions<'a> {
 /// ```
 ///
 /// # Errors
-/// The error of parsing a codestream that is malformed, incomplete or not
-/// supported by the reader, and [`J2kError::InvalidInput`] when bytes follow it.
-/// [`J2kError::InvalidParameter`] when the codestream contradicts an option,
-/// which `parameter` names: a `format` that does not hold its kind of
-/// codestream; a `header` that differs from it; or a `color` with more channels
-/// than its components, with signed components, with a component transform and
-/// no red, green and blue, or with an ICC profile that the format does not
-/// admit. [`J2kError::Unsupported`] for what the writer does not write: a
-/// codestream that uses ISO/IEC 15444-2, and components beyond the colour's
-/// channels, which need a channel definition box.
+/// The error of parsing the marker segments of a codestream that is malformed
+/// or incomplete, or whose packets contradict its ISO/IEC 15444-15 signalling,
+/// which builds without `std` do not check, and [`J2kError::InvalidInput`]
+/// when bytes follow it. Packet and code-block data is not decoded.
+/// [`J2kError::InvalidParameter`] when the codestream or another option
+/// contradicts an option, which `parameter` names:
+///
+/// - a `format` that does not hold its kind of codestream;
+/// - a `header` that differs from it;
+/// - a `color` with more channels than there are, with signed channels, with a
+///   component transform and no red, green and blue, or that the format does
+///   not admit;
+/// - a `palette` that is not whole, or whose mapping names what is not there;
+/// - `channels` that leave out a channel or a colour, that give two channels
+///   one meaning, or that the format does not admit; and
+/// - a `resolution` that gives none, or has a zero in a fraction.
+///
+/// [`J2kError::Unsupported`] for a codestream that uses ISO/IEC 15444-2.
 pub fn wrap_codestream(codestream: &[u8], options: &FileWriteOptions<'_>) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     wrap_codestream_into(codestream, &mut output, options)?;
@@ -415,39 +485,20 @@ impl Description {
             }
         }
         let color = Channels::of(options.format, options.color)?;
-        let components = self.components.len();
-        if components < color.count {
-            return refuse(
-                "color",
-                "the colour has more channels than the codestream has components",
-            );
-        }
-        if components > color.count {
-            return Err(unsupported(
-                UnsupportedFeature::ContainerBox,
-                "components beyond the colour's channels need a channel definition box (ISO/IEC 15444-1 I.5.3.6), which this writer does not write",
-            ));
-        }
-        // Table I.10 (PDF page 173) and I.5.3.3 (PDF page 171).
-        if self.components.iter().any(|format| format.signed) {
-            return refuse(
-                "color",
-                "the enumerated colour spaces take unsigned channels only, and ICC does not define signed ones (ISO/IEC 15444-1 I.5.3.3)",
-            );
-        }
-        // I.5.3.6 (PDF page 176).
-        if self.component_transform && !color.rgb {
-            return refuse(
-                "color",
-                "a codestream with a component transform must hold red, green and blue (ISO/IEC 15444-1 I.5.3.6)",
-            );
-        }
-        Ok(())
+        let channels = channels::resolve(&self.components, options.palette.as_ref())?;
+        channels::check(
+            options.format,
+            color,
+            self.component_transform,
+            &channels,
+            options.channels,
+        )?;
+        options.resolution.as_ref().map_or(Ok(()), check_resolution)
     }
 
     /// Write the signature, file type and JP2 header boxes: I.5.1 to I.5.3
-    /// (PDF pages 166 to 173) and ISO/IEC 15444-15 D.3 and D.4 (PDF pages 62
-    /// and 63).
+    /// (PDF pages 166 to 181), in the order of Figure I.7 (PDF page 168), and
+    /// ISO/IEC 15444-15 D.2 to D.4 (PDF pages 62 and 63).
     fn write_boxes(
         &self,
         output: &mut Vec<u8>,
@@ -480,7 +531,7 @@ impl Description {
                     255
                 },
                 compression_type: 7,
-                unknown_color_space: false,
+                unknown_color_space: options.color == FileColor::Unspecified,
                 intellectual_property: false,
             },
         )?;
@@ -523,14 +574,83 @@ impl Description {
                 container::ColorSpecificationMethod::AnyIccProfile,
                 profile,
             ),
+            FileColor::Unspecified => Ok(()),
         }?;
+        if let Some(palette) = &options.palette {
+            channels::write_palette_boxes(&mut header, palette)?;
+        }
+        if !options.channels.is_empty() {
+            channels::write_definition_box(&mut header, options.channels)?;
+        }
+        if let Some(resolution) = &options.resolution {
+            write_resolution_box(&mut header, resolution)?;
+        }
         container::write_jp2_header_box(output, &header)
     }
+}
+
+/// Check that a resolution box may hold `resolution`: I.5.3.7 (PDF page 178)
+/// and Tables I.20 and I.21 (PDF pages 179 and 181).
+fn check_resolution(resolution: &ResolutionInfo) -> Result<()> {
+    let refuse = |message| {
+        Err(J2kError::InvalidParameter {
+            parameter: "resolution",
+            message,
+        })
+    };
+    let grids = [resolution.capture, resolution.default_display];
+    if grids == [None, None] {
+        return refuse("a resolution box holds a capture or a default display resolution, or both");
+    }
+    let zero = |grid: &GridResolution| {
+        [
+            grid.vertical_numerator,
+            grid.vertical_denominator,
+            grid.horizontal_numerator,
+            grid.horizontal_denominator,
+        ]
+        .contains(&0)
+    };
+    if grids.iter().flatten().any(zero) {
+        return refuse("the numerators and denominators of a resolution must not be zero");
+    }
+    Ok(())
+}
+
+/// Write a resolution box of the grids that [`check_resolution`] has taken.
+fn write_resolution_box(
+    output: &mut Vec<u8>,
+    resolution: &ResolutionInfo,
+) -> container::Result<()> {
+    let mut grids = Vec::new();
+    for (kind, grid) in [
+        (container::boxes::CAPTURE_RESOLUTION, resolution.capture),
+        (
+            container::boxes::DEFAULT_DISPLAY_RESOLUTION,
+            resolution.default_display,
+        ),
+    ] {
+        let Some(grid) = grid else { continue };
+        let mut contents = Vec::new();
+        for field in [
+            grid.vertical_numerator,
+            grid.vertical_denominator,
+            grid.horizontal_numerator,
+            grid.horizontal_denominator,
+        ] {
+            contents.extend_from_slice(&field.to_be_bytes());
+        }
+        contents.extend_from_slice(&grid.vertical_exponent.to_be_bytes());
+        contents.extend_from_slice(&grid.horizontal_exponent.to_be_bytes());
+        container::write_box(&mut grids, kind, &contents)?;
+    }
+    container::write_box(output, container::boxes::RESOLUTION, &grids)
 }
 
 /// The channels that a colour describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Channels {
+    /// How many there are: none of an unspecified colour.
     count: usize,
     /// Whether they are red, green and blue in that order.
     rgb: bool,
@@ -562,6 +682,19 @@ impl Channels {
                     });
                 }
                 icc_admission::any(profile)
+            }
+            FileColor::Unspecified => {
+                if format != FileFormat::Jph {
+                    // I.5.3 (PDF page 168).
+                    return Err(J2kError::InvalidParameter {
+                        parameter: "color",
+                        message: "a JP2 file must have a colour specification (ISO/IEC 15444-1 I.5.3), and only a JPH file may go without",
+                    });
+                }
+                Ok(Self {
+                    count: 0,
+                    rgb: false,
+                })
             }
         }
     }

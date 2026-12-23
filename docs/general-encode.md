@@ -545,8 +545,12 @@ an error in the caller's description, and would not round trip.
 All parameters, plane sizes and counts are checked before any working storage
 is reserved, apart from the packet list of one tile at a time when tiles divide
 into tile-parts. The counted limits are the codestream's or the decoder's own,
-so whatever the encoder writes the decoder admits, at least region by region: a
-whole-image decode has its own [sample limits](general-part1-decode.md#limits).
+so the decoder admits what the encoder writes, at least region by region, with
+one exception. The decoder also bounds the packet state of a tile in bytes,
+which the encoder does not check: it can write a tile of very many small
+precincts that the decoder refuses, for a region too. A whole-image decode has
+its own sample limits. The decode document gives [both
+bounds](general-part1-decode.md#limits).
 
 A thread codes and writes tiles one at a time, in storage that each uses again.
 For each sample of the tile-component being coded, or of three together under

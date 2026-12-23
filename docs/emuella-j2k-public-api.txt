@@ -257,6 +257,70 @@ impl core::marker::Sync for emuella_j2k::EntropyCoder
 impl core::marker::Unpin for emuella_j2k::EntropyCoder
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::EntropyCoder
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::EntropyCoder
+#[non_exhaustive] pub enum emuella_j2k::FileChannelAssociation
+emuella_j2k::FileChannelAssociation::Image
+emuella_j2k::FileChannelAssociation::Color
+pub emuella_j2k::FileChannelAssociation::Color::0: u16
+emuella_j2k::FileChannelAssociation::None
+impl core::clone::Clone for emuella_j2k::FileChannelAssociation
+impl core::cmp::Eq for emuella_j2k::FileChannelAssociation
+impl core::cmp::PartialEq for emuella_j2k::FileChannelAssociation
+impl core::fmt::Debug for emuella_j2k::FileChannelAssociation
+impl core::marker::Copy for emuella_j2k::FileChannelAssociation
+impl core::marker::Send for emuella_j2k::FileChannelAssociation
+impl core::marker::Sync for emuella_j2k::FileChannelAssociation
+impl core::marker::Unpin for emuella_j2k::FileChannelAssociation
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileChannelAssociation
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileChannelAssociation
+#[non_exhaustive] pub struct emuella_j2k::FileChannelDefinition
+pub emuella_j2k::FileChannelDefinition::channel: u16
+pub emuella_j2k::FileChannelDefinition::kind: emuella_j2k::FileChannelKind
+pub emuella_j2k::FileChannelDefinition::association: emuella_j2k::FileChannelAssociation
+impl core::clone::Clone for emuella_j2k::FileChannelDefinition
+impl core::cmp::Eq for emuella_j2k::FileChannelDefinition
+impl core::cmp::PartialEq for emuella_j2k::FileChannelDefinition
+impl core::fmt::Debug for emuella_j2k::FileChannelDefinition
+impl core::marker::Copy for emuella_j2k::FileChannelDefinition
+impl core::marker::Send for emuella_j2k::FileChannelDefinition
+impl core::marker::Sync for emuella_j2k::FileChannelDefinition
+impl core::marker::Unpin for emuella_j2k::FileChannelDefinition
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileChannelDefinition
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileChannelDefinition
+pub const fn emuella_j2k::FileChannelDefinition::color(channel: u16, color: u16) -> Self
+pub const fn emuella_j2k::FileChannelDefinition::new(channel: u16, kind: emuella_j2k::FileChannelKind, association: emuella_j2k::FileChannelAssociation) -> Self
+pub const fn emuella_j2k::FileChannelDefinition::opacity(channel: u16) -> Self
+#[non_exhaustive] pub enum emuella_j2k::FileChannelKind
+emuella_j2k::FileChannelKind::Color
+emuella_j2k::FileChannelKind::Opacity
+emuella_j2k::FileChannelKind::PremultipliedOpacity
+emuella_j2k::FileChannelKind::ApplicationDefined
+emuella_j2k::FileChannelKind::Unspecified
+impl core::clone::Clone for emuella_j2k::FileChannelKind
+impl core::cmp::Eq for emuella_j2k::FileChannelKind
+impl core::cmp::PartialEq for emuella_j2k::FileChannelKind
+impl core::fmt::Debug for emuella_j2k::FileChannelKind
+impl core::marker::Copy for emuella_j2k::FileChannelKind
+impl core::marker::Send for emuella_j2k::FileChannelKind
+impl core::marker::Sync for emuella_j2k::FileChannelKind
+impl core::marker::Unpin for emuella_j2k::FileChannelKind
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileChannelKind
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileChannelKind
+#[non_exhaustive] pub enum emuella_j2k::FileChannelSource
+emuella_j2k::FileChannelSource::Component
+pub emuella_j2k::FileChannelSource::Component::0: u16
+emuella_j2k::FileChannelSource::Palette
+pub emuella_j2k::FileChannelSource::Palette::component: u16
+pub emuella_j2k::FileChannelSource::Palette::column: u8
+impl core::clone::Clone for emuella_j2k::FileChannelSource
+impl core::cmp::Eq for emuella_j2k::FileChannelSource
+impl core::cmp::PartialEq for emuella_j2k::FileChannelSource
+impl core::fmt::Debug for emuella_j2k::FileChannelSource
+impl core::marker::Copy for emuella_j2k::FileChannelSource
+impl core::marker::Send for emuella_j2k::FileChannelSource
+impl core::marker::Sync for emuella_j2k::FileChannelSource
+impl core::marker::Unpin for emuella_j2k::FileChannelSource
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileChannelSource
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileChannelSource
 #[non_exhaustive] pub enum emuella_j2k::FileColor<'a>
 emuella_j2k::FileColor::Grayscale
 emuella_j2k::FileColor::Srgb
@@ -265,6 +329,7 @@ emuella_j2k::FileColor::RestrictedIccProfile
 pub emuella_j2k::FileColor::RestrictedIccProfile::0: &'a [u8]
 emuella_j2k::FileColor::AnyIccProfile
 pub emuella_j2k::FileColor::AnyIccProfile::0: &'a [u8]
+emuella_j2k::FileColor::Unspecified
 impl<'a> core::clone::Clone for emuella_j2k::FileColor<'a>
 impl<'a> core::cmp::Eq for emuella_j2k::FileColor<'a>
 impl<'a> core::cmp::PartialEq for emuella_j2k::FileColor<'a>
@@ -303,10 +368,28 @@ impl<'a> core::marker::Unpin for emuella_j2k::FileImageHeader<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileImageHeader<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileImageHeader<'a>
 impl<'a> pub const fn emuella_j2k::FileImageHeader<'a>::new(width: u32, height: u32, components: &'a [emuella_j2k::SampleFormat]) -> Self
+#[non_exhaustive] pub struct emuella_j2k::FilePalette<'a>
+pub emuella_j2k::FilePalette::columns: &'a [emuella_j2k::SampleFormat]
+pub emuella_j2k::FilePalette::values: &'a [i64]
+pub emuella_j2k::FilePalette::mapping: &'a [emuella_j2k::FileChannelSource]
+impl<'a> core::clone::Clone for emuella_j2k::FilePalette<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::FilePalette<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::FilePalette<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::FilePalette<'a>
+impl<'a> core::marker::Copy for emuella_j2k::FilePalette<'a>
+impl<'a> core::marker::Send for emuella_j2k::FilePalette<'a>
+impl<'a> core::marker::Sync for emuella_j2k::FilePalette<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::FilePalette<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FilePalette<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::FilePalette<'a>
+impl<'a> pub const fn emuella_j2k::FilePalette<'a>::new(columns: &'a [emuella_j2k::SampleFormat], values: &'a [i64], mapping: &'a [emuella_j2k::FileChannelSource]) -> Self
 #[non_exhaustive] pub struct emuella_j2k::FileWriteOptions<'a>
 pub emuella_j2k::FileWriteOptions::format: emuella_j2k::FileFormat
 pub emuella_j2k::FileWriteOptions::color: emuella_j2k::FileColor<'a>
 pub emuella_j2k::FileWriteOptions::header: core::option::Option<emuella_j2k::FileImageHeader<'a>>
+pub emuella_j2k::FileWriteOptions::palette: core::option::Option<emuella_j2k::FilePalette<'a>>
+pub emuella_j2k::FileWriteOptions::channels: &'a [emuella_j2k::FileChannelDefinition]
+pub emuella_j2k::FileWriteOptions::resolution: core::option::Option<emuella_j2k::ResolutionInfo>
 impl<'a> core::clone::Clone for emuella_j2k::FileWriteOptions<'a>
 impl<'a> core::cmp::Eq for emuella_j2k::FileWriteOptions<'a>
 impl<'a> core::cmp::PartialEq for emuella_j2k::FileWriteOptions<'a>
@@ -318,7 +401,10 @@ impl<'a> core::marker::Unpin for emuella_j2k::FileWriteOptions<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileWriteOptions<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileWriteOptions<'a>
 impl<'a> pub const fn emuella_j2k::FileWriteOptions<'a>::new(format: emuella_j2k::FileFormat, color: emuella_j2k::FileColor<'a>) -> Self
+impl<'a> pub const fn emuella_j2k::FileWriteOptions<'a>::with_channels(self, channels: &'a [emuella_j2k::FileChannelDefinition]) -> Self
 impl<'a> pub const fn emuella_j2k::FileWriteOptions<'a>::with_header(self, header: emuella_j2k::FileImageHeader<'a>) -> Self
+impl<'a> pub const fn emuella_j2k::FileWriteOptions<'a>::with_palette(self, palette: emuella_j2k::FilePalette<'a>) -> Self
+impl<'a> pub const fn emuella_j2k::FileWriteOptions<'a>::with_resolution(self, resolution: emuella_j2k::ResolutionInfo) -> Self
 #[non_exhaustive] pub enum emuella_j2k::GeneralEncodeBlockCoder
 emuella_j2k::GeneralEncodeBlockCoder::Classic
 emuella_j2k::GeneralEncodeBlockCoder::HighThroughput
@@ -664,6 +750,7 @@ impl core::marker::Sync for emuella_j2k::GridResolution
 impl core::marker::Unpin for emuella_j2k::GridResolution
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GridResolution
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GridResolution
+pub const fn emuella_j2k::GridResolution::new(vertical: (u16, u16, i8), horizontal: (u16, u16, i8)) -> Self
 pub struct emuella_j2k::Htj2kDecodeWorkspace
 emuella_j2k::Htj2kDecodeWorkspace: private fields
 impl core::default::Default for emuella_j2k::Htj2kDecodeWorkspace
@@ -1262,6 +1349,7 @@ impl core::marker::Sync for emuella_j2k::ResolutionInfo
 impl core::marker::Unpin for emuella_j2k::ResolutionInfo
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::ResolutionInfo
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ResolutionInfo
+pub const fn emuella_j2k::ResolutionInfo::new(capture: core::option::Option<emuella_j2k::GridResolution>, default_display: core::option::Option<emuella_j2k::GridResolution>) -> Self
 pub enum emuella_j2k::ResolutionLevel
 emuella_j2k::ResolutionLevel::Full
 emuella_j2k::ResolutionLevel::Reduced
