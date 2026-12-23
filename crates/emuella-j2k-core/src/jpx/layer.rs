@@ -29,8 +29,7 @@ const RUN: usize = 4096;
 /// - [`ColorModel::Grayscale`] for grey and bi-level layers, with white as the
 ///   greatest value, and [`ColorModel::Rgb`] for the others in sRGB. sYCC,
 ///   CIELab of illuminant D50 and ICC colours are converted to sRGB.
-/// - [`ColorModel::Cmyk`] for enumerated CMYK, whose samples are given as they
-///   are.
+/// - [`ColorModel::Cmyk`] for enumerated CMYK, which is not converted.
 /// - [`ColorModel::Rgba`] or [`ColorModel::RgbaPremultiplied`] when the layer
 ///   has an opacity channel, or a chroma key: then the last plane is 0 where a
 ///   pixel has the key's colour, and the greatest value elsewhere. Grey is
@@ -44,8 +43,8 @@ const RUN: usize = 4096;
 /// Of `options`, the mode must be [`DecodeMode::Rendered`] with every
 /// component and quality layer. [`DecodeOptions::any_icc_profile`] opts in to
 /// ICC profiles of any kind, as it does for JP2 files. A layer that has several
-/// colour specifications is rendered by the one of highest precedence that can
-/// be. [`DecodeLimits::max_output_samples`] bounds the samples of the layer, and
+/// colour specifications is rendered by the one of highest precedence that its
+/// channels can be rendered by. [`DecodeLimits::max_output_samples`] bounds the samples of the layer, and
 /// those of all the codestream components that it uses.
 ///
 /// ```
@@ -133,10 +132,13 @@ pub fn decode_jpx_layer(
     }
 
     let channels = layer_channels(file, &members)?;
-    let colour = Colour::choose(file.color_specifications(layer), options)?;
-    let mut used = Used::default();
-    let meaning = channels::meaning(file, layer, &channels, colour.channels(), &mut used)?;
-    let rendering = Rendering::new(colour, meaning)?;
+    let specifications = file.color_specifications(layer);
+    let (used, rendering) = colour::choose(specifications, |specification| {
+        let colour = Colour::new(&specification.method, options)?;
+        let mut used = Used::default();
+        let meaning = channels::meaning(file, layer, &channels, colour.channels(), &mut used)?;
+        Ok((used, Rendering::new(colour, meaning)?))
+    })?;
     if options.target_layout == ComponentLayout::Interleaved
         && rendering
             .formats
@@ -204,17 +206,19 @@ struct Placement {
 
 impl Placement {
     /// Points of the layer's grid that the image area reaches, grown out. Each
-    /// of its own points covers one step, as a component sample does (Part 1,
-    /// B.2).
+    /// of its own points covers the step up to the next.
     fn extent(&self) -> u64 {
         (self.offset + self.step * u64::from(self.size)).div_ceil(self.grid)
     }
 
     /// The point of the image area that point `point` of the layer shows: the
-    /// one at or before it, which is held up to the next one.
+    /// nearest one, and the earlier of two that are as near.
     fn shown(&self, point: u32) -> u32 {
-        let within = (u64::from(point) * self.grid).saturating_sub(self.offset) / self.step;
-        u32::try_from(within).unwrap_or(u32::MAX).min(self.size - 1)
+        let distance = (u64::from(point) * self.grid).saturating_sub(self.offset);
+        let nearest = (2 * distance + self.step - 1) / (2 * self.step);
+        u32::try_from(nearest)
+            .unwrap_or(u32::MAX)
+            .min(self.size - 1)
     }
 }
 

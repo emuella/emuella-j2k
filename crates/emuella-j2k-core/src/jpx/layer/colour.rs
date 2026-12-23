@@ -7,6 +7,29 @@ use crate::*;
 use alloc::format;
 use emuella_j2k_icc::{PcsColour, Transform};
 
+/// What `render` gives for the specification of highest precedence among those
+/// that it does not refuse as unsupported, the first of them when several have
+/// it (M.11.7.2, page 194). The refusal is that of the first choice.
+pub(super) fn choose<'a, T>(
+    specifications: &'a [JpxColorSpecification<'_>],
+    render: impl Fn(&'a JpxColorSpecification<'_>) -> Result<T>,
+) -> Result<T> {
+    let mut ordered = specifications.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|one| core::cmp::Reverse(one.precedence));
+    let mut refusal = None;
+    for specification in ordered {
+        match render(specification) {
+            Err(J2kError::Unsupported { feature, detail }) => {
+                refusal.get_or_insert(J2kError::Unsupported { feature, detail });
+            }
+            other => return other,
+        }
+    }
+    Err(refusal.unwrap_or_else(|| {
+        refused("the layer has no colour specification of a method that the standard lists")
+    }))
+}
+
 /// A colourspace that a layer is rendered from.
 pub(super) enum Colour<'a> {
     Greyscale,
@@ -28,30 +51,8 @@ pub(super) struct Lab([(f64, f64); 3]);
 const D50: u32 = 0x0044_3530;
 
 impl<'a> Colour<'a> {
-    /// The colours of the specification of highest precedence among those that
-    /// are rendered, the first of them when several have it (M.11.7.2, page
-    /// 194).
-    pub(super) fn choose(
-        specifications: &'a [JpxColorSpecification<'_>],
-        options: &DecodeOptions,
-    ) -> Result<Self> {
-        let mut ordered = specifications.iter().collect::<Vec<_>>();
-        ordered.sort_by_key(|one| core::cmp::Reverse(one.precedence));
-        let mut refusal = None;
-        for specification in ordered {
-            match Self::new(&specification.method, options) {
-                Err(J2kError::Unsupported { feature, detail }) => {
-                    refusal.get_or_insert(J2kError::Unsupported { feature, detail });
-                }
-                other => return other,
-            }
-        }
-        Err(refusal.unwrap_or_else(|| {
-            refused("the layer has no colour specification of a method that the standard lists")
-        }))
-    }
-
-    fn new(method: &'a JpxColorMethod<'_>, options: &DecodeOptions) -> Result<Self> {
+    /// The colourspace that a colour specification states.
+    pub(super) fn new(method: &'a JpxColorMethod<'_>, options: &DecodeOptions) -> Result<Self> {
         let any_icc = options.any_icc_profile.map(|intent| icc::Request {
             intent,
             black_point_compensation: options.icc_black_point_compensation,
@@ -106,7 +107,6 @@ impl<'a> Colour<'a> {
         self,
         colours: &[Number],
     ) -> Result<(Conversion<'a>, Option<SampleFormat>)> {
-        let signed_integer = |number: &Number| number.is_integer() && number.signed();
         let precision = colours.iter().map(Number::precision).fold(1, u8::max);
         let conversion = match self {
             Self::BiLevel(_)
@@ -119,9 +119,9 @@ impl<'a> Colour<'a> {
                 ));
             }
             Self::BiLevel(true) => Conversion::Inverted,
-            Self::Cmyk if colours.iter().any(signed_integer) => {
+            Self::Cmyk if colours.iter().any(Number::signed) => {
                 return Err(refused(
-                    "ink coverages of enumerated CMYK in signed channels have no stated meaning",
+                    "enumerated CMYK has no stated value for a signed sample of 0",
                 ));
             }
             Self::Greyscale | Self::SRgb | Self::BiLevel(false) | Self::Cmyk => {
@@ -135,7 +135,7 @@ impl<'a> Colour<'a> {
                 let format = channel_format(precision.max(8), false)?;
                 return Ok((Conversion::Lab(lab), Some(format)));
             }
-            Self::RestrictedIcc(_) | Self::AnyIcc(_) if colours.iter().any(signed_integer) => {
+            Self::RestrictedIcc(_) | Self::AnyIcc(_) if colours.iter().any(Number::signed) => {
                 return Err(refused(
                     "the ICC maps unsigned channel values only, so a signed one has no colour",
                 ));

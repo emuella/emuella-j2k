@@ -223,6 +223,7 @@ impl Number {
         let raw = rows[self.slot][at];
         let value = match self.kind {
             Kind::Integer => return Ok(raw as f64),
+            Kind::Mantissa(_) if raw == 0 => 0.0,
             Kind::Mantissa(exponent) => {
                 raw as f64 * power_of_two(rows[exponent][at].saturating_sub(136))
             }

@@ -94,19 +94,19 @@ implemented.
 - **Registration.** The `creg` box places the reference grid of each codestream
   on the grid of the layer (M.11.7.7, pages 204 to 206), in fractional points.
   The size of the layer is the area that all its codestreams cover, grown out to
-  whole points. Each point of the layer shows the point of a codestream's grid
-  that is at it or the nearest before it, and there the component's sample. The
-  text gives the geometry and no filter, so this holding of samples is a choice
-  of this decoder.
+  whole points. Each point of the layer shows the nearest point of a codestream's
+  grid, or the earlier of two that are as near, and the sample that a component
+  has or holds there. The text gives the geometry and no filter, so taking the
+  nearest point is a choice of this decoder.
 - **Numbers.** Samples are signed or unsigned integers, or what the `pxfm` box
   says: fixed-point numbers, floating-point numbers of any division into
   exponent and mantissa, or a mantissa in one channel with an exponent in another
   (M.11.7.8, pages 206 and 207). The nominal maximum of each (Table M.24bis, page
   195) is the full intensity of its colour.
 - **Colour.** The table below. Of the colour specifications that apply to the
-  layer, the one of highest precedence that can be rendered is used, and the
-  first of these when several have it. When none can be, the refusal is that of
-  the first choice.
+  layer, the one of highest precedence that can be rendered with the layer's
+  channels and opacity is used, and the first of these when several have it. When
+  none can be, the refusal is that of the first choice.
 - **Opacity.** One channel for the whole image, or one shared by every colour,
   straight or premultiplied, from a `cdef` or `opct` box. A chroma key becomes an
   opacity plane of 0 and the greatest value.
@@ -116,7 +116,7 @@ implemented.
 | Greyscale (17), sRGB (16) | `Grayscale` or `Rgb`, with the samples as they are |
 | Bi-level (0 and 15) | `Grayscale` of one bit, with white as 1 |
 | sYCC (18) | `Rgb`, as [JP2 files](jp2-presentation.md) are. Signed chroma samples are about 0 |
-| CMYK (12) | `Cmyk`: a label for the samples as they are, with no conversion |
+| CMYK (12) | `Cmyk`: a label for the ink coverages of the file, with no conversion to RGB |
 | CIELab (14) with its parameters, for illuminant D50 | `Rgb`, by Equation M-18 (page 199), then as [ICC colour of D50](jp2-presentation.md#any-icc-profile) is converted to sRGB |
 | A restricted ICC profile | `Grayscale` or `Rgb`, as in JP2 files |
 | Any other ICC profile, when `DecodeOptions::any_icc_profile` is set | `Rgb`, as in JP2 files |
@@ -181,8 +181,9 @@ No sample depends on the readings above. The samples of a layer depend on these:
 
 | Text | Doubt | Reading and evidence |
 |---|---|---|
-| M.11.7.7, page 205 | The area that a codestream covers can end at its last grid point, or one step beyond it | One step beyond. Part 1 gives a component sample the whole step up to the next (B.2, page 80). With the other reading, a codestream scaled by two and laid on one that is not would lose the layer's last column |
-| M.11.7.7, page 205 | The offset is to the first point of a reference grid. The image area of a codestream need not begin there, and the text does not say that it moves the area | A layer with a `creg` box and such a codestream is refused. Without the box, the layer is the image area |
+| M.11.7.7, page 205 | The area that a codestream covers can end at its last grid point, or half a step or one step beyond it | One step beyond. Codestreams without offsets whose sizes match by their scales, such as one of half the size at twice the distance, then cover the same area. With the first reading a scale of two would cost the layer its last column, and with the second a scale of four would |
+| M.11.7.7, page 205 | The offset is to the centre of the first point of a reference grid. The point can be a place from which its sample is held to the next, or one about which its sample lies | About it, as a centre is. The nearest point is therefore shown, so that a codestream of half the size with an offset of half a point lies evenly over the other. For one of half the size without an offset, both readings show the same |
+| M.11.7.7, page 205 | The image area of a codestream need not begin there, and the text does not say that it moves the area | A layer with a `creg` box and such a codestream is refused. Without the box, the layer is the image area |
 | M.11.7.7, page 205 | Distances of 0 between grid points can be written | They are errors, since they give no scale |
 | M.11.7.8, page 206 | The channels of a `pxfm` box are numbered in one codestream, but the box is in the header of a layer | They are numbered in the layer, as those of a `cdef` box are. For one codestream the two are the same |
 | M.11.7.8, page 206 | The box is to have as many entries as there are channel definitions or components | An entry must be there for each channel that is used, and only one. The count itself is not compared |
@@ -220,7 +221,7 @@ These are `J2kError::Unsupported`:
 | CMY (11) | No conversion to another colourspace is stated, and there is no label for it |
 | CIELab without parameters, or for another illuminant than D50 | No default illuminant is stated here, and the white points of the others are not |
 | The vendor and parameterised methods | The first has no meaning that the file states. The second uses Rec. ITU-T H.273, and is not implemented |
-| A signed integer channel of CMYK or for an ICC profile | It has no stated meaning (page 193) |
+| A signed channel of CMYK or for an ICC profile | The value of 0 is not stated for the first, and the ICC does not define the second (page 193) |
 | CMYK with an opacity | There is no colour model for the two together |
 | Premultiplied opacity with colour that is converted, or with bi-level samples where 0 is white | The conversion is not of the premultiplied values |
 | Opacity that differs between colours, several channels of one colour, or a colour of the whole image | How to combine them is not stated for a rendered image |

@@ -6153,8 +6153,8 @@ pub enum ColorModel {
     /// Luma and chroma interpretation; rendered projection is profile-bounded.
     YCbCr,
     /// Cyan, magenta, yellow and black ink coverages, from none at 0 to full at
-    /// the greatest sample value. The samples are those of the file: no
-    /// conversion to RGB is applied. [`decode_jpx_layer`] gives it.
+    /// the greatest sample value. They are those of the file, and are not
+    /// converted to RGB. [`decode_jpx_layer`] gives it.
     Cmyk,
     /// No inferred colour interpretation. For native eight-component lossless
     /// encoding, positions are independent unsigned U16 bands; decode with

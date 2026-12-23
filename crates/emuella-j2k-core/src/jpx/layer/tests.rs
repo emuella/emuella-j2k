@@ -242,7 +242,7 @@ fn invalid_by<T: core::fmt::Debug>(result: Result<T>, expected: &str) {
 /// M.11.7.7: the area of a codestream runs from its offset for a step a point,
 /// and a point of the layer shows the codestream's point at or before it.
 #[test]
-fn an_axis_covers_whole_points_and_holds_each_of_its_own() {
+fn an_axis_covers_whole_points_that_show_the_nearest_of_its_own() {
     let shown = |size, grid, step, offset| {
         let place = Placement {
             size,
@@ -256,10 +256,12 @@ fn an_axis_covers_whole_points_and_holds_each_of_its_own() {
     assert_eq!(shown(3, 1, 1, 0), [0, 1, 2]);
     // Twice, one and a half times and two thirds of the points.
     assert_eq!(shown(2, 5, 10, 0), [0, 0, 1, 1]);
-    assert_eq!(shown(2, 2, 3, 0), [0, 0, 1]);
+    assert_eq!(shown(2, 2, 3, 0), [0, 1, 1]);
     assert_eq!(shown(3, 3, 2, 0), [0, 1]);
     // From 2 to 14, in points 3 apart. The one before the area shows its edge.
-    assert_eq!(shown(3, 3, 4, 2), [0, 0, 1, 1, 2]);
+    assert_eq!(shown(3, 3, 4, 2), [0, 0, 1, 2, 2]);
+    // Half the points, each between two of the layer.
+    assert_eq!(shown(4, 2, 4, 1), [0, 0, 1, 1, 2, 2, 3, 3, 3]);
     // From 5 to 7, which ends within the first point.
     assert_eq!(shown(1, 9, 2, 5), [0]);
 }
@@ -282,7 +284,7 @@ fn codestreams_of_a_layer_are_scaled_shifted_and_cut_to_what_they_share() {
         &[registration((3, 3), &place), boxed(b"opct", &[0])],
     );
     let g: &[i64] = &[10, 11, 12, 13, 14, 20, 21, 22, 23, 24];
-    let a: &[i64] = &[1, 1, 2, 2, 3, 4, 4, 5, 5, 6];
+    let a: &[i64] = &[1, 1, 2, 3, 3, 4, 4, 5, 6, 6];
     let image = shows(&file, ColorModel::Rgba, (5, 2), &[g, g, g, a]);
     assert_eq!(precisions(&image), [8, 8, 8, 4]);
 }
@@ -700,6 +702,17 @@ fn a_mantissa_has_the_exponent_of_its_colour_or_of_the_image() {
         &[0, 16384],
     );
 
+    // A mantissa of 0 is 0 whatever its exponent.
+    grey_shows(
+        &[plane(8, &[0, 1]), plane(12, &[2000, 135])],
+        &[
+            definitions(&[[0, 0, 1], [1, 0, 1]]),
+            formats(&[[0, 0x1000], [1, 0x2000]]),
+        ],
+        16,
+        &[0, 32768],
+    );
+
     // Opacity has one too, and two exponents that match have no one meaning.
     let planes = [plane(4, &[8, 3]), plane(4, &[5, 6]), plane(8, &[133, 134])];
     let of = |entries: &[[u16; 3]], kinds: [u16; 3]| {
@@ -896,7 +909,13 @@ fn enumerated_cmyk_is_a_label() {
         "opacity with enumerated CMYK",
     );
     let below = [signed(8, &[1, 2]); 4];
-    unsupported_by(render(&coloured(space(12), &below, &[])), "signed channels");
+    let fixed = formats(&[0, 1, 2, 3].map(|channel| [channel, 0x3007]));
+    for kinds in [vec![], vec![fixed]] {
+        unsupported_by(
+            render(&coloured(space(12), &below, &kinds)),
+            "a signed sample of 0",
+        );
+    }
     invalid_by(
         render(&coloured(space(12), &inks[..3], &[])),
         "no channel for a colour",
@@ -1061,6 +1080,21 @@ fn the_colour_specification_of_highest_precedence_that_is_rendered_is_used() {
         render(&file(&[icc(0), enumerated(12, 1)])),
         "no channel for a colour",
     );
+    // So is whether they can be rendered by it.
+    let signs = Stream::new((2, 1), &[signed(8, &[0, 127]); 3]);
+    let boxes = colours(&[icc(1), enumerated(16, 0)]);
+    let file = several(&[5], &[(&signs, vec![])], core::slice::from_ref(&boxes));
+    shows(&file, ColorModel::Rgb, (2, 1), &[&[0, 255][..]; 3]);
+    let four = [10, 20, 30, 40].map(|value| [value]);
+    let four = four.each_ref().map(|value| plane(8, value));
+    let four = Stream::new((1, 1), &four);
+    let premultiplied = boxed(b"opct", &[1]);
+    let file = several(&[5], &[(&four, vec![])], &[boxes, premultiplied]);
+    let expected: [&[i64]; 4] = [&[10], &[20], &[30], &[40]];
+    shows(&file, ColorModel::RgbaPremultiplied, (1, 1), &expected);
+    let none = colours(&[icc(1), enumerated(11, 2), vendor(0)]);
+    let file = several(&[5], &[(&signs, vec![])], &[none]);
+    unsupported_by(render(&file), "space 11");
     // Without a box in the layer's header, that of the JP2 Header box is meant.
     let file = several(&[5], &[(&stream, vec![])], &[definitions(&[[1, 0, 1]])]);
     shows(&file, ColorModel::Grayscale, (1, 1), &[&[20]]);
