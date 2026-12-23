@@ -40,7 +40,7 @@ fn samples(width: usize, height: usize, seed: u32) -> Vec<u8> {
 /// An image of three components, and options and markers that differ from turn
 /// to turn: 64 turns have every style, and 60 every progression with every
 /// place of headers, of tile-parts and of markers.
-fn with_turn(
+pub(crate) fn with_turn(
     turn: usize,
     each: impl FnOnce(&GeneralEncodeImage<'_>, &GeneralEncodeOptions, GeneralEncodeMarkers<'_>),
 ) {
@@ -99,7 +99,7 @@ fn with_turn(
 }
 
 /// Do something with an encoder and what it needs, on one thread.
-fn with_encoder<T>(
+pub(crate) fn with_encoder<T>(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
     markers: &GeneralEncodeMarkers<'_>,

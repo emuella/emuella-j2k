@@ -16035,8 +16035,7 @@ pub enum J2kError {
     /// reported before decode work or output allocation begins, or of
     /// [`GeneralEncodeControl`] or [`FileMetadataLimits`]. The general encoder
     /// also reports the counts above its own bounds, such as those of tiles,
-    /// in this way, and a target size of [`GeneralEncodeLayers`] that the
-    /// headers alone exceed.
+    /// in this way.
     LimitExceeded {
         /// Name of the exceeded field, or of what the encoder counts.
         limit: &'static str,
@@ -16055,6 +16054,28 @@ pub enum J2kError {
         x: u32,
         /// Row of the sample in the component's own plane.
         y: u32,
+    },
+    /// The headers of a general encode's first quality layers alone exceed the
+    /// target size that [`GeneralEncodeLayers`] gives the last of them.
+    LayerTargetTooSmall {
+        /// Index of the layer.
+        layer: u16,
+        /// The bytes that the headers need.
+        needed: u64,
+        /// The bytes of the target.
+        target: u64,
+    },
+    /// Every coding pass together does not give a general encode the peak
+    /// signal-to-noise ratio that [`GeneralEncodeLayers`] asks of a layer.
+    LayerTargetTooHigh {
+        /// Index of the layer.
+        layer: u16,
+        /// The ratio of every pass, in thousandths of a decibel. It is the
+        /// encoder's estimate, not a measurement of a decoded image, which can
+        /// be far better where a quantiser step is finer than a sample.
+        reached: u32,
+        /// The target, in thousandths of a decibel.
+        target: u32,
     },
     /// An internal consistency check failed; report a reproducible case.
     InternalInvariant {
@@ -16107,6 +16128,22 @@ impl fmt::Display for J2kError {
             Self::SampleOutOfRange { component, x, y } => write!(
                 f,
                 "sample at column {x}, row {y} of component {component} is outside its precision"
+            ),
+            Self::LayerTargetTooSmall {
+                layer,
+                needed,
+                target,
+            } => write!(
+                f,
+                "quality layer {layer} needs {needed} bytes for headers alone, more than its target of {target}"
+            ),
+            Self::LayerTargetTooHigh {
+                layer,
+                reached,
+                target,
+            } => write!(
+                f,
+                "quality layer {layer} reaches {reached} thousandths of a decibel with every coding pass, less than its target of {target}"
             ),
             Self::InternalInvariant { message } => {
                 write!(f, "internal invariant failed: {message}")

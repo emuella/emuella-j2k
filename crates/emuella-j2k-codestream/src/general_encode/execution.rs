@@ -43,7 +43,7 @@ pub struct GeneralEncodeControl<'a> {
     /// The coded data of a tile, whose size depends on the samples, is
     /// counted as its storage grows, and so is the old storage of the
     /// codestream while a larger one takes its place. Quality layers of a
-    /// target size need the coded data of every tile at once.
+    /// target size or quality need the coded data of every tile at once.
     pub max_working_bytes: u64,
     /// The most bytes of codestream to return. Its storage never grows past
     /// that either.
@@ -51,8 +51,8 @@ pub struct GeneralEncodeControl<'a> {
     /// A flag that stops the encode with [`GeneralEncodeError::Cancelled`]
     /// soon after any thread sets it. It is read before each code-block, each
     /// level of a wavelet transform and each tile, and for each precinct
-    /// whenever packets are planned or the search for quality layers measures
-    /// them.
+    /// whenever packets are planned or the search for layers of a target size
+    /// measures them.
     pub stop: Option<&'a AtomicBool>,
 }
 

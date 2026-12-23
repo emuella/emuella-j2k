@@ -123,6 +123,8 @@ fn run() -> Result<u64, J2kError> {
     let sized = none.with_quality_layers(GeneralEncodeLayers::Bytes(&sizes));
     let most: Vec<u32> = vec![1000, 4000, u32::MAX];
     let rated = pointers.with_quality_layers(GeneralEncodeLayers::MillibitsPerSample(&most));
+    let qualities: Vec<u32> = (1..=60).map(|layer| 800 * layer).collect();
+    let good = none.with_quality_layers(GeneralEncodeLayers::PsnrMillidecibels(&qualities));
     let mut spare = u64::MAX;
     println!("case,side,components,bits,required,counted,held,spare");
     for (name, side, count, bits, quantization, options, markers) in [
@@ -211,6 +213,24 @@ fn run() -> Result<u64, J2kError> {
             derived,
             colour.with_tile_size(48, 80),
             rated,
+        ),
+        (
+            "layers of target qualities",
+            256,
+            1,
+            16,
+            reversible,
+            base,
+            good,
+        ),
+        (
+            "target qualities and tiles",
+            256,
+            3,
+            16,
+            derived,
+            colour.with_tile_size(48, 80),
+            good,
         ),
         ("high-throughput", 384, 1, 16, reversible, refinement, none),
         ("both kinds", 384, 1, 16, reversible, mixed, none),
