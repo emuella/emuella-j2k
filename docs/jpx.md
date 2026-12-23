@@ -30,7 +30,7 @@ Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 | `cdef` | M.11.7.5, pages 202 and 203 | The kind and association of each channel | Whether the channels exist |
 | `opct` | M.11.7.6, pages 203 and 204 | The kind of opacity, and the key colour | Whether the key fits the channels |
 | `creg` | M.11.7.7, pages 204 to 206 | The codestreams of a layer, and where each lies on the layer's grid | |
-| `res `, `resc`, `resd` | Part 1 I.5.3.7 | As in a JP2 file | |
+| `res `, `resc`, `resd` | Part 1 I.5.3.7 | As in a JP2 file, but other boxes can be beside `resc` and `resd` | |
 | `pxfm` | M.11.7.8, pages 206 and 207 | What the bits of each channel stand for | Whether each channel is there once |
 | `comp` | M.11.10, pages 208 to 212 | At most one, at the top level. Only that it is there | Its contents |
 | `jclx` | M.11.21, pages 222 to 225 | Only the number of them. A `comp`, `jpch` and `jplh` box are before the first, and none after it | Its contents, and so the codestreams, headers and layers that it describes |
@@ -43,7 +43,8 @@ Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 | `mdat`, `free` | M.11.9 and M.11.20, pages 208 and 222 | Skipped. Fragments point into `mdat` | |
 
 Metadata is listed wherever it lies: at the top level, inside any superbox of
-the table, and inside associations and groups to a depth of 32.
+the table, and inside associations and groups to a depth of 32. The exceptions
+are `comp`, `jclx`, `drep` and `uinf` boxes, whose contents are not read.
 `JpxMetadataBox::place` and `parent` say where that is. A box in a `cgrp` or
 `res ` box is of the header that this is in.
 
@@ -84,8 +85,13 @@ Some files break a rule of Annex M in a way that leaves their structure clear.
 `read_jpx` describes such a file, and `JpxFile::departures` lists each rule that
 it breaks, once, with the position of the first box that does.
 `read_jpx_codestream` gives no codestream of such a file, and refuses it by the
-name of the rule. The entry points for whole files do not look for departures: a
-file that also claims JP2 or JPH is still read by them as one of those.
+name of the rule.
+
+The existing entry points for JP2 and JPH files do not look for departures. They
+still decode a file of brand `jpx ` that also lists `jp2 `, as the JP2 file that
+it says it is, when it breaks one of these rules. That stays, so that what they
+give for a file does not change. When such a file lists `jph `, they refuse it as
+before, since a JPH file has that brand itself.
 
 | `JpxRule` | Text | The rule |
 |---|---|---|
@@ -131,8 +137,9 @@ These are `J2kError::Unsupported`:
 No reference to another file, whether by path or by HTTP, is ever followed.
 
 `inspect`, `decode` and the other entry points refuse a file that lists only
-`jpx `, since it asks for its layers to be rendered. A file that also claims
-JP2 or JPH is read by them as before.
+`jpx `, since it asks for its layers to be rendered.
+[Departures](#departures) says what they do with a file of brand `jpx ` that also
+lists `jp2 ` or `jph `.
 
 Errors in the file are `J2kError::InvalidInput` or `J2kError::TruncatedInput`.
 They include headers that do not match the codestreams in number, a codestream

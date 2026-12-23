@@ -5,25 +5,25 @@
 use super::*;
 use alloc::vec;
 
-fn bx(kind: &[u8; 4], contents: &[&[u8]]) -> Vec<u8> {
+pub(super) fn bx(kind: &[u8; 4], contents: &[&[u8]]) -> Vec<u8> {
     let contents = contents.concat();
     let len = contents.len() as u32 + 8;
     [&len.to_be_bytes()[..], kind, &contents].concat()
 }
 
 /// A box with a version and flags of zero, or of a table of numbers.
-fn full(kind: &[u8; 4], numbers: &[u32]) -> Vec<u8> {
+pub(super) fn full(kind: &[u8; 4], numbers: &[u32]) -> Vec<u8> {
     bx(kind, &[&[0; 4], &words(numbers)])
 }
 
-fn words(values: &[u32]) -> Vec<u8> {
+pub(super) fn words(values: &[u32]) -> Vec<u8> {
     values
         .iter()
         .flat_map(|value| value.to_be_bytes())
         .collect()
 }
 
-fn halves(values: &[u16]) -> Vec<u8> {
+pub(super) fn halves(values: &[u16]) -> Vec<u8> {
     values
         .iter()
         .flat_map(|value| value.to_be_bytes())
@@ -198,16 +198,16 @@ fn contents<'a>(mut boxes: &'a [u8], kind: &[u8; 4]) -> &'a [u8] {
 /// Components of one 8-bit sample a byte, each with its distance down and
 /// across between samples.
 #[derive(Clone)]
-struct Picture {
-    width: u32,
-    height: u32,
-    planes: Vec<(u8, u8, Vec<u8>)>,
+pub(super) struct Picture {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) planes: Vec<(u8, u8, Vec<u8>)>,
 }
 
 impl Picture {
     /// Samples that differ from line to line, from column to column and from
     /// component to component, below `modulus`.
-    fn new(width: u32, height: u32, separations: &[(u8, u8)], modulus: u32) -> Self {
+    pub(super) fn new(width: u32, height: u32, separations: &[(u8, u8)], modulus: u32) -> Self {
         let planes = separations
             .iter()
             .zip(0..)
@@ -230,7 +230,7 @@ impl Picture {
 
     /// Every other line of each plane, from `first`, and the height that the
     /// field then has.
-    fn field(&self, first: usize) -> Self {
+    pub(super) fn field(&self, first: usize) -> Self {
         let planes = self.planes.iter().map(|(across, down, samples)| {
             let columns = self.width.div_ceil((*across).into()) as usize;
             let lines = samples.chunks_exact(columns).skip(first).step_by(2);
@@ -253,14 +253,14 @@ impl Picture {
         field
     }
 
-    fn encode(&self) -> Vec<u8> {
+    pub(super) fn encode(&self) -> Vec<u8> {
         self.encode_with(
             &GeneralEncodeOptions::default().with_decomposition_levels(1),
             0,
         )
     }
 
-    fn encode_with(&self, options: &GeneralEncodeOptions, top: u32) -> Vec<u8> {
+    pub(super) fn encode_with(&self, options: &GeneralEncodeOptions, top: u32) -> Vec<u8> {
         let components: Vec<_> = self
             .planes
             .iter()
@@ -275,7 +275,7 @@ impl Picture {
         encode_general(&image, options).unwrap()
     }
 
-    fn still(&self, options: &FileWriteOptions<'_>) -> Vec<u8> {
+    pub(super) fn still(&self, options: &FileWriteOptions<'_>) -> Vec<u8> {
         wrap_codestream(&self.encode(), options).unwrap()
     }
 
@@ -315,15 +315,15 @@ impl Picture {
 const COLOUR: u16 = 0x18;
 const ALPHA: u16 = 0x20;
 const GREYSCALE: u16 = 0x28;
-const ONE_GRID: [(u8, u8); 4] = [(1, 1); 4];
-const HALF_CHROMA: [(u8, u8); 3] = [(1, 1), (2, 2), (2, 2)];
+pub(super) const ONE_GRID: [(u8, u8); 4] = [(1, 1); 4];
+pub(super) const HALF_CHROMA: [(u8, u8); 3] = [(1, 1), (2, 2), (2, 2)];
 const ORDERS: [u8; 2] = [1, 6];
 
-fn jp2(color: FileColor<'_>) -> FileWriteOptions<'_> {
+pub(super) fn jp2(color: FileColor<'_>) -> FileWriteOptions<'_> {
     FileWriteOptions::new(FileFormat::Jp2, color)
 }
 
-fn components() -> DecodeOptions {
+pub(super) fn components() -> DecodeOptions {
     DecodeOptions::default().with_mode(DecodeMode::Components)
 }
 
@@ -336,7 +336,7 @@ fn region(x: u32, y: u32, width: u32, height: u32) -> Region {
     }
 }
 
-fn planes(image: &Image) -> &[Vec<u8>] {
+pub(super) fn planes(image: &Image) -> &[Vec<u8>] {
     let ImageData::Planes(planes) = &image.data else {
         panic!("not planar");
     };
@@ -362,7 +362,9 @@ fn assert_invalid<T: core::fmt::Debug>(result: Result<T>, says: &str) {
 
 /// The colours, palettes, channels and opacity of the JP2 writer, with the
 /// depth of each.
-fn with_each_presentation(mut check: impl FnMut(&str, u16, &Picture, &FileWriteOptions<'_>)) {
+pub(super) fn with_each_presentation(
+    mut check: impl FnMut(&str, u16, &Picture, &FileWriteOptions<'_>),
+) {
     let grey = Picture::new(21, 13, &ONE_GRID[..1], 256);
     let colour = Picture::new(21, 13, &ONE_GRID[..3], 256);
     let four = Picture::new(21, 13, &ONE_GRID, 256);
