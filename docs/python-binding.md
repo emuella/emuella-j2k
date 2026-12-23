@@ -20,8 +20,9 @@ lengths](part2-offsets-and-deadzones.md),
 [trellis coded quantisation](part2-trellis-quantisation.md),
 [arbitrary decomposition](part2-arbitrary-decomposition.md),
 [symmetric kernels](part2-symmetric-kernels.md),
-[precinct-dependent quantisation](part2-precinct-quantisation.md), and the
-[early bypass](part2-block-coder.md), or a JP2 or JPH
+[precinct-dependent quantisation](part2-precinct-quantisation.md), the
+[early bypass](part2-block-coder.md), and
+[visual masking](part2-visual-masking.md), or a JP2 or JPH
 file. It copies the data and inspects it once.
 Damaged or truncated input fails closed with a typed exception, usually
 `InvalidInputError`, there or at the first request that reaches the damage.

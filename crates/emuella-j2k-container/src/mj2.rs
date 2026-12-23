@@ -24,6 +24,7 @@ mod description;
 mod samples;
 #[cfg(test)]
 mod tests;
+mod timeline;
 
 pub use description::{
     AudioDescription, CleanAperture, FieldCoding, FieldOrder, FrameDescription, OriginalFieldOrder,
@@ -31,6 +32,7 @@ pub use description::{
 };
 use samples::SampleTables;
 pub use samples::{Codestream, Frame, Frames, Sample, Samples};
+pub use timeline::Presented;
 
 /// The brand and the video sample entry of Motion JPEG 2000 (Part 3, 5 and
 /// 6.1, pages 10 and 12).
@@ -140,6 +142,7 @@ pub struct Track<'a> {
     pub handler: FourCc,
     /// What the samples are.
     pub media: Media<'a>,
+    movie_timescale: u32,
     tables: Option<SampleTables<'a>>,
 }
 
@@ -410,7 +413,7 @@ fn read_movie<'a>(input: &'a [u8], file_type: FileTypeBox, movie: &BoxRecord) ->
     for record in Boxes::within(input, movie)? {
         let record = record?;
         if record.box_type == TRACK {
-            let track = read_track(input, &record)?;
+            let track = read_track(input, &record, timescale)?;
             if !ids.insert(track.id) {
                 return Err(at(&record, "two tracks have the same identifier"));
             }
@@ -443,7 +446,7 @@ fn read_movie<'a>(input: &'a [u8], file_type: FileTypeBox, movie: &BoxRecord) ->
     })
 }
 
-fn read_track<'a>(input: &'a [u8], track: &BoxRecord) -> Result<Track<'a>> {
+fn read_track<'a>(input: &'a [u8], track: &BoxRecord, movie_timescale: u32) -> Result<Track<'a>> {
     let [header, edits, media] = children(input, track, [TRACK_HEADER, EDITS, MEDIA])?;
     let header = required(header, track, TRACK_HEADER)?;
     let media = required(media, track, MEDIA)?;
@@ -521,6 +524,7 @@ fn read_track<'a>(input: &'a [u8], track: &BoxRecord) -> Result<Track<'a>> {
         language,
         handler,
         media,
+        movie_timescale,
         tables,
     })
 }

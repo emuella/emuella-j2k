@@ -296,6 +296,62 @@ impl<'a> SampleTables<'a> {
         self.duration
     }
 
+    /// The sample that covers a composition time, or `None` for a time before
+    /// the first or after the last.
+    ///
+    /// Samples that are next to each other and have one duration and one
+    /// offset cover a single stretch of time, so the work is linear in the
+    /// lengths of the tables and not in the number of samples.
+    pub(super) fn index_at(self, time: u64) -> Result<Option<u32>> {
+        let mut whole = [0; 8];
+        whole[..4].copy_from_slice(&self.count.to_be_bytes());
+        let mut offsets = RunLengths::new(
+            self.composition_offsets
+                .unwrap_or(core::slice::from_ref(&whole)),
+        );
+        let mut durations = RunLengths::new(self.durations);
+        let mut index = 0;
+        let mut decode_time = 0;
+        let mut found = None;
+        let (mut earliest, mut latest) = (u64::MAX, 0);
+        while let (Some((alike, duration)), Some((shifted, offset))) =
+            (durations.run(), offsets.run())
+        {
+            let samples = alike.min(shifted);
+            offsets.skip(samples);
+            let length = durations.skip(samples);
+            let start = decode_time + u64::from(offset);
+            let end = start + length;
+            if duration == 0 && time > start {
+                return Err(refused_type(
+                    DECODING_TIMES,
+                    "when the last sample ends is not stated",
+                ));
+            }
+            if time == start || (start..end).contains(&time) {
+                let passed = (time - start).checked_div(u64::from(duration)).unwrap_or(0);
+                // Less than `samples`, since `time` is before `end`.
+                if found.replace(index + passed as u32).is_some() {
+                    return Err(refused_type(
+                        COMPOSITION_OFFSETS,
+                        "two samples are composed at this time",
+                    ));
+                }
+            }
+            earliest = earliest.min(start);
+            latest = latest.max(end);
+            index += samples;
+            decode_time += length;
+        }
+        if found.is_none() && (earliest..latest).contains(&time) {
+            return Err(refused_type(
+                COMPOSITION_OFFSETS,
+                "no sample is composed at this time, which is between two",
+            ));
+        }
+        Ok(found)
+    }
+
     /// The samples from `index`.
     pub(super) fn samples_from(self, index: u32) -> Samples<'a> {
         let index = index.min(self.count);
@@ -424,12 +480,18 @@ impl<'a> RunLengths<'a> {
 
     /// The value for the next sample.
     fn next(&mut self) -> Option<u32> {
+        let (_, value) = self.run()?;
+        self.taken += 1;
+        Some(value)
+    }
+
+    /// How many samples are next that have one value, and the value.
+    fn run(&mut self) -> Option<(u32, u32)> {
         loop {
             let (entry, rest) = self.entries.split_first()?;
             let (count, value) = pair(entry);
             if self.taken < count {
-                self.taken += 1;
-                return Some(value);
+                return Some((count - self.taken, value));
             }
             self.entries = rest;
             self.taken = 0;

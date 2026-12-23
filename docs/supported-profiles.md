@@ -22,16 +22,17 @@ extensions and names each one ([Part 2 signalling](part2-signalling.md)). Only
 the multiple component transforms, the non-linear point transforms, variable DC
 offsets, variable scalar quantisation, trellis coded quantisation, arbitrary
 decomposition styles, whole-sample symmetric kernels, precinct-dependent
-quantisation, the block coder extensions and precinct lengths are decoded, from
-raw codestreams; see
+quantisation, the block coder extensions, visual masking and precinct lengths
+are decoded, from raw codestreams; see
 [Part 2 component transforms](part2-component-transforms.md),
 [Part 2 point transforms](part2-point-transforms.md),
 [Part 2 offsets and deadzones](part2-offsets-and-deadzones.md),
 [Part 2 trellis coded quantisation](part2-trellis-quantisation.md),
 [Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md),
 [Part 2 symmetric kernels](part2-symmetric-kernels.md),
-[Part 2 precinct-dependent quantisation](part2-precinct-quantisation.md) and
-[Part 2 bypass start](part2-block-coder.md).
+[Part 2 precinct-dependent quantisation](part2-precinct-quantisation.md),
+[Part 2 bypass start](part2-block-coder.md) and
+[Part 2 visual masking](part2-visual-masking.md).
 
 ## I want to decode pixels
 
@@ -47,6 +48,7 @@ raw codestreams; see
 | Raw HTJ2K component-zero requests of the admitted HTONLY shapes | Planar codestream component zero before the inverse component transformation, through the general Part 1 path's domain adapter; every other request through the general path | [Decoder profiles](decoding-profiles.md#native-reduced-and-regional-requests), [testing matrix](testing.md#bounded-ds0-result) |
 | Other raw HTJ2K, HTONLY or HTMIX, inside the general envelope (the classic Part 1 constructs above, with HT or mixed code-blocks) | The same native component requests as for classic Part 1 inside the general envelope | [General Part 1 component decode](decoding-profiles.md#general-part-1-component-decode), [design](general-part1-decode.md) |
 | JP2 or JPH wrapping a J2K or HTJ2K codestream inside the general envelope, including components of mixed precision or signedness | In `DecodeMode::Components`: full-image native components with an optional quality-layer limit, and the whole image, a region or a tile at full or reduced resolution, with component and quality-layer selection, through `decode_partial`, decoded as the codestream is without its presentation boxes; rendered partial output stays refused | [JP2 component mode](jp2-presentation.md#component-mode), [General Part 1 component decode](decoding-profiles.md#general-part-1-component-decode) |
+| A frame of a Motion JPEG 2000 file, or one of its two fields | What a JP2 file of the same codestream and JP2 Header box supports, whole, in part or as a rendered region | [Motion JPEG 2000](motion-jpeg-2000.md#pictures) |
 
 Native components are codestream samples, not necessarily display channels.
 `ImageInfo` describes the reference image; component descriptors carry native

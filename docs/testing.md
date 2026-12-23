@@ -183,8 +183,9 @@ lengths](part2-offsets-and-deadzones.md),
 [trellis coded quantisation](part2-trellis-quantisation.md),
 [arbitrary decomposition](part2-arbitrary-decomposition.md),
 [symmetric kernels](part2-symmetric-kernels.md),
-[precinct-dependent quantisation](part2-precinct-quantisation.md), and the
-[early bypass](part2-block-coder.md).
+[precinct-dependent quantisation](part2-precinct-quantisation.md), the
+[early bypass](part2-block-coder.md), and
+[visual masking](part2-visual-masking.md).
 
 ### Annex H measurements
 
@@ -241,9 +242,9 @@ of [Part 2 offsets and deadzones](part2-offsets-and-deadzones.md),
 [trellis coded quantisation](part2-trellis-quantisation.md),
 [arbitrary decomposition](part2-arbitrary-decomposition.md),
 [symmetric kernels](part2-symmetric-kernels.md),
-[precinct-dependent quantisation](part2-precinct-quantisation.md), and the
-[early bypass](part2-block-coder.md) have no case in
-Annex H.
+[precinct-dependent quantisation](part2-precinct-quantisation.md), the
+[early bypass](part2-block-coder.md), and
+[visual masking](part2-visual-masking.md) have no case in Annex H.
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must
@@ -1801,11 +1802,11 @@ coefficients and refusals unchanged:
 - `ht_cleanup_identity_tests.rs` in `emuella-j2k-core` decodes every HT
   route-parity fixture through the general path under the same audit.
 - The `general_encode_round_trip` fuzz target of the codestream fuzz workspace
-  encodes an image, coding, markers and thread count of its input's choosing
-  with the [general encoder](general-encode.md#testing), on one thread and on
-  several, and decodes the result. `general_encode_allocations`, an example of
-  `emuella-j2k-test-support` that the workspace tests run, meters the encoder's
-  allocations against its limits.
+  encodes an image, coding, markers, thread count and limits of its input's
+  choosing with the [general encoder](general-encode.md#testing), on one thread
+  and on several, and decodes the result. `general_encode_allocations`, an
+  example of `emuella-j2k-test-support` that the workspace tests run, meters the
+  encoder's allocations against its limits.
 - The `file_write_round_trip` fuzz target of the codestream fuzz workspace
   writes JP2 and JPH files with every box that the
   [file writer](file-writing.md#evidence) offers, compares them with a second
