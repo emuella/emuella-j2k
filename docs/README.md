@@ -67,7 +67,8 @@ requests remain bounded while the project prepares its first release.
 - [C ABI safety contract](c-abi-safety-contract.md) covers the experimental
   native interface, for decoding and encoding.
 - [Python binding](python-binding.md) covers the experimental in-memory
-  inspection and decode to numpy arrays, and its typed exceptions.
+  inspection, decode to numpy arrays and encode from arrays, and its typed
+  exceptions.
 
 ## Integrate or contribute
 
