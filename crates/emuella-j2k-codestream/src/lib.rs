@@ -217,6 +217,8 @@ impl ComponentQuantization {
 }
 
 #[cfg(test)]
+mod ht_one_bitplane_tests;
+#[cfg(test)]
 mod ht_refinement_length_tests;
 
 #[cfg(test)]
@@ -9015,6 +9017,8 @@ fn encode_ht_decomp_subband_with_block_size(
             let source = plane
                 .get(source_offset..)
                 .ok_or(CodestreamError::SizeOverflow)?;
+            // The block coder takes no fewer than two magnitude bit-planes,
+            // which changes none of its bytes.
             let encoded = ht::encode_ht_cleanup_block(
                 source,
                 width,
@@ -9031,12 +9035,13 @@ fn encode_ht_decomp_subband_with_block_size(
                         .try_reserve(segment_len)
                         .map_err(|_| CodestreamError::SizeOverflow)?;
                     segments.extend_from_slice(&encoded.segment);
-                    (
-                        true,
-                        encoded.missing_most_significant_bitplanes,
-                        encoded.coding_passes,
-                        segment_len,
-                    )
+                    // The cleanup pass codes the last of the sub-band's
+                    // bit-planes, so the zero bit-planes are all the others
+                    // (ISO/IEC 15444-1 Equation E-2, ISO/IEC 15444-15 7.6).
+                    let missing_bitplanes = available_bitplanes
+                        .checked_sub(1)
+                        .ok_or(CodestreamError::SizeOverflow)?;
+                    (true, missing_bitplanes, encoded.coding_passes, segment_len)
                 } else {
                     (false, 0, 0, 0)
                 };
