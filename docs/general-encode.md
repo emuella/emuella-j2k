@@ -14,10 +14,10 @@ This document records its design and what it admits: any image area and tile
 grid, quality layers by coding passes, by size or by quality, the reversible 5-3
 and irreversible 9-7 transforms, precincts, tile-parts, progression order
 changes, the optional marker segments, classic code-blocks of every style,
-high-throughput (HT) code-blocks, both kinds in one component, and components
-that differ in how they are coded. It was built in [stages](#stages), was read
-by [other decoders](#independent-readers) and has [measured](#time-and-memory)
-time and memory.
+high-throughput (HT) code-blocks, both kinds in one component, components that
+differ in how they are coded, and the digital cinema profiles. It was built in
+[stages](#stages), was read by [other decoders](#independent-readers) and has
+[measured](#time-and-memory) time and memory.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
 revision `34e5d1639b9f121807e620c001893ca9d2c8f977`. Those that name Part 15
@@ -74,11 +74,11 @@ it borrows as they are.
 `GeneralEncodeOptions` says how to code the image. Its fields are codestream
 parameters, not presets: decomposition levels, code-block and precinct
 exponents, code-block coder and style, progression, component transform, tile
-size and tile-grid origin, and how tiles divide into tile-parts. Everything the
-options do not say is fixed and documented rather than exposed as an option
-with one legal value. Every type is `#[non_exhaustive]` and built from a
-constructor or `Default` and `with_` methods, so a stage adds fields without
-breaking callers.
+size and tile-grid origin, how tiles divide into tile-parts, and the
+[profile](#digital-cinema-profiles) to keep to. Everything the options do not
+say is fixed and documented rather than exposed as an option with one legal
+value. Every type is `#[non_exhaustive]` and built from a constructor or
+`Default` and `with_` methods, so a stage adds fields without breaking callers.
 
 `GeneralEncodeQuantization` also chooses the wavelet transform, because Part 1
 allows no other pairing (Tables A.28 to A.30, page 53): `Reversible` is the 5-3
@@ -155,9 +155,9 @@ bytes are held apart from the packets. Region of interest comes later.
 The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
 component whose coding or quantisation differs from what those say, any POC,
 COM, TLM and PPM in that order, the tile-parts and EOC. A tile-part header is
-SOT, any POC, PLT and PPT, and SOD. `Rsiz` is zero without HT code-blocks. A
-packet none of whose code-blocks holds a non-zero coefficient is written as an
-empty one.
+SOT, any POC, PLT and PPT, and SOD. `Rsiz` is zero without HT code-blocks or a
+[profile](#digital-cinema-profiles). A packet none of whose code-blocks holds a
+non-zero coefficient is written as an empty one.
 
 COD describes component 0. QCD describes the first component that has as many
 steps as QCD must hold, which is one for each sub-band of the component with
@@ -385,6 +385,9 @@ exceeds its target.
 
 **What is refused.** A layer whose empty packets and markers alone exceed its
 target is `LayerTargetTooSmall`, which names the layer and the bytes it needs.
+Under a [cinema profile](#digital-cinema-profiles) the target it names can be
+the profile's limit for a frame, where markers such as long comments alone
+exceed that.
 That depends on geometry and markers alone, so
 `general_encode_requirements` refuses it too, and an encode does before it
 codes any sample. Nothing else about a target is refused: where no pass fits, a
@@ -419,9 +422,10 @@ describes for an encoder, which the text leaves free.
    again to leave that much room.
 
 A pass that takes no error away is left out unless every pass fits, as with
-`u64::MAX` for the last layer, which stands for all passes. A smaller target
-for an early layer also leaves room for the headers of later ones where their
-targets are close to it.
+`u64::MAX` for the last layer, which stands for all passes, or for the best
+frame that fits under a [cinema profile](#digital-cinema-profiles). A smaller
+target for an early layer also leaves room for the headers of later ones where
+their targets are close to it.
 
 The slope is a local measure: a code-block may have a pass that does not fit
 while a smaller one would. In the tests, five layers of code-blocks of 8 by 8
@@ -744,6 +748,73 @@ Four choices of the text are not offered, because nothing here needs them yet:
 PLM, which repeats PLT in the main header; CRG; comments in tile-part headers;
 and POC in a tile-part after the first. The encoder adds no comment of its own.
 
+### Digital cinema profiles
+
+`GeneralEncodeOptions::profile` is `Unrestricted` unless set. `Cinema2k` and
+`Cinema4k` write `Rsiz` 3 and 4 (Table A.10, page 43), and hold the codestream
+to what Part 1 asks of those profiles (A.10.1, pages 65 to 72). They take the
+frame rate, which sets the byte limits, as a `GeneralEncodeFrameRate`: some
+frames in some seconds, so that 24000 in 1001 is exact.
+
+**A profile sets nothing else.** The caller gives every parameter, as without
+one, and the encoder refuses the first that breaks a constraint with
+`InvalidParameter`, before it looks at a sample. `general_encode_requirements`
+refuses the same. The names are these:
+
+- `frame_rate`: at most 60 frames a second at 2K, and 30 at 4K.
+- `image size`, `image origin`, `tile_size`: at most 2048 by 1080 samples at 2K
+  and 4096 by 2160 at 4K, from the origin, in one tile.
+- `component count`, `separation`, `bits_per_sample`, `signed`: three
+  components of unsigned 12-bit samples, none subsampled.
+- `decomposition_levels`: up to 5 at 2K, and 1 to 6 at 4K, alike in every
+  component.
+- `block_coder`, `code_block_exponents`, `code_block_style`: classic
+  code-blocks, 32 by 32, without a style.
+- `precinct_exponents`: 7 and 7 at the lowest resolution level, and 8 and 8 at
+  every other. Levels that a component does not have are not looked at.
+- `quantization`: the 5-3 transform in all components or the 9-7 in all. Steps
+  are free.
+- `progression`, `tile_parts`: CPRL, and tile-parts by component.
+- `progression_volumes`, `tile_progressions`: none at 2K. At 4K, two for the
+  image, in CPRL: every resolution level but the highest, then the highest. With
+  tile-parts by component that makes six tile-parts, of which the first three
+  hold the frame at up to 2K. None for a tile.
+- `packet_headers`, `tile_part_lengths`: headers in the bit stream, and TLM
+  written.
+- `quality_layers`: one, of any kind.
+
+SOP, EPH, PLT, comments, guard bits and the component transform are free.
+
+**Sizes.** By equation A-8 (page 71), a frame has as many whole bytes as
+250 million bits a second leave it, and its first three tile-parts, headers
+included, as 200 million bits a second leave each. Those are all of a component
+at 2K, and its part up to 2K at 4K. `GeneralEncodeProfile::max_frame_bytes` and
+`max_component_bytes` give both. A finished codestream above one is refused with
+`LimitExceeded` and what it has.
+
+One layer of a target size does not run into that. The search for its passes
+takes the profile's limits with the target, so `Bytes(&[u64::MAX])` asks for the
+best frame that the profile has room for. Where a component alone is above its
+limit, the search first drops the passes of that component that are worth the
+least for their bytes, and then chooses among what is left for the frame. The
+other components keep their share. `One`, `Passes` and `PsnrMillidecibels` say
+what the frame is to hold, so there the limits only refuse.
+
+Two readings of the text are ours:
+
+- The frame limit counts the whole codestream, from SOC to EOC. The text leaves
+  open whether the main header counts. This is the stricter reading, by a few
+  hundred bytes without comments.
+- The transform is one for all components, since the text has a single choice of
+  it set in every COD and COC.
+
+The number of decompositions is to be the same in every image of a distribution.
+One encode sees one frame, so this is the caller's to keep.
+
+What other documents ask of digital cinema packages, such as those of SMPTE and
+DCI, is neither checked nor claimed. Nor are the other profiles of Part 1, the
+scalable and long-term storage ones of cinema among them.
+
 ### Exponents and guard bits
 
 Without quantisation the exponents follow equation E-10 (page 131): the
@@ -815,9 +886,9 @@ about 15 bits. No step size recovers it.
 | Error | Cause |
 |---|---|
 | `InvalidParameter` | A value or combination outside the table above, or a plane shorter than its component; names the parameter and component |
-| `LayerTargetTooSmall` | A quality layer whose [target size](#layers-of-a-target-size) the headers alone exceed; names the layer and the bytes it needs |
+| `LayerTargetTooSmall` | A quality layer whose [target size](#layers-of-a-target-size) the headers and markers alone exceed, or a [profile's](#digital-cinema-profiles) frame limit that they do; names the layer and the bytes it needs |
 | `LayerTargetTooHigh` | A quality layer whose [target quality](#layers-of-a-target-quality) every coding pass together does not reach; names the layer and the ratio they give, as the encoder estimates it |
-| `LimitExceeded` | More than 65535 tiles, 2^22 tile-components, 2^22 packets or 255 tile-parts in a tile, or 2^20 code-blocks in a sub-band of a tile; more volumes than a POC marker segment holds, 256 marker segments in a TLM, PLT, PPM or PPT series, or a packet header too long for one PPM or PPT segment; or more working or output bytes than [the caller allows](#limits-and-storage) |
+| `LimitExceeded` | More than 65535 tiles, 2^22 tile-components, 2^22 packets or 255 tile-parts in a tile, or 2^20 code-blocks in a sub-band of a tile; more volumes than a POC marker segment holds, 256 marker segments in a TLM, PLT, PPM or PPT series, or a packet header too long for one PPM or PPT segment; a codestream above the byte limits of its [profile](#digital-cinema-profiles); or more working or output bytes than [the caller allows](#limits-and-storage) |
 | `Cancelled` | The caller's stop flag was set |
 | `SampleOutOfRange` | A sample that its declared precision cannot hold; names its place in the component's plane |
 | `MagnitudeOverflow` | Coefficients that the guard bits do not hold, as above |
@@ -1104,6 +1175,18 @@ either is right, so the encoder is checked in layers.
   other threads work both stop the encode. In all of these the caller's vector
   must keep what it held. `general_encode_facade.rs`, beside the round trips,
   repeats that through the facade, with its errors and image views.
+- **Profiles.** `general_encode_cinema.rs` has a checker of its own, written
+  from the text, that reads a codestream and names each constraint of a cinema
+  profile that it breaks. Every constraint is broken alone: the encoder must
+  refuse it by name, and the checker must find it in what is written without the
+  profile. Frames of every number of decompositions, from one sample to the
+  widest and tallest, with every free marker and kind of layer, must pass the
+  checker, decode, and be what is written without the profile but for `Rsiz`.
+  Noise above the limits at the highest frame rate, of the frame and of a
+  component at 2K and 4K, must be refused whole and come within 200 bytes of the
+  limit in a layer of a target size. The first three tile-parts of a 4K frame,
+  with empty packets for the rest, must decode as that frame does at half the
+  size.
 - **Allocations.** The `general_encode_allocations` example of the same crate
   meters every allocation of an encode. The bytes held at once must be within
   the limit given, on one thread and on four, over tiles, precincts, component
@@ -1210,6 +1293,18 @@ either is right, so the encoder is checked in layers.
   far from ours without an error. **Several HT sets, and so more than one layer
   of a target with HT code-blocks, are implemented from the text and
   self-checked.**
+
+  For digital cinema, 257 frames of 2K and 243 of 4K drew their size, 43 of them
+  the largest of their profile, their decompositions, transform and steps, one
+  layer by size, by quality or whole, the frame rate up to the highest, SOP, EPH
+  and PLT. The encoder refused 21: 19 whole frames of noise above the limit, and
+  2 with a quality that every pass missed. OpenJPEG 2.5 read the other 479
+  without a warning and gave exactly what our decoder gives with the 5-3
+  transform, and within one level with the 9-7. So it did for the 234 frames of
+  4K at half the size. FFmpeg 9 did the same for whole frames, and gave each the
+  pixel format of digital cinema. Of those frames, 18 were within 200 bytes of
+  their limit and none above. **Neither reader tells whether a frame keeps its
+  profile.** That rests on the text and on the checker above.
 
 ## Independent readers
 
@@ -1478,6 +1573,7 @@ and one more place came back exactly from all four codestreams.
 | 11 | Quality layers of a target quality for classic code-blocks (implemented) |
 | 12 | Three guard bits for HT code-blocks, QCD with the steps that the component with the most levels needs, a wider black-box matrix, and time and memory beside the bounded profiles (implemented) |
 | 13 | Quality layers of every kind for HT code-blocks and for both kinds in one component (implemented) |
+| 15 | The 2K and 4K digital cinema profiles (implemented) |
 
-Region of interest, cinema profiles and Part 2 are separate work on top of
-these. The core crate's [file writer](file-writing.md) adds containers.
+Region of interest and Part 2 are separate work on top of these. The core
+crate's [file writer](file-writing.md) adds containers.
