@@ -3026,9 +3026,8 @@ impl TileDecode<'_> {
     /// tile that holds bands instead holds no more than them. It holds the
     /// state of their packets, which each tile keeps while they are parsed,
     /// to the bound of one tile, `packet_state::MAX_PACKET_STATE_BYTES`. A
-    /// tile whose
-    /// whole planes exceed the bound is decoded with no other, and holds the
-    /// bands of one component's window at a time, within
+    /// tile whose whole planes exceed the bound is decoded with no other, and
+    /// holds the bands of one component's window at a time, within
     /// [`MAX_GENERAL_PART1_WINDOW_SAMPLES`]. Beyond that a tile worker adds
     /// only its packet scope, its code-block scratch and the storage of at
     /// most one windowed synthesis, which
@@ -3092,6 +3091,9 @@ impl TileDecode<'_> {
             siz,
             tiles.iter().map(|tile| tile.rect),
             |tile| {
+                // A decode told to stop counts no further, and stops at its
+                // first tile.
+                self.stop.check()?;
                 tile_component_styles(
                     &scope.effective_headers()?.state,
                     siz.component_count(),

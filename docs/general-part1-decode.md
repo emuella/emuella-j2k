@@ -448,10 +448,13 @@ naming `plane.sample_format` when a selected component differs.
   2 GiB. Its bytes, those of every sub-band, precinct, tag tree and
   code-block and of the packet schedule, are worked out from the headers with
   the allocator's own overhead, and a tile above the bound is refused before
-  any state is allocated. A tile of 256 Mi samples takes about 3 MiB of it in
-  64 by 64 code-blocks, about 0.7 GiB in 4 by 4 code-blocks, and at most
+  any state is allocated. A tile of 256 Mi samples, in components of at least
+  4096 samples a side with five decomposition levels, takes about 3 MiB of it
+  in 64 by 64 code-blocks, about 0.7 GiB in 4 by 4 code-blocks, and at most
   1.9 GiB in square code-blocks of any size where its precincts are at least
-  16 samples a side in every resolution.
+  16 samples a side in every resolution. The same samples in many small or
+  thin components take more, since each component has sub-bands and precincts
+  of its own, and such a tile may be refused.
 - The tiles decoded at once hold no more packet state together than the 2 GiB
   of one tile, on any number of threads. Fewer tiles decode at once where
   their number times the packet state of the largest would exceed it. Beside

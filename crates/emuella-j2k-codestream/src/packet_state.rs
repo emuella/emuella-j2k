@@ -19,8 +19,11 @@ use super::*;
 /// one tile or for several tiles decoded together.
 ///
 /// A tile of 256 Mi samples, the most that a request decodes unless its
-/// caller allows more, stays below it in square code-blocks of any size where
-/// its precincts are at least 16 samples a side in every resolution.
+/// caller allows more, stays below it in components of at least 4096 samples
+/// a side with five decomposition levels, in square code-blocks of any size,
+/// where its precincts are at least 16 samples a side in every resolution.
+/// The same samples in many small or thin components take more, since each
+/// component has sub-bands and precincts of its own.
 pub(super) const MAX_PACKET_STATE_BYTES: u64 = 2 << 30;
 
 /// Bytes of packet state that a walk may set up in all, besides
@@ -470,7 +473,8 @@ mod tests {
     }
 
     /// Tiles of 256 Mi samples, the most that a request decodes by default,
-    /// stay within the bound in small code-blocks and in small precincts.
+    /// stay within the bound in small code-blocks and in small precincts, in
+    /// components of at least 4096 samples a side, wherever they start.
     #[test]
     fn a_tile_of_the_most_samples_decoded_fits_in_small_code_blocks_and_precincts() {
         assert_eq!(MAX_PACKET_STATE_BYTES, 2 << 30);
@@ -478,17 +482,30 @@ mod tests {
             (6, 15, 0.01),
             (6, 8, 0.01),
             (5, 7, 0.04),
-            (4, 5, 0.25),
+            (4, 5, 0.26),
             (4, 4, 1.0),
             (2, 15, 0.7),
             (2, 4, 1.9),
         ] {
-            for (side, count) in [(1 << 13, 4), (1 << 12, 16)] {
-                let bytes = bytes(&like(side, count), style(5, block, precinct));
-                assert!(
-                    bytes as f64 <= gibibytes * f64::from(1 << 30),
-                    "{block} {precinct} {side}: {bytes}"
-                );
+            for (width, height, count) in [
+                (1 << 14, 1 << 14, 1),
+                (1 << 13, 1 << 13, 4),
+                (1 << 12, 1 << 12, 16),
+                (1 << 14, 1 << 12, 4),
+                (1 << 12, 1 << 16, 1),
+            ] {
+                for origin in [0, 13] {
+                    let mut siz = like(1 << 17, count);
+                    siz.image_origin_x = origin;
+                    siz.image_origin_y = origin;
+                    siz.reference_grid_width = origin + width;
+                    siz.reference_grid_height = origin + height;
+                    let bytes = bytes(&siz, style(5, block, precinct));
+                    assert!(
+                        bytes as f64 <= gibibytes * f64::from(1 << 30),
+                        "{block} {precinct} {width} {height} {origin}: {bytes}"
+                    );
+                }
             }
         }
     }
