@@ -915,6 +915,12 @@ request-level fallback of P5 increment 4b, every record above, the three
 HTJ2K Class 1HF records and the rendered `jp2/file3` contract still pass with
 the same counts.
 
+P7 increment 4 repinned the lock to suite revision 26 (catalogue
+`86f6c983d4383d108e8abf6544f9668789771c3a`; the pack is unchanged). That
+revision only adds the [Annex H table](#annex-h-measurements). The inspection
+run, all four derived sets, the records above for both decoder families and the
+rendered comparisons give the counts of revision 25.
+
 ### Mapped JP2 presentation
 
 The [mapped presentation matrix](jp2-presentation.md#independent-acceptance-evidence)

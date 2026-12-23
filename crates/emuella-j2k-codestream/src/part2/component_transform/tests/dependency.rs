@@ -79,18 +79,7 @@ fn a_reversible_dependency_matches_values_worked_by_hand() {
     // A divisor of one adds the sum itself: 3·10 − 4.
     let mut segments = main(&[(8, true); 2], &stage(true, 2, 0));
     segments.push(dependency_array(1, Elements::I16(&[3, 1])));
-    segments[1] = (
-        MCC,
-        mcc(
-            1,
-            &[
-                Collection::reversible(&[0, 1], &[0, 1], 1, 0).dependency(),
-                Collection::null(&[2], &[]),
-            ],
-        ),
-    );
     let coded = constants(&[10, -4]);
-    segments[1] = stage(true, 2, 0).remove(0);
     assert_constants(
         &with_component_transforms(&coded, &segments, &[]),
         &[10, 26],
