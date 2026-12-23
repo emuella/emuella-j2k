@@ -1,0 +1,516 @@
+"""The Python binding's general encode against the Rust facade's bytes.
+
+`EMUELLA_PYTHON_FIXTURES` names a directory written by the
+`python_binding_fixtures` example of `emuella-j2k-test-support`, whose
+`encode.json` has the arguments of each call and the facade's answer. Those
+comparisons make their arrays with `memoryview` and `ctypes` and run without
+numpy. Round trips and other array layouts need numpy and are skipped, with a
+reason, without it.
+"""
+
+import ctypes
+import json
+import os
+import pathlib
+import threading
+import time
+import unittest
+import uuid
+
+import emuella_j2k
+
+try:
+    import numpy
+except ImportError:
+    numpy = None
+
+FIXTURES = os.environ.get("EMUELLA_PYTHON_FIXTURES")
+
+CTYPES = {
+    "H": ctypes.c_uint16,
+    "h": ctypes.c_int16,
+    "I": ctypes.c_uint32,
+    "i": ctypes.c_int32,
+}
+
+
+def grey(height=8, width=8):
+    """A small array of bytes without numpy."""
+    samples = bytes((x * 9 + y * 5) % 256 for y in range(height) for x in range(width))
+    return memoryview(samples).cast("B", shape=[height, width])
+
+
+def array(samples, item_format, shape):
+    """An array by the buffer protocol alone."""
+    if not item_format.startswith(">"):
+        return memoryview(samples).cast(item_format, shape=shape)
+    kind = CTYPES[item_format[1:]].__ctype_be__
+    for side in reversed(shape):
+        kind = kind * side
+    return kind.from_buffer_copy(samples)
+
+
+class Case:
+    """The Python objects that a case of the manifest describes."""
+
+    def __init__(self, root, case, make_array=array):
+        self.root = root
+        self.case = case
+        self.make_array = make_array
+
+    def value(self, value):
+        """An argument: a list becomes a tuple, and a file its bytes."""
+        if isinstance(value, list):
+            return tuple(self.value(item) for item in value)
+        if isinstance(value, dict) and "file" in value:
+            return (self.root / value["file"]).read_bytes()
+        return value
+
+    def arguments(self, arguments):
+        return {name: self.value(value) for name, value in arguments.items()}
+
+    def image(self, image):
+        if isinstance(image, list):
+            return [self.image(component) for component in image]
+        if "component" in image:
+            arguments = self.arguments(image)
+            arguments["samples"] = self.image(arguments.pop("component"))
+            if "coding" in arguments:
+                arguments["coding"] = self.coding(image["coding"])
+            return emuella_j2k.Component(**arguments)
+        return self.make_array(self.value(image["samples"]), image["format"], image["shape"])
+
+    def coding(self, coding):
+        return emuella_j2k.Coding(**self.arguments(coding))
+
+    def volumes(self, volumes):
+        return [emuella_j2k.ProgressionVolume(**self.arguments(volume)) for volume in volumes]
+
+    def encoder(self):
+        described = self.case.get("encoder", {})
+        arguments = self.arguments(described)
+        if "coding" in described:
+            arguments["coding"] = self.coding(described["coding"])
+        if "progression_volumes" in described:
+            arguments["progression_volumes"] = self.volumes(described["progression_volumes"])
+        if "tile_progressions" in described:
+            arguments["tile_progressions"] = [
+                (tile, self.volumes(volumes)) for tile, volumes in described["tile_progressions"]
+            ]
+        return emuella_j2k.Encoder(**arguments)
+
+    def file(self):
+        arguments = self.arguments(self.case["file"])
+        if "palette" in arguments:
+            arguments["palette"] = emuella_j2k.Palette(**self.arguments(arguments["palette"]))
+        return emuella_j2k.FileOptions(**arguments)
+
+    def requirements(self):
+        return self.encoder().requirements(
+            self.image(self.case["image"]), **self.arguments(self.case.get("call", {}))
+        )
+
+    def run(self):
+        if "codestream" in self.case:
+            return emuella_j2k.wrap_codestream(self.value(self.case["codestream"]), self.file())
+        image = self.image(self.case["image"])
+        arguments = self.arguments(self.case.get("call", {}))
+        if "file" in self.case:
+            return self.encoder().encode_file(image, self.file(), **arguments)
+        return self.encoder().encode(image, **arguments)
+
+
+class FacadeParity(unittest.TestCase):
+    """Every case returns the facade's bytes or raises its refusal."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not FIXTURES:
+            raise unittest.SkipTest("EMUELLA_PYTHON_FIXTURES is not set")
+        cls.root = pathlib.Path(FIXTURES)
+        cls.cases = json.loads((cls.root / "encode.json").read_text())["cases"]
+
+    def assert_answer(self, expected, call):
+        if "error" not in expected:
+            answer = call()
+            if "file" in expected:
+                self.assertIsInstance(answer, bytes)
+                self.assertTrue(answer == (self.root / expected["file"]).read_bytes())
+            else:
+                self.assertEqual(answer, expected)
+            return
+        refusal = expected["error"]
+        with self.assertRaises(emuella_j2k.J2kError) as raised:
+            call()
+        self.assertIs(type(raised.exception), getattr(emuella_j2k, refusal["exception"]))
+        self.assertEqual(str(raised.exception), refusal["message"])
+        if refusal["feature"] is not None:
+            self.assertEqual(raised.exception.feature, refusal["feature"])
+        for name, value in refusal["attributes"].items():
+            self.assertEqual(getattr(raised.exception, name), value, name)
+
+    def test_manifest_covers_every_outcome(self):
+        results = [case["result"] for case in self.cases]
+        raised = {result["error"]["exception"] for result in results if "error" in result}
+        self.assertEqual(
+            raised,
+            {
+                "InvalidArgumentError",
+                "SampleRangeError",
+                "LayerTargetError",
+                "InvalidInputError",
+                "ResourceLimitError",
+            },
+        )
+        # Beside the refusals, each case is an encode or a file of its own.
+        self.assertGreater(sum("file" in result for result in results), 60)
+
+    def test_bytes_and_refusals(self):
+        for case in self.cases:
+            with self.subTest(case=case["name"]):
+                self.assert_answer(case["result"], Case(self.root, case).run)
+
+    def test_requirements(self):
+        for case in self.cases:
+            if "requirements" in case:
+                with self.subTest(case=case["name"]):
+                    self.assert_answer(
+                        case["requirements"], Case(self.root, case).requirements
+                    )
+
+    @unittest.skipIf(numpy is None, "numpy is not installed")
+    def test_numpy_arrays_of_any_strides(self):
+        def contiguous(samples, item_format, shape):
+            return numpy.frombuffer(samples, item_format).reshape(shape)
+
+        def fortran(*arguments):
+            return numpy.asfortranarray(contiguous(*arguments))
+
+        def reversed_axes(*arguments):
+            flipped = contiguous(*arguments)
+            step = (slice(None, None, -1),) * flipped.ndim
+            return flipped[step].copy()[step]
+
+        def spread(*arguments):
+            whole = contiguous(*arguments)
+            wide = numpy.zeros([2 * side for side in whole.shape], whole.dtype)
+            step = (slice(None, None, 2),) * whole.ndim
+            wide[step] = whole
+            return wide[step]
+
+        for make in (contiguous, fortran, reversed_axes, spread):
+            for case in self.cases:
+                if "image" in case:
+                    with self.subTest(case=case["name"], array=make.__name__):
+                        self.assert_answer(case["result"], Case(self.root, case, make).run)
+
+    def test_threads_share_an_encoder(self):
+        case = next(case for case in self.cases if case["name"] == "classic-bytes")
+        expected = (self.root / case["result"]["file"]).read_bytes()
+        described = Case(self.root, case)
+        encoder, image = described.encoder(), described.image(case["image"])
+        results = [None] * 8
+
+        def work(index):
+            results[index] = encoder.encode(image)
+
+        threads = [threading.Thread(target=work, args=(index,)) for index in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertTrue(all(result == expected for result in results))
+
+
+class Arguments(unittest.TestCase):
+    """The refusals that the binding makes itself."""
+
+    def refuse(self, pattern, call, exception=None):
+        with self.assertRaisesRegex(exception or emuella_j2k.InvalidArgumentError, pattern):
+            call()
+
+    def test_exceptions_have_the_common_base(self):
+        for name in ("SampleRangeError", "LayerTargetError"):
+            self.assertTrue(
+                issubclass(getattr(emuella_j2k, name), emuella_j2k.InvalidArgumentError)
+            )
+        self.assertTrue(issubclass(emuella_j2k.CancelledError, emuella_j2k.J2kError))
+
+    def test_arrays(self):
+        encoder = emuella_j2k.Encoder()
+        for image, pattern in (
+            (memoryview(bytes(32)).cast("f", shape=[2, 4]), "format 'f'"),
+            (memoryview(bytes(32)).cast("d", shape=[2, 2]), "format 'd'"),
+            (memoryview(bytes(8)).cast("c", shape=[2, 4]), "format 'c'"),
+            (bytes(8), "two or three dimensions, not \\[8\\]"),
+            (memoryview(bytes(16)).cast("B", shape=[2, 2, 2, 2]), "two or three dimensions"),
+            (memoryview(bytes(16)).cast("I", shape=[2, 2]), "`precision`.*32-bit items"),
+            (memoryview(bytes(32)).cast("q", shape=[2, 2]), "`precision`.*64-bit items"),
+            ([memoryview(bytes(8)).cast("B", shape=[2, 2, 2])], "\\(height, width\\)"),
+            ([], "component"),
+            (memoryview(b"").cast("B"), "no samples"),
+            ((ctypes.c_uint8 * 0 * 4)(), "no samples"),
+        ):
+            with self.subTest(pattern=pattern):
+                self.refuse(pattern, lambda: encoder.encode(image))
+        for image in (None, 7, "text", [None], {"a": 1}, iter([grey()])):
+            with self.subTest(image=image):
+                self.refuse("", lambda: encoder.encode(image), TypeError)
+        self.refuse("8-bit items cannot hold 9", lambda: encoder.encode(grey(), precision=9))
+        self.refuse("'HWC', 'CHW'", lambda: encoder.encode(grey(), layout="WHC"))
+
+    def test_shapes(self):
+        encoder = emuella_j2k.Encoder()
+        half = emuella_j2k.Component(grey(4, 4), separation=(2, 2))
+        self.assertEqual(encoder.requirements([grey(), half])["component_samples"], 80)
+        for call in (encoder.encode, encoder.requirements):
+            wide = emuella_j2k.Component(grey(4, 5), separation=(2, 2))
+            self.refuse(
+                "component 1 has 4 rows of 4 samples in the image, and its array 4 of 5",
+                lambda: call([grey(), wide]),
+            )
+            self.refuse("component 0 has 9 rows of 8", lambda: call(grey(), size=(8, 9)))
+            self.refuse("component 1 has 8 rows of 8", lambda: call([grey(), grey(4, 4)]))
+            self.refuse("`size`", lambda: call([half]))
+
+    def test_an_unbounded_array_is_refused_before_it_is_copied(self):
+        if numpy is None:
+            self.skipTest("numpy is not installed")
+        # One byte that claims to be 2^32 or 2^60 samples.
+        encoder = emuella_j2k.Encoder(max_working_bytes=1 << 28)
+        for side, limit in ((1 << 16, "max_working_bytes"), (1 << 30, "code-blocks")):
+            image = numpy.broadcast_to(numpy.uint8(1), (side, side))
+            with self.subTest(side=side):
+                self.refuse(limit, lambda: encoder.encode(image), emuella_j2k.ResourceLimitError)
+        image = numpy.broadcast_to(numpy.uint8(1), (4, 4, 1 << 30))
+        self.refuse("components", lambda: encoder.encode(image))
+
+    def test_parameters(self):
+        cases = (
+            ("progression", lambda: emuella_j2k.Encoder(progression="LCRP")),
+            ("progression", lambda: emuella_j2k.ProgressionVolume("lrcp")),
+            ("tile_parts", lambda: emuella_j2k.Encoder(tile_parts="layer")),
+            ("packet_headers", lambda: emuella_j2k.Encoder(packet_headers="none")),
+            ("comments", lambda: emuella_j2k.Encoder(comments=["\u4e00"])),
+            ("layers", lambda: emuella_j2k.Encoder(layers=("rate", [1]))),
+            ("layers", lambda: emuella_j2k.Encoder(layers=("passes", [256]))),
+            ("layers", lambda: emuella_j2k.Encoder(layers=("millibits_per_sample", [None]))),
+            ("quantization", lambda: emuella_j2k.Encoder(quantization="lossless")),
+            ("quantization", lambda: emuella_j2k.Encoder(quantization=(32, 0))),
+            ("quantization", lambda: emuella_j2k.Encoder(quantization=(-1, 0))),
+            ("quantization", lambda: emuella_j2k.Encoder(quantization=[(8, 0), (8, 2048)])),
+            ("code_block_size", lambda: emuella_j2k.Coding(code_block_size=(48, 64))),
+            ("code_block_size", lambda: emuella_j2k.Coding(code_block_size=(0, 64))),
+            ("code_block_style", lambda: emuella_j2k.Coding(code_block_style=["lazy"])),
+            ("block_coder", lambda: emuella_j2k.Coding(block_coder="ht")),
+            ("ht_passes", lambda: emuella_j2k.Coding(ht_passes="cleanup")),
+            ("ht_passes", lambda: emuella_j2k.Coding(block_coder="mixed", ht_passes="all")),
+            ("precincts", lambda: emuella_j2k.Coding(precincts=[])),
+            ("precincts", lambda: emuella_j2k.Coding(precincts=[(64, 64)] * 5)),
+            ("precincts", lambda: emuella_j2k.Coding(precincts=[(64, 65)])),
+            (
+                "precincts",
+                lambda: emuella_j2k.Coding(
+                    decomposition_levels=99, precincts=[(64, 64)] * 100
+                ),
+            ),
+            ("format", lambda: emuella_j2k.FileOptions("srgb", format="jpx")),
+            ("color", lambda: emuella_j2k.FileOptions("rgb")),
+            ("color", lambda: emuella_j2k.FileOptions(("icc", b""))),
+            ("channels", lambda: emuella_j2k.FileOptions("srgb", channels=[(0, "alpha", None)])),
+            ("channels", lambda: emuella_j2k.FileOptions("srgb", channels=[(0, "color", "red")])),
+            ("metadata", lambda: emuella_j2k.FileOptions("srgb", metadata=[("exif", b"")])),
+            (
+                "metadata",
+                lambda: emuella_j2k.FileOptions("srgb", metadata=[("uuid", b"short", b"")]),
+            ),
+            ("resolution", lambda: emuella_j2k.FileOptions("srgb", capture_resolution={})),
+            ("palette", lambda: emuella_j2k.Palette([(8, False)], [[0], [1, 2]], [(0, 0)])),
+        )
+        for index, (parameter, call) in enumerate(cases):
+            with self.subTest(case=index, parameter=parameter):
+                self.refuse(f"invalid parameter `{parameter}`", call)
+
+    def test_wrong_types(self):
+        for index, call in enumerate(
+            (
+                lambda: emuella_j2k.Encoder("LRCP"),
+                lambda: emuella_j2k.Encoder(speed=1),
+                lambda: emuella_j2k.Encoder(comments=[7]),
+                lambda: emuella_j2k.Encoder(comments="text"),
+                lambda: emuella_j2k.Encoder(quantization=7),
+                lambda: emuella_j2k.Encoder(coding=7),
+                lambda: emuella_j2k.Encoder(layers=5),
+                lambda: emuella_j2k.Coding(code_block_style="bypass"),
+                lambda: emuella_j2k.FileOptions(),
+                lambda: emuella_j2k.FileOptions("srgb", metadata=[("xml", "text")]),
+                lambda: emuella_j2k.wrap_codestream(b"", None),
+                lambda: emuella_j2k.wrap_codestream("text", emuella_j2k.FileOptions("srgb")),
+            )
+        ):
+            with self.subTest(case=index), self.assertRaises(TypeError):
+                call()
+        with self.assertRaises(ValueError):
+            emuella_j2k.FileOptions("srgb", metadata=[("xml",)])
+        with self.assertRaises(IndexError):
+            emuella_j2k.FileOptions("srgb", metadata=[()])
+        with self.assertRaises(OverflowError):
+            emuella_j2k.Encoder(guard_bits=-1)
+
+    def test_a_uuid_object_is_its_bytes(self):
+        identity = uuid.UUID("12345678-1234-5678-1234-567812345678")
+        encoder = emuella_j2k.Encoder()
+        files = [
+            encoder.encode_file(
+                grey(), emuella_j2k.FileOptions("grayscale", metadata=[("uuid", name, b"x")])
+            )
+            for name in (identity, identity.bytes)
+        ]
+        self.assertEqual(files[0], files[1])
+        self.assertIn(identity.bytes + b"x", files[0])
+
+
+class InterpreterLock(unittest.TestCase):
+    """Other threads run while one encodes."""
+
+    # Seconds of work for a build without optimisation, unless it is stopped.
+    SIDE = 3000
+    SAMPLES = (bytes(range(256)) * (SIDE * SIDE // 256 + 1))[: SIDE * SIDE]
+    IMAGE = memoryview(SAMPLES).cast("B", shape=[SIDE, SIDE])
+
+    def test_another_thread_runs_and_cancels(self):
+        # The encode takes far longer than the wait. Only a thread that runs
+        # during it can set the flag, so an encode that held the interpreter
+        # lock would never be cancelled.
+        encoder = emuella_j2k.Encoder(max_threads=1)
+        flag = emuella_j2k.CancelFlag()
+        self.assertFalse(flag.cancelled)
+        started = threading.Event()
+
+        def cancel():
+            started.wait()
+            time.sleep(0.05)
+            flag.cancel()
+
+        thread = threading.Thread(target=cancel)
+        thread.start()
+        started.set()
+        with self.assertRaises(emuella_j2k.CancelledError):
+            encoder.encode(self.IMAGE, cancel=flag)
+        thread.join()
+        self.assertTrue(flag.cancelled)
+
+    def test_a_set_flag_stops_a_file_too(self):
+        flag = emuella_j2k.CancelFlag()
+        flag.cancel()
+        with self.assertRaises(emuella_j2k.CancelledError):
+            emuella_j2k.Encoder().encode_file(
+                grey(), emuella_j2k.FileOptions("grayscale"), cancel=flag
+            )
+        # The flag is of the call, not of the encoder.
+        unset = emuella_j2k.CancelFlag()
+        self.assertTrue(emuella_j2k.Encoder().encode(grey(), cancel=unset))
+
+
+@unittest.skipIf(numpy is None, "numpy is not installed")
+class RoundTrips(unittest.TestCase):
+    """Arrays come back from the codec as they went in."""
+
+    def noise(self, shape, dtype, bits):
+        generator = numpy.random.default_rng(len(shape) * bits)
+        signed = numpy.issubdtype(dtype, numpy.signedinteger)
+        lowest = -(1 << bits - 1) if signed else 0
+        return generator.integers(lowest, lowest + (1 << bits), shape).astype(dtype)
+
+    def decoded(self, data):
+        return emuella_j2k.Decoder(data).decode().planes
+
+    def assert_round_trip(self, dtype, bits):
+        image = self.noise((21, 34), numpy.dtype(dtype), bits)
+        for coder in ("classic", "high_throughput"):
+            with self.subTest(dtype=dtype, bits=bits, coder=coder):
+                encoder = emuella_j2k.Encoder(coding=emuella_j2k.Coding(block_coder=coder))
+                (plane,) = self.decoded(encoder.encode(image, precision=bits))
+                self.assertTrue(numpy.array_equal(plane, image))
+
+    def test_every_precision(self):
+        for bits in range(1, 28):
+            self.assert_round_trip("u4", bits)
+            self.assert_round_trip("i4", bits)
+
+    def test_every_type(self):
+        for size in (1, 2, 4, 8):
+            for kind in "ui":
+                for order in "<>":
+                    self.assert_round_trip(f"{order}{kind}{size}", 5)
+                    self.assert_round_trip(f"{order}{kind}{size}", min(size * 8, 27))
+
+    def test_booleans(self):
+        image = self.noise((9, 14), numpy.uint8, 1).astype(bool)
+        (plane,) = self.decoded(emuella_j2k.Encoder().encode(image))
+        self.assertTrue(numpy.array_equal(plane.astype(bool), image))
+
+    def test_every_layout(self):
+        image = self.noise((23, 31, 3), numpy.uint16, 12)
+        encoder = emuella_j2k.Encoder(component_transform=True, tile_size=(16, 16))
+        expected = encoder.encode(image, precision=12)
+        self.assertTrue(numpy.array_equal(numpy.dstack(self.decoded(expected)), image))
+        planar = numpy.moveaxis(image, 2, 0)
+        separate = [image[:, :, index] for index in range(3)]
+        self.assertEqual(encoder.encode(planar, layout="CHW", precision=12), expected)
+        self.assertEqual(encoder.encode(separate, precision=12), expected)
+        self.assertEqual(encoder.encode(tuple(planar), precision=12), expected)
+
+    def test_files(self):
+        image = self.noise((23, 31, 4), numpy.uint8, 8)
+        channels = [(0, "color", 1), (1, "color", 2), (2, "color", 3), (3, "opacity", "image")]
+        resolution = {
+            "vertical_numerator": 300, "vertical_denominator": 1, "vertical_exponent": 2,
+            "horizontal_numerator": 299, "horizontal_denominator": 2, "horizontal_exponent": -1,
+        }
+        for file_format, coder in (("jp2", "classic"), ("jph", "high_throughput")):
+            with self.subTest(format=file_format):
+                encoder = emuella_j2k.Encoder(coding=emuella_j2k.Coding(block_coder=coder))
+                options = emuella_j2k.FileOptions(
+                    "srgb", format=file_format, channels=channels, capture_resolution=resolution
+                )
+                data = encoder.encode_file(image, options)
+                self.assertEqual(
+                    data, emuella_j2k.wrap_codestream(encoder.encode(image), options)
+                )
+                decoder = emuella_j2k.Decoder(data)
+                self.assertEqual(decoder.info["format"], file_format)
+                self.assertEqual(
+                    decoder.info["container"]["capture_resolution"], resolution
+                )
+                rendered = decoder.decode(mode="rendered")
+                self.assertEqual(rendered.color_model, "rgba")
+                self.assertTrue(numpy.array_equal(numpy.dstack(rendered.planes), image))
+
+    def test_layers_approach_the_image(self):
+        x = numpy.arange(96)
+        image = ((numpy.sin(x / 9) + numpy.cos(x[:, None] / 7) + 2) * 60).astype(numpy.uint8)
+        data = emuella_j2k.Encoder(layers=("bytes", [600, 1500, None])).encode(image)
+        decoder = emuella_j2k.Decoder(data)
+        planes = [decoder.decode(max_quality_layers=layers).planes[0] for layers in (1, 2, 3)]
+        errors = [int(numpy.square(plane.astype(int) - image).sum()) for plane in planes]
+        self.assertGreater(errors[0], errors[1])
+        self.assertGreater(errors[1], errors[2])
+        self.assertEqual(errors[2], 0)
+
+    def test_the_array_is_not_kept_or_changed(self):
+        image = self.noise((16, 16), numpy.uint8, 8)
+        image.flags.writeable = False
+        encoder = emuella_j2k.Encoder()
+        first = encoder.encode(image)
+        changed = image.copy()
+        component = emuella_j2k.Component(changed)
+        self.assertEqual(encoder.encode(component), first)
+        changed[0, 0] ^= 255
+        self.assertNotEqual(encoder.encode(component), first)
+        # No view of the array remains, so it can be resized.
+        changed.resize((8, 32), refcheck=False)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,7 +6,7 @@ its Python surface carries no compatibility promise before the first release.
 
 The binding is an adapter over the [Rust facade](rust-api.md). It calls the
 facade's in-memory operations and adds no codec behaviour: admission, sample
-values, descriptors and refusals are the facade's. The module also keeps the
+values, descriptors, encoded bytes and refusals are the facade's. The module also keeps the
 earlier `Htj2kCodec` class and `version()` function unchanged.
 
 ## Decoding
@@ -91,6 +91,155 @@ Colour models are `"grayscale"`, `"rgb"`, `"rgba"`, `"rgba_premultiplied"`,
 descriptions and refusals do not. The package metadata does not yet declare
 numpy as a dependency.
 
+## Encoding
+
+`Encoder` holds how to encode images, `encode` returns a raw codestream and
+`encode_file` a JP2 or JPH file, both as `bytes`. They call the facade's
+`encode_general_with` and `encode_general_file`, so the
+[general encoding guide](general-encode.md) says what each parameter means,
+which combinations are refused, how layers meet their targets and how much
+storage an encode needs. Encoding does not need numpy.
+
+```python
+import emuella_j2k
+
+encoder = emuella_j2k.Encoder(
+    coding=emuella_j2k.Coding(decomposition_levels=4, block_coder="high_throughput"),
+    component_transform=True,
+    tile_size=(1024, 1024),
+    max_threads=4,
+)
+image = ...  # a numpy array of shape (height, width, 3)
+codestream = encoder.encode(image)
+file = encoder.encode_file(image, emuella_j2k.FileOptions("srgb", format="jph"))
+```
+
+The defaults are reversible: `Encoder().encode(image)` gives a codestream that
+decodes to the samples of `image`.
+
+| Member | Facade operation | Result |
+| --- | --- | --- |
+| `Encoder(...).encode(image, ...)` | `encode_general_with` | a raw codestream |
+| `Encoder(...).encode_file(image, file, ...)` | `encode_general_file` | a JP2 or JPH file |
+| `Encoder(...).requirements(image, ...)` | `general_encode_requirements` | dictionary of `component_samples`, `code_blocks` and `working_bytes`, with every check that comes before the samples |
+| `wrap_codestream(codestream, file)` | `wrap_codestream` | a file that holds the codestream's bytes unchanged |
+
+### Images
+
+`image` is one of:
+
+- an array of shape `(height, width)`;
+- an array of shape `(height, width, components)` or, with `layout="CHW"`,
+  `(components, height, width)`; or
+- a list or tuple with an array of shape `(height, width)` or a `Component`
+  for each component, whose types, precisions and sizes may differ.
+
+An array is any object with Python's buffer protocol, such as a numpy array or
+a `memoryview`, of integers of 8, 16, 32 or 64 bits, signed or unsigned, or
+booleans, in either byte order and with any strides. Its type tells whether the
+samples are signed.
+
+| Argument of `encode`, `encode_file` and `requirements` | Default | Meaning |
+| --- | --- | --- |
+| `layout` | `"HWC"` | where the components of a three-dimensional array are |
+| `precision` | `None` | the precision of the samples, 1 to 27 bits; without it, 1 for booleans and the whole of an 8-bit or 16-bit type. Wider types need it |
+| `size` | `None` | `(width, height)` of the image area on the reference grid; without it, the size of the first component that has no subsampling |
+| `origin` | `(0, 0)` | the image area's first column and row on the reference grid |
+| `cancel` (not `requirements`) | `None` | a `CancelFlag` |
+
+`Component(samples, precision=None, separation=(1, 1), quantization=None,
+guard_bits=None, coding=None)` gives a component a precision, a horizontal and
+vertical distance between samples and a coding of its own. What it leaves out
+is the call's precision and the encoder's coding. Its array must have exactly
+the rows and columns that a component of that separation has in the image area.
+
+A sample outside its precision is refused, never clipped or masked, whatever
+the width of the array's type.
+
+### Parameters
+
+Every parameter of `Encoder` is a keyword argument:
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `coding` | `Coding()` | levels and code-blocks, of every component without its own |
+| `quantization` | `"reversible"` | `"reversible"`; one `(exponent, mantissa)` step from which the others derive; or a list of steps for LL, then HL, LH and HH of each level from the coarsest |
+| `guard_bits` | `None` | 0 to 7, or the encoder's choice |
+| `progression` | `"LRCP"` | `"LRCP"`, `"RLCP"`, `"RPCL"`, `"PCRL"` or `"CPRL"` |
+| `component_transform` | `False` | transform components 0 to 2 |
+| `tile_size`, `tile_origin` | `None`, `(0, 0)` | the tile grid; without a size, one tile |
+| `tile_parts` | `"single"` | `"single"`, `"by_resolution"` or `"by_component"` |
+| `progression_volumes` | `[]` | a list of `ProgressionVolume` for every tile |
+| `tile_progressions` | `[]` | a list of `(tile, volumes)` for tiles that differ |
+| `start_of_packet`, `end_of_packet_header`, `tile_part_lengths`, `packet_lengths` | `False` | write the SOP, EPH, TLM and PLT markers |
+| `packet_headers` | `"bit_stream"` | `"bit_stream"`, `"main_header"` or `"tile_part_headers"` |
+| `comments` | `[]` | a `str` for text, which ISO/IEC 8859-15 must hold, and `bytes` for binary data |
+| `layers` | `None` | one layer, or a kind and a number for each layer |
+| `max_threads`, `max_working_bytes`, `max_output_bytes` | `None` | the facade's limits, of which the defaults set none on storage |
+
+The kinds of `layers` are `"passes"`, `"bytes"`, `"millibits_per_sample"` and
+`"psnr_millidecibels"`, as `("bytes", [20_000, 80_000, None])`. `None` stands
+for every coding pass, in all but `"millibits_per_sample"`.
+
+`Coding(decomposition_levels=5, code_block_size=(64, 64), code_block_style=[],
+block_coder="classic", ht_passes=None, precincts=None)` takes sizes in samples,
+each a power of two. `code_block_style` lists any of `"bypass"`,
+`"reset_contexts"`, `"terminate_each_pass"`, `"vertically_causal"`,
+`"predictable_termination"` and `"segmentation_symbols"`. `block_coder` is
+`"classic"`, `"high_throughput"` or `"mixed"`, and `ht_passes` of the last two
+is `"cleanup"`, the default, or `"refinement"`. `precincts` has one
+`(width, height)` for every resolution level, or a list of one for each from
+the lowest.
+
+`ProgressionVolume(progression, resolutions=None, components=None,
+end_layer=None)` limits a volume to ranges `(first, end)` that leave `end` out.
+
+### Files
+
+`FileOptions` describes what `encode_file` and `wrap_codestream` write round a
+codestream:
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `color` | required | `"grayscale"`, `"srgb"`, `"sycc"`, `"unspecified"`, `("restricted_icc", profile)` or `("any_icc", profile)` |
+| `format` | `"jp2"` | `"jp2"` or `"jph"` |
+| `palette` | `None` | a `Palette` |
+| `channels` | `[]` | `(channel, kind, association)` for every channel, or nothing where the channels are the colours in order |
+| `capture_resolution`, `display_resolution` | `None` | dictionaries as `Decoder.info` gives them |
+| `metadata` | `[]` | boxes in the file's order: `("xml", document)`, `("uuid", id, data)`, `("uuid_info", ids, url)` and `("intellectual_property", data)` |
+| `header` | `None` | `(width, height, [(precision, signed), ...])` that the codestream must agree with |
+
+The kind of a channel is `"color"`, `"opacity"`, `"premultiplied_opacity"`,
+`"application_defined"` or `"unspecified"`. Its association is the number of a
+colour, from 1, `"image"` or `None`. A UUID is a `uuid.UUID` or 16 `bytes`, and
+other contents of boxes are `bytes`.
+
+`Palette(columns, entries, mapping)` takes the precision and sign of each
+column, as `(8, False)`; entries with one value for each column; and the source
+of each channel, which is `(component, column)` or the number of a component
+that the palette does not change.
+
+```python
+options = emuella_j2k.FileOptions(
+    "srgb",
+    channels=[(0, "color", 1), (1, "color", 2), (2, "color", 3), (3, "opacity", "image")],
+    metadata=[("xml", b"<title>An example</title>")],
+)
+file = encoder.encode_file(rgba, options)
+```
+
+### Threads and cancellation
+
+A call first checks everything but the samples, `max_working_bytes` included.
+It then copies the arrays while it holds the global interpreter lock, and
+encodes the copy without that lock. Other threads run meanwhile, may change the
+arrays and may share the encoder. The copy is as large as the arrays and is not
+counted in `max_working_bytes`.
+
+`CancelFlag().cancel()`, from another thread, stops the encodes that were given
+the flag: each soon raises `CancelledError`. Python handles signals between
+calls, so an interrupt from the keyboard waits for the encode to end.
+
 ## Exceptions
 
 Every refusal raises a subclass of `emuella_j2k.J2kError`, itself an
@@ -98,11 +247,14 @@ Every refusal raises a subclass of `emuella_j2k.J2kError`, itself an
 
 | Exception | Facade `J2kError` variants |
 | --- | --- |
-| `InvalidArgumentError` | `InvalidParameter`, `BufferTooSmall`, and invalid `mode` or `component_domain` strings |
+| `InvalidArgumentError` | `InvalidParameter`, `BufferTooSmall`, and arguments that have no spelling in the facade, such as an unknown `mode` or `progression` |
+| `SampleRangeError`, an `InvalidArgumentError` | `SampleOutOfRange` |
+| `LayerTargetError`, an `InvalidArgumentError` | `LayerTargetTooSmall`, `LayerTargetTooHigh` |
 | `InvalidInputError` | `InvalidInput`, `TruncatedInput` |
 | `UnsupportedError` | `Unsupported` |
 | `SourceError` | `Source` |
 | `ResourceLimitError` | `LimitExceeded` |
+| `CancelledError` | `Cancelled` |
 | `InternalError` | `InternalInvariant` and any other variant |
 
 `UnsupportedError.feature` names the refused category: `"input_format"`,
@@ -112,23 +264,42 @@ Every refusal raises a subclass of `emuella_j2k.J2kError`, itself an
 `"incremental_input"` or `"other"`. Rendering a JPH file with any-ICC colour
 (`METH` 3), for example, raises `UnsupportedError` with feature
 `"color_model"`.
+
+`SampleRangeError` has the attributes `component`, `x` and `y`.
+`LayerTargetError` has `layer`, counted from 0, `target`, and either `needed`,
+the bytes that the layer's headers take, or `reached`, the ratio that it has
+with every coding pass; the other is `None`.
+
 Wrong Python types, such as a `str` input or a region of three values, raise
-`TypeError` or `ValueError` before reaching the facade.
+`TypeError` or `ValueError` before reaching the facade, and an integer that no
+such parameter could hold raises `OverflowError`.
 
 ## Boundaries
 
-The binding decodes from memory only: it offers no positioned-source decoder,
-caller-owned output, cancellation, allocation callbacks or encoding changes.
+The binding works in memory only: it offers no positioned-source decoder,
+caller-owned output, allocation callbacks or cancellation of a decode. It does
+not read the metadata of a file.
 
 ## Tests
 
 `sh scripts/check-python-binding.sh`, part of the canonical gate, builds the
 extension, runs the `python_binding_fixtures` example of
-`emuella-j2k-test-support` and runs
-`crates/emuella-j2k-python/tests/test_general_decode.py`. The example writes
-the project-authored general-path and container inputs that the C ABI tests
-also use, with the facade's inspection, descriptions, refusals and packed
-planes. The tests require the binding to answer every request as the facade
-does and to return arrays equal to the facade's planes, and check damaged
-input and invalid requests. Without numpy the array comparisons are skipped
-and the script says so; set `PYTHON` to choose the interpreter.
+`emuella-j2k-test-support` and runs the tests in
+`crates/emuella-j2k-python/tests`.
+
+For decoding, the example writes the project-authored general-path and
+container inputs that the C ABI tests also use, with the facade's inspection,
+descriptions, refusals and packed planes. The tests require the binding to
+answer every request as the facade does and to return arrays equal to the
+facade's planes, and check damaged input and invalid requests.
+
+For encoding, the example writes the samples of images made from arithmetic,
+the arguments of each call and the facade's answer to the same request. The
+tests require equal bytes for every type, byte order, arrangement and
+parameter, and equal messages for refusals. They make those arrays with
+`memoryview` and `ctypes`, so they need no numpy. With numpy they also give the
+same arrays with other strides and require the decoder to return what was
+encoded.
+
+Without numpy the comparisons that need it are skipped and the script says so;
+set `PYTHON` to choose the interpreter.
