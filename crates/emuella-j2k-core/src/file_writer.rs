@@ -278,8 +278,8 @@ pub fn wrap_codestream_into(
 ///
 /// # Errors
 /// Those of [`encode_general_with`] and of [`wrap_codestream`]. The extensions
-/// of [`GeneralEncodePart2`] are refused. An image that
-/// contradicts `file` is refused before it is encoded.
+/// of [`GeneralEncodePart2`] are refused. An image that contradicts `file` is
+/// refused before it is encoded.
 pub fn encode_general_file(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,

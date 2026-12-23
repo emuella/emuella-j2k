@@ -307,7 +307,9 @@ coded in different ways.
 The colour, palette, channels and resolution of a track are those that
 [a JP2 file](file-writing.md) may have, and the same code writes and checks
 them. It also applies its checks to every codestream, which must be complete and
-have nothing after it. Its packets are not decoded.
+have nothing after it. Its packets are not decoded. One with extensions of Part 2
+is refused, and so is asking `encode_frame` for
+[them](part2-encoding.md#refused-by-name).
 
 `encode_frame` divides a frame for a track of two fields. Each component gives
 its first line, and every second one after that, to the top field, and the

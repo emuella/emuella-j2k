@@ -6,6 +6,9 @@ and `encode_general_file` encodes an image with the
 form that appends to a `Vec<u8>`, which keeps what it held on any error. The
 code is `file_writer` in `emuella-j2k-core`.
 
+Both refuse a codestream with extensions of [Part
+2](part2-encoding.md#refused-by-name), which these files do not hold.
+
 The other encoders that write JP2 or JPH, listed in the
 [profile guide](supported-profiles.md#i-want-to-encode-an-image), keep their
 own code and output bytes.

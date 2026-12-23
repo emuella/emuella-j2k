@@ -806,7 +806,9 @@ pub enum GeneralEncodeError {
     /// Without quantisation or a region that is in [`MAX_PRECISION`]-bit
     /// components under the component transform, at the far extremes of their
     /// range; they encode without that transform. With quantisation, a step
-    /// whose exponent is 30 or 31 can be too fine for the coefficients.
+    /// whose exponent is 30 or 31 can be too fine for the coefficients. A
+    /// [DC offset](GeneralEncodePart2::dc_offsets) can move samples so far that
+    /// they need more than the seven guard bits that there are.
     MagnitudeOverflow { component: u16 },
     /// The image needs more of a counted resource than this encoder admits.
     /// `requested` is the whole image's count of tiles or tile-components, or

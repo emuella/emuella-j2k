@@ -216,7 +216,8 @@ fixed layouts. The header documents every field and what zero means there, and
 the repository records of
 [general encoding](../../docs/general-encode.md) and
 [file writing](../../docs/file-writing.md) describe what is admitted.
-Regions of interest and the digital cinema profiles cannot be chosen from C yet.
+Regions of interest, the digital cinema profiles and the extensions of Part 2
+cannot be chosen from C yet.
 
 `emuella_j2k_encode_requirements` takes the same image, options and markers, and
 reports the samples, code-blocks and working memory of the encode. It does not

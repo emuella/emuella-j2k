@@ -15,8 +15,9 @@ grid, quality layers by coding passes, by size or by quality, the reversible 5-3
 and irreversible 9-7 transforms, precincts, tile-parts, progression order
 changes, the optional marker segments, classic code-blocks of every style,
 high-throughput (HT) code-blocks, both kinds in one component, components that
-differ in how they are coded, and the digital cinema profiles. It was built in
-[stages](#stages), was read by [other decoders](#independent-readers) and has
+differ in how they are coded, and the digital cinema profiles. The extensions of
+ISO/IEC 15444-2 have [a document of their own](part2-encoding.md). It was built
+in [stages](#stages), was read by [other decoders](#independent-readers) and has
 [measured](#time-and-memory) time and memory.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
@@ -107,12 +108,13 @@ HT or whichever is shorter, block by block, and for HT ones which passes to use
 a whole: what its header must declare follows from its components.
 
 `GeneralEncodeMarkers` holds progression order changes, for the image or for a
-tile, and the markers a codestream may do without: SOP, EPH, TLM, PLT,
-comments, where the packet headers go, and the [quality
-layers](#quality-layers). `encode_with_markers` takes it beside the options,
-and `encode` writes none of them and one layer. The two types are apart because
-volumes, layers and comments are lists that the caller owns: markers borrow
-them, while options stay plain values without a lifetime.
+tile, and the markers a codestream may do without: SOP, EPH, TLM, PLT, comments,
+where the packet headers go, the [quality layers](#quality-layers), and the
+[extensions of Part 2](part2-encoding.md), which are none unless asked for.
+`encode_with_markers` takes it beside the options, and `encode` writes none of
+them and one layer. The two types are apart because volumes, layers and comments
+are lists that the caller owns: markers borrow them, while options stay plain
+values without a lifetime.
 
 Steps are the exponents and mantissas of the marker segment rather than sizes
 in sample units, so nothing is rounded on the caller's behalf. There is no
@@ -156,15 +158,17 @@ cost bit-planes.
 | Packet headers | In the bit stream, or all in PPM or all in PPT marker segments |
 | Comments | Any number of 1 to 65531 bytes, binary or ISO/IEC 8859-15, in the main header |
 | Region of interest | Maximum shift, of any samples of any component, in the main header; at most 15 magnitude bit-planes in each sub-band of that component |
+| Extensions of Part 2 | [Point transforms, DC offsets and deadzones](part2-encoding.md) |
 | Layers | 1 to 65535, each by the number of coding passes it holds, by size or by quality, over code-blocks of any kind |
 
 The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
 component whose coding or quantisation differs from what those say, with an RGN
-for each that has a region of interest, any POC, COM, TLM and PPM in that order,
-the tile-parts and EOC. A tile-part header is SOT, any POC, PLT and PPT, and
-SOD. `Rsiz` is zero without HT code-blocks or a
-[profile](#digital-cinema-profiles). A packet none of whose code-blocks holds a
-non-zero coefficient is written as an empty one.
+for each that has a region of interest, any DCO, NLT, POC, COM, TLM and PPM in
+that order, the tile-parts and EOC. A tile-part header is SOT, any POC, PLT and
+PPT, and SOD. `Rsiz` is zero without HT code-blocks, a
+[profile](#digital-cinema-profiles) or an [extension of Part
+2](part2-encoding.md#signalling), which alone brings DCO or NLT. A packet none
+of whose code-blocks holds a non-zero coefficient is written as an empty one.
 
 COD describes component 0. QCD describes the first component that has as many
 steps as QCD must hold, which is one for each sub-band of the component with
@@ -920,6 +924,9 @@ The third guard bit adds one to the zero bit-planes of every HT code-block and
 to the magnitude bound in CAP; the bytes of a cleanup pass do not depend on it.
 The profile-scoped HT encoders keep the guard bits they had.
 
+A DC offset of Part 2 can [need more](part2-encoding.md#dc-offsets), which are
+added to these.
+
 The encoder settles the guard bits from the parameters, before any tile is
 coded, because the main header declares them for the whole image. Guard bits
 that the caller sets are written as set: a value that leaves a sub-band outside
@@ -1011,6 +1018,8 @@ the component transform:
 | 5-3 | 4 |
 | 9-7 | 8, and 4 more in one component at a time |
 | Region of interest | 2 more in one component at a time |
+
+A [point transform](part2-encoding.md#bounds) adds a table of at most 256 KiB.
 
 To that add 128 KiB for the state of the block coder, and a record for each
 code-block, codeword segment and packet of the tile, in every layer, and its
@@ -1110,8 +1119,8 @@ Containers stay outside: a raw codestream is what the encoder returns, and the
 core crate's [file writer](file-writing.md) wraps it.
 
 The [C ABI](../crates/emuella-j2k-capi/README.md#encoding) takes the same
-parameters but for regions of interest and the digital cinema profiles, for
-codestreams and files, and returns the same bytes.
+parameters but for regions of interest, the digital cinema profiles and the
+extensions of Part 2, for codestreams and files, and returns the same bytes.
 
 ## Testing
 
@@ -1704,5 +1713,6 @@ and one more place came back exactly from all four codestreams.
 | 14 | Regions of interest by maximum shift, for either transform, every kind of code-block and every way to fill layers (implemented) |
 | 15 | The 2K and 4K digital cinema profiles (implemented) |
 
-Part 2 is separate work on top of these. The core crate's
-[file writer](file-writing.md) adds containers.
+The extensions of Part 2 have [stages of their
+own](part2-encoding.md#the-model). The core crate's [file
+writer](file-writing.md) adds containers.

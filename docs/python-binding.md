@@ -98,8 +98,9 @@ numpy as a dependency.
 `encode_general_with` and `encode_general_file`, so the
 [general encoding guide](general-encode.md) says what each parameter means,
 which combinations are refused, how layers meet their targets and how much
-storage an encode needs. Regions of interest and the digital cinema profiles
-cannot be chosen from Python yet. Encoding does not need numpy.
+storage an encode needs. Regions of interest, the digital cinema profiles and
+the extensions of Part 2 cannot be chosen from Python yet. Encoding does not need
+numpy.
 
 ```python
 import emuella_j2k

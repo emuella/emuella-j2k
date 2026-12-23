@@ -146,7 +146,8 @@ impl<'a> GeneralEncodePart2Component<'a> {
 /// Every offset must be finite, and whole for a component without
 /// quantisation. No sample less its offset may lie outside the range of a
 /// signed component of [`MAX_PRECISION`] bits. The encoder's own guard bits
-/// make room for an offset away from the middle of the range.
+/// make room for an offset away from the middle of the range, as far as there
+/// are guard bits.
 ///
 /// Two of these are equal when they have the same bytes in the codestream.
 #[derive(Debug, Clone, Copy)]
