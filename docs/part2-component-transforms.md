@@ -199,10 +199,10 @@ What remains unproved is agreement with an independent implementation. The
 optional codestreams `mct1.j2k`, `mct2.j2k` and `mct3o.j2k` have references
 without error bounds, so the distance from them is only
 [measured](testing.md#annex-h-measurements). Every component of all three is
-within 1 of its reference. The order of the `mct1` and `mct2` references was
-inferred from this decoder's samples, so those two show that each component
-matches a reference of its own, and not that the components are in the right
-order.
+within 1 of its reference. The order of the `mct1` and `mct2` references, a sort
+of their file names that ignores punctuation, was inferred from this decoder's
+samples. Those two therefore show that each component is close to a reference of
+its own, and not that the components are in the right order.
 
 ## References
 

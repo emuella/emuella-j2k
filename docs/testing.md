@@ -223,9 +223,9 @@ same for all of them.
 The catalogue orders the `mct1` and `mct2` references as a sort of their file
 names that ignores punctuation does: 0, 10 to 19, 1, 20 to 29, 2, and so on, for
 the components of `mct1` and for the groups of three components of `mct2`. Annex H
-does not state this order. It was inferred from the samples that this decoder gives for `mct1` and then tried on
-`mct2`. Those two cases therefore cannot show that the components are in the right
-order. They show that each component is close to a reference of its own.
+does not state this order. It was inferred from the samples that this decoder
+gives for `mct1` and then tried on `mct2`. Those two cases therefore cannot show
+that the components are in the right order. They show that each component is close to a reference of its own.
 `mct3o` and `nlt1` had their file-number order before they were decoded.
 
 `nlt1` exercises a gamma curve after the Part 1 component transform. The other

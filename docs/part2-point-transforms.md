@@ -96,10 +96,10 @@ of at most 256 KiB, where a tile holds at least that many samples of it. Other
 samples are computed one at a time. Tables, linear parts and sign-magnitude
 conversion use exact integer arithmetic. The curved part of a gamma transform
 uses the codec's own power function, so its results do not depend on the
-platform. For the parameters in the tests they lie within 0.50001 of the
-value that the platform's power function gives. A tile holds the samples of one component before and after its transform at the same
-time, and no more. Cancellation and the time limit are checked every 4,096
-samples.
+platform. For the parameters in the tests they lie within 0.50001 of the value
+that the platform's power function gives. A tile holds the samples of one
+component before and after its transform at the same time, and no more.
+Cancellation and the time limit are checked every 4,096 samples.
 
 In a release build on one thread, a transform through a table of all values
 took about 7 ns for each sample. Computing each sample took about 16 to 23 ns
