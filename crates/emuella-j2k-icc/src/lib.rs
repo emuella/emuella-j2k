@@ -1,10 +1,12 @@
 //! Bounded ICC profile parsing and evaluation, from device values through the
 //! profile connection space (PCS) to XYZ, linear sRGB or sRGB.
 //!
-//! The authority is ICC.1:2010 (profile version 4.3), and ICC.1:2022 for
-//! parametric function type 4 and negative matrix columns only.
-//! [`Profile::parse`] validates the header and tag table of a version 4
-//! profile without allocating. [`Profile::transform`] then chooses the
+//! The authority for a version 4 profile is ICC.1:2010 (profile version 4.3),
+//! and ICC.1:2022 for parametric function type 4 and negative matrix columns
+//! only. For a version 2 profile it is ICC.1:2001-04 (profile version 2.4).
+//! Clause references name ICC.1:2010 unless they say otherwise.
+//! [`Profile::parse`] validates the header and tag table of a profile without
+//! allocating. [`Profile::transform`] then chooses the
 //! profile's model for a [`RenderingIntent`], and the [`Transform`] evaluates
 //! device values to a [`PcsColour`], which converts to D50 XYZ, linear sRGB or
 //! sRGB. The parts are also available alone: [`Profile::grey_model`] and

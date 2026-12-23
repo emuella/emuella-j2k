@@ -419,7 +419,7 @@ fn invalid_headers_are_refused() {
     for units in [63189_u32, 63191] {
         assert!(Profile::parse(&changed(68, &units.to_be_bytes())).is_ok());
     }
-    for major in [2, 3, 5] {
+    for major in [0, 1, 3, 5] {
         assert_eq!(
             refused_feature(Profile::parse(&changed(8, &[major]))),
             Some(UnsupportedFeature::Version)

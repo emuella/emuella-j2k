@@ -32,7 +32,8 @@ impl Channel<'_> {
             Some(SampleEndian::Big) => sample
                 .iter()
                 .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte)),
-            _ => restricted_icc::native_unsigned(sample),
+            // `apply_icc_profile` admits no other order above one byte.
+            Some(SampleEndian::Little) | None => restricted_icc::native_unsigned(sample),
         };
         value as f64 / restricted_icc::maximum(self.format.bits_per_sample)
     }
@@ -132,7 +133,9 @@ pub(crate) fn render(
 ///
 /// # Errors
 /// - [`J2kError::InvalidParameter`] when the image's data and descriptions
-///   disagree, or it does not have one component for each channel.
+///   disagree, it does not have one component for each channel, or a sample
+///   format has a precision of zero bits, or more than one byte without a byte
+///   order.
 /// - [`J2kError::Unsupported`] for a profile that cannot be used, for signed
 ///   samples, which the ICC does not map, for samples above 32 bits, for
 ///   components on different grids, and for an image of more than `2^(32 - n)`
@@ -148,6 +151,15 @@ pub fn apply_icc_profile(image: &Image, profile: &[u8], intent: RenderingIntent)
     if components.len() != transform.inputs() {
         return Err(invalid(
             "the image must have one component for each channel of the ICC profile",
+        ));
+    }
+    let formats = || components.iter().map(|component| component.sample_format);
+    if formats().any(|format| format.bits_per_sample == 0) {
+        return Err(invalid("the image's samples have a precision of zero bits"));
+    }
+    if formats().any(|format| format.bytes_per_sample() > 1 && format.byte_order.is_none()) {
+        return Err(invalid(
+            "the image's samples have more than one byte and no byte order",
         ));
     }
     let first = &components[0];
@@ -167,7 +179,6 @@ pub fn apply_icc_profile(image: &Image, profile: &[u8], intent: RenderingIntent)
             "ICC conversion needs every component on one sample grid",
         ));
     }
-    let formats = || components.iter().map(|component| component.sample_format);
     if formats().any(|format| format.signed) {
         return Err(unsupported(
             UnsupportedFeature::ColorModel,

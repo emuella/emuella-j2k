@@ -1,4 +1,4 @@
-//! The profile header (ICC.1:2010 7.2).
+//! The profile header (ICC.1:2010 7.2, and ICC.1:2001-04 6.1 for version 2).
 
 use crate::element::{u32_at, xyz_number_at};
 use crate::error::{Result, UnsupportedFeature, malformed, truncated, unsupported};
@@ -122,6 +122,11 @@ pub struct Header {
 }
 
 impl Header {
+    /// Whether ICC.1:2001-04 is the profile's authority, not ICC.1:2010.
+    pub(crate) const fn is_version_2(&self) -> bool {
+        self.version.major == 2
+    }
+
     /// Read and check the header of `profile`, the complete profile.
     pub(crate) fn read(profile: &[u8]) -> Result<Self> {
         let header = profile
@@ -135,7 +140,13 @@ impl Header {
             return Err(malformed("the profile file signature is absent"));
         }
         let version = version(field(8))?;
-        check_size(u32::from_be_bytes(field(0)), profile.len())?;
+        let version_2 = version.major == 2;
+        let size = u32::from_be_bytes(field(0));
+        check_size(size, profile.len())?;
+        // 7.1, NOTE 1. ICC.1:2001-04 has no such rule.
+        if !version_2 && size % 4 != 0 {
+            return Err(malformed("the profile size is not a multiple of four"));
+        }
 
         let class = match &field(12) {
             b"scnr" => DeviceClass::Input,
@@ -157,7 +168,9 @@ impl Header {
             b"Lab " => Pcs::Lab,
             _ => return Err(malformed("the PCS is neither PCSXYZ nor PCSLAB")),
         };
-        let rendering_intent = match u32_at(header, 64) {
+        // ICC.1:2001-04 6.1.11 (PDF page 25) leaves the upper 16 bits to others.
+        let intent_bits = if version_2 { 0xFFFF } else { u32::MAX };
+        let rendering_intent = match u32_at(header, 64).map(|intent| intent & intent_bits) {
             Some(0) => RenderingIntent::Perceptual,
             Some(1) => RenderingIntent::MediaRelativeColorimetric,
             Some(2) => RenderingIntent::Saturation,
@@ -165,14 +178,17 @@ impl Header {
             _ => return Err(malformed("the rendering intent is not one of Table 23")),
         };
         // A ColorSpace profile may set the fields that are not relevant to it
-        // to zero (7.2.1, NOTE 2, and 8.7), without a list of which they are.
+        // to zero (7.2.1, NOTE 2, and 8.7; ICC.1:2001-04 6.1, PDF page 21, and
+        // 6.3.4.2, PDF page 35), without a list of which they are.
         // The PCS white point is D50 whatever this field holds.
         let illuminant = xyz_number_at(header, 68).unwrap_or_default();
         let omitted = class == DeviceClass::ColourSpace && illuminant == [0.0; 3];
         if !omitted && !is_d50(illuminant) {
             return Err(malformed("the PCS illuminant is not D50"));
         }
-        if header[100..].iter().any(|byte| *byte != 0) {
+        // ICC.1:2001-04 Table 9 (PDF page 21) reserves bytes 84 to 127 without
+        // requiring that they are zero.
+        if !version_2 && header[100..].iter().any(|byte| *byte != 0) {
             return Err(malformed("the header's reserved bytes are not zero"));
         }
         Ok(Self {
@@ -185,14 +201,14 @@ impl Header {
     }
 }
 
-/// The version field, in binary-coded decimal (7.2.4). Only major version 4
-/// is read. Its minor versions keep profiles readable by earlier software, so
-/// any is accepted.
+/// The version field, in binary-coded decimal (7.2.4, and ICC.1:2001-04 6.1.3,
+/// PDF page 22). Only major versions 2 and 4 are read. Minor versions keep
+/// profiles readable by earlier software, so any is accepted.
 fn version([major, minor, reserved @ ..]: [u8; 4]) -> Result<Version> {
-    if major != 4 {
+    if !matches!(major, 2 | 4) {
         return Err(unsupported(
             UnsupportedFeature::Version,
-            "only profiles of major version 4 are read",
+            "only profiles of major versions 2 and 4 are read",
         ));
     }
     let (minor, bug_fix) = (minor >> 4, minor & 15);
@@ -206,8 +222,8 @@ fn version([major, minor, reserved @ ..]: [u8; 4]) -> Result<Version> {
     })
 }
 
-/// The size field is the profile's exact length (7.2.2), a multiple of four
-/// (7.1, NOTE 1).
+/// The size field is the profile's exact length (7.2.2, and ICC.1:2001-04
+/// 6.1.1, PDF page 21).
 fn check_size(declared: u32, length: usize) -> Result<()> {
     let declared = u64::from(declared);
     let length = length as u64;
@@ -216,9 +232,6 @@ fn check_size(declared: u32, length: usize) -> Result<()> {
     }
     if declared < length {
         return Err(malformed("the profile is longer than its size field"));
-    }
-    if declared % 4 != 0 {
-        return Err(malformed("the profile size is not a multiple of four"));
     }
     Ok(())
 }
