@@ -1,16 +1,21 @@
-//! Reading Motion JPEG 2000 files: their tracks, their timing, and the
-//! pictures of their frames. See docs/motion-jpeg-2000.md for the contract,
+//! Reading and writing Motion JPEG 2000 files: their tracks, their timing, and
+//! the pictures of their frames. See docs/motion-jpeg-2000.md for the contract,
 //! and for the clauses of ISO/IEC 15444-3:2007 and ISO/IEC 14496-12:2026.
 //!
 //! `emuella_j2k_container::mj2` finds everything in the file. This module
-//! gives it with the errors of this crate, and `picture` decodes frames.
+//! gives it with the errors of this crate, `picture` decodes frames, and
+//! `write` writes files.
 
 mod picture;
 #[cfg(test)]
 mod tests;
 mod weave;
+mod write;
 
 pub use picture::{Mj2Frame, Mj2Picture};
+pub use write::{
+    Mj2AudioEncoding, Mj2AudioOptions, Mj2TrackOptions, Mj2VideoOptions, Mj2WriteOptions, Mj2Writer,
+};
 
 pub use crate::container::mj2::{
     CleanAperture as Mj2CleanAperture, Codestream as Mj2Codestream, Edit as Mj2Edit,
