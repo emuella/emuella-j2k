@@ -1,41 +1,44 @@
 # emuella-j2k-icc
 
 This dependency-free Rust package reads ICC profiles of major version 4 within
-stated bounds and evaluates their grey and three-component matrix models, and
-their lookup-table elements, from device values to the profile connection space
-(PCS). It is `no_std` with `alloc` and contains no unsafe code.
+stated bounds and converts device values of 1 to 15 channels, such as RGB, grey,
+CMYK, L\*a\*b\* and named colours, through the profile connection space (PCS) to
+sRGB, linear sRGB or D50 XYZ. It evaluates grey and three-component matrix
+models and lookup tables, under each of the four rendering intents. It is
+`no_std` with `alloc` and contains no unsafe code.
 
 Its authority is ICC.1:2010 (profile version 4.3), read from the reviewed
-retrieval revision `f5cfea6325d627acd80467b4193ebdde46bf055c`. It is implemented
-from that text and self-checked: its tests use hand-built elements and values
-worked from the text, and no independent implementation has checked it. Clause
-and page references below are to that specification, by PDF page.
+retrieval revision `f5cfea6325d627acd80467b4193ebdde46bf055c`. The conversion
+from the PCS to sRGB is that of ISO/IEC 15444-1:2024 J.8.3 instead. The package
+is implemented from those texts and self-checked: its tests use hand-built
+elements and values worked from the text, and no independent implementation has
+checked it. Clause and page references below are to ICC.1:2010, by PDF page,
+unless they name the other.
 
-It does not yet convert a lookup table's encoded output to a PCS colour, choose
-between a profile's models, apply a rendering intent, or convert to an output
-colour space. The codec does not use it yet.
+It converts one colour at a time, to these three outputs only. It does not
+convert to another profile's device values, write profiles or apply black-point
+compensation. The codec does not use it yet.
 
 ## Use
 
 `Profile::parse` takes exactly one whole profile, checks its header and tag
 table, and borrows it. `Profile::header` reports the class, colour space, PCS
-and version. `Profile::matrix_model` and `Profile::grey_model` read the tags of
-one model, and `evaluate` on the result gives a `PcsColour`. Device values are
-0 to 1, so an unsigned `B`-bit sample is divided by `2^B - 1` first.
+and version. `Profile::transform` chooses the profile's transform for a
+rendering intent, and `Transform::evaluate` takes one device value for each of
+`Transform::inputs` channels and gives a `PcsColour`. That converts with
+`to_xyz`, `to_linear_srgb` or `to_srgb`.
 
-A model that a profile supports is not always the one to use. Clause 8.10.2
-(page 47) ranks a profile's lookup-table tags above its matrix or grey curves,
-and these functions do not apply that order. `Profile::tag` shows which tags are
-present.
+Device values are 0 to 1, so an unsigned `B`-bit sample is divided by `2^B - 1`
+first (6.5, page 33, and A.4, pages 97 to 98). This holds for L\*a\*b\* data
+too: a value of 0 is the least value that the channel's encoding holds, and 1
+the greatest. Channels are in the order of Table 38 (page 67), such as C, M, Y
+and K.
 
-`Curve::parse` reads one curve element on its own, and `Lut::parse` one
-lookup-table element, such as the one that `Profile::tag` returns for `A2B0`,
-`A2B1` or `A2B2`. `Lut::evaluate` takes one device value for each of
-`Lut::inputs` channels and gives three encoded PCS values of 0 to 1.
-`Lut::lut_type` decides the encoding: a `lut16Type` uses a legacy one for
-L\*a\*b\* (10.8, pages 67 to 68), and a `lut8Type` has none for XYZ (10.9,
-page 69). The caller must check that the inputs match the profile's data colour
-space.
+The parts are available alone. `Profile::matrix_model` and `Profile::grey_model`
+read one model even when the profile holds tags that rank above it.
+`Profile::tag` returns one tag's element, `Curve::parse` reads a curve element,
+and `Lut::parse` a lookup-table element. `Lut::evaluate` gives three encoded PCS
+values of 0 to 1, which a `Transform` decodes.
 
 ## Design
 
@@ -45,7 +48,9 @@ space.
 - **PCS values, not encodings.** A model's `PcsColour` holds colorimetric XYZ or
   L\*a\*b\* in double precision, relative to the PCS white point. Clause 6.3.4
   separates the PCS from its encodings, so nothing is rounded or clipped to an
-  encoding here.
+  encoding here. Conversions stay in double precision, and only sRGB, whose
+  encoding is defined for 0 to 1, clips. XYZ and linear sRGB can therefore have
+  components below 0, and linear sRGB above 1, for colours outside the gamut.
 - **Own arithmetic.** Curves use addition, multiplication, division and this
   package's power function, all on IEEE 754 doubles. Results do not depend on a
   platform's mathematics library. `src/math.rs` holds the functions of
@@ -70,6 +75,56 @@ space.
   points: 16 for CMYK, and 32,768 for the most channels, 15. A caller that
   converts many pixels must bound the total.
 
+## Colour conversion
+
+`Profile::transform` applies the precedence of 8.10.2 (page 47):
+
+1. The lookup-table tag of the intent (Table 25, page 48): `A2B0` for the
+   perceptual intent, `A2B1` for both colorimetric intents and `A2B2` for
+   saturation.
+2. `A2B0`.
+3. The grey or matrix model, for the classes to which clause 8 gives one.
+
+A tag that this order chooses and that is not valid refuses the transform; the
+next one is not tried. The order starts with the floating-point tags `D2B0` to
+`D2B3`, which 8.10.2 lets a reader pass over when it does not support them. A
+profile whose only transforms are such tags is refused by name.
+
+| Step | Conversion |
+| --- | --- |
+| Encoded XYZ | Table 11 (page 32): the code 8000h is 1.0, for `lut16Type` and `lutAToBType`. |
+| Encoded L\*a\*b\* | Tables 12 and 13 (page 32) for `lut8Type` and `lutAToBType`: the greatest code is 100 and 127, and the least 0 and -128. Tables 39 and 40 (pages 67 to 68) for `lut16Type`: the legacy encoding, whose code FF00h is 100 and 127. Its codes for L\* above 100 are read as 100, since page 68 bars those values, and its codes for a\* and b\* above 127 are kept, since the same page calls them valid. |
+| L\*a\*b\* to XYZ | The inverse of A.3 (pages 96 to 97), relative to the PCS white point. Its straight piece continues below zero, as 6.4 (page 33) requires of unclipped values. |
+| ICC-absolute colorimetric | Equations 4 to 6 (6.3.2.2, page 28): XYZ is multiplied by the media white point, `wtpt`, over the PCS white point. The other intents do not read `wtpt`. |
+| XYZ to linear sRGB | ISO/IEC 15444-1:2024 Equation J-7 (PDF page 203), a matrix that includes the chromatic adaptation from D50 to the white of sRGB. |
+| Linear sRGB to sRGB | Each component is clipped to 0 to 1 and encoded by Equation J-8 of the same standard (PDF page 204). |
+
+The sRGB conversion is the one that core's `restricted_icc` module uses. J.8.3
+is informative and gives its matrix to four decimal places, so the PCS white
+point becomes linear values within 0.0006 of 1.
+
+The legacy encoding belongs to the PCS side of a `lut16Type` only (page 67).
+L\*a\*b\* device data does not use it.
+
+A profile's PCS values are already adapted to D50 (6.2.1, NOTE 1, page 26), so
+the `chad` tag, which records that adaptation, is not read.
+
+Three points of the text needed a choice:
+
+- **Grey output profiles.** Clause 8.5.3 (page 45) requires `kTRC` in them and
+  states its model, while Table 25 marks the tag undefined for the class, which
+  9.1 (page 47) explains as leaving its use to the implementation. This reader
+  uses it as 8.5.3 states, which 9.1 permits, for each intent that has no lookup
+  table.
+- **ColorSpace profiles.** Clause 8.7 (pages 45 to 46) requires `A2B0` and
+  offers no other model, so curves and matrix columns in one are not used.
+  Fields that are irrelevant to the class may be zero (7.2.1, NOTE 2, page 35,
+  and 8.7), without a list of them. A zero illuminant is accepted for this class
+  only. The PCS white point is D50 in any case.
+- **Display profiles.** Page 57 fixes a display's media white point as the PCS
+  illuminant. The ICC-absolute intent refuses one that is not, to the same
+  rounding as the header's illuminant.
+
 ## What is read
 
 | Element | Reading |
@@ -78,7 +133,7 @@ space.
 | Tag table (7.3, pages 40 to 41) | Entries in any order. Tags may share an element, which 8.2 (page 42) allows between rendering intents and no clause forbids elsewhere. |
 | `curveType` (10.5, pages 63 to 64) | No entries: identity. One: a `u8Fixed8Number` exponent. Two or more: entries spaced uniformly over 0 to 1 with linear interpolation. |
 | `parametricCurveType` (10.16, pages 85 to 86) | Function types 0 to 3. |
-| `XYZType` (10.29, page 94) | A matrix column's one `XYZNumber`. |
+| `XYZType` (10.29, page 94) | The one `XYZNumber` of a matrix column or of the media white point (9.2.34, pages 56 to 57). |
 | `lut16Type` (10.8, pages 65 to 68) and `lut8Type` (10.9, pages 68 to 70) | Input tables, a multidimensional table (CLUT) with the same number of grid points in each dimension, and output tables, for 1 to 15 inputs and three outputs. |
 | `lutAToBType` (10.10, pages 70 to 73) | The four permitted combinations of "A" curves, CLUT, "M" curves, matrix and "B" curves, for 1 to 15 inputs and three outputs. Grid sizes may differ between dimensions, CLUT values have one or two bytes, and parts may share data. |
 | Grey model (F.2, page 121) | The value of `kTRC` scales the PCS white point: XYZ 0.9642, 1, 0.8249 or L\*a\*b\* 100, 0, 0 (Table 14, page 32). |
@@ -113,6 +168,9 @@ as page 69 also requires.
   not state how to evaluate it;
 - a lookup table without exactly three outputs, which no transform from device
   values to the PCS has;
+- the transform of a profile that has only the floating-point tags `D2B0` to
+  `D2B3`;
+- a `lut8Type` in a profile with PCSXYZ, which has no 8-bit encoding (page 69);
 - the matrix model of a profile that is not an input or display profile with
   three-component data and PCSXYZ (8.3.3, 8.4.3 and F.3);
 - the grey model of a profile that is not an input, display or output profile
@@ -123,7 +181,8 @@ as page 69 also requires.
 - a profile whose length differs from its size field or is not a multiple of
   four;
 - a header value outside its table, a nonzero reserved byte in the header, or
-  a PCS illuminant that does not round to 0.9642, 1.0 and 0.8249;
+  a PCS illuminant that does not round to 0.9642, 1.0 and 0.8249, except zero in
+  a ColorSpace profile;
 - a tag that is misaligned, starts inside the header or tag table, or ends
   after the profile;
 - a tag that is asked for and appears twice in the tag table;
@@ -142,28 +201,35 @@ as page 69 also requires.
 - a `lutAToBType` with a combination of parts that 10.10.1 does not permit, a
   misaligned part, no CLUT although its inputs do not number three, or CLUT
   values of neither one nor two bytes;
-- a matrix column with a negative value (10.29).
+- a lookup table in a profile whose data colour space has another number of
+  channels;
+- a matrix column or media white point with a negative value (10.29), and a
+  display profile's media white point that is not the PCS illuminant.
 
-`Error::MissingTag` names a tag the model needs, and `Error::OutOfMemory`
-curves that could not be stored.
+`Error::MissingTag` names a tag the transform or model needs: `A2B0` where the
+class offers nothing else, a curve or matrix column, or `wtpt` for the
+ICC-absolute intent. `Error::OutOfMemory` means curves that could not be stored.
 
 Some rules do not affect these results and are not enforced: the presence of
-required tags that no model reads, such as the description, copyright and media
-white point (8.2, page 41), and the order, contiguity and pad bytes of elements
+required tags that a transform does not read, such as the description and
+copyright (8.2, page 41), and the order, contiguity and pad bytes of elements
 (7.1 and 7.4) and of the parts of a `lutAToBType` (10.10).
 
 ## Checks
 
 `cargo test -p emuella-j2k-icc` covers worked values of curves, models and
-lookup tables at and between grid points, up to 15 channels; each refusal; every
-truncation of two profiles and three lookup tables; and every single-byte change
-to the profiles and to the first 320 bytes of the lookup tables.
+lookup tables at and between grid points, up to 15 channels; worked colours for
+each encoding, data colour space, rendering intent and output, and each choice
+of tag; each refusal; every truncation of two profiles and three lookup tables;
+and every single-byte change to four profiles and to the first 320 bytes of the
+lookup tables.
 The `icc_profile` target of the
 [codestream fuzz workspace](../emuella-j2k-codestream/fuzz/Cargo.toml) parses
 arbitrary bytes as a curve, as a lookup table, as a profile, and as the tag table
 and elements that follow a valid header. It also builds lookup tables of each
-type with a valid layout and the bytes as their contents. It checks that every
-result is finite, and that curves and lookup tables stay within 0 to 1. With
+type with a valid layout and the bytes as their contents, alone and in a profile
+of each PCS. It converts under every intent to every output. It checks that every
+result is finite, and that curves, lookup tables and sRGB stay within 0 to 1. With
 `cargo-fuzz` and a nightly toolchain, run it from
 `crates/emuella-j2k-codestream`:
 

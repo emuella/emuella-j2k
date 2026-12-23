@@ -3,8 +3,9 @@
 use crate::curve::Curve;
 use crate::element::{u32_at, xyz_element};
 use crate::error::{Error, Result, Signature, malformed, truncated};
-use crate::header::{Header, LENGTH};
+use crate::header::{Header, LENGTH, RenderingIntent};
 use crate::model::{GreyModel, MatrixModel};
+use crate::transform::Transform;
 
 /// Bytes of the tag count.
 const COUNT: usize = 4;
@@ -90,7 +91,8 @@ impl<'a> Profile<'a> {
     /// monochrome input, display or output profile.
     ///
     /// It reads `kTRC` even when the profile also holds lookup-table tags,
-    /// which ICC.1:2010 8.10.2 ranks first.
+    /// which ICC.1:2010 8.10.2 ranks first and
+    /// [`transform`](Self::transform) uses.
     ///
     /// # Errors
     ///
@@ -108,7 +110,8 @@ impl<'a> Profile<'a> {
     /// display profile with three device channels and PCSXYZ.
     ///
     /// It reads the curve and matrix column tags even when the profile also
-    /// holds lookup-table tags, which ICC.1:2010 8.10.2 ranks first.
+    /// holds lookup-table tags, which ICC.1:2010 8.10.2 ranks first and
+    /// [`transform`](Self::transform) uses.
     ///
     /// # Errors
     ///
@@ -132,11 +135,32 @@ impl<'a> Profile<'a> {
         Ok(MatrixModel::new(curves, columns))
     }
 
+    /// The transform for `intent`, by the precedence of ICC.1:2010 8.10.2:
+    /// the lookup-table tag of the intent, then `A2B0`, then the grey or
+    /// matrix model.
+    ///
+    /// Both colorimetric intents use `A2B1`. The ICC-absolute one also needs
+    /// `wtpt`, the media white point. The floating-point tags `D2B0` to `D2B3`
+    /// are passed over, as 8.10.2 allows where they are not supported. A tag
+    /// that is chosen and not valid is an error, not a reason to use another.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`] except [`UnsupportedFeature::Version`],
+    /// [`UnsupportedFeature::DeviceClass`] and [`UnsupportedFeature::Model`].
+    ///
+    /// [`UnsupportedFeature::Version`]: crate::UnsupportedFeature::Version
+    /// [`UnsupportedFeature::DeviceClass`]: crate::UnsupportedFeature::DeviceClass
+    /// [`UnsupportedFeature::Model`]: crate::UnsupportedFeature::Model
+    pub fn transform(&self, intent: RenderingIntent) -> Result<Transform<'a>> {
+        Transform::new(self, intent)
+    }
+
     fn curve(&self, tag: &[u8; 4]) -> Result<Curve> {
         Curve::parse(self.required(tag)?)
     }
 
-    fn required(&self, tag: &[u8; 4]) -> Result<&'a [u8]> {
+    pub(crate) fn required(&self, tag: &[u8; 4]) -> Result<&'a [u8]> {
         let tag = Signature(*tag);
         self.tag(tag)?.ok_or(Error::MissingTag { tag })
     }
