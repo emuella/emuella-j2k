@@ -11,6 +11,8 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt;
 
+#[cfg(test)]
+mod bypass_start_tests;
 mod distortion;
 #[cfg(test)]
 mod encode_trace;
@@ -174,12 +176,20 @@ impl CodeBlockDimensions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodeBlockStyle {
     bits: u8,
+    /// The first coding pass that selective arithmetic bypass codes raw: the
+    /// significance propagation pass of the fifth bit-plane in Part 1.
+    first_raw_pass: u8,
 }
 
 impl CodeBlockStyle {
     /// No selective arithmetic bypass, resets, terminations, vertical causal
     /// mode, predictable termination, or segmentation symbols.
-    pub const NONE: Self = Self { bits: 0 };
+    pub const NONE: Self = Self {
+        bits: 0,
+        first_raw_pass: Self::PART1_FIRST_RAW_PASS,
+    };
+
+    const PART1_FIRST_RAW_PASS: u8 = 10;
 
     /// Selective arithmetic coding bypass.
     pub const SELECTIVE_ARITHMETIC_BYPASS: u8 = 0x01;
@@ -196,7 +206,22 @@ impl CodeBlockStyle {
 
     /// Create a style wrapper from the COD/COC style byte.
     pub fn from_bits(bits: u8) -> Self {
-        Self { bits }
+        Self { bits, ..Self::NONE }
+    }
+
+    /// The same style with selective arithmetic bypass starting at the
+    /// `bitplane`-th coded bit-plane of the code-block, from 2 to 5, or
+    /// `None` outside that range. Part 1 starts it at the fifth, and
+    /// ISO/IEC 15444-2 Annex P at an earlier one.
+    pub const fn with_bypass_from_bitplane(self, bitplane: u8) -> Option<Self> {
+        if bitplane < 2 || bitplane > 5 {
+            return None;
+        }
+        Some(Self {
+            bits: self.bits,
+            // One pass codes the first bit-plane and three each later one.
+            first_raw_pass: 3 * bitplane - 5,
+        })
     }
 
     /// Raw style bits.
@@ -1366,7 +1391,15 @@ pub fn encode_baseline_code_block_with_scratch(
         );
     }
     let mut ctx = scratch.prepare(width, height, spec.subband, coefficients);
-    encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, output, PassLengths::None)
+    let style = CodeBlockStyle::from_bits(spec.code_block_style);
+    encode_prepared_baseline_code_block(
+        &mut ctx,
+        max_magnitude,
+        spec,
+        style,
+        output,
+        PassLengths::None,
+    )
 }
 
 /// Encode one code-block and return each independently terminated byte length.
@@ -1422,10 +1455,68 @@ pub fn encode_baseline_code_block_segments_with_scratch(
         );
     }
     let mut ctx = scratch.prepare(width, height, spec.subband, coefficients);
+    let style = CodeBlockStyle::from_bits(spec.code_block_style);
     encode_prepared_baseline_code_block(
         &mut ctx,
         max_magnitude,
         spec,
+        style,
+        output,
+        PassLengths::Segments(segment_byte_lengths),
+    )
+}
+
+/// [`encode_baseline_code_block_segments_with_scratch`] with the arithmetic
+/// coding bypass of a style that selects it starting in the `bitplane`th
+/// significant bit-plane (ISO/IEC 15444-2:2021 Annex P). See
+/// [`CodeBlockStyle::with_bypass_from_bitplane`].
+#[doc(hidden)]
+pub fn encode_code_block_segments_with_bypass_from(
+    coefficients: &[i32],
+    spec: CodeBlockEncodeSpec,
+    bitplane: u8,
+    output: &mut Vec<u8>,
+    segment_byte_lengths: &mut Vec<usize>,
+    scratch: &mut CodeBlockEncodeScratch,
+) -> Result<CodeBlockEncode> {
+    #[cfg(test)]
+    scratch.begin_trace();
+    segment_byte_lengths.clear();
+    spec.validate()?;
+    let style = CodeBlockStyle::from_bits(spec.code_block_style)
+        .with_bypass_from_bitplane(bitplane)
+        .ok_or(Tier1Error::MalformedBitstream {
+            reason: "the bypass starts in the second to the fifth significant bit-plane",
+        })?;
+    let required = spec.dimensions.coefficient_count();
+    let coefficients =
+        coefficients
+            .get(..required)
+            .ok_or(Tier1Error::CoefficientBufferTooSmall {
+                required,
+                actual: coefficients.len(),
+            })?;
+    let max_magnitude = coefficients
+        .iter()
+        .map(|coefficient| coefficient.unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    if max_magnitude == 0 {
+        return Ok(CodeBlockEncode {
+            pass_count: 0,
+            included: false,
+            missing_bitplanes: spec.available_bitplanes,
+            byte_len: 0,
+        });
+    }
+    let width = usize::from(spec.dimensions.width());
+    let height = usize::from(spec.dimensions.height());
+    let mut ctx = scratch.prepare(width, height, spec.subband, coefficients);
+    encode_prepared_baseline_code_block(
+        &mut ctx,
+        max_magnitude,
+        spec,
+        style,
         output,
         PassLengths::Segments(segment_byte_lengths),
     )
@@ -1489,7 +1580,15 @@ pub fn encode_baseline_code_block_with_known_max_scratch(
         );
     }
     let mut ctx = scratch.prepare(width, height, spec.subband, coefficients);
-    encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, output, PassLengths::None)
+    let style = CodeBlockStyle::from_bits(spec.code_block_style);
+    encode_prepared_baseline_code_block(
+        &mut ctx,
+        max_magnitude,
+        spec,
+        style,
+        output,
+        PassLengths::None,
+    )
 }
 
 /// Encode one classic Part 1 code-block from a row-strided coefficient view.
@@ -1547,7 +1646,15 @@ pub fn encode_baseline_code_block_with_strided_scratch(
         });
     }
 
-    encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, output, PassLengths::None)
+    let style = CodeBlockStyle::from_bits(spec.code_block_style);
+    encode_prepared_baseline_code_block(
+        &mut ctx,
+        max_magnitude,
+        spec,
+        style,
+        output,
+        PassLengths::None,
+    )
 }
 
 /// Encode a strided block and return its actual terminated segment lengths.
@@ -1675,13 +1782,15 @@ fn encode_strided(
         });
     }
 
-    encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, output, lengths)
+    let style = CodeBlockStyle::from_bits(spec.code_block_style);
+    encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, style, output, lengths)
 }
 
 fn encode_prepared_baseline_code_block(
     ctx: &mut BitPlaneEncodeContext<'_>,
     max_magnitude: u32,
     spec: CodeBlockEncodeSpec,
+    style: CodeBlockStyle,
     output: &mut Vec<u8>,
     mut lengths: PassLengths<'_>,
 ) -> Result<CodeBlockEncode> {
@@ -1706,7 +1815,6 @@ fn encode_prepared_baseline_code_block(
             byte_len: 0,
         });
     }
-    let style = CodeBlockStyle::from_bits(spec.code_block_style);
 
     let start_len = output.len();
     let byte_len = {
@@ -1833,9 +1941,10 @@ fn coding_segment_ends_after(style: CodeBlockStyle, coding_pass: u16, pass_count
     if coding_pass + 1 == pass_count || style.terminates_each_pass() {
         return true;
     }
+    let first_raw_pass = u16::from(style.first_raw_pass);
     style.uses_selective_arithmetic_bypass()
-        && (coding_pass == 9
-            || (coding_pass >= 10
+        && (coding_pass + 1 == first_raw_pass
+            || (coding_pass >= first_raw_pass
                 && matches!(
                     coding_pass_for_index(coding_pass),
                     CodingPass::Cleanup | CodingPass::MagnitudeRefinement
@@ -1972,7 +2081,7 @@ fn validate_code_block_segments_with(
     } else if spec.style.uses_selective_arithmetic_bypass() {
         let mut coding_pass = 0u16;
         for (index, entry) in coding_segments.iter().enumerate() {
-            let capacity = bypass_segment_pass_capacity(coding_pass);
+            let capacity = bypass_segment_pass_capacity(spec.style, coding_pass);
             if entry.coding_passes > capacity
                 || (entry.coding_passes < capacity && index + 1 != coding_segments.len())
             {
@@ -2020,11 +2129,12 @@ fn validate_code_block_segments_with(
     Ok(())
 }
 
-fn bypass_segment_pass_capacity(coding_pass: u16) -> u16 {
-    if coding_pass < 10 {
-        return 10 - coding_pass;
+fn bypass_segment_pass_capacity(style: CodeBlockStyle, coding_pass: u16) -> u16 {
+    let first_raw_pass = u16::from(style.first_raw_pass);
+    if coding_pass < first_raw_pass {
+        return first_raw_pass - coding_pass;
     }
-    match (coding_pass - 10) % 3 {
+    match (coding_pass - first_raw_pass) % 3 {
         0 => 2,
         1 | 2 => 1,
         _ => unreachable!(),
@@ -2032,7 +2142,9 @@ fn bypass_segment_pass_capacity(coding_pass: u16) -> u16 {
 }
 
 fn is_raw_coding_pass(style: CodeBlockStyle, coding_pass: u16) -> bool {
-    style.uses_selective_arithmetic_bypass() && coding_pass >= 10 && !coding_pass.is_multiple_of(3)
+    style.uses_selective_arithmetic_bypass()
+        && coding_pass >= u16::from(style.first_raw_pass)
+        && !coding_pass.is_multiple_of(3)
 }
 
 /// Whether an arithmetic-coded segment that ends before pass index
@@ -2061,7 +2173,8 @@ fn mq_segment_requires_predictable_termination(
         && (!final_segment
             || next_coding_pass == maximum_coding_passes
             || style.terminates_each_pass()
-            || (style.uses_selective_arithmetic_bypass() && next_coding_pass >= 10))
+            || (style.uses_selective_arithmetic_bypass()
+                && next_coding_pass >= u16::from(style.first_raw_pass)))
 }
 
 /// Attribute validated terminated-segment bytes to MQ or raw BYPASS coding.
@@ -3438,7 +3551,7 @@ mod tests {
                     1
                 } else if style.uses_selective_arithmetic_bypass() {
                     let remaining = pass_count - coding_pass;
-                    bypass_segment_pass_capacity(coding_pass).min(remaining)
+                    bypass_segment_pass_capacity(style, coding_pass).min(remaining)
                 } else {
                     assert_eq!(index, 0);
                     pass_count

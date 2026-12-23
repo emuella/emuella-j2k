@@ -1000,6 +1000,58 @@ fn every_entry_point_decodes_symmetric_kernels() {
     }
 }
 
+/// Steps of single precincts, for one component in the header of a tile, with
+/// the bypass of the main COD from the second bit-plane. HT code-blocks have
+/// no bypass.
+#[test]
+fn every_entry_point_decodes_precinct_steps_and_an_early_bypass() {
+    use codestream::general_part1_fixture::SyntheticPrecinctQuantiser;
+    for ht in [false, true] {
+        let mut spec = SyntheticSpec::new(WIDTH, HEIGHT);
+        spec.tile_size = Some((20, 16));
+        spec.irreversible = true;
+        spec.finer_steps = 4;
+        spec.precincts = Some(vec![(2, 2), (2, 2), (3, 3)]);
+        spec.code_block_style = if ht { 0x40 } else { 1 };
+        let mut used = vec![Part2Extension::PrecinctDependentQuantisation];
+        if !ht {
+            spec.bypass_start = Some(1);
+            used.push(Part2Extension::BlockCoderExtensions);
+        }
+        let mut coarse = SyntheticPrecinctQuantiser::new(2, 1);
+        coarse.finer_steps = 3;
+        let mut fine = coarse.clone();
+        fine.tile = Some(1);
+        fine.component = Some(2);
+        fine.finer_steps = 5;
+        spec.precinct_quantisers = vec![coarse, fine];
+        let components = (0..3)
+            .map(|index| synthetic_component(8, false, WIDTH, HEIGHT, 7 + index))
+            .collect::<Vec<_>>();
+        let input = encode(&spec, &components);
+        let decoded = entry_points_agree(&input, ht, &used);
+        for (component, decoded) in components.iter().zip(&decoded) {
+            for (sample, decoded) in component.samples.iter().zip(decoded) {
+                assert!((sample - i64::from(*decoded)).abs() <= 1);
+            }
+        }
+        // Halve the steps of the QPD in the main header, with a guard bit
+        // less, so that the precinct keeps its bit-planes.
+        let qpd = codestream::part2_fixture::QPD.to_be_bytes();
+        let at = input.windows(2).position(|pair| pair == qpd).unwrap();
+        let mut halved = input.clone();
+        halved[at + 6] -= 1 << 5;
+        for step in halved[at + 7..at + 13].as_chunks_mut::<2>().0 {
+            step[0] += 1 << 3;
+        }
+        assert_ne!(
+            entry_points_agree(&halved, ht, &used),
+            decoded,
+            "the steps of a segment count"
+        );
+    }
+}
+
 /// HT code-blocks with the trellis take any number of components and sides
 /// that the limits on HT decoding once left out.
 #[test]

@@ -917,10 +917,12 @@ fn transforms_without_a_decoder_are_refused_where_a_tile_uses_them() {
         &[1, 2, 3],
     );
 
-    // CAP that declares something other than HTJ2K.
+    // CAP that declares a part other than 2 and 15.
     let mut capable = with_component_transforms(&coded, &segments, &[]);
     let siz_end = 4 + usize::from(u16::from_be_bytes([capable[4], capable[5]]));
     capable.splice(siz_end..siz_end, [0xff, 0x50, 0, 8, 0x40, 0, 0, 0, 0x40, 0]);
+    assert_constants(&capable, &[1, 2, 3]);
+    capable[siz_end + 4] = 0x20;
     assert_eq!(
         refused(&capable),
         (
