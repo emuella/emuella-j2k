@@ -1,11 +1,13 @@
 //! Lookup-table transforms from device values to the PCS: lut16Type
-//! (ICC.1:2010 10.8), lut8Type (10.9) and lutAToBType (10.10).
+//! (ICC.1:2010 10.8), lut8Type (10.9) and lutAToBType (10.10). Version 2 has
+//! the first two (ICC.1:2001-04 6.5.7 and 6.5.8, PDF pages 53 to 59).
 
 use alloc::vec::Vec;
 
 use crate::curve::Curve;
 use crate::element::{fixed_value, s15_fixed16_at, type_signature, u16_at, u32_at};
 use crate::error::{Error, Result, UnsupportedFeature, malformed, truncated, unsupported};
+use crate::math::clip_unit;
 
 /// The most input channels that a data colour space has (Table 19).
 const MOST_INPUTS: usize = 15;
@@ -35,6 +37,8 @@ pub enum LutType {
 pub struct Lut<'a> {
     lut_type: LutType,
     inputs: usize,
+    /// The matrix of a lut8Type or lut16Type, unless it is the identity.
+    input_matrix: Option<Matrix>,
     /// The input tables or "A" curves, one for each input, and the table they
     /// lead to.
     grid: Option<(Vec<Curve>, Grid<'a>)>,
@@ -48,11 +52,21 @@ impl<'a> Lut<'a> {
     /// Read a whole lut8Type, lut16Type or lutAToBType element, as a tag from
     /// device values to the PCS holds it.
     ///
+    /// The matrix of a lut8Type or lut16Type must be the identity. Only
+    /// [`Profile::transform`](crate::Profile::transform) reads another, in a
+    /// version 2 profile of XYZ data.
+    ///
     /// # Errors
     ///
     /// Any [`Error`] except [`Error::MissingTag`]. An element without exactly
     /// three output channels is [`UnsupportedFeature::LookupTable`].
     pub fn parse(element: &'a [u8]) -> Result<Self> {
+        Self::read(element, false)
+    }
+
+    /// Read an element as [`parse`](Self::parse) does, but for data in XYZ
+    /// when `xyz_data`, to which any matrix applies.
+    pub(crate) fn read(element: &'a [u8], xyz_data: bool) -> Result<Self> {
         let lut_type = match &type_signature(element)? {
             b"mft1" => LutType::Lut8,
             b"mft2" => LutType::Lut16,
@@ -75,7 +89,9 @@ impl<'a> Lut<'a> {
             ));
         }
         match lut_type {
-            LutType::Lut8 | LutType::Lut16 => multi_function(element, lut_type, inputs, last),
+            LutType::Lut8 | LutType::Lut16 => {
+                multi_function(element, lut_type, inputs, last, xyz_data)
+            }
             LutType::LutAToB => a_to_b(element, inputs, last),
         }
     }
@@ -107,6 +123,16 @@ impl<'a> Lut<'a> {
         if device.len() != self.inputs {
             return None;
         }
+        let transformed;
+        let device = match &self.input_matrix {
+            // The matrix is linear and gives values in the encoding that it
+            // takes, so it applies alike to parts of the encoding's range.
+            Some(matrix) => {
+                transformed = matrix.evaluate(device.as_array()?.map(clip_unit));
+                &transformed
+            }
+            None => device,
+        };
         let mut values = match &self.grid {
             Some((curves, grid)) => grid.evaluate(curves, device),
             None => *device.as_array()?,
@@ -122,7 +148,8 @@ fn evaluate_each(curves: &[Curve; OUTPUTS], values: [f64; OUTPUTS]) -> [f64; OUT
     core::array::from_fn(|channel| curves[channel].evaluate(values[channel]))
 }
 
-/// The matrix of a lutAToBType (10.10.5).
+/// The matrix of a lutAToBType (10.10.5), or that of a lut8Type or lut16Type,
+/// which has no offsets.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Matrix {
     rows: [[f64; 3]; OUTPUTS],
@@ -130,8 +157,8 @@ struct Matrix {
 }
 
 impl Matrix {
-    /// The result is not clipped: the "B" curves clip their arguments to the
-    /// range that 10.10.5 requires.
+    /// The result is not clipped: the "B" curves or input tables that follow
+    /// clip their arguments, to the range that 10.10.5 requires of the former.
     fn evaluate(&self, [x, y, z]: [f64; 3]) -> [f64; OUTPUTS] {
         core::array::from_fn(|index| {
             let [a, b, c] = self.rows[index];
@@ -257,22 +284,33 @@ fn multi_function<'a>(
     lut_type: LutType,
     inputs: usize,
     [size, reserved]: [u8; 2],
+    xyz_data: bool,
 ) -> Result<Lut<'a>> {
     const MATRIX: usize = 12;
+    const IDENTITY: [i32; 9] = [0x1_0000, 0, 0, 0, 0x1_0000, 0, 0, 0, 0x1_0000];
     let short = || truncated("a lookup table ends within its header or tables");
     if reserved != 0 {
         return Err(malformed("a lookup table's reserved byte 11 is not zero"));
     }
-    for index in 0..9 {
-        let entry = s15_fixed16_at(element, MATRIX + 4 * index).ok_or_else(short)?;
+    let mut entries = [0; 9];
+    for (index, entry) in entries.iter_mut().enumerate() {
+        *entry = s15_fixed16_at(element, MATRIX + 4 * index).ok_or_else(short)?;
         // The matrix is the identity unless the input is PCSXYZ, and the input
-        // of a tag from device values to the PCS never is.
-        if entry != if index % 4 == 0 { 0x1_0000 } else { 0 } {
+        // of a tag from device values to the PCS never is. ICC.1:2001-04 (PDF
+        // pages 55 and 58) permits one for any input in XYZ.
+        if !xyz_data && *entry != IDENTITY[index] {
             return Err(malformed(
                 "a lookup table of device values has a matrix other than the identity",
             ));
         }
     }
+    let input_matrix = (entries != IDENTITY).then(|| {
+        let [a, b, c, d, e, f, g, h, i] = entries.map(fixed_value);
+        Matrix {
+            rows: [[a, b, c], [d, e, f], [g, h, i]],
+            offsets: [0.0; OUTPUTS],
+        }
+    });
     let (width, entries, tables) = if lut_type == LutType::Lut8 {
         (1, [256, 256], 48)
     } else {
@@ -314,6 +352,7 @@ fn multi_function<'a>(
     Ok(Lut {
         lut_type,
         inputs,
+        input_matrix,
         grid: Some((input, grid)),
         matrix: None,
         output: [output(0)?, output(1)?, output(2)?],
@@ -376,6 +415,7 @@ fn a_to_b(element: &[u8], inputs: usize, reserved: [u8; 2]) -> Result<Lut<'_>> {
     Ok(Lut {
         lut_type: LutType::LutAToB,
         inputs,
+        input_matrix: None,
         grid,
         matrix,
         output: three_curves(b)?,

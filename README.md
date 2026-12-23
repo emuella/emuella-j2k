@@ -29,7 +29,10 @@ when deciding whether a particular input and output request is covered.
   at each channel's precision, up to 32 bits; subsampled components are
   rendered only for sYCC.
 - Encode selected lossless and target-rate Part 1 or HTJ2K profiles. Available
-  raw codestream and JP2/JPH outputs depend on the encoder profile.
+  raw codestream and JP2/JPH outputs depend on the encoder profile. A general
+  encoder writes raw codestreams of any image area, tiling, sampling and
+  component count, described by
+  [their coding parameters](https://github.com/emuella/emuella-j2k/blob/main/docs/general-encode.md).
 - Request component, reduced-resolution or regional output for selected
   profiles. These routes have distinct input, geometry and output limits; see
   the [decoder contracts](https://github.com/emuella/emuella-j2k/blob/main/docs/decoding-profiles.md).

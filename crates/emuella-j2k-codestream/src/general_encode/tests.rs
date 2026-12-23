@@ -258,6 +258,102 @@ fn components_that_contradict_their_plane_are_refused() {
 /// The largest grid with far too few samples behind it is refused from its
 /// description alone.
 #[test]
+fn a_component_is_read_from_either_byte_order_and_among_others() {
+    // Two signed components of 12 bits, 3 by 2, native and tightly packed.
+    let values = [
+        [-2048_i16, 2047, 1, -1, 256, -300],
+        [5, -6, 700, -800, 0, 1023],
+    ];
+    let planes = values.map(|plane| plane.map(i16::to_le_bytes).concat());
+    let encoded = |components: &[GeneralEncodeComponent<'_>]| {
+        let options = GeneralEncodeOptions::default().with_decomposition_levels(1);
+        encode(&GeneralEncodeImage::new(3, 2, components), &options).unwrap()
+    };
+    fn native(samples: &[u8], stride: usize) -> GeneralEncodeComponent<'_> {
+        GeneralEncodeComponent::new(12, true, samples, stride)
+    }
+    let expected = encoded(&[native(&planes[0], 6), native(&planes[1], 6)]);
+    for big_endian in [false, true] {
+        // Pixels of both components and a byte between them, and rows with
+        // another between them but none after the last.
+        let mut pixels = Vec::new();
+        for index in 0..6 {
+            for plane in values {
+                pixels.extend(if big_endian {
+                    plane[index].to_be_bytes()
+                } else {
+                    plane[index].to_le_bytes()
+                });
+            }
+            pixels.push(0xaa);
+            if index == 2 {
+                pixels.push(0xbb);
+            }
+        }
+        pixels.pop();
+        let pixels = &pixels[..];
+        let among = |start: usize| {
+            native(&pixels[start..], 16)
+                .with_step_bytes(5)
+                .with_big_endian(big_endian)
+        };
+        assert_eq!(encoded(&[among(0), among(2)]), expected);
+        // The second component ends where the storage does.
+        let components = [native(&pixels[2..pixels.len() - 1], 16).with_step_bytes(5)];
+        assert_eq!(
+            refusal(
+                &GeneralEncodeImage::new(3, 2, &components),
+                &GeneralEncodeOptions::default()
+            ),
+            ("samples", Some(0))
+        );
+    }
+}
+
+#[test]
+fn sample_steps_shorter_than_a_sample_or_longer_than_a_row_are_refused() {
+    let samples = [0; 64];
+    let options = GeneralEncodeOptions::default();
+    let component = GeneralEncodeComponent::new(12, false, &samples, 6);
+    for (step, expected) in [(0, "step_bytes"), (1, "step_bytes"), (3, "stride_bytes")] {
+        let components = [component.with_step_bytes(step)];
+        assert_eq!(
+            refusal(&GeneralEncodeImage::new(3, 2, &components), &options),
+            (expected, Some(0))
+        );
+    }
+    let components = [component.with_step_bytes(usize::MAX)];
+    assert_eq!(
+        encode(&GeneralEncodeImage::new(3, 2, &components), &options),
+        Err(GeneralEncodeError::SizeOverflow)
+    );
+}
+
+#[test]
+fn requirements_need_no_samples() {
+    let markers = GeneralEncodeMarkers::default();
+    let component = GeneralEncodeComponent::new(16, false, &[], 200);
+    let components = [component, component.with_separation(2, 1)];
+    let image = GeneralEncodeImage::new(100, 70, &components);
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(1);
+    let needs = requirements(&image, &options, &markers).unwrap();
+    assert_eq!(needs.component_samples, 100 * 70 + 50 * 70);
+    // Sub-bands of 50 by 35 and of 25 by 35 fit a code-block of 64 by 64 each.
+    assert_eq!(needs.code_blocks, 8);
+    // Four bytes a coefficient of the larger component, and the coder's.
+    assert!(needs.working_bytes >= 100 * 70 * 4 + CODER_BYTES as u64);
+    assert_eq!(refusal(&image, &options), ("samples", Some(0)));
+    let absent = options.with_decomposition_levels(33);
+    assert!(matches!(
+        requirements(&image, &absent, &markers),
+        Err(GeneralEncodeError::InvalidParameter {
+            parameter: "decomposition_levels",
+            ..
+        })
+    ));
+}
+
+#[test]
 fn a_plane_shorter_than_its_grid_is_refused_before_any_work() {
     let samples = [0; 8];
     let options = GeneralEncodeOptions::default();
@@ -1479,7 +1575,7 @@ fn coded_block(
         y1: (coefficients.len() / width) as u64,
     };
     let block = BlockToCode {
-        band: &Band {
+        band: Band {
             orientation: Orientation::Ll,
             rect,
             plane_origin: (0, 0),
@@ -1488,20 +1584,12 @@ fn coded_block(
         bitplanes,
         style,
     };
-    let mut coded = CodedTile::default();
+    let execution = Execution::unlimited();
+    let mut coded = CodedTile::new(&execution);
     let mut workspace = Tier1Workspace::default();
-    match coder {
-        GeneralEncodeBlockCoder::Classic => {
-            block.code(coefficients, width, &mut workspace, &mut coded)
-        }
-        GeneralEncodeBlockCoder::HighThroughput(passes) => {
-            block.code_high_throughput(passes, coefficients, width, &mut workspace, &mut coded)
-        }
-        GeneralEncodeBlockCoder::Mixed(passes) => {
-            block.code_smaller(passes, coefficients, width, &mut workspace, &mut coded)
-        }
-    }
-    .unwrap();
+    block
+        .code_with(coder, coefficients, width, &mut workspace, &mut coded)
+        .unwrap();
     let mut data = &coded.data[..];
     let segments = coded.segments.iter().map(|segment| {
         let (own, rest) = data.split_at(segment.length as usize);
@@ -1927,11 +2015,25 @@ fn worst_case(level: u8, start: u64, length: usize, reversible: bool) -> [(f64, 
         let mut plane = vec![0; length];
         plane[input] = SCALE;
         let plane = if reversible {
-            forward_wavelet(&line, &mut plane, length, &mut Vec::new()).unwrap();
+            forward_wavelet(
+                &line,
+                &mut plane,
+                length,
+                &mut Vec::new(),
+                &Execution::unlimited(),
+            )
+            .unwrap();
             plane.into_iter().map(f64::from).collect()
         } else {
             let mut plane = widen(plane).unwrap();
-            forward_irreversible_wavelet(&line, &mut plane, length, &mut Vec::new()).unwrap();
+            forward_irreversible_wavelet(
+                &line,
+                &mut plane,
+                length,
+                &mut Vec::new(),
+                &Execution::unlimited(),
+            )
+            .unwrap();
             plane
         };
         for (coefficient, value) in responses.iter_mut().zip(plane) {
@@ -2001,8 +2103,22 @@ fn a_lone_odd_sample_doubles() {
         let mut reversible = plane.to_vec();
         let mut real: Vec<_> = plane.iter().copied().map(f64::from).collect();
         let stride = width as usize;
-        forward_wavelet(&geometry, &mut reversible, stride, &mut Vec::new()).unwrap();
-        forward_irreversible_wavelet(&geometry, &mut real, stride, &mut Vec::new()).unwrap();
+        forward_wavelet(
+            &geometry,
+            &mut reversible,
+            stride,
+            &mut Vec::new(),
+            &Execution::unlimited(),
+        )
+        .unwrap();
+        forward_irreversible_wavelet(
+            &geometry,
+            &mut real,
+            stride,
+            &mut Vec::new(),
+            &Execution::unlimited(),
+        )
+        .unwrap();
         (reversible, real)
     };
     for (x0, y0, factor) in [(8, 16, 1), (8, 5, 2), (3, 16, 2), (3, 5, 4)] {

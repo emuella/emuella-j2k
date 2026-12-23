@@ -23,10 +23,10 @@ fuzz_target!(|data: &[u8]| {
     let body = &body[..body.len() / 4 * 4];
     let mut profile = vec![0; 128];
     profile[0..4].copy_from_slice(&(128 + body.len() as u32).to_be_bytes());
-    profile[8] = 4;
+    profile[8] = [4, 2][usize::from(choice >> 5 & 1)];
     let class = [b"scnr", b"mntr", b"prtr", b"spac"][usize::from(choice & 3)];
     profile[12..16].copy_from_slice(class);
-    let space = [b"RGB ", b"GRAY", b"3CLR", b"CMYK"][usize::from(choice >> 2 & 3)];
+    let space = [b"RGB ", b"GRAY", b"XYZ ", b"CMYK"][usize::from(choice >> 2 & 3)];
     profile[16..20].copy_from_slice(space);
     let pcs = [b"XYZ ", b"Lab "][usize::from(choice >> 4 & 1)];
     profile[20..24].copy_from_slice(pcs);
@@ -37,6 +37,11 @@ fuzz_target!(|data: &[u8]| {
 });
 
 fn lut(element: &[u8]) {
+    for pcs in [b"XYZ ", b"Lab "] {
+        table_profile(element, 4, pcs);
+        // Version 2 has no lutAToBType, but matrices for data in XYZ.
+        table_profile(element, 2, pcs);
+    }
     let Ok(lut) = Lut::parse(element) else {
         return;
     };
@@ -47,8 +52,6 @@ fn lut(element: &[u8]) {
         let values = lut.evaluate(&device).expect("one value for each input");
         assert!(values.iter().all(|value| (0.0..=1.0).contains(value)));
     }
-    table_profile(element, b"XYZ ");
-    table_profile(element, b"Lab ");
 }
 
 /// The bytes as the tables of a lut8Type or lut16Type with a valid header and
@@ -73,8 +76,13 @@ fn multi_function(data: &[u8]) {
     }
     let mut element = signature.to_vec();
     element.extend([0, 0, 0, 0, inputs as u8, 3, size as u8, 0]);
+    let mut bytes = rest.iter().cycle();
     for index in 0..9 {
-        element.extend(if index % 4 == 0 { [0, 1, 0, 0] } else { [0; 4] });
+        element.extend(match (choice & 2, index % 4) {
+            (0, 0) => [0, 1, 0, 0],
+            (0, _) => [0; 4],
+            _ => std::array::from_fn(|_| *bytes.next().expect("the bytes repeat")),
+        });
     }
     if words {
         element.extend([(entries as u16).to_be_bytes(); 2].concat());
@@ -211,10 +219,12 @@ fn convert(transform: &Transform<'_>) {
     }
 }
 
-/// `element` as each lookup-table tag of a profile that suits its inputs.
-fn table_profile(element: &[u8], pcs: &[u8; 4]) {
+/// `element` as each lookup-table tag of a profile of `major` version that
+/// suits its inputs.
+fn table_profile(element: &[u8], major: u8, pcs: &[u8; 4]) {
     let space = match element.get(8) {
         Some(1) => b"GRAY",
+        Some(3) if major == 2 => b"XYZ ",
         Some(3) => b"Lab ",
         Some(4) => b"CMYK",
         _ => return,
@@ -223,7 +233,7 @@ fn table_profile(element: &[u8], pcs: &[u8; 4]) {
     let start = 132 + 12 * tags.len();
     let white = element.len().next_multiple_of(4) + start;
     let mut profile = vec![0; 128];
-    profile[8] = 4;
+    profile[8] = major;
     profile[12..16].copy_from_slice(b"spac");
     profile[16..20].copy_from_slice(space);
     profile[20..24].copy_from_slice(pcs);

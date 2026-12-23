@@ -11,7 +11,7 @@ segments give the inverse curve and the depth of its results (A.3.10, PDF pages
 46–48). The decoder applies it to each sample last of all, after the Part 1
 component transform and DC level shift, or after the
 [Part 2 component transforms](part2-component-transforms.md) (Figure K.1, page
-146). `crates/emuella-j2k-codestream/src/part2/point_transform.rs` resolves the
+146), or after a [variable DC offset](part2-offsets-and-deadzones.md). `crates/emuella-j2k-codestream/src/part2/point_transform.rs` resolves the
 segments and evaluates one sample, `power.rs` beside it is the power function
 of the gamma curve, and `general_part1/point_stage.rs` transforms the samples
 of a tile.
@@ -51,7 +51,7 @@ that it selects.
 | A tile that gives a component another depth than the main header does | A decoded component has one depth |
 | Decoded components above 32 bits | The limit of the general path |
 | Requests for codestream components (`ComponentDomain::Codestream`) | The samples before the curve have no public description |
-| Another Part 2 extension, except the component transforms, beside the point transform | Not implemented; the refusal names the other extension |
+| Another Part 2 extension that is not decoded beside the point transform | Not implemented; the refusal names the other extension |
 | A CAP marker segment beside point transforms, unless it declares HTJ2K | The general path admits no other capability declaration |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
 | `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |

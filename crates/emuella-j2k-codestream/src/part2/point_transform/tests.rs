@@ -20,17 +20,17 @@ use crate::{
 const ONE: u32 = 1 << 16;
 const FULL: u32 = u32::MAX;
 /// The negative of an image: the largest sample less each sample.
-const NEGATIVE: NonLinearity<'static> = LookUpTable(0, FULL, 8, &[255, 0]);
+pub(in crate::part2) const NEGATIVE: NonLinearity<'static> = LookUpTable(0, FULL, 8, &[255, 0]);
 
-fn open(bytes: &[u8]) -> Result<GeneralPart1Source<SliceSource<'_>>> {
+pub(in crate::part2) fn open(bytes: &[u8]) -> Result<GeneralPart1Source<SliceSource<'_>>> {
     GeneralPart1Source::open(SliceSource::new(bytes), Part1SourceIndexLimits::default())
 }
 
-fn decode(bytes: &[u8]) -> Vec<Vec<i64>> {
+pub(in crate::part2) fn decode(bytes: &[u8]) -> Vec<Vec<i64>> {
     decode_request(bytes, GeneralPart1Request::default(), 1).unwrap()
 }
 
-fn decode_request(
+pub(in crate::part2) fn decode_request(
     bytes: &[u8],
     request: GeneralPart1Request<'_>,
     threads: usize,
@@ -69,7 +69,7 @@ fn decode_request(
 }
 
 /// A one-row 5-3 codestream whose only component holds `samples`.
-fn row(bits_per_sample: u8, signed: bool, samples: &[i64]) -> Vec<u8> {
+pub(in crate::part2) fn row(bits_per_sample: u8, signed: bool, samples: &[i64]) -> Vec<u8> {
     let mut spec = SyntheticSpec::new(samples.len() as u32, 1);
     spec.decomposition_levels = 1;
     let component = SyntheticComponent {
@@ -104,7 +104,7 @@ fn assert_curve(
 }
 
 #[track_caller]
-fn refused(bytes: &[u8]) -> (UnsupportedConstruct, &'static str) {
+pub(in crate::part2) fn refused(bytes: &[u8]) -> (UnsupportedConstruct, &'static str) {
     match open(bytes).err() {
         Some(CodestreamError::Unsupported {
             construct, message, ..
@@ -114,7 +114,7 @@ fn refused(bytes: &[u8]) -> (UnsupportedConstruct, &'static str) {
 }
 
 #[track_caller]
-fn rejected(bytes: &[u8]) -> &'static str {
+pub(in crate::part2) fn rejected(bytes: &[u8]) -> &'static str {
     match open(bytes).err() {
         Some(CodestreamError::InvalidMarker { message, .. }) => message,
         other => panic!("not rejected: {other:?}"),
