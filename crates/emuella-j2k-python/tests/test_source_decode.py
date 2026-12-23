@@ -5,12 +5,15 @@ answers of the facade's `SourceDecoder` to each request. Arrays need numpy; the
 reads, failures and refusals do not.
 """
 
+import gc
 import io
 import os
 import pathlib
+import re
 import tempfile
 import threading
 import unittest
+import weakref
 
 import emuella_j2k
 import test_general_decode as general
@@ -230,6 +233,41 @@ class Failures(unittest.TestCase):
         armed.clear()
         if numpy is not None:
             self.assertEqual(decoder.decode().planes[0].tolist(), IMAGE.tolist())
+
+    def test_a_cause_belongs_to_its_request(self):
+        # Every thread of a request may fail before the request ends.
+        data = emuella_j2k.Encoder(tile_size=(8, 8)).encode(IMAGE)
+        made = []
+
+        class Gone(OSError):
+            """One that a weak reference can follow."""
+
+        def fail(message, request):
+            error = Gone(message)
+            error.request = request
+            made.append(weakref.ref(error))
+            raise error
+
+        for name, message in (("equal", "gone"), ("distinct", None), ("marked", "a\0007")):
+            current = None
+
+            def action():
+                if current is not None:
+                    fail(message or f"read {len(made)}", current)
+
+            decoder = emuella_j2k.SourceDecoder(File(data, action))
+            for request in range(6):
+                with self.subTest(messages=name, request=request):
+                    current = request
+                    with self.assertRaises(emuella_j2k.SourceError) as raised:
+                        decoder.decode(max_threads=64)
+                    cause = raised.exception.__cause__
+                    self.assertEqual(cause.request, request)
+                    self.assertRegex(str(raised.exception), f"Gone: {re.escape(str(cause))}\\)$")
+            # None is kept once its request has ended.
+            del raised, cause
+            gc.collect()
+            self.assertEqual([error for error in made if error() is not None], [])
 
     def test_an_interrupt_is_not_a_source_error(self):
         decoder, _ = self.failing(KeyboardInterrupt())

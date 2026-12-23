@@ -5,9 +5,10 @@
 //! the reads: a file object takes one at a time, and what it raises reaches
 //! the caller. It adds no codec behaviour.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 
 use emuella_j2k_codestream::source::FileSource;
@@ -30,8 +31,12 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<SourceDecoder>()
 }
 
-/// The most failed reads that wait for the requests that made them.
-const MAX_FAILURES: usize = 16;
+/// The most failed reads that wait for the requests that made them. A request
+/// has no more than one in each of its threads.
+const MAX_FAILURES: usize = 256;
+
+/// Stands between the message of a failed read and its number.
+const FAILURE_MARK: char = '\0';
 
 /// `error` with the exception that caused it. A cause that is no `Exception`,
 /// such as `KeyboardInterrupt`, is raised itself.
@@ -80,8 +85,8 @@ impl CodestreamSource for Source {
 impl Source {
     /// The exception for a facade error, with what the file object raised as
     /// its cause.
-    fn error(&self, py: Python<'_>, error: CodecError) -> PyErr {
-        let cause = match (&*self.0, &error) {
+    fn error(&self, py: Python<'_>, mut error: CodecError) -> PyErr {
+        let cause = match (&*self.0, &mut error) {
             (Reader::Object(object), CodecError::Source { message, .. }) => object.failure(message),
             _ => None,
         };
@@ -90,6 +95,14 @@ impl Source {
             Some(cause) => caused(py, error, cause),
             None => error,
         }
+    }
+
+    /// Start a request, whose failed reads are forgotten once it has ended.
+    fn request(&self) -> Request {
+        if let Reader::Object(object) = &*self.0 {
+            object.failures().requests += 1;
+        }
+        Request(self.clone())
     }
 
     /// Refuse a request from the file object's own method, which would wait for
@@ -110,14 +123,44 @@ impl Source {
     }
 }
 
+/// A request that reads the source, and ends when dropped.
+struct Request(Source);
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        let Reader::Object(object) = &*self.0.0 else {
+            return;
+        };
+        let mut failures = object.failures();
+        failures.requests -= 1;
+        // What is left may be another request's while there is one.
+        let forgotten = if failures.requests == 0 {
+            std::mem::take(&mut failures.raised)
+        } else {
+            VecDeque::new()
+        };
+        // To free an exception may run Python code, so the lock goes first.
+        drop(failures);
+        drop(forgotten);
+    }
+}
+
+/// What a file object raised in the requests that have not ended.
+#[derive(Default)]
+struct Failures {
+    requests: usize,
+    /// The number of the next failed read.
+    next: u64,
+    raised: VecDeque<(u64, PyErr)>,
+}
+
 /// A binary file object. Its position is shared, so one thread at a time seeks
 /// and reads.
 struct FileObject {
     object: Py<PyAny>,
     len: u64,
     turn: Turn,
-    /// What the object raised, by the message that the facade was given.
-    failures: Mutex<Vec<(String, PyErr)>>,
+    failures: Mutex<Failures>,
 }
 
 impl FileObject {
@@ -188,8 +231,9 @@ impl FileObject {
                 "the file object ended early",
             )),
             Err(error) => {
-                let message = error.to_string();
-                self.keep_failure(message.clone(), error);
+                let mut message = error.to_string();
+                message.push(FAILURE_MARK);
+                message.push_str(&self.keep_failure(error).to_string());
                 Err(ReadError::new(
                     SourceErrorKind::Io,
                     offset,
@@ -201,21 +245,40 @@ impl FileObject {
         })
     }
 
-    /// Keep what the object raised with `message` for the request that failed.
-    fn keep_failure(&self, message: String, error: PyErr) {
-        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        let forgotten = (failures.len() == MAX_FAILURES).then(|| failures.remove(0));
-        failures.push((message, error));
+    fn failures(&self) -> MutexGuard<'_, Failures> {
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keep what the object raised for the request that failed, by the number
+    /// that this returns.
+    fn keep_failure(&self, error: PyErr) -> u64 {
+        let mut failures = self.failures();
+        let number = failures.next;
+        failures.next += 1;
+        let forgotten = if failures.raised.len() == MAX_FAILURES {
+            failures.raised.pop_front()
+        } else {
+            None
+        };
+        failures.raised.push_back((number, error));
         // To free an exception may run Python code, so the lock goes first.
         drop(failures);
         drop(forgotten);
+        number
     }
 
-    /// Take what the object raised with `message`.
-    fn failure(&self, message: &str) -> Option<PyErr> {
-        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        let index = failures.iter().position(|(raised, _)| raised == message)?;
-        Some(failures.remove(index).1)
+    /// Take what the object raised in the read that failed with `message`, and
+    /// the number of that read from the message.
+    fn failure(&self, message: &mut String) -> Option<PyErr> {
+        let mark = message.rfind(FAILURE_MARK)?;
+        let number: u64 = message[mark + FAILURE_MARK.len_utf8()..].parse().ok()?;
+        message.truncate(mark);
+        let mut failures = self.failures();
+        let index = failures
+            .raised
+            .iter()
+            .position(|(kept, _)| *kept == number)?;
+        failures.raised.remove(index).map(|(_, error)| error)
     }
 }
 
@@ -315,6 +378,7 @@ impl SourceDecoder {
         if let Some(tile_parts) = max_tile_parts {
             limits = limits.with_tile_parts(tile_parts);
         }
+        let _request = source.request();
         let opened = py.detach(|| {
             CodecDecoder::open_with_limits(source.clone(), limits).map_err(|error| {
                 let file = matches!(error, CodecError::InvalidInput { .. }) && source.is_file();
@@ -404,6 +468,7 @@ impl SourceDecoder {
             max_output_samples,
         )?;
         let cancel = cancel.as_ref().map(Bound::get);
+        let _request = self.source.request();
         let image = py
             .detach(|| match cancel {
                 Some(cancel) => self.decoder.decode_with_stop(&options, &cancel.stop),

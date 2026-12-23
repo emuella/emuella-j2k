@@ -354,6 +354,11 @@ The binding offers no caller-owned output or allocation callbacks. `Decoder`,
 which alone renders and decodes files, holds the whole input in memory and cannot
 be cancelled.
 
+`Encoder` takes whole arrays and returns whole `bytes`: it neither reads an
+image nor writes to a path or file object in parts. It writes raw codestreams,
+JP2 and JPH files, but no JPX or Motion JPEG 2000. Of the facade's older
+encoders of fixed profiles, `Htj2kCodec` alone calls any.
+
 ## Tests
 
 `sh scripts/check-python-binding.sh`, part of the canonical gate, builds the
