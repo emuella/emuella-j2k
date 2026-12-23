@@ -285,8 +285,9 @@ each picture is compared with all of them. The report then says if its own is th
 `nearest`. If it is not, the mapping is `contradicted`, and no reference is
 exchanged.
 
-At codec revision `5d584e4` and catalogue revision `503d2d2` the runner measured
-every case as follows, with one thread and with four. No result is a pass.
+At codec revision `5d584e4` (pull request #344) and catalogue revision `503d2d2`
+the runner measured every case as follows, with one thread and with four. No
+result is a pass.
 
 | Case | Picture | Broken rules | Peak absolute error | Mean-squared error |
 |---|---|---|---|---|
