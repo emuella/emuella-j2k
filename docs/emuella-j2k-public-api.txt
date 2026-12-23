@@ -2867,8 +2867,10 @@ impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>:
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::open_with_limits(source: S, limits: emuella_j2k::SourceFileLimits) -> emuella_j2k::Result<Self>
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::partial_component_info(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::ComponentInfo>>
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::partial_info(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::ImageInfo>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::release_retained(&self)
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::rendered_partial_info(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::ImageInfo>
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::rendered_shape(&self, options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::DecodeShape>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::retained_bytes(&self) -> u64
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::source(&self) -> &S
 impl<S> core::marker::Send for emuella_j2k::SourceFileDecoder<S> where S: core::marker::Send
 impl<S> core::marker::Sync for emuella_j2k::SourceFileDecoder<S> where S: core::marker::Sync

@@ -47,7 +47,9 @@ class FacadeParity(source.FacadeParity):
                 ("components", False, False),
                 ("components", True, False),
                 ("rendered", False, False),
+                ("rendered", True, False),
                 ("rendered", False, True),
+                ("rendered", True, True),
             },
         )
         formats = {fixture["info"]["format"] for fixture, *_ in self.cases}

@@ -16,7 +16,6 @@ fn main() {
         .generate()
         .expect("generate C API header")
         .write_to_file(output);
-    println!("cargo:rerun-if-changed=src/lib.rs");
-    println!("cargo:rerun-if-changed=src/encode.rs");
+    println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=cbindgen.toml");
 }

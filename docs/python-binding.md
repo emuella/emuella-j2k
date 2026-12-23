@@ -123,14 +123,37 @@ takes a `CancelFlag`, whose `cancel()` from another thread stops the decode with
 `CancelledError`. An opening limit that the codestream exceeds raises
 `UnsupportedError`, as the facade refuses it.
 
-A JP2 or JPH file raises `UnsupportedError` with feature `"input_format"`; give
-its bytes to `Decoder`.
+A JP2 or JPH file raises `UnsupportedError` with feature `"input_format"`:
+`SourceFileDecoder(source)` reads those. It takes the same sources and gives
+rendered images and native components.
 
-The source must not change while the decoder is in use. Nothing else may move a
-file object's position, which the decoder leaves anywhere, or close it. Several
-threads may share a decoder. They read a file object in turn, holding the
-global interpreter lock only within its methods. Those methods cannot use the
-decoder, nor wait for a thread that does.
+```python
+decoder = emuella_j2k.SourceFileDecoder("large.jp2")
+window = decoder.decode(mode="rendered", region=(40_000, 25_000, 1024, 1024))
+```
+
+| Member | Facade operation | Result |
+| --- | --- | --- |
+| `SourceFileDecoder(source, max_boxes=None, max_bytes=None, max_header_bytes=None, max_markers=None, max_tile_parts=None)` | `SourceFileDecoder::open_with_limits` | a decoder |
+| `info` | `metadata` | the dictionary that `Decoder.info` is, though `support_detail` can give a more exact reason |
+| `rendered_shape(**icc)` | `rendered_shape` | what `Decoder.rendered_shape` returns, without a read |
+| `describe(**request)` | `partial_info` and `partial_component_info` | what `Decoder.describe` returns or raises, without a read |
+| `decode(cancel=None, **request)` | `decode_partial_with_stop`, `decode_rendered_with_stop` or `decode_rendered_partial_with_stop` | `DecodedImage` |
+| `retained_bytes`, `release_retained()` | the same names | as for `SourceDecoder` |
+
+Requests take all the arguments of `Decoder`, with one difference: component
+requests are served as `SourceDecoder` serves them. Opening reads the headers of
+the file's boxes, the contents of those that describe the image and the headers
+of the codestream, and passes over the rest. `max_boxes` and `max_bytes` limit
+the first two and raise `ResourceLimitError`. The facade's
+[files read on demand](jp2-presentation.md#files-read-on-demand) says what is
+refused at another time than in memory.
+
+With either class, the source must not change while the decoder is in use.
+Nothing else may move a file object's position, which the decoder leaves
+anywhere, or close it. Several threads may share a decoder. They read a file
+object in turn, holding the global interpreter lock only within its methods.
+Those methods cannot use the decoder, nor wait for a thread that does.
 
 A source that cannot be opened, ends early or fails raises `SourceError`. What
 a file object raised, or the `OSError` of a path that does not open, is its
@@ -143,6 +166,10 @@ a file object raised, or the `OSError` of a path that does not open, is its
 function of that name. It returns the XML, UUID, UUID Info and Intellectual
 Property boxes of a JP2 or JPH file, given as `bytes`, in the file's order. It
 does not read the codestream.
+
+`read_source_file_metadata(source, max_boxes=None, max_bytes=None)` returns the
+same from a path or a file object, as `SourceFileDecoder` takes them, and passes
+over the contents of every other box but those that describe the image.
 
 ```python
 for found in emuella_j2k.read_file_metadata(data):
@@ -161,8 +188,7 @@ within the JP2 Header box. `box` is a tuple as the `metadata` of
 `encode_general_with` and `encode_general_file`, so the
 [general encoding guide](general-encode.md) says what each parameter means,
 which combinations are refused, how layers meet their targets and how much
-storage an encode needs. Regions of interest cannot be chosen from Python yet.
-Encoding does not need numpy.
+storage an encode needs. Encoding does not need numpy.
 
 ```python
 import emuella_j2k
@@ -212,10 +238,26 @@ samples are signed.
 | `cancel` (not `requirements`) | `None` | a `CancelFlag` |
 
 `Component(samples, precision=None, separation=(1, 1), quantization=None,
-guard_bits=None, coding=None)` gives a component a precision, a horizontal and
-vertical distance between samples and a coding of its own. What it leaves out
-is the call's precision and the encoder's coding. Its array must have exactly
-the rows and columns that a component of that separation has in the image area.
+guard_bits=None, coding=None, region=None)` gives a component a precision, a
+horizontal and vertical distance between samples, a coding and a region of
+interest of its own. What it leaves out is the call's precision and the
+encoder's coding. Its array must have exactly the rows and columns that a
+component of that separation has in the image area.
+
+`region` marks the samples that are coded before all others, by the facade's
+[region of interest](general-encode.md#region-of-interest). It is a tuple
+`(x, y, width, height)` in the columns and rows of the component's array, or a
+mask: an array of that shape, of booleans or 8-bit integers, whose samples that
+are not zero make the region. A mask is copied with the samples. Under
+`component_transform`, give components 0, 1 and 2 the same region, because a
+sample of the image is made of all three.
+
+```python
+layers = ("bytes", [20_000, None])  # the face is whole before the rest
+encoder = emuella_j2k.Encoder(layers=layers, component_transform=True)
+planes = [emuella_j2k.Component(image[..., i], region=face) for i in range(3)]
+codestream = encoder.encode(planes)
+```
 
 A sample outside its precision is refused, never clipped or masked, whatever
 the width of the array's type.
@@ -350,9 +392,8 @@ such parameter could hold raises `OverflowError`.
 
 ## Boundaries
 
-The binding offers no caller-owned output or allocation callbacks. `Decoder`,
-which alone renders and decodes files, holds the whole input in memory and cannot
-be cancelled.
+The binding offers no caller-owned output or allocation callbacks. `Decoder`
+holds the whole input in memory and cannot be cancelled.
 
 `Encoder` takes whole arrays and returns whole `bytes`: it neither reads an
 image nor writes to a path or file object in parts. It writes raw codestreams,
@@ -371,18 +412,19 @@ container inputs that the C ABI tests also use, with the facade's inspection,
 descriptions, refusals and packed planes. The tests require the binding to
 answer every request as the facade does and to return arrays equal to the
 facade's planes, and check damaged input and invalid requests. A synthetic file
-with an ICC profile covers the arguments that render it.
+with an ICC profile covers the arguments that render it and parts of it.
 
 `SourceDecoder` answers the requests of raw codestreams from paths, from memory
 and from a file object whose reads are short, as the facade's `SourceDecoder`
-answers them. Other tests count the bytes that a request reads, share a file
-object between threads, and make a file object fail, shrink, interrupt, cancel
-or use the decoder that is reading it. Metadata is read from the files that the
-binding writes, and refused where it is damaged or exceeds a limit.
+answers them, and `SourceFileDecoder` answers those of files as the facade's
+does. Other tests count the bytes that a request reads, share a file object
+between threads, and make a file object fail, shrink, interrupt, cancel or use
+the decoder that is reading it. Metadata is read from the files that the binding
+writes, and refused where it is damaged or exceeds a limit.
 
 For encoding, the example writes the samples of images made from arithmetic,
 the arguments of each call and the facade's answer to the same request. The
-tests require equal bytes for every type, byte order, arrangement and
+tests require equal bytes for every type, byte order, arrangement, region and
 parameter, and equal messages for refusals. They make those arrays with
 `memoryview` and `ctypes`, so they need no numpy. With numpy they also give the
 same arrays with other strides and require the decoder to return what was
