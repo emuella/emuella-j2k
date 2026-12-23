@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 
 use super::packet::{CodedBlock, Segment};
 use super::rate::{Cut, NO_LAYER, RatedPass, Slopes, Weight, find_slopes, own_passes};
+use super::trellis::Block;
 use super::{
     CodedTile, Detail, Execution, GeneralEncodeError, HtRefinementEncodeRequest, Result,
     encode_ht_cleanup_block, encode_ht_refinement_segment, reserve,
@@ -51,15 +52,19 @@ pub(super) struct Coefficients<'a> {
     /// Whether to code refinement passes.
     pub(super) refined: bool,
     pub(super) vertically_causal: bool,
+    /// What quantised the values, if it was a trellis.
+    pub(super) trellis: Option<&'a Block>,
 }
 
 impl Coefficients<'_> {
-    fn magnitudes(&self) -> impl Iterator<Item = u32> {
-        self.values
-            .chunks(self.stride)
-            .take(self.height.into())
-            .flat_map(|row| &row[..self.width.into()])
-            .map(|value| value.unsigned_abs())
+    /// Where each coefficient is among the values, with its magnitude.
+    fn magnitudes(&self) -> impl Iterator<Item = (usize, u32)> {
+        let rows = self.values.chunks(self.stride).take(self.height.into());
+        rows.enumerate().flat_map(|(y, row)| {
+            (y * self.stride..)
+                .zip(&row[..self.width.into()])
+                .map(|(place, value)| (place, value.unsigned_abs()))
+        })
     }
 
     /// Put the coefficients without their last `planes` bit-planes in
@@ -91,16 +96,45 @@ pub(super) fn code(
 ) -> Result<()> {
     let reversible = weight.is_reversible();
     let region_shift = weight.region_shift.unwrap_or(0);
-    let error = |value, plane| {
-        coefficient_squared_error_with_region(value, plane, reversible, region_shift)
-    };
+    // Each has a copy of the loops for its own measure.
+    match block.trellis {
+        Some(trellis) => {
+            let error = |(place, magnitude): (usize, u32), plane| {
+                trellis.squared_error(place, (magnitude >> plane != 0).then_some(plane))
+            };
+            // The last cleanup pass settles the ways through the trellis.
+            let complete = Some(trellis.complete_error());
+            code_by(block, weight, error, complete, shifted, workspace, coded)
+        }
+        None => {
+            let error = |(_, magnitude): (usize, u32), plane| {
+                coefficient_squared_error_with_region(magnitude, plane, reversible, region_shift)
+            };
+            code_by(block, weight, error, None, shifted, workspace, coded)
+        }
+    }
+}
+
+/// Do so with `error`, the squared error of a coefficient at a place among the
+/// values, of a magnitude, known down to a bit-plane. `complete` is that of all
+/// of them after the last cleanup pass, unless it is their sum.
+fn code_by(
+    block: &Coefficients<'_>,
+    weight: Weight,
+    error: impl Fn((usize, u32), u32) -> u128,
+    complete: Option<u128>,
+    shifted: &mut Vec<i32>,
+    workspace: &mut Slopes<f64>,
+    coded: &mut CodedTile<'_>,
+) -> Result<()> {
+    let region_shift = weight.region_shift.unwrap_or(0);
     let (mut maximum, mut unsent, mut background) = (0, 0, 0);
     for value in block.magnitudes() {
-        maximum = maximum.max(value);
+        maximum = maximum.max(value.1);
         // No bit-plane is above the 31st.
         let error = error(value, 31);
         unsent += error;
-        if value >> region_shift == 0 || region_shift == 0 {
+        if value.1 >> region_shift == 0 || region_shift == 0 {
             background += error;
         }
     }
@@ -129,7 +163,10 @@ pub(super) fn code(
             message: "an HT set above a code-block's last bit-plane is empty",
         })?;
         coded.data.append(&cleanup.segment)?;
-        let whole = block.magnitudes().map(|value| error(value, plane)).sum();
+        let whole = match complete {
+            Some(complete) if plane == 0 => complete,
+            _ => block.magnitudes().map(|value| error(value, plane)).sum(),
+        };
         let mut errors = [whole; SET];
         let mut lengths = [cleanup.segment.len(), 0, 0];
         if block.refined && plane > 0 {
@@ -148,26 +185,27 @@ pub(super) fn code(
             lengths[2] = refinement.segment.len() - refinement.sigprop_len;
             // What the coefficients that the significance propagation pass does
             // not reach keep of their error.
-            let unreached: u128 = refinement
+            // Less than nothing where a trellis put a small value on a large
+            // index. A sum of at most 4096 squares of 64 bits has room.
+            let fall = |value| error(value, plane) as i128 - error(value, next) as i128;
+            let unreached: i128 = refinement
                 .unreached
                 .iter()
                 .map(|&place| {
                     let (x, y) = (place % block.width, place / block.width);
-                    let value = block.values[usize::from(y) * block.stride + usize::from(x)];
-                    error(value.unsigned_abs(), plane) - error(value.unsigned_abs(), next)
+                    let place = usize::from(y) * block.stride + usize::from(x);
+                    fall((place, block.values[place].unsigned_abs()))
                 })
                 .sum();
-            let taken: u128 = block
+            let taken: i128 = block
                 .magnitudes()
-                .filter(|value| value >> next == 1)
-                .map(|value| error(value, plane) - error(value, next))
+                .filter(|value| value.1 >> next == 1)
+                .map(fall)
                 .sum();
-            errors[1] = whole + unreached - taken;
-            errors[2] = block
-                .magnitudes()
-                .map(|value| error(value, next))
-                .sum::<u128>()
-                + unreached;
+            let known: u128 = block.magnitudes().map(|value| error(value, next)).sum();
+            // Every coefficient's error is in one or the other.
+            errors[1] = errors[0].wrapping_add_signed(unreached - taken);
+            errors[2] = known.wrapping_add_signed(unreached);
         }
         for (number, (length, error)) in lengths.into_iter().zip(errors).enumerate() {
             coded.segments.push(Segment {

@@ -133,6 +133,8 @@ fn run() -> Result<u64, J2kError> {
         .with_point_transform(GeneralEncodePointTransform::Table(point)); 3];
     let transformed =
         |count| none.with_part2(GeneralEncodePart2::default().with_components(&point[..count]));
+    let trellis = [GeneralEncodePart2Component::default().with_trellis(true); 3];
+    let trellis = |count| GeneralEncodePart2::default().with_components(&trellis[..count]);
     let mut spare = u64::MAX;
     println!("case,side,components,bits,required,counted,held,spare");
     let cases = [
@@ -309,6 +311,33 @@ fn run() -> Result<u64, J2kError> {
             transformed(3),
         ),
         (
+            "trellis",
+            384,
+            1,
+            16,
+            derived,
+            base,
+            none.with_part2(trellis(1)),
+        ),
+        (
+            "trellis of one block of both kinds",
+            64,
+            1,
+            16,
+            derived,
+            mixed.with_decomposition_levels(0),
+            sized.with_part2(trellis(1)),
+        ),
+        (
+            "trellis and target qualities",
+            256,
+            3,
+            16,
+            derived,
+            colour,
+            good.with_part2(trellis(3)),
+        ),
+        (
             "tiles",
             256,
             3,
@@ -330,6 +359,15 @@ fn run() -> Result<u64, J2kError> {
             derived,
             colour,
             sized,
+        ),
+        (
+            "trellis of regions and target sizes",
+            256,
+            3,
+            8,
+            derived,
+            refinement.with_component_transform(true),
+            sized.with_part2(trellis(3)),
         ),
         (
             "regions of least blocks of both kinds",

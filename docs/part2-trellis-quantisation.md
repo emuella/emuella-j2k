@@ -9,7 +9,9 @@ depends on the parities of the indices before it in the code-block, so a
 decoder that follows them recovers a step of half the signalled size without
 any extra signalling. `crates/emuella-j2k-codestream/src/part2/quantiser.rs`
 finds the quantiser of each sub-band, `part2/trellis.rs` reconstructs a
-code-block, and the general decoding path applies both as it dequantises.
+code-block, and the general decoding path applies both as it dequantises. The
+encoder [writes](part2-encoding.md#trellis-coded-quantisation) such codestreams
+too.
 
 ## What is decoded
 

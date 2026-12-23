@@ -1,6 +1,7 @@
 //! The extensions of ISO/IEC 15444-2 that the encoder writes: point
-//! transforms (Annex K), DC offsets (Annex B) and deadzone adjustments
-//! (Annex C).
+//! transforms (Annex K), DC offsets (Annex B), deadzone adjustments (Annex C)
+//! and trellis coded quantisation (Annex D), whose quantiser is in
+//! `trellis.rs`.
 //!
 //! [`GeneralEncodePart2`] is what a caller asks for. [`Coded`] is what it
 //! makes of one component: the depth that SIZ declares and that everything
@@ -28,6 +29,7 @@ const NLT: u16 = 0xff76;
 const PART2: u16 = 1 << 15;
 const VARIABLE_DC_OFFSET: u16 = 1;
 const VARIABLE_SCALAR_QUANTISATION: u16 = 1 << 1;
+const TRELLIS_CODED_QUANTISATION: u16 = 1 << 2;
 const NON_LINEAR_TRANSFORM: u16 = 1 << 9;
 
 /// The widest samples that a point transform takes, as the decoder returns.
@@ -97,6 +99,9 @@ impl<'a> GeneralEncodePart2<'a> {
             if component.deadzone.is_used() {
                 used |= VARIABLE_SCALAR_QUANTISATION;
             }
+            if component.trellis {
+                used |= TRELLIS_CODED_QUANTISATION;
+            }
             if component.point_transform != GeneralEncodePointTransform::None {
                 used |= NON_LINEAR_TRANSFORM;
             }
@@ -113,6 +118,18 @@ pub struct GeneralEncodePart2Component<'a> {
     pub point_transform: GeneralEncodePointTransform<'a>,
     /// How wide the quantiser's zero bin is.
     pub deadzone: GeneralEncodeDeadzone<'a>,
+    /// Whether a trellis chooses the indices of the quantiser (Annex D, PDF
+    /// pages 57 to 61). It needs quantisation, and no deadzone adjustment goes
+    /// with it.
+    ///
+    /// The steps are those that the codestream names, as without a trellis. A
+    /// decoder that has every coding pass of a code-block places each
+    /// coefficient as if the step were half as large, though the indices have
+    /// no more bits. From fewer passes it has no more than a quantiser of twice
+    /// the step would give, so a code-block that ends early gains nothing.
+    /// High-throughput code-blocks end with their cleanup pass even where
+    /// refinement passes are asked for, unless layers have targets.
+    pub trellis: bool,
 }
 
 impl<'a> GeneralEncodePart2Component<'a> {
@@ -130,6 +147,13 @@ impl<'a> GeneralEncodePart2Component<'a> {
     #[must_use]
     pub const fn with_deadzone(mut self, deadzone: GeneralEncodeDeadzone<'a>) -> Self {
         self.deadzone = deadzone;
+        self
+    }
+
+    /// Returns this component with `trellis` replaced.
+    #[must_use]
+    pub const fn with_trellis(mut self, trellis: bool) -> Self {
+        self.trellis = trellis;
         self
     }
 }
@@ -444,6 +468,7 @@ pub(super) struct Coded<'a> {
     /// The DC offset in the place of the Part 1 level shift.
     offset: Option<f64>,
     pub(super) deadzone: GeneralEncodeDeadzone<'a>,
+    pub(super) trellis: bool,
     /// The guard bits that the offset, or another of the same component
     /// transform, needs beyond those that hold any input under Part 1.
     pub(super) extra_guard_bits: u8,
@@ -517,6 +542,7 @@ impl<'a> GeneralEncodePart2<'a> {
             } else {
                 GeneralEncodeDeadzone::Standard
             },
+            trellis: own.trellis,
             extra_guard_bits: offset.map_or(0, |offset| extra_bits(depth, offset)),
         }
     }
@@ -544,7 +570,23 @@ impl<'a> GeneralEncodePart2<'a> {
                 message,
             };
             check_deadzone(own.deadzone, component, options).map_err(refused)?;
+            check_trellis(own, component).map_err(refused)?;
             check_point_transform(&self.alone(index, image), component).map_err(refused)?;
+        }
+        check_limit(
+            "bytes of point transforms",
+            self.point_transform_bytes(image) as u64,
+            MAX_POINT_TRANSFORM_BYTES,
+        )?;
+        // Reading the tables comes after the limit on them.
+        for (index, _) in numbered(image).take(self.components.len()) {
+            check_curve(&self.alone(index, image)).map_err(|message| {
+                GeneralEncodeError::InvalidParameter {
+                    parameter: "point_transform",
+                    component: Some(index),
+                    message,
+                }
+            })?;
         }
         if let Some(offsets) = self.dc_offsets {
             if offsets.len() != count {
@@ -583,11 +625,7 @@ impl<'a> GeneralEncodePart2<'a> {
                 "layers of a target size or quality do not count the errors that a Part 2 point transform or deadzone makes in the image",
             ));
         }
-        check_limit(
-            "bytes of point transforms",
-            self.point_transform_bytes(image) as u64,
-            MAX_POINT_TRANSFORM_BYTES,
-        )
+        Ok(())
     }
 
     /// Working bytes for the table that transforms the `samples` samples that
@@ -735,8 +773,26 @@ fn check_deadzone(
     Err(("deadzone", message))
 }
 
-/// Check a component's point transform as the decoder does (Annex K), and that
-/// the encoder can search it.
+fn check_trellis(
+    own: &GeneralEncodePart2Component<'_>,
+    component: &GeneralEncodeComponent<'_>,
+) -> core::result::Result<(), Refusal> {
+    let message = if !own.trellis {
+        return Ok(());
+    } else if component.quantization.is_reversible() {
+        // D.1 (PDF page 57).
+        "a trellis needs quantisation, which the reversible transform has none of"
+    } else if own.deadzone.is_used() {
+        // Table A.12 (PDF page 32) has no such style.
+        "a trellis has no deadzone to adjust"
+    } else {
+        return Ok(());
+    };
+    Err(("trellis", message))
+}
+
+/// Check a component's point transform as the decoder does (Annex K), without
+/// reading the values of a table.
 fn check_point_transform(
     coded: &Coded<'_>,
     component: &GeneralEncodeComponent<'_>,
@@ -789,16 +845,33 @@ fn check_point_transform(
             if values.len() as u64 > 1 << coded_bits {
                 return refuse("a table must not hold more entries than there are coded values");
             }
+        }
+    }
+    Ok(())
+}
+
+/// Check what [`check_point_transform`] left: the values of a table, and that
+/// the encoder can search the curve.
+fn check_curve(coded: &Coded<'_>) -> core::result::Result<(), &'static str> {
+    let Some(curve) = coded.curve else {
+        return Ok(());
+    };
+    match curve.function {
+        PointFunction::None | PointFunction::SignMagnitude => return Ok(()),
+        PointFunction::Gamma(_) => {}
+        PointFunction::LookUpTable {
+            precision, values, ..
+        } => {
             if values
                 .iter()
                 .any(|value| u64::from(*value) >> precision != 0)
             {
-                return refuse("a table entry exceeds its precision");
+                return Err("a table entry exceeds its precision");
             }
         }
     }
     if !curve.is_rising() {
-        return refuse("the decoded samples must not fall where the coded values rise");
+        return Err("the decoded samples must not fall where the coded values rise");
     }
     Ok(())
 }
@@ -859,6 +932,7 @@ impl Coded<'_> {
             curve: None,
             offset: None,
             deadzone: GeneralEncodeDeadzone::Standard,
+            trellis: false,
             extra_guard_bits: 0,
         }
     }
@@ -1022,9 +1096,16 @@ impl<'e> Samples<'e> {
 
 /// Whether Table A.12 (PDF page 32) can hold a deadzone beside `steps`, and
 /// its code for the two: 3 for both derived, 4 for an adjustment for all
-/// sub-bands before a step for each, and 5 for a pair for each.
-pub(super) fn quantization_style(steps: &Steps<'_>, deadzone: &GeneralEncodeDeadzone<'_>) -> u8 {
+/// sub-bands before a step for each, and 5 for a pair for each. A trellis has
+/// 9 for a derived step and 10 for a step for each, and no deadzone.
+pub(super) fn quantization_style(
+    steps: &Steps<'_>,
+    deadzone: &GeneralEncodeDeadzone<'_>,
+    trellis: bool,
+) -> u8 {
     match (steps, deadzone) {
+        (Steps::Derived(_), _) if trellis => 9,
+        (Steps::Expounded(_), _) if trellis => 10,
         (Steps::Reversible { .. }, _) => 0,
         (Steps::Derived(_), GeneralEncodeDeadzone::Standard) => 1,
         (Steps::Expounded(_), GeneralEncodeDeadzone::Standard) => 2,

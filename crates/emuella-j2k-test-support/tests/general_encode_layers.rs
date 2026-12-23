@@ -10,8 +10,9 @@ use emuella_j2k_codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError, GeneralEncodeHtPasses,
     GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeStep,
-    GeneralEncodeTileParts, GeneralEncodeVolume, encode, encode_with_control, encode_with_markers,
+    GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
+    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
+    encode, encode_with_control, encode_with_markers,
 };
 use emuella_j2k_codestream::tier1::{
     CodeBlockDimensions, CodeBlockDistortionScratch, CodeBlockEncodeSpec, Subband,
@@ -926,6 +927,52 @@ fn each_layer_decodes_to_its_target_quality() {
             }
         }
         assert!(worst.0 < least, "{worst:?}");
+    }
+}
+
+/// Targets hold where a trellis quantises: the errors are those of what it
+/// decodes to, with and without the last pass of a code-block. Smaller half
+/// steps give finer samples than the targets need.
+#[test]
+fn target_qualities_and_sizes_hold_under_a_trellis() {
+    const SIDE: usize = 128;
+    let own = [GeneralEncodePart2Component::default().with_trellis(true)];
+    let trellis = GeneralEncodeMarkers::default()
+        .with_part2(GeneralEncodePart2::default().with_components(&own));
+    let step = GeneralEncodeStep::new(12, 0).unwrap();
+    for coder in [GeneralEncodeBlockCoder::Classic, HIGH_THROUGHPUT, MIXED] {
+        for (levels, short) in [(0, 0.0), (4, 0.35)] {
+            let planes = [(12, content(Content::Noise, SIDE, 12, 9))];
+            let bytes = packed(&planes[0].1, 12);
+            let components = [GeneralEncodeComponent::new(12, false, &bytes, 2 * SIDE)
+                .with_quantization(GeneralEncodeQuantization::ScalarDerived(step))];
+            let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &components);
+            let options = GeneralEncodeOptions::default()
+                .with_decomposition_levels(levels)
+                .with_code_block_exponents(4, 4)
+                .with_block_coder(coder);
+            let mut targets: Vec<_> = (8..=28).map(|step| 2500 * step).collect();
+            let found = reached(&image, &options, &trellis, &planes, &mut targets);
+            for (target, found) in targets.iter().zip(found) {
+                let target = f64::from(*target) / 1000.0;
+                let name = format!("{coder:?} {levels} {target}: {found}");
+                assert!(found >= target - short - 1e-3, "{name}");
+                assert!(found < target + 3.6, "{name}");
+            }
+
+            let sizes = [1000, 5000, 5001, 20_000];
+            let layers = GeneralEncodeLayers::Bytes(&sizes);
+            let markers = trellis.with_quality_layers(layers);
+            let codestream = encode_with_markers(&image, &options, &markers).unwrap();
+            assert!(codestream.len() as u64 <= sizes[3]);
+            let mut before = 0.0;
+            for layers in 1..=4 {
+                let found = psnr(&prefix(&codestream, layers), &planes);
+                assert!(found >= before, "{coder:?} {levels} {layers}: {found}");
+                before = found;
+            }
+            assert!(before > 20.0, "{before}");
+        }
     }
 }
 
