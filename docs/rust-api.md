@@ -17,7 +17,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Select native components, a region, tile or reduction | `decode_partial`, `decode_partial_info`, `decode_partial_component_info`, `decode_partial_into`, `PartialDecodeOptions` | [Exact decoder request profiles](decoding-profiles.md); discovery must use the same request as execution |
 | Decode many requests from one positioned source, with cancellation and work counts | `SourceDecoder`, `CodestreamSource`, `Part1SourceIndexLimits`, `Part1DecodeWork`, `J2kError::Cancelled` | [Open-once source](general-part1-decode.md#open-once-source-cancellation-and-threading); raw codestreams the general Part 1 path admits |
 | Request bounded rendered regional output | `decode_rendered_partial`, `decode_rendered_partial_info`, `decode_rendered_partial_into` | [sYCC presentation boundary](architecture.md#bounded-sycc-rendered-partial-projection); this is separate from native partial output |
-| Convert decoded components to sRGB with an ICC profile | `apply_icc_profile`, `IccRenderingIntent` | [Any ICC profile](jp2-presentation.md#any-icc-profile) |
+| Convert decoded components to sRGB with an ICC profile | `apply_icc_profile`, `apply_icc_profile_with_black_point_compensation`, `IccRenderingIntent` | [Any ICC profile](jp2-presentation.md#any-icc-profile) |
 | Encode lossless or target-rate Part 1 | `encode`, `encode_into`, `ImageView`, `Plane`, `EncodeOptions`, `EncodeQuality`, `OutputFormat` | [Getting started](getting-started.md), [precision](part1-precision.md), [rate control](encoder-rate-control-calibration.md) |
 | Budget the selected raw D2 lossless encoder | `lossless_encode_requirements`, `encode_with_limits`, `LosslessEncodeLimits`, `LosslessEncodeRequirements` | [Scalable lossless resource contract](scalable-lossless.md), [eight positional bands](native-eight-components.md) |
 | Encode lossless HTJ2K raw or JPH | `encode_htj2k`, `encode_htj2k_jph`, `Htj2kEncodeOptions` | [Zero/one-level reversible HT profile](architecture.md#bounded-reversible-htj2k-encode-and-jph-output) |
@@ -48,6 +48,7 @@ tables below has a chainable `with_<field>` setter on its options type; see
 | `allow_best_effort_backend_decode` | Default `false`. Legacy compatibility attempt for selected native Part 1 inputs classified unsupported; it may still fail. It enables no external codec and does not admit JPH, raw HTJ2K or unknown formats. |
 | `limits` | `DecodeLimits` budgets; see [caller decode limits](#caller-decode-limits). `decode_shape` and caller-output execution apply them too. |
 | `any_icc_profile` | Default `None`. `Some(IccRenderingIntent)` also renders JP2 and JPH files whose ICC profile Part 1 does not admit, as sRGB, under that rendering intent. No effect in component mode; see [any ICC profile](jp2-presentation.md#any-icc-profile). |
+| `icc_black_point_compensation` | Default `false`. `true` also maps the luminance of the darkest colour of a profile that `any_icc_profile` renders to 0, or part of the way when that colour is lighter than L\* 50. No effect without that option, in component mode or on a profile that Part 1 admits; see [black-point compensation](jp2-presentation.md#black-point-compensation). |
 
 `InspectOptions` has two independent booleans, both defaulting to `true`, and
 a `limits` pre-flight budget described under
