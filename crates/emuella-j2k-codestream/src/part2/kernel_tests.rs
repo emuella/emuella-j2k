@@ -12,10 +12,12 @@ use super::super::point_transform::tests::{decode, decode_request, open, refused
 use super::super::tests::content;
 use super::*;
 use crate::GeneralPart1Request;
+use crate::ProgressionOrder;
 use crate::general_part1_fixture::SyntheticBand::{self, Across, Coded, Joint};
 use crate::general_part1_fixture::{
-    SyntheticKernel, SyntheticNumbers, SyntheticQuantisation, SyntheticRoi, SyntheticSpec,
-    SyntheticStep, SyntheticTileOverride, encode, reduced_reference, synthetic_component,
+    SyntheticKernel, SyntheticNumbers, SyntheticPacketHeaders, SyntheticPoc, SyntheticQuantisation,
+    SyntheticRoi, SyntheticSpec, SyntheticStep, SyntheticTileOverride, encode, reduced_reference,
+    synthetic_component,
 };
 use crate::part2_fixture::{COC, COD, Headers, QCC, QCD, cod, join};
 
@@ -480,7 +482,7 @@ fn results_beyond_32_bits_are_refused() {
 }
 
 /// Kernels from the main header, which every component of every tile uses.
-fn with(spec: &mut SyntheticSpec, kernel: &SyntheticKernel) {
+pub(crate) fn with(spec: &mut SyntheticSpec, kernel: &SyntheticKernel) {
     spec.transform_with(kernel);
     let numbers = if kernel.scale.is_some() {
         SyntheticNumbers::F64
@@ -974,4 +976,52 @@ fn altered_codestreams_do_not_panic() {
         }
     }
     assert!(decoded > 0);
+}
+
+/// Packed headers in the first tile-part come before the POC marker segments
+/// of the later ones, in tiles whose kernels are of the main header and of
+/// their own.
+#[test]
+fn packed_headers_come_before_later_progression_changes() {
+    for headers_first in [false, true] {
+        for noise in [0, 0b010, 0b111] {
+            let (spec, mut components) = image((60, 40), 8, |spec| {
+                spec.tile_size = Some((30, 40));
+                spec.layers = 2;
+                spec.packet_headers = SyntheticPacketHeaders::Ppt;
+                spec.ppt_in_first_tile_part = headers_first;
+                let mut coding = spec.clone();
+                with(&mut coding, &odd_reversible());
+                with(spec, &wide_reversible());
+                let mut own = SyntheticTileOverride::new(0, coding);
+                own.cod = true;
+                let mut plain = spec.clone();
+                plain.decomposition_segments = Vec::new();
+                spec.tile_overrides = vec![own, SyntheticTileOverride::new(1, plain)];
+                // A tile-part for the packets of each component.
+                for tile in &mut spec.tile_overrides {
+                    tile.poc_segments = (1..=3)
+                        .map(|component_end| {
+                            vec![SyntheticPoc {
+                                resolution_start: 0,
+                                component_start: 0,
+                                layer_end: 2,
+                                resolution_end: 4,
+                                component_end,
+                                progression: ProgressionOrder::Rlcp,
+                            }]
+                        })
+                        .collect();
+                }
+            });
+            for (index, component) in components.iter_mut().enumerate() {
+                if noise >> index & 1 == 0 {
+                    // Mid-grey, whose packets have no data.
+                    let grey = if component.signed { 0 } else { 128 };
+                    component.samples.fill(grey);
+                }
+            }
+            assert_decodes(&spec, &components, &format!("{headers_first} {noise:03b}"));
+        }
+    }
 }

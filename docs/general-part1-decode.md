@@ -189,20 +189,20 @@ transform. The current envelope is:
 
 | Construct | Admitted now |
 |---|---|
-| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36), with any code-block population and the classic, HT or mixed styles it permits ([HTMIX decoding](htmix-decoding.md)); a codestream whose only Part 2 extensions are the [component transforms](part2-component-transforms.md), the [point transforms](part2-point-transforms.md), [variable DC offsets, variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md), [trellis coded quantisation](part2-trellis-quantisation.md), [arbitrary decomposition](part2-arbitrary-decomposition.md), and [symmetric kernels](part2-symmetric-kernels.md); one that uses another Part 2 extension refused by the extension's name ([Part 2 signalling](part2-signalling.md)); one that only declares Part 2 capabilities in SIZ refused likewise, unless it otherwise matches an algorithmic baseline profile |
+| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36), with any code-block population and the classic, HT or mixed styles it permits ([HTMIX decoding](htmix-decoding.md)); a codestream whose only Part 2 extensions are the [component transforms](part2-component-transforms.md), the [point transforms](part2-point-transforms.md), [variable DC offsets, variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md), [trellis coded quantisation](part2-trellis-quantisation.md), [arbitrary decomposition](part2-arbitrary-decomposition.md), [symmetric kernels](part2-symmetric-kernels.md), [precinct-dependent quantisation](part2-precinct-quantisation.md), and the [early bypass](part2-block-coder.md); one that uses another Part 2 extension refused by the extension's name ([Part 2 signalling](part2-signalling.md)); one that only declares Part 2 capabilities in SIZ refused likewise, unless it otherwise matches an algorithmic baseline profile |
 | Tiling | Any tile grid at any image and tile origin; any number of tile-parts per tile in TPsot order, interleaved between tiles, with TNsot exact or zero (A.4.2, pages 39–40) |
 | Components | Any count, any sampling separation, signed or unsigned, 1 to 32 bits (SIZ allows up to 38, A.5.1, page 47), with precision and signedness that may differ between components; a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
 | Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count, or the [kernels](part2-symmetric-kernels.md) of a Part 2 codestream |
 | Component transform | None, or the transform that matches the wavelet (RCT with 5-3 or a reversible kernel, ICT with 9-7 or an irreversible one) on components 0 to 2, which must then share one wavelet; a transform that a classic codestream flags for its one component is ignored |
 | Coding style | Main- and tile-header COD and COC with the A.6 precedence; tiles and the components of one tile may differ in decomposition levels, code-block size and style, wavelet transform and precincts |
-| Quantisation | Main- and tile-header QCD and QCC with the A.6 precedence; none with 5-3, scalar derived or expounded with 9-7, checked per tile-component |
+| Quantisation | Main- and tile-header QCD and QCC with the A.6 precedence, and [QPD and QPC](part2-precinct-quantisation.md) of Part 2; none with 5-3, scalar derived or expounded with 9-7, checked per tile-component |
 | Region of interest | Maxshift RGN (Srgn 0) in the main header and the first tile-part header of a tile, at most one per component in each header; a tile RGN overrides the main one for its component (A.6.3, pages 51–52) |
 | Progression | Any order per tile, with main-header POC and tile-header POC segments spread over tile-parts; RPCL and PCRL only over components whose sampling separations are powers of two (B.12.1.3 and B.12.1.4, page 97) |
 | Packet headers | In the bit stream, or packed in PPM or PPT segments (A.7.4 and A.7.5, pages 59–60) |
 | Precincts | Default or explicit |
 | Layers | Any count of at least one |
 | Packet markers | SOP and EPH; PLM and PLT lengths; TLM |
-| Code-block style | Every Part 1 style bit in Part 1 codestreams; in HTJ2K, HT code-blocks with or without the vertically causal context (ISO/IEC 15444-15 A.4, Table A.3, PDF page 37) |
+| Code-block style | Every Part 1 style bit in Part 1 codestreams, with the [early bypass](part2-block-coder.md) of Part 2; in HTJ2K, HT code-blocks with or without the vertically causal context (ISO/IEC 15444-15 A.4, Table A.3, PDF page 37) |
 
 Refusals are typed. In HTJ2K, a coding style that lets a code-block be
 classic or HT returns `Unsupported` (`HtBlockDecode`), and one that sets a
@@ -722,8 +722,8 @@ open with zero-length contributions, and must reconstruct the encoder's
 original samples in the same way, exactly only when reversible, under every
 progression order and layer limit ([HTMIX decoding](htmix-decoding.md)).
 Refusal tests cover styles a population does not permit, reserved style bits in
-mixed tile-components, CAP markers that also declare Part 2, HT or mixed style
-bits in a Part 1 codestream, sub-bands beyond the store, and damaged HT
+mixed tile-components, CAP markers that also declare Part 2 without a use of
+it, HT or mixed style bits in a Part 1 codestream, sub-bands beyond the store, and damaged HT
 segments, including a MagSgn prefix that ends in `0xFF`. Core tests check that
 every input of the retired native HT routes keeps its output on this path and
 that the neighbours those routes declined either decode through this path,

@@ -74,8 +74,8 @@ code-block. Packet headers of the needed tiles are still parsed whole.
 | Case | Reason |
 |---|---|
 | Wavelet-based transforms with a kernel that is not whole-sample symmetric | [Refused by design](part2-signalling.md#refused-by-design) |
-| A CAP marker segment beside component transforms, unless it declares HTJ2K | The general path admits no other capability declaration |
-| Another Part 2 extension beside the component transform, except the [non-linear point transforms](part2-point-transforms.md), [variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md), [trellis coded quantisation](part2-trellis-quantisation.md), [arbitrary decomposition](part2-arbitrary-decomposition.md), and [symmetric kernels](part2-symmetric-kernels.md) | Not implemented; the refusal names the other extension |
+| A CAP marker segment beside component transforms, unless it declares no part but 2 and 15 | The general path admits no other capability declaration |
+| Another Part 2 extension beside the component transform, except the [non-linear point transforms](part2-point-transforms.md), [variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md), [trellis coded quantisation](part2-trellis-quantisation.md), [arbitrary decomposition](part2-arbitrary-decomposition.md), [symmetric kernels](part2-symmetric-kernels.md), [precinct-dependent quantisation](part2-precinct-quantisation.md), and the [early bypass](part2-block-coder.md) | Not implemented; the refusal names the other extension |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
 | Requests for codestream components (`ComponentDomain::Codestream`) | The samples before the stages have no public description |
 | `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |

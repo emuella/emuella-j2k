@@ -181,8 +181,10 @@ accepts them ([Part 2 signalling](part2-signalling.md)). Decoding admits the
 [variable DC offsets, variable scalar quantisation and precinct
 lengths](part2-offsets-and-deadzones.md),
 [trellis coded quantisation](part2-trellis-quantisation.md),
-[arbitrary decomposition](part2-arbitrary-decomposition.md), and
-[symmetric kernels](part2-symmetric-kernels.md).
+[arbitrary decomposition](part2-arbitrary-decomposition.md),
+[symmetric kernels](part2-symmetric-kernels.md),
+[precinct-dependent quantisation](part2-precinct-quantisation.md), and the
+[early bypass](part2-block-coder.md).
 
 ### Annex H measurements
 
@@ -237,8 +239,10 @@ that the components are in the right order. They show that each component is clo
 curves of [Part 2 point transforms](part2-point-transforms.md), the extensions
 of [Part 2 offsets and deadzones](part2-offsets-and-deadzones.md),
 [trellis coded quantisation](part2-trellis-quantisation.md),
-[arbitrary decomposition](part2-arbitrary-decomposition.md), and
-[symmetric kernels](part2-symmetric-kernels.md) have no case in
+[arbitrary decomposition](part2-arbitrary-decomposition.md),
+[symmetric kernels](part2-symmetric-kernels.md),
+[precinct-dependent quantisation](part2-precinct-quantisation.md), and the
+[early bypass](part2-block-coder.md) have no case in
 Annex H.
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,

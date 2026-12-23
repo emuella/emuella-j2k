@@ -30,6 +30,8 @@ fn every_decode_route_refuses_each_extension_by_name() {
                 | Part2Extension::ArbitraryDecomposition
                 | Part2Extension::WholeSampleSymmetricKernel
                 | Part2Extension::PrecinctLengths
+                | Part2Extension::PrecinctDependentQuantisation
+                | Part2Extension::BlockCoderExtensions
         ) {
             continue;
         }
@@ -170,6 +172,8 @@ fn inspection_describes_each_extension() {
                             | Part2Extension::ArbitraryDecomposition
                             | Part2Extension::WholeSampleSymmetricKernel
                             | Part2Extension::PrecinctLengths
+                            | Part2Extension::PrecinctDependentQuantisation
+                            | Part2Extension::BlockCoderExtensions
                     ),
                     "{extension}"
                 );

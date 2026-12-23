@@ -54,10 +54,11 @@ use crate::part2::dc_offset::DcOffsets;
 use crate::part2::decomposition::{Decomposition, Split, TileDecompositions};
 use crate::part2::kernel::{Kernel, Kernels, Real};
 use crate::part2::point_transform::PointTransforms;
+use crate::part2::precinct_quantiser::PrecinctQuantisers;
 use crate::part2::quantiser::{Quantiser, Quantisers};
 use crate::part2::{
-    Part2Signalling, is_decoded_segment, is_decomposition_segment, is_kernel_segment,
-    precinct_length, trellis,
+    Part2Signalling, declares_only_part2, is_decoded_segment, is_decomposition_segment,
+    is_kernel_segment, is_precinct_quantisation_segment, precinct_length, trellis,
 };
 
 pub(crate) use reuse::SourceReuse;
@@ -1264,7 +1265,12 @@ fn admit_with_part2(
         let capability = codestream
             .capability
             .as_ref()
-            .filter(|capability| capability.parameters.iter().all(|item| item.index == 15))
+            .filter(|capability| {
+                capability
+                    .parameters
+                    .iter()
+                    .all(|item| item.index == 15 || (item.index == 2 && part2.is_some()))
+            })
             .and_then(|capability| capability.part15)
             .ok_or_else(|| {
                 general_unsupported(
@@ -1364,6 +1370,10 @@ fn admit_with_part2(
         }
     };
 
+    let mut unplaced = resolved
+        .as_ref()
+        .and_then(|(headers, _)| headers.state.precinct_quantisers.as_ref())
+        .map(PrecinctQuantisers::unplaced);
     let mut transforms = part2
         .filter(|part2| part2.uses_component_transforms())
         .map(component_transform::Resolver::new)
@@ -1397,13 +1407,16 @@ fn admit_with_part2(
             rect.tile_index,
         );
         for (index, style) in (0..siz.component_count()).zip(styles) {
-            Part1PrecinctTopology::with_decomposition(
+            let topology = Part1PrecinctTopology::with_decomposition(
                 siz,
                 rect,
                 index,
                 *style,
                 decompositions.get(index)?,
             )?;
+            if let Some(unplaced) = &mut unplaced {
+                unplaced.place(rect.tile_index, index, &topology);
+            }
         }
         let first = styles.first().ok_or(CodestreamError::SizeOverflow)?;
         let array_transform = match &mut transforms {
@@ -1421,6 +1434,9 @@ fn admit_with_part2(
             component_transform: applies_component_transform(siz, first),
             array_transform,
         });
+    }
+    if let Some(unplaced) = unplaced {
+        unplaced.finish()?;
     }
     let transforms = transforms.map(component_transform::Resolver::finish);
     let points = match part2 {
@@ -1507,17 +1523,24 @@ fn validate_tile_bitplanes(
             // HT code-blocks share the sub-band's Part 1 bit-plane count.
             let available =
                 quantization.available_bitplanes(subband, EntropyCoder::ClassicTier1)?;
-            if shift.is_none() && available > MAX_CLASSIC_MAGNITUDE_BITPLANES {
-                return Err(general_unsupported(
-                    Some(Marker::Qcd),
-                    UnsupportedConstruct::Tier1Decode,
-                    "sub-band magnitude bit-plane count exceeds the classic coefficient store",
-                ));
-            }
-            bounded_maxshift_available_bitplanes(available, shift)?;
+            coded_bitplanes(available, shift)?;
         }
     }
     Ok(())
+}
+
+/// The bit-planes that a sub-band of `available` magnitude bit-planes codes,
+/// with any Maxshift added, if the classic Tier-1 coefficient store holds
+/// them.
+pub(crate) fn coded_bitplanes(available: u8, shift: Option<u8>) -> Result<u8> {
+    if shift.is_none() && available > MAX_CLASSIC_MAGNITUDE_BITPLANES {
+        return Err(general_unsupported(
+            Some(Marker::Qcd),
+            UnsupportedConstruct::Tier1Decode,
+            "sub-band magnitude bit-plane count exceeds the classic coefficient store",
+        ));
+    }
+    bounded_maxshift_available_bitplanes(available, shift)
 }
 
 /// Check one tile's progression volumes against B.12.1.3 and B.12.1.4 (PDF
@@ -2096,6 +2119,11 @@ fn reject_unadmitted_markers(
             Marker::Cap | Marker::Prf | Marker::Cpf if codestream.kind == CodestreamKind::Htj2k => {
                 None
             }
+            Marker::Cap
+                if part2_extensions && declares_only_part2(codestream.capability.as_ref()) =>
+            {
+                None
+            }
             Marker::Cap | Marker::Prf | Marker::Cpf => Some((
                 UnsupportedConstruct::MarkerSegment,
                 "capability and profile declarations are outside the general Part 1 path",
@@ -2108,6 +2136,10 @@ fn reject_unadmitted_markers(
             marker if is_kernel_segment(marker) && !tile_headers_readable => Some((
                 UnsupportedConstruct::Part2Capabilities,
                 "a wavelet kernel that ATK defines needs the codestream bytes for general Part 1 admission",
+            )),
+            marker if is_precinct_quantisation_segment(marker) && !tile_headers_readable => Some((
+                UnsupportedConstruct::Part2Capabilities,
+                "precinct-dependent quantisation needs the codestream bytes for general Part 1 admission",
             )),
             marker if part2_extensions && is_decoded_segment(marker) => None,
             Marker::Unknown(_) => Some((
@@ -3673,6 +3705,15 @@ fn decode_tile(
                 topologies,
                 contributions: parsed.contributions,
                 undecided_mixed: parsed.undecided_mixed,
+                quantisers: parsed.quantisers,
+                bypass_bitplane: scope
+                    .effective_headers()?
+                    .state
+                    .bypass_starts
+                    .as_ref()
+                    .map_or(PART1_BYPASS_BITPLANE, |starts| {
+                        starts.get(tile.rect.tile_index)
+                    }),
             });
             if let Some((plans, key)) = plans.zip(key) {
                 plans.keep_plan(key, Arc::clone(&plan));
@@ -3691,6 +3732,8 @@ fn decode_tile(
         discard_levels: request.discard_levels,
         stop,
         undecided_mixed: &plan.undecided_mixed,
+        bypass_bitplane: plan.bypass_bitplane,
+        block_quantisers: &plan.quantisers,
         quantisers: quantisers.map(|quantisers| (quantisers, tile.rect.tile_index)),
         reuse,
     };
@@ -4041,6 +4084,11 @@ struct ComponentGeometry<'a> {
     /// Ascending indices of the contributions whose mixed code-block method
     /// no packet decides.
     undecided_mixed: &'a [usize],
+    /// The bit-plane that starts the arithmetic coding bypass.
+    bypass_bitplane: u8,
+    /// The quantisers of code-blocks whose precincts have their own, in order
+    /// of their keys.
+    block_quantisers: &'a [(PacketCodeBlockKey, Quantiser)],
     /// The Part 2 quantisers, and the tile to find them for.
     quantisers: Option<(&'a Quantisers, u16)>,
     /// Where coefficient planes and code-block scratch are taken from and
@@ -4676,6 +4724,21 @@ impl ComponentGeometry<'_> {
 
     /// The quantiser of a contribution to `slot`.
     fn quantiser(&self, slot: usize, contribution: &PacketCodeBlockContribution) -> Quantiser {
+        if !self.block_quantisers.is_empty() {
+            let key = PacketCodeBlockKey {
+                component_index: contribution.component_index,
+                resolution: contribution.resolution,
+                subband_index: contribution.subband_index,
+                code_block_x: contribution.code_block_x,
+                code_block_y: contribution.code_block_y,
+            };
+            let found = self
+                .block_quantisers
+                .binary_search_by_key(&key, |(key, _)| *key);
+            if let Some((_, quantiser)) = found.ok().and_then(|at| self.block_quantisers.get(at)) {
+                return *quantiser;
+            }
+        }
         let (Some((quantisers, tile)), Some(component)) =
             (self.quantisers, self.decode_set.get(slot))
         else {
@@ -5434,6 +5497,7 @@ fn decode_code_block(
         payload,
         coding_style,
         contribution,
+        PART1_BYPASS_BITPLANE,
         irreversible,
         false,
         workspace,
@@ -5448,6 +5512,7 @@ fn decode_code_block_with_peak(
     payload: &dyn PacketByteSource,
     coding_style: CodingStyleMarker,
     contribution: &PacketCodeBlockContribution,
+    bypass_bitplane: u8,
     irreversible: bool,
     peak: bool,
     workspace: &mut Part1ComponentDecodeWorkspace,
@@ -5474,7 +5539,7 @@ fn decode_code_block_with_peak(
     };
     let segment =
         code_block_segment_from_source(payload, contribution, &mut workspace.segment_scratch)?;
-    let decode_spec = code_block_decode_spec(coding_style, contribution)?;
+    let decode_spec = code_block_decode_spec(coding_style, contribution, bypass_bitplane)?;
     let implicit_coding_segment = [tier1::CodeBlockSegment {
         byte_len: segment.len(),
         coding_passes: contribution.coding_passes,
@@ -5784,6 +5849,7 @@ fn reconstruct_reversible(
                     payload,
                     geometry.style(slot)?,
                     contribution,
+                    geometry.bypass_bitplane,
                     false,
                     !direct[slot] && shift.is_none(),
                     workspace,
@@ -6071,6 +6137,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                     payload,
                     geometry.style(slot)?,
                     contribution,
+                    geometry.bypass_bitplane,
                     true,
                     shift.is_none(),
                     workspace,
