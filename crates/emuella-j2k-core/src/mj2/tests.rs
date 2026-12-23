@@ -1260,6 +1260,83 @@ fn damaged_pictures_fail_as_a_jp2_file_does() {
     }
 }
 
+/// A JP2 Header box is of Part 1, and a codestream that uses an extension of
+/// Part 2 is refused behind it. So is each picture that has one, by the same
+/// error, though the codestream alone decodes.
+#[test]
+fn a_picture_that_uses_part_2_is_refused_as_a_jp2_file_is() {
+    use codestream::general_part1_fixture::{SyntheticSpec, encode, synthetic_component};
+    use codestream::part2_fixture::{
+        NonLinearity, Offsets, dco, nlt, with_dc_offsets, with_point_transforms,
+    };
+    let picture = Picture::new(21, 13, &ONE_GRID[..1], 256);
+    let options = jp2(FileColor::Grayscale);
+    for high_throughput in [false, true] {
+        let field = |height| {
+            let mut spec = SyntheticSpec::new(21, height);
+            spec.code_block_style = if high_throughput { 0x40 } else { 0 };
+            encode(&spec, &[synthetic_component(8, false, 21, height, 5)])
+        };
+        let extensions: [fn(&[u8]) -> Vec<u8>; 2] = [
+            |plain| with_dc_offsets(plain, &[dco(Offsets::I16(&[3]))], &[]),
+            |plain| {
+                with_point_transforms(
+                    plain,
+                    &[nlt(None, (8, false), NonLinearity::SignMagnitude)],
+                    &[],
+                )
+            },
+        ];
+        for extend in extensions {
+            let [whole, top, bottom] = [13, 7, 6].map(field);
+            let extended = extend(&whole);
+            decode(&extended, &DecodeOptions::default()).unwrap();
+            let boxed = |codestream: &[u8]| bx(b"jp2c", &[codestream]);
+
+            let plain = picture.film(GREYSCALE, &options);
+            let film = Film {
+                samples: vec![boxed(&extended)],
+                ..plain.clone()
+            };
+            let still = [
+                bx(b"jP  ", &[&[0x0d, 0x0a, 0x87, 0x0a]]),
+                bx(b"ftyp", &[b"jp2 ", &[0; 4], b"jp2 "]),
+                bx(b"jp2h", &[&film.header]),
+                boxed(&extended),
+            ]
+            .concat();
+            for options in [DecodeOptions::default(), components()] {
+                let refused = |result: Result<Image>| match result {
+                    Err(J2kError::Unsupported { feature, detail }) => (feature, detail),
+                    other => panic!("not refused: {other:?}"),
+                };
+                let expected = refused(decode(&still, &options));
+                assert!(expected.1.contains("15444-2"), "{}", expected.1);
+                let found = film.decode(Mj2Picture::Frame, &options);
+                assert_eq!(refused(found), expected);
+
+                // One of two fields that has it is refused, and the other not.
+                let film = Film {
+                    boxes: bx(b"fiel", &[&[2, 1]]),
+                    samples: vec![[boxed(&top), boxed(&extend(&bottom))].concat()],
+                    ..plain.clone()
+                };
+                film.decode(Mj2Picture::TopField, &options).unwrap();
+                for picture in [Mj2Picture::BottomField, Mj2Picture::Frame] {
+                    assert_eq!(refused(film.decode(picture, &options)), expected);
+                }
+            }
+
+            let mut file = Vec::new();
+            let mut writer = Mj2Writer::new(&mut file, &Mj2WriteOptions::new(600)).unwrap();
+            let video = Mj2VideoOptions::new(600, FileColor::Grayscale);
+            let track = writer.add_video_track(&video).unwrap();
+            let written = writer.write_frame(&mut file, track, &[&extended], 25);
+            assert!(matches!(written, Err(J2kError::Unsupported { .. })));
+        }
+    }
+}
+
 #[test]
 fn a_file_that_is_not_a_film_is_an_error() {
     assert!(matches!(
