@@ -65,6 +65,11 @@ These rows are independent profiles. Container availability for one encoder
 does not make it available for another. Input layout, precision, dimensions,
 rate and output-capacity restrictions belong to the linked contracts.
 
+The codestream crate also has a [general encoder](general-encode.md), described
+by codestream parameters rather than by profile. It is under development: it
+writes lossless single-tile Part 1 codestreams, and the facade does not offer
+it yet.
+
 ## Where is the evidence?
 
 [Testing](testing.md) records self-contained verification, opt-in corpus
