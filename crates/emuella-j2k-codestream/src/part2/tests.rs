@@ -73,18 +73,26 @@ fn every_extension_is_parsed_and_refused_by_name() {
             message: extension.refusal(),
         };
         assert_eq!(parse(&bytes), Err(expected.clone()), "{extension}");
-        // The one extension that the general source path decodes. These
-        // headers get past the gate, to quantisation that 9-7 does not have.
-        if extension == Part2Extension::MultipleComponentTransform {
+        // The extensions that the general source path decodes. The headers
+        // of a component transform get past the gate, to quantisation that
+        // 9-7 does not have.
+        let opened = || {
             let limits = Part1SourceIndexLimits::default();
-            let refusal = GeneralPart1Source::open(SliceSource::new(&bytes), limits).err();
+            GeneralPart1Source::open(SliceSource::new(&bytes), limits).err()
+        };
+        if extension == Part2Extension::MultipleComponentTransform {
             assert!(matches!(
-                refusal,
+                opened(),
                 Some(CodestreamError::Unsupported {
                     construct: UnsupportedConstruct::PacketDecode,
                     ..
                 })
             ));
+            covered.push(extension);
+            continue;
+        }
+        if extension == Part2Extension::NonLinearPointTransform {
+            assert_eq!(opened(), None);
             covered.push(extension);
             continue;
         }

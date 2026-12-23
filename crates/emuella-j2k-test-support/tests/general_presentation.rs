@@ -233,22 +233,25 @@ fn interleave(planes: &[Plane]) -> Vec<u8> {
         .collect()
 }
 
-fn options(layout: ComponentLayout) -> DecodeOptions {
-    DecodeOptions::default().with_target_layout(layout)
-}
-
 /// The input renders through the general Part 1 path as `model` with the
 /// expected planes, in both layouts when the formats agree, and its shape
 /// and caller-owned output agree with the owned image.
 #[track_caller]
 fn renders(input: &[u8], model: ColorModel, expected: &[Plane]) {
-    let uniform = expected
-        .iter()
-        .all(|plane| plane.format == expected[0].format);
     assert_eq!(
         inspect(input, &InspectOptions::default()).unwrap().support,
         SupportStatus::Supported
     );
+    renders_with(input, &DecodeOptions::default(), model, expected);
+}
+
+/// As [`renders`], with `base` options and without inspection.
+#[track_caller]
+fn renders_with(input: &[u8], base: &DecodeOptions, model: ColorModel, expected: &[Plane]) {
+    let uniform = expected
+        .iter()
+        .all(|plane| plane.format == expected[0].format);
+    let options = |layout| base.clone().with_target_layout(layout);
     let (image, route) = decode_with_route(input, &options(ComponentLayout::Planar)).unwrap();
     assert_eq!(route, DecodeRoute::GeneralPart1);
     assert_eq!(
@@ -320,13 +323,14 @@ fn renders(input: &[u8], model: ColorModel, expected: &[Plane]) {
             assert_eq!(image.data, ImageData::Interleaved(interleave(expected)));
         }
     }
-    caller(input, model, expected);
+    caller(input, base, model, expected);
 }
 
 /// Caller-owned output is written for one sample format across the
 /// channels and refused, before mutation, otherwise.
 #[track_caller]
-fn caller(input: &[u8], model: ColorModel, expected: &[Plane]) {
+fn caller(input: &[u8], base: &DecodeOptions, model: ColorModel, expected: &[Plane]) {
+    let options = |layout| base.clone().with_target_layout(layout);
     let uniform = expected
         .iter()
         .all(|plane| plane.format == expected[0].format);
@@ -433,11 +437,20 @@ fn caller(input: &[u8], model: ColorModel, expected: &[Plane]) {
 
 #[track_caller]
 fn refused(input: &[u8], feature: UnsupportedFeature) {
-    let error = decode(input, &DecodeOptions::default()).unwrap_err();
+    refused_with(input, &DecodeOptions::default(), feature);
+}
+
+/// A decode and its shape are refused alike.
+#[track_caller]
+fn refused_with(input: &[u8], options: &DecodeOptions, feature: UnsupportedFeature) {
+    let error = decode(input, options).unwrap_err();
     assert!(
         matches!(&error, J2kError::Unsupported { feature: actual, .. } if *actual == feature),
         "{error:?}"
     );
+    if options.any_icc_profile.is_some() {
+        assert_eq!(decode_shape(input, options).unwrap_err(), error);
+    }
 }
 
 #[test]
@@ -1110,6 +1123,16 @@ fn srgb(linear: f64, bits: u8) -> i64 {
     (encoded * maximum + 0.5).floor().clamp(0.0, maximum) as i64
 }
 
+/// PCS XYZ as sRGB of `bits`, by Equations J-7 and J-8.
+fn pcs_srgb(pcs: [f64; 3], bits: u8) -> [i64; 3] {
+    const J7: [[f64; 3]; 3] = [
+        [3.1337, -1.6173, -0.4907],
+        [-0.9785, 1.9162, 0.0334],
+        [0.0720, -0.2290, 1.4056],
+    ];
+    J7.map(|row| srgb(row[0] * pcs[0] + row[1] * pcs[1] + row[2] * pcs[2], bits))
+}
+
 /// The linear value of `value` of a `bits`-bit channel through a TRC.
 fn linear(value: i64, bits: u8, curve: &dyn Fn(f64) -> f64) -> f64 {
     curve(value as f64 / ((1_u64 << bits) - 1) as f64).clamp(0.0, 1.0)
@@ -1124,11 +1147,6 @@ fn matrix_srgb(
     curves: [&dyn Fn(f64) -> f64; 3],
     bits: u8,
 ) -> [Plane; 3] {
-    const J7: [[f64; 3]; 3] = [
-        [3.1337, -1.6173, -0.4907],
-        [-0.9785, 1.9162, 0.0334],
-        [0.0720, -0.2290, 1.4056],
-    ];
     let mut planes = [Vec::new(), Vec::new(), Vec::new()];
     for index in 0..channels[0].samples.len() {
         let mut pcs = [0.0; 3];
@@ -1138,11 +1156,8 @@ fn matrix_srgb(
                 *total += stored(colourant) * value;
             }
         }
-        for (plane, row) in planes.iter_mut().zip(J7) {
-            plane.push(srgb(
-                row[0] * pcs[0] + row[1] * pcs[1] + row[2] * pcs[2],
-                bits,
-            ));
+        for (plane, value) in planes.iter_mut().zip(pcs_srgb(pcs, bits)) {
+            plane.push(value);
         }
     }
     planes.map(|values| plane(bits, false, values))
@@ -1441,6 +1456,658 @@ fn restricted_icc_channels_outside_the_profile_are_refused() {
         ));
     }
     decodes_components(&beyond, &refs);
+
+    // Without channel definitions every channel is a colour, so channels
+    // that the profile does not describe are not dropped.
+    let four = [
+        component(8, false, 106),
+        component(8, false, 107),
+        component(8, false, 108),
+        component(8, false, 109),
+    ];
+    for (count, profile) in [(2, &grey), (3, &grey), (4, &matrix)] {
+        let codestream = encode(&spec(), &four[..count]);
+        let refs = four[..count].iter().collect::<Vec<_>>();
+        let input = jp2_colr(&codestream, &refs, profile, &[]);
+        assert!(matches!(
+            inspect(&input, &InspectOptions::default()).unwrap().support,
+            SupportStatus::Unsupported { .. }
+        ));
+        refused(&input, UnsupportedFeature::ColorModel);
+        decodes_components(&input, &refs);
+        // Definitions that leave the extra channels unspecified render.
+        let defined = (0..count as u16)
+            .map(|channel| match channel {
+                0..3 if count == 4 => (channel, 0, channel + 1),
+                0 => (0, 0, 1),
+                _ => (channel, 0xffff, 0xffff),
+            })
+            .collect::<Vec<_>>();
+        let input = jp2_colr(&codestream, &refs, profile, &[cdef(&defined)]);
+        decode(&input, &DecodeOptions::default()).unwrap();
+    }
+}
+
+/// `profile` as version 4.3 with the PCS `pcs` and the D50 illuminant, which
+/// the rendering of any ICC profile checks.
+fn version_4(mut profile: Vec<u8>, pcs: &[u8; 4]) -> Vec<u8> {
+    profile[8..10].copy_from_slice(&[4, 0x30]);
+    profile[20..24].copy_from_slice(pcs);
+    for (index, value) in [0.9642, 1.0, 0.8249].into_iter().enumerate() {
+        profile[68 + 4 * index..72 + 4 * index].copy_from_slice(&s15_fixed16(value));
+    }
+    profile
+}
+
+/// A lut16Type element (ICC.1:2010 10.8) of `inputs` channels with two grid
+/// points in each dimension and straight input and output tables. `grid`
+/// gives the three output codes of the point whose channel `n` is at the end
+/// of its range where bit `n` is set.
+fn table(inputs: usize, grid: impl Fn(usize) -> [u16; 3]) -> Vec<u8> {
+    let mut body = vec![inputs as u8, 3, 2, 0];
+    for index in 0..9 {
+        body.extend(s15_fixed16(if index % 4 == 0 { 1.0 } else { 0.0 }));
+    }
+    let mut codes = vec![2_u16, 2];
+    codes.extend([0, 65535].repeat(inputs));
+    for point in 0..1_usize << inputs {
+        // The last channel varies fastest.
+        let ends = (0..inputs)
+            .map(|channel| (point >> (inputs - 1 - channel) & 1) << channel)
+            .sum();
+        codes.extend(grid(ends));
+    }
+    codes.extend([0, 65535].repeat(3));
+    body.extend(codes.iter().flat_map(|code| code.to_be_bytes()));
+    icc_element(b"mft2", &body)
+}
+
+/// Each ink's share of X, Y and Z that it lets through at full strength. The
+/// model multiplies them, which interpolation between two grid points in each
+/// dimension reproduces.
+const INKS: [[f64; 3]; 4] = [
+    [0.25, 0.5, 0.75],
+    [0.5, 0.25, 0.5],
+    [0.75, 0.75, 0.25],
+    [0.25, 0.25, 0.25],
+];
+
+/// PCS XYZ of `inks` printed on paper of X, Y and Z 0.75.
+fn printed(inks: &[f64]) -> [f64; 3] {
+    std::array::from_fn(|index| {
+        inks.iter().zip(INKS).fold(0.75, |light, (ink, passed)| {
+            light * (1.0 - ink * (1.0 - passed[index]))
+        })
+    })
+}
+
+/// A CMYK output profile of [`printed`], as the perceptual table.
+fn cmyk_profile() -> Vec<u8> {
+    let element = table(4, |ends| {
+        let inks: [f64; 4] = std::array::from_fn(|ink| (ends >> ink & 1) as f64);
+        printed(&inks).map(|value| (value * 32768.0) as u16)
+    });
+    version_4(
+        icc_profile(
+            b"prtr",
+            b"CMYK",
+            &[(b"A2B0", element), (b"wtpt", xyz([0.75; 3]))],
+        ),
+        b"XYZ ",
+    )
+}
+
+/// A METH 3 colour specification box payload holding `profile`.
+fn any_icc(profile: &[u8]) -> Vec<u8> {
+    let mut colr = restricted_icc(profile);
+    colr[0] = 3;
+    colr
+}
+
+fn with_intent(intent: IccRenderingIntent) -> DecodeOptions {
+    DecodeOptions::default().with_any_icc_profile(Some(intent))
+}
+
+const RELATIVE: IccRenderingIntent = IccRenderingIntent::MediaRelativeColorimetric;
+
+/// The device value of each sample.
+fn device_values(components: &[&SyntheticComponent], index: usize) -> Vec<f64> {
+    components
+        .iter()
+        .map(|component| {
+            component.samples[index] as f64 / ((1_u64 << component.bits_per_sample) - 1) as f64
+        })
+        .collect()
+}
+
+/// The sRGB planes of `bits` that `colour` gives for the device values of
+/// `components`.
+fn srgb_planes(
+    components: &[&SyntheticComponent],
+    bits: u8,
+    colour: impl Fn(&[f64]) -> [f64; 3],
+) -> [Plane; 3] {
+    let mut planes = [Vec::new(), Vec::new(), Vec::new()];
+    for index in 0..components[0].samples.len() {
+        let pcs = colour(&device_values(components, index));
+        for (plane, value) in planes.iter_mut().zip(pcs_srgb(pcs, bits)) {
+            plane.push(value);
+        }
+    }
+    planes.map(|values| plane(bits, false, values))
+}
+
+/// The file is unsupported without the option, by inspection too, though its
+/// components decode; with the option it renders as expected.
+#[track_caller]
+fn renders_when_asked(
+    input: &[u8],
+    components: &[&SyntheticComponent],
+    intent: IccRenderingIntent,
+    model: ColorModel,
+    expected: &[Plane],
+) {
+    assert!(matches!(
+        inspect(input, &InspectOptions::default()).unwrap().support,
+        SupportStatus::Unsupported { .. }
+    ));
+    let error = decode(input, &DecodeOptions::default()).unwrap_err();
+    assert!(matches!(error, J2kError::Unsupported { .. }), "{error:?}");
+    assert!(decode_shape(input, &DecodeOptions::default()).is_err());
+    // The component checks select two components.
+    if components.len() > 1 {
+        decodes_components(input, components);
+    }
+    renders_with(input, &with_intent(intent), model, expected);
+}
+
+#[test]
+fn a_cmyk_profile_renders_only_when_asked() {
+    let inks: [SyntheticComponent; 4] =
+        std::array::from_fn(|index| component(8, false, 110 + index as u32));
+    let refs = inks.iter().collect::<Vec<_>>();
+    let expected = srgb_planes(&refs, 8, printed);
+    let profile = cmyk_profile();
+    // Part 1 admits this profile in no JP2 file, and Part 15 in the METH 3
+    // colour specification of a JPH file. The option covers both forms in both
+    // files, whichever route decodes the codestream.
+    let codestreams = [
+        (*b"jp2 ", encode(&spec(), &inks)),
+        (*b"jp2 ", encode(&SyntheticSpec::new(W, H), &inks)),
+        (*b"jph ", encode(&ht_spec(), &inks)),
+    ];
+    for (brand, codestream) in &codestreams {
+        for colr in [restricted_icc(&profile), any_icc(&profile)] {
+            let input = file(*brand, codestream, &refs, Some(&colr), &[]);
+            renders_when_asked(&input, &refs, RELATIVE, ColorModel::Rgb, &expected);
+            refused(&input, UnsupportedFeature::ColorModel);
+        }
+    }
+
+    // The limit counts at least one channel for each codestream component.
+    let input = jp2_colr(&codestreams[0].1, &refs, &any_icc(&profile), &[]);
+    let limited = |maximum| {
+        with_intent(RELATIVE).with_limits(DecodeLimits::default().with_max_output_samples(maximum))
+    };
+    let samples = u64::from(W * H) * 4;
+    decode(&input, &limited(samples)).unwrap();
+    assert!(matches!(
+        decode(&input, &limited(samples - 1)),
+        Err(J2kError::LimitExceeded { .. })
+    ));
+}
+
+#[test]
+fn channel_definitions_give_the_order_of_a_profile_colours() {
+    // Stored K, opacity, C, Y and M, of different precisions. The device
+    // channels follow their associations, which the profile numbers C, M, Y
+    // and K, and the opacity keeps its own format.
+    let parts = [
+        component(8, false, 120),
+        component(12, false, 121),
+        component(5, false, 122),
+        component(10, false, 123),
+        component(3, false, 124),
+    ];
+    let refs = parts.iter().collect::<Vec<_>>();
+    let ordered = [refs[2], refs[4], refs[3], refs[0]];
+    let codestream = encode(&spec(), &parts);
+    let colr = any_icc(&cmyk_profile());
+    let definitions = |opacity| [(0, 0, 4), (1, opacity, 0), (2, 0, 1), (3, 0, 3), (4, 0, 2)];
+    let input = jp2_colr(&codestream, &refs, &colr, &[cdef(&definitions(1))]);
+    let mut expected = Vec::from(srgb_planes(&ordered, 10, printed));
+    expected.push(direct(&parts[1]));
+    renders_when_asked(&input, &refs, RELATIVE, ColorModel::Rgba, &expected);
+
+    let input = jp2_colr(&codestream, &refs, &colr, &[cdef(&definitions(2))]);
+    refused_with(
+        &input,
+        &with_intent(RELATIVE),
+        UnsupportedFeature::ContainerBox,
+    );
+
+    // A palette supplies the device channels too.
+    let index = component(4, false, 125);
+    let columns = (0..4)
+        .map(|seed| column(16, 8, false, 126 + seed))
+        .collect::<Vec<_>>();
+    let inks = columns
+        .iter()
+        .map(|column| SyntheticComponent {
+            bits_per_sample: 8,
+            signed: false,
+            samples: index
+                .samples
+                .iter()
+                .map(|entry| column[*entry as usize])
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    let input = jp2_colr(
+        &encode(&spec(), std::slice::from_ref(&index)),
+        &[&index],
+        &colr,
+        &[
+            pclr(&[(8, false); 4], &columns),
+            cmap(&[(0, Some(0)), (0, Some(1)), (0, Some(2)), (0, Some(3))]),
+        ],
+    );
+    let expected = srgb_planes(&inks.iter().collect::<Vec<_>>(), 8, printed);
+    renders_when_asked(&input, &[&index], RELATIVE, ColorModel::Rgb, &expected);
+}
+
+#[test]
+fn every_kind_of_profile_and_intent_renders_when_asked() {
+    let channels: [SyntheticComponent; 6] =
+        std::array::from_fn(|index| component(8, false, 130 + index as u32));
+    let refs = channels.iter().collect::<Vec<_>>();
+    // A grey profile gives three planes, not one.
+    let kinds: [(&[u8; 4], &[u8; 4], usize); 5] = [
+        (b"prtr", b"GRAY", 1),
+        (b"mntr", b"RGB ", 3),
+        (b"spac", b"Lab ", 3),
+        (b"scnr", b"5CLR", 5),
+        (b"prtr", b"6CLR", 6),
+    ];
+    for (class, space, count) in kinds {
+        // Each intent's table has its own level; the last channel darkens it.
+        let level = |level: u16| {
+            table(count, move |ends| {
+                [if ends >> (count - 1) == 1 {
+                    level / 2
+                } else {
+                    level
+                }; 3]
+            })
+        };
+        let profile = version_4(
+            icc_profile(
+                class,
+                space,
+                &[
+                    (b"A2B0", level(0x6000)),
+                    (b"A2B1", level(0x4000)),
+                    (b"A2B2", level(0x2000)),
+                    (b"wtpt", xyz([0.9642, 1.0, 0.8249])),
+                ],
+            ),
+            b"XYZ ",
+        );
+        let input = jp2_colr(
+            &encode(&spec(), &channels[..count]),
+            &refs[..count],
+            &any_icc(&profile),
+            &[],
+        );
+        for (intent, level) in [
+            (IccRenderingIntent::Perceptual, 0.75),
+            (RELATIVE, 0.5),
+            (IccRenderingIntent::Saturation, 0.25),
+            // The media white point here is the PCS white point.
+            (IccRenderingIntent::IccAbsoluteColorimetric, 0.5),
+        ] {
+            let expected = srgb_planes(&refs[..count], 8, |device| {
+                [level * (1.0 - device[count - 1] / 2.0); 3]
+            });
+            renders_when_asked(&input, &refs[..count], intent, ColorModel::Rgb, &expected);
+        }
+    }
+
+    // The ICC-absolute intent scales by the media white point.
+    let input = jp2_colr(
+        &encode(&spec(), &channels[..4]),
+        &refs[..4],
+        &any_icc(&cmyk_profile()),
+        &[],
+    );
+    let expected = srgb_planes(&refs[..4], 8, |inks| {
+        let [x, y, z] = printed(inks);
+        let scale = |value: f64, white| value * 0.75 / stored(white);
+        [scale(x, 0.9642), scale(y, 1.0), scale(z, 0.8249)]
+    });
+    renders_with(
+        &input,
+        &with_intent(IccRenderingIntent::IccAbsoluteColorimetric),
+        ColorModel::Rgb,
+        &expected,
+    );
+}
+
+#[test]
+fn a_restricted_profile_renders_alike_with_the_option() {
+    let rgb: [SyntheticComponent; 3] =
+        std::array::from_fn(|index| component(8, false, 140 + index as u32));
+    let refs = rgb.iter().collect::<Vec<_>>();
+    let codestream = encode(&spec(), &rgb);
+    let curve = curv(&[461]);
+    let gamma = |x: f64| x.powf(461.0 / 256.0);
+    let matrix = icc_profile(
+        b"scnr",
+        b"RGB ",
+        &matrix_tags([(); 3].map(|()| curve.clone())),
+    );
+    let input = jp2_colr(&codestream, &refs, &restricted_icc(&matrix), &[]);
+    let expected = matrix_srgb([&rgb[0], &rgb[1], &rgb[2]], [&gamma; 3], 8);
+    renders(&input, ColorModel::Rgb, &expected);
+    // Version 2, and a grey profile that stays one plane.
+    renders_with(&input, &with_intent(RELATIVE), ColorModel::Rgb, &expected);
+    let grey = icc_profile(b"mntr", b"GRAY", &[(b"kTRC", curve.clone())]);
+    let input = jp2_colr(
+        &encode(&spec(), &rgb[..1]),
+        &refs[..1],
+        &restricted_icc(&grey),
+        &[],
+    );
+    let expected = plane(
+        8,
+        false,
+        rgb[0]
+            .samples
+            .iter()
+            .map(|value| srgb(linear(*value, 8, &gamma), 8)),
+    );
+    renders_with(
+        &input,
+        &with_intent(RELATIVE),
+        ColorModel::Grayscale,
+        &[expected],
+    );
+    // Files without an ICC profile are unaffected too.
+    let input = jp2(&codestream, &refs, 16, &[]);
+    let expected = [direct(&rgb[0]), direct(&rgb[1]), direct(&rgb[2])];
+    renders_with(&input, &with_intent(RELATIVE), ColorModel::Rgb, &expected);
+
+    // Parametric function type 4 is outside the restricted reading only.
+    let mut tags = matrix_tags([(); 3].map(|()| curve.clone()));
+    tags[4].1 = para(4, &[2.0, 0.5, 0.5, 0.25, 0.25, 0.0, 0.125]);
+    let profile = version_4(icc_profile(b"scnr", b"RGB ", &tags), b"XYZ ");
+    let input = jp2_colr(&codestream, &refs, &restricted_icc(&profile), &[]);
+    let type_4 = |x: f64| {
+        if x >= 0.25 {
+            (0.5 * x + 0.5).powi(2)
+        } else {
+            0.25 * x + 0.125
+        }
+    };
+    let expected = matrix_srgb([&rgb[0], &rgb[1], &rgb[2]], [&type_4, &gamma, &gamma], 8);
+    renders_when_asked(&input, &refs, RELATIVE, ColorModel::Rgb, &expected);
+}
+
+#[test]
+fn any_icc_rendering_refuses_what_it_cannot_map() {
+    let asked = with_intent(RELATIVE);
+    let valid = cmyk_profile();
+    let four: [SyntheticComponent; 4] =
+        std::array::from_fn(|index| component(8, false, 150 + index as u32));
+    let refs = four.iter().collect::<Vec<_>>();
+    let codestream = encode(&spec(), &four);
+
+    // A profile that the ICC package refuses: version 2, a truncated element,
+    // no transform, and a floating-point transform alone.
+    let mut version_2 = valid.clone();
+    version_2[8] = 2;
+    let mut truncated = valid.clone();
+    truncated.truncate(valid.len() - 4);
+    let bare = |tag| version_4(icc_profile(b"prtr", b"CMYK", &[(tag, vec![0; 8])]), b"XYZ ");
+    for (profile, reason) in [
+        (version_2, "version"),
+        (truncated, "size"),
+        (bare(b"cprt"), "A2B0"),
+        (bare(b"D2B0"), "floating-point"),
+    ] {
+        for colr in [restricted_icc(&profile), any_icc(&profile)] {
+            let input = jp2_colr(&codestream, &refs, &colr, &[]);
+            refused_with(&input, &asked, UnsupportedFeature::ColorModel);
+            let error = decode(&input, &asked).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    // More and fewer channels than the profile has, a colour association
+    // beyond them, and a missing one.
+    let colr = any_icc(&valid);
+    let five = [&four[..], &[component(8, false, 154)]].concat();
+    let five_refs = five.iter().collect::<Vec<_>>();
+    let more = encode(&spec(), &five);
+    let fewer = encode(&spec(), &four[..3]);
+    for input in [
+        jp2_colr(&more, &five_refs, &colr, &[]),
+        jp2_colr(&fewer, &refs[..3], &colr, &[]),
+        jp2_colr(
+            &more,
+            &five_refs,
+            &colr,
+            &[cdef(&[
+                (0, 0, 1),
+                (1, 0, 2),
+                (2, 0, 3),
+                (3, 0, 4),
+                (4, 0, 5),
+            ])],
+        ),
+    ] {
+        refused_with(&input, &asked, UnsupportedFeature::ColorModel);
+    }
+    let missing = jp2_colr(
+        &codestream,
+        &refs,
+        &colr,
+        &[cdef(&[
+            (0, 0, 1),
+            (1, 0, 2),
+            (2, 0, 3),
+            (3, 0xffff, 0xffff),
+        ])],
+    );
+    assert!(decode(&missing, &asked).is_err());
+
+    // Signed samples have no device value, and subsampled channels are not
+    // placed on the image grid.
+    let mut signed = four.clone();
+    signed[1] = component(8, true, 155);
+    let signed_refs = signed.iter().collect::<Vec<_>>();
+    let input = jp2_colr(&encode(&spec(), &signed), &signed_refs, &colr, &[]);
+    refused_with(&input, &asked, UnsupportedFeature::ColorModel);
+    let mut coding = spec();
+    coding.sampling = vec![(1, 1), (2, 2), (1, 1), (1, 1)];
+    let mut subsampled = four.clone();
+    let (width, height) = coding.component_dimensions(1);
+    subsampled[1] = synthetic_component(8, false, width, height, 156);
+    let subsampled_refs = subsampled.iter().collect::<Vec<_>>();
+    let input = jp2_colr(&encode(&coding, &subsampled), &subsampled_refs, &colr, &[]);
+    refused_with(&input, &asked, UnsupportedFeature::ComponentLayout);
+}
+
+/// The components of an image, as component mode gives them.
+fn components_image(components: &[&SyntheticComponent], layout: ComponentLayout) -> Image {
+    decode(
+        &encode(
+            &spec(),
+            &components.iter().map(|c| (*c).clone()).collect::<Vec<_>>(),
+        ),
+        &DecodeOptions::default()
+            .with_mode(DecodeMode::Components)
+            .with_target_layout(layout),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_icc_profile_applies_to_decoded_components() {
+    let inks = [
+        component(12, false, 160),
+        component(8, false, 161),
+        component(3, false, 162),
+        component(10, false, 163),
+    ];
+    let refs = inks.iter().collect::<Vec<_>>();
+    let profile = cmyk_profile();
+    let converted = |image: &Image| emuella_j2k::apply_icc_profile(image, &profile, RELATIVE);
+    let expect = |image: &Image, bits, refs: &[&SyntheticComponent]| {
+        let result = converted(image).unwrap();
+        let expected = srgb_planes(refs, bits, printed).map(|plane| plane.bytes);
+        assert_eq!(result.data, ImageData::Planes(expected.into()));
+        assert_eq!(
+            result.info,
+            ImageInfo::new(
+                W,
+                H,
+                3,
+                format(bits, false),
+                ColorModel::Rgb,
+                ComponentLayout::Planar
+            )
+            .unwrap()
+        );
+        assert_eq!(result.component_info.len(), 3);
+        for info in &result.component_info {
+            assert_eq!((info.width, info.height), (W, H));
+            assert_eq!(info.sample_format, format(bits, false));
+            assert_eq!(info.source_component, None);
+        }
+    };
+    let planar = components_image(&refs, ComponentLayout::Planar);
+    expect(&planar, 12, &refs);
+
+    // Fewer than 8 bits widen to 8, and interleaved samples convert alike.
+    let coarse: [SyntheticComponent; 4] =
+        std::array::from_fn(|index| component(5, false, 164 + index as u32));
+    let coarse = coarse.iter().collect::<Vec<_>>();
+    for layout in [ComponentLayout::Planar, ComponentLayout::Interleaved] {
+        expect(&components_image(&coarse, layout), 8, &coarse);
+    }
+    let wide: [SyntheticComponent; 4] =
+        std::array::from_fn(|index| component(16, false, 168 + index as u32));
+    let wide = wide.iter().collect::<Vec<_>>();
+    let mut interleaved = components_image(&wide, ComponentLayout::Interleaved);
+    expect(&interleaved, 16, &wide);
+    // Big-endian samples hold the same values.
+    let ImageData::Interleaved(samples) = &mut interleaved.data else {
+        panic!("interleaved output expected")
+    };
+    for pair in samples.as_chunks_mut::<2>().0 {
+        pair.reverse();
+    }
+    for info in &mut interleaved.component_info {
+        info.sample_format = SampleFormat::U16_BE;
+    }
+    expect(&interleaved, 16, &wide);
+
+    // Images that do not hold the profile's channels.
+    let invalid = |image: &Image| {
+        assert!(matches!(
+            converted(image),
+            Err(J2kError::InvalidParameter {
+                parameter: "image",
+                ..
+            })
+        ));
+    };
+    invalid(&components_image(&refs[..3], ComponentLayout::Planar));
+    let mut image = planar.clone();
+    let ImageData::Planes(planes) = &mut image.data else {
+        panic!("planar output expected")
+    };
+    planes[2].pop();
+    invalid(&image);
+    image.data = ImageData::Planes(Vec::new());
+    invalid(&image);
+    image.data = ImageData::Interleaved(vec![0; 4 * (W * H) as usize]);
+    invalid(&image);
+    let unsupported = |image: &Image, feature| {
+        let error = converted(image).unwrap_err();
+        assert!(
+            matches!(&error, J2kError::Unsupported { feature: actual, .. } if *actual == feature),
+            "{error:?}"
+        );
+    };
+    let signed = component(8, true, 172);
+    let image = components_image(
+        &[&signed, refs[1], refs[2], refs[3]],
+        ComponentLayout::Planar,
+    );
+    unsupported(&image, UnsupportedFeature::ColorModel);
+    let mut image = planar.clone();
+    image.component_info[3].horizontal_separation = 2;
+    unsupported(&image, UnsupportedFeature::ComponentLayout);
+    assert!(matches!(
+        emuella_j2k::apply_icc_profile(&planar, &profile[..100], RELATIVE),
+        Err(J2kError::Unsupported {
+            feature: UnsupportedFeature::ColorModel,
+            ..
+        })
+    ));
+}
+
+/// Each pixel of 15 channels reads 32,768 grid points, so 131,072 pixels are
+/// the most.
+#[test]
+fn any_icc_rendering_bounds_its_work() {
+    let profile = version_4(
+        icc_profile(b"prtr", b"FCLR", &[(b"A2B0", table(15, |_| [0; 3]))]),
+        b"XYZ ",
+    );
+    for (width, admitted) in [(512, true), (513, false)] {
+        let height = 256;
+        let zero = || SyntheticComponent {
+            bits_per_sample: 1,
+            signed: false,
+            samples: vec![0; (width * height) as usize],
+        };
+        let channels = (0..15).map(|_| zero()).collect::<Vec<_>>();
+        let refs = channels.iter().collect::<Vec<_>>();
+        let codestream = encode(&SyntheticSpec::new(width, height), &channels);
+        let mut input = jp2_colr(&codestream, &refs, &any_icc(&profile), &[]);
+        let at = input.windows(4).position(|four| four == b"ihdr").unwrap() + 4;
+        input[at..at + 4].copy_from_slice(&height.to_be_bytes());
+        input[at + 4..at + 8].copy_from_slice(&width.to_be_bytes());
+        let shape = decode_shape(&input, &with_intent(RELATIVE));
+        if admitted {
+            let shape = shape.unwrap();
+            assert_eq!(
+                (shape.output_components, shape.codestream_components),
+                (3, 15)
+            );
+        } else {
+            refused_with(
+                &input,
+                &with_intent(RELATIVE),
+                UnsupportedFeature::ColorModel,
+            );
+            let image = decode(
+                &input,
+                &DecodeOptions::default().with_mode(DecodeMode::Components),
+            )
+            .unwrap();
+            assert!(matches!(
+                emuella_j2k::apply_icc_profile(&image, &profile, RELATIVE),
+                Err(J2kError::Unsupported {
+                    feature: UnsupportedFeature::ColorModel,
+                    ..
+                })
+            ));
+        }
+    }
 }
 
 #[test]

@@ -13,6 +13,7 @@
 //! | Discover and fill caller-owned storage | [`decode_shape`], [`decode_component_info`], [`decode_into`] | [`DecodeShape`], [`ComponentInfo`], [`ImageInfo`], [`ImageViewMut`], [`PlaneMut`] |
 //! | Select native components, a region or reduction | [`decode_partial`], [`decode_partial_info`], [`decode_partial_component_info`], [`decode_partial_into`] | [`PartialDecodeOptions`], [`ComponentInfo`] |
 //! | Request bounded rendered partial output | [`decode_rendered_partial`], [`decode_rendered_partial_info`], [`decode_rendered_partial_into`] | [`PartialDecodeOptions`] and the sYCC profile |
+//! | Render or convert through an ICC profile that Part 1 does not admit | [`DecodeOptions::any_icc_profile`], [`apply_icc_profile`] | [`IccRenderingIntent`], [`Image`] |
 //! | Encode Part 1 lossless or target-rate output | [`encode`], [`encode_into`] | [`ImageView`], [`EncodeOptions`], [`EncodeQuality`] |
 //! | Encode lossless HTJ2K raw/JPH | [`encode_htj2k`], [`encode_htj2k_jph`] | [`Htj2kEncodeOptions`] |
 //! | Encode target-rate HTJ2K raw/JPH | [`encode_htj2k_lossy`], [`encode_htj2k_lossy_jph`] | [`Htj2kLossyEncodeOptions`] |
@@ -100,6 +101,9 @@ pub use emuella_j2k_core::{
     decode_partial_info, decode_partial_into, decode_rendered_partial,
     decode_rendered_partial_info, decode_rendered_partial_into, decode_shape,
 };
+
+// ICC profiles.
+pub use emuella_j2k_core::{IccRenderingIntent, apply_icc_profile};
 
 // Part 1 and HTJ2K encode.
 pub use emuella_j2k_core::{

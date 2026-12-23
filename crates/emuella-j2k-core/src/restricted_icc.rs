@@ -14,6 +14,7 @@
 
 use crate::*;
 use alloc::vec::Vec;
+use emuella_j2k_icc::math::{clip_unit, encode_srgb, power};
 
 /// Bytes of the profile header (ICC.1:2010 7.2).
 const HEADER: usize = 128;
@@ -391,7 +392,6 @@ impl Profile {
         {
             return Err(mismatch());
         }
-        let output_maximum = maximum(format.bits_per_sample);
         let output_bytes = format.bytes_per_sample();
         let mut rendered = Vec::new();
         for _ in 0..planes.len() {
@@ -406,10 +406,7 @@ impl Profile {
             rendered.push(plane);
         }
         let quantise = |plane: &mut Vec<u8>, linear: f64| {
-            let encoded = encode_srgb(linear);
-            // Truncation floors the rounded value, which is non-negative.
-            let value = ((encoded * output_maximum + 0.5) as u64).min(output_maximum as u64);
-            plane.extend_from_slice(&value.to_le_bytes()[..output_bytes]);
+            push_quantised(plane, encode_srgb(linear), format);
         };
         match self {
             Self::Monochrome(curve) => {
@@ -495,115 +492,31 @@ impl<'a> Linear<'a> {
     }
 }
 
-/// Equation J-8 over a linear value clipped to 0 to 1.
-fn encode_srgb(linear: f64) -> f64 {
-    let linear = clip_unit(linear);
-    if linear <= 0.003_130_8 {
-        12.92 * linear
-    } else {
-        1.055 * power(linear, 1.0 / 2.4) - 0.055
-    }
-}
-
-fn clip_unit(value: f64) -> f64 {
-    // Also maps NaN to zero.
-    if value >= 1.0 {
-        1.0
-    } else if value > 0.0 {
-        value
-    } else {
-        0.0
-    }
+/// Append `encoded`, 0 to 1, as an unsigned little-endian sample of `format`,
+/// rounded to the nearest integer, halves upwards.
+pub(crate) fn push_quantised(plane: &mut Vec<u8>, encoded: f64, format: SampleFormat) {
+    let maximum = maximum(format.bits_per_sample);
+    // Truncation floors the rounded value, which is non-negative.
+    let value = ((encoded * maximum + 0.5) as u64).min(maximum as u64);
+    plane.extend_from_slice(&value.to_le_bytes()[..format.bytes_per_sample()]);
 }
 
 /// The largest unsigned value of `bits` precision.
-fn maximum(bits: u8) -> f64 {
+pub(crate) fn maximum(bits: u8) -> f64 {
     ((1_u64 << bits) - 1) as f64
 }
 
 /// An unsigned native sample stored little-endian.
-fn native_unsigned(sample: &[u8]) -> u64 {
+pub(crate) fn native_unsigned(sample: &[u8]) -> u64 {
     sample
         .iter()
         .rev()
         .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte))
 }
 
-/// `x` raised to `y` for non-negative `x`, with zero to a positive power
-/// zero. The same arithmetic serves every build and target, with or without
-/// `std`, so rendered samples do not depend on a platform's mathematics
-/// library; its relative error is a few units in the last place, far below
-/// the resolution of any output precision.
-fn power(x: f64, y: f64) -> f64 {
-    if y == 0.0 || x == 1.0 {
-        1.0
-    } else if x > 0.0 {
-        exponential(y * logarithm(x))
-    } else {
-        0.0
-    }
-}
-
-/// The natural logarithm of a positive finite `x`.
-fn logarithm(x: f64) -> f64 {
-    let mut bits = x.to_bits();
-    let mut exponent = 0_i64;
-    if bits >> 52 == 0 {
-        // Normalise a subnormal value.
-        bits = (x * f64::from_bits(((1023 + 54) as u64) << 52)).to_bits();
-        exponent -= 54;
-    }
-    exponent += ((bits >> 52) & 0x7ff) as i64 - 1023;
-    let mut mantissa = f64::from_bits((bits & ((1_u64 << 52) - 1)) | (1023_u64 << 52));
-    if mantissa > core::f64::consts::SQRT_2 {
-        mantissa /= 2.0;
-        exponent += 1;
-    }
-    // ln(m) = 2 atanh(s) with s = (m - 1) / (m + 1), |s| < 0.172.
-    let s = (mantissa - 1.0) / (mantissa + 1.0);
-    let square = s * s;
-    let mut term = s;
-    let mut sum = 0.0;
-    for odd in (1..=31).step_by(2) {
-        sum += term / f64::from(odd);
-        term *= square;
-    }
-    2.0 * sum + exponent as f64 * core::f64::consts::LN_2
-}
-
-/// `e` raised to `t`.
-fn exponential(t: f64) -> f64 {
-    if t < -745.0 {
-        return 0.0;
-    }
-    if t > 709.0 {
-        return f64::INFINITY;
-    }
-    // t = k ln 2 + r with |r| <= ln 2 / 2.
-    let scaled = t / core::f64::consts::LN_2;
-    let k = if scaled >= 0.0 {
-        (scaled + 0.5) as i64
-    } else {
-        (scaled - 0.5) as i64
-    };
-    let r = t - k as f64 * core::f64::consts::LN_2;
-    let mut term = 1.0;
-    let mut sum = 1.0;
-    for n in 1..=24 {
-        term *= r / f64::from(n);
-        sum += term;
-    }
-    let two_to = |power: i64| f64::from_bits(((power + 1023) as u64) << 52);
-    if k < -1022 {
-        sum * two_to(-1022) * two_to(k + 1022)
-    } else {
-        sum * two_to(k)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Curve, Profile, encode_srgb, logarithm, parse, power};
+    use super::{Curve, Profile, encode_srgb, parse};
     use crate::{J2kError, SampleFormat, UnsupportedFeature};
     use alloc::vec;
     use alloc::vec::Vec;
@@ -691,34 +604,6 @@ mod tests {
             }) => detail,
             other => panic!("expected a colour-model refusal, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn power_matches_closed_forms() {
-        assert_eq!(power(0.0, 2.2), 0.0);
-        assert_eq!(power(1.0, 2.2), 1.0);
-        assert_eq!(power(0.25, 0.0), 1.0);
-        for (x, y, expected) in [
-            (0.25, 0.5, 0.5),
-            (2.0, 10.0, 1024.0),
-            (0.5, 3.0, 0.125),
-            (1e-300, 0.5, 1e-150),
-        ] {
-            let actual = power(x, y);
-            assert!(((actual - expected) / expected).abs() < 1e-13, "{x}^{y}");
-        }
-        assert!((logarithm(core::f64::consts::E) - 1.0).abs() < 1e-15);
-        // A subnormal argument.
-        assert!(((logarithm(5e-324) / -744.440_071_921_381_3) - 1.0).abs() < 1e-14);
-    }
-
-    #[test]
-    fn srgb_encoding_follows_its_two_pieces() {
-        assert_eq!(encode_srgb(-1.0), 0.0);
-        assert_eq!(encode_srgb(0.002), 12.92 * 0.002);
-        assert!((encode_srgb(1.0) - 1.0).abs() < 1e-15);
-        assert!((encode_srgb(0.5) - (1.055 * 0.5_f64.powf(1.0 / 2.4) - 0.055)).abs() < 1e-14);
-        assert_eq!(encode_srgb(2.0), encode_srgb(1.0));
     }
 
     #[test]

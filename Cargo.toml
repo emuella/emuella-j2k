@@ -37,6 +37,7 @@ emuella-j2k-codestream = { version = "0.1.0", path = "crates/emuella-j2k-codestr
 emuella-j2k-container = { version = "0.1.0", path = "crates/emuella-j2k-container", default-features = false }
 emuella-j2k-core = { version = "0.1.0", path = "crates/emuella-j2k-core", default-features = false }
 emuella-j2k-ht = { version = "0.1.0", path = "crates/emuella-j2k-ht", default-features = false }
+emuella-j2k-icc = { version = "0.1.0", path = "crates/emuella-j2k-icc" }
 emuella-j2k-tier1 = { version = "0.1.0", path = "crates/emuella-j2k-tier1", default-features = false }
 emuella-j2k-transform = { version = "0.1.0", path = "crates/emuella-j2k-transform", default-features = false }
 numpy = "0.29.0"
