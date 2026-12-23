@@ -172,6 +172,81 @@ fn quality_layers_come_through_the_facade() {
     );
 }
 
+/// Targets by the byte and by the rate, shared out by tile and by code-block,
+/// within limits and until stopped.
+#[test]
+fn layers_of_a_target_size_come_through_the_facade() {
+    let planes = planes(WIDTH, HEIGHT);
+    let components = components(&planes, WIDTH);
+    let image = GeneralEncodeImage::new(WIDTH as u32, HEIGHT as u32, &components);
+    let options = GeneralEncodeOptions::default().with_component_transform(true);
+    let control = GeneralEncodeControl::default();
+    let samples = 3 * WIDTH * HEIGHT;
+    let sizes = [samples / 32, samples / 8, samples / 4].map(|bytes| bytes as u64);
+    let layered = |layers| markers().with_quality_layers(layers);
+    let by_size = layered(GeneralEncodeLayers::Bytes(&sizes));
+    let by_rate = layered(GeneralEncodeLayers::MillibitsPerSample(&[250, 1000, 2000]));
+    for options in [options, options.with_tile_size(150, 170)] {
+        let encoded = |markers, control| encode_general_with(&image, &options, markers, &control);
+        let codestream = encoded(&by_size, control.with_max_threads(1)).unwrap();
+        let length = codestream.len() as u64;
+        // One pass of a large code-block may not fit any more.
+        assert!(
+            length <= sizes[2] && length > sizes[2] - sizes[2] / 100,
+            "{length}"
+        );
+        for threads in [2, 5] {
+            let control = control.with_max_threads(threads);
+            assert!(
+                encoded(&by_size, control).unwrap() == codestream,
+                "{threads} threads"
+            );
+        }
+        assert!(encoded(&by_rate, control).unwrap() == codestream);
+
+        // All coded data is held at once, and counted.
+        let one = encode_general_with(&image, &options, &markers(), &control).unwrap();
+        let needs = general_encode_requirements(&image, &options, &by_size).unwrap();
+        let without = general_encode_requirements(&image, &options, &markers()).unwrap();
+        assert!(needs.working_bytes > without.working_bytes);
+        let within = |bytes| {
+            let control = control.with_max_working_bytes(bytes);
+            encoded(&by_size, control)
+        };
+        let short = within(needs.working_bytes + one.len() as u64 / 2);
+        assert!(
+            matches!(
+                short,
+                Err(J2kError::LimitExceeded {
+                    limit: "max_working_bytes",
+                    ..
+                })
+            ),
+            "{short:?}"
+        );
+        assert!(within(needs.working_bytes + 5 * one.len() as u64) == Ok(codestream));
+
+        let stop = AtomicBool::new(true);
+        let stopped = encoded(&by_size, control.with_stop(&stop));
+        assert_eq!(stopped, Err(J2kError::Cancelled));
+    }
+
+    let refused = encode_general_with(
+        &image,
+        &options,
+        &layered(GeneralEncodeLayers::Bytes(&[100, 5000])),
+        &control,
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(J2kError::LimitExceeded { limit: "quality_layers", requested, maximum: 100 })
+                if requested > 100
+        ),
+        "{refused:?}"
+    );
+}
+
 #[test]
 fn simple_and_full_functions_agree() {
     let planes = planes(40, 30);

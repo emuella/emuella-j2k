@@ -16000,7 +16000,8 @@ pub enum J2kError {
     /// The request exceeds a caller-selected budget: of [`DecodeLimits`],
     /// reported before decode work or output allocation begins, or of
     /// [`GeneralEncodeControl`]. The general encoder also reports the counts
-    /// above its own bounds, such as those of tiles, in this way.
+    /// above its own bounds, such as those of tiles, in this way, and a target
+    /// size of [`GeneralEncodeLayers`] that the headers alone exceed.
     LimitExceeded {
         /// Name of the exceeded field, or of what the encoder counts.
         limit: &'static str,

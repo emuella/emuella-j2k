@@ -5,7 +5,7 @@ use super::*;
 use crate::ProgressionOrder;
 use crate::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeHtPasses, GeneralEncodeImage,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
     GeneralEncodeQuantization, GeneralEncodeTileParts, encode_into, encode_with_control,
     encode_with_markers, requirements,
 };
@@ -65,6 +65,14 @@ fn cases() -> Vec<(GeneralEncodeOptions, GeneralEncodeMarkers<'static>)> {
             indexed.with_packet_headers(GeneralEncodePacketHeaders::TilePartHeaders),
         ),
         (options.with_tile_size(1, 1), indexed),
+        (
+            options.with_component_transform(true),
+            indexed.with_quality_layers(GeneralEncodeLayers::Bytes(&[2000, 3500])),
+        ),
+        (
+            options.with_tile_size(9, 7),
+            plain.with_quality_layers(GeneralEncodeLayers::MillibitsPerSample(&[2500, 5000, 5100])),
+        ),
     ]
 }
 

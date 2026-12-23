@@ -14,7 +14,8 @@
 //! irreversible 9-7 transform with step sizes the caller sets, and its
 //! [`GeneralEncodeCoding`] may differ from the other components'.
 //! [`encode_with_markers`] adds progression order changes, quality layers of
-//! classic code-blocks ([`GeneralEncodeLayers`]), comments, and the markers
+//! classic code-blocks by coding passes or by size
+//! ([`GeneralEncodeLayers`]), comments, and the markers
 //! that point to packets or gather their headers, and [`encode_with_control`]
 //! limits, threads and a way to stop.
 //!
@@ -2941,6 +2942,10 @@ struct TileWriter<'e> {
 }
 
 /// Where a [`TileWriter`] has its coded tiles from.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there is one for each thread, and no more"
+)]
 enum TileSource<'e> {
     /// It codes each when it is to be written.
     Image(TileCoder<'e>),

@@ -22,8 +22,9 @@ pub use emuella_j2k_codestream::transform::{IrreversibleQuantizationStep, Transf
 /// takes any image area, tile grid, component count, sampling and precision to
 /// 27 bits, and most of the coding choices that JPEG 2000 Part 1 and HTJ2K
 /// offer. The default options are reversible, so the image decodes to the
-/// samples given. The encoder adds no container and no rate control, and never
-/// substitutes a choice for one it does not write.
+/// samples given. The encoder adds no container and never substitutes a choice
+/// for one it does not write. [`encode_general_with`] takes quality layers of a
+/// target size, and [`encode_general_file`] adds a container.
 ///
 /// It uses as many threads as [`GeneralEncodeControl::default`] allows; their
 /// number never changes the codestream. The
@@ -237,6 +238,11 @@ fn encode_error(error: GeneralEncodeError) -> J2kError {
             requested,
             maximum: limit,
         },
+        GeneralEncodeError::LayerTargetTooSmall { needed, target, .. } => J2kError::LimitExceeded {
+            limit: "quality_layers",
+            requested: needed,
+            maximum: target,
+        },
         GeneralEncodeError::Cancelled => J2kError::Cancelled,
         GeneralEncodeError::AllocationFailed { bytes } => J2kError::InvalidInput {
             offset: None,
@@ -301,6 +307,14 @@ mod tests {
             (limit("working bytes"), exceeded("max_working_bytes")),
             (limit("output bytes"), exceeded("max_output_bytes")),
             (limit("tiles"), exceeded("tiles")),
+            (
+                GeneralEncodeError::LayerTargetTooSmall {
+                    layer: 3,
+                    needed: 7,
+                    target: 5,
+                },
+                exceeded("quality_layers"),
+            ),
             (GeneralEncodeError::Cancelled, J2kError::Cancelled),
             (
                 GeneralEncodeError::AllocationFailed { bytes: 9 },

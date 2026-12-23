@@ -5,10 +5,10 @@
 use emuella_j2k::{
     ColorModel, DecodeMode, DecodeOptions, FileColor, FileFormat, FileImageHeader,
     FileWriteOptions, GeneralEncodeBlockCoder, GeneralEncodeCoding, GeneralEncodeComponent,
-    GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeMarkers,
-    GeneralEncodeOptions, IccRenderingIntent, ImageData, J2kError, SampleFormat,
-    UnsupportedFeature, decode, encode_general, encode_general_file, encode_general_file_into,
-    wrap_codestream, wrap_codestream_into,
+    GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers,
+    GeneralEncodeMarkers, GeneralEncodeOptions, IccRenderingIntent, ImageData, J2kError,
+    SampleFormat, UnsupportedFeature, decode, encode_general, encode_general_file,
+    encode_general_file_into, encode_general_with, wrap_codestream, wrap_codestream_into,
 };
 
 /// The boxes of a JP2 file up to its JP2 header: the signature box, then a
@@ -1120,5 +1120,41 @@ fn an_image_without_a_header_is_refused() {
             matches!(error, J2kError::InvalidParameter { .. }),
             "{error:?}"
         );
+    }
+}
+
+/// A file has the layers of its codestream, by passes and by size, and every
+/// prefix of them decodes from it.
+#[test]
+fn quality_layers_reach_the_file() {
+    let picture = Picture::new(64, 48, &[8]);
+    let components = picture.components();
+    let image = GeneralEncodeImage::new(64, 48, &components);
+    let options = classic();
+    let control = GeneralEncodeControl::default();
+    let writing = FileWriteOptions::new(FileFormat::Jp2, FileColor::Grayscale);
+    let plain = encode_general(&image, &options).unwrap();
+    for (layers, count) in [
+        (GeneralEncodeLayers::Passes(&[3, 9, 255]), 3),
+        (GeneralEncodeLayers::Passes(&[2, 5]), 2),
+        (GeneralEncodeLayers::Bytes(&[300, 700, 1200, u64::MAX]), 4),
+        (GeneralEncodeLayers::MillibitsPerSample(&[800, 2000]), 2),
+    ] {
+        let markers = GeneralEncodeMarkers::default().with_quality_layers(layers);
+        let codestream = encode_general_with(&image, &options, &markers, &control).unwrap();
+        assert_ne!(codestream, plain);
+        let file = encode_general_file(&image, &options, &markers, &control, &writing).unwrap();
+        assert!(file.ends_with(&codestream));
+        assert_eq!(file, wrap_codestream(&codestream, &writing).unwrap());
+        let mut last = None;
+        for layers in 1..=count {
+            let request = DecodeOptions::default()
+                .with_mode(DecodeMode::Components)
+                .with_max_quality_layers(Some(layers));
+            let decoded = decode(&file, &request).unwrap();
+            assert_eq!(decoded, decode(&codestream, &request).unwrap());
+            assert_ne!(last.as_ref(), Some(&decoded), "{layers}");
+            last = Some(decoded);
+        }
     }
 }

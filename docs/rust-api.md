@@ -183,11 +183,10 @@ LRCP, no component transform and classic code-blocks, and
 to the samples given. `general_encode_components` describes an `ImageView`.
 `GeneralEncodeQuantization` chooses the 9/7 transform with quantiser steps,
 `GeneralEncodeBlockCoder` classic or HT code-blocks or the shorter of the two,
-and `GeneralEncodeCoding` how one component differs from the rest. No option
-sets a rate: choose the steps, or one of the target-rate encoders.
+and `GeneralEncodeCoding` how one component differs from the rest.
 
 `encode_general_with` adds `GeneralEncodeMarkers`, which holds progression order
-changes, quality layers by coding passes and the optional marker segments, and
+changes, quality layers and the optional marker segments, and
 `GeneralEncodeControl`:
 
 | Field | Meaning |
@@ -196,6 +195,12 @@ changes, quality layers by coding passes and the optional marker segments, and
 | `max_working_bytes` | The most working storage at once. `general_encode_requirements` tells the least of it before the samples exist; coded data adds to that. |
 | `max_output_bytes` | The longest codestream to return. |
 | `stop` | An `AtomicBool` that ends the encode with `J2kError::Cancelled` once set. |
+
+`GeneralEncodeLayers` gives the quality layers of classic code-blocks by coding
+passes, by `Bytes` or by `MillibitsPerSample`. A size counts the whole
+codestream with that layer as its last, and is never exceeded; one that the
+headers alone exceed is `J2kError::LimitExceeded` with the name
+`quality_layers`. One number sets the size of a codestream of one layer.
 
 A limit that an image exceeds is `J2kError::LimitExceeded` with the field's
 name. Both limits default to unlimited. `encode_general_into` appends to a

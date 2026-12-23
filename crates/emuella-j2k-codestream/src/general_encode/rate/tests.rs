@@ -11,7 +11,7 @@ use crate::general_encode::layers::Targets;
 use crate::general_encode::{
     Execution, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent, GeneralEncodeControl,
     GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeOptions, GeneralEncodeQuantization,
-    GeneralEncodeTileParts, GeneralEncodeVolume, check_grid, encode_with_control,
+    GeneralEncodeTileParts, GeneralEncodeVolume, SORT_GRAIN, check_grid, encode_with_control,
     encode_with_markers, requirements,
 };
 use crate::transform::IrreversibleQuantizationStep;
@@ -53,7 +53,7 @@ fn with_turn(
     });
     let components = planes.each_ref().map(|plane| {
         let component = GeneralEncodeComponent::new(8, false, plane, SIDE);
-        if turn % 2 == 0 {
+        if turn.is_multiple_of(2) {
             component
         } else {
             component.with_quantization(steps)
@@ -64,7 +64,7 @@ fn with_turn(
         .with_decomposition_levels(2)
         .with_code_block_exponents(3, 3)
         .with_precinct_exponents([(4, 5); 33])
-        .with_component_transform(turn % 3 > 0)
+        .with_component_transform(!turn.is_multiple_of(3))
         .with_code_block_style(GeneralEncodeCodeBlockStyle((turn * 13 % 64) as u8))
         .with_progression(PROGRESSIONS[turn % 5])
         .with_tile_parts(
@@ -85,9 +85,9 @@ fn with_turn(
         GeneralEncodeVolume::new(ProgressionOrder::Lrcp),
     ];
     let mut markers = GeneralEncodeMarkers::default()
-        .with_start_of_packet(turn % 7 == 0)
-        .with_end_of_packet_header(turn % 3 == 0)
-        .with_packet_lengths(turn % 2 == 0)
+        .with_start_of_packet(turn.is_multiple_of(7))
+        .with_end_of_packet_header(turn.is_multiple_of(3))
+        .with_packet_lengths(turn.is_multiple_of(2))
         .with_tile_part_lengths(turn % 5 < 3)
         .with_packet_headers(
             [
@@ -325,6 +325,14 @@ fn slopes_are_those_of_the_convex_hull() {
     assert_eq!(slope_level(2.0) - slope_level(1.0), 256);
 }
 
+/// What `docs/general-encode.md` says that a coding pass of a kept tile takes,
+/// where tests add no fields of their own.
+#[test]
+fn a_kept_pass_takes_32_bytes() {
+    let rated = size_of::<(CodeBlockEncodeCut, u16)>();
+    assert_eq!(rated + size_of::<Segment>(), 32);
+}
+
 /// The search meets the stop flag for every precinct that it measures, and
 /// wherever it does, the encode ends there.
 #[test]
@@ -352,4 +360,146 @@ fn a_search_can_be_stopped() {
             assert_eq!(search(made).0, Ok(()));
         });
     });
+}
+
+/// Planning reads the stop flag for every component and resolution level of
+/// every volume, every precinct and every few packets to sort, so that no count
+/// of layers, volumes or precincts is planned without it.
+#[test]
+fn planning_can_be_stopped() {
+    const COMPONENTS: usize = 4;
+    const LAYERS: u16 = 30;
+    const LEVELS: u8 = 2;
+    let plane = samples(64, 64, 1);
+    let components = [GeneralEncodeComponent::new(8, false, &plane, 64); COMPONENTS];
+    let image = GeneralEncodeImage::new(64, 64, &components);
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(LEVELS)
+        .with_precinct_exponents([(3, 3); 33])
+        .with_tile_parts(GeneralEncodeTileParts::ByComponent);
+    // Each layer in a volume of its own.
+    let volumes: Vec<_> = (1..=LAYERS)
+        .map(|end| GeneralEncodeVolume::new(ProgressionOrder::Cprl).with_end_layer(end))
+        .collect();
+    let markers = GeneralEncodeMarkers::default()
+        .with_progression_volumes(&volumes)
+        .with_quality_layers(GeneralEncodeLayers::Bytes(&[u64::MAX; LAYERS as usize]));
+    let execution = Execution::unlimited();
+    let layers = markers.quality_layers.checked().unwrap();
+    let grid = check_grid(&image, &options).unwrap();
+    let plan = |allowed: usize| {
+        execution.checks.store(allowed, Ordering::Relaxed);
+        let demand = Demand::new(&image, &options, &markers, &layers, &grid, &execution)?;
+        let encoder = Encoder {
+            image: &image,
+            options: &options,
+            markers: &markers,
+            layers: &layers,
+            grid: &grid,
+            execution: &execution,
+            threads: 1,
+            coded: None,
+        };
+        encoder.plan(&demand)?;
+        Ok((demand, allowed - execution.checks.load(Ordering::Relaxed)))
+    };
+    let (demand, made) = plan(usize::MAX).unwrap();
+    // Levels of 16, 32 and 64 samples a side, in precincts of 8.
+    assert_eq!(demand.precincts, 4 * (4 + 16 + 64));
+    let packets = demand.precincts * u64::from(LAYERS);
+    let sorts = packets as usize / SORT_GRAIN;
+    let volumes = volumes.len() * (usize::from(LEVELS) + 1);
+    assert!(made > sorts + volumes + demand.precincts as usize, "{made}");
+    for allowed in (0..made).step_by(made / 200) {
+        let stopped = plan(allowed).map(|_| ());
+        assert_eq!(stopped, Err(GeneralEncodeError::Cancelled), "{allowed}");
+    }
+    assert!(plan(made).is_ok());
+}
+
+/// The error that the sub-band weights and the errors of the passes left out
+/// foretell is that of the decoded image, under each transform and in every
+/// layer: what the search goes by is what a reader sees.
+#[test]
+fn pass_errors_foretell_the_error_of_the_image() {
+    const SIDE: usize = 256;
+    let planes = [1, 2, 3].map(|seed| samples(SIDE, SIDE, seed));
+    let step = IrreversibleQuantizationStep {
+        exponent: 12,
+        mantissa: 0,
+    };
+    for (reversible, transformed, levels) in [
+        (true, false, 0),
+        (true, false, 1),
+        (true, false, 5),
+        (true, true, 3),
+        (false, false, 0),
+        (false, false, 1),
+        (false, false, 5),
+        (false, true, 3),
+    ] {
+        let components = planes.each_ref().map(|plane| {
+            let component = GeneralEncodeComponent::new(8, false, plane, SIDE);
+            if reversible {
+                component
+            } else {
+                component.with_quantization(GeneralEncodeQuantization::ScalarDerived(step))
+            }
+        });
+        let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &components);
+        let options = GeneralEncodeOptions::default()
+            .with_decomposition_levels(levels)
+            .with_code_block_exponents(4, 4)
+            .with_component_transform(transformed);
+        let rates = [250, 500, 1000, 1500, 2000, 3000, 4000];
+        let markers = GeneralEncodeMarkers::default()
+            .with_quality_layers(GeneralEncodeLayers::MillibitsPerSample(&rates));
+        let foretold = with_encoder(&image, &options, &markers, |encoder, demand| {
+            let (_, _, sizes) = encoder.plan(demand).unwrap();
+            let mut tiles = code_tiles(encoder, demand).unwrap();
+            choose_layers(encoder, &sizes.unwrap(), &mut tiles).unwrap();
+            let [tile] = &tiles[..] else {
+                panic!("there is one tile")
+            };
+            core::array::from_fn::<f64, 7, _>(|layer| {
+                let layer = layer as u16;
+                tile.blocks
+                    .iter()
+                    .filter_map(|block| {
+                        let own = own_passes(block);
+                        let held =
+                            tile.segments[own.clone()].partition_point(|pass| pass.layer <= layer);
+                        match held {
+                            0 => tile.cuts.get(own.start).map(|pass| pass.errors[0]),
+                            _ => Some(tile.cuts[own.start + held - 1].errors[1]),
+                        }
+                    })
+                    .sum()
+            })
+        });
+        let codestream = encode_with_markers(&image, &options, &markers).unwrap();
+        let mut before = f64::INFINITY;
+        for (count, foretold) in (1..).zip(foretold) {
+            let decoded = crate::decode_general_part1(&codestream, None, Some(count)).unwrap();
+            let found: u64 = decoded
+                .components
+                .iter()
+                .zip(&planes)
+                .flat_map(|(component, plane)| component.samples.iter().zip(plane))
+                .map(|(one, other)| u64::from(one.abs_diff(*other)).pow(2))
+                .sum();
+            // Errors count in fractions of 8 bits.
+            let ratio = foretold * f64::from(1 << 16) / found as f64;
+            let mean = found as f64 / (3 * SIDE * SIDE) as f64;
+            // The transforms mix large errors, and clipping to the sample
+            // range takes some of them away.
+            let near = if mean < 280.0 { 0.15 } else { 0.4 };
+            assert!(
+                (ratio - 1.0).abs() < near,
+                "{reversible} {transformed} {levels} {count}: {ratio} of {mean}"
+            );
+            assert!(mean < before, "{count}: {mean} {before}");
+            before = mean;
+        }
+    }
 }

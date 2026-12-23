@@ -118,6 +118,11 @@ fn run() -> Result<u64, J2kError> {
     let every_pass: Vec<u8> = (1..=60).collect();
     let layers = none.with_quality_layers(GeneralEncodeLayers::Passes(&every_pass));
     let pointers_to_layers = pointers.with_quality_layers(layers.quality_layers);
+    // Half of what noise of 16 bits takes, in many small layers.
+    let sizes: Vec<u64> = (1..=60).map(|layer| 1500 * layer).collect();
+    let sized = none.with_quality_layers(GeneralEncodeLayers::Bytes(&sizes));
+    let most: Vec<u32> = vec![1000, 4000, u32::MAX];
+    let rated = pointers.with_quality_layers(GeneralEncodeLayers::MillibitsPerSample(&most));
     let mut spare = u64::MAX;
     println!("case,side,components,bits,required,counted,held,spare");
     for (name, side, count, bits, quantization, options, markers) in [
@@ -177,6 +182,35 @@ fn run() -> Result<u64, J2kError> {
             base.with_code_block_exponents(2, 2)
                 .with_code_block_style(every),
             pointers_to_layers,
+        ),
+        (
+            "layers of target sizes",
+            256,
+            1,
+            16,
+            reversible,
+            base,
+            sized,
+        ),
+        (
+            "target sizes and least blocks",
+            128,
+            1,
+            16,
+            reversible,
+            base.with_code_block_exponents(2, 2)
+                .with_code_block_style(every)
+                .with_precinct_exponents([(3, 3); 33]),
+            none.with_quality_layers(rated.quality_layers),
+        ),
+        (
+            "target sizes and tiles",
+            256,
+            3,
+            16,
+            derived,
+            colour.with_tile_size(48, 80),
+            rated,
         ),
         ("high-throughput", 384, 1, 16, reversible, refinement, none),
         ("both kinds", 384, 1, 16, reversible, mixed, none),

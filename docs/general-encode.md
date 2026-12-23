@@ -11,12 +11,12 @@ error. It is the encoding counterpart of the
 [JP2 or JPH file](file-writing.md).
 
 This document records its design and what it admits: any image area and tile
-grid, quality layers by coding passes, the reversible 5-3 and irreversible 9-7
+grid, quality layers by coding passes or by size, the reversible 5-3 and irreversible 9-7
 transforms, precincts, tile-parts, progression order changes, the optional
 marker segments, classic code-blocks of every style, high-throughput (HT)
 code-blocks, both kinds in one component, and components that differ in how
 they are coded. It was built in [stages](#stages), of which hardening and
-measurement, and rate control, are still to come.
+measurement are still to come.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
 revision `34e5d1639b9f121807e620c001893ca9d2c8f977`. Those that name Part 15
@@ -44,6 +44,9 @@ both use; other decoders [check it](#testing).
 | `general_encode/markers.rs` | Progression order volumes, comments, and the pointer and packed-header series |
 | `general_encode/geometry.rs` | Annex B tiles, rectangles, precincts and code-blocks on absolute coordinates |
 | `general_encode/packet.rs` | Packet headers: bit stuffing, tag trees and codes |
+| `general_encode/layers.rs` | Quality layers, and the passes that each has of a code-block |
+| `general_encode/distortion.rs` | What an error in a sub-band is worth in the image |
+| `general_encode/rate.rs` | The search for layers of a target size |
 | `general_encode/execution.rs` | Threads, limits on storage and the stop flag |
 
 The transforms come from `emuella-j2k-transform`, the reversible ones in their
@@ -111,12 +114,12 @@ in sample units, so nothing is rounded on the caller's behalf. There is no
 default step: what loss is acceptable is the caller's to say, and choosing
 steps for a rate or a quality target is separate work.
 
-`GeneralEncodeLayers` is an enum so that a target rate or quality can join it
-as another way to say what each layer holds. Rate control and region of
-interest come later. Rate control only chooses the pass at which each layer
-leaves a code-block, so it attaches between tile coding and packet writing,
-where each code-block's passes, lengths and bytes are held apart from the
-packets.
+`GeneralEncodeLayers` is an enum of the ways to say what each layer holds, by
+coding passes or by size, so that a target of quality can join it. Such a target
+only chooses the pass at which each layer leaves a code-block, so the search
+sits between tile coding and packet writing, where each code-block's passes,
+lengths and bytes are held apart from the packets. Region of interest comes
+later.
 
 ## What the encoder writes
 
@@ -221,15 +224,14 @@ symbol at the end of each cleanup pass.
 
 A layer adds coding passes to what the layers before it hold of each
 code-block, possibly none of some (B.8, page 88). The caller gives one number a
-layer, `GeneralEncodeLayers::Passes`: how many passes, from its first, every
-code-block has by the end of that layer. The numbers never fall, a code-block
-that has fewer passes ends with its last, and 255, more than any has, stands
-for all. Passes past the last number are neither coded nor written, so that the
-codestream decodes to less than was given. The number counts from a
-code-block's own first pass, not from a bit-plane of the image: it exposes what
-a codestream can say, and is no measure of quality. Code-blocks of one layer
-that end at passes of their own are for [rate control](#stages) to choose; the
-packet writer already takes them and is tested on them.
+layer: its [size](#layers-of-a-target-size), or with
+`GeneralEncodeLayers::Passes` how many passes, from its first, every code-block
+has by the end of it. The numbers never fall, a code-block that has fewer
+passes ends with its last, and 255, more than any has, stands for all. Passes
+past the last number are neither coded nor written, so that the codestream
+decodes to less than was given. The number counts from a code-block's own first
+pass, not from a bit-plane of the image: it exposes what a codestream can say,
+and is no measure of quality.
 
 `One`, the default, writes what the encoder wrote before it had layers, byte
 for byte, and so does `Passes(&[255])`, one layer of all passes.
@@ -277,8 +279,8 @@ A segment that no layer continues is not cut but ended: coding stops at the
 last pass that any layer holds, with the termination of the style. Predictable
 termination demands this. It is a promise in the main header on how every
 segment ends (D.4.2, page 125, and D.6, page 126), and a prefix does not keep
-it. A choice of passes made after coding, as rate control makes it, has to end
-the last segment again in that style, or cut only where a segment ends.
+it. The passes of a layer of a target size are chosen after coding, so there
+the last segment of each code-block is ended again in that style.
 
 Lengths are known only when the segment ends, because a carry can still change
 bytes already coded. The encoder keeps the coder's state after each pass of the
@@ -296,9 +298,9 @@ now, in a component of both kinds as well.
 
 ### What a coding pass is worth
 
-A layer by rate or quality needs the error that remains when a code-block stops
-at each pass. This is the measure, on which rate control will rest. It is a sum
-over code-blocks, as J.13.3 (page 213) needs it to be:
+A layer of a target size needs the error that remains when a code-block stops
+at each pass. This is the measure. It is a sum over code-blocks, as J.13.3
+(page 213) needs it to be:
 
 `error = sum over code-blocks of W * E(pass)`
 
@@ -324,14 +326,94 @@ where layers are cut.
 The weights hold away from the edges of a tile, where the filters fold, and the
 sum over coefficients and code-blocks holds as far as their errors do not
 correlate, which J.13.3 also grants. Rounding inside the reversible transforms
-is left out. There is no visual weighting.
+is left out. There is no visual weighting. The search counts errors in
+fractions of each component's range, 2 to the power of its precision, so that a
+component of more bits does not outweigh the others.
+
+How well the measure foretells the squared error of the decoded image, as the
+ratio of the two, over seven layers of 0.25 to 4 bits a sample of three
+components of 256 by 256 samples, noise that grows across a slope:
+
+| Transform | Without component transform | With it |
+|---|---|---|
+| None | 1.000 to 1.002 | |
+| 5-3, 1 to 5 levels | 0.92 to 1.16 | 0.90 to 1.39 |
+| 9-7, 1 to 5 levels | 0.94 to 1.05 | 0.86 to 1.21 |
+
+The largest ratios are those of the smallest layers, whose errors are a large
+part of the sample range: a decoder's clipping takes some of them away. The
+least are those of the largest layers, where rounding to whole samples adds
+error that the measure leaves out. A test keeps the ratio within 0.6 and 1.4
+there and within 0.85 and 1.15 elsewhere.
 
 Neither measure nor lengths depend on the number of threads or on the machine.
 `E` is an integer, found inside one code-block. `W` is made of sums and
 products of `f64` in one fixed order, without functions that a library might
-round otherwise. Rate control will sum over code-blocks in their stored order,
-which is that of [Threading](#threading), after all threads have joined. Until
-it does, only tests read the weights.
+round otherwise. The search compares slopes, each found inside one code-block,
+and never sums over code-blocks.
+
+### Layers of a target size
+
+`GeneralEncodeLayers::Bytes` gives each layer the most bytes that the
+codestream may have with that layer as its last, and
+`GeneralEncodeLayers::MillibitsPerSample` the same as a rate: thousandths of a
+bit for each sample of every component, rounded down to a whole byte. The
+numbers never fall. One number makes a codestream of one layer and that size.
+
+**What is counted.** Everything from SOC to EOC: every marker segment, packet
+header and body of the layers up to this one, in every tile. The tile-parts
+that hold only packets of later layers are not. A reader that drops the later
+layers and rewrites the codestream has that many bytes to store, so the size of
+the last layer is that of the codestream itself. The count is exact but for a
+few bytes too many where a tile-part or the main header needs more than one
+marker segment of PLT, PPT or PPM, where TLM could need its wide fields, or
+where progression order volumes would let a reader join tile-parts. No layer
+exceeds its target.
+
+**What is refused.** A layer whose empty packets and markers alone exceed its
+target is `LayerTargetTooSmall`, which names the layer and the bytes it needs.
+That depends on geometry and markers alone, so
+`general_encode_requirements` refuses it too, and an encode does before it
+codes any sample. Nothing else about a target is refused: where no pass fits, a
+layer is empty.
+
+**How passes are chosen.** The method is the one that J.13 (pages 213 to 215)
+describes for an encoder, which the text leaves free.
+
+1. Every tile is coded with all passes and kept. Tier-1 records after each pass
+   what it takes to end the code-block there, in the style of the component.
+2. Each pass gets a slope: the error it takes away for each byte, on the lower
+   convex hull of the code-block's length and error. A pass between two
+   corners of the hull has the slope of the edge over it, so that slopes never
+   rise within a code-block. A slope is kept in 16 bits, as a logarithm in steps
+   of 1/256 or finer.
+3. A layer takes all passes above some slope. The least slope whose layer fits
+   is found by halving. Among passes of just that slope, those of the first
+   code-blocks of the image are taken, as many code-blocks as fit. Each trial
+   measures every packet, with its header written out, so what is chosen has
+   been seen to fit.
+4. Where code-blocks end is chosen first, for the last layer, since bytes
+   before the end depend on it. The code-blocks are ended there. Then the
+   layers take their passes in order, and the last one what remains.
+5. Several layers need longer headers than one. If the last layer then exceeds
+   its target, the blocks are ended again for that many bytes fewer, and twice
+   as many each time after that. The last resort is no pass at all, which has
+   been seen to fit.
+
+A pass that takes no error away is left out unless every pass fits, as with
+`u64::MAX` for the last layer, which stands for all passes. A smaller target
+for an early layer also leaves room for the headers of later ones where their
+targets are close to it.
+
+The slope is a local measure: a code-block may have a pass that does not fit
+while a smaller one would. Layers of code-blocks of 8 by 8 to 32 by 32 samples
+come within 40 bytes of their targets in the tests, and those of the default 64
+by 64 within one part in a hundred.
+
+**Quantisation.** The search drops passes and does not choose step sizes. An
+irreversible component should have steps fine enough that the target is met by
+leaving passes out: at coarser ones the codestream may be complete below its
+target.
 
 ### HT code-blocks
 
@@ -354,7 +436,7 @@ lost, whatever follows. The encoder looks for such an index before it codes the
 block, and gives a block that has one the cleanup form. So it does for a block
 with no magnitude above 1, whose cleanup pass would have nothing to code, and
 in a sub-band of one bit-plane. Leaving indices out on purpose is a matter for
-rate control, which is separate work.
+targets of size or quality, which HT code-blocks do not have yet.
 
 The two refinement passes write towards each other in one segment, and share
 its middle byte where their bits agree (Part 15 F.4, page 77, which is
@@ -520,6 +602,7 @@ about 15 bits. No step size recovers it.
 | Error | Cause |
 |---|---|
 | `InvalidParameter` | A value or combination outside the table above, or a plane shorter than its component; names the parameter and component |
+| `LayerTargetTooSmall` | A quality layer whose [target size](#layers-of-a-target-size) the headers alone exceed; names the layer and the bytes it needs |
 | `LimitExceeded` | More than 65535 tiles, 2^22 tile-components, 2^22 packets or 255 tile-parts in a tile, or 2^20 code-blocks in a sub-band of a tile; more volumes than a POC marker segment holds, 256 marker segments in a TLM, PLT, PPM or PPT series, or a packet header too long for one PPM or PPT segment; or more working or output bytes than [the caller allows](#limits-and-storage) |
 | `Cancelled` | The caller's stop flag was set |
 | `SampleOutOfRange` | A sample that its declared precision cannot hold; names its place in the component's plane |
@@ -527,10 +610,12 @@ about 15 bits. No step size recovers it.
 | `AllocationFailed`, `SizeOverflow` | Storage that cannot be had, or a tile-part over 2^32 - 1 bytes |
 | `Internal` | A failed invariant; no input is meant to reach it |
 
-The facade reports the first four rows as the `J2kError` of the same name, of
-which `InvalidParameter` does not carry the component. `MagnitudeOverflow`
-becomes an `InvalidParameter` that names `guard_bits`, storage that cannot be
-had `InvalidInput`, and `Internal` `InternalInvariant`.
+The facade reports `InvalidParameter`, without the component, `LimitExceeded`,
+`Cancelled` and `SampleOutOfRange` as the `J2kError` of the same name.
+`LayerTargetTooSmall` becomes a `LimitExceeded` that names `quality_layers`,
+with the bytes needed and the target. `MagnitudeOverflow` becomes an
+`InvalidParameter` that names `guard_bits`, storage that cannot be had
+`InvalidInput`, and `Internal` `InternalInvariant`.
 
 The room that TLM, PPM and PPT need depends on the coded data, so those refusals
 come after coding. A packed header of under 64 KiB is about 1600 code-blocks at
@@ -585,10 +670,18 @@ above bound the rest.
   one takes its place. Storage that the caller's own vector already has is used
   first.
 
+Layers of a target size are chosen once the whole image is coded, so then the
+coded data of every tile is held at once, all of its passes, with a record of
+32 bytes for each pass. That is counted as it grows, tile by tile. The state of
+the search, a few bytes for each code-block, precinct, tile and layer, follows
+from geometry and is part of what `general_encode_requirements` tells.
+
 Storage that would double grows by what is needed instead where a limit leaves
-no room to double. The count excludes the image, the output, the stacks of
-threads, and records that are few and small beside the 128 KiB: a program that
-meters every allocation holds the encoder to it.
+no room to double. Storage that did double leaves less for the rest, so just
+above the least limit that serves, another may not. The count excludes the
+image, the output, the stacks of threads, and records that are few and small
+beside the 128 KiB: a program that meters every allocation holds the encoder to
+it.
 
 ## Threading
 
@@ -615,7 +708,12 @@ grow storage in other steps than one, and may just fit where it does not.
 
 `GeneralEncodeControl::stop` is a flag that any thread may set. The encode reads
 it before each code-block, each level of a wavelet transform and each tile, and
-then returns `Cancelled` and no codestream.
+then returns `Cancelled` and no codestream. Planning reads it for each
+resolution level of each volume and component, for each precinct, and between
+sorts of at most 65536 packets, so that neither layers nor volumes nor precincts
+in extreme numbers delay it. The search for layers of a target size reads it for
+each code-block and precinct of every trial. The search runs on one thread, and
+its choice does not depend on how many coded the image.
 
 ## Public API
 
@@ -722,6 +820,22 @@ either is right, so the encoder is checked in layers.
   every code-block at passes of its own. The sub-band weights are held to the
   energy of single coefficients put through the inverse transforms, and 65535
   layers decode.
+- **Layers of a target size.** Unit tests write each prefix of the layers again
+  as a codestream of its own, without the later layers' packets. It is as long
+  as the search has measured, never above its target, and close below it. They
+  do so in every style and every progression, with every place of headers,
+  tile-parts, tiles, volumes and markers among them. Every number of threads
+  gives the same codestream. A target one byte short of the empty packets is
+  refused with the number of bytes that an encode of no passes has. Slopes are
+  compared with convex hulls worked by hand. The errors that the measure
+  foretells are compared with those of the decoded image as
+  [above](#what-a-coding-pass-is-worth). In `general_encode_layers.rs` the
+  error falls from each layer to the next in all 64 styles and five
+  progressions, and a target leaves less than half the error of as many bytes
+  in which every code-block has the same number of passes. The layers also
+  reach a JP2 file, and each prefix decodes from it. A count of the reads of
+  the stop flag shows that a stop at any of a few hundred places in planning
+  and searching ends the encode.
 - **Error bounds.** With quantisation the same file holds every sample to the
   largest error that its steps allow, computed from equations E-3 to E-9 and
   the response of a synthesis filter written out in the test, tile by tile. The
@@ -750,7 +864,8 @@ either is right, so the encoder is checked in layers.
   encode may refuse them as invalid, but not fail otherwise; what it writes
   must be the same on one thread and on several, and decode, to the input
   samples where nothing is quantised or left out. Each prefix of its layers
-  must decode as one layer of the same passes does.
+  must decode as one layer of the same passes does. Layers of target sizes must
+  decode in every prefix, in whole within the last target.
 - **Extremes.** Images built from the signs of the filters' responses reach
   the worst-case coefficients at 25 to 27 bits. They round trip, or are
   refused as described above.
@@ -839,6 +954,20 @@ either is right, so the encoder is checked in layers.
   one layer. It refused the other 11 for having more tile-parts than it takes.
   Neither says anything of whether a contribution could be shorter.
 
+  For layers of a target size, 300 JP2 files of 2 to 6 layers drew the same
+  choices, from 20 by 20 to 249 by 249 samples: 100 each of bytes, of bits a
+  sample, and of coding passes that leave some out. Four were refused, for
+  targets below their headers. OpenJPEG 2.5 read every prefix of the other 296
+  without a warning. It gave what our decoder gives for all but one of the
+  prefixes with the 5-3 transform, there within one level, and for the others
+  within one level up to 12 bits and three at 16. The error against the input
+  samples never rose from one layer of a target size to the next, and those that
+  ended with every pass came back exactly. FFmpeg 9 was asked for whole images.
+  It refused 12 for having more tile-parts than it takes, and the 37 others of
+  8 or 16 bits came within one level of our decoder. It warns of the position
+  where some segments end under selective bypass or termination of each pass,
+  as it does for the same images in one layer.
+
 PPT over several tile-parts of a tile, and a tile's volumes in place of the
 image's, are thus implemented from the text and self-checked.
 
@@ -865,7 +994,9 @@ packets, and a hand-written codestream covers that reading.
 | 7 | Classic and HT code-blocks in one component (implemented) |
 | 8 | The facade API, limits, cancellation, threads and a round-trip fuzz target (implemented) |
 | 9 | Quality layers by coding passes for classic code-blocks, with the length and the worth of each pass (implemented) |
-| 10 | Hardening, a wider black-box matrix, and time and memory beside the bounded profiles |
+| 10 | Quality layers of a target size for classic code-blocks (implemented) |
+| 11 | Hardening, a wider black-box matrix, and time and memory beside the bounded profiles |
 
-Layers of HT code-blocks, rate and distortion targets, region of interest and
-cinema profiles, container output and Part 2 are separate work on top of these.
+Layers of HT code-blocks, targets of quality, region of interest and cinema
+profiles and Part 2 are separate work on top of these. The core crate's
+[file writer](file-writing.md) adds containers.
