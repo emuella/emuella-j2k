@@ -499,12 +499,13 @@ nine in ten by 0.5 dB and 95 in 100 by 1.1 dB. What makes the difference:
 - The measure adds the errors of coefficients as though they did not correlate.
   In a smooth image, coded by a few coefficients, they do, and more so under the
   5-3 transform, whose waveforms are further from orthogonal. This also works the
-  other way: some layers were 3 to 5 dB better than their targets.
+  other way: some layers were 3 to 5 dB better than their targets. It holds for
+  the components that a component transform mixes as well.
 - Without a wavelet, errors of quantisation and rounding depend on the few values
   that an image has. A step of 1 is the extreme: every sample is an index, and its
   half step rounds the same way everywhere.
-- At low targets the decoder clips, which only helps, and with it components that
-  the transform mixed may lose together.
+- At low targets the decoder clips samples to their range, which takes some of
+  the error away.
 
 Reversible components without a wavelet or component transform reached every
 target exactly, since there the measure is the error of the samples. A caller to
