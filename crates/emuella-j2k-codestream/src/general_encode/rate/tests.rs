@@ -395,7 +395,7 @@ fn threads_do_not_change_the_layers() {
 /// by hand.
 #[test]
 fn slopes_are_those_of_the_convex_hull() {
-    let find = |points: &[(usize, u128)], shorter, weight| {
+    let find_in = |points: &[(usize, u128)], shorter, weight, of_region| {
         let mut workspace = Slopes::default();
         workspace.slopes.push(7);
         let fall = |before, after| (before - after) as f64;
@@ -404,10 +404,12 @@ fn slopes_are_those_of_the_convex_hull() {
             fall,
             shorter,
             weight,
+            of_region,
             &mut workspace,
         );
         workspace.slopes
     };
+    let find = |points: &[_], shorter, weight| find_in(points, shorter, weight, None);
     let slopes = |points: &[_], weight| find(points, false, weight);
     let levels = |slopes: &[f64]| -> Vec<_> { slopes.iter().copied().map(slope_level).collect() };
     // 10 a byte and then 40 are 25 together; the fourth pass takes none away.
@@ -434,6 +436,42 @@ fn slopes_are_those_of_the_convex_hull() {
 
     assert!(slope_level(1e-60) == 1 && slope_level(1e60) < u16::MAX);
     assert_eq!(slope_level(2.0) - slope_level(1.0), 256);
+}
+
+/// The region's passes have a hull of their own, whose every slope is above the
+/// background's.
+#[test]
+fn slopes_of_a_region_come_before_all_others() {
+    let slopes = |points: &[(usize, u128)], of_region| {
+        let mut workspace = Slopes::default();
+        find_slopes(
+            points.iter().copied(),
+            |before, after| (before - after) as f64,
+            false,
+            1.0,
+            Some(of_region),
+            &mut workspace,
+        );
+        workspace.slopes
+    };
+    let region = |slope| 0x8000 | (slope_level(slope) / 2);
+    let background = |slope| slope_level(slope) / 2;
+    // 10 a byte, 2 a byte and then 40 a byte.
+    let points = [(0, 1000), (10, 900), (20, 880), (30, 480)];
+    assert_eq!(slopes(&points, 0), [background(520.0 / 30.0); 3]);
+    let two = [region(10.0), region(2.0), background(40.0)];
+    assert_eq!(slopes(&points, 2), two);
+    let all = [region(520.0 / 30.0); 3];
+    assert_eq!(slopes(&points, 3), all);
+    // A pass of the region that takes nothing is the region's last.
+    let points = [(0, 1000), (10, 900), (20, 910), (30, 480)];
+    assert_eq!(slopes(&points, 2), [region(10.0), 0x8000, background(43.0)]);
+    // No level is lost, or taken for that of no pass.
+    assert!(region(1e-60) >= 0x8000 && region(1e60) < u16::MAX);
+    assert_eq!(
+        slopes(&[(0, 1), (usize::MAX, 0)], 0),
+        [background(1.0 / 2f64.powi(64))]
+    );
 }
 
 /// What `docs/general-encode.md` says that a coding pass of a kept tile takes,

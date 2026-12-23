@@ -25,6 +25,7 @@ fn passes(unsent: f32, points: &[(u32, f32)]) -> Vec<RatedPass> {
                 error,
                 unsent,
                 zero_planes: 1 + number / 3,
+                of_region: None,
             };
             RatedPass::new(Cut::HighThroughput(pass), [0.0; 2])
         })
@@ -349,4 +350,39 @@ fn a_prefix_decodes_as_its_last_sets_alone_do() {
         });
     }
     assert!(sets > 1000 && placeholders > 1000, "{sets} {placeholders}");
+}
+
+/// A region that two sets leave 5 and then nothing of an error of 100, and a
+/// background whose error is so large that the region's is lost in it.
+#[test]
+fn sets_of_a_region_come_first_however_little_they_take() {
+    let of_region = [(10, 5.0), (0, 5.0), (0, 5.0), (20, 0.0)];
+    let background = [(0, 1e12), (0, 1e12), (40, 1e11), (0, 1e11), (0, 1e11)];
+    let mut passes = [passes(100.0, &of_region), passes(1e12, &background)].concat();
+    for (number, pass) in passes.iter_mut().enumerate() {
+        if let Cut::HighThroughput(pass) = &mut pass.cut {
+            pass.of_region = Some(number < 4);
+        }
+    }
+    let region = |slope| 0x8000 | (slope_level(slope) / 2);
+    let background = |slope| slope_level(slope) / 2;
+    let slopes = |segments: &[Segment]| -> Vec<u16> {
+        let mut passes = passes.clone();
+        rate(segments, &mut passes, &mut Slopes::default());
+        passes.iter().map(|pass| pass.slope).collect()
+    };
+    let mut segments = unassigned(9);
+    let expected = [
+        [region(9.5), region(0.5), region(0.5)],
+        [region(0.5), background(4.5e10), background(4.5e10)],
+        [background(4.5e10), 0, 0],
+    ];
+    assert_eq!(slopes(&segments), expected.concat());
+    // After a layer that ends with the region, the next set costs all of its
+    // bytes.
+    for segment in &mut segments[..4] {
+        segment.layer = 0;
+    }
+    let left = [background(2.25e10); 3];
+    assert_eq!(slopes(&segments)[4..], [&left[..], &[0; 2]].concat());
 }

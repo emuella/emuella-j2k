@@ -559,6 +559,7 @@ pub emuella_j2k::GeneralEncodeComponent::big_endian: bool
 pub emuella_j2k::GeneralEncodeComponent::quantization: emuella_j2k::GeneralEncodeQuantization<'a>
 pub emuella_j2k::GeneralEncodeComponent::guard_bits: core::option::Option<u8>
 pub emuella_j2k::GeneralEncodeComponent::coding: core::option::Option<&'a emuella_j2k::GeneralEncodeCoding>
+pub emuella_j2k::GeneralEncodeComponent::region: core::option::Option<emuella_j2k::GeneralEncodeRegion<'a>>
 impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodeComponent<'a>
 impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodeComponent<'a>
 impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodeComponent<'a>
@@ -574,6 +575,7 @@ impl<'a> pub const fn emuella_j2k::GeneralEncodeComponent<'a>::with_big_endian(s
 impl<'a> pub const fn emuella_j2k::GeneralEncodeComponent<'a>::with_coding(self, coding: &'a emuella_j2k::GeneralEncodeCoding) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeComponent<'a>::with_guard_bits(self, guard_bits: u8) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeComponent<'a>::with_quantization(self, quantization: emuella_j2k::GeneralEncodeQuantization<'a>) -> Self
+impl<'a> pub const fn emuella_j2k::GeneralEncodeComponent<'a>::with_region(self, region: emuella_j2k::GeneralEncodeRegion<'a>) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeComponent<'a>::with_separation(self, horizontal: u8, vertical: u8) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeComponent<'a>::with_step_bytes(self, step_bytes: usize) -> Self
 #[non_exhaustive] pub struct emuella_j2k::GeneralEncodeControl<'a>
@@ -777,6 +779,25 @@ impl<'a> core::marker::Sync for emuella_j2k::GeneralEncodeQuantization<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::GeneralEncodeQuantization<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeQuantization<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeQuantization<'a>
+#[non_exhaustive] pub enum emuella_j2k::GeneralEncodeRegion<'a>
+emuella_j2k::GeneralEncodeRegion::Rectangle
+pub emuella_j2k::GeneralEncodeRegion::Rectangle::x: u32
+pub emuella_j2k::GeneralEncodeRegion::Rectangle::y: u32
+pub emuella_j2k::GeneralEncodeRegion::Rectangle::width: u32
+pub emuella_j2k::GeneralEncodeRegion::Rectangle::height: u32
+emuella_j2k::GeneralEncodeRegion::Mask
+pub emuella_j2k::GeneralEncodeRegion::Mask::samples: &'a [u8]
+pub emuella_j2k::GeneralEncodeRegion::Mask::stride_bytes: usize
+impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodeRegion<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodeRegion<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodeRegion<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::GeneralEncodeRegion<'a>
+impl<'a> core::marker::Copy for emuella_j2k::GeneralEncodeRegion<'a>
+impl<'a> core::marker::Send for emuella_j2k::GeneralEncodeRegion<'a>
+impl<'a> core::marker::Sync for emuella_j2k::GeneralEncodeRegion<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::GeneralEncodeRegion<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeRegion<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeRegion<'a>
 #[non_exhaustive] pub struct emuella_j2k::GeneralEncodeRequirements
 pub emuella_j2k::GeneralEncodeRequirements::component_samples: u64
 pub emuella_j2k::GeneralEncodeRequirements::code_blocks: u64

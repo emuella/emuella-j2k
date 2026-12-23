@@ -29,7 +29,9 @@ mod pass_lengths;
 mod pass_tests;
 
 pub use distortion::{
-    CodeBlockDistortionScratch, code_block_pass_squared_errors, coefficient_squared_error,
+    CodeBlockDistortionScratch, code_block_pass_squared_errors,
+    code_block_pass_squared_errors_with_region, coefficient_squared_error,
+    coefficient_squared_error_with_region,
 };
 pub use pass_lengths::{CodeBlockEncodeCut, CodeBlockEncodePass, end_code_block_after_cut};
 use pass_lengths::{Marks, PassLengths};
