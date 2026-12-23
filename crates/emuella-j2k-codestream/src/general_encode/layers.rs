@@ -42,6 +42,29 @@ pub enum GeneralEncodeLayers<'a> {
     /// Without subsampling, 1000 is one bit a pixel for one component and
     /// three bits for three.
     MillibitsPerSample(&'a [u32]),
+    /// One layer for each number, 1 to 65535 of them. The number is the least
+    /// peak signal-to-noise ratio, in thousandths of a decibel, that the image
+    /// is to have when it is decoded from that layer and those before it
+    /// alone, so the numbers never fall. 0 asks for nothing, and `u32::MAX`
+    /// for every coding pass.
+    ///
+    /// The ratio is that of all samples of all components together: -10 times
+    /// the decimal logarithm of their mean squared error, each error taken as
+    /// a fraction of the largest value of its component's precision. The
+    /// encoder does not decode the image. It works the error out from the
+    /// coefficients, for a decoder that reconstructs each to the middle of its
+    /// interval, so what a decoder gives differs somewhat;
+    /// `docs/general-encode.md` says by how much.
+    ///
+    /// The encoder reaches each number with the passes that lower the error
+    /// most for their bytes.
+    /// [`GeneralEncodeError::LayerTargetTooHigh`] refuses a number that every
+    /// pass together does not reach, as quantisation allows. That depends on
+    /// the samples, so [`requirements`](super::requirements) does not tell.
+    ///
+    /// Every component must use
+    /// [`GeneralEncodeBlockCoder::Classic`](super::GeneralEncodeBlockCoder::Classic).
+    PsnrMillidecibels(&'a [u32]),
 }
 
 /// The sizes that layers of a target size may reach.
@@ -97,6 +120,10 @@ impl<'a> GeneralEncodeLayers<'a> {
                 count: count(rates, SMALLER)?,
                 targets: Targets::MillibitsPerSample(rates),
             },
+            Self::PsnrMillidecibels(targets) => Layers::Quality {
+                count: count(targets, SMALLER)?,
+                targets,
+            },
         })
     }
 }
@@ -112,6 +139,11 @@ pub(super) enum Layers<'a> {
     /// The layer that each [`Segment`] names.
     Rated {
         targets: Targets<'a>,
+        count: u16,
+    },
+    /// The same, for targets in thousandths of a decibel.
+    Quality {
+        targets: &'a [u32],
         count: u16,
     },
     /// The passes that a function of the code-block and the layer gives, never
@@ -133,13 +165,24 @@ pub(super) enum Detail {
     Passes(u8),
     /// The same of all passes, with what it takes to end the block at any.
     Cuts,
+    /// The same, with the error that each number of passes leaves.
+    CutsAndErrors,
+}
+
+impl Detail {
+    /// Whether a block may end at any pass once it is coded.
+    pub(super) fn has_cuts(self) -> bool {
+        matches!(self, Self::Cuts | Self::CutsAndErrors)
+    }
 }
 
 impl Layers<'_> {
     pub(super) fn count(&self) -> u16 {
         match *self {
             Self::One => 1,
-            Self::Passes { count, .. } | Self::Rated { count, .. } => count,
+            Self::Passes { count, .. }
+            | Self::Rated { count, .. }
+            | Self::Quality { count, .. } => count,
             #[cfg(test)]
             Self::Each { count, .. } => count,
         }
@@ -152,6 +195,7 @@ impl Layers<'_> {
             Self::One => Detail::Segments,
             Self::Passes { passes, .. } => Detail::Passes(passes.last().copied().unwrap_or(0)),
             Self::Rated { .. } => Detail::Cuts,
+            Self::Quality { .. } => Detail::CutsAndErrors,
             #[cfg(test)]
             Self::Each { .. } => Detail::Passes(u8::MAX),
         }
@@ -163,7 +207,9 @@ impl Layers<'_> {
         let most = match *self {
             Self::One => block.passes,
             Self::Passes { passes, .. } => passes[usize::from(layer)],
-            Self::Rated { .. } => return own.partition_point(|segment| segment.layer <= layer),
+            Self::Rated { .. } | Self::Quality { .. } => {
+                return own.partition_point(|segment| segment.layer <= layer);
+            }
             #[cfg(test)]
             Self::Each { passes, .. } => passes(block, layer),
         };

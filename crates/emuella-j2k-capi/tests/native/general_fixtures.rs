@@ -396,3 +396,51 @@ pub fn precinct_fixture() -> GeneralFixture {
         bytes: encode(&spec, &components),
     }
 }
+
+/// A Part 2 codestream with visual masking of every component, and other
+/// masking of the second in the fifth tile. It serves the cases that
+/// [`component_transform_fixture`] does.
+#[allow(dead_code)]
+pub fn masking_fixture() -> GeneralFixture {
+    use emuella_j2k_codestream::general_part1_fixture::{
+        SyntheticMasking, SyntheticSpec, encode, synthetic_component,
+    };
+    use emuella_j2k_codestream::part2_fixture::with_visual_masking;
+    let main = SyntheticMasking {
+        tile: None,
+        component: None,
+        minimum_level: 1,
+        respect_block_boundaries: false,
+        window_width: 2,
+        bits_retained: 9,
+        alpha: 100,
+        beta: 64,
+    };
+    let tile = SyntheticMasking {
+        tile: Some(4),
+        component: Some(1),
+        respect_block_boundaries: true,
+        beta: 40,
+        ..main
+    };
+    let mut spec = SyntheticSpec::new(37, 29);
+    spec.tile_size = Some((16, 12));
+    spec.layers = 2;
+    spec.irreversible = true;
+    spec.guard_bits = 4;
+    spec.finer_steps = 3;
+    spec.visual_masking = vec![tile, main];
+    let components = [(8, false), (12, true), (9, true)]
+        .into_iter()
+        .zip(121..)
+        .map(|((bits, signed), seed)| synthetic_component(bits, signed, 37, 29, seed))
+        .collect::<Vec<_>>();
+    GeneralFixture {
+        name: "masking",
+        bytes: with_visual_masking(
+            &encode(&spec, &components),
+            &[main.segment()],
+            &[(4, vec![tile.segment()])],
+        ),
+    }
+}

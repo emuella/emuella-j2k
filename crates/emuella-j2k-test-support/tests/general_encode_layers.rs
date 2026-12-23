@@ -7,10 +7,10 @@
 
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
-    GeneralEncodeCodeBlockStyle, GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeLayers,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
-    encode, encode_with_markers,
+    GeneralEncodeCodeBlockStyle, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeStep,
+    GeneralEncodeTileParts, GeneralEncodeVolume, encode, encode_with_control, encode_with_markers,
 };
 use emuella_j2k_codestream::tier1::{
     CodeBlockDimensions, CodeBlockDistortionScratch, CodeBlockEncodeSpec, Subband,
@@ -478,5 +478,455 @@ fn a_target_size_is_better_spent_than_on_equal_passes() {
         let (own, chosen) = encoded(GeneralEncodeLayers::Bytes(&[size][..]));
         assert!(own <= size && size - own < 30, "{passes}: {own} {size}");
         assert!(2 * chosen < alike, "{passes}: {chosen} {alike}");
+    }
+}
+
+/// A big-endian number.
+fn be(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .fold(0, |value, byte| value << 8 | usize::from(*byte))
+}
+
+/// What a reader without a packet parser finds of the packets of a codestream:
+/// its main header, and by tile the header of the one tile-part, without SOT,
+/// PLT and SOD, and the packets, as long as PLT says.
+type Tiles<'a> = Vec<(&'a [u8], Vec<&'a [u8]>)>;
+
+fn packets_by_length(codestream: &[u8]) -> (&[u8], Tiles<'_>) {
+    let segment = |at: usize| (be(&codestream[at..at + 2]), be(&codestream[at + 2..at + 4]));
+    let mut at = 2;
+    while segment(at).0 != 0xff90 {
+        at += 2 + segment(at).1;
+    }
+    let main = &codestream[..at];
+    let mut tiles = Vec::new();
+    while at < codestream.len() - 2 {
+        let end = at + be(&codestream[at + 6..at + 10]);
+        at += 12;
+        let mut lengths = Vec::new();
+        while segment(at).0 == 0xff58 {
+            let end = at + 2 + segment(at).1;
+            let mut length = 0;
+            for byte in &codestream[at + 5..end] {
+                length = length << 7 | usize::from(byte & 0x7f);
+                if byte & 0x80 == 0 {
+                    lengths.push(core::mem::take(&mut length));
+                }
+            }
+            at = end;
+        }
+        assert_eq!(be(&codestream[at..at + 2]), 0xff93);
+        let sod = &codestream[at..at + 2];
+        at += 2;
+        let packets = lengths.iter().map(|length| {
+            at += length;
+            &codestream[at - length..at]
+        });
+        tiles.push((sod, packets.collect()));
+        assert_eq!(at, end, "the packets fill their tile-part");
+    }
+    assert_eq!(&codestream[at..], [0xff, 0xd9]);
+    (main, tiles)
+}
+
+/// A codestream of the first `layers`, of `count`, of another: with as many in
+/// COD, and the packets of the others gone from the tile-parts and from PLT.
+fn first_layers(codestream: &[u8], layers: usize, count: usize) -> Vec<u8> {
+    let (main, tiles) = packets_by_length(codestream);
+    let mut first = main.to_vec();
+    let cod = main.windows(2).position(|pair| pair == [0xff, 0x52]);
+    let cod = cod.expect("a main header has COD") + 6;
+    assert_eq!(be(&main[cod..cod + 2]), count);
+    first[cod..cod + 2].copy_from_slice(&(layers as u16).to_be_bytes());
+    for (number, (sod, packets)) in tiles.into_iter().enumerate() {
+        assert_eq!(packets.len() % count, 0);
+        let packets = &packets[..packets.len() / count * layers];
+        let mut lengths = Vec::new();
+        for packet in packets {
+            let groups = (0..5).rev().map(|group| packet.len() >> (7 * group));
+            let bytes = groups.skip_while(|rest| *rest == 0).collect::<Vec<_>>();
+            assert!(!bytes.is_empty(), "a packet is no shorter than a byte");
+            let (last, others) = bytes.split_last().unwrap();
+            lengths.extend(others.iter().map(|rest| *rest as u8 | 0x80));
+            lengths.push(*last as u8 & 0x7f);
+        }
+        let body = packets.concat();
+        first.extend([0xff, 0x90, 0, 10]);
+        first.extend((number as u16).to_be_bytes());
+        first.extend((12 + 5 + lengths.len() as u32 + 2 + body.len() as u32).to_be_bytes());
+        first.extend([0, 1, 0xff, 0x58]);
+        first.extend((3 + lengths.len() as u16).to_be_bytes());
+        first.push(0);
+        first.extend(lengths);
+        first.extend(sod);
+        first.extend(body);
+    }
+    first.extend([0xff, 0xd9]);
+    first
+}
+
+/// The packet lengths of PLT, with nothing of the encoder's own packets, cut
+/// each prefix of layers of a target size to a codestream of its own. It has
+/// the size that was asked for and decodes to what those layers do.
+#[test]
+fn packet_lengths_cut_a_prefix_of_its_target_size() {
+    const SIDE: usize = 90;
+    let planes = [1, 2, 3].map(|seed| samples(SIDE, SIDE, 1500, seed));
+    let targets = [2500, 4000, 6000, 9000, 16_000];
+    for chosen in 0..64_u8 {
+        let components = planes
+            .each_ref()
+            .map(|samples| GeneralEncodeComponent::new(12, false, samples, 2 * SIDE));
+        let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &components);
+        let mut options = GeneralEncodeOptions::default()
+            .with_decomposition_levels(3)
+            .with_code_block_exponents(4, 3)
+            .with_precinct_exponents([(5, 5); 33])
+            .with_component_transform(chosen & 1 != 0)
+            .with_code_block_style(styles(chosen));
+        if chosen & 2 != 0 {
+            options = options.with_tile_size(47, 90);
+        }
+        let markers = GeneralEncodeMarkers::default()
+            .with_packet_lengths(true)
+            .with_start_of_packet(chosen & 4 != 0)
+            .with_quality_layers(GeneralEncodeLayers::Bytes(&targets));
+        let codestream = encode_with_markers(&image, &options, &markers).unwrap();
+        for (layers, target) in (1..).zip(targets) {
+            let first = first_layers(&codestream, layers, targets.len());
+            assert!(first.len() as u64 <= target, "{chosen} {layers}");
+            let slack = target - first.len() as u64;
+            assert!(slack < 60, "{chosen} {layers}: {slack}");
+            assert!(
+                planes_of(decode(&first, &planar()).unwrap().data)
+                    == prefix(&codestream, layers as u16),
+                "{chosen} {layers}"
+            );
+            if layers == targets.len() {
+                assert!(first == codestream, "{chosen}");
+            }
+        }
+    }
+}
+
+/// What an image is made of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Content {
+    /// Noise that covers the range.
+    Noise,
+    /// Noise over a slope.
+    Slope,
+    /// Bilinear noise in each octave, stronger the coarser, as photographs
+    /// have it.
+    Octaves,
+    /// Two waves, with no noise at all.
+    Waves,
+}
+
+/// Samples of `bits`, as numbers.
+fn content(content: Content, side: usize, bits: u8, seed: u32) -> Vec<u32> {
+    let most = f64::from((1_u32 << bits) - 1);
+    let mut state = seed.wrapping_mul(0x9e37_79b9) | 1;
+    let mut noise = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        f64::from(state) / f64::from(u32::MAX)
+    };
+    let mut values: Vec<_> = (0..side * side)
+        .map(|index| {
+            let [x, y] = [index % side, index / side].map(|at| at as f64 / side as f64);
+            match content {
+                Content::Noise => noise(),
+                Content::Slope => 0.1 + 0.3 * (x + y) + 0.2 * noise(),
+                Content::Octaves => 0.0,
+                Content::Waves => 0.5 + 0.4 * (7.0 * x + f64::from(seed)).sin() * (5.0 * y).cos(),
+            }
+        })
+        .collect();
+    if content == Content::Octaves {
+        let (mut cells, mut part) = (2, 0.45);
+        while cells <= side {
+            let knots: Vec<_> = (0..(cells + 1) * (cells + 1)).map(|_| noise()).collect();
+            for (index, value) in values.iter_mut().enumerate() {
+                let [x, y] = [index % side, index / side].map(|at| at * cells);
+                let [right, down] = [x, y].map(|at| (at % side) as f64 / side as f64);
+                let row = |row: usize| {
+                    let knot = row * (cells + 1) + x / side;
+                    knots[knot] * (1.0 - right) + knots[knot + 1] * right
+                };
+                *value += part * (row(y / side) * (1.0 - down) + row(y / side + 1) * down);
+            }
+            (cells, part) = (2 * cells, 0.55 * part);
+        }
+    }
+    values
+        .into_iter()
+        .map(|value| (value * most).round() as u32)
+        .collect()
+}
+
+/// Little-endian samples in as few bytes as hold them.
+fn packed(samples: &[u32], bits: u8) -> Vec<u8> {
+    let bytes = usize::from(bits.div_ceil(8));
+    let samples = samples.iter().map(|sample| sample.to_le_bytes());
+    samples
+        .flat_map(|sample| sample.into_iter().take(bytes))
+        .collect()
+}
+
+/// The peak signal-to-noise ratio of decoded planes, in decibels, with each
+/// error as a fraction of the largest value of its plane.
+fn psnr(decoded: &[Vec<u8>], planes: &[(u8, Vec<u32>)]) -> f64 {
+    let (mut sum, mut count) = (0.0, 0);
+    for (decoded, (bits, plane)) in decoded.iter().zip(planes) {
+        let decoded = decoded.chunks_exact(usize::from(bits.div_ceil(8)));
+        assert_eq!(decoded.len(), plane.len());
+        for (one, other) in decoded.zip(plane) {
+            let one = one
+                .iter()
+                .rev()
+                .fold(0, |value, byte| value << 8 | i64::from(*byte));
+            let error = (one - i64::from(*other)) as f64 / f64::from((1_u32 << bits) - 1);
+            sum += error * error;
+        }
+        count += plane.len();
+    }
+    -10.0 * (sum / count as f64).log10()
+}
+
+/// Encode with these targets, or with those that every pass reaches, in
+/// thousandths of a decibel, and give what each layer decodes to.
+fn reached(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
+    planes: &[(u8, Vec<u32>)],
+    targets: &mut Vec<u32>,
+) -> Vec<f64> {
+    let codestream = loop {
+        let layers = GeneralEncodeLayers::PsnrMillidecibels(targets);
+        match encode_with_markers(image, options, &markers.with_quality_layers(layers)) {
+            Ok(codestream) => break codestream,
+            Err(GeneralEncodeError::LayerTargetTooHigh {
+                layer,
+                reached,
+                target,
+            }) => {
+                let layer = usize::from(layer);
+                assert!(reached < target && targets[layer] == target);
+                assert!(layer == 0 || targets[layer - 1] <= reached);
+                targets.truncate(layer);
+                targets.push(reached);
+            }
+            Err(error) => panic!("{options:?} {markers:?}: {error}"),
+        }
+    };
+    (1..=targets.len() as u16)
+        .map(|layers| psnr(&prefix(&codestream, layers), planes))
+        .collect()
+}
+
+/// Our decoder gives each layer the PSNR that was asked for, as nearly as the
+/// guide says: closely where errors are independent, and with a shortfall
+/// where a smooth image makes them alike.
+#[test]
+fn each_layer_decodes_to_its_target_quality() {
+    const SIDE: usize = 128;
+    for (kind, least) in [
+        (Content::Noise, 0.35),
+        (Content::Slope, 1.6),
+        (Content::Octaves, 2.4),
+        (Content::Waves, 4.5),
+    ] {
+        let mut worst = (0.0, String::new());
+        for bits in [8, 12] {
+            for (levels, step, transformed) in [
+                (0, None, false),
+                (1, None, false),
+                (5, None, true),
+                (3, Some(3), false),
+                (5, Some(1), true),
+            ] {
+                let planes = [1, 2, 3].map(|seed| (bits, content(kind, SIDE, bits, seed)));
+                let bytes = planes.each_ref().map(|(bits, plane)| packed(plane, *bits));
+                let components = bytes.each_ref().map(|plane| {
+                    let component =
+                        GeneralEncodeComponent::new(bits, false, plane, plane.len() / SIDE);
+                    match step {
+                        None => component,
+                        Some(finer) => {
+                            let step = GeneralEncodeStep::new(bits + finer, 0).unwrap();
+                            component
+                                .with_quantization(GeneralEncodeQuantization::ScalarDerived(step))
+                        }
+                    }
+                });
+                let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &components);
+                let options = GeneralEncodeOptions::default()
+                    .with_decomposition_levels(levels)
+                    .with_code_block_exponents(4, 4)
+                    .with_component_transform(transformed);
+                let mut targets: Vec<_> = (8..=20).map(|step| 2500 * step).collect();
+                let found = reached(
+                    &image,
+                    &options,
+                    &GeneralEncodeMarkers::default(),
+                    &planes,
+                    &mut targets,
+                );
+                for (target, found) in targets.iter().zip(found) {
+                    let target = f64::from(*target) / 1000.0;
+                    let name = format!(
+                        "{kind:?} {bits} {levels} {step:?} {transformed} {target}: {found}"
+                    );
+                    if levels == 0 {
+                        // The error of the samples is that of the coefficients.
+                        assert!(found >= target - 1e-9, "{name}");
+                    }
+                    // Nor does it spend much more than the target needs.
+                    assert!(found < target + 3.5, "{name}");
+                    if target - found > worst.0 {
+                        worst = (target - found, name);
+                    }
+                }
+            }
+        }
+        assert!(worst.0 < least, "{worst:?}");
+    }
+}
+
+/// The same in every style and progression, in tiles, with components of
+/// unlike sampling, precision and sign, and with each place of headers. Any
+/// number of threads chooses the same.
+#[test]
+fn target_qualities_hold_in_every_style_and_progression() {
+    const SIDE: usize = 96;
+    let headers = [
+        GeneralEncodePacketHeaders::BitStream,
+        GeneralEncodePacketHeaders::MainHeader,
+        GeneralEncodePacketHeaders::TilePartHeaders,
+    ];
+    for chosen in 0..64_u8 {
+        let turn = usize::from(chosen);
+        let other = [8, 12, 16][turn % 3];
+        let sides = [(8, SIDE, 1), (other, SIDE / 2, 2), (other, SIDE, 1)];
+        let planes = [1, 2, 3].map(|seed| {
+            let (bits, side, _) = sides[seed as usize - 1];
+            (bits, content(Content::Noise, side, bits, seed))
+        });
+        let bytes = planes.each_ref().map(|(bits, plane)| packed(plane, *bits));
+        let components: Vec<_> = bytes
+            .iter()
+            .zip(sides)
+            .enumerate()
+            .map(|(index, (plane, (bits, side, separation)))| {
+                let component = GeneralEncodeComponent::new(bits, false, plane, plane.len() / side)
+                    .with_separation(separation, separation);
+                if (turn >> index) & 1 != 0 {
+                    let step = GeneralEncodeStep::new(bits + 2, 700).unwrap();
+                    component.with_quantization(GeneralEncodeQuantization::ScalarDerived(step))
+                } else {
+                    component
+                }
+            })
+            .collect();
+        let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &components);
+        let mut options = GeneralEncodeOptions::default()
+            .with_decomposition_levels(3)
+            .with_code_block_exponents(3, 4)
+            .with_progression(PROGRESSIONS[turn % 5])
+            .with_code_block_style(styles(chosen));
+        if turn % 4 < 2 {
+            options = options.with_tile_size(37, 61);
+        }
+        let markers = GeneralEncodeMarkers::default()
+            .with_packet_headers(headers[turn % 3])
+            .with_packet_lengths(turn & 8 != 0);
+        let mut targets = vec![15_000, 25_000, 25_000, 40_000];
+        let asked = targets.clone();
+        let found = reached(&image, &options, &markers, &planes, &mut targets);
+        assert_eq!(targets, asked);
+        for (target, found) in targets.iter().zip(&found) {
+            let over = found - f64::from(*target) / 1000.0;
+            assert!((-0.3..0.4).contains(&over), "{turn}: {found} {target}");
+        }
+        assert!(found[1] == found[2], "a layer of no more quality is empty");
+        let markers = markers.with_quality_layers(GeneralEncodeLayers::PsnrMillidecibels(&targets));
+        let serial = encode_with_markers(&image, &options, &markers).unwrap();
+        for threads in [2, 7] {
+            let control = GeneralEncodeControl::default().with_max_threads(threads);
+            let shared = encode_with_control(&image, &options, &markers, &control);
+            assert!(shared.as_ref() == Ok(&serial), "{turn} {threads}");
+        }
+    }
+}
+
+/// A coarse step can lose more than the peak: -1, as the encoder sees a sample
+/// 0 of one bit, decodes to 0, and so to the sample 1. Nothing is refused where
+/// nothing is asked.
+#[test]
+fn a_target_of_zero_asks_for_nothing() {
+    let step = GeneralEncodeStep::new(0, 0).unwrap();
+    let component = [GeneralEncodeComponent::new(1, false, &[0; 160], 10)
+        .with_quantization(GeneralEncodeQuantization::ScalarDerived(step))];
+    let image = GeneralEncodeImage::new(10, 16, &component);
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(0);
+    let encoded = |targets: &[u32]| {
+        let layers = GeneralEncodeLayers::PsnrMillidecibels(targets);
+        let markers = GeneralEncodeMarkers::default().with_quality_layers(layers);
+        encode_with_markers(&image, &options, &markers)
+    };
+    let codestream = encoded(&[0, 0]).unwrap();
+    assert_eq!(prefix(&codestream, 2), [[1; 160]]);
+    let refused = Err(GeneralEncodeError::LayerTargetTooHigh {
+        layer: 1,
+        reached: 0,
+        target: 1,
+    });
+    assert_eq!(encoded(&[0, 1]), refused);
+}
+
+/// `u32::MAX` is every pass, whatever the quantisation, and a reversible
+/// component reaches any other target.
+#[test]
+fn the_highest_targets_keep_every_pass() {
+    const SIDE: usize = 64;
+    let samples = samples(SIDE, SIDE, 1500, 3);
+    for step in [None, Some(GeneralEncodeStep::new(4, 0).unwrap())] {
+        let component = GeneralEncodeComponent::new(12, false, &samples, 2 * SIDE);
+        let component = [match step {
+            Some(step) => {
+                component.with_quantization(GeneralEncodeQuantization::ScalarDerived(step))
+            }
+            None => component,
+        }];
+        let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &component);
+        let options = GeneralEncodeOptions::default().with_decomposition_levels(2);
+        let encoded = |targets: &[u32]| {
+            let layers = GeneralEncodeLayers::PsnrMillidecibels(targets);
+            let markers = GeneralEncodeMarkers::default().with_quality_layers(layers);
+            encode_with_markers(&image, &options, &markers)
+        };
+        let whole = encode(&image, &options).unwrap();
+        assert!(encoded(&[u32::MAX]).as_ref() == Ok(&whole));
+        assert!(prefix(&encoded(&[9000, u32::MAX]).unwrap(), 2) == prefix(&whole, 1));
+        let high = encoded(&[0, 9000, u32::MAX - 1]);
+        if step.is_none() {
+            assert!(prefix(&high.unwrap(), 3)[0] == samples);
+        } else {
+            assert!(
+                matches!(
+                    high,
+                    Err(GeneralEncodeError::LayerTargetTooHigh {
+                        layer: 2,
+                        reached: 9000..,
+                        target: 0xffff_fffe,
+                    })
+                ),
+                "{high:?}"
+            );
+        }
     }
 }

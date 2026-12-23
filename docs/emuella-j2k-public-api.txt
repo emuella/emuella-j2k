@@ -634,6 +634,8 @@ emuella_j2k::GeneralEncodeLayers::Bytes
 pub emuella_j2k::GeneralEncodeLayers::Bytes::0: &'a [u64]
 emuella_j2k::GeneralEncodeLayers::MillibitsPerSample
 pub emuella_j2k::GeneralEncodeLayers::MillibitsPerSample::0: &'a [u32]
+emuella_j2k::GeneralEncodeLayers::PsnrMillidecibels
+pub emuella_j2k::GeneralEncodeLayers::PsnrMillidecibels::0: &'a [u32]
 impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodeLayers<'a>
 impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodeLayers<'a>
 impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodeLayers<'a>
@@ -1044,6 +1046,14 @@ emuella_j2k::J2kError::SampleOutOfRange
 pub emuella_j2k::J2kError::SampleOutOfRange::component: u16
 pub emuella_j2k::J2kError::SampleOutOfRange::x: u32
 pub emuella_j2k::J2kError::SampleOutOfRange::y: u32
+emuella_j2k::J2kError::LayerTargetTooSmall
+pub emuella_j2k::J2kError::LayerTargetTooSmall::layer: u16
+pub emuella_j2k::J2kError::LayerTargetTooSmall::needed: u64
+pub emuella_j2k::J2kError::LayerTargetTooSmall::target: u64
+emuella_j2k::J2kError::LayerTargetTooHigh
+pub emuella_j2k::J2kError::LayerTargetTooHigh::layer: u16
+pub emuella_j2k::J2kError::LayerTargetTooHigh::reached: u32
+pub emuella_j2k::J2kError::LayerTargetTooHigh::target: u32
 emuella_j2k::J2kError::InternalInvariant
 pub emuella_j2k::J2kError::InternalInvariant::message: alloc::string::String
 emuella_j2k::J2kError::Cancelled

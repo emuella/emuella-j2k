@@ -97,7 +97,7 @@ struct Described {
 // What it writes must decode, to the samples given where nothing is quantised or
 // left out, and must not depend on the threads. The first quality layers of it
 // must decode as one layer of their coding passes does, and those of a target
-// size must keep it.
+// size must keep it. Those of a target quality must decode.
 fuzz_target!(|data: &[u8]| {
     let mut choices = Choices(data);
     let size = [1, 1].map(|least| least + u32::from(choices.below(48)));
@@ -143,14 +143,23 @@ fuzz_target!(|data: &[u8]| {
     if !layers.is_empty() && choices.below(8) != 0 {
         options.block_coder = GeneralEncodeBlockCoder::Classic;
     }
-    // Or as many of target sizes, any of which may be too small.
+    // Or as many of target sizes, any of which may be too small, or qualities,
+    // too high.
     let mut targets = [(); 5].map(|()| u64::from(choices.byte()) << choices.below(12));
     targets.sort_unstable();
     let targets = &targets[..layers.len()];
-    let sized = choices.flag() && !layers.is_empty();
+    let qualities = targets.iter().map(|target| match u32::try_from(*target) {
+        Ok(target) if target < 255 << 10 => target,
+        _ => u32::MAX,
+    });
+    let qualities: Vec<_> = qualities.collect();
+    let (rated, by_size) = (choices.flag() && !layers.is_empty(), choices.flag());
+    let sized = rated && by_size;
     let markers = GeneralEncodeMarkers::default()
         .with_quality_layers(if sized {
             GeneralEncodeLayers::Bytes(targets)
+        } else if rated {
+            GeneralEncodeLayers::PsnrMillidecibels(&qualities)
         } else if layers.is_empty() {
             GeneralEncodeLayers::One
         } else {
@@ -302,6 +311,15 @@ fuzz_target!(|data: &[u8]| {
             assert!(sized && needed > target);
             return;
         }
+        Err(GeneralEncodeError::LayerTargetTooHigh {
+            layer,
+            reached,
+            target,
+        }) => {
+            assert!(rated && !sized && reached < target);
+            assert_eq!(target, qualities[usize::from(layer)]);
+            return;
+        }
         Err(GeneralEncodeError::LimitExceeded { resource, .. })
             if !matches!(resource, "working bytes" | "output bytes") =>
         {
@@ -326,13 +344,17 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(decoded.components.len(), native.len());
     for (index, (component, (_, plane))) in decoded.components.iter().zip(&native).enumerate() {
         assert_eq!(component.samples.len(), plane.len(), "component {index}");
-        let whole = !sized && layers.last().is_none_or(|&passes| passes == u8::MAX);
+        let whole = match markers.quality_layers {
+            GeneralEncodeLayers::Bytes(_) => false,
+            GeneralEncodeLayers::PsnrMillidecibels(_) => qualities.last() == Some(&u32::MAX),
+            _ => layers.last().is_none_or(|&passes| passes == u8::MAX),
+        };
         if whole && described[index].step.is_none() {
             assert!(component.samples == *plane, "component {index} differs");
         }
     }
-    if sized {
-        assert!(targets.last() >= Some(&(codestream.len() as u64)));
+    if rated {
+        assert!(!sized || targets.last() >= Some(&(codestream.len() as u64)));
         for count in 1..targets.len() as u16 {
             let first = decode_general_part1(&codestream, None, Some(count));
             first.expect("the first layers decode");

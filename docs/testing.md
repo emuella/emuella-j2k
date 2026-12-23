@@ -183,8 +183,9 @@ lengths](part2-offsets-and-deadzones.md),
 [trellis coded quantisation](part2-trellis-quantisation.md),
 [arbitrary decomposition](part2-arbitrary-decomposition.md),
 [symmetric kernels](part2-symmetric-kernels.md),
-[precinct-dependent quantisation](part2-precinct-quantisation.md), and the
-[early bypass](part2-block-coder.md).
+[precinct-dependent quantisation](part2-precinct-quantisation.md), the
+[early bypass](part2-block-coder.md), and
+[visual masking](part2-visual-masking.md).
 
 ### Annex H measurements
 
@@ -241,9 +242,9 @@ of [Part 2 offsets and deadzones](part2-offsets-and-deadzones.md),
 [trellis coded quantisation](part2-trellis-quantisation.md),
 [arbitrary decomposition](part2-arbitrary-decomposition.md),
 [symmetric kernels](part2-symmetric-kernels.md),
-[precinct-dependent quantisation](part2-precinct-quantisation.md), and the
-[early bypass](part2-block-coder.md) have no case in
-Annex H.
+[precinct-dependent quantisation](part2-precinct-quantisation.md), the
+[early bypass](part2-block-coder.md), and
+[visual masking](part2-visual-masking.md) have no case in Annex H.
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must

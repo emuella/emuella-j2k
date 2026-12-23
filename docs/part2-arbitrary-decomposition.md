@@ -47,7 +47,7 @@ each of them whole.
 
 | Case | Reason |
 |---|---|
-| Another Part 2 extension that is not decoded | Not implemented; the refusal names the other extension |
+| Another Part 2 extension that is [not decoded](part2-signalling.md#not-decoded) | Not implemented; the refusal names the other extension |
 | A reduction past a level that splits one direction | The request has one number for both directions |
 | Derived quantisation (Equation E-5) where a sub-band is not a whole number of levels deep, or the lowest one is less deep than the number of levels | The equation gives no exponent, or one that the text does not settle |
 | A code-block at least as large as its precinct in a direction that a level leaves whole | Two readings give different code-blocks; see below |
