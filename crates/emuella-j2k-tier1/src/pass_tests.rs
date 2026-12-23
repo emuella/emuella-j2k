@@ -434,7 +434,7 @@ fn a_regions_errors_are_those_before_its_scaling() {
     };
     // Coefficients below 16, of which every third is of the region.
     let plain: Vec<i32> = (0..25).map(|at| (at * 7 % 31) - 15).collect();
-    let is_region = |at: &usize| at % 3 == 0;
+    let is_region = |at: &usize| at.is_multiple_of(3);
     let region: Vec<i32> = (0..25)
         .map(|at| if is_region(&at) { plain[at] } else { 0 })
         .collect();
