@@ -360,6 +360,32 @@ impl Profile {
         }
     }
 
+    /// The encoded sRGB colour, 0 to 1, of one device value for each colour, as
+    /// [`Profile::render`] gives it. A Monochrome profile gives its grey three
+    /// times. `None` when there are not as many values as colours.
+    pub(crate) fn evaluate(&self, device: &[f64]) -> Option<[f64; 3]> {
+        match (self, device) {
+            (Self::Monochrome(curve), &[value]) => {
+                Some([encode_srgb(curve.apply(clip_unit(value))); 3])
+            }
+            (Self::Matrix { curves, columns }, &[_, _, _]) => {
+                let mut xyz = [0.0; 3];
+                for ((curve, column), value) in curves.iter().zip(columns).zip(device) {
+                    let linear = curve.apply(clip_unit(*value));
+                    for (total, column) in xyz.iter_mut().zip(column) {
+                        *total += column * linear;
+                    }
+                }
+                Some(
+                    PCS_TO_SRGB.map(|row| {
+                        encode_srgb(row[0] * xyz[0] + row[1] * xyz[1] + row[2] * xyz[2])
+                    }),
+                )
+            }
+            _ => None,
+        }
+    }
+
     /// Render unsigned colour channel planes in place as `format` planes.
     ///
     /// Each channel value is divided by its maximum, `2^B - 1`, and passed
@@ -503,9 +529,14 @@ impl<'a> Linear<'a> {
 /// Append `encoded`, 0 to 1, as an unsigned little-endian sample of `format`,
 /// rounded to the nearest integer, halves upwards.
 pub(crate) fn push_quantised(plane: &mut Vec<u8>, encoded: f64, format: SampleFormat) {
-    let maximum = maximum(format.bits_per_sample);
-    // Truncation floors the rounded value, which is non-negative.
-    let value = ((encoded * maximum + 0.5) as u64).min(maximum as u64);
+    push_rounded(plane, encoded * maximum(format.bits_per_sample), format);
+}
+
+/// Append `value`, in steps of `format`, as an unsigned little-endian sample,
+/// rounded to the nearest integer, halves upwards, and clipped to its range.
+pub(crate) fn push_rounded(plane: &mut Vec<u8>, value: f64, format: SampleFormat) {
+    // The cast floors what is positive, and gives 0 for what is not.
+    let value = ((value + 0.5) as u64).min(maximum(format.bits_per_sample) as u64);
     plane.extend_from_slice(&value.to_le_bytes()[..format.bytes_per_sample()]);
 }
 

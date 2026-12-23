@@ -297,7 +297,7 @@ impl<'a> Reader<'a> {
 }
 
 /// Refuse `requested` when it is above the limit of the given name.
-fn within(limit: &'static str, requested: u64, maximum: u64) -> Result<()> {
+pub(super) fn within(limit: &'static str, requested: u64, maximum: u64) -> Result<()> {
     if requested > maximum {
         return Err(JpxError::LimitExceeded {
             limit,
