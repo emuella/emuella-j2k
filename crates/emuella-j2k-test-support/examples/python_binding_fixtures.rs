@@ -265,7 +265,10 @@ fn main() {
     std::fs::create_dir_all(&destination).unwrap();
     let mut fixtures = Vec::new();
 
-    for general in capi::general_fixtures() {
+    for general in capi::general_fixtures()
+        .into_iter()
+        .chain([capi::component_transform_fixture()])
+    {
         let file = format!("{}.j2k", general.name);
         std::fs::write(destination.join(&file), &general.bytes).unwrap();
         let bytes = general.bytes.as_slice();

@@ -98,12 +98,7 @@ pub(crate) fn for_request<'a>(
                 return Ok(None);
             };
             let count = parsed.siz.component_count();
-            if !matches!(count, 1 | 3) {
-                return Err(unsupported(
-                    UnsupportedFeature::ColorModel,
-                    "a raw codestream renders as greyscale from one component or RGB from three; request component mode for other counts",
-                ));
-            }
+            refuse_raw_count(count)?;
             let outputs = (0..count)
                 .map(|source| direct_output(&parsed, source))
                 .collect::<Result<Vec<_>>>()?;
@@ -742,14 +737,44 @@ fn check_grid(
             .components
             .get(usize::from(output.source))
             .ok_or_else(sample_size_overflow)?;
-        if !upsample && (component.horizontal_separation != 1 || component.vertical_separation != 1)
-        {
-            return Err(unsupported(
-                UnsupportedFeature::ComponentLayout,
-                "rendered output upsamples subsampled components only for sYCC; request component mode",
-            ));
+        if !upsample {
+            refuse_subsampling(
+                component.horizontal_separation,
+                component.vertical_separation,
+            )?;
         }
     }
+    refuse_registration(codestream, parsed)
+}
+
+/// Refuse a raw codestream that has no rendering as greyscale or RGB.
+pub(crate) fn refuse_raw_count(components: u16) -> Result<()> {
+    if matches!(components, 1 | 3) {
+        return Ok(());
+    }
+    Err(unsupported(
+        UnsupportedFeature::ColorModel,
+        "a raw codestream renders as greyscale from one component or RGB from three; request component mode for other counts",
+    ))
+}
+
+/// Refuse a component off the image grid that no rendering upsamples.
+pub(crate) fn refuse_subsampling(horizontal: u8, vertical: u8) -> Result<()> {
+    if (horizontal, vertical) == (1, 1) {
+        return Ok(());
+    }
+    Err(unsupported(
+        UnsupportedFeature::ComponentLayout,
+        "rendered output upsamples subsampled components only for sYCC; request component mode",
+    ))
+}
+
+/// Refuse nonzero component registration. `codestream` holds the marker
+/// segments that the offsets of `parsed` index.
+pub(crate) fn refuse_registration(
+    codestream: &[u8],
+    parsed: &codestream::Codestream,
+) -> Result<()> {
     // Component registration (A.9.1) places components between grid
     // points for rendering; only its zero offsets need no resampling.
     let registered = parsed

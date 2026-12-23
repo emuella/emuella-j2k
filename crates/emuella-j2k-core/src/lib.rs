@@ -32,6 +32,7 @@ mod ht_high_component;
 mod jp2_presentation;
 mod native_planes;
 mod part1_component_zero;
+mod part2_decode;
 mod part2_inspection;
 mod restricted_icc;
 
@@ -6619,6 +6620,8 @@ pub struct DecodeShape {
     /// Resolved reference/output image height; native grid heights may differ.
     pub height: u32,
     /// Component count in the source codestream, before selection/presentation.
+    /// Under a Part 2 component transform, the count of the image components
+    /// that it creates.
     pub codestream_components: u16,
     /// Rendered channel count, or native component count before selection.
     pub colour_channels: u16,
@@ -8456,6 +8459,11 @@ pub fn decode(input: &[u8], options: &DecodeOptions) -> Result<Image> {
 /// and otherwise the general Part 1 path. Admission and output are those of
 /// [`decode`]; the name is only reported.
 fn decode_routed(input: &[u8], options: &DecodeOptions) -> Result<(Image, DecodeRoute)> {
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2
+            .decode(input, options)
+            .map(|image| (image, DecodeRoute::GeneralPart1));
+    }
     let (metadata, general, layer_limit) = inspect_full_decode(input, options)?;
     decode_inspected_routed(input, &metadata, options, general, layer_limit)
 }
@@ -9308,6 +9316,12 @@ pub fn decode_htj2k_with_workspace(
             remaining: 0,
         });
     }
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2
+            .is_htj2k()
+            .then(|| part2.decode(input, options))
+            .transpose();
+    }
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     let general = general.for_whole_image(|| primary_codestream_bytes(input, &metadata))?;
     enforce_decode_limits(input, &metadata, options)?;
@@ -9485,6 +9499,13 @@ pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape
 /// [`UnsupportedFeature::ComponentLayout`]: their caller-owned planes share the
 /// dimensions and sample format that [`decode_shape`] reports.
 pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Vec<ComponentInfo>> {
+    let part2 = part2_decode::open(input)?;
+    if let Some(part2) = part2
+        && options.mode == DecodeMode::Components
+        && options.target_layout == ComponentLayout::Planar
+    {
+        return part2.component_info(input, options);
+    }
     let (metadata, general, layer_limit) = inspect_full_decode(input, options)?;
     if options.mode != DecodeMode::Components || options.target_layout != ComponentLayout::Planar {
         return Err(unsupported(
@@ -9537,6 +9558,10 @@ pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Ve
 /// [`decode_shape`], also reporting whether the general presentation serves
 /// the request with output channels that differ in sample format.
 fn decode_shape_routed(input: &[u8], options: &DecodeOptions) -> Result<(DecodeShape, bool)> {
+    if let Some(part2) = part2_decode::open(input)? {
+        let shape = part2.shape(input, options)?;
+        return Ok((shape, false));
+    }
     let (metadata, general, layer_limit) = inspect_full_decode(input, options)?;
     // A quality-layer limit that only the general path serves.
     if layer_limit {
@@ -10602,20 +10627,17 @@ fn part1_component_info_at_resolution(
     discard_levels: u8,
 ) -> Result<Vec<ComponentInfo>> {
     let codestream = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    parsed_part1_component_info(&codestream, selection, region, discard_levels)
+    parsed_part1_component_info(&codestream.siz, selection, region, discard_levels)
 }
 
 /// [`part1_component_info_at_resolution`] for a parsed codestream.
 fn parsed_part1_component_info(
-    codestream: &codestream::Codestream,
+    siz: &codestream::SizMarker,
     selection: &ComponentSelection,
     region: Option<Region>,
     discard_levels: u8,
 ) -> Result<Vec<ComponentInfo>> {
-    let image = codestream
-        .siz
-        .image_reference_rect()
-        .map_err(map_codestream_error)?;
+    let image = siz.image_reference_rect().map_err(map_codestream_error)?;
     let reference_region = match region {
         Some(region) => codestream::geometry::ReferenceGridRect::from_image_relative(
             image,
@@ -10628,14 +10650,13 @@ fn parsed_part1_component_info(
         None => image,
     };
     let component_indices = match selection {
-        ComponentSelection::All => (0..codestream.siz.component_count()).collect::<Vec<_>>(),
+        ComponentSelection::All => (0..siz.component_count()).collect::<Vec<_>>(),
         ComponentSelection::Indices(indices) => indices.clone(),
     };
     component_indices
         .into_iter()
         .map(|component_index| {
-            let component = codestream
-                .siz
+            let component = siz
                 .components
                 .get(usize::from(component_index))
                 .ok_or_else(sample_size_overflow)?;
@@ -10994,6 +11015,9 @@ fn decode_into_with_storage(
         });
     }
     validate_image_view_mut(target)?;
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2.decode_into(input, options, target, storage);
+    }
 
     let mut owned_options = options.clone();
     owned_options.target_layout = match target {
@@ -11569,6 +11593,11 @@ fn decode_partial_routed(
     input: &[u8],
     options: &PartialDecodeOptions,
 ) -> Result<(Image, DecodeRoute)> {
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2
+            .decode_partial(options)
+            .map(|image| (image, DecodeRoute::GeneralPart1));
+    }
     if input.is_empty() {
         return Err(J2kError::TruncatedInput {
             needed: 1,
@@ -12023,8 +12052,8 @@ fn plan_admitted_general_part1_partial<'a>(
     // The region must hold a sample of the unit grid and of every selected
     // component at the requested resolution (B-2, B-14).
     let separations = core::iter::once((1, 1)).chain(indices.iter().filter_map(|index| {
-        parsed
-            .siz
+        admission
+            .image_siz()
             .components
             .get(usize::from(*index))
             .map(|component| {
@@ -12049,7 +12078,7 @@ fn plan_admitted_general_part1_partial<'a>(
         }
     }
     let component_info = parsed_part1_component_info(
-        &parsed,
+        admission.image_siz(),
         &ComponentSelection::Indices(indices.clone()),
         Some(image),
         discard_levels,
@@ -12088,9 +12117,12 @@ fn plan_admitted_general_part1_partial<'a>(
         info,
         component_info,
     };
-    // On an image that no whole-image decode admits, a description is refused
-    // like the decode it describes.
-    if !codestream::general_part1_components_are_bounded(&plan.codestream.siz) {
+    // On an image that no whole-image decode admits, and under a Part 2
+    // component transform, a description is refused like the decode it
+    // describes.
+    if part2_decode::declares(&plan.codestream.siz)
+        || !codestream::general_part1_components_are_bounded(&plan.codestream.siz)
+    {
         plan.check_bounds()?;
     }
     Ok(plan)
@@ -12274,6 +12306,9 @@ fn part1_reduced_mct_adapter(
 /// callers must use [`decode_partial_component_info`] to allocate each plane
 /// when selected components may have unequal native geometry or sample format.
 pub fn decode_partial_info(input: &[u8], options: &PartialDecodeOptions) -> Result<ImageInfo> {
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2.plan_partial(options).map(|plan| plan.info);
+    }
     if input.is_empty() {
         return Err(J2kError::TruncatedInput {
             needed: 1,
@@ -12301,6 +12336,9 @@ pub fn decode_partial_component_info(
             UnsupportedFeature::ComponentLayout,
             "native component descriptors require planar output",
         ));
+    }
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2.plan_partial(options).map(|plan| plan.component_info);
     }
     enforce_partial_decode_limits(input, options, DecodeMode::Components)?;
     #[cfg(feature = "std")]
@@ -12962,6 +13000,18 @@ pub fn prepare_part1_decode<'a>(
             "prepared Part 1 decode requires planar component output",
         ));
     }
+    if let Some(part2) = part2_decode::open(input)? {
+        let (info, component_info) = {
+            let plan = part2.plan_partial(options)?;
+            (plan.info, plan.component_info)
+        };
+        return Ok(PreparedPart1Decode {
+            info,
+            component_info,
+            options: options.clone(),
+            decoder: PreparedPart1Decoder::Owned(Box::new(part2.0)),
+        });
+    }
     enforce_partial_decode_limits(input, options, DecodeMode::Components)?;
     let (info, general) = resolved_partial_decode_target(input, options)?;
     let general = general.ok_or_else(|| {
@@ -13233,7 +13283,9 @@ pub use part2_inspection::{Part2Extension, Part2Info, Part2MarkerSegment};
 /// [`SourceDecoder`] does, and every request it prepares is served by that
 /// decoder: tile plans and storage that one request keeps serve the next,
 /// within [`SourceDecoder::MAX_RETAINED_BYTES`]. Only a raw JPEG 2000 Part 1
-/// codestream that the general Part 1 admission accepts is indexed.
+/// codestream that the general Part 1 admission accepts is indexed, including
+/// one with the array-based component transforms of Part 2, whose image
+/// components the index then describes and decodes.
 pub struct Part1SourceIndex<S>(codestream::GeneralPart1Source<S>);
 
 impl<S: codestream::source::CodestreamSource> Part1SourceIndex<S> {
@@ -13510,7 +13562,10 @@ fn plan_general_source_request<'s, S: codestream::source::CodestreamSource>(
             },
         },
     )?;
-    let indices = component_indices_within(parsed.siz.component_count(), &options.components)?;
+    let indices = component_indices_within(
+        source.admission().image_siz().component_count(),
+        &options.components,
+    )?;
     let plan = plan_admitted_general_part1_partial(
         source.header_bytes(),
         Cow::Borrowed(parsed),
@@ -13791,6 +13846,9 @@ pub fn decode_partial_into_with_workspace(
         });
     }
     validate_image_view_mut(target)?;
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2.decode_partial_into(options, target, Some(&workspace.general));
+    }
     enforce_partial_decode_limits(input, options, DecodeMode::Components)?;
 
     let mut owned_options = options.clone();
@@ -22646,6 +22704,8 @@ mod htj2k_workspace_fallback_tests;
 mod large_image_tests;
 #[cfg(all(test, feature = "std"))]
 mod owned_baseline_parity_tests;
+#[cfg(test)]
+mod part2_decode_tests;
 #[cfg(test)]
 mod part2_inspection_tests;
 #[cfg(all(test, feature = "std"))]

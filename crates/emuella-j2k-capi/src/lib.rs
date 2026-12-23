@@ -4553,7 +4553,10 @@ unsafe { decoder(&mut source) };
             max_markers: 4096,
             max_tile_parts: 4096,
         };
-        for fixture in general_fixtures() {
+        for fixture in general_fixtures()
+            .into_iter()
+            .chain([component_transform_fixture()])
+        {
             for options in [None, Some(&explicit)] {
                 let mut source = general_source(&fixture.bytes);
                 // SAFETY: The boxed source stays live and unchanged until the decoder is
@@ -4562,9 +4565,24 @@ unsafe { decoder(&mut source) };
                 assert_eq!(status, EMUELLA_J2K_STATUS_OK, "{}", fixture.name);
                 for (index, case) in GENERAL_CASES.iter().enumerate() {
                     let label = format!("{} case {index}", fixture.name);
-                    let expected = emuella_j2k::decode_partial(&fixture.bytes, &case.options())
-                        .unwrap_or_else(|error| panic!("{label}: {error}"));
                     let request = general_request_for(case);
+                    let expected = emuella_j2k::decode_partial(&fixture.bytes, &case.options());
+                    // Under a Part 2 component transform the facade refuses
+                    // codestream components, and so does each call.
+                    if fixture.name == "component-transform" && case.codestream_domain {
+                        assert!(matches!(expected, Err(J2kError::Unsupported { .. })));
+                        // SAFETY: The decoder and source stay live for these calls.
+                        let (status, inspection) =
+                            unsafe { general_describe_status(decoder, &request) };
+                        assert_eq!(status, EMUELLA_J2K_STATUS_UNSUPPORTED, "{label}");
+                        assert!(inspection.is_null());
+                        // SAFETY: The decoder and source stay live for these calls.
+                        let (status, image) = unsafe { general_decode_status(decoder, &request) };
+                        assert_eq!(status, EMUELLA_J2K_STATUS_UNSUPPORTED, "{label}");
+                        assert!(image.is_null());
+                        continue;
+                    }
+                    let expected = expected.unwrap_or_else(|error| panic!("{label}: {error}"));
                     source.reads.lock().unwrap().clear();
                     // SAFETY: The decoder and source stay live for these calls.
                     let (status, inspection) =

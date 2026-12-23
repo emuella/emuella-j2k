@@ -15,10 +15,14 @@ fn refusal<T: core::fmt::Debug>(outcome: Result<T>) -> String {
     }
 }
 
-/// Every public decode entry point refuses each extension by its name.
+/// Every public decode entry point refuses each extension by its name,
+/// except the component transforms that `part2_decode_tests` covers.
 #[test]
 fn every_decode_route_refuses_each_extension_by_name() {
     for (extension, headers) in fixture::extension_streams() {
+        if extension == Part2Extension::MultipleComponentTransform {
+            continue;
+        }
         let input = headers.bytes();
         // What the codestream crate names the extension in its refusal.
         let expected = refusal(codestream::parse(&input).map_err(map_codestream_error));
@@ -148,8 +152,14 @@ fn inspection_describes_each_extension() {
         let SupportStatus::Unsupported { feature, detail } = &metadata.support else {
             panic!("{extension}: {:?}", metadata.support);
         };
-        assert_eq!(*feature, UnsupportedFeature::MarkerSegment);
-        assert!(detail.contains(extension.name()), "{detail}");
+        // The general path reads the headers of a component transform, and
+        // refuses the quantisation of this one.
+        if extension == Part2Extension::MultipleComponentTransform {
+            assert!(detail.contains("QCD"), "{detail}");
+        } else {
+            assert_eq!(*feature, UnsupportedFeature::MarkerSegment);
+            assert!(detail.contains(extension.name()), "{detail}");
+        }
         let info = metadata.codestream.unwrap();
         assert_eq!(info.kind, CodestreamKind::J2k);
         assert_eq!(info.tile_grid.unwrap().tile_width, 8);

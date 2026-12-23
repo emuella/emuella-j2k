@@ -175,7 +175,9 @@ Run structural inspection as the independent command shown above. It proves
 only that the codec can parse and report the selected structures; it neither
 decodes nor compares pixels and is not decoded-pixel qualification evidence.
 The Annex H cohort holds codestreams that use Part 2 extensions: inspection
-accepts them and decoding refuses them ([Part 2 signalling](part2-signalling.md)).
+accepts them ([Part 2 signalling](part2-signalling.md)). Decoding admits only the
+array-based component transform, and no suite compares its samples with that
+cohort yet ([Part 2 component transforms](part2-component-transforms.md)).
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must
