@@ -27,7 +27,7 @@ CI runs both focused gates as well:
 
 ```sh
 sh scripts/check-lossy-ht-public-matrix.sh
-python3 scripts/run-nextest.py native-parallel -p emuella-j2k-test-support --features emuella-j2k-core/parallel --test native_planes --test jp2_presentation --test general_presentation --test native_eight_components --test default_thread_budget
+python3 scripts/run-nextest.py native-parallel -p emuella-j2k-test-support --features emuella-j2k-core/parallel --test native_planes --test jp2_presentation --test general_presentation --test native_eight_components --test default_thread_budget --test general_encode_facade
 ```
 
 The lossy HT entry point discovers the exact smoke and complete test names and
@@ -91,7 +91,7 @@ fuzz, documentation, source, dependency and package checks keep their own gates.
 | `workspace` | Default scalar workspace unit/integration tests |
 | `core-all-features` | Core library with `--all-features` (`parallel` and `simd`), so that its work comparisons also run with parallel decoding |
 | `lossy-ht-matrix` | Core library, release, exact ignored complete matrix only |
-| `native-parallel` | Test-support with `emuella-j2k-core/parallel`; `native_planes`, `jp2_presentation`, `general_presentation`, `native_eight_components`, `default_thread_budget` |
+| `native-parallel` | Test-support with `emuella-j2k-core/parallel`; `native_planes`, `jp2_presentation`, `general_presentation`, `native_eight_components`, `default_thread_budget`, `general_encode_facade` |
 | `lossless-parallel-release` | Test-support with `parallel`, release; `lossless_parallel`, `lossless_bypass` |
 | `codestream-parallel` | Codestream with `parallel`; `scalable_lossless::parallel`, `parallel_decode_tests::parallel_decode_plan_requires_multiple_workers_for_dispatch`, `forced_full_synthesis_backends_are_exact_reusable_and_memory_bounded` |
 | `codestream-forward53` | Codestream with `parallel`; `scalable_lossless::forward53_tests` |
@@ -1787,6 +1787,12 @@ coefficients and refusals unchanged:
   difference in output or refusal fails the test.
 - `ht_cleanup_identity_tests.rs` in `emuella-j2k-core` decodes every HT
   route-parity fixture through the general path under the same audit.
+- The `general_encode_round_trip` fuzz target of the codestream fuzz workspace
+  encodes an image, coding, markers and thread count of its input's choosing
+  with the [general encoder](general-encode.md#testing), on one thread and on
+  several, and decodes the result. `general_encode_allocations`, an example of
+  `emuella-j2k-test-support` that the workspace tests run, meters the encoder's
+  allocations against its limits.
 - The `ht_set_decode` fuzz target of the codestream fuzz workspace decodes
   arbitrary segments as HT sets of every code-block shape up to 64 by 64,
   every `S_blk` below 32, including the values of 18 or more where the set

@@ -55,6 +55,8 @@ debug = "line-tables-only"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+# Set by cargo-fuzz.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.metadata.emuella-j2k.feature-policy]
 default = "Default crate builds enable std for CLI, tests, and ordinary application use."

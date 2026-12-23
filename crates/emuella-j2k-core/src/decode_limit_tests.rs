@@ -164,7 +164,7 @@ fn defaults_keep_the_built_in_total_cap_and_reject_zero() {
 fn limit_exceeded_reports_the_budget_and_both_counts() {
     assert_eq!(
         exceeded(268_435_456, 1_048_576).to_string(),
-        "decode limit `max_output_samples` exceeded: request needs 268435456, maximum 1048576"
+        "limit `max_output_samples` exceeded: request needs 268435456, maximum 1048576"
     );
 }
 
