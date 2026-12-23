@@ -11,9 +11,9 @@
 )]
 //! HTJ2K block coding boundary.
 //!
-//! This crate owns HT block decoding for the milestone Part 15 subset and
-//! explicit unsupported-case reporting for unimplemented HT modes. HTJ2K encode
-//! APIs are out of scope for the first milestone.
+//! This crate owns HT block decoding, the encoding of HT cleanup passes and of
+//! the refinement passes that follow one, and explicit unsupported-case
+//! reporting for unimplemented HT modes.
 
 extern crate alloc;
 
@@ -27,6 +27,7 @@ mod fast_cleanup;
 mod ht_vlc_tables;
 #[cfg(feature = "std")]
 mod openjph_decoder;
+mod refinement_encoder;
 
 #[cfg(feature = "std")]
 use openjph_decoder::cleanup_bitplane_from_missing_msbs;
@@ -46,6 +47,10 @@ pub use code_block::{HtCleanupAudit, audit_ht_cleanup};
 pub use ht_vlc_tables::{
     HtVlcStandardTableKind, ht_vlc_initial_lookup_table, ht_vlc_noninitial_lookup_table,
     ht_vlc_standard_lookup_table,
+};
+pub use refinement_encoder::{
+    HtRefinementEncodeError, HtRefinementEncodeRequest, HtRefinementEncodedSegment,
+    encode_ht_refinement_segment,
 };
 
 /// Marker-level HTJ2K support class reported by the HT boundary.

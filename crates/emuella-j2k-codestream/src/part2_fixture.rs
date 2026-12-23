@@ -211,6 +211,10 @@ pub const DEPENDENCY: u8 = 0;
 pub const DECORRELATION: u8 = 1;
 pub const OFFSET: u8 = 2;
 
+/// The type of a wavelet-based collection, beside the array types that name
+/// the others.
+pub const WAVELET: u8 = 3;
+
 /// An MCT payload that holds the whole array `index` of type `kind`.
 #[must_use]
 pub fn mct(kind: u8, index: u8, elements: Elements<'_>) -> Vec<u8> {
@@ -223,17 +227,21 @@ pub fn mct(kind: u8, index: u8, elements: Elements<'_>) -> Vec<u8> {
     join(&[0, 0, element_type << 2 | kind, index, 0, 0], &bytes)
 }
 
-/// One array-based component collection of an MCC payload.
+/// One component collection of an MCC payload.
 #[derive(Debug, Clone, Copy)]
 pub struct Collection<'a> {
-    /// [`DEPENDENCY`] or [`DECORRELATION`].
+    /// [`DEPENDENCY`], [`DECORRELATION`] or [`WAVELET`].
     pub kind: u8,
     pub inputs: &'a [u16],
     pub outputs: &'a [u16],
     pub reversible: bool,
-    /// The transformation and offset arrays, or zero for none.
+    /// The transformation and offset arrays, or zero for none. A
+    /// [`WAVELET`] collection names its kernel in place of the first.
     pub array: u8,
     pub offsets: u8,
+    /// The decomposition levels and Omcc of a [`WAVELET`] collection.
+    pub levels: u8,
+    pub origin: u32,
 }
 
 impl<'a> Collection<'a> {
@@ -247,6 +255,31 @@ impl<'a> Collection<'a> {
             reversible: false,
             array: 0,
             offsets: 0,
+            levels: 0,
+            origin: 0,
+        }
+    }
+
+    /// The same collection with a dependency array in place of a
+    /// decorrelation array.
+    #[must_use]
+    pub fn dependency(self) -> Self {
+        Self {
+            kind: DEPENDENCY,
+            ..self
+        }
+    }
+
+    /// A wavelet-based transform over `components` with a kernel that Table
+    /// A.20 numbers, or that ATK defines.
+    #[must_use]
+    pub fn wavelet(components: &'a [u16], kernel: u8, levels: u8, origin: u32) -> Self {
+        Self {
+            kind: WAVELET,
+            array: kernel,
+            levels,
+            origin,
+            ..Self::null(components, components)
         }
     }
 
@@ -279,11 +312,19 @@ pub fn mcc(index: u8, collections: &[Collection<'_>]) -> Vec<u8> {
             payload.extend((list.len() as u16 | 0x8000).to_be_bytes());
             payload.extend(list.iter().flat_map(|index| index.to_be_bytes()));
         }
+        let wavelet = collection.kind == WAVELET;
         payload.extend([
-            u8::from(collection.reversible),
+            if wavelet {
+                collection.levels
+            } else {
+                u8::from(collection.reversible)
+            },
             collection.offsets,
             collection.array,
         ]);
+        if wavelet {
+            payload.extend(collection.origin.to_be_bytes());
+        }
     }
     payload
 }
@@ -309,6 +350,23 @@ pub fn with_component_transforms(
     main: &[Segment],
     tiles: &[(u16, Vec<Segment>)],
 ) -> Vec<u8> {
+    with_selected_component_transforms(bytes, 2, main, tiles)
+}
+
+/// [`with_component_transforms`] where the main COD holds `selected` for the
+/// kinds of transform in use (Table A.8): 2 for array-based ones, 4 for
+/// wavelet-based ones, and 6 for both.
+///
+/// # Panics
+///
+/// Panics as [`with_component_transforms`] does.
+#[must_use]
+pub fn with_selected_component_transforms(
+    bytes: &[u8],
+    selected: u8,
+    main: &[Segment],
+    tiles: &[(u16, Vec<Segment>)],
+) -> Vec<u8> {
     let word = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
     let mut output = bytes[..2].to_vec();
     let mut at = 2;
@@ -318,7 +376,7 @@ pub fn with_component_transforms(
         output.extend(&bytes[at..end]);
         match word(at) {
             0xff51 => output[start + 4] |= 0x81,
-            COD => output[start + 8] = 2,
+            COD => output[start + 8] = selected,
             _ => {}
         }
         at = end;

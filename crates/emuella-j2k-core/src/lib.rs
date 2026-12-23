@@ -13311,7 +13311,7 @@ pub use part2_inspection::{Part2Extension, Part2Info, Part2MarkerSegment};
 /// decoder: tile plans and storage that one request keeps serve the next,
 /// within [`SourceDecoder::MAX_RETAINED_BYTES`]. Only a raw JPEG 2000 Part 1
 /// codestream that the general Part 1 admission accepts is indexed, including
-/// one with the array-based component transforms of Part 2, whose image
+/// one with the multiple component transforms of Part 2, whose image
 /// components the index then describes and decodes.
 pub struct Part1SourceIndex<S>(codestream::GeneralPart1Source<S>);
 

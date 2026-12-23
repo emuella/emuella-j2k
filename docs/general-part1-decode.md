@@ -445,7 +445,9 @@ naming `plane.sample_format` when a selected component differs.
   each code-block of every component, as the retired prepared engine did. A
   sub-band is bounded to 1 Mi code-blocks and a tile to 4 Mi packets.
 - Admission is bounded to 4 Mi tile-components, counting those with no
-  samples, which the sample bounds do not reach.
+  samples, which the sample bounds do not reach. Where a codestream uses the
+  component transforms of ISO/IEC 15444-2, the components that its CBD marker
+  segment declares count instead of those of SIZ when there are more of them.
 - Code-block magnitude bit-planes are bounded by the classic Tier-1 store and
   the HT block store, both 30 planes; admission refuses a sub-band that needs
   more (its Part 1 bit-plane count plus any Maxshift, ISO/IEC 15444-1 E.1,

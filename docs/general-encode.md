@@ -6,14 +6,18 @@ writes that structure or refuses it with a typed error. It is the encoding
 counterpart of the [general Part 1 decode path](general-part1-decode.md).
 
 It is staged. This document records the design for the whole encoder and what
-each stage admits. The first four stages are implemented: any image area and
+each stage admits. The first six stages are implemented: any image area and
 tile grid, one quality layer, the reversible 5-3 and irreversible 9-7
 transforms, precincts, tile-parts, progression order changes, the optional
-marker segments and classic code-blocks. The module is a lower-level API of the codestream crate; the `emuella-j2k` facade does not
+marker segments, classic code-blocks of every style, high-throughput (HT)
+code-blocks, and components that differ in how they are coded. The module is a
+lower-level API of the codestream crate; the `emuella-j2k` facade does not
 offer it yet.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
-revision `34e5d1639b9f121807e620c001893ca9d2c8f977`.
+revision `34e5d1639b9f121807e620c001893ca9d2c8f977`. Those that name Part 15
+are those of ISO/IEC 15444-15:2019, retrieval revision
+`10baf9472429d52f5d6b5f9b7a892dbed395b1db`.
 
 ## Place beside the existing encoders
 
@@ -21,13 +25,14 @@ The [encoders the facade offers](supported-profiles.md#i-want-to-encode-an-image
 are separate bounded profiles, some with their own admission, limits and
 performance evidence. They keep their code, their output bytes and their
 place: no request is rerouted to the general encoder, and the general encoder
-shares nothing with them above the transform and Tier-1 crates.
+shares nothing with them above the crates of transforms and code-block coders.
 
 `general_part1_fixture`, the test-only synthetic encoder that checks the
 decoder, also stays separate. The general encoder has its own geometry, tag
 trees, packet headers and markers, written from the standard, so that neither
 encoder can hide a misreading in the other and the decoder keeps a check that
-does not come from production code.
+does not come from production code. The HT cleanup encoder is the one part that
+both use; other decoders [check it](#testing).
 
 | File | Content |
 |---|---|
@@ -37,8 +42,11 @@ does not come from production code.
 | `general_encode/packet.rs` | Packet headers: bit stuffing, tag trees and codes |
 
 The transforms come from `emuella-j2k-transform`, the reversible ones in their
-checked form and the irreversible ones in `f64`, and the code-block encoder
-from `emuella-j2k-tier1`.
+checked form and the irreversible ones in `f64`, the classic code-block encoder
+from `emuella-j2k-tier1`, and the encoders of the HT passes from
+`emuella-j2k-ht`. Of those two the cleanup encoder is older and derives from
+OpenJPH, as `THIRD_PARTY.md` records; the refinement encoder is written from
+the text.
 
 ## Parameter model
 
@@ -52,18 +60,36 @@ conversion.
 
 `GeneralEncodeOptions` says how to code the image. Its fields are codestream
 parameters, not presets: decomposition levels, code-block and precinct
-exponents, progression, component transform, tile size and tile-grid origin,
-and how tiles divide into tile-parts. Everything the options do not say is
-fixed and documented rather than exposed as an option with one legal value.
-Every type is `#[non_exhaustive]` and built from a constructor or `Default`
-and `with_` methods, so a stage adds fields without breaking callers.
+exponents, code-block coder and style, progression, component transform, tile
+size and tile-grid origin, and how tiles divide into tile-parts. Everything the
+options do not say is fixed and documented rather than exposed as an option
+with one legal value. Every type is `#[non_exhaustive]` and built from a
+constructor or `Default` and `with_` methods, so a stage adds fields without
+breaking callers.
 
 `GeneralEncodeQuantization` also chooses the wavelet transform, because Part 1
 allows no other pairing (Tables A.28 to A.30, page 53): `Reversible` is the 5-3
 transform without quantisation, and `ScalarDerived` and `ScalarExpounded` are
 the 9-7 transform with one step for LL or a step for every sub-band. It belongs
-to the component, as QCD and QCC do. The transform is declared once for the
-image in COD, so all components must agree on it until COC is written.
+to the component, as QCD and QCC do.
+
+`GeneralEncodeCoding` is what COC can say of one component besides that
+transform: levels, code-block size, coder and style, and precincts. The options
+hold the coding of every component that has none of its own, and
+`GeneralEncodeOptions::coding` returns it as a value to start from. A
+component's own coding replaces the options' whole, so a precinct size set in
+one never combines with the levels of the other. Whether to write COC or QCC is
+the encoder's to decide: the caller says how each component is coded, not which
+marker segment says so.
+
+`GeneralEncodeCodeBlockStyle` is a set of the six styles of Table A.19 (page
+49). All 64 combinations are legal for classic code-blocks, and none is a
+preset.
+
+`GeneralEncodeBlockCoder` says whether a component's code-blocks are classic or
+HT, and for HT ones which passes to use (`GeneralEncodeHtPasses`). The image
+is not asked for its coding technology as a whole: what its header must declare
+follows from its components.
 
 `GeneralEncodeMarkers` holds progression order changes, for the image or for a
 tile, and the markers a codestream may do without: SOP, EPH, TLM, PLT, comments,
@@ -79,9 +105,7 @@ steps for a rate or a quality target is separate work.
 
 Later stages add to this model along these lines:
 
-- **Per image**: the coding technology (classic, HT or mixed).
-- **Per component**: decompositions, code-block size and wavelet transform,
-  where COC lets them differ.
+- **Per component**: code-blocks of both kinds in one component.
 - **Quality layers, rate control and region of interest** divide or reorder
   coding passes that the encoder has already produced. They attach between
   tile coding and packet writing, where each code-block's passes, length and
@@ -97,15 +121,17 @@ Later stages add to this model along these lines:
 | Components | 1 to 16384, each with its own precision, sign and sampling |
 | Precision | 1 to 27 bits, signed or unsigned |
 | Sampling | Separations 1 to 255 on each axis |
-| Transform | Reversible 5-3 or irreversible 9-7, one for all components, 0 to 32 decompositions |
-| Component transform | None, or on components 0 to 2 the reversible one with 5-3 and the irreversible one with 9-7. The three must share sampling and precision (G.2 and G.3, page 154), but not sign or steps |
+| Transform | Reversible 5-3 or irreversible 9-7, 0 to 32 decompositions, set for each component |
+| Component transform | None, or on components 0 to 2 the reversible one with 5-3 and the irreversible one with 9-7. The three must share wavelet, sampling and precision (G.2 and G.3, page 154), but not sign, steps, decompositions, code-blocks or precincts |
 | Quantisation | None with 5-3; scalar derived or expounded with 9-7, with any exponent of 0 to 31 and mantissa of 0 to 2047 |
 | Guard bits | 0 to 7, set for a component or chosen by the encoder |
 | Magnitude bit-planes | 1 to 30 in every sub-band, by equation E-2 (page 129) |
-| Code-blocks | Every size of A.6.1: exponents 2 to 10, sum at most 12; style 0 |
+| Code-blocks | Every size of A.6.1: exponents 2 to 10, sum at most 12; set for each component |
+| Code-block coder | Classic or HT, set for each component; HT with a cleanup pass alone or with refinement passes too |
+| Code-block styles | Classic: every combination of the six of Table A.19 (page 49). HT: none, or the vertically causal one (Part 15 Table A.3, page 37). Set for each component |
 | Progression | All five; RPCL and PCRL only when every separation is a power of two (B.12.1.3 and B.12.1.4, page 97) |
 | Progression order changes | Any number of volumes that fit one POC marker segment, 9361 up to 256 components and 7281 beyond, in the main header and in the first tile-part header of any tile |
-| Precincts | Exponents 1 to 15 on each axis for each resolution level, or 0 at the lowest (Table A.21, page 49); 15 unless set |
+| Precincts | Exponents 1 to 15 on each axis for each resolution level, or 0 at the lowest (Table A.21, page 49); 15 unless set; set for each component |
 | Tile-parts | One a tile, or a new one wherever the resolution level or the component of the packets changes, to 255 a tile |
 | Packet framing | SOP and EPH, each alone or both, on every packet |
 | Pointers | TLM for every tile-part, PLT for every packet |
@@ -113,12 +139,22 @@ Later stages add to this model along these lines:
 | Comments | Any number of 1 to 65531 bytes, binary or ISO/IEC 8859-15, in the main header |
 | Layers | One |
 
-The codestream is SOC, SIZ, COD, QCD, a QCC for each component whose
-quantisation differs from component 0's, any POC, COM, TLM and PPM in that
-order, the tile-parts and EOC. A tile-part header is SOT, any POC, PLT and PPT,
-and SOD. `Rsiz` is zero. COD lists precinct sizes only when one in use is below the maximum. A
+The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
+component whose coding or quantisation differs from component 0's, any POC,
+COM, TLM and PPM in that order, the tile-parts and EOC. A tile-part header is
+SOT, any POC, PLT and PPT, and SOD. `Rsiz` is zero without HT code-blocks. A
 packet none of whose code-blocks holds a non-zero coefficient is written as an
 empty one.
+
+COD and QCD describe component 0, so one image has one main header however its
+description divides between options and components. COC and QCC are written
+only where what they say would differ: precincts of a level that a component
+does not have, or one derived step at two numbers of levels, make no
+difference. COD and COC list precinct sizes only when one in use is below the
+maximum. The text gives QCD as many steps as the component with the most levels
+needs (A.6.4, page 52). Here every component with another number of levels
+and a step for each sub-band has a QCC, and QCD holds the steps of those it
+governs.
 
 ### Tiles and tile-parts
 
@@ -139,6 +175,85 @@ A line of one sample is not filtered. At an even coordinate it is a low-pass
 coefficient of the same value; at an odd one it is a high-pass coefficient of
 twice its value (F.4.6, page 150), which the synthesis halves (F.3.6, page
 140). Odd origins and tiles one sample wide reach the second case.
+
+### Components of unlike levels
+
+A progression runs to the most resolution levels of any component, and a
+component has packets only at its own (B.12, page 96). Level zero is the LL band
+of every component, so with unlike levels one resolution index stands for
+unlike scales. Volumes must reach the last level of each component they cover.
+
+Under the component transform the text asks for the same separation and
+precision, and pairs each transform with a wavelet. It asks nothing of levels
+or code-blocks, because the transform is applied to samples, before any
+wavelet. The encoder admits components 0 to 2 that differ in those. Not every
+decoder does: see [Testing](#testing).
+
+### Code-block styles
+
+The style decides where a codeword ends, and each is a segment with a length of
+its own in the packet header (B.10.7.2, page 93):
+
+| Styles | Segments of a code-block |
+|---|---|
+| Neither bypass nor termination on each pass | One |
+| Bypass | The first ten passes, then by turns a raw significance and refinement pair and a cleanup pass |
+| Termination on each pass, with or without bypass | One for each pass |
+
+A raw pass that has nothing to say leaves a segment of no bytes. Raw bits fill
+bytes from the top, with a zero after 0xFF, and no segment ends in 0xFF (D.6,
+page 126). What fills the last byte is the encoder's to choose, unless
+predictable termination is asked for: then it is 0 and 1 by turns, from 0, and
+where a segment would end in 0xFF a byte of that follows. Arithmetic codewords
+that end predictably use the flush of D.4.2 (page 125).
+
+The other three change how passes are coded, not how they divide: contexts
+reset after each pass, contexts that do not look below their stripe, and the
+symbol at the end of each cleanup pass.
+
+### HT code-blocks
+
+A code-block has one HT set (Part 15 B.1, page 40), in either of two forms:
+
+| Form | Passes | Segments | Zero bit-planes |
+|---|---|---|---|
+| Cleanup | A cleanup pass over every bit-plane | One | One less than the sub-band has |
+| Refined | A cleanup pass over all but the last bit-plane, and the HT SigProp and HT MagRef passes over that one | Two; the refinement passes share the second | Two less than the sub-band has |
+
+The packet header counts the zero bit-planes down to the cleanup pass's own, not
+to the first one that a coefficient reaches, so they are the same for every
+code-block of a sub-band in one form.
+
+`GeneralEncodeHtPasses` chooses between them, and either way the decoder gets
+every quantisation index back. The refinement passes alone cannot promise that.
+The HT SigProp pass reaches a sample only when a neighbour is already
+significant (Part 15 7.4, page 28), so an index of magnitude 1 without one is
+lost, whatever follows. The encoder looks for such an index before it codes the
+block, and gives a block that has one the cleanup form. So it does for a block
+with no magnitude above 1, whose cleanup pass would have nothing to code, and
+in a sub-band of one bit-plane. Leaving indices out on purpose is a matter for
+rate control, which is separate work.
+
+The two refinement passes write towards each other in one segment, and share
+its middle byte where their bits agree (Part 15 F.4, page 77, which is
+informative). Every segment ends below 0xFF and holds no pair of bytes above
+0xFF8F (Part 15 7.1.1, page 12).
+
+With an HT component in the image, `Rsiz` says that CAP follows, and CAP has the
+one entry of Part 15 (A.5.2, page 44). Its fields (Part 15 A.3, pages 35 to
+37) say what the description settles before any coding:
+
+| Field of Ccap15 | Value |
+|---|---|
+| Kinds of code-block | All HT, or each tile-component of one kind where some components are classic |
+| HT sets | One a code-block |
+| Region of interest | None |
+| Headers | Heterogeneous when a tile has its own progression order changes or packet headers are in PPT; otherwise homogeneous (Part 15 8.5, page 31) |
+| Transform | Whether an HT component uses the 9-7 transform |
+| Magnitude bound | The least that Part 15 8.7.3 (pages 32 and 33) allows for the bit-planes declared in the HT components' sub-bands, whether or not a coefficient reaches it |
+
+COD and COC say that a component's code-blocks are HT, but not which passes they
+have, so components that differ only in that share them.
 
 ### Progression order changes
 
@@ -245,7 +360,8 @@ about 15 bits. No step size recovers it.
 
 The room that TLM, PPM and PPT need depends on the coded data, so those refusals
 come after coding. A packed header of under 64 KiB is about 1600 code-blocks at
-the worst, and precincts keep a packet below that.
+the worst, or fewer under a style that gives each a length for every pass, and
+precincts keep a packet below that.
 
 Samples are never clamped or masked: a value outside the declared precision is
 an error in the caller's description, and would not round trip.
@@ -267,13 +383,14 @@ component transform:
 | 5-3 | 4 |
 | 9-7 | 8, and 4 more in one component at a time |
 
-To that add a record for each code-block and packet of the tile, and its coded
-data besides the output. The packet headers of a tile-part are held apart until
-it is written, those for PPM until the end, and TLM takes eight bytes a
-tile-part; PPM and TLM segments are then inserted after the main header, in the
-output's own storage. The coded data and the output grow by doubling, so
-either may hold up to about twice its content, and three times while it moves
-to a larger buffer. Coefficients, tables and output are reserved fallibly.
+To that add a record for each code-block, codeword segment and packet of the
+tile, and its coded data besides the output. The packet headers of a tile-part
+are held apart until it is written, those for PPM until the end, and TLM takes
+eight bytes a tile-part; PPM and TLM segments are then inserted after the main
+header, in the output's own storage. The coded data and the output grow by
+doubling, so either may hold up to about twice its content, and three times
+while it moves to a larger buffer. Coefficients, tables and output are reserved
+fallibly.
 
 The public stage adds caller-set limits on working and output bytes, checked
 from the image description before allocation, in the manner of
@@ -312,16 +429,22 @@ wrapping it is the container crate's work.
 A round trip through our own decoder shows that the two agree, not that
 either is right, so the encoder is checked in layers.
 
-- **Against the text.** Geometry, tag trees, pass and length codes, bit
-  stuffing, a whole packet header, main-header fields, the quantisation fields
-  of each style, step sizes, quantised indices and the packet order of each
-  progression, from the grid's origin and off it, are compared with values
-  worked out by hand from the clauses, with inputs of our own. The tiles
+- **Against the text.** Geometry, tag trees, pass and length codes with one
+  segment and several, bit stuffing, a whole packet header, main-header fields,
+  the coding and quantisation fields of components unlike in both, step sizes,
+  quantised indices and the packet order of each progression, from the grid's
+  origin and off it and over components of unlike levels, are compared with
+  values worked out by hand from the clauses, with inputs of our own. The tiles
   of a cut grid are listed in the same way, and one small codestream of several
   tiles and tile-parts is written out by hand whole. So are others that hold
   every optional marker, in each place for the packet headers. The forms of
   TLM, packet lengths of one to five bytes, the division of a series into
   segments and the order that overlapping volumes give are also worked by hand.
+  So are raw passes, with and without predictable termination, for blocks small
+  enough to code on paper, and where codewords end under each style. HT
+  refinement segments are worked by hand for blocks of a stripe or two, with
+  their stuffing and shared byte, and so are the passes, segments and zero
+  bit-planes of a block in each form and every field of CAP.
 - **Against the emitted bytes.** A test walks finished codestreams with a
   parser of its own and compares what the markers say with what is there: TLM
   with each tile-part's index and length, PLT with the span of each packet, SOP
@@ -329,23 +452,36 @@ either is right, so the encoder is checked in layers.
   has in its bit stream.
 - **Round trips.** `crates/emuella-j2k-test-support/tests/general_encode.rs`
   encodes and decodes through the public `decode`, comparing every sample.
-  Without quantisation the comparison is exact:
-  every precision, sign and component transform over noise, full-scale
-  alternation and smooth content; 0 to 32 decompositions; all 45 code-block
-  sizes; all progressions over mixed sampling, precision and sign; every image
-  of up to nine by nine samples; component counts to 16384; and images long
-  enough for several precincts. Origins and tiles are covered by lines and
-  columns from every small origin under every small tile size and tile origin;
-  declared precincts and each tile-part division in every progression; the
-  component transforms in tiles; an image that ends at 2^32 - 1; and 65535
-  tiles. Regions, single tiles and reductions of tiled images are compared with
-  crops of the input, and lossless reductions with a 5-3 low-pass filter
-  written out in the test. Every combination of the optional markers, places
-  for the packet headers, tile-part divisions and progressions round trips,
-  with volumes for the image, for a tile and for both. Partial decodes, which
-  may follow the pointers, match those of the same image without markers.
-  Longer series cover 65792 packets in a tile, 65535 tiles, and volumes over
-  16384 components.
+  Without quantisation the comparison is exact: every precision, sign and
+  component transform over noise, full-scale alternation and smooth content; 0
+  to 32 decompositions; all 45 code-block sizes; all progressions over mixed
+  sampling, precision and sign; every image of up to nine by nine samples;
+  component counts to 16384; and images long enough for several precincts.
+  Origins and tiles are covered by lines and columns from every small origin
+  under every small tile size and tile origin; declared precincts and each
+  tile-part division in every progression; the component transforms in tiles;
+  an image that ends at 2^32 - 1; and 65535 tiles. Regions, single tiles and
+  reductions of tiled images are compared with crops of the input, and lossless
+  reductions with a 5-3 low-pass filter written out in the test. Every
+  combination of the optional markers, places for the packet headers, tile-part
+  divisions and progressions round trips, with volumes for the image, for a
+  tile and for both. Partial decodes, which may follow the pointers, match
+  those of the same image without markers. All 64 combinations of code-block
+  styles round trip over block sizes from the smallest to the largest and
+  contents from one bit-plane to 27, and again in tiles under each component
+  transform, the reversible one with the optional markers. Components unlike in
+  wavelet, levels, code-blocks, style and precincts together round trip in
+  every progression and tile-part division, with and without component
+  transforms. Components of unlike levels also decode in part. HT code-blocks,
+  in both forms and with and without the causal style, round trip at every
+  precision under each transform and component transform; at all 45 code-block
+  sizes; for images of up to nine by nine samples; and in tiles, beside classic
+  components, with every progression, tile-part division, place for the packet
+  headers and kind of progression order change. They decode, whole, reduced and
+  in a region, to exactly what classic ones do. The HT crate's own tests hold
+  refinement segments of blocks to 4096 samples to its decoder. Longer series
+  cover 65792 packets in a tile, 65535 tiles, and volumes over 16384
+  components.
 - **Error bounds.** With quantisation the same file holds every sample to the
   largest error that its steps allow, computed from equations E-3 to E-9 and
   the response of a synthesis filter written out in the test, tile by tile. The
@@ -396,15 +532,43 @@ either is right, so the encoder is checked in layers.
   - Where volumes overlap and a component transform is used it refused 5 of
     870, reporting tiles of unlike dimensions.
 
+  In the fifth it read about 870 codestreams at each of up to 8 and 16 bits,
+  with a style drawn from all 64, and the outcome was that of the third stage.
+  It checks predictable termination and segmentation symbols, and reported no
+  failure of either. In a further 920 at each depth, components also drew
+  wavelets, levels, code-blocks, styles and precincts of their own; at 8 bits
+  these had volumes and PPM too. It refused about a third of those, all with
+  the component transform over components of unlike levels, and otherwise did
+  as before. FFmpeg 9 reads such images: it decoded 300 lossless ones, of three
+  8-bit components that drew their levels and code-blocks and in half of them
+  their styles, to the input samples, and 100 quantised ones to within one
+  level of our decoder.
+
+  In the sixth, a fixed matrix replaced the random one: grey and colour images
+  of 201 by 143 samples, noise and slopes, in both HT forms. OpenJPH 0.32 and
+  OpenJPEG 2.5 both decoded all 512 lossless ones to the input samples: 1 to
+  16 bits, with and without the causal style, precincts and tiles, and with
+  code-blocks of 16 by 8, 64 by 64, 1024 by 4 and 4 by 1024. For 144 with
+  expounded steps, at 8, 12 and 16 bits, OpenJPEG gave exactly what it gave for
+  the same indices in classic code-blocks, and OpenJPH came within one level of
+  that up to 12 bits and three at 16. OpenJPH writes only the low 16 bits of
+  deeper samples: those were right in 12 lossless images of 20, 24 and 27 bits.
+  Both read tiled lossless images with SOP, EPH and TLM. OpenJPEG alone read
+  images with HT and classic components, PPM or a tile's own volumes, also to
+  the input samples; OpenJPH supports none of those, nor derived steps or PPT.
+  OpenJPEG refused PPT as it does with classic code-blocks.
+
 PPT over several tile-parts of a tile, and a tile's volumes in place of the
 image's, are thus implemented from the text and self-checked.
 
 Components of 25 to 27 bits, with either transform, have been read by our own
-decoder alone: they are implemented from the text and self-checked. So are
-quantised components above 16 bits, no guard bits at all, and image areas that
-end near 2^32 - 1. Tiles without a sample of some component are self-checked
-too where OpenJPEG refuses them; the text gives such a tile-component no
-packets, and a hand-written codestream covers that reading.
+decoder alone, but for the low bits that OpenJPH gives of HT ones: they are
+implemented from the text and self-checked. So are the fields of CAP that no
+reader is known to act on, namely the magnitude bound and whether headers are
+heterogeneous, and so are quantised components above 16 bits, no guard bits at
+all, and image areas that end near 2^32 - 1. Tiles without a sample of some
+component are self-checked too where OpenJPEG refuses them; the text gives such
+a tile-component no packets, and a hand-written codestream covers that reading.
 
 ## Stages
 
@@ -414,9 +578,9 @@ packets, and a hand-written codestream covers that reading.
 | 2 | Irreversible 9-7 and its component transform; derived and expounded quantisation with caller-set steps; guard bits 0 to 7 (implemented) |
 | 3 | Image and tile origins, tile grids, precincts, tile-parts by resolution or component (implemented) |
 | 4 | Progression order changes, SOP, EPH, COM, TLM, PLT, PPM and PPT (implemented) |
-| 5 | Every classic code-block style, with its terminations |
-| 6 | HT code-blocks with cleanup and refinement passes, CAP and Rsiz |
-| 7 | Mixed classic and HT code-blocks |
+| 5 | COC, so that components may differ in transform, levels, code-blocks and precincts; every classic code-block style, with its terminations (implemented) |
+| 6 | HT code-blocks with cleanup and refinement passes, CAP and Rsiz (implemented) |
+| 7 | Classic and HT code-blocks in one component |
 | 8 | The facade API, limits, cancellation, threads and a round-trip fuzz target |
 | 9 | Hardening, a wider black-box matrix, and time and memory beside the bounded profiles |
 

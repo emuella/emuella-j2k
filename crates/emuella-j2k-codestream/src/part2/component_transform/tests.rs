@@ -18,6 +18,10 @@ use crate::{
     ReferenceGridRect, Result, SizMarker, UnsupportedConstruct, inspect_part1_source,
 };
 
+mod dependency;
+mod selection;
+mod wavelet;
+
 fn open(bytes: &[u8]) -> Result<GeneralPart1Source<SliceSource<'_>>> {
     GeneralPart1Source::open(SliceSource::new(bytes), Part1SourceIndexLimits::default())
 }
@@ -867,7 +871,7 @@ fn ill_formed_transforms_are_rejected_by_marker() {
         ),
         (
             with(&single(true, 3, 3, 0, 0)[..1]),
-            "COD selects array-based component transforms, but no MCO marker segment applies to the tile",
+            "COD selects Part 2 component transforms, but no MCO marker segment applies to the tile",
         ),
     ]);
     for (bytes, message) in cases {
@@ -879,33 +883,35 @@ fn ill_formed_transforms_are_rejected_by_marker() {
 fn transforms_without_a_decoder_are_refused_where_a_tile_uses_them() {
     let coded = constants(&[1, 2, 3]);
     let all = [0, 1, 2];
-    let mut segments = main(
+    let segments = main(
         &[(8, true); 3],
         &[
-            (
-                MCC,
-                mcc(
-                    1,
-                    &[Collection {
-                        kind: DEPENDENCY,
-                        ..Collection::irreversible(&all, &all, 1, 0)
-                    }],
-                ),
-            ),
+            (ATK, kernel(2, true)),
+            (MCC, mcc(1, &[Collection::wavelet(&all, 2, 1, 0)])),
             (MCO, mco(&[1])),
-            (MCT, mct(DEPENDENCY, 1, Elements::F32(&[1.0, 0.5, 0.5]))),
         ],
     );
+    // ATK needs a capability of its own in Rsiz, and is refused before the
+    // stage that uses its kernel until Annex G has a decoder.
+    let mut bytes = with_selected_component_transforms(&coded, 4, &segments, &[]);
+    bytes[7] |= 0x40;
     assert_eq!(
-        refused(&with_component_transforms(&coded, &segments, &[])),
+        refused(&bytes),
         (
             UnsupportedConstruct::Part2Capabilities,
-            super::DEPENDENCY_REFUSAL
+            "a Part 2 whole-sample symmetric transformation kernel (ISO/IEC 15444-2 Annex G) is not implemented"
         )
     );
     // A definition that no stage names changes nothing.
-    segments.push((MCC, mcc(2, &[Collection::null(&all, &all)])));
-    segments[2] = (MCO, mco(&[2]));
+    let segments = main(
+        &[(8, true); 3],
+        &[
+            (MCC, mcc(1, &[Collection::reversible(&all, &all, 0, 9)])),
+            (MCC, mcc(2, &[Collection::null(&all, &all)])),
+            (MCO, mco(&[2])),
+            offsets(9, &[1, 2, 3]),
+        ],
+    );
     assert_constants(
         &with_component_transforms(&coded, &segments, &[]),
         &[1, 2, 3],
@@ -923,22 +929,38 @@ fn transforms_without_a_decoder_are_refused_where_a_tile_uses_them() {
         )
     );
 
-    // COD chooses a transform that no stage describes, or none at all.
+    // COD selects no kind of transform, or not the kind that a stage holds.
+    // A stage that only moves components belongs to either.
     let mut bytes = with_component_transforms(&coded, &segments, &[]);
     let cod = bytes
         .windows(2)
         .position(|marker| marker == COD.to_be_bytes())
         .unwrap();
-    for (transform, message) in [
-        (4, super::WAVELET_REFUSAL),
-        (6, super::WAVELET_REFUSAL),
-        (
-            0,
-            "transformation stages for a tile whose COD selects no array-based component transform are ambiguous",
-        ),
-    ] {
+    for transform in [4, 6] {
         bytes[cod + 8] = transform;
-        assert_eq!(refused(&bytes).1, message);
+        assert_constants(&bytes, &[1, 2, 3]);
+    }
+    bytes[cod + 8] = 0;
+    assert_eq!(
+        refused(&bytes).1,
+        "transformation stages for a tile whose COD selects no Part 2 component transform are ambiguous"
+    );
+    for (selected, collection) in [
+        (4, Collection::reversible(&all, &all, 0, 1)),
+        (2, Collection::wavelet(&all, 1, 1, 0)),
+    ] {
+        let segments = main(
+            &[(8, true); 3],
+            &[
+                (MCC, mcc(1, &[collection])),
+                (MCO, mco(&[1])),
+                offsets(1, &[1, 2, 3]),
+            ],
+        );
+        let bytes = with_selected_component_transforms(&coded, selected, &segments, &[]);
+        assert_eq!(refused(&bytes).1, super::KIND_REFUSAL);
+        let bytes = with_selected_component_transforms(&coded, 6, &segments, &[]);
+        assert!(open(&bytes).is_ok());
     }
 }
 
@@ -1106,7 +1128,7 @@ fn hostile_transform_headers_fail_closed() {
 fn reserved(bytes: &[u8]) -> usize {
     let source = open(bytes).unwrap();
     let transforms = source.admission().admitted_tiles().transforms.unwrap();
-    let shape = transforms.plan(0).unwrap().storage_shape();
+    let shape = transforms.plan(0).unwrap().shape;
     let storage = shape.reserve(super::MAX_RUN_SAMPLES).unwrap();
     assert!(storage.stride >= super::MIN_RUN_SAMPLES);
     let samples = [&storage.current, &storage.next]
@@ -1244,7 +1266,10 @@ fn retained(bytes: &[u8]) -> usize {
                         super::Operator::Lifting { offsets, .. } => {
                             offsets.as_ref().map_or(0, heap)
                         }
-                        super::Operator::Copy => 0,
+                        super::Operator::Dependency { offsets, .. } => {
+                            offsets.as_ref().map_or(0, heap)
+                        }
+                        super::Operator::Wavelet { .. } | super::Operator::Copy => 0,
                     }
             })
             .sum::<usize>()

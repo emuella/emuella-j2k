@@ -288,9 +288,57 @@ fn the_component_transform_needs_three_like_components() {
     assert_eq!(refused(&[base, base.with_separation(1, 2), base]), expected);
     let deeper = GeneralEncodeComponent::new(9, false, &samples, 8);
     assert_eq!(refused(&[base, base, deeper]), expected);
-    // A fourth component is free.
-    let image = [base, base, base, deeper.with_separation(2, 2)];
+    let lossy = base.with_quantization(GeneralEncodeQuantization::ScalarDerived(step(8, 0)));
+    for components in [
+        [lossy, base, base],
+        [base, lossy, lossy],
+        [base, base, lossy],
+    ] {
+        assert_eq!(refused(&components), expected);
+        // Without the component transform they may differ.
+        let options = options.with_component_transform(false);
+        assert!(encode(&GeneralEncodeImage::new(4, 4, &components), &options).is_ok());
+    }
+    // A fourth component is free, and all are in how they are coded.
+    let other = lossy.with_separation(2, 2);
+    let one_level = GeneralEncodeCoding::default().with_decomposition_levels(1);
+    let image = [base, base.with_coding(&one_level), base, other];
     assert!(encode(&GeneralEncodeImage::new(4, 4, &image), &options).is_ok());
+}
+
+/// A component's own coding has the limits of the options', and names the
+/// component. Its steps must suit its own levels.
+#[test]
+fn codings_outside_part_1_are_refused() {
+    fn refused(component: GeneralEncodeComponent<'_>) -> &'static str {
+        let options = GeneralEncodeOptions::default();
+        let image = [grey(&[0; 4], 2), component];
+        let (parameter, index) = refusal(&GeneralEncodeImage::new(2, 2, &image), &options);
+        assert_eq!(index, Some(1));
+        parameter
+    }
+    let samples = [0; 4];
+    let base = grey(&samples, 2);
+    let options = GeneralEncodeOptions::default();
+    let coding = GeneralEncodeCoding::default();
+    let levels = coding.with_decomposition_levels(33);
+    assert_eq!(refused(base.with_coding(&levels)), "decomposition_levels");
+    for (width, height) in [(1, 6), (2, 11), (6, 7), (255, 255)] {
+        let blocks = coding.with_code_block_exponents(width, height);
+        assert_eq!(refused(base.with_coding(&blocks)), "code_block_exponents");
+    }
+    for (level, exponents) in [(0, (16, 1)), (1, (0, 1)), (5, (1, 0))] {
+        let mut precincts = MAXIMUM_PRECINCTS;
+        precincts[level] = exponents;
+        let precincts = coding.with_precinct_exponents(precincts);
+        assert_eq!(refused(base.with_coding(&precincts)), "precinct_exponents");
+    }
+    let four = [step(9, 0); 4];
+    let lossy = base.with_quantization(GeneralEncodeQuantization::ScalarExpounded(&four));
+    let one_level = coding.with_decomposition_levels(1);
+    assert_eq!(refused(lossy), "quantization");
+    let image = [base, lossy.with_coding(&one_level)];
+    assert!(encode(&GeneralEncodeImage::new(2, 2, &image), &options).is_ok());
 }
 
 #[test]
@@ -537,18 +585,6 @@ fn quantisation_outside_part_1_is_refused() {
     assert_eq!(attempt(ScalarExpounded(&apart), None, 1), steps);
     let apart = [step(30, 0), step(1, 0), step(1, 0), step(1, 0)];
     assert_eq!(attempt(ScalarExpounded(&apart), None, 1), Ok(()));
-
-    // The transforms do not mix.
-    let lossy = grey.with_quantization(ScalarDerived(step(8, 0)));
-    for components in [[grey, lossy], [lossy, grey]] {
-        assert_eq!(
-            refusal(
-                &GeneralEncodeImage::new(4, 4, &components),
-                &GeneralEncodeOptions::default()
-            ),
-            ("quantization", Some(1))
-        );
-    }
 }
 
 /// Guard bits without quantisation at 27 bits, where one decomposition's HH
@@ -926,6 +962,475 @@ fn component_indices_widen_at_257_components() {
     assert_eq!(qcc(257)[..8], [0xff, 0x5d, 0, 6, 1, 0, 0x40, 9 << 3]);
 }
 
+/// COC and QCC of components that differ from component 0, written out by hand
+/// from A.6.2 and Tables A.14, A.15 and A.19 to A.21.
+#[test]
+fn component_coding_fields_follow_annex_a() {
+    use GeneralEncodeQuantization::ScalarDerived;
+
+    let samples = [0; 16];
+    let base = grey(&samples, 4);
+    let derived = base.with_quantization(ScalarDerived(step(9, 0x155)));
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(1);
+    let header = |components: &[_], options: &GeneralEncodeOptions, delimited| {
+        let markers = GeneralEncodeMarkers::default()
+            .with_start_of_packet(delimited)
+            .with_end_of_packet_header(delimited);
+        let image = GeneralEncodeImage::new(4, 4, components);
+        let codestream = encode_with_markers(&image, options, &markers).unwrap();
+        coding_segments(&codestream, components.len()).to_vec()
+    };
+
+    let mut every_style = GeneralEncodeCodeBlockStyle::NONE;
+    for style in STYLES {
+        every_style = every_style.with(style);
+    }
+    let mut precincts = MAXIMUM_PRECINCTS;
+    (precincts[1], precincts[2]) = ((5, 6), (7, 8));
+    let deep = options
+        .coding()
+        .with_decomposition_levels(2)
+        .with_code_block_exponents(3, 4)
+        .with_code_block_style(every_style)
+        .with_precinct_exponents(precincts);
+    // Precincts of a level that one decomposition does not reach.
+    let mut unused = MAXIMUM_PRECINCTS;
+    unused[2] = (3, 3);
+    let same = options.coding().with_precinct_exponents(unused);
+    let bypass = options
+        .coding()
+        .with_code_block_style(GeneralEncodeCodeBlockStyle::BYPASS);
+    let components = [
+        base,
+        base.with_coding(&deep),
+        derived,
+        base.with_coding(&same),
+        base.with_coding(&bypass),
+    ];
+    #[rustfmt::skip]
+    let expected = [
+        0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1,
+        0xff, 0x5c, 0, 7, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
+        // COC of component 1: 9 bytes and three precincts, which Scoc
+        // announces; two levels, 8 by 16, all six styles, 5-3.
+        0xff, 0x53, 0, 12, 1, 1, 2, 1, 2, 0x3f, 1, 0xff, 0x65, 0x87,
+        // Its QCC, with three exponents more.
+        0xff, 0x5d, 0, 11, 1, 0x40,
+        8 << 3, 9 << 3, 9 << 3, 10 << 3, 9 << 3, 9 << 3, 10 << 3,
+        // Component 2: the coding of COD but 9-7, and its step.
+        0xff, 0x53, 0, 9, 2, 0, 1, 4, 4, 0, 0,
+        0xff, 0x5d, 0, 6, 2, 0x41, 0x49, 0x55,
+        // Component 4 alone differs in style, but not in quantisation.
+        0xff, 0x53, 0, 9, 4, 0, 1, 4, 4, 1, 1,
+    ];
+    assert_eq!(header(&components, &options, false), expected);
+
+    // COD describes component 0, whose own coding declares precincts, and
+    // alone says whether there are SOP and EPH markers. A derived step serves
+    // any number of levels.
+    let components = [derived.with_coding(&deep), derived];
+    #[rustfmt::skip]
+    let expected = [
+        0xff, 0x52, 0, 15, 7, 0, 0, 1, 0, 2, 1, 2, 0x3f, 0, 0xff, 0x65, 0x87,
+        0xff, 0x5c, 0, 5, 0x41, 0x49, 0x55,
+        0xff, 0x53, 0, 9, 1, 0, 1, 4, 4, 0, 0,
+    ];
+    assert_eq!(header(&components, &options, true), expected);
+
+    // A coding of its own that is the options' changes nothing.
+    let own = options.coding();
+    let image = |components| GeneralEncodeImage::new(4, 4, components);
+    assert_eq!(
+        encode(&image(&[base.with_coding(&own), derived]), &options),
+        encode(&image(&[base, derived.with_coding(&own)]), &options)
+    );
+}
+
+/// From 257 components a COC names its component in two bytes.
+#[test]
+fn coded_component_indices_widen_at_257_components() {
+    let samples = [0];
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(0);
+    let own = options
+        .coding()
+        .with_code_block_style(GeneralEncodeCodeBlockStyle::SEGMENTATION_SYMBOLS);
+    let coc = |count: usize| {
+        let mut components = vec![grey(&samples, 1); count];
+        components[count - 1] = components[0].with_coding(&own);
+        let codestream = encode(&GeneralEncodeImage::new(1, 1, &components), &options).unwrap();
+        // COD of 14 bytes and QCD of one exponent, 6 bytes.
+        coding_segments(&codestream, count)[20..].to_vec()
+    };
+    assert_eq!(coc(256), [0xff, 0x53, 0, 9, 255, 0, 0, 4, 4, 0x20, 1]);
+    assert_eq!(coc(257), [0xff, 0x53, 0, 10, 1, 0, 0, 0, 4, 4, 0x20, 1]);
+}
+
+const HT_CLEANUP: GeneralEncodeBlockCoder =
+    GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Cleanup);
+const HT_REFINEMENT: GeneralEncodeBlockCoder =
+    GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Refinement);
+
+/// Rsiz, CAP, COD and COC of HT code-blocks, written out by hand from Part 1
+/// A.5 and Part 15 A.2 to A.4. CAP comes right after SIZ. The sub-bands of
+/// eight bits have up to 11 magnitude bit-planes, which is the bound that P =
+/// 3 declares.
+#[test]
+fn high_throughput_header_fields_follow_annex_a() {
+    let samples = [0; 16];
+    let base = grey(&samples, 4);
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(1)
+        .with_block_coder(HT_CLEANUP);
+    let causal = options
+        .coding()
+        .with_block_coder(HT_REFINEMENT)
+        .with_code_block_style(GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL);
+    let refined = options.coding().with_block_coder(HT_REFINEMENT);
+    let classic = options
+        .coding()
+        .with_block_coder(GeneralEncodeBlockCoder::Classic);
+    let header = |components: &[_]| {
+        let image = GeneralEncodeImage::new(4, 4, components);
+        encode(&image, &options).unwrap()
+    };
+
+    #[rustfmt::skip]
+    let expected = [
+        // Pcap: the bit of Part 15. Ccap15: every code-block HT, P = 3.
+        0xff, 0x50, 0, 8, 0, 2, 0, 0, 0, 3,
+        0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0x40, 1,
+        0xff, 0x5c, 0, 7, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
+        // Component 1 alone differs: which passes there are is not declared.
+        0xff, 0x53, 0, 9, 1, 0, 1, 4, 4, 0x48, 1,
+    ];
+    let components = [base, base.with_coding(&causal), base.with_coding(&refined)];
+    let codestream = header(&components);
+    assert_eq!(codestream[4..8], [0, 47, 0x40, 0]);
+    assert_eq!(coding_segments(&codestream, 3), expected);
+
+    #[rustfmt::skip]
+    let expected = [
+        // A tile-component is all HT or all classic.
+        0xff, 0x50, 0, 8, 0, 2, 0, 0, 0x80, 3,
+        0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1,
+        0xff, 0x5c, 0, 7, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
+        0xff, 0x53, 0, 9, 1, 0, 1, 4, 4, 0x40, 1,
+    ];
+    let codestream = header(&[base.with_coding(&classic), base]);
+    assert_eq!(codestream[4..8], [0, 44, 0x40, 0]);
+    assert_eq!(coding_segments(&codestream, 2), expected);
+
+    // Without HT code-blocks nothing says that there could be any.
+    let codestream = header(&[base.with_coding(&classic)]);
+    assert_eq!(codestream[4..8], [0, 41, 0, 0]);
+    assert_eq!(coding_segments(&codestream, 1)[..2], [0xff, 0x52]);
+}
+
+/// Ccap15 field by field, from Part 15 A.3 and the magnitude bounds of 8.7.3
+/// worked by hand from the sub-bands' bit-planes.
+#[test]
+fn high_throughput_capabilities_follow_what_is_written() {
+    use GeneralEncodeQuantization::{ScalarDerived, ScalarExpounded};
+
+    fn capability(
+        components: &[GeneralEncodeComponent<'_>],
+        levels: u8,
+        markers: &GeneralEncodeMarkers<'_>,
+    ) -> u16 {
+        let options = GeneralEncodeOptions::default()
+            .with_block_coder(HT_CLEANUP)
+            .with_decomposition_levels(levels);
+        let image = GeneralEncodeImage::new(4, 4, components);
+        let codestream = encode_with_markers(&image, &options, markers).unwrap();
+        let cap = coding_segments(&codestream, components.len());
+        assert_eq!(cap[..8], [0xff, 0x50, 0, 8, 0, 2, 0, 0]);
+        u16::from_be_bytes([cap[8], cap[9]])
+    }
+    fn lossy(quantization: GeneralEncodeQuantization<'_>, levels: u8) -> u16 {
+        let component = grey(&[0; 16], 4).with_quantization(quantization);
+        capability(&[component], levels, &GeneralEncodeMarkers::default())
+    }
+
+    let samples = [0; 4 * 16];
+    let classic = GeneralEncodeCoding::default();
+    let none = GeneralEncodeMarkers::default();
+    let reversible = |bits: u8, guard_bits, levels| {
+        let stride = 4 * usize::from(bits.div_ceil(8));
+        let component = GeneralEncodeComponent::new(bits, true, &samples, stride);
+        capability(&[component.with_guard_bits(guard_bits)], levels, &none)
+    };
+    // The bit-planes are the precision, the gain of HH and the guard bits
+    // less one. The least bound is eight and the greatest reached 31.
+    assert_eq!(reversible(1, 1, 1), 0);
+    assert_eq!(reversible(8, 1, 0), 0);
+    assert_eq!(reversible(8, 2, 0), 1);
+    assert_eq!(reversible(8, 1, 1), 2);
+    assert_eq!(reversible(8, 7, 5), 8);
+    assert_eq!(reversible(24, 2, 1), 19);
+    assert_eq!(reversible(25, 2, 1), 20);
+    assert_eq!(reversible(27, 2, 1), 20);
+
+    // Two guard bits make the bit-planes one more than the exponent. The
+    // 9-7 bound of a sub-band is less by its level and more by one.
+    assert_eq!(lossy(ScalarDerived(step(9, 0)), 0), 1 << 5 | 3);
+    assert_eq!(lossy(ScalarDerived(step(9, 0)), 1), 1 << 5 | 2);
+    // At five levels every bound is six: the exponent falls with the level.
+    assert_eq!(lossy(ScalarDerived(step(9, 0)), 5), 1 << 5);
+    // LL and the coarser sub-bands are of level 2, the others of level 1.
+    let mut steps = [step(9, 0); 7];
+    assert_eq!(lossy(ScalarExpounded(&steps), 2), 1 << 5 | 2);
+    steps[1].exponent = 13;
+    assert_eq!(lossy(ScalarExpounded(&steps), 2), 1 << 5 | 5);
+    steps[6].exponent = 13;
+    assert_eq!(lossy(ScalarExpounded(&steps), 2), 1 << 5 | 6);
+
+    // Classic components count for the first field alone.
+    let base = grey(&samples, 4);
+    let deep = GeneralEncodeComponent::new(16, false, &samples, 8);
+    let coarse = base.with_quantization(ScalarDerived(step(9, 0)));
+    let mixed = [
+        base,
+        deep.with_coding(&classic),
+        coarse.with_coding(&classic),
+    ];
+    assert_eq!(capability(&mixed, 5, &none), 1 << 15 | 3);
+
+    // Progression changes in the main header leave tile-part headers alone,
+    // as do packet headers there.
+    let volumes = [GeneralEncodeVolume::new(ProgressionOrder::Rlcp)];
+    let tiles = [GeneralEncodeTileProgression::new(0, &volumes)];
+    let headers = |place| none.with_packet_headers(place);
+    for (markers, heterogeneous) in [
+        (none.with_progression_volumes(&volumes), false),
+        (headers(GeneralEncodePacketHeaders::MainHeader), false),
+        (none.with_tile_progressions(&tiles), true),
+        (headers(GeneralEncodePacketHeaders::TilePartHeaders), true),
+    ] {
+        let expected = u16::from(heterogeneous) << 11 | 3;
+        assert_eq!(capability(&[base], 1, &markers), expected, "{markers:?}");
+    }
+}
+
+/// Part 15 leaves an HT code-block one style.
+#[test]
+fn high_throughput_blocks_refuse_the_styles_of_classic_ones() {
+    let samples = [0; 4];
+    let image = [grey(&samples, 2)];
+    let image = GeneralEncodeImage::new(2, 2, &image);
+    let causal = GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL;
+    for block_coder in [HT_CLEANUP, HT_REFINEMENT] {
+        let options = GeneralEncodeOptions::default().with_block_coder(block_coder);
+        assert!(encode(&image, &options.with_code_block_style(causal)).is_ok());
+        for style in STYLES.into_iter().filter(|style| *style != causal) {
+            for style in [style, style.with(causal)] {
+                let options = options.with_code_block_style(style);
+                assert_eq!(refusal(&image, &options), ("code_block_style", None));
+                let own = options.coding();
+                let components = [grey(&samples, 2), grey(&samples, 2).with_coding(&own)];
+                assert_eq!(
+                    refusal(
+                        &GeneralEncodeImage::new(2, 2, &components),
+                        &GeneralEncodeOptions::default()
+                    ),
+                    ("code_block_style", Some(1))
+                );
+            }
+        }
+    }
+}
+
+const STYLES: [GeneralEncodeCodeBlockStyle; 6] = [
+    GeneralEncodeCodeBlockStyle::BYPASS,
+    GeneralEncodeCodeBlockStyle::RESET_CONTEXTS,
+    GeneralEncodeCodeBlockStyle::TERMINATE_EACH_PASS,
+    GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL,
+    GeneralEncodeCodeBlockStyle::PREDICTABLE_TERMINATION,
+    GeneralEncodeCodeBlockStyle::SEGMENTATION_SYMBOLS,
+];
+
+/// The coding passes and the bytes of each codeword segment of one LL
+/// code-block of `width` columns.
+fn coded_segments(
+    coefficients: &[i32],
+    width: usize,
+    style: GeneralEncodeCodeBlockStyle,
+) -> Vec<(u8, Vec<u8>)> {
+    coded_block(
+        coefficients,
+        width,
+        14,
+        style,
+        GeneralEncodeBlockCoder::Classic,
+    )
+    .0
+}
+
+/// The segments of a code-block as above, and its zero bit-planes.
+fn coded_block(
+    coefficients: &[i32],
+    width: usize,
+    bitplanes: u8,
+    style: GeneralEncodeCodeBlockStyle,
+    coder: GeneralEncodeBlockCoder,
+) -> (Vec<(u8, Vec<u8>)>, u8) {
+    let rect = Rect {
+        x0: 0,
+        y0: 0,
+        x1: width as u64,
+        y1: (coefficients.len() / width) as u64,
+    };
+    let block = BlockToCode {
+        band: &Band {
+            orientation: Orientation::Ll,
+            rect,
+            plane_origin: (0, 0),
+        },
+        rect,
+        bitplanes,
+        style,
+    };
+    let mut coded = CodedTile::default();
+    let mut workspace = Tier1Workspace::default();
+    match coder {
+        GeneralEncodeBlockCoder::Classic => {
+            block.code(coefficients, width, &mut workspace, &mut coded)
+        }
+        GeneralEncodeBlockCoder::HighThroughput(passes) => {
+            block.code_high_throughput(passes, coefficients, width, &mut workspace, &mut coded)
+        }
+    }
+    .unwrap();
+    let mut data = &coded.data[..];
+    let segments = coded.segments.iter().map(|segment| {
+        let (own, rest) = data.split_at(segment.length as usize);
+        data = rest;
+        (segment.passes, own.to_vec())
+    });
+    let segments: Vec<_> = segments.collect();
+    assert!(data.is_empty());
+    let [block] = coded.blocks[..] else {
+        panic!("one block was coded");
+    };
+    assert_eq!(block.length as usize, coded.data.len());
+    assert_eq!(usize::from(block.segments), segments.len());
+    assert_eq!(
+        block.passes,
+        segments.iter().map(|(passes, _)| passes).sum::<u8>()
+    );
+    (segments, block.zero_planes)
+}
+
+/// The passes of an HT code-block of 14 bit-planes, its segments, and the
+/// bit-planes above those of its cleanup pass (Part 15 B.1 to B.3): all but
+/// the last, or but the last two under refinement passes. The refinement
+/// segments are worked out in `emuella-j2k-ht`.
+#[test]
+fn refinement_passes_code_only_what_they_can_reach() {
+    let cleanup = |row: &[i32]| {
+        let block = encode_ht_cleanup_block(row, row.len() as u16, 1, row.len(), 14);
+        (1, block.unwrap().unwrap().segment)
+    };
+    let coded = |row: &[i32], bitplanes, coder| {
+        let style = GeneralEncodeCodeBlockStyle::NONE;
+        coded_block(row, row.len(), bitplanes, style, coder)
+    };
+    let row = [2, 1, -1, 0];
+    assert_eq!(coded(&row, 14, HT_CLEANUP), (vec![cleanup(&row)], 13));
+    let refined = vec![cleanup(&[1, 0, 0, 0]), (2, vec![0b1_0011, 0])];
+    assert_eq!(coded(&row, 14, HT_REFINEMENT), (refined.clone(), 12));
+    assert_eq!(coded(&row, 2, HT_REFINEMENT), (refined, 0));
+    // Two passes all the same where every bit of theirs is zero.
+    let row = [-4, 0, 0, 0];
+    let refined = vec![cleanup(&[-2, 0, 0, 0]), (2, vec![0])];
+    assert_eq!(coded(&row, 14, HT_REFINEMENT), (refined, 12));
+
+    // A magnitude of 1 out of reach, or none above 1.
+    for row in [[2, 0, 1, 0], [1, -1, 1, 1]] {
+        assert_eq!(coded(&row, 14, HT_REFINEMENT), (vec![cleanup(&row)], 13));
+    }
+    let row = [0, 1, -1, 1];
+    assert_eq!(coded(&row, 1, HT_REFINEMENT), (vec![cleanup(&row)], 0));
+    for coder in [HT_CLEANUP, HT_REFINEMENT] {
+        assert_eq!(coded(&[0; 4], 14, coder), (vec![], 13));
+    }
+}
+
+/// Where codewords end, for the 16 passes of six bit-planes: at the end;
+/// under the bypass after pass 9 and then after each refinement and cleanup
+/// pass; or after every pass. Whatever the style, no codeword ends in 0xFF or
+/// holds what a decoder could take for a marker (B.10.7 and D.4).
+#[test]
+fn codewords_end_where_their_style_says() {
+    let mut state = 1_u32;
+    let coefficients: Vec<_> = (0..64)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) as i32 % 127 - 63
+        })
+        .collect();
+    for chosen in 0..64_u8 {
+        let style = (0..6)
+            .filter(|bit| chosen & (1 << bit) != 0)
+            .fold(GeneralEncodeCodeBlockStyle::NONE, |style, bit| {
+                style.with(STYLES[bit])
+            });
+        let segments = coded_segments(&coefficients, 8, style);
+        let passes: Vec<_> = segments.iter().map(|(passes, _)| *passes).collect();
+        let expected: &[u8] = match (chosen & 4 != 0, chosen & 1 != 0) {
+            (true, _) => &[1; 16],
+            (false, true) => &[10, 2, 1, 2, 1],
+            (false, false) => &[16],
+        };
+        assert_eq!(passes, expected, "style {chosen:#04x}");
+        for (_, bytes) in segments {
+            assert_ne!(bytes.last(), Some(&0xff), "style {chosen:#04x}");
+            assert!(
+                bytes
+                    .windows(2)
+                    .all(|pair| pair[0] != 0xff || pair[1] <= 0x8f),
+                "style {chosen:#04x}"
+            );
+        }
+    }
+}
+
+/// Raw passes worked by hand from D.6 (PDF page 126) for coefficients of five
+/// bit-planes in one row, whose passes 10 and 11 are the first raw ones. Those
+/// of 16 or more are significant from the start, so the refinement pass sends
+/// the last bit of each. Bits fill bytes from the top, a zero follows eight
+/// ones, and predictable termination fills the last byte with 0, 1, 0 and so
+/// on.
+#[test]
+fn raw_passes_are_packed_as_clause_d_6() {
+    let bypass = GeneralEncodeCodeBlockStyle::BYPASS;
+    let predictable = bypass.with(GeneralEncodeCodeBlockStyle::PREDICTABLE_TERMINATION);
+    let every_pass = predictable.with(GeneralEncodeCodeBlockStyle::TERMINATE_EACH_PASS);
+    let raw = |row: &[i32], style| {
+        let segments = coded_segments(row, row.len(), style);
+        assert_eq!(segments.len(), 3);
+        segments[1].clone()
+    };
+    assert_eq!(raw(&[21], predictable), (2, vec![0b1010_1010]));
+    assert_eq!(raw(&[20], predictable), (2, vec![0b0010_1010]));
+    assert_eq!(raw(&[17; 7], predictable), (2, vec![0b1111_1110]));
+    // The last byte is not 0xFF, so eight ones take a second.
+    assert_eq!(raw(&[17; 8], predictable), (2, vec![0xff, 0b0010_1010]));
+    assert_eq!(raw(&[17; 9], predictable), (2, vec![0xff, 0b0101_0101]));
+    let (_, plain) = raw(&[17; 9], bypass);
+    assert_eq!((plain[0], plain[1] >> 6, plain.len()), (0xff, 0b01, 2));
+
+    // The second coefficient becomes significant in the raw significance
+    // pass, `1`, with a negative sign, `1`; the first is refined by `0`.
+    let row = [16, -1];
+    assert_eq!(raw(&row, predictable), (2, vec![0b1100_1010]));
+    let segments = coded_segments(&row, 2, every_pass);
+    assert_eq!(segments.len(), 13);
+    assert_eq!(segments[10], (1, vec![0b1101_0101]));
+    assert_eq!(segments[11], (1, vec![0b0010_1010]));
+    // A pass that codes nothing leaves its segment empty.
+    assert_eq!(coded_segments(&[21], 1, every_pass)[10], (1, vec![]));
+}
+
 /// Component, resolution and precinct column of each packet.
 fn order(
     image: &GeneralEncodeImage<'_>,
@@ -935,11 +1440,82 @@ fn order(
     let options = GeneralEncodeOptions::default()
         .with_decomposition_levels(levels)
         .with_progression(progression);
-    plan_packets(image, &options, None, whole(image))
+    planned(image, &options)
+}
+
+fn planned(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> Vec<(u16, u8, u64)> {
+    plan_packets(image, options, None, whole(image))
         .unwrap()
         .iter()
         .map(|packet| (packet.component, packet.resolution, packet.precinct.0))
         .collect()
+}
+
+/// Eight columns of two components, with precincts two and four samples wide
+/// at the two resolution levels of component 0, which both start at grid
+/// columns 0 and 4. Component 1 has three resolution levels: the lowest has
+/// two samples in precincts of one, at 0 and 4, and the others one precinct
+/// each. The orders are the loops of B.12.1 run by hand.
+#[test]
+fn progressions_interleave_components_of_unlike_levels() {
+    let precincts = |widths: &[u8]| {
+        let mut exponents = MAXIMUM_PRECINCTS;
+        for (exponents, width) in exponents.iter_mut().zip(widths) {
+            exponents.0 = *width;
+        }
+        exponents
+    };
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(1)
+        .with_precinct_exponents(precincts(&[1, 2]));
+    let deeper = options
+        .coding()
+        .with_decomposition_levels(2)
+        .with_precinct_exponents(precincts(&[0, 2, 3]));
+    let samples = [0; 8];
+    let components = [grey(&samples, 8), grey(&samples, 8).with_coding(&deeper)];
+    let image = GeneralEncodeImage::new(8, 1, &components);
+    #[rustfmt::skip]
+    let expected = [
+        (ProgressionOrder::Lrcp, [
+            (0, 0, 0), (0, 0, 1), (1, 0, 0), (1, 0, 1),
+            (0, 1, 0), (0, 1, 1), (1, 1, 0),
+            (1, 2, 0),
+        ]),
+        (ProgressionOrder::Rpcl, [
+            (0, 0, 0), (1, 0, 0), (0, 0, 1), (1, 0, 1),
+            (0, 1, 0), (1, 1, 0), (0, 1, 1),
+            (1, 2, 0),
+        ]),
+        (ProgressionOrder::Pcrl, [
+            (0, 0, 0), (0, 1, 0), (1, 0, 0), (1, 1, 0), (1, 2, 0),
+            (0, 0, 1), (0, 1, 1), (1, 0, 1),
+        ]),
+        (ProgressionOrder::Cprl, [
+            (0, 0, 0), (0, 1, 0), (0, 0, 1), (0, 1, 1),
+            (1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 0, 1),
+        ]),
+    ];
+    for (progression, expected) in expected {
+        let options = options.with_progression(progression);
+        assert_eq!(planned(&image, &options), expected, "{progression:?}");
+    }
+
+    // Volumes must reach the most levels of any component.
+    let ends = |end| {
+        let volumes = [GeneralEncodeVolume::new(ProgressionOrder::Lrcp).with_resolutions(0, end)];
+        let markers = GeneralEncodeMarkers::default().with_progression_volumes(&volumes);
+        encode_with_markers(&image, &options, &markers).map(|_| ())
+    };
+    assert_eq!(ends(3), Ok(()));
+    assert!(matches!(
+        ends(2),
+        Err(GeneralEncodeError::InvalidParameter {
+            parameter: "volumes",
+            component: Some(1),
+            ..
+        })
+    ));
 }
 
 /// Two components of 65537 and 32769 columns at one level. Component 0 has
