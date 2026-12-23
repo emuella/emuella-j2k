@@ -198,7 +198,10 @@ Rust facade.
 What remains unproved is agreement with an independent implementation. The
 optional codestreams `mct1.j2k`, `mct2.j2k` and `mct3o.j2k` have references
 without error bounds, so the distance from them is only
-[measured](testing.md#annex-h-measurements).
+[measured](testing.md#annex-h-measurements). Every component of `mct3o` is within
+1 of its reference, and so is every component of `mct1` and `mct2` once their
+references are put in the order that the samples show, which is not the order of
+the numbers in their names.
 
 ## References
 

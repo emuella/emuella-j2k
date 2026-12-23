@@ -205,6 +205,33 @@ decode or comparison fails the run. An error measured this way must not become
 a limit: a limit needs a derivation of its own, fixed before any result is
 consulted.
 
+At codec revision `b20ad25` (pull request #285) and catalogue revision `86f6c98` the runner measured
+the component-transform cases as follows. No result is a pass.
+
+| Case | Components | Peak absolute error | Mean-squared error |
+|---|---|---|---|
+| `mct1` | 60 | 1 for component 0; 111 to 255 for the others | 0.468 for component 0; 62.7 to 9,976 for the others |
+| `mct2` | 180 | 1 for components 0 to 2; 107 to 255 for the others | 0.412 to 0.460 for components 0 to 2; 37.2 to 11,212 for the others |
+| `mct3o` | 3 | 1 | 0.066 to 0.158 |
+
+The large errors come from the pairing. The catalogue pairs component `i` with
+the reference that has `i` in its name, but the numbers of the `mct1` and `mct2`
+references are not component numbers. Measured against every reference, each
+component of `mct1` is closest to a different one, with a mean-squared error below
+0.49, and those are the references in the order of their file names: 0, 10 to 19, 1, 20 to 29, 2, and so on. In `mct2` the
+same order holds for the 60 groups of three consecutive components. With the
+references given to `measure-pgx` in that order, every component has a peak error
+of 1:
+
+| Case | Mean-squared error in file-name order |
+|---|---|
+| `mct1` | 0.456 to 0.483 |
+| `mct2` | 0.409 to 0.484 |
+
+This order was inferred from the samples of `mct1` and then tried on `mct2`;
+Annex H does not state it. The correction belongs to the catalogue, so the
+runner keeps the pairing that the catalogue declares.
+
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must
 be pre-provisioned. Missing restricted data is never fetched as a side effect
