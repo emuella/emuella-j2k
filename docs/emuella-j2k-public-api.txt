@@ -630,6 +630,10 @@ impl<'a> pub const fn emuella_j2k::GeneralEncodeImage<'a>::with_origin(self, x: 
 emuella_j2k::GeneralEncodeLayers::One
 emuella_j2k::GeneralEncodeLayers::Passes
 pub emuella_j2k::GeneralEncodeLayers::Passes::0: &'a [u8]
+emuella_j2k::GeneralEncodeLayers::Bytes
+pub emuella_j2k::GeneralEncodeLayers::Bytes::0: &'a [u64]
+emuella_j2k::GeneralEncodeLayers::MillibitsPerSample
+pub emuella_j2k::GeneralEncodeLayers::MillibitsPerSample::0: &'a [u32]
 impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodeLayers<'a>
 impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodeLayers<'a>
 impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodeLayers<'a>

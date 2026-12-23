@@ -387,3 +387,96 @@ fn the_most_layers_decode() {
         }
     }
 }
+
+/// Layers of target sizes in every style, progression and place of headers:
+/// each prefix decodes, with no more error than the one before it, and the
+/// codestream comes close to the last target without exceeding it.
+#[test]
+fn layers_of_a_target_size_lower_the_error() {
+    const SIDE: usize = 64;
+    let planes = [1, 2, 3].map(|seed| samples(SIDE, SIDE, 1500, seed));
+    let step = GeneralEncodeStep::new(13, 0).unwrap();
+    let headers = [
+        GeneralEncodePacketHeaders::BitStream,
+        GeneralEncodePacketHeaders::MainHeader,
+        GeneralEncodePacketHeaders::TilePartHeaders,
+    ];
+    let targets = [2500, 4000, 7000, 12_000];
+    for chosen in 0..64_u8 {
+        for (index, progression) in PROGRESSIONS.into_iter().enumerate() {
+            let turn = usize::from(chosen) + 3 * index;
+            let components = planes.each_ref().map(|samples| {
+                let component = GeneralEncodeComponent::new(12, false, samples, 2 * SIDE);
+                if turn & 1 != 0 {
+                    component.with_quantization(GeneralEncodeQuantization::ScalarDerived(step))
+                } else {
+                    component
+                }
+            });
+            let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &components);
+            let mut options = GeneralEncodeOptions::default()
+                .with_decomposition_levels(3)
+                .with_code_block_exponents(4, 3)
+                .with_progression(progression)
+                .with_component_transform(turn & 2 != 0)
+                .with_code_block_style(styles(chosen));
+            if turn & 4 != 0 {
+                options = options.with_tile_size(35, 70);
+            }
+            let markers = GeneralEncodeMarkers::default()
+                .with_packet_headers(headers[turn % 3])
+                .with_packet_lengths(turn & 8 != 0)
+                .with_quality_layers(GeneralEncodeLayers::Bytes(&targets));
+            let codestream = encode_with_markers(&image, &options, &markers).unwrap();
+            assert!((11_960..=12_000).contains(&codestream.len()), "{turn}");
+            let errors = [1, 2, 3, 4].map(|layers| -> u64 {
+                let decoded = prefix(&codestream, layers).concat();
+                let samples = planes.concat();
+                decoded
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(samples.as_chunks::<2>().0)
+                    .map(|(one, other)| {
+                        u64::from(u16::from_le_bytes(*one).abs_diff(u16::from_le_bytes(*other)))
+                    })
+                    .map(|error| error * error)
+                    .sum()
+            });
+            assert!(
+                errors.is_sorted_by(|one, next| one > next),
+                "{turn} {errors:?}"
+            );
+        }
+    }
+}
+
+/// The passes chosen for a size leave less than half the error of as many bytes
+/// of passes that every code-block has alike.
+#[test]
+fn a_target_size_is_better_spent_than_on_equal_passes() {
+    const SIDE: usize = 128;
+    let samples = samples(SIDE, SIDE, 200, 5);
+    let component = [GeneralEncodeComponent::new(10, false, &samples, 2 * SIDE)];
+    let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &component);
+    let options = GeneralEncodeOptions::default().with_code_block_exponents(4, 4);
+    let encoded = |layers: GeneralEncodeLayers<'_>| {
+        let markers = GeneralEncodeMarkers::default().with_quality_layers(layers);
+        let codestream = encode_with_markers(&image, &options, &markers).unwrap();
+        let error: u64 = prefix(&codestream, 1)[0]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(samples.as_chunks::<2>().0)
+            .map(|(one, other)| u16::from_le_bytes(*one).abs_diff(u16::from_le_bytes(*other)))
+            .map(|error| u64::from(error).pow(2))
+            .sum();
+        (codestream.len() as u64, error)
+    };
+    for passes in [4, 7, 9, 12, 15, 18] {
+        let (size, alike) = encoded(GeneralEncodeLayers::Passes(&[passes][..]));
+        let (own, chosen) = encoded(GeneralEncodeLayers::Bytes(&[size][..]));
+        assert!(own <= size && size - own < 30, "{passes}: {own} {size}");
+        assert!(2 * chosen < alike, "{passes}: {chosen} {alike}");
+    }
+}

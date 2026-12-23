@@ -215,9 +215,10 @@ fn scheduled(
         .tiles()
         .nth(tile)
         .unwrap();
-    let mut schedules = Schedules::new(markers, &image, options, 1).unwrap();
+    let execution = Execution::unlimited();
+    let mut schedules = Schedules::new(markers, &image, options, 1, &execution).unwrap();
     let schedule = schedules.tile(tile as u16).unwrap();
-    plan_packets(&image, options, &Layers::One, schedule, rect)
+    plan_packets(&image, options, &Layers::One, schedule, rect, &execution)
         .unwrap()
         .iter()
         .map(|packet| (packet.component, packet.resolution, packet.precinct.0))
@@ -317,7 +318,8 @@ fn schedules_take_the_first_volume_that_covers() {
                     .with_end_layer(1 + random(8) as u16)
             })
             .collect();
-        let schedule = Schedule::new(&volumes, COMPONENTS, 5, layers).unwrap();
+        let schedule =
+            Schedule::new(&volumes, COMPONENTS, 5, layers, &Execution::unlimited()).unwrap();
         for resolution in 0..5 {
             for component in 0..COMPONENTS as u16 {
                 let covering = |layer| {

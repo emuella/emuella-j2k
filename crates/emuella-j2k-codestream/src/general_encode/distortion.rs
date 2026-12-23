@@ -3,7 +3,7 @@
 //!
 //! `code_block_pass_squared_errors` of the Tier-1 crate gives the error of a
 //! code-block after each coding pass, in squared steps of its sub-band. Its
-//! product with [`band_weight`] and [`component_weight`] is that error in
+//! product with [`Energies::band_weight`] and [`component_weight`] is that error in
 //! squared units of the samples, which adds up over code-blocks as far as
 //! their errors do not correlate (J.13.3, PDF page 213).
 //!
@@ -14,8 +14,8 @@ use emuella_j2k_transform::{
     TransformBand, inverse_irreversible_9_7_f64_line, inverse_irreversible_color_transform_f64,
 };
 
-use super::Result;
 use super::geometry::Orientation;
+use super::{MAX_DECOMPOSITION_LEVELS, Result};
 
 /// Samples in a line that holds a whole synthesis filter of either transform.
 const LINE: usize = 16;
@@ -54,21 +54,42 @@ impl Synthesis {
         }
         Ok(Self { low, high })
     }
+}
 
-    /// The squared length of the waveform that a unit coefficient gives along
-    /// one axis, `depth` levels below the samples.
-    fn energy(&self, depth: u8, high: bool) -> f64 {
-        let Some(finer) = depth.checked_sub(1) else {
-            return 1.0;
-        };
+/// The squared length of the waveform that a unit coefficient gives along one
+/// axis, by how many levels it is below the samples, then low-pass and
+/// high-pass.
+pub(super) struct Energies {
+    levels: u8,
+    by_depth: [[f64; 2]; MAX_DECOMPOSITION_LEVELS as usize + 1],
+}
+
+impl Energies {
+    /// Those of a tile-component of `levels` decompositions.
+    pub(super) fn new(reversible: bool, levels: u8) -> Result<Self> {
+        let synthesis = Synthesis::new(reversible)?;
+        // A coefficient of no level is a sample.
+        let mut by_depth = [[1.0; 2]; MAX_DECOMPOSITION_LEVELS as usize + 1];
         // The inner product of two low-pass waveforms, by how many
         // coefficients they start apart: first those of the samples alone.
         let mut products = [0.0; REACH + 1];
         products[0] = 1.0;
-        for _ in 0..finer {
-            products = core::array::from_fn(|apart| overlap(&self.low, &products, 2 * apart));
+        for energies in by_depth.iter_mut().skip(1).take(levels.into()) {
+            *energies =
+                [&synthesis.low, &synthesis.high].map(|filter| overlap(filter, &products, 0));
+            products = core::array::from_fn(|apart| overlap(&synthesis.low, &products, 2 * apart));
         }
-        overlap(if high { &self.high } else { &self.low }, &products, 0)
+        Ok(Self { levels, by_depth })
+    }
+
+    /// The squared error that one step in one coefficient of a sub-band gives
+    /// in its tile-component, away from the edges. `step` is the sub-band's
+    /// step size, one under the reversible transform.
+    pub(super) fn band_weight(&self, resolution: u8, orientation: Orientation, step: f64) -> f64 {
+        let depth = usize::from(self.levels - resolution.saturating_sub(1));
+        let (high_x, high_y) = orientation.high();
+        let energy = |high| self.by_depth[depth][usize::from(high)];
+        energy(high_x) * energy(high_y) * step * step
     }
 }
 
@@ -84,22 +105,6 @@ fn overlap(filter: &[f64; LINE], products: &[f64; REACH + 1], apart: usize) -> f
         }
     }
     sum
-}
-
-/// The squared error that one step in one coefficient of a sub-band gives in
-/// its tile-component of `levels` decompositions, away from the edges. `step`
-/// is the sub-band's step size, one under the reversible transform.
-pub(super) fn band_weight(
-    reversible: bool,
-    levels: u8,
-    resolution: u8,
-    orientation: Orientation,
-    step: f64,
-) -> Result<f64> {
-    let synthesis = Synthesis::new(reversible)?;
-    let depth = levels - resolution.saturating_sub(1);
-    let (high_x, high_y) = orientation.high();
-    Ok(synthesis.energy(depth, high_x) * synthesis.energy(depth, high_y) * step * step)
 }
 
 /// The squared error that a unit error in transformed component `index` gives
@@ -196,8 +201,11 @@ mod tests {
                         &[Orientation::Hl, Orientation::Lh, Orientation::Hh]
                     };
                     for &orientation in bands {
-                        let weight =
-                            band_weight(reversible, levels, resolution, orientation, 1.0).unwrap();
+                        let weight = Energies::new(reversible, levels).unwrap().band_weight(
+                            resolution,
+                            orientation,
+                            1.0,
+                        );
                         assert_near(
                             weight,
                             synthesised(reversible, levels, resolution, orientation),
@@ -210,11 +218,13 @@ mod tests {
 
     #[test]
     fn a_weight_grows_with_the_square_of_the_step() {
-        let weight = |step| band_weight(false, 5, 2, Orientation::Hl, step).unwrap();
+        let energies = Energies::new(false, 5).unwrap();
+        let weight = |step| energies.band_weight(2, Orientation::Hl, step);
         assert_near(weight(0.5), weight(1.0) / 4.0);
         // The most levels there are.
         for reversible in [true, false] {
-            let coarsest = band_weight(reversible, 32, 0, Orientation::Ll, 1.0).unwrap();
+            let energies = Energies::new(reversible, 32).unwrap();
+            let coarsest = energies.band_weight(0, Orientation::Ll, 1.0);
             assert!(coarsest.is_finite() && coarsest > 1e18, "{coarsest}");
         }
     }

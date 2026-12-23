@@ -94,7 +94,8 @@ struct Described {
 // samples, repeated. An encode may refuse a choice, but not for its limits.
 // What it writes must decode, to the samples given where nothing is quantised or
 // left out, and must not depend on the threads. The first quality layers of it
-// must decode as one layer of their coding passes does.
+// must decode as one layer of their coding passes does, and those of a target
+// size must keep it.
 fuzz_target!(|data: &[u8]| {
     let mut choices = Choices(data);
     let size = [1, 1].map(|least| least + u32::from(choices.below(48)));
@@ -140,8 +141,15 @@ fuzz_target!(|data: &[u8]| {
     if !layers.is_empty() && choices.below(8) != 0 {
         options.block_coder = GeneralEncodeBlockCoder::Classic;
     }
+    // Or as many of target sizes, any of which may be too small.
+    let mut targets = [(); 5].map(|()| u64::from(choices.byte()) << choices.below(12));
+    targets.sort_unstable();
+    let targets = &targets[..layers.len()];
+    let sized = choices.flag() && !layers.is_empty();
     let markers = GeneralEncodeMarkers::default()
-        .with_quality_layers(if layers.is_empty() {
+        .with_quality_layers(if sized {
+            GeneralEncodeLayers::Bytes(targets)
+        } else if layers.is_empty() {
             GeneralEncodeLayers::One
         } else {
             GeneralEncodeLayers::Passes(layers)
@@ -272,6 +280,10 @@ fuzz_target!(|data: &[u8]| {
             GeneralEncodeError::InvalidParameter { .. }
             | GeneralEncodeError::MagnitudeOverflow { .. },
         ) => return,
+        Err(GeneralEncodeError::LayerTargetTooSmall { needed, target, .. }) => {
+            assert!(sized && needed > target);
+            return;
+        }
         Err(GeneralEncodeError::LimitExceeded { resource, .. })
             if !matches!(resource, "working bytes" | "output bytes") =>
         {
@@ -284,10 +296,18 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(decoded.components.len(), native.len());
     for (index, (component, (_, plane))) in decoded.components.iter().zip(&native).enumerate() {
         assert_eq!(component.samples.len(), plane.len(), "component {index}");
-        let whole = layers.last().is_none_or(|&passes| passes == u8::MAX);
+        let whole = !sized && layers.last().is_none_or(|&passes| passes == u8::MAX);
         if whole && described[index].step.is_none() {
             assert!(component.samples == *plane, "component {index} differs");
         }
+    }
+    if sized {
+        assert!(targets.last() >= Some(&(codestream.len() as u64)));
+        for count in 1..targets.len() as u16 {
+            let first = decode_general_part1(&codestream, None, Some(count));
+            first.expect("the first layers decode");
+        }
+        return;
     }
     for (count, passes) in (1..).zip(layers) {
         let passes = [*passes];
