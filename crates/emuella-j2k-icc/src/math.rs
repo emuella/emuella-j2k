@@ -1,11 +1,13 @@
 //! Elementary functions built from basic IEEE 754 operations, so that results
 //! do not depend on a platform's mathematics library.
 //!
-//! `power`, `logarithm` and `exponential` are the functions of
-//! `emuella-j2k-core`'s `restricted_icc` module, unchanged.
+//! The module is public so that `emuella-j2k-core` renders restricted profiles
+//! with the same functions. It is hidden from the documentation because it is
+//! not part of this package's interface.
 
 /// `value` clipped to 0 to 1, with NaN taken as 0.
-pub(crate) fn clip_unit(value: f64) -> f64 {
+#[must_use]
+pub fn clip_unit(value: f64) -> f64 {
     // Also maps NaN to zero.
     if value >= 1.0 {
         1.0
@@ -21,13 +23,26 @@ pub(crate) fn clip_unit(value: f64) -> f64 {
 /// `std`, so rendered samples do not depend on a platform's mathematics
 /// library; its relative error is a few units in the last place, far below
 /// the resolution of any output precision.
-pub(crate) fn power(x: f64, y: f64) -> f64 {
+#[must_use]
+pub fn power(x: f64, y: f64) -> f64 {
     if y == 0.0 || x == 1.0 {
         1.0
     } else if x > 0.0 {
         exponential(y * logarithm(x))
     } else {
         0.0
+    }
+}
+
+/// ISO/IEC 15444-1:2024 Equation J-8, the sRGB encoding of a linear value,
+/// which is clipped to 0 to 1 first.
+#[must_use]
+pub fn encode_srgb(linear: f64) -> f64 {
+    let linear = clip_unit(linear);
+    if linear <= 0.003_130_8 {
+        12.92 * linear
+    } else {
+        1.055 * power(linear, 1.0 / 2.4) - 0.055
     }
 }
 
@@ -109,5 +124,14 @@ mod tests {
         assert!((logarithm(core::f64::consts::E) - 1.0).abs() < 1e-15);
         // A subnormal argument.
         assert!(((logarithm(5e-324) / -744.440_071_921_381_3) - 1.0).abs() < 1e-14);
+    }
+
+    #[test]
+    fn srgb_encoding_follows_its_two_pieces() {
+        assert_eq!(encode_srgb(-1.0), 0.0);
+        assert_eq!(encode_srgb(0.002), 12.92 * 0.002);
+        assert!((encode_srgb(1.0) - 1.0).abs() < 1e-15);
+        assert!((encode_srgb(0.5) - (1.055 * 0.5_f64.powf(1.0 / 2.4) - 0.055)).abs() < 1e-14);
+        assert_eq!(encode_srgb(2.0), encode_srgb(1.0));
     }
 }

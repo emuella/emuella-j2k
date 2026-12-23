@@ -1,7 +1,7 @@
 //! Conversions from the PCS to the output colour spaces.
 
 use crate::header::D50;
-use crate::math::{clip_unit, power};
+use crate::math::encode_srgb;
 use crate::model::PcsColour;
 
 /// ISO/IEC 15444-1:2024 Equation J-7: linear sRGB from D50 PCS XYZ, by row.
@@ -47,14 +47,7 @@ impl PcsColour {
     /// [`to_linear_srgb`]: Self::to_linear_srgb
     #[must_use]
     pub fn to_srgb(self) -> [f64; 3] {
-        self.to_linear_srgb().map(|component| {
-            let linear = clip_unit(component);
-            if linear <= 0.003_130_8 {
-                12.92 * linear
-            } else {
-                1.055 * power(linear, 1.0 / 2.4) - 0.055
-            }
-        })
+        self.to_linear_srgb().map(encode_srgb)
     }
 }
 

@@ -12,12 +12,16 @@ retrieval revision `f5cfea6325d627acd80467b4193ebdde46bf055c`. The conversion
 from the PCS to sRGB is that of ISO/IEC 15444-1:2024 J.8.3 instead. The package
 is implemented from those texts and self-checked: its tests use hand-built
 elements and values worked from the text, and no independent implementation has
-checked it. Clause and page references below are to ICC.1:2010, by PDF page,
-unless they name the other.
+checked it. Two points are read from ICC.1:2022 (profile version 4.4) instead,
+because it corrects them: parametric function type 4, and negative values in a
+matrix column. Nothing else is read from that edition. Clause and page
+references below are to ICC.1:2010, by PDF page, unless they name another text.
 
 It converts one colour at a time, to these three outputs only. It does not
 convert to another profile's device values, write profiles or apply black-point
-compensation. The codec does not use it yet.
+compensation. The codec uses it to
+[present images with ICC profiles](../../docs/jp2-presentation.md#any-icc-profile),
+within the limits stated there.
 
 ## Use
 
@@ -53,9 +57,9 @@ values of 0 to 1, which a `Transform` decodes.
   components below 0, and linear sRGB above 1, for colours outside the gamut.
 - **Own arithmetic.** Curves use addition, multiplication, division and this
   package's power function, all on IEEE 754 doubles. Results do not depend on a
-  platform's mathematics library. `src/math.rs` holds the functions of
-  `emuella-j2k-core`'s private `restricted_icc` module, unchanged; core's copy
-  goes when core uses this package.
+  platform's mathematics library. `emuella-j2k-core` renders restricted
+  profiles with the same functions, so `src/math.rs` is public but hidden from
+  the documentation. It is not part of this package's interface.
 - **Multilinear interpolation.** The text gives no method for points between a
   grid's points. It requires only that the data of a dimension with two grid
   points suit linear interpolation (pages 67, 70 and 72). This reader
@@ -88,7 +92,8 @@ values of 0 to 1, which a `Transform` decodes.
 A tag that this order chooses and that is not valid refuses the transform; the
 next one is not tried. The order starts with the floating-point tags `D2B0` to
 `D2B3`, which 8.10.2 lets a reader pass over when it does not support them. A
-profile whose only transforms are such tags is refused by name.
+profile that has such a tag and no other transform for the intent is refused by
+name.
 
 | Step | Conversion |
 | --- | --- |
@@ -132,7 +137,7 @@ Three points of the text needed a choice:
 | Header (7.2, pages 35 to 40) | Size, version, class, data colour space, PCS, file signature, rendering intent, PCS illuminant and reserved bytes. The other fields are not read, and the profile ID is not verified. |
 | Tag table (7.3, pages 40 to 41) | Entries in any order. Tags may share an element, which 8.2 (page 42) allows between rendering intents and no clause forbids elsewhere. |
 | `curveType` (10.5, pages 63 to 64) | No entries: identity. One: a `u8Fixed8Number` exponent. Two or more: entries spaced uniformly over 0 to 1 with linear interpolation. |
-| `parametricCurveType` (10.16, pages 85 to 86) | Function types 0 to 3. |
+| `parametricCurveType` (10.16, pages 85 to 86) | Function types 0 to 3, and type 4 as ICC.1:2022 Table 68 states it (10.18, PDF page 85). |
 | `XYZType` (10.29, page 94) | The one `XYZNumber` of a matrix column or of the media white point (9.2.34, pages 56 to 57). |
 | `lut16Type` (10.8, pages 65 to 68) and `lut8Type` (10.9, pages 68 to 70) | Input tables, a multidimensional table (CLUT) with the same number of grid points in each dimension, and output tables, for 1 to 15 inputs and three outputs. |
 | `lutAToBType` (10.10, pages 70 to 73) | The four permitted combinations of "A" curves, CLUT, "M" curves, matrix and "B" curves, for 1 to 15 inputs and three outputs. Grid sizes may differ between dimensions, CLUT values have one or two bytes, and parts may share data. |
@@ -150,6 +155,16 @@ leaves nothing for values below. This reader applies the power piece at and
 above the threshold, which is `-b/a` for types 1 and 2 and `d` for type 3, and
 the other piece below it.
 
+The same table lists seven parameters for function type 4, `g` to `f`, but its
+printed function uses six and leaves out `e`. ICC.1:2022 states the function in
+full and says that its table replaces the earlier one. This reader follows it
+for type 4: `(aX + b)^g + e` at and above `d`, and `cX + f` below.
+
+Clause 10.29 requires the values of an `XYZType` to be non-negative. ICC.1:2022
+says that PCSXYZ values can be negative (foreword, PDF page 4) and drops the
+rule (10.31, PDF page 93). This reader accepts negative values in a matrix
+column, and still refuses them in the media white point.
+
 Page 69 gives 255 as the number of entries that spaces the input and output
 tables of a `lut8Type`, while Table 41 and page 70 give them 256 entries. This
 reader spaces 256 entries by 1/255, so that the first is at 0 and the last at 1
@@ -163,13 +178,11 @@ as page 69 also requires.
 - DeviceLink, Abstract and NamedColor profiles. Images cannot embed the first
   two (8.6 and 8.8, pages 45 to 46), and a NamedColor profile has no model of
   device values;
-- parametric function type 4. Table 65 lists seven parameters for it, `g` to
-  `f`, but its printed function uses six and leaves out `e`, so the text does
-  not state how to evaluate it;
+- a parametric function type other than 0 to 4;
 - a lookup table without exactly three outputs, which no transform from device
   values to the PCS has;
-- the transform of a profile that has only the floating-point tags `D2B0` to
-  `D2B3`;
+- a rendering intent for which the profile has no transform, when it has any of
+  the floating-point tags `D2B0` to `D2B3`;
 - a `lut8Type` in a profile with PCSXYZ, which has no 8-bit encoding (page 69);
 - the matrix model of a profile that is not an input or display profile with
   three-component data and PCSXYZ (8.3.3, 8.4.3 and F.3);
@@ -203,8 +216,8 @@ as page 69 also requires.
   values of neither one nor two bytes;
 - a lookup table in a profile whose data colour space has another number of
   channels;
-- a matrix column or media white point with a negative value (10.29), and a
-  display profile's media white point that is not the PCS illuminant.
+- a media white point with a negative value (10.29), and a display profile's
+  media white point that is not the PCS illuminant.
 
 `Error::MissingTag` names a tag the transform or model needs: `A2B0` where the
 class offers nothing else, a curve or matrix column, or `wtpt` for the
