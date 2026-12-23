@@ -5,6 +5,7 @@ use super::super::layer::tests::{
     Stream, boxed, colours, invalid_by, plane, samples, space, start, unsupported_by,
 };
 use super::*;
+use crate::part2_decode_tests as part2;
 use alloc::vec;
 
 mod threads;
@@ -503,6 +504,41 @@ fn the_picture_is_within_the_limit_before_it_is_made() {
     );
 }
 
+/// A layer with many colour specifications, none of which its many channels
+/// fit. What is said of the channels is looked at once and not for each.
+#[test]
+fn channels_and_colour_specifications_are_counted_apart() {
+    const MANY: usize = 1 << 10;
+    let (stream, _) = grey((1, 1), &[0]);
+    let palette = boxed(b"pclr", &[0, 1, 1, 7, 9]);
+    let mapping = boxed(b"cmap", &[0, 0, 1, 0].repeat(MANY));
+    let codestream = [&stream.image[..], &palette, &mapping].concat();
+    // Of the methods that are rendered, a layer can have only this one often.
+    let profile = part2::icc_profile();
+    let specification = boxed(b"colr", &[&[3, 0, 1][..], &profile].concat());
+    let set = inst(OFFSET | TIMING, &[&[0, 0, PERSIST, 0]]);
+    let file = [
+        start(1, &[1, 2, 9]),
+        boxed(b"jp2h", &[&stream.image[..], &space(17)].concat()),
+        boxed(b"jpch", &codestream),
+        boxed(b"jplh", &colours(&vec![specification; MANY])),
+        boxed(b"comp", &[copt((1, 1), 0), set].concat()),
+        boxed(b"jp2c", &stream.bytes),
+    ]
+    .concat();
+    let options = DecodeOptions {
+        any_icc_profile: Some(IccRenderingIntent::MediaRelativeColorimetric),
+        ..DecodeOptions::default()
+    };
+    let least = (stream.bytes.len() + MANY * (profile.len() + 2)) as u64;
+    let limits = JpxFrameLimits::default().with_max_frame_samples(least);
+    let why = "a colour that the layer's colourspace does not have";
+    unsupported_by(play_with(&file, 1, &options, &limits), why);
+    let limits = limits.with_max_frame_samples(least - 1);
+    let few = play_with(&file, 1, &options, &limits);
+    limited(few, "max_frame_samples", least);
+}
+
 /// Instructions that repeat without end, and use the same layer each time.
 #[test]
 fn a_picture_that_never_comes_is_given_up() {
@@ -522,11 +558,11 @@ fn a_picture_that_never_comes_is_given_up() {
             10,
         );
     }
-    // The bytes of the codestream and the channel of one colour specification,
+    // The bytes of the codestream, a channel and a colour specification,
     // two samples of the layer in each of the codestream and what it renders,
     // and eight of the picture each time.
     let file = endless(PERSIST);
-    let first = layers()[0].0.bytes.len() as u64 + 1 + 2 + 2 + 8;
+    let first = layers()[0].0.bytes.len() as u64 + 2 + 2 + 2 + 8;
     let few = default.with_max_frame_samples(first + 8 * 5 - 1);
     limited(
         play_with(&file, 1, &options, &few),

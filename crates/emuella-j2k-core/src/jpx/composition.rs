@@ -32,7 +32,7 @@ pub struct JpxFrameLimits {
     /// The most samples that are worked on for one picture: for each layer that
     /// is decoded for it, those of its codestreams' components and of its
     /// channels, with a sample for each byte of its codestreams and ICC
-    /// profiles and for each of its channels in each of its colour
+    /// profiles, for each of its channels and for each of its colour
     /// specifications; for each instruction, those that it draws; and for each
     /// picture that is left out before it, those of a picture. Defaults to 2^30.
     pub max_frame_samples: u64,
@@ -262,10 +262,7 @@ pub fn compose_jpx_thread<'f, 'a>(
         primary: shared.then(|| transparent(samples)).transpose()?,
         drawn: false,
         restore: false,
-        place: Place::default(),
-        executed: 0,
-        next_layer: 0,
-        reuses: BTreeMap::new(),
+        walk: Walk::default(),
         held: BTreeMap::new(),
         held_samples: 0,
         ended: false,
@@ -301,13 +298,9 @@ impl Layers {
     }
 }
 
-/// The Composition box, and the groups that make `thread`.
-fn stages<'f, 'a>(
-    file: &'f JpxFile<'a>,
-    composition: &'f JpxComposition<'a>,
-    thread: usize,
-) -> Vec<Stage<'f, 'a>> {
-    let mut stages = Vec::from([Stage {
+/// The instructions and layers of the Composition box.
+fn primary_stage<'f, 'a>(file: &JpxFile<'a>, composition: &'f JpxComposition<'a>) -> Stage<'f, 'a> {
+    Stage {
         sets: &composition.instruction_sets,
         layers: Layers {
             first: 0,
@@ -318,23 +311,71 @@ fn stages<'f, 'a>(
         start: 0,
         end: None,
         frames: None,
-    }]);
+    }
+}
+
+/// Those of `group` of `extension`, when it has any.
+fn extension_stage<'f, 'a>(
+    extension: &JpxLayerExtension<'a>,
+    group: &'f JpxCompositingGroup<'a>,
+) -> Option<Stage<'f, 'a>> {
+    Some(Stage {
+        sets: &group.instruction_sets,
+        layers: Layers {
+            first: extension.first_layer + group.layer_headers.start,
+            count: group.layer_headers.len(),
+            stride: extension.layer_headers.len(),
+            repetitions: extension.repetitions,
+        },
+        start: extension.start?.into(),
+        end: None,
+        frames: extension.frames,
+    })
+}
+
+/// Give `visit` each instruction of `file` that draws, with the layer that it
+/// draws: those of the Composition box, and of each group of each extension,
+/// each in the order in which they are executed. False when there are more than
+/// `maximum` instructions.
+pub(super) fn drawings(
+    file: &JpxFile<'_>,
+    maximum: u64,
+    visit: &mut dyn FnMut(&JpxInstruction, usize),
+) -> Result<bool> {
+    let Some(composition) = &file.composition else {
+        return Ok(true);
+    };
+    let extensions = file.extensions.iter().flat_map(|extension| {
+        let groups = extension.groups.iter();
+        groups.filter_map(move |group| extension_stage(extension, group))
+    });
+    let mut count = 0_u64;
+    for stage in core::iter::once(primary_stage(file, composition)).chain(extensions) {
+        let mut walk = Walk::default();
+        while let Some(step) = walk.next(&stage, &mut || Ok(()))? {
+            count += 1;
+            if count > maximum {
+                return Ok(false);
+            }
+            if step.instruction.persist || step.instruction.life != Some(0) {
+                visit(&step.instruction, step.layer);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The Composition box, and the groups that make `thread`.
+fn stages<'f, 'a>(
+    file: &'f JpxFile<'a>,
+    composition: &'f JpxComposition<'a>,
+    thread: usize,
+) -> Vec<Stage<'f, 'a>> {
+    let mut stages = Vec::from([primary_stage(file, composition)]);
     if thread != 0 {
         stages.extend(file.extensions.iter().filter_map(|extension| {
             let group = thread.min(extension.threads).checked_sub(1)?;
-            let group = extension.groups.get(group)?;
-            Some(Stage {
-                sets: &group.instruction_sets,
-                layers: Layers {
-                    first: extension.first_layer + group.layer_headers.start,
-                    count: group.layer_headers.len(),
-                    stride: extension.layer_headers.len(),
-                    repetitions: extension.repetitions,
-                },
-                start: extension.start?.into(),
-                end: None,
-                frames: extension.frames,
-            })
+            extension_stage(extension, extension.groups.get(group)?)
         }));
     }
     let mut end = None;
@@ -429,14 +470,7 @@ pub struct JpxFrames<'f, 'a> {
     drawn: bool,
     /// Whether the last picture is not part of the background of the next.
     restore: bool,
-    place: Place,
-    /// Instructions of the stage so far.
-    executed: u64,
-    /// The first layer of the stage that no instruction has had.
-    next_layer: usize,
-    /// The layer that an instruction is to use again, by the number of the
-    /// instruction.
-    reuses: BTreeMap<u64, usize>,
+    walk: Walk,
     /// Layers that have been decoded and are to be used again.
     held: BTreeMap<usize, Image>,
     held_samples: u64,
@@ -447,7 +481,7 @@ impl core::fmt::Debug for JpxFrames<'_, '_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("JpxFrames")
             .field("composition", self.composition)
-            .field("executed", &self.executed)
+            .field("executed", &self.walk.executed)
             .field("ended", &self.ended)
             .finish_non_exhaustive()
     }
@@ -487,6 +521,66 @@ impl Place {
                 self.set += 1;
             }
         }
+    }
+}
+
+/// An instruction to execute.
+struct Step {
+    instruction: JpxInstruction,
+    /// Of its set.
+    tick: u32,
+    /// The layer that it is of.
+    layer: usize,
+}
+
+/// The instructions of a stage in turn, each with its layer.
+#[derive(Default)]
+struct Walk {
+    place: Place,
+    /// Instructions of the stage so far.
+    executed: u64,
+    /// The first layer of the stage that no instruction has had.
+    next_layer: usize,
+    /// The layer that an instruction is to use again, by the number of the
+    /// instruction.
+    reuses: BTreeMap<u64, usize>,
+}
+
+impl Walk {
+    /// The next instruction of `stage`, up to the end of the instructions or of
+    /// the layers. `charge` is told of each, and can refuse it.
+    fn next(
+        &mut self,
+        stage: &Stage<'_, '_>,
+        charge: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Option<Step>> {
+        let Some((instruction, tick)) = self.place.next(stage.sets) else {
+            return Ok(None);
+        };
+        charge()?;
+        let number = self.executed;
+        self.executed += 1;
+        let Some(layer) = self.reuses.remove(&number).or_else(|| {
+            let layer = self.next_layer;
+            self.next_layer += 1;
+            stage.layers.get(layer)
+        }) else {
+            return Ok(None);
+        };
+        if instruction.next_use != 0 {
+            let next = number + u64::from(instruction.next_use);
+            if self.reuses.insert(next, layer).is_some() {
+                return Err(unsupported(
+                    UnsupportedFeature::ContainerBox,
+                    "two compositing layers are to be used again by one instruction",
+                ));
+            }
+        }
+        Ok(Some(Step {
+            instruction,
+            tick,
+            layer,
+        }))
     }
 }
 
@@ -599,10 +693,7 @@ impl JpxFrames<'_, '_> {
         self.stage += 1;
         self.finished = false;
         self.made = 0;
-        self.place = Place::default();
-        self.executed = 0;
-        self.next_layer = 0;
-        self.reuses.clear();
+        self.walk = Walk::default();
         self.held.clear();
         self.held_samples = 0;
         true
@@ -624,32 +715,16 @@ impl JpxFrames<'_, '_> {
     /// or the end (M.5.3.2, pages 166 and 167).
     fn execute(&mut self, work: &mut Work) -> Result<Option<Option<u64>>> {
         self.settle();
-        let stage = self.stage;
-        while let Some((instruction, tick)) = self.place.next(self.stages[stage].sets) {
+        let maximum = self.limits.max_frame_instructions;
+        while let Some(step) = self.walk.next(&self.stages[self.stage], &mut || {
             work.instructions += 1;
-            within(
-                "max_frame_instructions",
-                work.instructions,
-                self.limits.max_frame_instructions,
-            )?;
-            let number = self.executed;
-            self.executed += 1;
-            let Some(layer) = self.reuses.remove(&number).or_else(|| {
-                let layer = self.next_layer;
-                self.next_layer += 1;
-                self.stages[stage].layers.get(layer)
-            }) else {
-                break;
-            };
-            if instruction.next_use != 0 {
-                let next = number + u64::from(instruction.next_use);
-                if self.reuses.insert(next, layer).is_some() {
-                    return Err(unsupported(
-                        UnsupportedFeature::ContainerBox,
-                        "two compositing layers are to be used again by one instruction",
-                    ));
-                }
-            }
+            within("max_frame_instructions", work.instructions, maximum)
+        })? {
+            let Step {
+                instruction,
+                tick,
+                layer,
+            } = step;
             if instruction.life == Some(0) && !instruction.persist {
                 if instruction.next_use == 0 {
                     let held = self.held.remove(&layer);

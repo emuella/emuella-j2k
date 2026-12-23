@@ -22,11 +22,13 @@ use alloc::vec::Vec;
 use core::fmt;
 
 mod boxes_in_file;
+mod build;
 mod composition;
 mod extensions;
 mod headers;
 #[cfg(test)]
 mod tests;
+pub mod write;
 
 use boxes_in_file::{
     CROSS_REFERENCE, FRAGMENT_LIST, Item, Reader, fragment_list, join, name, placed, within,
@@ -644,7 +646,7 @@ pub struct JpxMetadataBox<'a> {
 }
 
 /// What a metadata box is about when no Number List box says otherwise.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum JpxMetadataPlace {
     /// At the top level of the file: all of it.

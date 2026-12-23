@@ -92,3 +92,17 @@ path = "fuzz_targets/mj2_write_round_trip.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "jpx_read"
+path = "fuzz_targets/jpx_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpx_write_round_trip"
+path = "fuzz_targets/jpx_write_round_trip.rs"
+test = false
+doc = false
+bench = false
