@@ -10751,12 +10751,9 @@ fn direct_part1_tile_region(siz: &codestream::SizMarker, tile: TileSelection) ->
         .checked_mul(siz.tile_height)
         .and_then(|offset| siz.tile_origin_y.checked_add(offset))
         .ok_or_else(sample_size_overflow)?;
-    let nominal_end_x = nominal_x
-        .checked_add(siz.tile_width)
-        .ok_or_else(sample_size_overflow)?;
-    let nominal_end_y = nominal_y
-        .checked_add(siz.tile_height)
-        .ok_or_else(sample_size_overflow)?;
+    // A tile at the image's edge may end past the grid; it is clipped below.
+    let nominal_end_x = nominal_x.saturating_add(siz.tile_width);
+    let nominal_end_y = nominal_y.saturating_add(siz.tile_height);
     let x0 = nominal_x.max(siz.image_origin_x);
     let y0 = nominal_y.max(siz.image_origin_y);
     let x1 = nominal_end_x.min(siz.reference_grid_width);
@@ -11748,7 +11745,12 @@ fn refuse_profile_scoped_partial<T>(
     if !selective_component_profile {
         validate_partial_options(metadata, options)?;
     }
-    partial_output_region(metadata, options)?;
+    if let Some(tile) = options.tile
+        && let Some(codestream_bytes) = primary_codestream_bytes(input, metadata)?
+    {
+        let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
+        direct_part1_tile_region(&parsed.siz, tile)?;
+    }
     partial_component_indices(metadata, &options.components)?;
     Err(unsupported(
         UnsupportedFeature::PartialDecodeMode,
@@ -16925,67 +16927,6 @@ fn validate_partial_options_without_support(
     Ok(())
 }
 
-fn partial_output_region(metadata: &Metadata, options: &PartialDecodeOptions) -> Result<Region> {
-    let image = metadata.image.as_ref().ok_or_else(|| {
-        unsupported(
-            UnsupportedFeature::PartialDecodeMode,
-            "partial decode requires image dimensions from metadata inspection",
-        )
-    })?;
-
-    if let Some(region) = options.region {
-        return Ok(region);
-    }
-
-    if let Some(tile) = options.tile {
-        let grid = metadata
-            .codestream
-            .as_ref()
-            .and_then(|codestream| codestream.tile_grid)
-            .ok_or_else(|| {
-                unsupported(
-                    UnsupportedFeature::PartialDecodeMode,
-                    "tile decode requires codestream tile-grid metadata",
-                )
-            })?;
-        if grid.tile_width == 0 || grid.tile_height == 0 {
-            return Err(J2kError::InvalidInput {
-                offset: None,
-                message: "codestream tile grid reported zero tile dimensions".into(),
-            });
-        }
-
-        let tile_count_x = ceil_div_u32(image.width, grid.tile_width)?;
-        let tile_count_y = ceil_div_u32(image.height, grid.tile_height)?;
-        if tile.tile_x >= tile_count_x || tile.tile_y >= tile_count_y {
-            return Err(J2kError::InvalidParameter {
-                parameter: "tile",
-                message: "requested tile is outside the codestream tile grid",
-            });
-        }
-        if tile_count_x > 1 || tile_count_y > 1 {
-            return Err(unsupported(
-                UnsupportedFeature::PartialDecodeMode,
-                "tile decode currently uses the full-decode adapter and is enabled only for single-tile inputs",
-            ));
-        }
-
-        return Ok(Region {
-            x: 0,
-            y: 0,
-            width: image.width,
-            height: image.height,
-        });
-    }
-
-    Ok(Region {
-        x: 0,
-        y: 0,
-        width: image.width,
-        height: image.height,
-    })
-}
-
 fn partial_component_indices(
     metadata: &Metadata,
     components: &ComponentSelection,
@@ -17470,16 +17411,6 @@ fn reduced_mct_partial_target_info(
         options.target_layout,
     )
     .map(Some)
-}
-
-fn ceil_div_u32(value: u32, divisor: u32) -> Result<u32> {
-    if divisor == 0 {
-        return Err(J2kError::InvalidInput {
-            offset: None,
-            message: "division by zero while deriving tile grid".into(),
-        });
-    }
-    Ok(value.div_ceil(divisor))
 }
 
 fn copy_image_into_target(image: &Image, target: &mut ImageViewMut<'_>) -> Result<()> {

@@ -1,10 +1,9 @@
-//! Tile-component, resolution, sub-band, precinct and code-block geometry of
-//! ISO/IEC 15444-1:2024 Annex B, on absolute coordinates.
+//! Tile, tile-component, resolution, sub-band, precinct and code-block
+//! geometry of ISO/IEC 15444-1:2024 Annex B, on absolute coordinates.
 //!
 //! Every rectangle is half open. Coordinates are `u64`, so a division by
 //! `2^32` (32 decomposition levels) and the products of B.12.1 need no
-//! special case. The encoder places its single tile at the grid origin, but
-//! nothing here assumes that.
+//! special case.
 
 /// A half-open rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +25,18 @@ impl Rect {
 
     pub(super) fn is_empty(self) -> bool {
         self.width() == 0 || self.height() == 0
+    }
+
+    /// The samples of a component of these separations that the rectangle
+    /// holds on the reference grid (equations B-2 and B-12, PDF pages 80 and
+    /// 82).
+    pub(super) fn sampled(self, (x, y): (u8, u8)) -> Self {
+        Self {
+            x0: self.x0.div_ceil(x.into()),
+            y0: self.y0.div_ceil(y.into()),
+            x1: self.x1.div_ceil(x.into()),
+            y1: self.y1.div_ceil(y.into()),
+        }
     }
 
     /// Each coordinate divided by `2^shift`, rounded up (equation B-14, PDF
@@ -73,6 +84,49 @@ fn ceil_shift(value: u64, shift: u8) -> u64 {
     floor + u64::from(floor << shift != value)
 }
 
+/// The image area and the tiles that divide it (B.2 and B.3, PDF pages 80 to
+/// 82). The first tile holds the image's first sample: equations B-3 and B-4
+/// are checked before one is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TileGrid {
+    pub(super) image: Rect,
+    pub(super) tile_size: (u64, u64),
+    pub(super) tile_origin: (u64, u64),
+}
+
+impl TileGrid {
+    /// Tiles across and down (equation B-5).
+    fn extent(&self) -> (u64, u64) {
+        (
+            (self.image.x1 - self.tile_origin.0).div_ceil(self.tile_size.0),
+            (self.image.y1 - self.tile_origin.1).div_ceil(self.tile_size.1),
+        )
+    }
+
+    pub(super) fn count(&self) -> u64 {
+        let (across, down) = self.extent();
+        across * down
+    }
+
+    /// Every tile's part of the image, in raster order, which is that of the
+    /// tile indices (equations B-6 to B-11).
+    pub(super) fn tiles(self) -> impl Iterator<Item = Rect> {
+        let (across, down) = self.extent();
+        let start = move |column, row| {
+            (
+                self.tile_origin.0 + column * self.tile_size.0,
+                self.tile_origin.1 + row * self.tile_size.1,
+            )
+        };
+        (0..down).flat_map(move |row| {
+            (0..across).map(move |column| {
+                let ((x0, y0), (x1, y1)) = (start(column, row), start(column + 1, row + 1));
+                Rect { x0, y0, x1, y1 }.intersection(self.image)
+            })
+        })
+    }
+}
+
 /// The orientation of a sub-band, horizontal filter first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Orientation {
@@ -118,19 +172,23 @@ pub(super) struct TileComponent {
     pub(super) levels: u8,
     /// Code-block exponents `xcb` and `ycb`.
     pub(super) code_block: (u8, u8),
+    /// Precinct exponents by resolution level.
+    pub(super) precincts: PrecinctExponents,
 }
 
-/// The precinct exponents of a codestream that declares none (Table A.13).
-const MAXIMUM_PRECINCT: (u8, u8) = (15, 15);
+/// Precinct exponents `PPx` and `PPy` for each resolution level, from the
+/// lowest.
+pub(super) type PrecinctExponents = [(u8, u8); 33];
 
 impl TileComponent {
     /// Precinct exponents `PPx` and `PPy` of a resolution level.
-    fn precinct_exponents(&self, _resolution: u8) -> (u8, u8) {
-        MAXIMUM_PRECINCT
+    fn precinct_exponents(&self, resolution: u8) -> (u8, u8) {
+        self.precincts[usize::from(resolution)]
     }
 
     /// Precinct exponents in a resolution level's sub-bands, where a precinct
-    /// is half as wide and high above level zero (B.7, PDF page 87).
+    /// is half as wide and high above level zero (B.7, PDF page 87). Only
+    /// level zero may have an exponent of zero (Table A.21, PDF page 49).
     fn band_precinct_exponents(&self, resolution: u8) -> (u8, u8) {
         let (x, y) = self.precinct_exponents(resolution);
         let halved = u8::from(resolution > 0);
@@ -296,7 +354,70 @@ mod tests {
             rect,
             levels,
             code_block,
+            precincts: [(15, 15); 33],
         }
+    }
+
+    /// The worked example of B.4 (PDF pages 83 and 84): two components of
+    /// separations 1 and 2 on a grid of 1432 by 954, cut by an image origin
+    /// of (152, 234) and tiles of 396 by 297.
+    #[test]
+    fn tiles_follow_the_example_of_b_4() {
+        let grid = TileGrid {
+            image: rect(152, 234, 1432, 954),
+            tile_size: (396, 297),
+            tile_origin: (0, 0),
+        };
+        assert_eq!(grid.image.sampled((1, 1)), rect(152, 234, 1432, 954));
+        assert_eq!(grid.image.sampled((2, 2)), rect(76, 117, 716, 477));
+        let columns = [(152, 396), (396, 792), (792, 1188), (1188, 1432)];
+        let rows = [(234, 297), (297, 594), (594, 891), (891, 954)];
+        let tiles: Vec<_> = grid.tiles().collect();
+        assert_eq!((grid.count(), tiles.len()), (16, 16));
+        for (index, tile) in tiles.iter().enumerate() {
+            let ((x0, x1), (y0, y1)) = (columns[index % 4], rows[index / 4]);
+            assert_eq!(*tile, rect(x0, y0, x1, y1));
+        }
+        // Interior tiles of the second component differ in height.
+        let size = |tile: Rect| (tile.width(), tile.height());
+        assert_eq!(size(tiles[5].sampled((2, 2))), (198, 148));
+        assert_eq!(size(tiles[9].sampled((2, 2))), (198, 149));
+    }
+
+    /// Columns 5 to 11 of a component at one level, with precincts of two
+    /// samples at the lowest resolution and four above. The lowest holds
+    /// samples 3 to 5, in cells 1 and 2 of width two; the full one is cut at
+    /// 8. The high band holds samples 2 to 5, for columns 5, 7, 9 and 11,
+    /// whose precincts of two cut code-blocks of four.
+    #[test]
+    fn declared_precincts_divide_resolutions_and_code_blocks() {
+        let mut component = component(rect(5, 0, 12, 1), 1, (2, 2));
+        component.precincts[0] = (1, 1);
+        component.precincts[1] = (2, 2);
+        assert_eq!(component.resolution(0), rect(3, 0, 6, 1));
+        assert_eq!(component.precincts(0), rect(1, 0, 3, 1));
+        assert_eq!(component.precincts(1), rect(1, 0, 3, 1));
+        let blocks = |resolution, cell| -> Vec<_> {
+            let band = component.bands(resolution).next().unwrap();
+            component
+                .code_blocks(resolution, (cell, 0), &band)
+                .iter()
+                .collect()
+        };
+        assert_eq!(blocks(0, 1), [rect(3, 0, 4, 1)]);
+        assert_eq!(blocks(0, 2), [rect(4, 0, 6, 1)]);
+        assert_eq!(blocks(1, 1), [rect(2, 0, 4, 1)]);
+        assert_eq!(blocks(1, 2), [rect(4, 0, 6, 1)]);
+        let high = component.bands(1).next().unwrap();
+        assert_eq!(component.band_code_blocks(1, &high), 2);
+        // The precincts that start before the tile are met at its own corner.
+        let position = |resolution, cell| {
+            component
+                .precinct_position(resolution, (cell, 0), (1, 1), (5, 0))
+                .0
+        };
+        assert_eq!((position(0, 1), position(0, 2)), (5, 8));
+        assert_eq!((position(1, 1), position(1, 2)), (5, 8));
     }
 
     /// Bands of a 13 by 6 component at two levels, by counting samples: the

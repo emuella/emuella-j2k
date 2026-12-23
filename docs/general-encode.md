@@ -6,9 +6,9 @@ writes that structure or refuses it with a typed error. It is the encoding
 counterpart of the [general Part 1 decode path](general-part1-decode.md).
 
 It is staged. This document records the design for the whole encoder and what
-each stage admits. The first two stages are implemented: one tile, one quality
-layer, the reversible 5-3 and irreversible 9-7 transforms, and classic
-code-blocks. The module is a lower-level API of the codestream crate; the
+each stage admits. The first three stages are implemented: any image area and
+tile grid, one quality layer, the reversible 5-3 and irreversible 9-7
+transforms, precincts, tile-parts and classic code-blocks. The module is a lower-level API of the codestream crate; the
 `emuella-j2k` facade does not offer it yet.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
@@ -31,7 +31,7 @@ does not come from production code.
 | File | Content |
 |---|---|
 | `general_encode.rs` | Parameters, admission, packet order, tile coding, markers |
-| `general_encode/geometry.rs` | Annex B rectangles, precincts and code-blocks on absolute coordinates |
+| `general_encode/geometry.rs` | Annex B tiles, rectangles, precincts and code-blocks on absolute coordinates |
 | `general_encode/packet.rs` | Packet headers: bit stuffing, tag trees and codes |
 
 The transforms come from `emuella-j2k-transform`, the reversible ones in their
@@ -40,16 +40,17 @@ from `emuella-j2k-tier1`.
 
 ## Parameter model
 
-An image is a reference grid and a list of components (`GeneralEncodeImage`,
-`GeneralEncodeComponent`). Each component has its own precision, signedness,
+An image is an area of the reference grid and a list of components
+(`GeneralEncodeImage`, `GeneralEncodeComponent`). Each component has its own precision, signedness,
 sampling separations, quantisation and guard bits, and a plane of its own
 samples: little-endian, `ceil(precision / 8)` bytes each, sign-extended when
 signed, with a row stride. That is the form in which the decoder returns native
 planes, so what is decoded can be encoded again without conversion.
 
 `GeneralEncodeOptions` says how to code the image. Its fields are codestream
-parameters, not presets: decomposition levels, code-block exponents,
-progression and component transform. Everything the options do not say is
+parameters, not presets: decomposition levels, code-block and precinct
+exponents, progression, component transform, tile size and tile-grid origin,
+and how tiles divide into tile-parts. Everything the options do not say is
 fixed and documented rather than exposed as an option with one legal value.
 Every type is `#[non_exhaustive]` and built from a constructor or `Default`
 and `with_` methods, so a stage adds fields without breaking callers.
@@ -68,12 +69,10 @@ steps for a rate or a quality target is separate work.
 
 Later stages add to this model along these lines:
 
-- **Per image**: grid and tile origins, tile size, progression order changes,
-  marker choices, and the coding technology (classic, HT or mixed).
+- **Per image**: progression order changes, marker choices, and the coding
+  technology (classic, HT or mixed).
 - **Per component**: decompositions, code-block size and wavelet transform,
   where COC lets them differ.
-- **Per resolution level**: precinct exponents. The geometry module asks for
-  them by resolution level, and today answers with the maximum.
 - **Quality layers, rate control and region of interest** divide or reorder
   coding passes that the encoder has already produced. They attach between
   tile coding and packet writing, where each code-block's passes, length and
@@ -84,7 +83,8 @@ Later stages add to this model along these lines:
 
 | Parameter | Admitted |
 |---|---|
-| Image | Any extent up to 2^32 - 1 on each axis, origin at zero, one tile |
+| Image | Any area that ends at or before 2^32 - 1 on each axis, from any origin, and holds a sample of every component |
+| Tiles | Any size and grid origin that B-3 and B-4 (page 81) allow, to 65535 tiles; or one tile that ends with the image |
 | Components | 1 to 16384, each with its own precision, sign and sampling |
 | Precision | 1 to 27 bits, signed or unsigned |
 | Sampling | Separations 1 to 255 on each axis |
@@ -95,13 +95,35 @@ Later stages add to this model along these lines:
 | Magnitude bit-planes | 1 to 30 in every sub-band, by equation E-2 (page 129) |
 | Code-blocks | Every size of A.6.1: exponents 2 to 10, sum at most 12; style 0 |
 | Progression | All five; RPCL and PCRL only when every separation is a power of two (B.12.1.3 and B.12.1.4, page 97) |
-| Precincts | Maximum size, 2^15, so a resolution level longer than 32768 samples has several |
+| Precincts | Exponents 1 to 15 on each axis for each resolution level, or 0 at the lowest (Table A.21, page 49); 15 unless set |
+| Tile-parts | One a tile, or a new one wherever the resolution level or the component of the packets changes, to 255 a tile |
 | Layers | One |
 
 The codestream is SOC, SIZ, COD, QCD, a QCC for each component whose
-quantisation differs from component 0's, one tile-part and EOC. `Rsiz` is
-zero. A packet none of whose code-blocks holds a non-zero coefficient is
-written as an empty one.
+quantisation differs from component 0's, the tile-parts and EOC. `Rsiz` is
+zero. COD lists precinct sizes only when one in use is below the maximum. A
+packet none of whose code-blocks holds a non-zero coefficient is written as an
+empty one.
+
+### Tiles and tile-parts
+
+Tiles are written in index order, and all tile-parts of one before the next.
+Every tile-part gives its length and its tile's number of tile-parts. The
+packets keep the order of the progression whatever the division, so a
+tile-part holds the whole of a resolution level or component only where the
+progression keeps its packets together: resolution levels in RLCP and RPCL,
+components in CPRL. Elsewhere the same division makes more, smaller tile-parts,
+and a tile that would need more than 255 is refused.
+
+Wide sampling can leave a tile without a sample of some component. Such a
+tile-component has no packets (B.6, page 86), and a tile where that holds for
+every component is one tile-part without data. Only the image as a whole must
+have a sample of each component.
+
+A line of one sample is not filtered. At an even coordinate it is a low-pass
+coefficient of the same value; at an odd one it is a high-pass coefficient of
+twice its value (F.4.6, page 150), which the synthesis halves (F.3.6, page
+140). Odd origins and tiles one sample wide reach the second case.
 
 ### Exponents and guard bits
 
@@ -117,13 +139,16 @@ for the low-pass and 2.87 for the high-pass chain, so no coefficient of an
 and HH, against capacities of 4, 8 and 16. The 9-7 filters' gains stay below
 1.39 and 2.63, and since a step's exponent sets both its size and its
 bit-planes, the capacities are the same or larger. A test measures those gains
-from the transforms themselves.
+from the transforms themselves, from even and odd coordinates and over short
+lines, where the edges weigh most.
 
-The encoder therefore writes two guard bits unless a sub-band lacks the room or
-a coefficient needs more. Guard bits that the caller sets are written as set:
-a value that leaves a sub-band outside 1 to 30 bit-planes is refused from the
-parameters, and one that a coefficient does not fit is refused as
-`MagnitudeOverflow`, never raised.
+The encoder therefore writes two guard bits, or as near to two as the sub-bands
+have room for. It settles them from the parameters, before any tile is coded,
+because the main header declares them for the whole image. Guard bits that the
+caller sets are written as set: a value that leaves a sub-band outside 1 to 30
+bit-planes is refused from the parameters. Either way, guard bits that a
+coefficient does not fit are never raised: the image is refused as
+`MagnitudeOverflow`.
 
 The decoder's Tier-1 store holds 30 magnitude bit-planes, and the encoder
 declares no more. Without quantisation, two guard bits then admit 27 bits, or
@@ -161,8 +186,8 @@ about 15 bits. No step size recovers it.
 | Error | Cause |
 |---|---|
 | `InvalidParameter` | A value or combination outside the table above, or a plane shorter than its component; names the parameter and component |
-| `LimitExceeded` | More than 2^22 packets, or 2^20 code-blocks in a sub-band |
-| `SampleOutOfRange` | A sample that its declared precision cannot hold; names its place |
+| `LimitExceeded` | More than 65535 tiles, 2^22 tile-components, 2^22 packets or 255 tile-parts in a tile, or 2^20 code-blocks in a sub-band of a tile |
+| `SampleOutOfRange` | A sample that its declared precision cannot hold; names its place in the component's plane |
 | `MagnitudeOverflow` | Coefficients that the guard bits do not hold, as above |
 | `AllocationFailed`, `SizeOverflow` | Storage that cannot be had, or a tile-part over 2^32 - 1 bytes |
 | `Internal` | A failed invariant; no input is meant to reach it |
@@ -173,21 +198,22 @@ an error in the caller's description, and would not round trip.
 ## Limits and storage
 
 All parameters, plane sizes and counts are checked before any working storage
-is reserved. The two counted limits are the decoder's own, so whatever the
-encoder writes the decoder admits, at least region by region: a whole-image
-decode has its own [sample limits](general-part1-decode.md#limits).
+is reserved, apart from the packet list of one tile at a time when tiles divide
+into tile-parts. The counted limits are the codestream's or the decoder's own,
+so whatever the encoder writes the decoder admits, at least region by region: a
+whole-image decode has its own [sample limits](general-part1-decode.md#limits).
 
-Working storage is proportional to the samples the caller already holds. For
-each sample of the component being coded, or of three components together under
-the component transform:
+Tiles are coded and written one at a time, in storage that each uses again. For
+each sample of the tile-component being coded, or of three together under the
+component transform:
 
 | | Bytes a sample |
 |---|---|
 | 5-3 | 4 |
 | 9-7 | 8, and 4 more in one component at a time |
 
-To that add a record for each code-block and packet, and the coded data besides
-the output. The coded data and the output grow by doubling, so either may hold
+To that add a record for each code-block and packet of the tile, and its coded
+data besides the output. The coded data and the output grow by doubling, so either may hold
 up to about twice its content, and three times while it moves to a larger
 buffer. Coefficients, tables and output are reserved fallibly.
 
@@ -231,8 +257,11 @@ either is right, so the encoder is checked in layers.
 - **Against the text.** Geometry, tag trees, pass and length codes, bit
   stuffing, a whole packet header, main-header fields, the quantisation fields
   of each style, step sizes, quantised indices and the packet order of each
-  progression are compared with values worked out by hand from the clauses,
-  with inputs of our own.
+  progression, from the grid's origin and off it, are compared with values
+  worked out by hand from the clauses, with inputs of our own. The tiles of the
+  worked example in B.4 (pages 83 to 85) come out as it gives them, and one
+  small codestream of several tiles and tile-parts is written out by hand
+  whole.
 - **Round trips.** `crates/emuella-j2k-test-support/tests/general_encode.rs`
   encodes and decodes through the public `decode`, comparing every sample.
   Without quantisation the comparison is exact:
@@ -240,13 +269,21 @@ either is right, so the encoder is checked in layers.
   alternation and smooth content; 0 to 32 decompositions; all 45 code-block
   sizes; all progressions over mixed sampling, precision and sign; every image
   of up to nine by nine samples; component counts to 16384; and images long
-  enough for several precincts.
+  enough for several precincts. Origins and tiles are covered by lines and
+  columns from every small origin under every small tile size and tile origin;
+  declared precincts and each tile-part division in every progression; the
+  component transforms in tiles; an image that ends at 2^32 - 1; and 65535
+  tiles. Regions, single tiles and reductions of tiled images are compared with
+  crops of the input, and lossless reductions with a 5-3 low-pass filter
+  written out in the test.
 - **Error bounds.** With quantisation the same file holds every sample to the
   largest error that its steps allow, computed from equations E-3 to E-9 and
-  the response of a synthesis filter written out in the test. It covers every
+  the response of a synthesis filter written out in the test, tile by tile.
+  The filter is itself held to a known response: a constant must come back as
+  that constant. The bounds cover every
   precision, sign and content above over fine, unit and coarse steps, derived
   and expounded, with and without the component transform; 0 to 30
-  decompositions with derived steps; every count of guard bits; and every
+  decompositions with derived steps, and 31 and 32 with expounded ones; every count of guard bits; and every
   progression over mixed components. Steps fine enough to leave no error must
   decode exactly, including steps unlike in every sub-band, which a step used
   in another's place would not.
@@ -267,11 +304,20 @@ either is right, so the encoder is checked in layers.
   encoded, decoded the lossless ones exactly and the others to within one
   level of our decoder up to 12 bits and three at 16. The other two were
   refused, because a guard-bit count set at random did not hold their
-  coefficients.
+  coefficients. In the third it read over 1300 at each of up to 8, 12 and 16
+  bits, which added random image and tile origins, tile grids, precincts,
+  tile-part divisions and reduced decodes. OpenJPEG accepted every codestream in which
+  each tile held a sample of each component at the resolution asked for,
+  decoded the lossless ones exactly, and came within one level of our decoder
+  up to 12 bits and three at 16. Where a tile-component was empty it refused
+  about half.
 
 Components of 25 to 27 bits, with either transform, have been read by our own
 decoder alone: they are implemented from the text and self-checked. So are
-quantised components above 16 bits, and no guard bits at all.
+quantised components above 16 bits, no guard bits at all, and image areas that
+end near 2^32 - 1. Tiles without a sample of some component are self-checked
+too where OpenJPEG refuses them; the text gives such a tile-component no
+packets, and a hand-written codestream covers that reading.
 
 ## Stages
 
@@ -279,7 +325,7 @@ quantised components above 16 bits, and no guard bits at all.
 |---|---|
 | 1 | One tile, one layer, reversible 5-3, classic code-blocks (implemented) |
 | 2 | Irreversible 9-7 and its component transform; derived and expounded quantisation with caller-set steps; guard bits 0 to 7 (implemented) |
-| 3 | Image and tile origins, tile grids, precincts, tile-parts by resolution or component |
+| 3 | Image and tile origins, tile grids, precincts, tile-parts by resolution or component (implemented) |
 | 4 | Progression order changes, SOP, EPH, COM, TLM, PLT, PPM and PPT |
 | 5 | Every classic code-block style, with its terminations |
 | 6 | HT code-blocks with cleanup and refinement passes, CAP and Rsiz |

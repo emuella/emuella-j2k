@@ -10,6 +10,13 @@ fn grey(samples: &[u8], stride: usize) -> GeneralEncodeComponent<'_> {
     GeneralEncodeComponent::new(8, false, samples, stride)
 }
 
+/// The only tile of an image without a tile grid of its own.
+fn whole(image: &GeneralEncodeImage<'_>) -> Rect {
+    check_grid(image, &GeneralEncodeOptions::default())
+        .unwrap()
+        .image
+}
+
 fn refusal(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
@@ -41,6 +48,161 @@ fn options_outside_part_1_are_refused() {
             "{width} {height}"
         );
     }
+}
+
+#[test]
+fn precinct_exponents_are_limited_by_resolution_level() {
+    let samples = [0; 4];
+    let components = [grey(&samples, 2)];
+    let image = GeneralEncodeImage::new(2, 2, &components);
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(2);
+    let attempt = |level: usize, exponents| {
+        let mut precincts = MAXIMUM_PRECINCTS;
+        precincts[level] = exponents;
+        encode(&image, &options.with_precinct_exponents(precincts)).map(|_| ())
+    };
+    let refused = |level, exponents| match attempt(level, exponents) {
+        Err(GeneralEncodeError::InvalidParameter { parameter, .. }) => {
+            assert_eq!(parameter, "precinct_exponents");
+        }
+        other => panic!("level {level}, {exponents:?}: {other:?}"),
+    };
+    for (low, high) in [(0, 0), (0, 15), (15, 0)] {
+        assert_eq!(attempt(0, (low, high)), Ok(()));
+    }
+    for level in 0..3 {
+        assert_eq!(attempt(level, (1, 15)), Ok(()));
+        refused(level, (16, 1));
+        refused(level, (1, 16));
+        refused(level, (255, 255));
+    }
+    for level in 1..3 {
+        refused(level, (0, 1));
+        refused(level, (1, 0));
+    }
+    // Two decompositions leave three resolution levels.
+    assert_eq!(attempt(3, (0, 255)), Ok(()));
+}
+
+/// Origins and tiles at the last value that B.2 and B.3 allow, and one past
+/// it.
+#[test]
+fn origins_and_tiles_outside_part_1_are_refused() {
+    let samples = [0; 64];
+    let components = [grey(&samples, 8)];
+    let image = GeneralEncodeImage::new(8, 8, &components);
+    let options = GeneralEncodeOptions::default();
+
+    let end = u32::MAX - 8;
+    assert!(encode(&image.with_origin(end, end), &options).is_ok());
+    for (x, y) in [(end + 1, 0), (0, end + 1), (u32::MAX, u32::MAX)] {
+        assert_eq!(
+            refusal(&image.with_origin(x, y), &options),
+            ("image origin", None)
+        );
+    }
+
+    let image = image.with_origin(20, 10);
+    let attempt = |origin: (u32, u32), size: (u32, u32)| {
+        encode(
+            &image,
+            &options
+                .with_tile_origin(origin.0, origin.1)
+                .with_tile_size(size.0, size.1),
+        )
+        .map(|_| ())
+        .map_err(|error| match error {
+            GeneralEncodeError::InvalidParameter { parameter, .. } => parameter,
+            other => panic!("{other:?}"),
+        })
+    };
+    assert_eq!(attempt((20, 10), (1, 1)), Ok(()));
+    assert_eq!(attempt((21, 10), (9, 9)), Err("tile_origin"));
+    assert_eq!(attempt((20, 11), (9, 9)), Err("tile_origin"));
+    // The first tile must pass column 20 and row 10.
+    assert_eq!(attempt((13, 7), (8, 4)), Ok(()));
+    assert_eq!(attempt((13, 7), (7, 4)), Err("tile_origin"));
+    assert_eq!(attempt((13, 7), (8, 3)), Err("tile_origin"));
+    assert_eq!(attempt((0, 0), (0, 40)), Err("tile_size"));
+    assert_eq!(attempt((0, 0), (40, 0)), Err("tile_size"));
+    assert_eq!(attempt((0, 0), (u32::MAX, u32::MAX)), Ok(()));
+    // Without a tile size the tile reaches the end of the image.
+    assert!(encode(&image, &options.with_tile_origin(20, 9)).is_ok());
+
+    // Columns 20 to 27 hold two multiples of seven, and columns 22 to 27 of
+    // rows 10 to 17 none of 21: component 1 would have no samples.
+    let sparse = |separation| [components[0], components[0].with_separation(separation, 1)];
+    assert!(
+        encode(
+            &GeneralEncodeImage::new(8, 8, &sparse(7)).with_origin(20, 10),
+            &options
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        refusal(
+            &GeneralEncodeImage::new(6, 8, &sparse(21)).with_origin(22, 10),
+            &options
+        ),
+        ("separation", Some(1))
+    );
+}
+
+/// Tiles, tile-components and tile-parts at their limits and one past them,
+/// from the description alone.
+#[test]
+fn tiles_and_tile_parts_are_limited_before_coding() {
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(0);
+    fn exceeded<T>(resource: &'static str, requested: u64, limit: u64) -> Result<T> {
+        Err(GeneralEncodeError::LimitExceeded {
+            resource,
+            requested,
+            limit,
+        })
+    }
+    let one = [grey(&[], 0)];
+    let tiles = |width, height, components: &[_]| {
+        check_grid(
+            &GeneralEncodeImage::new(width, height, components),
+            &options.with_tile_size(3, 5),
+        )
+        .map(|grid| grid.count())
+    };
+    assert_eq!(tiles(3 * 255, 5 * 257, &one), Ok(65_535));
+    assert_eq!(
+        tiles(3 * 256, 5 * 255 + 1, &one),
+        exceeded("tiles", 65_536, 65_535)
+    );
+    let largest = u64::from(u32::MAX);
+    assert_eq!(
+        check_grid(
+            &GeneralEncodeImage::new(u32::MAX, u32::MAX, &one),
+            &options.with_tile_size(1, 1)
+        ),
+        exceeded("tiles", largest * largest, 65_535)
+    );
+    let many = vec![one[0]; 16_384];
+    assert_eq!(tiles(3 * 256, 5, &many), Ok(256));
+    assert_eq!(
+        tiles(3 * 257, 5, &many),
+        exceeded("tile-components", 257 << 14, 1 << 22)
+    );
+
+    let samples = [0; 1];
+    let parts = |components, division| {
+        let components = vec![grey(&samples, 1); components];
+        encode(
+            &GeneralEncodeImage::new(1, 1, &components),
+            &options.with_tile_parts(division),
+        )
+        .map(|_| ())
+    };
+    assert_eq!(parts(255, GeneralEncodeTileParts::ByComponent), Ok(()));
+    assert_eq!(
+        parts(256, GeneralEncodeTileParts::ByComponent),
+        exceeded("tile-parts", 256, 255)
+    );
+    assert_eq!(parts(256, GeneralEncodeTileParts::ByResolution), Ok(()));
 }
 
 #[test]
@@ -190,6 +352,27 @@ fn samples_outside_their_precision_are_refused_where_they_are() {
     assert_eq!(attempt(27, false, i32::MIN, 4), refused);
 }
 
+/// The place is one in the component's plane, whatever tile holds it.
+#[test]
+fn samples_are_refused_at_their_place_in_the_plane() {
+    let mut samples = [0; 7 * 5];
+    samples[3 * 7 + 6] = 2;
+    let component = GeneralEncodeComponent::new(1, false, &samples, 7);
+    assert_eq!(
+        encode(
+            &GeneralEncodeImage::new(7, 5, &[component]).with_origin(11, 13),
+            &GeneralEncodeOptions::default()
+                .with_tile_origin(10, 12)
+                .with_tile_size(3, 2)
+        ),
+        Err(GeneralEncodeError::SampleOutOfRange {
+            component: 0,
+            x: 6,
+            y: 3
+        })
+    );
+}
+
 /// The code-block limit at its exact value and one past it, first as a band
 /// of 1024-column strips and then, coded, as one of 4 by 4 blocks.
 #[test]
@@ -204,10 +387,9 @@ fn code_blocks_in_a_sub_band_are_limited_before_coding() {
     };
     let strip = [grey(&[], 0)];
     let count = |width| {
-        count_packets(
-            &GeneralEncodeImage::new(width, 1, &strip),
-            &options.with_code_block_exponents(10, 2),
-        )
+        let image = GeneralEncodeImage::new(width, 1, &strip);
+        let options = options.with_code_block_exponents(10, 2);
+        count_packets(&image, &options, whole(&image))
     };
     assert_eq!(count(1 << 30), Ok(1 << 15));
     assert_eq!(count((1 << 30) + 1), exceeded((1 << 20) + 1));
@@ -219,7 +401,7 @@ fn code_blocks_in_a_sub_band_are_limited_before_coding() {
     assert_eq!(encode(&image, &options).map(|_| 0), exceeded(1449 * 1449));
     // One level leaves 725 by 725 blocks in each band.
     assert_eq!(
-        count_packets(&image, &options.with_decomposition_levels(1)),
+        count_packets(&image, &options.with_decomposition_levels(1), whole(&image)),
         Ok(2)
     );
 }
@@ -232,7 +414,8 @@ fn packets_are_limited_before_coding() {
         .with_decomposition_levels(0)
         .with_code_block_exponents(10, 2);
     let count = |components: &[_]| {
-        count_packets(&GeneralEncodeImage::new(1 << 30, 1, components), &options)
+        let image = GeneralEncodeImage::new(1 << 30, 1, components);
+        count_packets(&image, &options, whole(&image))
     };
     let mut components = vec![grey(&[], 0); 128];
     assert_eq!(count(&components), Ok(MAX_PACKETS));
@@ -246,7 +429,7 @@ fn packets_are_limited_before_coding() {
         })
     };
     assert_eq!(count(&components), exceeded(MAX_PACKETS + 1));
-    // The count is of the whole image, not up to the limit.
+    // The count is of the whole tile, not up to the limit.
     components.resize(1024 + 3, grey(&[], 0));
     assert_eq!(count(&components), exceeded((1025 << 15) + 1));
 }
@@ -439,7 +622,7 @@ fn coefficients_are_quantised_as_equation_e_9() {
         let components = [component];
         let image = GeneralEncodeImage::new(2, 2, &components);
         let options = GeneralEncodeOptions::default().with_decomposition_levels(1);
-        let part = parts(&image, &options).next().unwrap();
+        let part = parts(&image, &options, whole(&image)).next().unwrap();
         quantize(&part, &plane, 2).unwrap()
     };
     // Step sizes 2^(8-8) = 1 in LL, 2^(9-8) = 2 in HL and LH, 2^(10-8) = 4
@@ -487,8 +670,8 @@ fn steps_reach_their_sub_bands() {
     assert!(expounded.every(3).eq(steps.iter().copied()));
 }
 
-/// Two guard bits wherever they fit, one at the top precision's difference
-/// components, more than two only for coefficients that need them.
+/// Two guard bits wherever they fit, or as many as do, and the largest
+/// coefficients that the bit-planes they leave can hold.
 #[test]
 fn guard_bits_cover_the_coefficients_within_thirty_planes() {
     let geometry = |levels| TileComponent {
@@ -500,28 +683,34 @@ fn guard_bits_cover_the_coefficients_within_thirty_planes() {
         },
         levels,
         code_block: (6, 6),
+        precincts: MAXIMUM_PRECINCTS,
     };
-    let chosen = |geometry: &TileComponent, precision, plane: &[i32]| {
-        choose_guard_bits(geometry, &Steps::Reversible { precision }, None, plane, 2).unwrap()
+    let quantization = |component: u16, bits, levels| {
+        Quantization::new(
+            component,
+            &GeneralEncodeComponent::new(bits, true, &[], 0),
+            &GeneralEncodeOptions::default()
+                .with_decomposition_levels(levels)
+                .with_component_transform(true),
+        )
     };
-    // Zero levels: LL only, of exponent `bits`, so `bits + G - 1` planes.
-    let single = |bits, largest: i32| chosen(&geometry(0), bits, &[0, -largest]);
-    assert_eq!(single(8, 0), Some(2));
-    assert_eq!(single(8, 511), Some(2));
-    assert_eq!(single(8, 512), Some(3));
-    assert_eq!(single(8, (1 << 14) - 1), Some(7));
-    assert_eq!(single(8, 1 << 14), None);
-    assert_eq!(single(28, (1 << 29) - 1), Some(2));
-    assert_eq!(single(28, 1 << 29), Some(3));
-    assert_eq!(single(28, 1 << 30), None);
-    // One level: HH has exponent `bits + 2`, though this one is empty, and
-    // the first coefficient is LL, the second HL.
-    let split = |bits, plane: [i32; 2]| chosen(&geometry(1), bits, &plane);
-    assert_eq!(split(27, [0, 0]), Some(2));
-    assert_eq!(split(28, [0, 0]), Some(1));
-    assert_eq!(split(28, [(1 << 28) - 1, (1 << 29) - 1]), Some(1));
-    assert_eq!(split(28, [1 << 28, 0]), None);
-    assert_eq!(split(28, [0, -(1 << 29)]), None);
+    let holds = |quantization: Quantization<'_>, levels, plane: [i32; 2]| {
+        quantization.holds(&geometry(levels), &plane, 2).unwrap()
+    };
+    // Zero levels: LL only, of exponent `bits`, so `bits + 1` planes.
+    let single = quantization(0, 8, 0);
+    assert_eq!(single.guard_bits, 2);
+    assert!(holds(single, 0, [0, -511]));
+    assert!(!holds(single, 0, [0, -512]));
+    assert!(!holds(single, 0, [i32::MIN, 0]));
+    // One level: HH has exponent `bits + 2`, and one more in a difference
+    // component. The first coefficient is LL, the second HL.
+    assert_eq!(quantization(0, 27, 1).guard_bits, 2);
+    let split = quantization(1, 27, 1);
+    assert_eq!(split.guard_bits, 1);
+    assert!(holds(split, 1, [(1 << 28) - 1, (1 << 29) - 1]));
+    assert!(!holds(split, 1, [1 << 28, 0]));
+    assert!(!holds(split, 1, [0, -(1 << 29)]));
 }
 
 /// Main header of three unlike components, written out by hand from Annex A.
@@ -565,6 +754,78 @@ fn main_header_fields_follow_annex_a() {
     ) as usize;
     assert_eq!(codestream[expected.len() + 4..][..4], [0, 1, 0xff, 0x93]);
     assert_eq!(codestream[tile_part + length..], [0xff, 0xd9]);
+}
+
+/// Every byte of a codestream of two tiles in several tile-parts, written
+/// out by hand. The image is columns 5 to 16 of row 2, mid-grey, so that each
+/// packet is one zero byte; the tiles are columns 5 to 11 and 12 to 16. The
+/// packets are those of the test below.
+#[test]
+fn tiles_and_tile_parts_follow_annex_a() {
+    let samples = [128; 12];
+    let components = [grey(&samples, 12), grey(&samples, 12).with_separation(2, 1)];
+    let mut precincts = MAXIMUM_PRECINCTS;
+    precincts[..2].copy_from_slice(&[(1, 0), (2, 3)]);
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(1)
+        .with_progression(ProgressionOrder::Pcrl)
+        .with_precinct_exponents(precincts)
+        .with_tile_origin(5, 0)
+        .with_tile_size(7, 9)
+        .with_tile_parts(GeneralEncodeTileParts::ByComponent);
+    let image = GeneralEncodeImage::new(12, 1, &components).with_origin(5, 2);
+    #[rustfmt::skip]
+    let expected = [
+        0xff, 0x4f,
+        0xff, 0x51, 0, 44, 0, 0,
+        0, 0, 0, 17, 0, 0, 0, 3, 0, 0, 0, 5, 0, 0, 0, 2,
+        0, 0, 0, 7, 0, 0, 0, 9, 0, 0, 0, 5, 0, 0, 0, 0,
+        0, 2, 7, 1, 1, 7, 2, 1,
+        // COD: 12 bytes and a precinct for each of two resolution levels,
+        // height first in each byte.
+        0xff, 0x52, 0, 14, 1, 3, 0, 1, 0, 1, 4, 4, 0, 1, 0x01, 0x32,
+        0xff, 0x5c, 0, 7, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
+        // Tile 0: four tile-parts, of 2, 1, 2 and 2 packets.
+        0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 16, 0, 4, 0xff, 0x93, 0, 0,
+        0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 15, 1, 4, 0xff, 0x93, 0,
+        0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 16, 2, 4, 0xff, 0x93, 0, 0,
+        0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 16, 3, 4, 0xff, 0x93, 0, 0,
+        // Tile 1: four of two packets.
+        0xff, 0x90, 0, 10, 0, 1, 0, 0, 0, 16, 0, 4, 0xff, 0x93, 0, 0,
+        0xff, 0x90, 0, 10, 0, 1, 0, 0, 0, 16, 1, 4, 0xff, 0x93, 0, 0,
+        0xff, 0x90, 0, 10, 0, 1, 0, 0, 0, 16, 2, 4, 0xff, 0x93, 0, 0,
+        0xff, 0x90, 0, 10, 0, 1, 0, 0, 0, 16, 3, 4, 0xff, 0x93, 0, 0,
+        0xff, 0xd9,
+    ];
+    assert_eq!(encode(&image, &options).unwrap(), expected);
+}
+
+/// A tile may hold no sample of any component. It has one tile-part, without
+/// packets.
+#[test]
+fn a_tile_without_samples_has_an_empty_tile_part() {
+    let samples = [128; 2];
+    let components = [grey(&samples, 2).with_separation(4, 1)];
+    // Columns 0 to 5 hold samples at 0 and 4, and the tile at 2 none.
+    let image = GeneralEncodeImage::new(6, 1, &components);
+    for division in [
+        GeneralEncodeTileParts::Single,
+        GeneralEncodeTileParts::ByResolution,
+        GeneralEncodeTileParts::ByComponent,
+    ] {
+        let options = GeneralEncodeOptions::default()
+            .with_decomposition_levels(0)
+            .with_tile_size(2, 1)
+            .with_tile_parts(division);
+        let codestream = encode(&image, &options).unwrap();
+        #[rustfmt::skip]
+        assert_eq!(codestream[codestream.len() - 46..], [
+            0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 15, 0, 1, 0xff, 0x93, 0,
+            0xff, 0x90, 0, 10, 0, 1, 0, 0, 0, 14, 0, 1, 0xff, 0x93,
+            0xff, 0x90, 0, 10, 0, 2, 0, 0, 0, 15, 0, 1, 0xff, 0x93, 0,
+            0xff, 0xd9,
+        ]);
+    }
 }
 
 /// The bytes of a header from its COD marker to its SOT marker.
@@ -669,7 +930,7 @@ fn order(
     let options = GeneralEncodeOptions::default()
         .with_decomposition_levels(levels)
         .with_progression(progression);
-    plan_packets(image, &options)
+    plan_packets(image, &options, whole(image))
         .unwrap()
         .iter()
         .map(|packet| (packet.component, packet.resolution, packet.precinct.0))
@@ -741,22 +1002,143 @@ fn progressions_interleave_precincts_by_grid_position() {
     );
 }
 
-/// The largest sum of response magnitudes, relative to the input's, of any
-/// low-pass and any high-pass coefficient at `level` of a transform of a
-/// line, with the signs of the input that reach each: the filters' worst
-/// case, measured from the transform's response to one large sample.
-fn worst_case(level: u8, length: usize, reversible: bool) -> [(f64, Vec<i32>); 2] {
-    const SCALE: i32 = 1 << 24;
-    let line = TileComponent {
+/// A row of `length` samples from column `start`.
+fn row(start: u64, length: usize, levels: u8) -> TileComponent {
+    TileComponent {
         rect: Rect {
-            x0: 0,
+            x0: start,
             y0: 0,
-            x1: length as u64,
+            x1: start + length as u64,
             y1: 1,
         },
-        levels: level,
+        levels,
         code_block: (6, 6),
-    };
+        precincts: MAXIMUM_PRECINCTS,
+    }
+}
+
+/// The packets of the tile at columns 5 to 11 of components of separations 1
+/// and 2, at one level, with precincts of two columns at the lowest
+/// resolution level and four above. Component 0 has precincts 1 and 2 at
+/// each level: the first starts at grid column 4, before the tile, and the
+/// second at 8. Component 1 has samples 3 to 5. Its full resolution has
+/// precincts 0 and 1, at 0 and 8, and its lowest, sample 2 alone, starts
+/// where precinct 1 does, at 8: the conditions of B.12.1.3 to B.12.1.5 pass
+/// it over at the tile's corner. The orders below are those loops run by
+/// hand, and the tile-parts follow from them.
+#[test]
+fn progressions_and_tile_parts_follow_an_off_origin_tile() {
+    let components = [grey(&[], 0), grey(&[], 0).with_separation(2, 1)];
+    let image = GeneralEncodeImage::new(12, 1, &components).with_origin(5, 2);
+    let mut precincts = MAXIMUM_PRECINCTS;
+    precincts[..2].copy_from_slice(&[(1, 0), (2, 3)]);
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(1)
+        .with_precinct_exponents(precincts)
+        .with_tile_origin(5, 0)
+        .with_tile_size(7, 9);
+    let tile = check_grid(&image, &options)
+        .unwrap()
+        .tiles()
+        .next()
+        .unwrap();
+    // Component, resolution and precinct column; packets to a tile-part by
+    // resolution and by component.
+    type Expected = ([(u16, u8, u64); 7], &'static [usize], &'static [usize]);
+    let layers: Expected = (
+        [
+            (0, 0, 1),
+            (0, 0, 2),
+            (1, 0, 1),
+            (0, 1, 1),
+            (0, 1, 2),
+            (1, 1, 0),
+            (1, 1, 1),
+        ],
+        &[3, 4],
+        &[2, 1, 2, 2],
+    );
+    let cases: [(ProgressionOrder, Expected); 5] = [
+        (ProgressionOrder::Lrcp, layers),
+        (ProgressionOrder::Rlcp, layers),
+        (
+            ProgressionOrder::Rpcl,
+            (
+                [
+                    (0, 0, 1),
+                    (0, 0, 2),
+                    (1, 0, 1),
+                    (0, 1, 1),
+                    (1, 1, 0),
+                    (0, 1, 2),
+                    (1, 1, 1),
+                ],
+                &[3, 4],
+                &[2, 1, 1, 1, 1, 1],
+            ),
+        ),
+        (
+            ProgressionOrder::Pcrl,
+            (
+                [
+                    (0, 0, 1),
+                    (0, 1, 1),
+                    (1, 1, 0),
+                    (0, 0, 2),
+                    (0, 1, 2),
+                    (1, 0, 1),
+                    (1, 1, 1),
+                ],
+                &[1, 2, 1, 1, 1, 1],
+                &[2, 1, 2, 2],
+            ),
+        ),
+        (
+            ProgressionOrder::Cprl,
+            (
+                [
+                    (0, 0, 1),
+                    (0, 1, 1),
+                    (0, 0, 2),
+                    (0, 1, 2),
+                    (1, 1, 0),
+                    (1, 0, 1),
+                    (1, 1, 1),
+                ],
+                &[1, 1, 1, 2, 1, 1],
+                &[4, 3],
+            ),
+        ),
+    ];
+    for (progression, (order, by_resolution, by_component)) in cases {
+        let options = options.with_progression(progression);
+        let packets = plan_packets(&image, &options, tile).unwrap();
+        let found: Vec<_> = packets
+            .iter()
+            .map(|packet| (packet.component, packet.resolution, packet.precinct.0))
+            .collect();
+        assert_eq!(found, order, "{progression:?}");
+        for (division, expected) in [
+            (GeneralEncodeTileParts::Single, &[7][..]),
+            (GeneralEncodeTileParts::ByResolution, by_resolution),
+            (GeneralEncodeTileParts::ByComponent, by_component),
+        ] {
+            let lengths: Vec<_> = tile_parts(&options.with_tile_parts(division), &packets)
+                .map(<[Packet]>::len)
+                .collect();
+            assert_eq!(lengths, expected, "{progression:?} {division:?}");
+        }
+    }
+}
+
+/// The largest sum of response magnitudes, relative to the input's, of any
+/// low-pass and any high-pass coefficient at `level` of a transform of a
+/// line from column `start`, with the signs of the input that reach each: the
+/// filters' worst case, measured from the transform's response to one large
+/// sample. A band without coefficients has a sum of zero.
+fn worst_case(level: u8, start: u64, length: usize, reversible: bool) -> [(f64, Vec<i32>); 2] {
+    const SCALE: i32 = 1 << 24;
+    let line = row(start, length, level);
     let mut responses = vec![Vec::new(); length];
     for input in 0..length {
         let mut plane = vec![0; length];
@@ -787,7 +1169,7 @@ fn worst_case(level: u8, length: usize, reversible: bool) -> [(f64, Vec<i32>); 2
                 (sum / f64::from(SCALE), signs)
             })
             .max_by(|a: &(f64, Vec<i32>), b| a.0.total_cmp(&b.0))
-            .unwrap()
+            .unwrap_or_default()
     })
 }
 
@@ -798,15 +1180,66 @@ fn worst_case(level: u8, length: usize, reversible: bool) -> [(f64, Vec<i32>); 2
 /// level dies away: the filters' own gains tend to 1.72 and 2.87, whose
 /// products are 2.96, 4.94 and 8.24. Those of the 9-7 are smaller, neither
 /// component transform widens its input's range beyond the bit that the
-/// reversible one adds, and quantisation only takes from a magnitude.
+/// reversible one adds, and quantisation only takes from a magnitude. Lines
+/// that start anywhere and end soon, as a tile's can, gain no more: that of
+/// one sample, at most two.
 #[test]
 fn two_guard_bits_hold_the_filters_worst_case() {
     for level in 1..=6 {
-        let [(low, _), (high, _)] = worst_case(level, 8 << level, true);
-        assert!(low < 1.72 && high < 2.87, "level {level}: {low} {high}");
-        let [(low, _), (high, _)] = worst_case(level, 8 << level, false);
-        assert!(low < 1.39 && high < 2.63, "level {level}: {low} {high}");
+        let short = (0..24).flat_map(|start| (1..24).map(move |length| (start, length)));
+        for (start, length) in short.chain([(0, 8 << level), (1, 8 << level)]) {
+            let [(low, _), (high, _)] = worst_case(level, start, length, true);
+            assert!(low < 1.72 && high < 2.87, "level {level}: {low} {high}");
+            let [(low, _), (high, _)] = worst_case(level, start, length, false);
+            assert!(low < 1.39 && high < 2.63, "level {level}: {low} {high}");
+        }
     }
+}
+
+/// A line of one sample at an odd coordinate is a high-pass coefficient of
+/// twice its value (F.4.6, PDF page 150). Columns are split before rows, so
+/// one row at an odd coordinate is doubled before the reversible transform
+/// rounds, and one column after it.
+#[test]
+fn a_lone_odd_sample_doubles() {
+    let coefficients = |x0, y0, width, height, plane: &[i32]| {
+        let geometry = TileComponent {
+            rect: Rect {
+                x0,
+                y0,
+                x1: x0 + width,
+                y1: y0 + height,
+            },
+            // Coordinates of 0, 8 and 16 stay even at every level. The low
+            // band of a lone odd one is empty, with nothing to split again.
+            levels: 3,
+            ..row(0, 1, 0)
+        };
+        let mut reversible = plane.to_vec();
+        let mut real: Vec<_> = plane.iter().copied().map(f64::from).collect();
+        let stride = width as usize;
+        forward_wavelet(&geometry, &mut reversible, stride, &mut Vec::new()).unwrap();
+        forward_irreversible_wavelet(&geometry, &mut real, stride, &mut Vec::new()).unwrap();
+        (reversible, real)
+    };
+    for (x0, y0, factor) in [(8, 16, 1), (8, 5, 2), (3, 16, 2), (3, 5, 4)] {
+        let (reversible, real) = coefficients(x0, y0, 1, 1, &[-7]);
+        assert_eq!(reversible, [-7 * factor]);
+        assert_eq!(real, [f64::from(-7 * factor)]);
+    }
+    // Samples 10 and 5 in one row, at an odd one, are 20 and 10. Then
+    // 10 - 20 = -10, and 20 + floor((-10 - 10 + 2) / 4) = 15; at an even row
+    // 5 - 10 = -5 and 10 + floor((-5 - 5 + 2) / 4) = 8. The low coefficients
+    // stay as they are at even places.
+    assert_eq!(coefficients(0, 0, 2, 1, &[10, 5]).0, [8, -5]);
+    assert_eq!(coefficients(0, 1, 2, 1, &[10, 5]).0, [15, -10]);
+    // In one column, at an odd one, 8 and -5 double.
+    assert_eq!(coefficients(0, 0, 1, 2, &[10, 5]).0, [8, -5]);
+    assert_eq!(coefficients(1, 0, 1, 2, &[10, 5]).0, [16, -10]);
+    let even = coefficients(0, 0, 2, 1, &[10, 5]).1;
+    let doubled: Vec<_> = even.iter().map(|value| 2.0 * value).collect();
+    assert_eq!(coefficients(0, 1, 2, 1, &[10, 5]).1, doubled);
+    assert_eq!(coefficients(1, 0, 1, 2, &[10, 5]).1, doubled);
 }
 
 /// The worst case itself, at full scale in both directions, round trips at
@@ -817,7 +1250,7 @@ fn two_guard_bits_hold_the_filters_worst_case() {
 fn worst_case_images_round_trip_or_are_refused() {
     const LEVEL: u8 = 3;
     const SIDE: usize = 8 << LEVEL;
-    let lines = worst_case(LEVEL, SIDE, true).map(|(_, signs)| signs);
+    let lines = worst_case(LEVEL, 0, SIDE, true).map(|(_, signs)| signs);
     let options = GeneralEncodeOptions::default().with_decomposition_levels(LEVEL);
     let bytes = |bits: u8, sign: i32, vertical: &[i32], horizontal: &[i32]| -> Vec<u8> {
         let half = 1_i32 << (bits - 1);

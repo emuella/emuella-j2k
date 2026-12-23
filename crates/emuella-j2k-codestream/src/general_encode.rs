@@ -1,12 +1,13 @@
 //! The general JPEG 2000 Part 1 encoder.
 //!
 //! [`encode`] writes a raw codestream from caller-described component planes,
-//! by construct rather than by profile. It writes one tile and one quality
-//! layer, for any component count, sampling, precision from 1 to
-//! [`MAX_PRECISION`] bits and signedness, 0 to 32 decompositions, every
-//! code-block size and all five progressions, with or without the component
-//! transform. Each component's [`GeneralEncodeQuantization`] chooses between
-//! the reversible 5-3 transform, which decodes to the samples given, and the
+//! by construct rather than by profile. It writes one quality layer, for any
+//! component count, sampling, precision from 1 to [`MAX_PRECISION`] bits and
+//! signedness, image and tile origin, tile grid, 0 to 32 decompositions,
+//! every precinct and code-block size and all five progressions, with or
+//! without the component transform, each tile in one tile-part or several.
+//! Each component's [`GeneralEncodeQuantization`] chooses between the
+//! reversible 5-3 transform, which decodes to the samples given, and the
 //! irreversible 9-7 transform with step sizes the caller sets.
 //!
 //! `docs/general-encode.md` records the design, limits and staging. The
@@ -49,7 +50,7 @@ use crate::transform::{
     forward_irreversible_color_transform_f64, forward_reversible_5_3,
     forward_reversible_color_transform,
 };
-use geometry::{Band, Orientation, Rect, TileComponent};
+use geometry::{Band, Orientation, Rect, TileComponent, TileGrid};
 use packet::{CodedBlock, PrecinctBand, write_packet_header};
 
 /// The most components a codestream may have (Table A.9, PDF page 42).
@@ -60,15 +61,23 @@ pub const MAX_PRECISION: u8 = 27;
 /// The most magnitude bit-planes a sub-band may declare, as the general
 /// decoder admits.
 pub const MAX_MAGNITUDE_BITPLANES: u8 = 30;
-/// The most packets in the tile, as the general decoder admits.
+/// The most tiles an image may have (Table A.5, PDF page 40).
+pub const MAX_TILES: u64 = 65_535;
+/// The most tiles times components, as the general decoder admits.
+pub const MAX_TILE_COMPONENTS: u64 = 1 << 22;
+/// The most tile-parts a tile may have (Table A.5, PDF page 40).
+pub const MAX_TILE_PARTS: u64 = 255;
+/// The most packets in one tile, as the general decoder admits.
 pub const MAX_PACKETS: u64 = 1 << 22;
-/// The most code-blocks in one sub-band, as the general decoder admits.
+/// The most code-blocks in one sub-band of a tile, as the general decoder
+/// admits.
 pub const MAX_SUBBAND_CODE_BLOCKS: u64 = 1 << 20;
 
 const MAX_DECOMPOSITION_LEVELS: u8 = 32;
 /// Guard bits written when the caller names none and the sub-bands leave room
 /// for them. Two hold any input: E.2 (PDF page 131) calls one and two
-/// typical, and both filters' worst-case gains stay below what two provide.
+/// typical, and both filters' worst-case gains stay below what two provide,
+/// at the edges of a tile as inside it.
 const PREFERRED_GUARD_BITS: u8 = 2;
 const MAX_GUARD_BITS: u8 = 7;
 
@@ -125,10 +134,10 @@ pub struct GeneralEncodeComponent<'a> {
     /// Quantisation and wavelet transform. All components must use the same
     /// wavelet transform, but not the same steps.
     pub quantization: GeneralEncodeQuantization<'a>,
-    /// Guard bits, 0 to 7, or `None` for the encoder's choice: two, unless
-    /// the sub-bands lack the room or the coefficients need more. A sub-band
-    /// has its exponent plus the guard bits less one magnitude bit-planes
-    /// (equation E-2, PDF page 129), which must be 1 to
+    /// Guard bits, 0 to 7, or `None` for the encoder's choice: two, which
+    /// hold any input, or one or none where the sub-bands lack the room. A
+    /// sub-band has its exponent plus the guard bits less one magnitude
+    /// bit-planes (equation E-2, PDF page 129), which must be 1 to
     /// [`MAX_MAGNITUDE_BITPLANES`]. Without quantisation the exponent is the
     /// precision plus the sub-band's `g` above, plus one in components 1 and
     /// 2 under the component transform.
@@ -188,15 +197,24 @@ impl<'a> GeneralEncodeComponent<'a> {
     }
 }
 
-/// The image to encode: a reference grid and its components.
+/// The image to encode: its area on the reference grid and its components.
+///
+/// A component has a sample at each multiple of its separations inside the
+/// area, so its own columns run from `origin.0` to `origin.0 + width`, each
+/// divided by the horizontal separation and rounded up (equation B-1, PDF
+/// page 80), and its rows likewise. With an origin of zero that is `width`
+/// over the separation, rounded up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GeneralEncodeImage<'a> {
-    /// Reference-grid width. A component has `width` over its horizontal
-    /// separation samples a row, rounded up.
+    /// Reference-grid width of the image area.
     pub width: u32,
-    /// Reference-grid height, divided in the same way.
+    /// Reference-grid height of the image area.
     pub height: u32,
+    /// Column and row of the area's first point on the reference grid. The
+    /// area must end at or before 2^32 - 1, and every component must have a
+    /// sample in it.
+    pub origin: (u32, u32),
     /// The components, in codestream order.
     pub components: &'a [GeneralEncodeComponent<'a>],
 }
@@ -212,10 +230,38 @@ impl<'a> GeneralEncodeImage<'a> {
         Self {
             width,
             height,
+            origin: (0, 0),
             components,
         }
     }
+
+    /// Returns this image with its area moved to start at column `x` and row
+    /// `y` of the reference grid.
+    #[must_use]
+    pub const fn with_origin(mut self, x: u32, y: u32) -> Self {
+        self.origin = (x, y);
+        self
+    }
 }
+
+/// Where a tile's packets divide into tile-parts. The packets keep their
+/// order, so a division puts one resolution level or component in one
+/// tile-part only where the progression keeps its packets together. A tile
+/// may have at most [`MAX_TILE_PARTS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GeneralEncodeTileParts {
+    /// Nowhere: each tile is one tile-part.
+    Single,
+    /// Wherever a packet's resolution level differs from the last one's.
+    ByResolution,
+    /// Wherever a packet's component differs from the last one's.
+    ByComponent,
+}
+
+/// The precinct exponents of a codestream that declares none (Table A.13,
+/// PDF page 47): precincts of 2^15 samples a side at every resolution level.
+pub const MAXIMUM_PRECINCTS: [(u8, u8); 33] = [(15, 15); 33];
 
 /// How to code an image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,17 +278,37 @@ pub struct GeneralEncodeOptions {
     /// before the 5-3 wavelet, the irreversible one before the 9-7. The
     /// second alone costs up to 32 parts in a million of the largest sample.
     pub component_transform: bool,
+    /// Tile width and height on the reference grid, or `None` for one tile
+    /// that ends with the image.
+    pub tile_size: Option<(u32, u32)>,
+    /// Column and row of the tile grid's corner. It must not be past the
+    /// image's origin, and the first tile must reach beyond that origin
+    /// (equations B-3 and B-4, PDF page 81).
+    pub tile_origin: (u32, u32),
+    /// Base-2 logarithms of the precinct width and height for each resolution
+    /// level from the lowest, each 1 to 15, or 0 at the lowest level alone.
+    /// Those past `decomposition_levels` are not used. A precinct limits the
+    /// code-blocks in it: to its own size at the lowest level, and to half
+    /// its width and height above (equations B-17 and B-18, PDF page 87).
+    pub precinct_exponents: [(u8, u8); 33],
+    /// How each tile divides into tile-parts.
+    pub tile_parts: GeneralEncodeTileParts,
 }
 
 impl Default for GeneralEncodeOptions {
     /// Five decompositions, 64 by 64 code-blocks, layer-resolution-component-
-    /// position order and no component transform.
+    /// position order, no component transform, one tile in one tile-part and
+    /// precincts of the maximum size.
     fn default() -> Self {
         Self {
             decomposition_levels: 5,
             code_block_exponents: (6, 6),
             progression: ProgressionOrder::Lrcp,
             component_transform: false,
+            tile_size: None,
+            tile_origin: (0, 0),
+            precinct_exponents: MAXIMUM_PRECINCTS,
+            tile_parts: GeneralEncodeTileParts::Single,
         }
     }
 }
@@ -275,6 +341,39 @@ impl GeneralEncodeOptions {
         self.component_transform = component_transform;
         self
     }
+
+    /// Returns these options with tiles of `width` by `height` grid points.
+    #[must_use]
+    pub const fn with_tile_size(mut self, width: u32, height: u32) -> Self {
+        self.tile_size = Some((width, height));
+        self
+    }
+
+    /// Returns these options with `tile_origin` replaced.
+    #[must_use]
+    pub const fn with_tile_origin(mut self, x: u32, y: u32) -> Self {
+        self.tile_origin = (x, y);
+        self
+    }
+
+    /// Returns these options with `precinct_exponents` replaced.
+    #[must_use]
+    pub const fn with_precinct_exponents(mut self, exponents: [(u8, u8); 33]) -> Self {
+        self.precinct_exponents = exponents;
+        self
+    }
+
+    /// Returns these options with `tile_parts` replaced.
+    #[must_use]
+    pub const fn with_tile_parts(mut self, tile_parts: GeneralEncodeTileParts) -> Self {
+        self.tile_parts = tile_parts;
+        self
+    }
+
+    /// The precinct exponents of the resolution levels in use.
+    fn precincts(&self) -> &[(u8, u8)] {
+        &self.precinct_exponents[..=usize::from(self.decomposition_levels)]
+    }
 }
 
 /// Why an image was not encoded.
@@ -289,19 +388,20 @@ pub enum GeneralEncodeError {
         component: Option<u16>,
         message: &'static str,
     },
-    /// A sample does not fit its component's precision and signedness.
+    /// A sample does not fit its component's precision and signedness. `x`
+    /// and `y` count from the start of the component's plane.
     SampleOutOfRange { component: u16, x: u32, y: u32 },
     /// A component's coefficients need more magnitude bit-planes than its
-    /// guard bits provide, or than [`MAX_MAGNITUDE_BITPLANES`] when the
-    /// encoder chooses them. Without quantisation the second arises only for
-    /// [`MAX_PRECISION`]-bit components under the component transform, at the
-    /// far extremes of their range; they encode without that transform. With
-    /// it, a step whose exponent is 30 or 31 can be too fine for the
-    /// coefficients.
+    /// guard bits provide. When the encoder chooses those, this arises only
+    /// where [`MAX_MAGNITUDE_BITPLANES`] leave no room for two. Without
+    /// quantisation that is in [`MAX_PRECISION`]-bit components under the
+    /// component transform, at the far extremes of their range; they encode
+    /// without that transform. With it, a step whose exponent is 30 or 31 can
+    /// be too fine for the coefficients.
     MagnitudeOverflow { component: u16 },
     /// The image needs more of a counted resource than this encoder admits.
-    /// `requested` is the whole image's count of packets, or the count in the
-    /// first sub-band over the limit.
+    /// `requested` is the whole image's count of tiles or tile-components, or
+    /// the count in the first tile or sub-band over the limit.
     LimitExceeded {
         resource: &'static str,
         requested: u64,
@@ -374,9 +474,9 @@ pub type Result<T> = core::result::Result<T, GeneralEncodeError>;
 
 /// Encode an image as a raw Part 1 codestream.
 ///
-/// The output depends on the arguments alone. Working storage holds the
-/// largest component's plane, or those of components 0 to 2 together under
-/// the component transform, and the coded data besides the output;
+/// The output depends on the arguments alone. Working storage holds one
+/// component of one tile, or components 0 to 2 of it together under the
+/// component transform, and one tile's coded data besides the output;
 /// `docs/general-encode.md` gives the sizes.
 ///
 /// # Errors
@@ -387,11 +487,10 @@ pub type Result<T> = core::result::Result<T, GeneralEncodeError>;
 /// partial codestream.
 pub fn encode(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> Result<Vec<u8>> {
     check_options(options)?;
-    check_image(image)?;
-    check_components(image, options)?;
-    let packets = plan_packets(image, options)?;
-    let tile = code_tile(image, options)?;
-    write_codestream(image, options, packets, &tile)
+    let grid = check_grid(image, options)?;
+    check_components(image, options, &grid)?;
+    check_packets(image, options, &grid)?;
+    write_codestream(image, options, &grid)
 }
 
 fn invalid(parameter: &'static str, message: &'static str) -> GeneralEncodeError {
@@ -415,7 +514,18 @@ fn to_usize(value: u64) -> Result<usize> {
     usize::try_from(value).map_err(|_| GeneralEncodeError::SizeOverflow)
 }
 
-/// The ranges of Tables A.15 and A.18 (PDF pages 48 and 49).
+fn check_limit(resource: &'static str, requested: u64, limit: u64) -> Result<()> {
+    if requested > limit {
+        return Err(GeneralEncodeError::LimitExceeded {
+            resource,
+            requested,
+            limit,
+        });
+    }
+    Ok(())
+}
+
+/// The ranges of Tables A.15, A.18 and A.21 (PDF pages 48 and 49).
 fn check_options(options: &GeneralEncodeOptions) -> Result<()> {
     if options.decomposition_levels > MAX_DECOMPOSITION_LEVELS {
         return Err(invalid(
@@ -430,10 +540,27 @@ fn check_options(options: &GeneralEncodeOptions) -> Result<()> {
             "each exponent must be 2 to 10 and their sum at most 12",
         ));
     }
+    let [lowest, higher @ ..] = options.precincts() else {
+        return Err(GeneralEncodeError::Internal {
+            message: "there is always a lowest resolution level",
+        });
+    };
+    if lowest.0 > 15
+        || lowest.1 > 15
+        || higher
+            .iter()
+            .any(|(x, y)| !(1..=15).contains(x) || !(1..=15).contains(y))
+    {
+        return Err(invalid(
+            "precinct_exponents",
+            "each exponent must be 1 to 15, or 0 at the lowest resolution level",
+        ));
+    }
     Ok(())
 }
 
-fn check_image(image: &GeneralEncodeImage<'_>) -> Result<()> {
+/// Check the image area and its tiles, before the components that both count.
+fn check_grid(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> Result<TileGrid> {
     if image.width == 0 || image.height == 0 {
         return Err(invalid(
             "image size",
@@ -446,7 +573,50 @@ fn check_image(image: &GeneralEncodeImage<'_>) -> Result<()> {
             "an image has 1 to 16384 components",
         ));
     }
-    Ok(())
+    let (x, y) = image.origin;
+    let (Some(right), Some(bottom)) = (x.checked_add(image.width), y.checked_add(image.height))
+    else {
+        return Err(invalid(
+            "image origin",
+            "the image must end within the largest reference grid, 2^32 - 1",
+        ));
+    };
+    let (tile_x, tile_y) = options.tile_origin;
+    if tile_x > x || tile_y > y {
+        return Err(invalid(
+            "tile_origin",
+            "the tile grid must not start past the image",
+        ));
+    }
+    let tile_size = options
+        .tile_size
+        .unwrap_or((right - tile_x, bottom - tile_y));
+    if tile_size.0 == 0 || tile_size.1 == 0 {
+        return Err(invalid("tile_size", "a tile must not be empty"));
+    }
+    if tile_size.0 <= x - tile_x || tile_size.1 <= y - tile_y {
+        return Err(invalid(
+            "tile_origin",
+            "the first tile must hold part of the image",
+        ));
+    }
+    let grid = TileGrid {
+        image: Rect {
+            x0: x.into(),
+            y0: y.into(),
+            x1: right.into(),
+            y1: bottom.into(),
+        },
+        tile_size: (tile_size.0.into(), tile_size.1.into()),
+        tile_origin: (tile_x.into(), tile_y.into()),
+    };
+    check_limit("tiles", grid.count(), MAX_TILES)?;
+    check_limit(
+        "tile-components",
+        grid.count() * image.components.len() as u64,
+        MAX_TILE_COMPONENTS,
+    )?;
+    Ok(grid)
 }
 
 /// Component indices of an admitted image, with their components.
@@ -456,7 +626,11 @@ fn numbered<'a>(
     (0_u16..).zip(image.components)
 }
 
-fn check_components(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> Result<()> {
+fn check_components(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+    grid: &TileGrid,
+) -> Result<()> {
     for (index, component) in numbered(image) {
         let refuse = |parameter, message| {
             Err(GeneralEncodeError::InvalidParameter {
@@ -483,7 +657,10 @@ fn check_components(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptio
                 "RPCL and PCRL need power-of-two sampling separations",
             );
         }
-        let rect = component_rect(image, component);
+        let rect = grid.image.sampled(component.separation());
+        if rect.is_empty() {
+            return refuse("separation", "no sample of the component is in the image");
+        }
         let row_bytes = to_usize(rect.width())?
             .checked_mul(component.sample_bytes())
             .ok_or(GeneralEncodeError::SizeOverflow)?;
@@ -550,29 +727,16 @@ fn check_components(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptio
     Ok(())
 }
 
-/// The component's part of the image area (equation B-2, PDF page 80), with
-/// the image at the grid origin. The one tile covers all of it.
-fn component_rect(image: &GeneralEncodeImage<'_>, component: &GeneralEncodeComponent<'_>) -> Rect {
-    Rect {
-        x0: 0,
-        y0: 0,
-        x1: u64::from(image.width.div_ceil(component.horizontal_separation.into())),
-        y1: u64::from(image.height.div_ceil(component.vertical_separation.into())),
-    }
-}
-
-/// The reference-grid origin of the only tile.
-const TILE_ORIGIN: (u64, u64) = (0, 0);
-
 fn tile_component(
-    image: &GeneralEncodeImage<'_>,
+    tile: Rect,
     options: &GeneralEncodeOptions,
     component: &GeneralEncodeComponent<'_>,
 ) -> TileComponent {
     TileComponent {
-        rect: component_rect(image, component),
+        rect: tile.sampled(component.separation()),
         levels: options.decomposition_levels,
         code_block: options.code_block_exponents,
+        precincts: options.precinct_exponents,
     }
 }
 
@@ -606,29 +770,41 @@ impl Packet {
     }
 }
 
-/// Count the tile's packets, checking that number and each sub-band's
-/// code-blocks. An empty resolution level has no packets (B.6, PDF page 86);
-/// an admitted component has no empty one.
-fn count_packets(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> Result<u64> {
-    let exceeded = |resource, requested, limit| {
-        if requested > limit {
-            return Err(GeneralEncodeError::LimitExceeded {
-                resource,
-                requested,
-                limit,
-            });
+/// Check every tile's counts of code-blocks, packets and tile-parts.
+fn check_packets(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+    grid: &TileGrid,
+) -> Result<()> {
+    for tile in grid.tiles() {
+        if options.tile_parts == GeneralEncodeTileParts::Single {
+            count_packets(image, options, tile)?;
+        } else {
+            let packets = plan_packets(image, options, tile)?;
+            let count = tile_parts(options, &packets).count() as u64;
+            check_limit("tile-parts", count, MAX_TILE_PARTS)?;
         }
-        Ok(())
-    };
-    // At most 16384 components of 33 levels, each of 2^34 precincts.
+    }
+    Ok(())
+}
+
+/// Count a tile's packets, checking that number and each sub-band's
+/// code-blocks. An empty resolution level has no packets (B.6, PDF page 86).
+fn count_packets(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+    tile: Rect,
+) -> Result<u64> {
+    // One precinct a sample can saturate the count, which is then over the
+    // limit all the same.
     let mut count = 0_u64;
     for component in image.components {
-        let geometry = tile_component(image, options, component);
+        let geometry = tile_component(tile, options, component);
         for resolution in 0..=geometry.levels {
             let precincts = geometry.precincts(resolution);
-            count += precincts.width() * precincts.height();
+            count = count.saturating_add(precincts.width().saturating_mul(precincts.height()));
             for band in geometry.bands(resolution) {
-                exceeded(
+                check_limit(
                     "code-blocks in a sub-band",
                     geometry.band_code_blocks(resolution, &band),
                     MAX_SUBBAND_CODE_BLOCKS,
@@ -636,21 +812,22 @@ fn count_packets(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions)
             }
         }
     }
-    exceeded("packets", count, MAX_PACKETS)?;
+    check_limit("packets", count, MAX_PACKETS)?;
     Ok(count)
 }
 
-/// List the tile's packets in progression order, checking the counts first.
+/// List a tile's packets in progression order, checking the counts first.
 fn plan_packets(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
+    tile: Rect,
 ) -> Result<Vec<Packet>> {
-    let count = count_packets(image, options)?;
+    let count = count_packets(image, options, tile)?;
     let mut packets = Vec::new();
     reserve(&mut packets, to_usize(count)?)?;
     let mut first_block = 0_usize;
     for (index, component) in numbered(image) {
-        let geometry = tile_component(image, options, component);
+        let geometry = tile_component(tile, options, component);
         for resolution in 0..=geometry.levels {
             for precinct in raster(geometry.precincts(resolution)) {
                 packets.push(Packet {
@@ -661,7 +838,7 @@ fn plan_packets(
                         resolution,
                         precinct,
                         component.separation(),
-                        TILE_ORIGIN,
+                        (tile.x0, tile.y0),
                     ),
                     first_block,
                 });
@@ -676,6 +853,24 @@ fn plan_packets(
     }
     packets.sort_unstable_by_key(|packet| packet.order(options.progression));
     Ok(packets)
+}
+
+/// The packets of each of a tile's tile-parts. A tile without packets still
+/// has one, which A.4.2 (PDF page 39) needs to name the tile.
+fn tile_parts<'a>(
+    options: &GeneralEncodeOptions,
+    packets: &'a [Packet],
+) -> impl Iterator<Item = &'a [Packet]> {
+    let division = options.tile_parts;
+    packets
+        .is_empty()
+        .then_some(packets)
+        .into_iter()
+        .chain(packets.chunk_by(move |last, next| match division {
+            GeneralEncodeTileParts::Single => true,
+            GeneralEncodeTileParts::ByResolution => last.resolution == next.resolution,
+            GeneralEncodeTileParts::ByComponent => last.component == next.component,
+        }))
 }
 
 /// The cells of a grid rectangle in raster order.
@@ -795,7 +990,25 @@ struct Quantization<'a> {
     steps: Steps<'a>,
 }
 
-impl Quantization<'_> {
+impl<'a> Quantization<'a> {
+    /// An admitted component's quantisation, with the guard bits the caller
+    /// set or else those preferred, as near as the sub-bands allow.
+    fn new(
+        index: u16,
+        component: &GeneralEncodeComponent<'a>,
+        options: &GeneralEncodeOptions,
+    ) -> Self {
+        let steps = Steps::new(index, component, options);
+        let allowed = steps.guard_bit_range(options.decomposition_levels);
+        let preferred = PREFERRED_GUARD_BITS.min(*allowed.end());
+        Self {
+            guard_bits: component
+                .guard_bits
+                .unwrap_or(preferred.max(*allowed.start())),
+            steps,
+        }
+    }
+
     /// The magnitude bit-planes of a sub-band, equation E-2 (PDF page 129).
     fn bitplanes(&self, resolution: u8, orientation: Orientation) -> u8 {
         self.steps.step(resolution, orientation).exponent + self.guard_bits - 1
@@ -811,18 +1024,36 @@ impl Quantization<'_> {
             Steps::Expounded(_) => 2 * sub_bands,
         }
     }
+
+    /// Whether every sub-band of `plane` fits its bit-planes.
+    fn holds(&self, geometry: &TileComponent, plane: &[i32], stride: usize) -> Result<bool> {
+        for resolution in 0..=geometry.levels {
+            for band in geometry.bands(resolution) {
+                if band.rect.is_empty() {
+                    continue;
+                }
+                let magnitudes = band_rows(&band, band.rect, plane, stride)?
+                    .flatten()
+                    .fold(0, |bits, coefficient| bits | coefficient.unsigned_abs());
+                let needed = u32::BITS - magnitudes.leading_zeros();
+                if needed > self.bitplanes(resolution, band.orientation).into() {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
 }
 
-/// The coded data of the tile, in component, resolution, precinct, sub-band
-/// and code-block order whatever the progression.
+/// The coded data of a tile, in component, resolution, precinct, sub-band and
+/// code-block order whatever the progression.
 #[derive(Default)]
-struct CodedTile<'a> {
-    quantization: Vec<Quantization<'a>>,
+struct CodedTile {
     blocks: Vec<CodedBlock>,
     data: Vec<u8>,
 }
 
-/// Storage used again from component to component.
+/// Storage used again from tile-component to tile-component.
 #[derive(Default)]
 struct Workspace {
     lines: Vec<i32>,
@@ -830,94 +1061,105 @@ struct Workspace {
     tier1: CodeBlockEncodeScratch,
 }
 
-fn code_tile<'a>(
-    image: &GeneralEncodeImage<'a>,
+/// Code a tile in place of whatever `coded` held.
+fn code_tile(
+    image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
-) -> Result<CodedTile<'a>> {
-    let mut tile = CodedTile::default();
-    reserve(&mut tile.quantization, image.components.len())?;
-    let mut workspace = Workspace::default();
+    grid: &TileGrid,
+    tile: Rect,
+    workspace: &mut Workspace,
+    coded: &mut CodedTile,
+) -> Result<()> {
+    coded.blocks.clear();
+    coded.data.clear();
     // Admission lets no image mix the two transforms.
     let reversible = image.components[0].quantization.is_reversible();
     let transformed = if options.component_transform { 3 } else { 0 };
     if options.component_transform && reversible {
         let mut planes = [Vec::new(), Vec::new(), Vec::new()];
-        for (plane, (index, component)) in planes.iter_mut().zip(numbered(image)) {
-            *plane = load_plane(image, index, component)?;
+        for (plane, part) in planes.iter_mut().zip(parts(image, options, tile)) {
+            *plane = load_plane(grid, &part)?;
         }
         let [red, green, blue] = &mut planes;
         forward_reversible_color_transform(red, green, blue)?;
-        for (part, plane) in parts(image, options).zip(planes) {
-            code_reversible(&part, plane, &mut workspace, &mut tile)?;
+        for (part, plane) in parts(image, options, tile).zip(planes) {
+            code_reversible(&part, plane, workspace, coded)?;
         }
     } else if options.component_transform {
         let mut planes = [Vec::new(), Vec::new(), Vec::new()];
-        for (plane, (index, component)) in planes.iter_mut().zip(numbered(image)) {
-            *plane = widen(load_plane(image, index, component)?)?;
+        for (plane, part) in planes.iter_mut().zip(parts(image, options, tile)) {
+            *plane = widen(load_plane(grid, &part)?)?;
         }
         let [red, green, blue] = &mut planes;
         forward_irreversible_color_transform_f64(red, green, blue)?;
-        for (part, plane) in parts(image, options).zip(planes) {
-            code_irreversible(&part, plane, &mut workspace, &mut tile)?;
+        for (part, plane) in parts(image, options, tile).zip(planes) {
+            code_irreversible(&part, plane, workspace, coded)?;
         }
     }
-    for part in parts(image, options).skip(transformed) {
-        let plane = load_plane(image, part.index, part.component)?;
+    for part in parts(image, options, tile).skip(transformed) {
+        let plane = load_plane(grid, &part)?;
         if reversible {
-            code_reversible(&part, plane, &mut workspace, &mut tile)?;
+            code_reversible(&part, plane, workspace, coded)?;
         } else {
-            code_irreversible(&part, widen(plane)?, &mut workspace, &mut tile)?;
+            code_irreversible(&part, widen(plane)?, workspace, coded)?;
         }
     }
-    Ok(tile)
+    Ok(())
 }
 
-/// One component of the tile, with how it is coded.
+/// One component of a tile, with how it is coded.
 struct Part<'a> {
     index: u16,
     component: &'a GeneralEncodeComponent<'a>,
     geometry: TileComponent,
-    steps: Steps<'a>,
+    quantization: Quantization<'a>,
 }
 
 fn parts<'a>(
     image: &GeneralEncodeImage<'a>,
     options: &GeneralEncodeOptions,
+    tile: Rect,
 ) -> impl Iterator<Item = Part<'a>> {
-    numbered(image).map(|(index, component)| Part {
+    numbered(image).map(move |(index, component)| Part {
         index,
         component,
-        geometry: tile_component(image, options, component),
-        steps: Steps::new(index, component, options),
+        geometry: tile_component(tile, options, component),
+        quantization: Quantization::new(index, component, options),
     })
 }
 
-/// Read a component's samples, shifting unsigned ones to be symmetric about
-/// zero (G.1, PDF page 153).
-fn load_plane(
-    image: &GeneralEncodeImage<'_>,
-    index: u16,
-    component: &GeneralEncodeComponent<'_>,
-) -> Result<Vec<i32>> {
-    let rect = component_rect(image, component);
-    let (width, height) = (to_usize(rect.width())?, to_usize(rect.height())?);
-    let sample_bytes = component.sample_bytes();
+/// Read a tile-component's samples, shifting unsigned ones to be symmetric
+/// about zero (G.1, PDF page 153).
+fn load_plane(grid: &TileGrid, part: &Part<'_>) -> Result<Vec<i32>> {
+    let component = part.component;
+    let whole = grid.image.sampled(component.separation());
+    let rect = part.geometry.rect;
     let mut plane = Vec::new();
+    if rect.is_empty() {
+        return Ok(plane);
+    }
+    let (width, height) = (to_usize(rect.width())?, to_usize(rect.height())?);
     reserve(
         &mut plane,
         width
             .checked_mul(height)
             .ok_or(GeneralEncodeError::SizeOverflow)?,
     )?;
+    let sample_bytes = component.sample_bytes();
+    // Admission measured the whole plane, so nothing inside it overflows.
+    let first_column = to_usize(rect.x0 - whole.x0)?;
+    let first_row = to_usize(rect.y0 - whole.y0)?;
     let half = 1_i32 << (component.bits_per_sample - 1);
     let sign_shift = 32 - 8 * sample_bytes as u32;
-    for (y, row) in (0..image.height).zip(
+    for (y, row) in (first_row..).zip(
         component
             .samples
             .chunks(component.stride_bytes)
+            .skip(first_row)
             .take(height),
     ) {
-        for (x, bytes) in (0..image.width).zip(row[..width * sample_bytes].chunks(sample_bytes)) {
+        let row = &row[first_column * sample_bytes..][..width * sample_bytes];
+        for (x, bytes) in (first_column..).zip(row.chunks(sample_bytes)) {
             let mut word = [0; 4];
             word[..sample_bytes].copy_from_slice(bytes);
             let stored = i32::from_le_bytes(word);
@@ -927,10 +1169,11 @@ fn load_plane(
                 stored.wrapping_sub(half)
             };
             if !(-half..half).contains(&shifted) {
+                // A plane has at most 2^32 - 1 columns and rows.
                 return Err(GeneralEncodeError::SampleOutOfRange {
-                    component: index,
-                    x,
-                    y,
+                    component: part.index,
+                    x: x as u32,
+                    y: y as u32,
                 });
             }
             plane.push(shifted);
@@ -948,22 +1191,22 @@ fn widen(plane: Vec<i32>) -> Result<Vec<f64>> {
     Ok(real)
 }
 
-fn code_reversible<'a>(
-    part: &Part<'a>,
+fn code_reversible(
+    part: &Part<'_>,
     mut plane: Vec<i32>,
     workspace: &mut Workspace,
-    tile: &mut CodedTile<'a>,
+    coded: &mut CodedTile,
 ) -> Result<()> {
     let stride = to_usize(part.geometry.rect.width())?;
     forward_wavelet(&part.geometry, &mut plane, stride, &mut workspace.lines)?;
-    code_coefficients(part, &plane, stride, &mut workspace.tier1, tile)
+    code_coefficients(part, &plane, stride, &mut workspace.tier1, coded)
 }
 
-fn code_irreversible<'a>(
-    part: &Part<'a>,
+fn code_irreversible(
+    part: &Part<'_>,
     mut plane: Vec<f64>,
     workspace: &mut Workspace,
-    tile: &mut CodedTile<'a>,
+    coded: &mut CodedTile,
 ) -> Result<()> {
     let stride = to_usize(part.geometry.rect.width())?;
     forward_irreversible_wavelet(
@@ -974,7 +1217,7 @@ fn code_irreversible<'a>(
     )?;
     let coefficients = quantize(part, &plane, stride)?;
     drop(plane);
-    code_coefficients(part, &coefficients, stride, &mut workspace.tier1, tile)
+    code_coefficients(part, &coefficients, stride, &mut workspace.tier1, coded)
 }
 
 /// Quantise every sub-band by its step size (equation E-9, PDF page 130).
@@ -988,6 +1231,7 @@ fn quantize(part: &Part<'_>, plane: &[f64], stride: usize) -> Result<Vec<i32>> {
             // R_I of equation E-4 is the SIZ precision, whatever the
             // component transform.
             let step = part
+                .quantization
                 .steps
                 .step(resolution, band.orientation)
                 .delta_f64(part.component.bits_per_sample, band.orientation.log2_gain())?;
@@ -1009,50 +1253,41 @@ fn quantize(part: &Part<'_>, plane: &[f64], stride: usize) -> Result<Vec<i32>> {
     Ok(coefficients)
 }
 
-/// Code the code-blocks of one component's coefficients.
-fn code_coefficients<'a>(
-    part: &Part<'a>,
+/// Code the code-blocks of one tile-component's coefficients.
+fn code_coefficients(
+    part: &Part<'_>,
     plane: &[i32],
     stride: usize,
     scratch: &mut CodeBlockEncodeScratch,
-    tile: &mut CodedTile<'a>,
+    coded: &mut CodedTile,
 ) -> Result<()> {
     let geometry = &part.geometry;
-    let quantization = Quantization {
-        guard_bits: choose_guard_bits(
-            geometry,
-            &part.steps,
-            part.component.guard_bits,
-            plane,
-            stride,
-        )?
-        .ok_or(GeneralEncodeError::MagnitudeOverflow {
+    if !part.quantization.holds(geometry, plane, stride)? {
+        return Err(GeneralEncodeError::MagnitudeOverflow {
             component: part.index,
-        })?,
-        steps: part.steps,
-    };
+        });
+    }
     for resolution in 0..=geometry.levels {
         for precinct in raster(geometry.precincts(resolution)) {
             for band in geometry.bands(resolution) {
                 let blocks = geometry.code_blocks(resolution, precinct, &band);
                 let count = blocks.cells.width() * blocks.cells.height();
-                reserve(&mut tile.blocks, to_usize(count)?)?;
+                reserve(&mut coded.blocks, to_usize(count)?)?;
                 for block in blocks.iter() {
-                    let coded = code_block(
+                    let block = code_block(
                         &band,
                         block,
-                        quantization.bitplanes(resolution, band.orientation),
+                        part.quantization.bitplanes(resolution, band.orientation),
                         plane,
                         stride,
                         scratch,
-                        &mut tile.data,
+                        &mut coded.data,
                     )?;
-                    tile.blocks.push(coded);
+                    coded.blocks.push(block);
                 }
             }
         }
     }
-    tile.quantization.push(quantization);
     Ok(())
 }
 
@@ -1064,8 +1299,8 @@ fn forward_wavelet(
     stride: usize,
     lines: &mut Vec<i32>,
 ) -> Result<()> {
-    for level in 0..geometry.levels {
-        let [x0, y0, width, height] = level_area(geometry, level)?;
+    for area in level_areas(geometry) {
+        let area @ [x0, y0, width, height] = area?;
         let config = Reversible53Config {
             width,
             height,
@@ -1074,7 +1309,13 @@ fn forward_wavelet(
             sample_range: ComponentSampleRange::signed(32),
         };
         grow(lines, config.scratch_len())?;
-        forward_reversible_5_3(plane, config, lines)?;
+        with_lone_samples_doubled(
+            area,
+            plane,
+            stride,
+            |sample| *sample *= 2,
+            |plane| forward_reversible_5_3(plane, config, lines),
+        )?;
     }
     Ok(())
 }
@@ -1087,8 +1328,8 @@ fn forward_irreversible_wavelet(
     stride: usize,
     lines: &mut Vec<f64>,
 ) -> Result<()> {
-    for level in 0..geometry.levels {
-        let [x0, y0, width, height] = level_area(geometry, level)?;
+    for area in level_areas(geometry) {
+        let area @ [x0, y0, width, height] = area?;
         let config = Irreversible97Config {
             width,
             height,
@@ -1096,20 +1337,59 @@ fn forward_irreversible_wavelet(
             edges: Irreversible97Edges::from_tile_origin(x0, y0, width, height),
         };
         grow(lines, config.scratch_len())?;
-        forward_irreversible_9_7_f64(plane, config, lines)?;
+        with_lone_samples_doubled(
+            area,
+            plane,
+            stride,
+            |sample| *sample *= 2.0,
+            |plane| forward_irreversible_9_7_f64(plane, config, lines),
+        )?;
     }
     Ok(())
 }
 
-/// Origin, width and height of what is left to split after `level` levels.
-fn level_area(geometry: &TileComponent, level: u8) -> Result<[usize; 4]> {
-    let rect = geometry.rect.reduced(level);
-    Ok([
-        to_usize(rect.x0)?,
-        to_usize(rect.y0)?,
-        to_usize(rect.width())?,
-        to_usize(rect.height())?,
-    ])
+/// Split one level with `split`, which transforms columns and then rows
+/// (F.4.2, PDF page 145) but leaves a line of one sample as it is. At an odd
+/// coordinate that sample is a high-pass coefficient of twice its value
+/// (F.4.6, PDF page 150), which this makes it: before the split where the
+/// columns are such lines, after it where the rows are.
+fn with_lone_samples_doubled<T>(
+    [x0, y0, width, height]: [usize; 4],
+    plane: &mut [T],
+    stride: usize,
+    double: impl Fn(&mut T),
+    split: impl FnOnce(&mut [T]) -> core::result::Result<(), TransformError>,
+) -> Result<()> {
+    if height == 1 && !y0.is_multiple_of(2) {
+        plane[..width].iter_mut().for_each(&double);
+    }
+    split(plane)?;
+    if width == 1 && !x0.is_multiple_of(2) {
+        plane
+            .iter_mut()
+            .step_by(stride)
+            .take(height)
+            .for_each(&double);
+    }
+    Ok(())
+}
+
+/// Origin, width and height of what each level splits, from the finest, as
+/// long as there is anything: the low-pass band of one sample at an odd
+/// coordinate is empty.
+fn level_areas(geometry: &TileComponent) -> impl Iterator<Item = Result<[usize; 4]>> {
+    let rect = geometry.rect;
+    (0..geometry.levels)
+        .map(move |level| rect.reduced(level))
+        .take_while(|area| !area.is_empty())
+        .map(|area| {
+            Ok([
+                to_usize(area.x0)?,
+                to_usize(area.y0)?,
+                to_usize(area.width())?,
+                to_usize(area.height())?,
+            ])
+        })
 }
 
 /// Make scratch storage at least `length` elements long.
@@ -1139,35 +1419,6 @@ fn band_offset(band: &Band, area: Rect, stride: usize) -> Result<usize> {
     let column = to_usize(band.plane_origin.0 + (area.x0 - band.rect.x0))?;
     let row = to_usize(band.plane_origin.1 + (area.y0 - band.rect.y0))?;
     Ok(row * stride + column)
-}
-
-/// The guard bits set by the caller, or else chosen, or `None` when a
-/// sub-band's coefficients need more bit-planes than they or
-/// [`MAX_MAGNITUDE_BITPLANES`] give it.
-fn choose_guard_bits(
-    geometry: &TileComponent,
-    steps: &Steps<'_>,
-    set: Option<u8>,
-    plane: &[i32],
-    stride: usize,
-) -> Result<Option<u8>> {
-    let allowed = steps.guard_bit_range(geometry.levels);
-    let mut required = *allowed.start();
-    for resolution in 0..=geometry.levels {
-        for band in geometry.bands(resolution) {
-            if band.rect.is_empty() {
-                continue;
-            }
-            let magnitudes = band_rows(&band, band.rect, plane, stride)?
-                .flatten()
-                .fold(0, |bits, coefficient| bits | coefficient.unsigned_abs());
-            let planes = (u32::BITS - magnitudes.leading_zeros()) as u8;
-            let exponent = steps.step(resolution, band.orientation).exponent;
-            required = required.max((planes + 1).saturating_sub(exponent));
-        }
-    }
-    let chosen = set.unwrap_or(required.max(PREFERRED_GUARD_BITS.min(*allowed.end())));
-    Ok((chosen >= required && allowed.contains(&chosen)).then_some(chosen))
 }
 
 /// Code one code-block, appending its bytes to `data`.
@@ -1227,26 +1478,37 @@ const EOC: u16 = 0xffd9;
 fn write_codestream(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
-    packets: Vec<Packet>,
-    tile: &CodedTile<'_>,
+    grid: &TileGrid,
 ) -> Result<Vec<u8>> {
     let mut output = Vec::new();
-    write_main_header(&mut output, image, options, &tile.quantization)?;
-    let tile_part = output.len();
-    reserve(&mut output, tile.data.len())?;
-    put_u16(&mut output, SOT);
-    put_u16(&mut output, 10);
-    put_u16(&mut output, 0); // Isot
-    let length_field = output.len();
-    put_u32(&mut output, 0); // Psot, below
-    output.extend([0, 1]); // TPsot and TNsot
-    put_u16(&mut output, SOD);
-    for packet in packets {
-        write_packet(&mut output, image, options, &packet, tile)?;
+    write_main_header(&mut output, image, options, grid)?;
+    let mut workspace = Workspace::default();
+    let mut coded = CodedTile::default();
+    for (tile, index) in grid.tiles().zip(0_u16..) {
+        code_tile(image, options, grid, tile, &mut workspace, &mut coded)?;
+        let packets = plan_packets(image, options, tile)?;
+        let count = u8::try_from(tile_parts(options, &packets).count())
+            .map_err(|_| GeneralEncodeError::SizeOverflow)?;
+        reserve(&mut output, coded.data.len())?;
+        for (packets, part) in tile_parts(options, &packets).zip(0_u8..) {
+            let start = output.len();
+            reserve(&mut output, 14)?;
+            put_u16(&mut output, SOT);
+            put_u16(&mut output, 10);
+            put_u16(&mut output, index); // Isot
+            let length_field = output.len();
+            put_u32(&mut output, 0); // Psot, below
+            output.extend([part, count]); // TPsot and TNsot
+            put_u16(&mut output, SOD);
+            for packet in packets {
+                write_packet(&mut output, image, options, tile, packet, &coded)?;
+            }
+            // A.4.2 (PDF page 39): from the SOT marker to the end of the data.
+            let length = tile_part_length(output.len() - start)?;
+            output[length_field..length_field + 4].copy_from_slice(&length.to_be_bytes());
+        }
     }
-    // A.4.2 (PDF page 39): from the SOT marker to the end of the data.
-    let length = tile_part_length(output.len() - tile_part)?;
-    output[length_field..length_field + 4].copy_from_slice(&length.to_be_bytes());
+    reserve(&mut output, 2)?;
     put_u16(&mut output, EOC);
     Ok(output)
 }
@@ -1270,18 +1532,19 @@ fn write_main_header(
     output: &mut Vec<u8>,
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
-    quantization: &[Quantization<'_>],
+    grid: &TileGrid,
 ) -> Result<()> {
     let components = image.components.len();
     let count = u16::try_from(components).map_err(|_| GeneralEncodeError::SizeOverflow)?;
     let levels = options.decomposition_levels;
-    let default = quantization.first().ok_or(GeneralEncodeError::Internal {
-        message: "an image without components was coded",
+    let quantization =
+        || numbered(image).map(|(index, component)| Quantization::new(index, component, options));
+    let default = quantization().next().ok_or(GeneralEncodeError::Internal {
+        message: "an image without components was admitted",
     })?;
     // At most 6 bytes and its quantisation in every component's QCC, 3 bytes
-    // in its SIZ entry, and under 128 bytes besides.
-    let values: usize = quantization
-        .iter()
+    // in its SIZ entry, and under 128 bytes besides, 33 of them precincts.
+    let values: usize = quantization()
         .map(|quantization| usize::from(quantization.marker_bytes(levels)))
         .sum();
     reserve(output, 128 + 9 * components + values)?;
@@ -1291,17 +1554,17 @@ fn write_main_header(
     put_u16(output, SIZ);
     put_u16(output, 38 + 3 * count);
     put_u16(output, 0); // Rsiz: no capability beyond Part 1
-    for size in [image.width, image.height] {
-        put_u32(output, size);
-    }
-    for origin in [0, 0] {
-        put_u32(output, origin);
-    }
-    for tile_size in [image.width, image.height] {
-        put_u32(output, tile_size);
-    }
-    for tile_origin in [0, 0] {
-        put_u32(output, tile_origin);
+    let area = grid.image;
+    for (x, y) in [
+        (area.x1, area.y1),
+        (area.x0, area.y0),
+        grid.tile_size,
+        grid.tile_origin,
+    ] {
+        for value in [x, y] {
+            let value = u32::try_from(value).map_err(|_| GeneralEncodeError::SizeOverflow)?;
+            put_u32(output, value);
+        }
     }
     put_u16(output, count);
     for component in image.components {
@@ -1313,8 +1576,14 @@ fn write_main_header(
     }
 
     put_u16(output, COD);
-    put_u16(output, 12);
-    output.push(0); // Scod: maximum precincts, no SOP or EPH
+    // Table A.13 (PDF page 47): precinct sizes follow unless all are maximum.
+    let precincts = if options.precincts() == &MAXIMUM_PRECINCTS[..=usize::from(levels)] {
+        &[]
+    } else {
+        options.precincts()
+    };
+    put_u16(output, 12 + precincts.len() as u16);
+    output.push(u8::from(!precincts.is_empty())); // Scod: no SOP or EPH
     output.push(match options.progression {
         ProgressionOrder::Lrcp => 0,
         ProgressionOrder::Rlcp => 1,
@@ -1331,13 +1600,15 @@ fn write_main_header(
         0,                                                          // code-block style
         u8::from(image.components[0].quantization.is_reversible()), // 9-7 or 5-3
     ]);
+    // Table A.21 (PDF page 49).
+    output.extend(precincts.iter().map(|(x, y)| (y << 4) | x));
 
     put_u16(output, QCD);
     put_u16(output, 2 + default.marker_bytes(levels));
-    put_quantization(output, levels, default);
+    put_quantization(output, levels, &default);
 
     let wide_index = components >= 257;
-    for (index, quantization) in (0_u16..).zip(quantization) {
+    for (index, quantization) in (0_u16..).zip(quantization()) {
         if quantization == default {
             continue;
         }
@@ -1351,7 +1622,7 @@ fn write_main_header(
         } else {
             output.push(index as u8);
         }
-        put_quantization(output, levels, quantization);
+        put_quantization(output, levels, &quantization);
     }
     Ok(())
 }
@@ -1384,11 +1655,12 @@ fn write_packet(
     output: &mut Vec<u8>,
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
+    tile: Rect,
     packet: &Packet,
-    tile: &CodedTile<'_>,
+    coded: &CodedTile,
 ) -> Result<()> {
     let component = &image.components[usize::from(packet.component)];
-    let geometry = tile_component(image, options, component);
+    let geometry = tile_component(tile, options, component);
     let mut next = packet.first_block;
     let mut bands: [PrecinctBand<'_>; 3] = core::array::from_fn(|_| PrecinctBand {
         columns: 0,
@@ -1402,7 +1674,7 @@ fn write_packet(
         let end = next + columns * to_usize(cells.height())?;
         *slot = PrecinctBand {
             columns,
-            blocks: tile
+            blocks: coded
                 .blocks
                 .get(next..end)
                 .ok_or(GeneralEncodeError::Internal {
@@ -1411,7 +1683,7 @@ fn write_packet(
         };
         next = end;
     }
-    let blocks = &tile.blocks[packet.first_block..next];
+    let blocks = &coded.blocks[packet.first_block..next];
     let body: usize = blocks.iter().map(|block| block.length as usize).sum();
     // A code-block's share of the header is under 40 bytes: two tag-tree
     // paths of at most 31 zeros and a one a node, amortised over the leaves,
@@ -1419,7 +1691,7 @@ fn write_packet(
     reserve(output, body + 40 * blocks.len() + 16)?;
     write_packet_header(output, &bands)?;
     for block in blocks.iter().filter(|block| block.passes > 0) {
-        output.extend_from_slice(&tile.data[block.offset..][..block.length as usize]);
+        output.extend_from_slice(&coded.data[block.offset..][..block.length as usize]);
     }
     Ok(())
 }
