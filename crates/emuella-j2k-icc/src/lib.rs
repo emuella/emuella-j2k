@@ -15,6 +15,10 @@
 //! values. The package README states the design, the checks and what is
 //! refused.
 //!
+//! [`Profile::transform_with_black_point_compensation`] also maps the profile's
+//! black point to the black of these outputs, by ISO 18619:2015. No other
+//! transform does so.
+//!
 //! The crate is `no_std` with `alloc`, has no dependencies and evaluates with
 //! its own arithmetic, so its results do not depend on the platform.
 //!
@@ -30,6 +34,7 @@
 #![no_std]
 extern crate alloc;
 
+mod black_point;
 mod curve;
 mod element;
 mod error;
@@ -40,6 +45,7 @@ pub mod math;
 mod model;
 mod output;
 mod profile;
+mod to_device;
 mod transform;
 
 pub use curve::Curve;

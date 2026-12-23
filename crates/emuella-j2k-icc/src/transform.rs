@@ -2,6 +2,7 @@
 //! rendering intent (ICC.1:2010 6.2, 6.3 and 8.10.2, and ICC.1:2001-04 0.8,
 //! 6.3 and Annex A for version 2).
 
+use crate::black_point;
 use crate::element::{type_signature, xyz_element};
 use crate::error::{Error, Result, Signature, UnsupportedFeature, malformed, unsupported};
 use crate::header::{ColourSpace, D50, DeviceClass, Pcs, RenderingIntent, is_d50};
@@ -10,15 +11,23 @@ use crate::model::{GreyModel, MatrixModel, PcsColour};
 use crate::profile::Profile;
 
 /// The transform from device values to colour that a profile gives for one
-/// rendering intent, from [`Profile::transform`].
+/// rendering intent, from [`Profile::transform`] or
+/// [`Profile::transform_with_black_point_compensation`].
 ///
 /// It borrows the profile.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Transform<'a> {
     model: Model<'a>,
-    /// The media white point over the PCS white point, for the ICC-absolute
-    /// colorimetric intent only.
-    absolute: Option<[f64; 3]>,
+    /// What the ICC-absolute colorimetric intent or black-point compensation
+    /// does to the model's XYZ.
+    adjustment: Option<Adjustment>,
+}
+
+/// A scale and offset of XYZ, by component.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Adjustment {
+    pub(crate) scale: [f64; 3],
+    pub(crate) offset: [f64; 3],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,11 +44,27 @@ enum Model<'a> {
 impl<'a> Transform<'a> {
     pub(crate) fn new(profile: &Profile<'a>, intent: RenderingIntent) -> Result<Self> {
         let model = Model::select(profile, intent)?;
-        let absolute = match intent {
-            RenderingIntent::IccAbsoluteColorimetric => Some(absolute_scale(profile)?),
+        let adjustment = match intent {
+            RenderingIntent::IccAbsoluteColorimetric => Some(Adjustment {
+                scale: absolute_scale(profile)?,
+                offset: [0.0; 3],
+            }),
             _ => None,
         };
-        Ok(Self { model, absolute })
+        Ok(Self { model, adjustment })
+    }
+
+    pub(crate) fn with_black_point_compensation(
+        profile: &Profile<'a>,
+        intent: RenderingIntent,
+    ) -> Result<Self> {
+        black_point::check(profile.header(), intent)?;
+        let transform = Self::new(profile, intent)?;
+        let adjustment = black_point::compensation(profile, &transform)?;
+        Ok(Self {
+            adjustment: Some(adjustment),
+            ..transform
+        })
     }
 
     /// The number of device channels, 1 to 15.
@@ -63,6 +88,8 @@ impl<'a> Transform<'a> {
     /// The colour is relative to the PCS white point, except that the
     /// ICC-absolute colorimetric intent gives XYZ relative to a perfect
     /// diffuser, in which the medium's white is its media white point.
+    /// Black-point compensation gives XYZ, in which colours darker than the
+    /// profile's black point have a luminance below 0.
     ///
     /// A lookup table's cost grows with the number of channels as
     /// [`Lut::evaluate`] states.
@@ -78,11 +105,12 @@ impl<'a> Transform<'a> {
             }
             Model::Matrix(model) => model.evaluate(*device.as_array()?),
         };
-        Some(match self.absolute {
-            Some(scale) => {
-                let relative = colour.to_xyz();
-                // Equations 4 to 6.
-                PcsColour::Xyz(core::array::from_fn(|index| scale[index] * relative[index]))
+        Some(match &self.adjustment {
+            Some(Adjustment { scale, offset }) => {
+                let xyz = colour.to_xyz();
+                PcsColour::Xyz(core::array::from_fn(|index| {
+                    scale[index] * xyz[index] + offset[index]
+                }))
             }
             None => colour,
         })
@@ -162,10 +190,7 @@ impl<'a> Model<'a> {
 
 /// Version 2 does not define these tags, so they mean nothing in it.
 fn has_floating_point_transform(profile: &Profile<'_>) -> bool {
-    !profile.header().is_version_2()
-        && [b"D2B0", b"D2B1", b"D2B2", b"D2B3"]
-            .into_iter()
-            .any(|tag| !matches!(profile.tag(Signature(*tag)), Ok(None)))
+    !profile.header().is_version_2() && profile.has_any(&[b"D2B0", b"D2B1", b"D2B2", b"D2B3"])
 }
 
 /// The factors of Equations 4 to 6 (6.3.2.2, and ICC.1:2001-04 A.1, PDF page
