@@ -16,7 +16,7 @@ mod allocation_meter;
 
 use emuella_j2k::{
     GeneralEncodeBlockCoder as Coder, GeneralEncodeCodeBlockStyle as Style, GeneralEncodeComponent,
-    GeneralEncodeControl, GeneralEncodeHtPasses as Passes, GeneralEncodeImage,
+    GeneralEncodeControl, GeneralEncodeHtPasses as Passes, GeneralEncodeImage, GeneralEncodeLayers,
     GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
     GeneralEncodeQuantization, GeneralEncodeTileParts, IrreversibleQuantizationStep, J2kError,
     encode_general_into, encode_general_with, general_encode_requirements,
@@ -115,6 +115,9 @@ fn run() -> Result<u64, J2kError> {
         .with_tile_part_lengths(true)
         .with_packet_lengths(true)
         .with_packet_headers(GeneralEncodePacketHeaders::MainHeader);
+    let every_pass: Vec<u8> = (1..=60).collect();
+    let layers = none.with_quality_layers(GeneralEncodeLayers::Passes(&every_pass));
+    let pointers_to_layers = pointers.with_quality_layers(layers.quality_layers);
     let mut spare = u64::MAX;
     println!("case,side,components,bits,required,counted,held,spare");
     for (name, side, count, bits, quantization, options, markers) in [
@@ -163,6 +166,17 @@ fn run() -> Result<u64, J2kError> {
             reversible,
             base.with_code_block_exponents(10, 2),
             none,
+        ),
+        ("layers", 256, 1, 16, reversible, base, layers),
+        (
+            "layers of least blocks",
+            128,
+            1,
+            16,
+            reversible,
+            base.with_code_block_exponents(2, 2)
+                .with_code_block_style(every),
+            pointers_to_layers,
         ),
         ("high-throughput", 384, 1, 16, reversible, refinement, none),
         ("both kinds", 384, 1, 16, reversible, mixed, none),

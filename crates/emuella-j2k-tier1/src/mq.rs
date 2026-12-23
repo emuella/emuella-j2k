@@ -325,6 +325,75 @@ pub(super) struct Encoder<'a> {
     raw_free: u8,
 }
 
+/// The encoder's state after a coding pass, from which the pass's sufficient
+/// length follows once its segment is finished.
+#[derive(Clone, Copy)]
+pub(super) enum PassMark {
+    Arithmetic {
+        /// Bytes of the segment that no later carry can reach.
+        settled: usize,
+        /// The byte after them, which one carry can still reach.
+        pending: Option<u8>,
+        /// C + A: every later code value lies below it.
+        top: u32,
+        countdown: u32,
+    },
+    /// Raw coding, by the bytes that hold the pass's last bit.
+    Raw(usize),
+}
+
+impl PassMark {
+    /// How many bytes of the finished `segment` decode every decision before
+    /// the mark when followed by 0xFF bytes. One byte fewer does not, except
+    /// now and then where the last one follows a 0xFF.
+    pub(super) fn sufficient_len(self, segment: &[u8]) -> usize {
+        let (settled, mut pending, mut top, mut countdown) = match self {
+            Self::Raw(length) => {
+                // A contribution must not end with 0xFF (B.10.7): take the
+                // stuffed byte after it too.
+                let ends_with_ff = length != 0 && segment.get(length - 1) == Some(&0xff);
+                return (length + usize::from(ends_with_ff)).min(segment.len());
+            }
+            Self::Arithmetic {
+                settled,
+                pending,
+                top,
+                countdown,
+            } => (settled, pending, top, countdown),
+        };
+        // Write out C + A as BYTEOUT would (C.2.7) and stop at the first byte
+        // of the segment that differs.
+        let mut at = settled;
+        while at < segment.len() {
+            top <<= countdown;
+            let mut stuffed = pending == Some(0xff);
+            if !stuffed && top >= 0x0800_0000 {
+                top &= 0x07ff_ffff;
+                match pending {
+                    // The interval reaches the top of the whole code space.
+                    None => return at,
+                    Some(byte) => {
+                        pending = Some(byte + 1);
+                        stuffed = byte + 1 == 0xff;
+                    }
+                }
+            }
+            if let Some(byte) = pending {
+                if segment[at] != byte {
+                    debug_assert!(segment[at] < byte);
+                    return at + 1;
+                }
+                at += 1;
+            }
+            let shift = if stuffed { 20 } else { 19 };
+            pending = Some((top >> shift) as u8);
+            top &= (1 << shift) - 1;
+            countdown = if stuffed { 7 } else { 8 };
+        }
+        segment.len()
+    }
+}
+
 impl<'a> Encoder<'a> {
     pub(super) fn new(bytes: &'a mut Vec<u8>) -> Self {
         let segment_start = bytes.len();
@@ -348,6 +417,25 @@ impl<'a> Encoder<'a> {
 
     pub(super) fn current_segment_len(&self) -> usize {
         self.bytes.len() - self.segment_start
+    }
+
+    pub(super) fn current_segment(&self) -> &[u8] {
+        &self.bytes[self.segment_start..]
+    }
+
+    /// Where the coder stands after a coding pass.
+    pub(super) fn mark(&self, raw: bool) -> PassMark {
+        let settled = self.current_segment_len();
+        if raw {
+            PassMark::Raw(settled + usize::from(self.raw_free < self.raw_capacity))
+        } else {
+            PassMark::Arithmetic {
+                settled,
+                pending: self.pending_byte,
+                top: self.code + self.interval,
+                countdown: self.countdown,
+            }
+        }
     }
 
     pub(super) fn restart_segment(&mut self) {
@@ -552,6 +640,7 @@ impl<'a> Encoder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn tier1_contexts_match_table_d7() {
@@ -593,6 +682,86 @@ mod tests {
         assert!(Decoder::new(&[0xff]).consumed_prefix_len() > 1);
         assert_eq!(Decoder::new(&[0x00, 0x32, 0x17]).consumed_prefix_len(), 2);
         assert_eq!(Decoder::new(&[0xff, 0x32, 0x17]).consumed_prefix_len(), 2);
+    }
+
+    /// Cut a codeword after every decision, not only at pass ends, and check
+    /// that the length is enough and that one byte fewer is not.
+    #[test]
+    fn sufficient_lengths_are_exact_after_every_decision() {
+        let mut state = 0x1234_5678_u32;
+        let mut stuffed = 0;
+        for round in 0..90 {
+            let decisions = (0..240)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    let skew = round % 9;
+                    let bit = u32::from((state >> 8) & ((1 << skew) - 1) == 0);
+                    ((state % 19) as usize, bit)
+                })
+                .collect::<Vec<_>>();
+            let mut bytes = Vec::new();
+            let mut encoder = Encoder::new(&mut bytes);
+            let mut marks = Vec::new();
+            for &(label, decision) in &decisions {
+                encoder.write_bit(label as u8, decision);
+                marks.push(encoder.mark(false));
+            }
+            if round % 2 == 0 {
+                encoder.finish();
+            } else {
+                encoder.finish_predictable();
+            }
+            stuffed += bytes.iter().filter(|&&byte| byte == 0xff).count();
+
+            let decodes = |length: usize, count: usize| {
+                let mut decoder = Decoder::new(&bytes[..length]);
+                let mut contexts = initial_contexts();
+                decisions[..count]
+                    .iter()
+                    .all(|&(label, bit)| decoder.read_bit(&mut contexts[label]) == bit)
+            };
+            let mut last = 0;
+            for (index, mark) in marks.iter().enumerate() {
+                let length = mark.sufficient_len(&bytes);
+                assert!(length >= last && length <= bytes.len());
+                last = length;
+                assert!(decodes(length, index + 1), "round {round} decision {index}");
+                if length > 0 {
+                    assert_ne!(bytes[length - 1], 0xff);
+                    // C + A may carry into a 0xFF, which ones after it never
+                    // do: they can then stay below it without the next byte.
+                    let after_ff = length > 1 && bytes[length - 2] == 0xff;
+                    assert!(
+                        after_ff || !decodes(length - 1, index + 1),
+                        "round {round} decision {index}: one byte fewer is enough"
+                    );
+                }
+            }
+        }
+        assert!(stuffed > 4, "{stuffed}");
+    }
+
+    /// Raw bits by hand: eight ones fill 0xFF, so their contribution takes the
+    /// stuffed byte after it, and a ninth bit lies in that byte already.
+    #[test]
+    fn raw_lengths_take_the_byte_after_ff() {
+        let mut bytes = Vec::new();
+        let mut encoder = Encoder::new(&mut bytes);
+        encoder.restart_raw_segment();
+        let mut marks = vec![encoder.mark(true)];
+        for bit in [1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1] {
+            encoder.write_raw_bit(bit);
+            marks.push(encoder.mark(true));
+        }
+        encoder.finish_raw(false);
+        assert_eq!(bytes, [0xff, 0b0100_0000, 0b1000_0000]);
+        let lengths = marks
+            .iter()
+            .map(|mark| mark.sufficient_len(&bytes))
+            .collect::<Vec<_>>();
+        assert_eq!(lengths, [0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3]);
     }
 
     #[test]

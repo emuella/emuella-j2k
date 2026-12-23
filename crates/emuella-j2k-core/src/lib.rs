@@ -26,6 +26,7 @@ use core::sync::atomic::AtomicBool;
 
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_container as container;
+mod file_writer;
 mod general_encode;
 mod general_presentation;
 #[cfg(feature = "std")]
@@ -40,16 +41,20 @@ mod restricted_icc;
 
 pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_icc::RenderingIntent as IccRenderingIntent;
+pub use file_writer::{
+    FileColor, FileFormat, FileImageHeader, FileWriteOptions, encode_general_file,
+    encode_general_file_into, wrap_codestream, wrap_codestream_into,
+};
 pub use general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeTileParts,
-    GeneralEncodeTileProgression, GeneralEncodeVolume, IrreversibleQuantizationStep,
-    TransformError, encode_general, encode_general_into, encode_general_with,
-    general_encode_components, general_encode_requirements,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRequirements,
+    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume,
+    IrreversibleQuantizationStep, TransformError, encode_general, encode_general_into,
+    encode_general_with, general_encode_components, general_encode_requirements,
 };
-pub use icc::apply_icc_profile;
+pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 
 #[cfg(test)]
 mod htj2k_encode_tests {
@@ -7039,6 +7044,22 @@ pub struct DecodeOptions {
     /// renders without this option renders the same with it, whatever the
     /// intent. It has no effect on [`DecodeMode::Components`].
     pub any_icc_profile: Option<IccRenderingIntent>,
+    /// Apply the black-point compensation of ISO 18619:2015 to the profiles
+    /// that [`any_icc_profile`](Self::any_icc_profile) renders.
+    ///
+    /// The luminance of the darkest colour that the profile can give then
+    /// becomes 0, and white does not move. A darkest colour lighter than L\* 50
+    /// counts as one of L\* 50, so it stays above black, and one with a tint
+    /// can keep a trace of it. `false` is the default. With `true`, a file is
+    /// [`J2kError::Unsupported`] under the ICC-absolute colorimetric intent and
+    /// when its profile is outside what
+    /// [`apply_icc_profile_with_black_point_compensation`] takes.
+    ///
+    /// It has no effect on any other file: not without
+    /// [`any_icc_profile`](Self::any_icc_profile), not in
+    /// [`DecodeMode::Components`], and not on a profile that Part 1 admits,
+    /// which renders the same whatever these options are.
+    pub icc_black_point_compensation: bool,
 }
 
 impl DecodeOptions {
@@ -7093,6 +7114,13 @@ impl DecodeOptions {
         self.any_icc_profile = any_icc_profile;
         self
     }
+
+    /// Returns these options with `icc_black_point_compensation` replaced.
+    #[must_use]
+    pub fn with_icc_black_point_compensation(mut self, icc_black_point_compensation: bool) -> Self {
+        self.icc_black_point_compensation = icc_black_point_compensation;
+        self
+    }
 }
 
 impl Default for DecodeOptions {
@@ -7105,6 +7133,7 @@ impl Default for DecodeOptions {
             target_layout: ComponentLayout::Planar,
             limits: DecodeLimits::default(),
             any_icc_profile: None,
+            icc_black_point_compensation: false,
         }
     }
 }
@@ -7598,7 +7627,8 @@ mod option_setter_tests {
             .with_target_layout(ComponentLayout::Interleaved)
             .with_allow_best_effort_backend_decode(true)
             .with_limits(DecodeLimits::default().with_max_output_samples(11))
-            .with_any_icc_profile(Some(IccRenderingIntent::Saturation));
+            .with_any_icc_profile(Some(IccRenderingIntent::Saturation))
+            .with_icc_black_point_compensation(true);
         assert_eq!(
             options,
             DecodeOptions {
@@ -7613,6 +7643,7 @@ mod option_setter_tests {
                     threads_set: false,
                 },
                 any_icc_profile: Some(IccRenderingIntent::Saturation),
+                icc_black_point_compensation: true,
             }
         );
         assert_eq!(
@@ -16261,6 +16292,27 @@ fn metadata_from_container(
     ))
 }
 
+/// Where the parsed codestream ends, just after its EOC marker, or `None` if
+/// it stops before one. A last tile-part with `Psot` zero runs to that marker
+/// (ISO/IEC 15444-1:2024 A.4.2, PDF page 39), which the parser finds without
+/// listing.
+fn codestream_end(parsed: &codestream::Codestream) -> Option<usize> {
+    if let Some(eoc) = parsed
+        .markers
+        .last()
+        .filter(|segment| segment.marker == codestream::Marker::Eoc)
+    {
+        return eoc.offset.checked_add(2);
+    }
+    let last = parsed.tiles.last()?;
+    if last.tile_part_length.is_some() {
+        return None;
+    }
+    last.payload_offset?
+        .checked_add(last.payload_len?)?
+        .checked_add(2)
+}
+
 fn validate_jph_codestreams(
     input: &[u8],
     container: &container::Container,
@@ -16290,12 +16342,9 @@ fn validate_jph_codestreams(
                 ),
             });
         }
-        let terminal_eoc = parsed
-            .markers
-            .last()
-            .filter(|segment| segment.marker == codestream::Marker::Eoc);
-        if terminal_eoc.is_none_or(|segment| segment.offset.checked_add(2) != Some(bytes.len())) {
-            let relative = terminal_eoc.map_or(bytes.len(), |segment| segment.offset);
+        let end = codestream_end(&parsed);
+        if end != Some(bytes.len()) {
+            let relative = end.map_or(bytes.len(), |end| end - 2);
             return Err(J2kError::InvalidInput {
                 offset: Some(record.data_offset.saturating_add(relative) as u64),
                 message: alloc::format!(

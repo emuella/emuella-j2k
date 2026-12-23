@@ -45,6 +45,8 @@ enum Threshold {
 }
 
 impl Curve {
+    pub(crate) const IDENTITY: Self = Self(Kind::Identity);
+
     /// Read a whole curveType or parametricCurveType element.
     ///
     /// # Errors
