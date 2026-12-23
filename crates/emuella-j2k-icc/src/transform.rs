@@ -168,14 +168,14 @@ fn has_floating_point_transform(profile: &Profile<'_>) -> bool {
             .any(|tag| !matches!(profile.tag(Signature(*tag)), Ok(None)))
 }
 
-/// The factors of Equations 4 to 6 (6.3.2.2, and ICC.1:2001-04 A.3, PDF page
+/// The factors of Equations 4 to 6 (6.3.2.2, and ICC.1:2001-04 A.1, PDF page
 /// 75, for version 2).
 fn absolute_scale(profile: &Profile<'_>) -> Result<[f64; 3]> {
     let white = xyz_element(profile.required(b"wtpt")?)?;
     if white.iter().any(|component| *component < 0.0) {
         return Err(malformed("the media white point has a negative value"));
     }
-    // ICC.1:2001-04 A.3.1.4 (PDF page 78) only recommends this white point, for
+    // ICC.1:2001-04 A.3.1.1 (PDF page 77) only recommends this white point, for
     // a viewer who adapts to the display.
     let header = profile.header();
     if header.class == DeviceClass::Display && !header.is_version_2() && !is_d50(white) {

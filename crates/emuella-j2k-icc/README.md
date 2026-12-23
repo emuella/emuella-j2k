@@ -135,19 +135,21 @@ Three points of the text needed a choice:
 ## Version 2
 
 A profile whose major version is 2 is read by ICC.1:2001-04, whatever its minor
-version. Its Annex F (pages 101 to 102) says that `curveType` tags follow one
-rule for few entries and that the PCS encodings did not change, so no earlier
-edition is needed. Page references in this section are to ICC.1:2001-04, by PDF
+version. No earlier edition is read. Annex F (pages 101 to 102) says that the PCS
+encodings did not change, but also that profile version 2.2 gave every
+`curveType` tag the same rule for tables of no entries and one entry. A profile
+from before version 2.2 may have been written under another rule, and is still
+read by this one. Page references in this section are to ICC.1:2001-04, by PDF
 page.
 
 The two texts agree on most of what this package evaluates: the tag table (6.2,
-pages 26 to 27), `curveType` (6.5.3, page 50), `lut16Type` and `lut8Type`
-(6.5.7 and 6.5.8, pages 53 to 59), the grey and matrix models (6.3.1 to 6.3.3,
-pages 28 to 34), the choice of tag for an intent (0.8, pages 12 to 13, and
-Table 20, page 28), the 16-bit and 8-bit PCS encodings (A.2 and A.3, pages 75
-to 76) and the equations of the ICC-absolute intent (A.3, page 75). A profile
-that uses only these converts to the same values under either version. The rest
-of this README applies to version 2 as well, except for these differences:
+pages 26 to 27), `curveType` (6.5.3, page 50), `lut16Type` and `lut8Type` (6.5.7
+and 6.5.8, pages 53 to 59), the grey and matrix models (6.3.1 to 6.3.3, pages 28
+to 34), the choice of tag for an intent (0.8, pages 12 to 13, and Table 20, page
+28), the 16-bit and 8-bit PCS encodings (A.1, pages 75 to 76) and the equations
+of the ICC-absolute intent (A.1, page 75). A profile that uses only these
+converts to the same values under either version. The rest of this README
+applies to version 2 as well, except for these differences:
 
 | Subject | Version 2 |
 | --- | --- |
@@ -159,10 +161,10 @@ of this README applies to version 2 as well, except for these differences:
 | Lookup-table matrix (6.5.7 and 6.5.8, pages 55 and 58) | It applies to any input in the XYZ colour space, so a profile whose data colour space is XYZ may have one other than the identity. It multiplies the clipped device values, and the input tables clip its results. `Lut::parse`, which does not know the profile, accepts the identity only. |
 | Matrix model (6.3.1.2 and 6.3.2.2, pages 29 to 33) | Any three-component input profile, but only RGB display profiles. |
 | Matrix columns (5.3.10 and 6.5.26, pages 18 and 72) | Values are non-negative. The exception below is read from an edition for version 4, so it does not extend to version 2. |
-| Display white point (A.3.1.4, page 78) | The PCS white point is only recommended, for a viewer who adapts to the display. The ICC-absolute intent therefore applies its equations to any `wtpt`, and gives the colours of a display that states another white with that cast. |
+| Display white point (A.3.1.1, page 77) | The PCS white point is only recommended, for a viewer who adapts to the display. The ICC-absolute intent therefore applies its equations to any `wtpt`, and gives the colours of a display that states another white with that cast. |
 | `D2B0` to `D2B3` | Not defined, so these tags are ignored and never named as the reason for a refusal. |
 
-The text of version 2 needed three choices, which version 4 states:
+The text of version 2 needed four choices, which version 4 states:
 
 - **Sampled curves.** Page 50 gives the entries of a `curveType` without their
   spacing or a method between them. They are spaced uniformly and interpolated
@@ -170,6 +172,10 @@ The text of version 2 needed three choices, which version 4 states:
 - **Grey profiles with a PCS of L\*a\*b\*.** Page 42 describes `kTRC` for
   PCSXYZ. Here its value is the achromatic channel of either PCS, as 6.3.1.1
   (page 28) puts it: 0 to 100 of L\*, with a\* and b\* of 0.
+- **The ICC-absolute scale.** A.3.1.4 (page 78) puts the destination's media
+  white point over the source's, but the equations of A.1 (page 75), applied to
+  a source and then inverted for a destination, give the inverse of that ratio.
+  The equations are followed, as in version 4.
 - **A tag that is absent.** Clause 6.3 (page 27) leaves the use of a profile
   that lacks an optional tag to the reader. The order of
   [Colour conversion](#colour-conversion) applies.

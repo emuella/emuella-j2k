@@ -15,7 +15,7 @@ const SATURATION: RenderingIntent = RenderingIntent::Saturation;
 const ABSOLUTE: RenderingIntent = RenderingIntent::IccAbsoluteColorimetric;
 const INTENTS: [RenderingIntent; 4] = [PERCEPTUAL, RELATIVE, SATURATION, ABSOLUTE];
 
-/// The illuminant of 6.1.12 (page 26), as the header stores it.
+/// The illuminant of Table 9 (page 21) and A.1 (page 74), as the header stores it.
 const D50: [f64; 3] = [0.9642, 1.0, 0.8249];
 const LINE: &[u16] = &[0, 0xFFFF];
 
@@ -172,7 +172,7 @@ fn a_grey_profile_is_evaluated() {
     }
 }
 
-/// The PCS encodings of A.2 and A.3 (pages 75 to 76), on the output of each
+/// The PCS encodings of A.1 (pages 75 to 76), on the output of each
 /// type of lookup table.
 #[test]
 fn lookup_tables_are_decoded() {
@@ -300,7 +300,7 @@ fn each_intent_selects_its_tag() {
     assert_colour(colour(&bytes, RELATIVE, &[1.0; 3]), half);
 }
 
-/// A.3 (page 75) scales by the media white point. A.3.1.4 (page 78) only
+/// A.1 (page 75) scales by the media white point. A.3.1.1 (page 77) only
 /// recommends that a display's is the PCS white.
 #[test]
 fn the_absolute_intent_scales_by_the_white_point() {
