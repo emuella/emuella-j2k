@@ -877,25 +877,34 @@ fn headers_that_name_no_usable_kernel_are_rejected() {
     assert_eq!(rejected(&coc.bytes()), undefined);
 }
 
-/// A tile fails for a kernel that only its first component has, or that only
-/// the last keeps from the main header, and not for one that every component
-/// replaces.
+/// A tile fails for a faulty kernel that only its first component has, or that
+/// only the last keeps from the main header, and not for one that every
+/// component replaces.
 #[test]
 fn a_tile_needs_the_kernels_that_its_components_use() {
     let (_, valid) = wide_reversible().segment(SyntheticNumbers::I8);
+    let mut faulty = wide_reversible();
+    faulty.index = 9;
+    faulty.steps[0].coefficients = vec![-3.0, 1.0];
+    let (_, faulty) = faulty.segment(SyntheticNumbers::I8);
+    let segments = [valid, faulty];
     let coc = |component, index| vec![component, 0, 2, 4, 4, 0, index];
     let headers = |main: u8, tile: &[(u8, u8)]| {
-        let headers = headers(0x8080, std::slice::from_ref(&valid)).main(COC, coc(2, main));
+        let headers = headers(0x8080, &segments).main(COC, coc(2, main));
         tile.iter()
             .fold(headers, |headers, (component, index)| {
                 headers.tile(COC, coc(*component, *index))
             })
             .bytes()
     };
-    assert!(open(&headers(2, &[])).is_ok());
-    assert!(open(&headers(1, &[(0, 2), (2, 1)])).is_ok());
-    assert!(open(&headers(9, &[(2, 2)])).is_ok());
-    assert!(open(&headers(9, &[(0, 1), (1, 1), (2, 1)])).is_ok());
+    for (main, tile) in [
+        (2, &[][..]),
+        (1, &[(0, 2), (2, 1)]),
+        (9, &[(2, 2)]),
+        (9, &[(0, 1), (1, 1), (2, 1)]),
+    ] {
+        assert!(open(&headers(main, tile)).is_ok(), "{main} {tile:?}");
+    }
     for (main, tile) in [
         (9, &[][..]),
         (9, &[(0, 1), (1, 1)]),
@@ -903,10 +912,7 @@ fn a_tile_needs_the_kernels_that_its_components_use() {
         (2, &[(0, 1), (1, 1), (2, 9)]),
     ] {
         let message = rejected(&headers(main, tile));
-        assert!(
-            message.contains("no applicable header defines"),
-            "{message}"
-        );
+        assert!(message.contains("normalisation"), "{message}");
     }
 }
 
