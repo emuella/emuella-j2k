@@ -663,6 +663,22 @@ struct QuantizationDeclaration {
     marker: Marker,
     marker_offset: usize,
     quantization: ComponentQuantization,
+    /// The main header gives more steps than its own coding styles have
+    /// sub-bands, for a tile whose arbitrary decomposition has as many.
+    serves_tiles: bool,
+}
+
+/// The sub-bands that a quantization declaration has steps for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeclaredSubbands {
+    /// As many as Part 1 expects.
+    Part1,
+    /// A main header whose codestream has arbitrary decompositions. Only a
+    /// tile-part header can name an ADS marker segment, so the tile-component
+    /// with the most sub-bands can be one that the main header does not know.
+    DecomposedMain,
+    /// A tile-part header of such a codestream.
+    DecomposedTile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33560,7 +33576,7 @@ fn parse_quantization_declaration(
     payload_offset: usize,
     expected_subbands: usize,
     coding_style: CodingStyleMarker,
-    arbitrary_decomposition: bool,
+    declared: DeclaredSubbands,
 ) -> Result<QuantizationDeclaration> {
     let payload = checked_slice(input, segment.data_offset, segment.data_len)?;
     let payload = payload.get(payload_offset..).ok_or_else(|| {
@@ -33575,12 +33591,22 @@ fn parse_quantization_declaration(
     // Under an arbitrary decomposition the steps that follow from a derived
     // declaration depend on each tile-component's structure, and are checked
     // with it.
-    let expected_subbands =
-        if arbitrary_decomposition && payload.first().is_some_and(|style| style & 0x1f == 1) {
-            1
-        } else {
-            expected_subbands
-        };
+    let steps = match payload.split_first() {
+        Some((style, values)) if declared != DeclaredSubbands::Part1 => match style & 0x1f {
+            0 => values.len(),
+            1 => 1,
+            _ => values.len() / 2,
+        },
+        _ => expected_subbands,
+    };
+    let derived = payload.first().is_some_and(|style| style & 0x1f == 1);
+    let serves_tiles =
+        declared == DeclaredSubbands::DecomposedMain && !derived && steps > expected_subbands;
+    let expected_subbands = if serves_tiles || derived && declared != DeclaredSubbands::Part1 {
+        steps
+    } else {
+        expected_subbands
+    };
     let validated = parse_quantization_marker_payload(
         payload,
         expected_subbands,
@@ -33606,6 +33632,7 @@ fn parse_quantization_declaration(
         marker: segment.marker,
         marker_offset: segment.offset,
         quantization,
+        serves_tiles,
     })
 }
 
@@ -33722,7 +33749,7 @@ fn parse_component_quantization_declarations(
     siz: &SizMarker,
     style_for_component: impl Fn(u16) -> CodingStyleMarker,
     subbands_of_component: impl Fn(u16) -> Result<usize>,
-    arbitrary_decomposition: bool,
+    declared: DeclaredSubbands,
     scope: &'static str,
 ) -> Result<Vec<ComponentQuantizationDeclaration>> {
     let mut seen = alloc::vec![false; usize::from(siz.component_count())];
@@ -33744,7 +33771,7 @@ fn parse_component_quantization_declarations(
                 selector_len,
                 subbands_of_component(component_index)?,
                 style,
-                arbitrary_decomposition,
+                declared,
             )?,
         });
     }
@@ -33785,6 +33812,14 @@ fn resolve_effective_header_state(
         main_cod.entropy_coder = EntropyCoder::HtBlockCoding;
     }
     counter.apply(counter.structure(None, None), &mut main_cod)?;
+    let (declared_main, declared_tile) = if counter.is_active() {
+        (
+            DeclaredSubbands::DecomposedMain,
+            DeclaredSubbands::DecomposedTile,
+        )
+    } else {
+        (DeclaredSubbands::Part1, DeclaredSubbands::Part1)
+    };
 
     let mut seen_coc = alloc::vec![false; usize::from(siz.component_count())];
     let mut main_coc = Vec::new();
@@ -33829,7 +33864,7 @@ fn resolve_effective_header_state(
         siz,
         main_style,
         main_subbands,
-        counter.is_active(),
+        declared_main,
         "main header repeats a QCC override for one component",
     )?;
     let main_qcd_segment = parse_single_marker(
@@ -33857,7 +33892,7 @@ fn resolve_effective_header_state(
         0,
         main_qcd_expected,
         main_cod,
-        counter.is_active(),
+        declared_main,
     )?;
     let main_poc_segment = parse_single_marker(
         main_markers.iter(),
@@ -33984,7 +34019,7 @@ fn resolve_effective_header_state(
                 siz,
                 effective_style,
                 effective_subbands,
-                counter.is_active(),
+                declared_tile,
                 "tile part zero repeats a QCC override for one component",
             )?;
             let tile_qcd_segment = parse_single_marker(
@@ -34016,7 +34051,7 @@ fn resolve_effective_header_state(
                     0,
                     expected_subbands,
                     coc_default,
-                    counter.is_active(),
+                    declared_tile,
                 )?);
             }
         }
@@ -34052,6 +34087,9 @@ fn resolve_effective_header_state(
         };
     }
 
+    // The most sub-bands of a tile-component that uses each main-header
+    // declaration with steps for one, by the offset of its marker segment.
+    let mut served = BTreeMap::new();
     for tile_part in &state.tile_parts {
         if tile_part.tile_part_index != 0 {
             continue;
@@ -34071,6 +34109,25 @@ fn resolve_effective_header_state(
                     "effective quantization declaration does not provide every tile-component subband",
                 ));
             }
+            if quantization.serves_tiles {
+                let most = served.entry(quantization.marker_offset).or_insert(0);
+                *most = expected.max(*most);
+            }
+        }
+    }
+    let main = &state.main;
+    let declarations = main.qcc.iter().map(|qcc| &qcc.declaration);
+    for quantization in declarations.chain([&main.qcd]) {
+        let steps = quantization.quantization.steps.len();
+        if quantization.serves_tiles
+            && !state.tile_parts.is_empty()
+            && served.get(&quantization.marker_offset) != Some(&steps)
+        {
+            return Err(invalid(
+                Some(quantization.marker_offset),
+                Some(quantization.marker),
+                "a quantization declaration has more steps than any tile-component has subbands",
+            ));
         }
     }
     state.decompositions = decompositions;

@@ -829,6 +829,69 @@ fn headers_that_do_not_fit_are_rejected() {
     assert!(message.contains("without sub-levels"), "{message}");
 }
 
+/// Only a tile-part header can name an ADS, so a main header can hold the
+/// steps of a tile with more sub-bands than its own style gives.
+#[test]
+fn main_header_steps_serve_the_tile_with_the_most_sub_bands() {
+    // Seven sub-bands of level 1 and four of level 2.
+    let strings: (&[u8], &[u8]) = (&[2, 1], &[0, 0, 1]);
+    let tile = |headers: Headers| {
+        headers
+            .tile(ADS_CODE, ads(3, strings.0, strings.1).1)
+            .tile(COD, cod(0, 0, 0, 0x83, 1))
+    };
+    let main = |count: usize| {
+        Headers::new(0x8020)
+            .main(COD, cod(0, 0, 0, 0x81, 1))
+            .main(fixture::QCD, join(&[0x40, 64], &vec![72; count - 1]))
+            .main(DFS_CODE, dfs(1, &[1, 1]).1)
+    };
+    let with_qcc = |count: usize, qcc: usize| {
+        let steps = join(&[1, 0x40, 64], &vec![72; qcc - 1]);
+        main(count).main(fixture::QCC, steps)
+    };
+    assert!(open(&main(7).bytes()).is_ok());
+    assert!(open(&tile(main(10)).bytes()).is_ok());
+    assert!(open(&tile(with_qcc(10, 10)).bytes()).is_ok());
+    for headers in [
+        main(10),
+        tile(main(11)),
+        tile(with_qcc(10, 11)),
+        with_qcc(7, 10),
+        // The tile brings steps of its own.
+        tile(main(10)).tile(fixture::QCD, join(&[0x40, 64], &[72; 9])),
+    ] {
+        let message = rejected(&headers.bytes());
+        assert!(message.contains("more steps than any"), "{message}");
+    }
+    assert!(rejected(&main(6).bytes()).contains("per subband"));
+    assert!(rejected(&tile(main(7)).bytes()).contains("does not provide"));
+
+    for (irreversible, trellis, deadzone) in [
+        (false, false, None),
+        (true, false, None),
+        (true, true, None),
+        (true, false, Some(700)),
+    ] {
+        let (spec, components) = image((50, 30), 8, |spec| {
+            spec.irreversible = irreversible;
+            spec.trellis = trellis;
+            spec.deadzones = deadzone.into_iter().collect();
+            spec.decomposition_segments = vec![dfs(1, &[1, 1]), ads(3, strings.0, strings.1)];
+            let joint = Joint(vec![Coded; 3]);
+            let split = Joint(vec![Joint(vec![Coded; 4]), Coded, Coded]);
+            spec.decompose(0x83, vec![split, joint.clone()]);
+            let mut coding = spec.clone();
+            coding.decomposition_segments.clear();
+            spec.decompose(0x81, vec![joint; 2]);
+            let mut tile = SyntheticTileOverride::new(0, coding);
+            tile.cod = true;
+            spec.tile_overrides = vec![tile];
+        });
+        assert_decodes(&spec, &components, "main steps");
+    }
+}
+
 /// The structures of a codestream are counted against one bound, however many
 /// components its few bytes give them to.
 #[test]

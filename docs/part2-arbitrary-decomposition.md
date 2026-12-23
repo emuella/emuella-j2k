@@ -63,7 +63,9 @@ These are invalid input:
   which no level reads;
 - a number of precinct sizes other than one more than the number of levels;
 - a precinct exponent less than the sub-levels of its resolution level;
-- fewer quantisation steps than sub-bands.
+- fewer quantisation steps than sub-bands;
+- in a tile-part header, more steps than its own style gives sub-bands, or in
+  the main header more than any tile-component that uses them has.
 
 ## Readings of the text
 
@@ -80,6 +82,7 @@ Page numbers are PDF pages of ISO/IEC 15444-2:2021.
 | An empty sub-level string (F.2.5, page 78) | Every level splits to its full depth | Both ways at each sub-level | The clause states it |
 | Sizes of the parts of a split (Table F.2, page 78) | The rounding of some high parts is printed as that of the low parts | Low parts round halves up and high parts round halves down | Otherwise the parts of an odd length hold more samples than their whole. This is the rounding of Equation B-15 of Part 1 |
 | Levels between a sub-band and the tile-component (n_b, Table F.2, page 78) | A sum of the splits in both directions, over two | A split in one direction counts one half | Part 1 defines n_b for whole levels only, so derived steps with a half are refused |
+| Steps in a main-header QCD or QCC (Part 1, A.6.4 and A.6.5, PDF pages 52 and 54) | As many as the tile-component with the greatest number of levels has sub-bands | As many as the tile-component with the most sub-bands that uses the marker segment | Only a tile-part header can name an ADS, so the main-header styles alone may give fewer. Counting them alone would leave steps for such tiles nowhere but in each tile |
 | Order of sub-bands (F.2.4 and Figures F.4 to F.7, pages 75–77) | An order for the list of sub-bands, with packets and quantisation left to refer to it | One order for packets, quantisation steps and synthesis: the lowest band, then the bands of each resolution level, each split's parts from low to high and depth first | For the decomposition of Part 1 this is HL, LH, HH |
 | Contexts of zero coding (Table F.1, page 74) | By the orientation of the first sub-level | HL and HX use the contexts of HL, HH those of HH, and every other sub-band those of LL and LH | HT code-blocks do not use the orientation |
 | Precincts of a sub-band | Part 1 halves the precinct once in each direction | The precinct is halved once for each split of that direction in the resolution level | The precincts of a resolution level then cover the same samples in each of its sub-bands |
@@ -104,7 +107,20 @@ These tile-components take a separate synthesis. It covers the whole
 tile-component, checks 5-3 arithmetic for overflow, and handles levels that
 split one direction on one thread.
 
-MEASUREMENTS
+Release builds on one host gave these figures. They are from single local runs
+and are not a performance contract.
+
+| Codestream | Result |
+|---|---|
+| 1.7 KB, one 4096 × 4096 component without data, 32 levels of 48 sub-bands | Decoded in 0.6 to 0.9 s on one thread |
+| 0.6 MB, 16,384 components of one sample, 1,537 sub-bands each, empty packets | Inspected in 0.6 s and decoded in 2.2 s, with a peak of 353 MB |
+| 0.7 MB, 1,000 tiles of 20 such components, without packets for them | Headers accepted within the bound; rejected in 1.1 s |
+| 0.8 MB, 1,000 tiles of 22 such components | Refused at the bound in 0.4 s |
+
+A 2048 × 2048 image with busy samples took 2 to 4% longer than under Part 1
+with the 5-3 transform when a DFS marker segment described the same sub-bands,
+and no longer with the 9-7 transform. With three joint sub-levels at each level
+it took 14 to 20% longer, and with levels that split one direction less time.
 
 A codestream without a DFS or ADS marker segment takes no work beyond the check
 for one.
