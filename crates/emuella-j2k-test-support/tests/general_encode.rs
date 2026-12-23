@@ -4,10 +4,10 @@
 
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeQuantization,
-    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume, encode,
-    encode_with_markers,
+    GeneralEncodeCodeBlockStyle, GeneralEncodeCoding, GeneralEncodeComment, GeneralEncodeComponent,
+    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodeQuantization, GeneralEncodeTileParts, GeneralEncodeTileProgression,
+    GeneralEncodeVolume, encode, encode_with_markers,
 };
 use emuella_j2k_codestream::transform::IrreversibleQuantizationStep as Step;
 use emuella_j2k_core::{
@@ -103,6 +103,8 @@ struct Plane {
     samples: Vec<u8>,
     coding: Coding,
     guard_bits: Option<u8>,
+    /// How the component is coded, unless as the options say.
+    own: Option<GeneralEncodeCoding>,
 }
 
 #[derive(Clone)]
@@ -172,6 +174,7 @@ impl Plane {
             samples,
             coding: Coding::Reversible,
             guard_bits: None,
+            own: None,
         }
     }
 
@@ -183,6 +186,16 @@ impl Plane {
     fn guarded(mut self, guard_bits: u8) -> Self {
         self.guard_bits = Some(guard_bits);
         self
+    }
+
+    fn with_own(mut self, own: GeneralEncodeCoding) -> Self {
+        self.own = Some(own);
+        self
+    }
+
+    fn levels(&self, options: &GeneralEncodeOptions) -> u8 {
+        self.own
+            .map_or(options.decomposition_levels, |own| own.decomposition_levels)
     }
 
     /// Tightly packed samples of this plane's form as integers.
@@ -236,8 +249,12 @@ fn marked(
                 Coding::Derived(step) => GeneralEncodeQuantization::ScalarDerived(*step),
                 Coding::Expounded(steps) => GeneralEncodeQuantization::ScalarExpounded(steps),
             });
-            match plane.guard_bits {
+            let component = match plane.guard_bits {
                 Some(guard_bits) => component.with_guard_bits(guard_bits),
+                None => component,
+            };
+            match &plane.own {
+                Some(own) => component.with_coding(own),
                 None => component,
             }
         })
@@ -667,12 +684,15 @@ fn line_gains(line: Span, levels: u8) -> Vec<f64> {
 /// magnitudes of their weights. The coefficients of that transform are
 /// rounded, so that undoing it (equations G-9 to G-11, PDF page 154) also
 /// misses by up to some 32 parts in a million of the largest sample. The
-/// bound is that of the worst tile.
+/// bound is that of the worst tile. Without quantisation there is no error.
 fn error_bounds(area: Area, planes: &[Plane], options: &GeneralEncodeOptions) -> Vec<f64> {
-    let levels = options.decomposition_levels;
     let mut errors: Vec<f64> = planes
         .iter()
         .map(|plane| {
+            if matches!(plane.coding, Coding::Reversible) {
+                return 0.0;
+            }
+            let levels = plane.levels(options);
             // Of each tile's lines, the gains from every band and from the low
             // band that each level's high band joins, coarsest first.
             let gains = |spans: Vec<Span>, separation: u8| -> Vec<(Vec<f64>, Vec<f64>)> {
@@ -723,7 +743,7 @@ fn error_bounds(area: Area, planes: &[Plane], options: &GeneralEncodeOptions) ->
                 .fold(0.0, f64::max)
         })
         .collect();
-    if options.component_transform {
+    if options.component_transform && !matches!(planes[0].coding, Coding::Reversible) {
         const FORWARD: [[f64; 3]; 3] = [
             [0.299, 0.587, 0.114],
             [-0.168_75, -0.331_26, 0.5],
@@ -1638,5 +1658,295 @@ fn progression_changes_round_trip_over_many_components() {
             .with_progression_volumes(&volumes)
             .with_packet_lengths(true);
         assert_marked_round_trip(grid, &planes, &options(1), &markers);
+    }
+}
+
+/// The styles whose bits of Table A.19 (PDF page 49) are set in `chosen`.
+fn styles(chosen: u8) -> GeneralEncodeCodeBlockStyle {
+    [
+        GeneralEncodeCodeBlockStyle::BYPASS,
+        GeneralEncodeCodeBlockStyle::RESET_CONTEXTS,
+        GeneralEncodeCodeBlockStyle::TERMINATE_EACH_PASS,
+        GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL,
+        GeneralEncodeCodeBlockStyle::PREDICTABLE_TERMINATION,
+        GeneralEncodeCodeBlockStyle::SEGMENTATION_SYMBOLS,
+    ]
+    .into_iter()
+    .enumerate()
+    .filter(|(bit, _)| chosen & (1 << bit) != 0)
+    .fold(GeneralEncodeCodeBlockStyle::NONE, |styles, (_, style)| {
+        styles.with(style)
+    })
+}
+
+/// Every combination of the code-block styles, over code-blocks from the
+/// smallest to the largest, bit-planes from one to beyond where the bypass
+/// starts and full, dense and nearly empty sub-bands.
+#[test]
+fn every_code_block_style_round_trips() {
+    let grid = (45, 38);
+    for chosen in 0..64 {
+        for (seed, (bits, signed, content)) in (0..).zip([
+            (12, false, Content::Noise),
+            (27, true, Content::Noise),
+            (9, true, Content::Extremes),
+            (8, false, Content::Smooth),
+            (1, false, Content::Noise),
+        ]) {
+            let planes = [Plane::new(grid, bits, signed, (1, 1), content, seed)];
+            for (levels, (width, height)) in [
+                (0, (2, 2)),
+                (1, (4, 3)),
+                (3, (3, 5)),
+                (2, (6, 6)),
+                (1, (10, 2)),
+            ] {
+                let options = options(levels)
+                    .with_code_block_exponents(width, height)
+                    .with_code_block_style(styles(chosen));
+                assert_round_trip(grid, &planes, &options);
+            }
+        }
+    }
+}
+
+/// Every combination of styles again, under both component transforms and in
+/// tiles, with the markers and the places for packet headers taken in turn.
+#[test]
+fn styles_combine_with_transforms_tiles_and_markers() {
+    let area = Area {
+        origin: (13, 7),
+        size: (45, 38),
+    };
+    let steps: Vec<_> = (0..7).map(|band| step(17, 300 * band)).collect();
+    for chosen in 0..64_u8 {
+        let turn = usize::from(chosen);
+        let options = options(2)
+            .with_code_block_exponents(3, 4)
+            .with_code_block_style(styles(chosen))
+            .with_component_transform(true)
+            .with_progression(PROGRESSIONS[turn % 5])
+            .with_tile_parts(TILE_PARTS[turn % 3])
+            .with_tile_origin(5, 3)
+            .with_tile_size(31, 27);
+        let markers = GeneralEncodeMarkers::default()
+            .with_packet_headers(PACKET_HEADERS[turn / 3 % 3])
+            .with_start_of_packet(turn % 7 < 4)
+            .with_end_of_packet_header(turn % 11 < 6)
+            .with_tile_part_lengths(true)
+            .with_packet_lengths(true);
+        let planes = |coding: Coding| {
+            [1, 2, 3, 4].map(|seed| {
+                Plane::new(area, 10, seed % 2 == 0, (1, 1), Content::Noise, seed)
+                    .coded(coding.clone())
+            })
+        };
+        assert_marked_round_trip(area, &planes(Coding::Reversible), &options, &markers);
+        let planes = planes(Coding::Expounded(steps.clone()));
+        assert_within_bounds(area, &planes, &options);
+    }
+}
+
+/// Components that differ from one another in everything COC says, in
+/// `coding` order: levels, code-blocks, styles and precincts.
+fn unlike_codings(options: &GeneralEncodeOptions) -> [GeneralEncodeCoding; 4] {
+    let coding = options.coding();
+    [
+        coding
+            .with_decomposition_levels(5)
+            .with_code_block_exponents(5, 3)
+            .with_code_block_style(styles(0b00_0101)),
+        coding
+            .with_decomposition_levels(1)
+            .with_code_block_exponents(2, 6)
+            .with_code_block_style(styles(0b11_1010))
+            .with_precinct_exponents(precincts(&[(4, 5), (5, 4)])),
+        coding
+            .with_decomposition_levels(3)
+            .with_code_block_exponents(4, 4)
+            .with_code_block_style(styles(0b01_0001))
+            .with_precinct_exponents(precincts(&[(3, 3), (15, 15), (4, 5), (5, 5)])),
+        coding
+            .with_decomposition_levels(0)
+            .with_code_block_exponents(10, 2)
+            .with_code_block_style(styles(0b11_1111)),
+    ]
+}
+
+/// Components of both wavelets and of unlike codings, with some that follow
+/// the options, in every progression and division into tile-parts, with and
+/// without either component transform.
+#[test]
+fn components_may_differ_in_everything_they_are_coded_by() {
+    let area = Area {
+        origin: (13, 7),
+        size: (61, 47),
+    };
+    let volumes = uneven_volumes();
+    for (turn, progression) in PROGRESSIONS.into_iter().enumerate() {
+        for (division, transform) in TILE_PARTS
+            .into_iter()
+            .flat_map(|division| [None, Some(false), Some(true)].map(|lossy| (division, lossy)))
+        {
+            let options = options(2)
+                .with_progression(progression)
+                .with_tile_parts(division)
+                .with_component_transform(transform.is_some())
+                .with_tile_origin(5, 3)
+                .with_tile_size(41, 37);
+            let [deep, shallow, middle, none] = unlike_codings(&options);
+            let lossy = |index: usize| match transform {
+                Some(lossy) if index < 3 => lossy,
+                _ => index % 2 == 1,
+            };
+            let codings = [
+                None,
+                Some(deep),
+                Some(shallow),
+                Some(middle),
+                Some(none),
+                None,
+            ];
+            let planes: Vec<_> = codings
+                .into_iter()
+                .enumerate()
+                .map(|(index, own)| {
+                    let form = match (transform, index) {
+                        (Some(_), 0..3) => (9, (1, 1)),
+                        _ => [
+                            (8, (1, 1)),
+                            (12, (2, 1)),
+                            (16, (1, 1)),
+                            (5, (2, 4)),
+                            (11, (1, 2)),
+                            (20, (4, 4)),
+                        ][index],
+                    };
+                    let seed = index as u32 + 1;
+                    let signed = index % 3 == 1;
+                    let plane = Plane::new(area, form.0, signed, form.1, Content::Noise, seed);
+                    let plane = match own {
+                        Some(own) => plane.with_own(own),
+                        None => plane,
+                    };
+                    let coding = match (lossy(index), index % 4) {
+                        (false, _) => Coding::Reversible,
+                        (true, 1) => Coding::Derived(step(form.0 + 3, 700)),
+                        (true, _) => {
+                            let bands = 1 + 3 * u16::from(plane.levels(&options));
+                            Coding::Expounded(
+                                (0..bands).map(|band| step(form.0 + 2, 90 * band)).collect(),
+                            )
+                        }
+                    };
+                    plane.coded(coding)
+                })
+                .collect();
+            assert_within_bounds(area, &planes, &options);
+            // Volumes over the levels of the deepest component, and packet
+            // headers of unlike codings gathered apart from their data.
+            let markers = GeneralEncodeMarkers::default()
+                .with_progression_volumes(&volumes)
+                .with_packet_headers(PACKET_HEADERS[turn % 3])
+                .with_packet_lengths(true);
+            let plain = decoded(area, &planes, &encoded(area, &planes, &options)).unwrap();
+            let marked = marked(area, &planes, &options, &markers);
+            assert!(decoded(area, &planes, &marked).unwrap() == plain);
+        }
+    }
+}
+
+/// Reductions and regions of components with unlike numbers of levels, as far
+/// as every component has a level to leave out.
+#[test]
+fn components_of_unlike_levels_decode_in_part() {
+    let area = Area {
+        origin: (13, 7),
+        size: (64, 50),
+    };
+    let options = options(3)
+        .with_code_block_style(styles(0b00_0100))
+        .with_tile_origin(5, 3)
+        .with_tile_size(41, 37);
+    let coding = options.coding();
+    let planes = [
+        Plane::new(area, 9, false, (1, 1), Content::Noise, 1),
+        Plane::new(area, 9, false, (1, 1), Content::Noise, 2).with_own(
+            coding
+                .with_decomposition_levels(2)
+                .with_code_block_exponents(3, 3),
+        ),
+        Plane::new(area, 9, false, (2, 2), Content::Noise, 3).with_own(
+            coding
+                .with_decomposition_levels(5)
+                .with_code_block_style(styles(0b10_0011)),
+        ),
+    ];
+    let codestream = encoded(area, &planes, &options);
+    for discard_levels in 0..=3_u8 {
+        let request = PartialDecodeOptions::default()
+            .with_resolution(match discard_levels {
+                0 => ResolutionLevel::Full,
+                _ => ResolutionLevel::Reduced { discard_levels },
+            })
+            .with_target_layout(ComponentLayout::Planar);
+        let values = |request: &PartialDecodeOptions| -> Vec<Vec<i64>> {
+            let image = decode_partial(&codestream, request)
+                .unwrap_or_else(|error| panic!("{request:?}: {error}"));
+            let ImageData::Planes(decoded) = image.data else {
+                panic!("planar output was requested");
+            };
+            let planes = decoded.iter().zip(&planes);
+            planes
+                .map(|(samples, plane)| plane.values(samples))
+                .collect()
+        };
+        if discard_levels == 3 {
+            // Component 1 has only two.
+            assert!(decode_partial(&codestream, &request).is_err());
+            continue;
+        }
+        let expected: Vec<_> = planes
+            .iter()
+            .map(|plane| reduced(area, plane, &options, discard_levels))
+            .collect();
+        assert!(
+            values(&request) == expected,
+            "{discard_levels} levels fewer"
+        );
+        let region = Region {
+            x: 17,
+            y: 3,
+            width: 25,
+            height: 31,
+        };
+        let window = Area {
+            origin: (30, 10),
+            size: (25, 31),
+        };
+        let found = values(&request.with_region(Some(region)));
+        for ((found, whole), plane) in found.iter().zip(&expected).zip(&planes) {
+            assert!(*found == cropped(area, window, plane, whole, discard_levels));
+        }
+    }
+}
+
+/// A COC for all but one of the components on both sides of where their index
+/// widens, and for as many as there may be.
+#[test]
+fn many_components_with_codings_of_their_own_round_trip() {
+    let grid = (3, 2);
+    let options = options(1);
+    let coding = options.coding();
+    for count in [256_u32, 257, 16_384] {
+        let planes: Vec<_> = (0..count)
+            .map(|index| {
+                let own = coding
+                    .with_decomposition_levels((index % 3) as u8)
+                    .with_code_block_style(styles((index % 64) as u8));
+                Plane::new(grid, 6, false, (1, 1), Content::Noise, index).with_own(own)
+            })
+            .collect();
+        assert_round_trip(grid, &planes, &options);
     }
 }

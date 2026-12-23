@@ -12,10 +12,22 @@ pub(super) struct CodedBlock {
     /// Where the block's bytes start in the coded data.
     pub(super) offset: usize,
     pub(super) length: u32,
+    /// Where the block's codeword segments start in the coded segments, and
+    /// their number.
+    pub(super) first_segment: usize,
+    pub(super) segments: u8,
     /// Coding passes; zero leaves the block out of the packet.
     pub(super) passes: u8,
     /// Leading all-zero magnitude bit-planes.
     pub(super) zero_planes: u8,
+}
+
+/// One codeword segment of a code-block: the bytes up to a termination, and
+/// the coding passes in them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Segment {
+    pub(super) length: u32,
+    pub(super) passes: u8,
 }
 
 /// The code-blocks of one sub-band in one precinct, in raster order.
@@ -25,8 +37,12 @@ pub(super) struct PrecinctBand<'a> {
 }
 
 /// Write one packet header (B.10.8) for a precinct's bands, in a codestream
-/// of one quality layer.
-pub(super) fn write_packet_header(output: &mut Vec<u8>, bands: &[PrecinctBand<'_>]) -> Result<()> {
+/// of one quality layer. The blocks name their part of `segments`.
+pub(super) fn write_packet_header(
+    output: &mut Vec<u8>,
+    bands: &[PrecinctBand<'_>],
+    segments: &[Segment],
+) -> Result<()> {
     let mut bits = BitWriter::new(output);
     let included = |block: &CodedBlock| block.passes > 0;
     if !bands.iter().any(|band| band.blocks.iter().any(included)) {
@@ -55,7 +71,13 @@ pub(super) fn write_packet_header(output: &mut Vec<u8>, bands: &[PrecinctBand<'_
             // B.10.5: the zero bit-planes, in full.
             zero_planes.tell(index, u32::from(block.zero_planes) + 1, &mut bits);
             put_pass_count(&mut bits, block.passes)?;
-            put_length(&mut bits, block.length, block.passes);
+            let segments = segments
+                .get(block.first_segment..)
+                .and_then(|segments| segments.get(..usize::from(block.segments)))
+                .ok_or(GeneralEncodeError::Internal {
+                    message: "a code-block names codeword segments that were not coded",
+                })?;
+            put_lengths(&mut bits, segments);
         }
     }
     bits.finish();
@@ -82,17 +104,22 @@ fn put_pass_count(bits: &mut BitWriter<'_>, passes: u8) -> Result<()> {
     Ok(())
 }
 
-/// Write the length of a block's only codeword segment (B.10.7.1, PDF page
-/// 93), raising the length indicator from its initial 3 as far as needed.
-fn put_length(bits: &mut BitWriter<'_>, length: u32, passes: u8) {
-    let from_passes = passes.max(1).ilog2();
-    let needed = u32::BITS - length.leading_zeros();
-    let indicator = needed.saturating_sub(from_passes).max(3);
+/// Write the length of each of a block's codeword segments (B.10.7.2, PDF
+/// page 93). The length indicator is raised from its initial 3 once, before
+/// the first of them, as far as the segment that needs it the most.
+fn put_lengths(bits: &mut BitWriter<'_>, segments: &[Segment]) {
+    let from_passes = |segment: &Segment| segment.passes.max(1).ilog2();
+    let indicator = segments.iter().fold(3, |indicator, segment| {
+        let needed = u32::BITS - segment.length.leading_zeros();
+        indicator.max(needed.saturating_sub(from_passes(segment)))
+    });
     for _ in 3..indicator {
         bits.put(1, 1);
     }
     bits.put(0, 1);
-    bits.put(length, indicator + from_passes);
+    for segment in segments {
+        bits.put(segment.length, indicator + from_passes(segment));
+    }
 }
 
 /// The bit packing of B.10.1 (PDF page 91): most significant bit first, with
@@ -113,7 +140,7 @@ impl<'a> BitWriter<'a> {
         }
     }
 
-    /// Write the `count` least significant bits of `value`.
+    /// Write the `count` least significant bits of `value`, at most 32.
     fn put(&mut self, value: u32, count: u32) {
         for shift in (0..count).rev() {
             self.free -= 1;
@@ -257,22 +284,30 @@ mod tests {
         bits
     }
 
-    fn block(length: u32, passes: u8, zero_planes: u8) -> CodedBlock {
+    fn segment((length, passes): (u32, u8)) -> Segment {
+        Segment { length, passes }
+    }
+
+    /// A block of the `count` coded segments from `first_segment` on.
+    fn block(segments: &[Segment], first_segment: usize, count: u8, zero_planes: u8) -> CodedBlock {
+        let own = &segments[first_segment..][..usize::from(count)];
         CodedBlock {
             offset: 0,
-            length,
-            passes,
+            length: own.iter().map(|segment| segment.length).sum(),
+            first_segment,
+            segments: count,
+            passes: own.iter().map(|segment| segment.passes).sum(),
             zero_planes,
         }
     }
 
-    fn header(bands: &[(usize, &[CodedBlock])]) -> Vec<u8> {
+    fn header(bands: &[(usize, &[CodedBlock])], segments: &[Segment]) -> Vec<u8> {
         let bands: Vec<_> = bands
             .iter()
             .map(|&(columns, blocks)| PrecinctBand { columns, blocks })
             .collect();
         let mut output = Vec::new();
-        write_packet_header(&mut output, &bands).unwrap();
+        write_packet_header(&mut output, &bands, segments).unwrap();
         output
     }
 
@@ -346,10 +381,45 @@ mod tests {
     /// longer one first raises the indicator, one bit for each step.
     #[test]
     fn lengths_raise_the_indicator_only_as_needed() {
-        assert_eq!(bits_of(|bits| put_length(bits, 7, 1)), "0111");
-        assert_eq!(bits_of(|bits| put_length(bits, 8, 1)), "101000");
-        assert_eq!(bits_of(|bits| put_length(bits, 5, 4)), "000101");
-        assert_eq!(bits_of(|bits| put_length(bits, 70, 7)), "1101000110");
+        let one = |length, passes| bits_of(|bits| put_lengths(bits, &[segment((length, passes))]));
+        assert_eq!(one(7, 1), "0111");
+        assert_eq!(one(8, 1), "101000");
+        assert_eq!(one(5, 4), "000101");
+        assert_eq!(one(70, 7), "1101000110");
+    }
+
+    /// Worked by hand from B.10.7.2: 100 bytes of ten passes need an
+    /// indicator of 7 - 3, 9 bytes of two passes 4 - 1 and 20 bytes of one
+    /// pass 5. That is two more than the initial 3, and the lengths take
+    /// 5 + 3, 5 + 1 and 5 bits. A segment without bytes needs nothing.
+    #[test]
+    fn segments_share_one_raised_indicator() {
+        let several = |segments: &[(u32, u8)]| {
+            let segments: Vec<_> = segments.iter().copied().map(segment).collect();
+            bits_of(|bits| put_lengths(bits, &segments))
+        };
+        assert_eq!(
+            several(&[(100, 10), (9, 2), (20, 1)]),
+            concat!("110", "01100100", "001001", "10100")
+        );
+        assert_eq!(several(&[(3, 1), (0, 1), (0, 2)]), "00110000000");
+    }
+
+    #[test]
+    fn segments_that_were_not_coded_are_an_invariant_failure() {
+        let coded = [segment((5, 1))];
+        let mut missing = block(&coded, 0, 1, 0);
+        for (first_segment, segments) in [(0, 2), (1, 1), (2, 0)] {
+            (missing.first_segment, missing.segments) = (first_segment, segments);
+            let band = PrecinctBand {
+                columns: 1,
+                blocks: &[missing],
+            };
+            assert!(matches!(
+                write_packet_header(&mut Vec::new(), &[band], &coded),
+                Err(GeneralEncodeError::Internal { .. })
+            ));
+        }
     }
 
     #[test]
@@ -368,9 +438,9 @@ mod tests {
 
     #[test]
     fn a_packet_without_contributions_is_one_zero_bit() {
-        let nothing = block(0, 0, 9);
-        assert_eq!(header(&[]), [0x00]);
-        assert_eq!(header(&[(1, &[nothing]), (0, &[])]), [0x00]);
+        let nothing = block(&[], 0, 0, 9);
+        assert_eq!(header(&[], &[]), [0x00]);
+        assert_eq!(header(&[(1, &[nothing]), (0, &[])], &[]), [0x00]);
     }
 
     /// Two code-blocks side by side, the second empty, then a band without
@@ -381,15 +451,22 @@ mod tests {
     ///   `001`, leaf `1`; four passes `1101`; length 5 in 3 + 2 bits `0`
     ///   `00101`.
     /// - Block 1: inclusion leaf `0`.
-    /// - Second band: inclusion `1`; no zero bit-planes `1`; one pass `0`;
-    ///   length 9 in four bits, `10` `1001`.
+    /// - Second band: inclusion `1`; no zero bit-planes `1`; two passes `10`,
+    ///   each a segment; lengths 9 and 2 in four bits, `10` `1001` `0010`.
     #[test]
     fn packet_header_matches_a_worked_example() {
-        let first = [block(5, 4, 2), block(0, 0, 9)];
-        let second = [block(9, 1, 0)];
+        let segments = [(5, 4), (9, 1), (2, 1)].map(segment);
+        let first = [block(&segments, 0, 1, 2), block(&segments, 1, 0, 9)];
+        let second = [block(&segments, 1, 2, 0)];
         let expected = concat!(
-            "1", "11", "0011", "1101", "000101", "0", // 18 bits
-            "110", "101001",
+            "1",
+            "11",
+            "0011",
+            "1101",
+            "000101",
+            "0", // 18 bits
+            "1110",
+            "1010010010",
         );
         let mut padded = String::from(expected);
         while !padded.len().is_multiple_of(8) {
@@ -398,11 +475,14 @@ mod tests {
         let bytes: Vec<u8> = (0..padded.len() / 8)
             .map(|index| u8::from_str_radix(&padded[8 * index..8 * index + 8], 2).unwrap())
             .collect();
-        assert_eq!(header(&[(2, &first), (0, &[]), (1, &second)]), bytes);
+        assert_eq!(
+            header(&[(2, &first), (0, &[]), (1, &second)], &segments),
+            bytes
+        );
         assert!(!bytes.contains(&0xff));
         assert_eq!(
             bytes,
-            vec![0b1110_0111, 0b1010_0010, 0b1011_0101, 0b0010_0000]
+            vec![0b1110_0111, 0b1010_0010, 0b1011_1010, 0b1001_0010]
         );
     }
 }
