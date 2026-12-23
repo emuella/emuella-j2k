@@ -51,19 +51,30 @@ impl Curve {
     /// parametricCurveType is [`UnsupportedFeature::CurveFunction`]; the
     /// package README gives the reason.
     pub fn parse(element: &[u8]) -> Result<Self> {
-        let (kind, length) = match &type_signature(element)? {
-            b"curv" => sampled(element)?,
-            b"para" => parametric(element)?,
+        let (curve, length) = Self::read(element)?;
+        if length != element.len() {
+            return Err(malformed("a curve element is longer than its contents"));
+        }
+        Ok(curve)
+    }
+
+    /// The curve at the start of `bytes`, and its length in bytes.
+    pub(crate) fn read(bytes: &[u8]) -> Result<(Self, usize)> {
+        let (kind, length) = match &type_signature(bytes)? {
+            b"curv" => sampled(bytes)?,
+            b"para" => parametric(bytes)?,
             _ => {
                 return Err(malformed(
                     "a curve is neither curveType nor parametricCurveType",
                 ));
             }
         };
-        if length != element.len() {
-            return Err(malformed("a curve element is longer than its contents"));
-        }
-        Ok(Self(kind))
+        Ok((Self(kind), length))
+    }
+
+    /// A sampled curve of `entries`, of which there are at least two.
+    pub(crate) fn table(entries: impl ExactSizeIterator<Item = u16>) -> Result<Self> {
+        table(entries).map(Self)
     }
 
     /// The curve's value at `x`. Both `x` and the value are clipped to 0 to
@@ -128,16 +139,18 @@ fn sampled(element: &[u8]) -> Result<(Kind, usize)> {
         [] => Kind::Identity,
         // A u8Fixed8Number (4.9).
         [gamma] => Kind::Gamma(f64::from(u16::from_be_bytes(*gamma)) / 256.0),
-        _ => {
-            let mut table = Vec::new();
-            table
-                .try_reserve_exact(entries.len())
-                .map_err(|_| Error::OutOfMemory)?;
-            table.extend(entries.iter().map(|entry| u16::from_be_bytes(*entry)));
-            Kind::Table(table)
-        }
+        _ => table(entries.iter().map(|entry| u16::from_be_bytes(*entry)))?,
     };
     Ok((kind, end))
+}
+
+fn table(entries: impl ExactSizeIterator<Item = u16>) -> Result<Kind> {
+    let mut table = Vec::new();
+    table
+        .try_reserve_exact(entries.len())
+        .map_err(|_| Error::OutOfMemory)?;
+    table.extend(entries);
+    Ok(Kind::Table(table))
 }
 
 /// A parametricCurveType element's curve and length in bytes (Tables 64 and
