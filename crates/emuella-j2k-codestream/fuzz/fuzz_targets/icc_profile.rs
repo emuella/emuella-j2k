@@ -148,9 +148,10 @@ fn curves(count: usize, take: &mut impl FnMut(usize) -> Vec<u8>) -> Vec<u8> {
             bytes.extend(take(2 * usize::from(low)));
         } else {
             bytes.extend(b"para\0\0\0\0\0");
-            bytes.extend([low, 0, 0]);
+            let function = choice >> 3 & 7;
+            bytes.extend([function, 0, 0]);
             // Small positive exponents and slopes, so that most are defined.
-            for index in 0..[1, 3, 4, 5][usize::from(low)] {
+            for index in 0..[1, 3, 4, 5, 7, 7, 7, 7][usize::from(function)] {
                 let [a, b] = [take(1)[0], take(1)[0]];
                 bytes.extend(if index < 2 {
                     [0, a & 3, b, 1]

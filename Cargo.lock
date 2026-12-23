@@ -272,6 +272,7 @@ version = "0.1.0"
 dependencies = [
  "emuella-j2k-codestream",
  "emuella-j2k-container",
+ "emuella-j2k-icc",
  "rayon",
  "sha2",
 ]

@@ -24,7 +24,8 @@ pub enum UnsupportedFeature {
     /// colour, or gives them in no encoding that the text defines.
     LookupTable,
     /// The floating-point transforms of a DToB0Tag to DToB3Tag (ICC.1:2010
-    /// 9.2.24 to 9.2.27), in a profile with no other transform.
+    /// 9.2.24 to 9.2.27), in a profile with no other transform for the
+    /// rendering intent.
     FloatingPointTransform,
     /// The computational model asked of a profile whose class, data colour
     /// space or PCS does not permit it (ICC.1:2010 clause 8 and Annex F).
