@@ -49,9 +49,9 @@ requests remain bounded while the project prepares its first release.
 - [Writing JP2 and JPH files](file-writing.md) describes the boxes written round
   a codestream, the colour, ICC profiles, palettes, channels and metadata
   admitted, and what is refused.
-- [Motion JPEG 2000](motion-jpeg-2000.md) lists every box that the reader of
-  MJ2 files uses, the readings chosen between two editions of the text, and
-  what is refused.
+- [Motion JPEG 2000](motion-jpeg-2000.md) describes how the pictures of MJ2
+  files are decoded and their times found, and lists every box that is read,
+  the readings chosen between two editions of the text, and what is refused.
 - [JPX files](jpx.md) lists every box that the reader of JPX files uses, how a
   caller takes one codestream to decode, the rules that a file may break and
   still be described, and what is refused.

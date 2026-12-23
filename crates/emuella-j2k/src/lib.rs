@@ -21,6 +21,7 @@
 //! | Write a JP2 or JPH file, with its colour, channels, palette, resolution and metadata, round a codestream or an image | [`wrap_codestream`], [`wrap_codestream_into`], [`encode_general_file`], [`encode_general_file_into`] | [`FileWriteOptions`], [`FileFormat`], [`FileColor`], [`FilePalette`], [`FileChannelDefinition`], [`ResolutionInfo`], [`FileMetadata`], [`FileImageHeader`] |
 //! | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file | [`read_file_metadata`] | [`FileMetadataBox`], [`FileMetadata`], [`FileMetadataLimits`] |
 //! | Describe a JPX file, and take any of its codestreams to decode | [`read_jpx`], [`read_jpx_codestream`] | [`JpxFile`], [`JpxLimits`], [`JpxRule`] |
+//! | Read a Motion JPEG 2000 file: decode its frames and fields, find the one shown at a time, and take its audio samples | [`Mj2Movie::read`], [`Mj2Track::sample_at`], [`Mj2Frame::decode`], [`Mj2Frame::decode_partial`], [`Mj2Frame::decode_rendered_partial`] | [`Mj2Movie`], [`Mj2Track`], [`Mj2Frame`], [`Mj2Picture`], [`Mj2Sample`] |
 //!
 //! [`DecodeMode::Components`] preserves native sample meaning; rendered output
 //! has separate colour, mapping and alpha admission. Inspection success and
@@ -145,6 +146,15 @@ pub use emuella_j2k_core::{
     JpxMetadataPlace, JpxOpacity, JpxPalette, JpxPixelFormat, JpxRegisteredCodestream,
     JpxRegistration, JpxRequirement, JpxRequirements, JpxResolution, JpxRule, JpxSampleFormat,
     JpxVendorRequirement, read_jpx, read_jpx_codestream,
+};
+
+// Motion JPEG 2000 files.
+pub use emuella_j2k_core::{
+    Mj2AudioDescription, Mj2CleanAperture, Mj2Codestream, Mj2Edit, Mj2EditContent, Mj2FieldCoding,
+    Mj2FieldOrder, Mj2Frame, Mj2FrameDescription, Mj2Frames, Mj2GraphicsMode, Mj2Matrix, Mj2Media,
+    Mj2Movie, Mj2OriginalFieldOrder, Mj2OriginalFormat, Mj2PcmDescription, Mj2Picture,
+    Mj2PixelAspectRatio, Mj2Presented, Mj2Sample, Mj2Samples, Mj2Subsampling, Mj2Track,
+    Mj2VideoDescription,
 };
 
 // Resource-bounded lossless encode.

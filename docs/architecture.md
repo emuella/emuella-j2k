@@ -39,9 +39,11 @@ The container crate's `mj2` module reads the structure of
 [Motion JPEG 2000](motion-jpeg-2000.md) files over a borrowed byte slice: the
 tracks, their timing, and where each frame's codestreams are. It shares the
 JP2 Header box reader with JP2 and JPH files and decodes nothing. The core
-crate and the facade do not use it yet.
+crate's `mj2` module decodes the pictures: it hands each codestream, with the
+JP2 Header box of its sample entry, to the functions that decode JP2 files, and
+puts the lines of two fields together.
 
-Its `jpx` module reads the structure of [JPX files](jpx.md) in the same way:
+The container crate's `jpx` module reads the structure of [JPX files](jpx.md):
 their codestreams, headers, defaults, reader requirements and metadata. The core
 crate maps its errors, and the facade offers it as `read_jpx` and
 `read_jpx_codestream`. The entry points for raw codestreams decode what these
