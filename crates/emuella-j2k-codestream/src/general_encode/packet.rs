@@ -3,6 +3,7 @@
 //! bit-planes, coding passes and lengths.
 
 use alloc::vec::Vec;
+use core::mem::size_of;
 
 use super::{GeneralEncodeError, Result, reserve};
 
@@ -20,6 +21,9 @@ pub(super) struct CodedBlock {
     pub(super) passes: u8,
     /// Leading all-zero magnitude bit-planes.
     pub(super) zero_planes: u8,
+    /// Whether this is an HT block in a component that may have classic ones
+    /// too, and its lengths must show which it is.
+    pub(super) told_apart: bool,
 }
 
 /// One codeword segment of a code-block: the bytes up to a termination, and
@@ -77,7 +81,7 @@ pub(super) fn write_packet_header(
                 .ok_or(GeneralEncodeError::Internal {
                     message: "a code-block names codeword segments that were not coded",
                 })?;
-            put_lengths(&mut bits, segments);
+            put_lengths(&mut bits, segments, block.told_apart);
         }
     }
     bits.finish();
@@ -107,12 +111,25 @@ fn put_pass_count(bits: &mut BitWriter<'_>, passes: u8) -> Result<()> {
 /// Write the length of each of a block's codeword segments (B.10.7.2, PDF
 /// page 93). The length indicator is raised from its initial 3 once, before
 /// the first of them, as far as the segment that needs it the most.
-fn put_lengths(bits: &mut BitWriter<'_>, segments: &[Segment]) {
+///
+/// Where a component has both kinds of code-block, an HT one is `told_apart`:
+/// its indicator is above 3 and its first length, that of its cleanup pass,
+/// starts with a zero bit (Part 15 A.4, PDF page 38). A classic one there is
+/// one segment, so its length starts with a one wherever its indicator is
+/// above 3, and the two are never confused.
+fn put_lengths(bits: &mut BitWriter<'_>, segments: &[Segment], told_apart: bool) {
     let from_passes = |segment: &Segment| segment.passes.max(1).ilog2();
-    let indicator = segments.iter().fold(3, |indicator, segment| {
-        let needed = u32::BITS - segment.length.leading_zeros();
-        indicator.max(needed.saturating_sub(from_passes(segment)))
-    });
+    let needed = |segment: &Segment, leading_zeros: u32| {
+        (leading_zeros + u32::BITS - segment.length.leading_zeros())
+            .saturating_sub(from_passes(segment))
+    };
+    let mut indicator = segments
+        .iter()
+        .fold(3, |indicator, segment| indicator.max(needed(segment, 0)));
+    if told_apart {
+        let first = segments.first().map_or(0, |segment| needed(segment, 1));
+        indicator = indicator.max(4).max(first);
+    }
     for _ in 3..indicator {
         bits.put(1, 1);
     }
@@ -177,6 +194,12 @@ struct TagNode {
     floor: u32,
     /// The reader knows the value itself.
     settled: bool,
+}
+
+/// The most bytes that a packet header's tag trees hold for sub-bands of up
+/// to `blocks` code-blocks, two trees at a time.
+pub(super) fn tag_tree_bytes(blocks: u64) -> u64 {
+    2 * (2 * blocks + 64) * size_of::<TagNode>() as u64
 }
 
 /// A tag tree (B.10.2, PDF pages 91 and 92) over a raster of leaf values.
@@ -298,6 +321,7 @@ mod tests {
             segments: count,
             passes: own.iter().map(|segment| segment.passes).sum(),
             zero_planes,
+            told_apart: false,
         }
     }
 
@@ -381,7 +405,8 @@ mod tests {
     /// longer one first raises the indicator, one bit for each step.
     #[test]
     fn lengths_raise_the_indicator_only_as_needed() {
-        let one = |length, passes| bits_of(|bits| put_lengths(bits, &[segment((length, passes))]));
+        let one =
+            |length, passes| bits_of(|bits| put_lengths(bits, &[segment((length, passes))], false));
         assert_eq!(one(7, 1), "0111");
         assert_eq!(one(8, 1), "101000");
         assert_eq!(one(5, 4), "000101");
@@ -396,13 +421,60 @@ mod tests {
     fn segments_share_one_raised_indicator() {
         let several = |segments: &[(u32, u8)]| {
             let segments: Vec<_> = segments.iter().copied().map(segment).collect();
-            bits_of(|bits| put_lengths(bits, &segments))
+            bits_of(|bits| put_lengths(bits, &segments, false))
         };
         assert_eq!(
             several(&[(100, 10), (9, 2), (20, 1)]),
             concat!("110", "01100100", "001001", "10100")
         );
         assert_eq!(several(&[(3, 1), (0, 1), (0, 2)]), "00110000000");
+    }
+
+    /// Worked by hand from A.4 of Part 15 (PDF page 38). The first length
+    /// leaves its top bit zero and the indicator is raised at least once. The
+    /// second segment has two passes and a bit more for its length, and may
+    /// raise the indicator further. Any classic block of the same length
+    /// either leaves the indicator at 3 or starts its length with a one.
+    #[test]
+    fn high_throughput_blocks_among_classic_ones_are_told_apart() {
+        let told = |segments: &[(u32, u8)]| {
+            let segments: Vec<_> = segments.iter().copied().map(segment).collect();
+            bits_of(|bits| put_lengths(bits, &segments, true))
+        };
+        assert_eq!(told(&[(2, 1)]), concat!("10", "0010"));
+        assert_eq!(told(&[(7, 1)]), concat!("10", "0111"));
+        assert_eq!(told(&[(8, 1)]), concat!("110", "01000"));
+        assert_eq!(told(&[(7, 1), (31, 2)]), concat!("10", "0111", "11111"));
+        assert_eq!(told(&[(7, 1), (32, 2)]), concat!("110", "00111", "100000"));
+        assert_eq!(told(&[(9, 1), (0, 2)]), concat!("110", "01001", "000000"));
+        for passes in 1..=88 {
+            for length in 1..=255 {
+                let classic = [segment((length, passes))];
+                let classic = bits_of(|bits| put_lengths(bits, &classic, false));
+                let (raised, length) = classic.split_once('0').unwrap();
+                assert!(raised.is_empty() || length.starts_with('1'));
+            }
+        }
+    }
+
+    /// A classic block and an HT one beside it in a component of both kinds,
+    /// both included and without zero bit-planes. By hand, after the `1` of a
+    /// packet with data:
+    ///
+    /// - Block 0: inclusion root and leaf `11`, zero bit-planes the same `11`,
+    ///   one pass `0`, and length 9 in four bits, `10` `1001`.
+    /// - Block 1: a leaf in each tree, `1` `1`; three passes `1100`; and one
+    ///   of them with 9 bytes and two with 3 bytes, `110` `01001` `000011`.
+    #[test]
+    fn a_header_may_hold_both_kinds_of_code_block() {
+        let segments = [(9, 1), (9, 1), (3, 2)].map(segment);
+        let classic = block(&segments, 0, 1, 0);
+        let mut high_throughput = block(&segments, 1, 2, 0);
+        high_throughput.told_apart = true;
+        assert_eq!(
+            header(&[(2, &[classic, high_throughput])], &segments),
+            [0b1111_1010, 0b1001_1111, 0b0011_0010, 0b0100_0011]
+        );
     }
 
     #[test]

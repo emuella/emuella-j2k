@@ -17,6 +17,7 @@
 //! | Encode Part 1 lossless or target-rate output | [`encode`], [`encode_into`] | [`ImageView`], [`EncodeOptions`], [`EncodeQuality`] |
 //! | Encode lossless HTJ2K raw/JPH | [`encode_htj2k`], [`encode_htj2k_jph`] | [`Htj2kEncodeOptions`] |
 //! | Encode target-rate HTJ2K raw/JPH | [`encode_htj2k_lossy`], [`encode_htj2k_lossy_jph`] | [`Htj2kLossyEncodeOptions`] |
+//! | Choose the structure of a raw Part 1 or HTJ2K codestream | [`encode_general`], [`encode_general_with`], [`encode_general_into`], [`general_encode_components`], [`general_encode_requirements`] | [`GeneralEncodeImage`], [`GeneralEncodeOptions`], [`GeneralEncodeMarkers`], [`GeneralEncodeControl`] |
 //!
 //! [`DecodeMode::Components`] preserves native sample meaning; rendered output
 //! has separate colour, mapping and alpha admission. Inspection success and
@@ -110,6 +111,17 @@ pub use emuella_j2k_core::{
     EncodeOptions, EncodeQuality, Htj2kEncodeOptions, Htj2kLossyEncodeOptions, OutputFormat,
     TileSize, encode, encode_htj2k, encode_htj2k_jph, encode_htj2k_lossy, encode_htj2k_lossy_jph,
     encode_into,
+};
+
+// General encode.
+pub use emuella_j2k_core::{
+    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeTileParts,
+    GeneralEncodeTileProgression, GeneralEncodeVolume, IrreversibleQuantizationStep,
+    TransformError, encode_general, encode_general_into, encode_general_with,
+    general_encode_components, general_encode_requirements,
 };
 
 // Resource-bounded lossless encode.

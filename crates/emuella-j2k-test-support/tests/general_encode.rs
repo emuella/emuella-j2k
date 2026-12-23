@@ -1953,9 +1953,12 @@ fn many_components_with_codings_of_their_own_round_trip() {
     }
 }
 
-const HT_CODERS: [GeneralEncodeBlockCoder; 2] = [
+/// The coders that write HT code-blocks: always, or where they are shorter.
+const HT_CODERS: [GeneralEncodeBlockCoder; 4] = [
     GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Cleanup),
     GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Refinement),
+    GeneralEncodeBlockCoder::Mixed(GeneralEncodeHtPasses::Cleanup),
+    GeneralEncodeBlockCoder::Mixed(GeneralEncodeHtPasses::Refinement),
 ];
 
 /// HT code-blocks at every precision, with either choice of passes, either
@@ -2029,6 +2032,40 @@ fn high_throughput_blocks_round_trip_at_every_size() {
                     let grid = (width, height);
                     let planes = [Plane::new(grid, 8, false, (1, 1), Content::Noise, 7)];
                     assert_round_trip(grid, &planes, &options);
+                }
+            }
+        }
+    }
+}
+
+/// Every combination of the styles that components of both kinds of code-block
+/// allow, though HT ones take only one of them.
+#[test]
+fn components_of_both_kinds_round_trip_in_every_style() {
+    let grid = (45, 38);
+    for chosen in (0..64).filter(|chosen| chosen & 0b101 == 0) {
+        for (seed, (bits, signed, content)) in (0..).zip([
+            (12, false, Content::Noise),
+            (27, true, Content::Noise),
+            (9, true, Content::Extremes),
+            (8, false, Content::Smooth),
+            (1, false, Content::Noise),
+        ]) {
+            let plane = Plane::new(grid, bits, signed, (1, 1), content, seed);
+            let quantised = plane
+                .clone()
+                .coded(Coding::Derived(step(bits.max(2), 0x2a5)));
+            for (levels, (width, height)) in [(0, (2, 2)), (1, (4, 3)), (3, (3, 5)), (2, (6, 6))] {
+                for passes in [
+                    GeneralEncodeHtPasses::Cleanup,
+                    GeneralEncodeHtPasses::Refinement,
+                ] {
+                    let options = options(levels)
+                        .with_code_block_exponents(width, height)
+                        .with_code_block_style(styles(chosen))
+                        .with_block_coder(GeneralEncodeBlockCoder::Mixed(passes));
+                    assert_round_trip(grid, core::slice::from_ref(&plane), &options);
+                    assert_within_bounds(grid, core::slice::from_ref(&quantised), &options);
                 }
             }
         }

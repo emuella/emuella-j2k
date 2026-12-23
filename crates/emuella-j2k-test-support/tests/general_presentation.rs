@@ -1499,6 +1499,13 @@ fn version_4(mut profile: Vec<u8>, pcs: &[u8; 4]) -> Vec<u8> {
     profile
 }
 
+/// `profile` as version 2.4 with an XYZ PCS and the D50 illuminant.
+fn version_2(profile: Vec<u8>) -> Vec<u8> {
+    let mut profile = version_4(profile, b"XYZ ");
+    profile[8..10].copy_from_slice(&[2, 0x40]);
+    profile
+}
+
 /// A lut16Type element (ICC.1:2010 10.8) of `inputs` channels with two grid
 /// points in each dimension and straight input and output tables. `grid`
 /// gives the three output codes of the point whose channel `n` is at the end
@@ -1714,6 +1721,20 @@ fn channel_definitions_give_the_order_of_a_profile_colours() {
     );
     let expected = srgb_planes(&inks.iter().collect::<Vec<_>>(), 8, printed);
     renders_when_asked(&input, &[&index], RELATIVE, ColorModel::Rgb, &expected);
+
+    // The limit counts the four planes that the palette gives, not only the
+    // three rendered ones.
+    let samples = u64::from(W * H) * 4;
+    let limited = |maximum| {
+        with_intent(RELATIVE).with_limits(DecodeLimits::default().with_max_output_samples(maximum))
+    };
+    decode(&input, &limited(samples)).unwrap();
+    for error in [
+        decode(&input, &limited(samples - 1)).unwrap_err(),
+        decode_shape(&input, &limited(samples - 1)).unwrap_err(),
+    ] {
+        assert!(matches!(error, J2kError::LimitExceeded { requested, .. } if requested == samples));
+    }
 }
 
 #[test]
@@ -1793,6 +1814,62 @@ fn every_kind_of_profile_and_intent_renders_when_asked() {
     );
 }
 
+/// Version 2 matrix, grey and lookup-table profiles that Part 1 does not
+/// admit: by their class, by their data colour space, or by `METH` 3.
+#[test]
+fn version_2_profiles_render_when_asked() {
+    let channels: [SyntheticComponent; 4] =
+        std::array::from_fn(|index| component(8, false, 174 + index as u32));
+    let refs = channels.iter().collect::<Vec<_>>();
+    let render = |profile: &[u8], method: u8, expected: &[Plane]| {
+        let count = match &profile[16..20] {
+            b"GRAY" => 1,
+            b"CMYK" => 4,
+            _ => 3,
+        };
+        let mut colr = restricted_icc(profile);
+        colr[0] = method;
+        for (brand, spec) in [(*b"jp2 ", spec()), (*b"jph ", ht_spec())] {
+            let codestream = encode(&spec, &channels[..count]);
+            let input = file(brand, &codestream, &refs[..count], Some(&colr), &[]);
+            renders_when_asked(&input, &refs[..count], RELATIVE, ColorModel::Rgb, expected);
+        }
+        let image = components_image(&refs[..count], ComponentLayout::Planar);
+        let converted = emuella_j2k::apply_icc_profile(&image, profile, RELATIVE).unwrap();
+        let expected = expected.iter().map(|plane| plane.bytes.clone());
+        assert_eq!(converted.data, ImageData::Planes(expected.collect()));
+    };
+
+    let gamma = |x: f64| x.powf(1.75);
+    let entries = [0, 0x3000, 0xFFFF];
+    let sampled = table_curve(&entries);
+    let line = |x: f64| x;
+    let tags = matrix_tags([curv(&[0x01C0]), curv(&entries), curv(&[])]);
+    let expected = matrix_srgb(
+        [&channels[0], &channels[1], &channels[2]],
+        [&gamma, &sampled, &line],
+        8,
+    );
+    let matrix = |class, space| version_2(icc_profile(class, space, &tags));
+    render(&matrix(b"mntr", b"RGB "), 3, &expected);
+    render(&matrix(b"scnr", b"YCbr"), 2, &expected);
+
+    let grey = |class| {
+        let tags = [(b"kTRC", curv(&entries))];
+        version_2(icc_profile(class, b"GRAY", &tags))
+    };
+    let expected = srgb_planes(&refs[..1], 8, |device| {
+        [0.9642, 1.0, 0.8249].map(|white| white * sampled(device[0]))
+    });
+    render(&grey(b"mntr"), 3, &expected);
+    render(&grey(b"prtr"), 2, &expected);
+
+    let expected = srgb_planes(&refs, 8, printed);
+    for method in [2, 3] {
+        render(&version_2(cmyk_profile()), method, &expected);
+    }
+}
+
 #[test]
 fn a_restricted_profile_renders_alike_with_the_option() {
     let rgb: [SyntheticComponent; 3] =
@@ -1862,15 +1939,19 @@ fn any_icc_rendering_refuses_what_it_cannot_map() {
     let refs = four.iter().collect::<Vec<_>>();
     let codestream = encode(&spec(), &four);
 
-    // A profile that the ICC package refuses: version 2, a truncated element,
-    // no transform, and a floating-point transform alone.
-    let mut version_2 = valid.clone();
-    version_2[8] = 2;
+    // A profile that the ICC package refuses: version 5, a version 2 one with
+    // an element type of version 4, a truncated element, no transform, and a
+    // floating-point transform alone.
+    let mut version_5 = valid.clone();
+    version_5[8] = 5;
+    let later = [(b"A2B0", icc_element(b"mAB ", &[0; 24]))];
+    let later = version_2(icc_profile(b"prtr", b"CMYK", &later));
     let mut truncated = valid.clone();
     truncated.truncate(valid.len() - 4);
     let bare = |tag| version_4(icc_profile(b"prtr", b"CMYK", &[(tag, vec![0; 8])]), b"XYZ ");
     for (profile, reason) in [
-        (version_2, "version"),
+        (version_5, "major version"),
+        (later, "version 2 lookup table"),
         (truncated, "size"),
         (bare(b"cprt"), "A2B0"),
         (bare(b"D2B0"), "floating-point"),
@@ -2024,6 +2105,18 @@ fn an_icc_profile_applies_to_decoded_components() {
         ));
     };
     invalid(&components_image(&refs[..3], ComponentLayout::Planar));
+    // Sample formats that do not say how to read a sample. The planes of the
+    // second hold what it declares: nothing.
+    let mut image = planar.clone();
+    image.component_info[0].sample_format.byte_order = None;
+    invalid(&image);
+    let mut image = planar.clone();
+    image.component_info[1].sample_format.bits_per_sample = 0;
+    let ImageData::Planes(planes) = &mut image.data else {
+        panic!("planar output expected")
+    };
+    planes[1].clear();
+    invalid(&image);
     let mut image = planar.clone();
     let ImageData::Planes(planes) = &mut image.data else {
         panic!("planar output expected")

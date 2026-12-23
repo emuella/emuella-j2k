@@ -40,7 +40,7 @@ pub enum UnsupportedFeature {
 pub enum Error {
     /// The data ends before a field that it declares or requires.
     Truncated { detail: &'static str },
-    /// The data contradicts ICC.1:2010.
+    /// The data contradicts the edition of ICC.1 that states its version.
     Malformed { detail: &'static str },
     /// The data is outside what this crate evaluates.
     Unsupported {

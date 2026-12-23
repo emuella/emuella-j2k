@@ -3,10 +3,11 @@
 //! PDF pages 54 to 63).
 
 use alloc::vec::Vec;
+use core::mem::size_of;
 
 use super::{
-    GeneralEncodeError, MAX_COMPONENTS, Result, check_limit, invalid, progression_code, put_u16,
-    put_u32, reserve,
+    Execution, GeneralEncodeError, GeneralEncodeImage, GeneralEncodeOptions, MAX_COMPONENTS,
+    Result, Store, check_limit, invalid, numbered, progression_code, put_u16, put_u32, reserve,
 };
 use crate::ProgressionOrder;
 
@@ -335,13 +336,42 @@ pub(super) struct Schedules<'a> {
     tile: Option<Schedule>,
 }
 
+/// The most resolution levels that a tile-component of the image has.
+fn resolutions(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> usize {
+    numbered(image)
+        .map(|(_, component)| usize::from(component.coding(options).decomposition_levels) + 1)
+        .fold(0, usize::max)
+}
+
+/// The most bytes that a [`Schedules`] holds while it makes one.
+pub(super) fn schedule_bytes(
+    markers: &GeneralEncodeMarkers<'_>,
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+) -> u64 {
+    let components = image.components.len();
+    let table = components * resolutions(image, options) * size_of::<u16>();
+    let schedule = |volumes: &[GeneralEncodeVolume]| match volumes.len() {
+        0 => 0,
+        // The volume numbers, and how to pass over the components that have
+        // one.
+        volumes => volumes + table + (components + 1) * size_of::<usize>(),
+    };
+    let tiles = markers.tile_progressions.iter();
+    // A tile's schedule is made while the last one is held.
+    (schedule(markers.progression_volumes)
+        + 2 * tiles.map(|tile| schedule(tile.volumes)).fold(0, usize::max)) as u64
+}
+
 impl<'a> Schedules<'a> {
     pub(super) fn new(
         markers: &'a GeneralEncodeMarkers<'a>,
-        components: usize,
-        resolutions: usize,
+        image: &GeneralEncodeImage<'_>,
+        options: &GeneralEncodeOptions,
     ) -> Result<Self> {
         let volumes = markers.progression_volumes;
+        let components = image.components.len();
+        let resolutions = resolutions(image, options);
         Ok(Self {
             markers,
             components,
@@ -429,7 +459,7 @@ fn first_free(next: &mut [usize], mut component: usize) -> usize {
 /// Write a POC marker segment (A.6.6) of checked volumes, unless there are
 /// none.
 pub(super) fn put_progression_changes(
-    output: &mut Vec<u8>,
+    output: &mut Store<'_, u8>,
     volumes: &[GeneralEncodeVolume],
     components: usize,
 ) -> Result<()> {
@@ -437,7 +467,7 @@ pub(super) fn put_progression_changes(
         return Ok(());
     }
     let length = 2 + volumes.len() * volume_bytes(components);
-    reserve(output, 2 + length)?;
+    output.room(2 + length)?;
     put_u16(output, POC);
     put_u16(output, segment_length(length)?);
     let put_component = |output: &mut Vec<u8>, component: u16| {
@@ -462,12 +492,12 @@ pub(super) fn put_progression_changes(
 
 /// Write a COM marker segment (A.9.2) for each checked comment.
 pub(super) fn put_comments(
-    output: &mut Vec<u8>,
+    output: &mut Store<'_, u8>,
     comments: &[GeneralEncodeComment<'_>],
 ) -> Result<()> {
     for comment in comments {
         let (registration, bytes) = comment.parts();
-        reserve(output, 6 + bytes.len())?;
+        output.room(6 + bytes.len())?;
         put_u16(output, COM);
         put_u16(output, segment_length(4 + bytes.len())?);
         put_u16(output, registration);
@@ -482,14 +512,42 @@ fn segment_length(length: usize) -> Result<u16> {
 
 /// Items that a series of marker segments carries, none of them divided
 /// between two segments.
-#[derive(Default)]
-pub(super) struct Series {
-    pub(super) bytes: Vec<u8>,
+pub(super) struct Series<'e> {
+    pub(super) bytes: Store<'e, u8>,
     /// Where each item ends in `bytes`.
-    pub(super) ends: Vec<usize>,
+    ends: Store<'e, usize>,
+    execution: &'e Execution<'e>,
 }
 
-impl Series {
+impl<'e> Series<'e> {
+    pub(super) fn new(execution: &'e Execution<'e>) -> Self {
+        Self {
+            bytes: Store::new(execution),
+            ends: Store::new(execution),
+            execution,
+        }
+    }
+
+    /// How many bytes and items there are.
+    pub(super) fn filled(&self) -> (usize, usize) {
+        (self.bytes.len(), self.ends.len())
+    }
+
+    /// Append the items of `other` between two fillings of it.
+    pub(super) fn append(
+        &mut self,
+        other: &Series<'_>,
+        start: (usize, usize),
+        end: (usize, usize),
+    ) -> Result<()> {
+        let own = self.bytes.len();
+        self.bytes.append(&other.bytes[start.0..end.0])?;
+        self.ends.room(end.1 - start.1)?;
+        let ends = &other.ends[start.1..end.1];
+        self.ends.extend(ends.iter().map(|end| end - start.0 + own));
+        Ok(())
+    }
+
     pub(super) fn clear(&mut self) {
         self.bytes.clear();
         self.ends.clear();
@@ -507,32 +565,29 @@ impl Series {
 
     /// Append an item.
     fn push(&mut self, item: &[u8]) -> Result<()> {
-        reserve(&mut self.bytes, item.len())?;
-        self.bytes.extend_from_slice(item);
+        self.bytes.append(item)?;
         self.end_item()
     }
 
     /// Make an item of the bytes since the last one.
     pub(super) fn end_item(&mut self) -> Result<()> {
-        reserve(&mut self.ends, 1)?;
-        self.ends.push(self.bytes.len());
-        Ok(())
+        self.ends.append(&[self.bytes.len()])
     }
 
     /// Append the packet headers of one tile-part to a PPM series. A segment
     /// must end with a whole packet header, so Nppm goes with the first
     /// (A.7.4, PDF page 59).
-    pub(super) fn push_tile_part(&mut self, headers: &Self) -> Result<()> {
+    pub(super) fn push_tile_part(&mut self, headers: &Series<'_>) -> Result<()> {
         let length =
             u32::try_from(headers.bytes.len()).map_err(|_| GeneralEncodeError::SizeOverflow)?;
         let start = self.bytes.len() + 4;
-        reserve(&mut self.bytes, 4 + headers.bytes.len())?;
+        self.bytes.room(4 + headers.bytes.len())?;
         put_u32(&mut self.bytes, length);
         if headers.ends.is_empty() {
             return self.end_item();
         }
         self.bytes.extend_from_slice(&headers.bytes);
-        reserve(&mut self.ends, headers.ends.len())?;
+        self.ends.room(headers.ends.len())?;
         self.ends.extend(headers.ends.iter().map(|end| start + end));
         Ok(())
     }
@@ -557,16 +612,16 @@ impl Series {
     /// in order. Every segment repeats `style` after its number.
     fn put(
         &self,
-        output: &mut Vec<u8>,
+        output: &mut Store<'_, u8>,
         (marker, resource): (u16, &'static str),
         style: &[u8],
     ) -> Result<()> {
         let overhead = 3 + style.len();
-        let bounds = segment_bounds(&self.ends, usize::from(u16::MAX) - overhead)?;
+        let bounds = segment_bounds(&self.ends, usize::from(u16::MAX) - overhead, self.execution)?;
         check_limit(resource, bounds.len() as u64, MAX_SERIES)?;
-        reserve(output, self.bytes.len() + (2 + overhead) * bounds.len())?;
+        output.room(self.bytes.len() + (2 + overhead) * bounds.len())?;
         let mut start = 0;
-        for (end, index) in bounds.into_iter().zip(0_u8..=u8::MAX) {
+        for (&end, index) in bounds.iter().zip(0_u8..=u8::MAX) {
             put_u16(output, marker);
             put_u16(output, segment_length(overhead + end - start)?);
             output.push(index);
@@ -578,30 +633,33 @@ impl Series {
     }
 
     /// Write packet lengths as PLT marker segments (A.7.3).
-    pub(super) fn put_packet_lengths(&self, output: &mut Vec<u8>) -> Result<()> {
+    pub(super) fn put_packet_lengths(&self, output: &mut Store<'_, u8>) -> Result<()> {
         self.put(output, (PLT, "PLT marker segments in a tile-part"), &[])
     }
 
     /// Write packet headers as PPT marker segments (A.7.5).
-    pub(super) fn put_tile_part_packet_headers(&self, output: &mut Vec<u8>) -> Result<()> {
+    pub(super) fn put_tile_part_packet_headers(&self, output: &mut Store<'_, u8>) -> Result<()> {
         self.put(output, (PPT, "PPT marker segments in a tile-part"), &[])
     }
 
     /// Write packet headers as PPM marker segments (A.7.4).
-    pub(super) fn put_main_packet_headers(&self, output: &mut Vec<u8>) -> Result<()> {
+    pub(super) fn put_main_packet_headers(&self, output: &mut Store<'_, u8>) -> Result<()> {
         self.put(output, (PPM, "PPM marker segments"), &[])
     }
 }
 
 /// Where each segment ends when as many of the items ending at `ends` as fit
 /// `capacity` bytes go in each.
-fn segment_bounds(ends: &[usize], capacity: usize) -> Result<Vec<usize>> {
-    let mut bounds = Vec::new();
+fn segment_bounds<'e>(
+    ends: &[usize],
+    capacity: usize,
+    execution: &'e Execution<'e>,
+) -> Result<Store<'e, usize>> {
+    let mut bounds = Store::new(execution);
     let (mut start, mut last) = (0, 0);
     for &end in ends {
         if end - start > capacity {
-            reserve(&mut bounds, 1)?;
-            bounds.push(last);
+            bounds.append(&[last])?;
             start = last;
             check_limit(
                 "bytes for one packet header in a marker segment",
@@ -612,15 +670,17 @@ fn segment_bounds(ends: &[usize], capacity: usize) -> Result<Vec<usize>> {
         last = end;
     }
     if last > start {
-        reserve(&mut bounds, 1)?;
-        bounds.push(last);
+        bounds.append(&[last])?;
     }
     Ok(bounds)
 }
 
 /// Write the tile index and length of every tile-part, in codestream order,
 /// as TLM marker segments (A.7.1) in the smallest fields that hold them.
-pub(super) fn put_tile_part_lengths(output: &mut Vec<u8>, tile_parts: &[(u16, u32)]) -> Result<()> {
+pub(super) fn put_tile_part_lengths(
+    output: &mut Store<'_, u8>,
+    tile_parts: &[(u16, u32)],
+) -> Result<()> {
     let tiles = tile_parts.last().map_or(0, |last| usize::from(last.0) + 1);
     // Tiles are in index order here, so one tile-part each needs no index.
     // An index of 255 is left to the wider field (Table A.33, PDF page 57).
@@ -633,10 +693,10 @@ pub(super) fn put_tile_part_lengths(output: &mut Vec<u8>, tile_parts: &[(u16, u3
         .iter()
         .any(|(_, length)| *length > u16::MAX.into());
     let length_bytes = if wide { 4 } else { 2 };
-    let mut series = Series::default();
+    let mut series = Series::new(output.execution());
     for (tile, length) in tile_parts {
         let (tile, length) = (tile.to_be_bytes(), length.to_be_bytes());
-        reserve(&mut series.bytes, 6)?;
+        series.bytes.room(6)?;
         series
             .bytes
             .extend_from_slice(&tile[tile.len() - index_bytes..]);
