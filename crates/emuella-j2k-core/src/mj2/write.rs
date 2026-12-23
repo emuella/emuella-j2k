@@ -297,7 +297,10 @@ impl<'a> Mj2Writer<'a> {
             })
             .ok_or_else(sample_size_overflow)?;
         frame_size(bytes)?;
-        reserve(output, bytes + BOX_HEADER)?;
+        let room = bytes
+            .checked_add(BOX_HEADER)
+            .ok_or_else(sample_size_overflow)?;
+        reserve(output, room)?;
         self.append_frame(output, track, duration, first, |output| {
             for codestream in codestreams {
                 container::write_contiguous_codestream_box(output, codestream)
