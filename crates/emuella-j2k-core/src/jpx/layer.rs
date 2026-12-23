@@ -19,7 +19,8 @@ use colour::{Colour, Conversion};
 /// Pixels that are worked on together.
 const RUN: usize = 4096;
 
-/// Render compositing layer `layer` of `file`, alone: the channels of its
+/// Render compositing layer `layer` of `file`, alone, of the
+/// [`JpxFile::layer_count`] that it has: the channels of its
 /// codestreams on the layer's own grid, in the colours that the file states
 /// for them. Layers are not combined, and what a Composition box does with the
 /// layer is not applied: [`compose_jpx`] does both.
@@ -127,7 +128,7 @@ pub(super) fn render_layer(
     options: &DecodeOptions,
     charge: &mut dyn FnMut(u64) -> Result<()>,
 ) -> Result<Image> {
-    if layer >= file.layers {
+    if layer >= file.layer_count() {
         return Err(J2kError::InvalidParameter {
             parameter: "layer",
             message: "the file has no compositing layer of this number",
@@ -135,7 +136,8 @@ pub(super) fn render_layer(
     }
     let maximum = admit_options(options)?;
 
-    let mut numbers = file.layer_codestreams(layer);
+    let sources = container::jpx::layer_codestreams(file, layer).map_err(map_error)?;
+    let mut numbers = sources.clone();
     let placed = file.registration(layer);
     numbers.sort_unstable();
     numbers.dedup();
@@ -149,7 +151,7 @@ pub(super) fn render_layer(
             .fold(0, u64::saturating_add),
     )?;
     let codestreams = container::jpx::read_codestreams(file, &numbers).map_err(map_error)?;
-    let members = members(file, layer, &numbers, &codestreams)?;
+    let members = members(&sources, placed, &numbers, &codestreams)?;
     if placed.is_some() && members.iter().any(|member| member.origin != (0, 0)) {
         return Err(unsupported(
             UnsupportedFeature::ComponentLayout,
@@ -271,30 +273,29 @@ impl Placement {
     }
 }
 
-/// The codestreams of `layer`, in the order of their channels (M.5.1.2, page
-/// 164). `codestreams` are the bytes of `numbers`.
+/// The codestreams of a layer, in the order of their channels (M.5.1.2, page
+/// 164), as `registration` places each of them. `codestreams` are the bytes of
+/// `numbers`.
 fn members(
-    file: &JpxFile<'_>,
-    layer: usize,
+    sources: &[usize],
+    registration: Option<&JpxRegistration>,
     numbers: &[usize],
     codestreams: &[Cow<'_, [u8]>],
 ) -> Result<Vec<Member>> {
     // Each with the grid, the step and the offset on both axes. Without a box
     // the reference grids are aligned (page 204), and the layer has one
     // codestream.
-    let placed = match file.registration(layer) {
-        None => file
-            .layer_codestreams(layer)
-            .into_iter()
+    let sources = sources.iter().copied();
+    let placed = match registration {
+        None => sources
             .map(|codestream| (codestream, (1, 1, 0), (1, 1, 0)))
             .collect::<Vec<_>>(),
-        Some(registration) => registration
-            .codestreams
-            .iter()
-            .map(|one| {
+        Some(registration) => sources
+            .zip(&registration.codestreams)
+            .map(|(codestream, one)| {
                 let (grid, step, offset) = (registration.grid, one.resolution, one.offset);
                 (
-                    usize::from(one.codestream),
+                    codestream,
                     (grid.0, step.0, offset.0),
                     (grid.1, step.1, offset.1),
                 )

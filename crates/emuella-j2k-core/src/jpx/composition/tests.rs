@@ -7,6 +7,8 @@ use super::super::layer::tests::{
 use super::*;
 use alloc::vec;
 
+mod threads;
+
 /// Bits of the Ityp field (Table M.38).
 const OFFSET: u8 = 1;
 const SIZE: u8 = 2;

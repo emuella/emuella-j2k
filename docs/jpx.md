@@ -4,8 +4,9 @@
 describe them and the compositing layers, its reader requirements and its
 metadata. `read_jpx_codestream` gives the bytes of any one codestream, for the
 entry points that take a raw codestream. `decode_jpx_layer` renders one
-compositing layer, and `compose_jpx` composes and animates them by the
-Composition box, one picture at a time. No JPX file is written.
+compositing layer. `compose_jpx` composes and animates the layers by the
+Composition box, one picture at a time, and `compose_jpx_thread` goes on with
+the instructions of Compositing Layer Extensions boxes. No JPX file is written.
 
 Clauses that name no part are of ISO/IEC 15444-2:2021 (Rec. ITU-T T.801),
 retrieval revision `cfb91bb6371f797e23b4a589faa555746fef4be6`. Those that name
@@ -23,7 +24,7 @@ Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 | `dtbl` | M.11.2, page 186 | At most one. The URLs | Whether anything uses a URL |
 | `ftbl`, `flst` | M.11.3, pages 186 and 187 | A codestream in fragments. Each fragment, which is whole in this file unless it names another. Exactly one `flst` box, which other boxes can be beside | Whether a fragment is in a `bfil` box, which the text forbids |
 | `cref` | M.5.2.2, page 165; M.11.4, pages 187 and 188 | The box that it stands for, as if that were in its place. It may be in pieces | |
-| `jpch` | M.11.6, pages 190 and 191 | None, or one for each codestream, in the codestreams' order | Whether its `ihdr` box says that there is a `jp2i` box |
+| `jpch` | M.11.6, pages 190 and 191 | None, or one for each codestream, in the codestreams' order, with those that `jclx` boxes repeat | Whether its `ihdr` box says that there is a `jp2i` box |
 | `jplh` | M.11.7, pages 191 and 192 | A header for each compositing layer, in order | |
 | `ihdr`, `bpcc` | M.11.5.1 and M.11.5.2, pages 188 to 190; Part 1 I.5.3.2 | Size, components, depths and compression type | Whether the depths are those of the codestream |
 | `pclr`, `cmap` | Part 1 I.5.3.4 and I.5.3.5 | The palette, and what each channel is made from | |
@@ -34,7 +35,7 @@ Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 | `res `, `resc`, `resd` | Part 1 I.5.3.7 | As in a JP2 file, but other boxes can be beside `resc` and `resd` | |
 | `pxfm` | M.11.7.8, pages 206 and 207 | What the bits of each channel stand for | Whether each channel is there once. Rendering asks for each channel that it uses |
 | `comp`, `copt`, `inst` | M.11.10, pages 208 to 212 | At most one `comp` box, at the top level. The size of the picture, the repetitions, and every instruction. `copt` is first and there is one, and there is an `inst` box at least | Whether there is a layer for each instruction |
-| `jclx` | M.11.21, pages 222 to 225 | Only the number of them. A `comp`, `jpch` and `jplh` box are before the first, and none after it | Its contents, and so the codestreams, headers and layers that it describes |
+| `jclx`, `jlxi` | M.11.21 and M.11.22, pages 222 to 225 | Every one. A `comp`, `jpch` and `jplh` box are before the first, and none after it. `jlxi` is first in the box, then its `jpch` boxes, and then its groups, each of `jplh` boxes with the `inst` boxes after them. The counts of `jlxi` are those of the boxes | The number of pictures, until the thread is composed |
 | `j2cx`, `j2ci` | M.11.23 and M.11.24, pages 225 to 227 | The codestreams inside, after all of the top level, and before any `mdat` or `free` box in the same `j2cx` | The advised length in `j2ci` |
 | `asoc`, `grp ` | M.11.11, pages 212 to 214; M.11.25, page 227 | The boxes inside, with their parent | |
 | `nlst` | M.11.12, page 214 | Each number, as a codestream, a layer or the rendered result. Only in `asoc` and `grp ` | Whether the codestream or layer exists |
@@ -45,8 +46,8 @@ Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 
 Metadata is listed wherever it lies: at the top level, inside any superbox of
 the table, and inside associations and groups to a depth of 32. The exceptions
-are `comp` boxes, whose instructions alone are read, and `jclx`, `drep` and
-`uinf` boxes, whose contents are not read at all.
+are `comp` boxes, whose instructions alone are read, and `drep` and `uinf` boxes,
+whose contents are not read at all.
 `JpxMetadataBox::place` and `parent` say where that is. A box in a `cgrp` or
 `res ` box is of the header that this is in.
 
@@ -68,6 +69,29 @@ defaults are taken into account. The default `bpcc` box goes with the default
 `ihdr` box, so it does not apply to a codestream with an `ihdr` box of its own
 (M.11.5.1, page 189). An `opct` box puts the default `cdef` box aside
 (M.11.7, page 192).
+
+### Layer extensions
+
+A `jclx` box has headers of further codestreams and layers, and states how many
+times all of them are repeated (M.11.21, pages 222 to 225). A few bytes can state
+billions of layers, so nothing is made for each. `JpxFile::extensions` has each
+box as it is in the file, with its repetitions and the numbers of its first
+codestream and layer, and the methods work out the rest:
+
+- `layer_count` counts every layer, and `layers` those of the top level, which
+  are the first ones;
+- the methods that take the number of a codestream or a layer, and
+  `decode_jpx_layer`, take those of the extensions too; and
+- `layer_codestreams` gives the codestreams of that repetition. `registration`
+  gives the `creg` box, with its numbers as they are in the file.
+
+The last box can leave its repetitions to the number of codestreams in the file.
+They must then fill a whole number of repetitions.
+
+Metadata in a `jclx` box is listed once. In a `jpch` or `jplh` box there it is
+repeated with that header, and `JpxMetadataBox::place` names the header. Anywhere
+else in the box it stands for every repetition. The numbers of an `nlst` box in
+either place follow the repetition: `JpxFile::entities` gives them for one.
 
 ## Decoding a codestream
 
@@ -165,16 +189,47 @@ bits, or 16 when the file states a component or a palette column of more than 8.
   time begins from a transparent picture and the first layer (M.5.3.2.3), and so
   is the same as the first. This is left to the caller: call `compose_jpx` again.
 
-The layers of a layer extension (`jclx`), and its instructions, are not part of
-these pictures: only the primary presentation is composed.
+This is the primary presentation. The layers of the extensions, and their
+instructions, are not part of it.
+
+### Presentation threads
+
+Each group of a `jclx` box that has instructions makes a presentation thread
+(M.11.21, page 224). `JpxFile::presentation_threads` says how many a file has: the
+most that any of its boxes makes. `compose_jpx_thread` gives the pictures of one,
+from 1 up, and those of `compose_jpx` for thread 0. A thread is
+
+- the pictures of the Composition box; and then
+- for each `jclx` box with instructions, those of the group of the thread's
+  number, or of the last one with instructions when the box has fewer.
+
+The instructions of a group have only the layers of that group: those of the
+first repetition, then those of the second, and so on.
+
+- **Background.** Each group starts from what the Composition box leaves once all
+  of its instructions are done. What a group draws is not there for the next box.
+- **Time.** The first picture of a group starts at the time that the box states,
+  counted from the first picture of the Composition box. `JpxFrame::start` has
+  the start of every picture. A picture stays until the next one starts, which
+  after the last of a box can be later than its `duration` says.
+- **Shortening.** No picture is there once the box after it starts, or any later
+  one. One that would last longer is made shorter, and one that waits for the
+  user does so until then. One that would start then or later is left out. Those
+  that are left out of the Composition box are still part of the background.
+- **Depth.** The samples of a thread have 16 bits when a header in any `jclx` box
+  states more than 8, too.
+  In the primary presentation, of these headers only those of codestreams that a
+  layer of the top level uses count.
+- **Repetition.** `JpxComposition::repeats` counts for the thread as a whole.
 
 ## Departures
 
 Some files break a rule of Annex M in a way that leaves their structure clear.
 `read_jpx` describes such a file, and `JpxFile::departures` lists each rule that
 it breaks, once, with the position of the first box that does.
-`read_jpx_codestream`, `decode_jpx_layer` and `compose_jpx` give no samples of
-such a file, and refuse it by the name of the rule.
+`read_jpx_codestream`, `decode_jpx_layer`, `compose_jpx` and
+`compose_jpx_thread` give no samples of such a file, and refuse it by the name of
+the rule.
 
 The existing entry points for JP2 and JPH files do not look for departures. They
 still decode a file of brand `jpx ` that also lists `jp2 `, as the JP2 file that
@@ -190,6 +245,7 @@ before, since a JPH file has that brand itself.
 | `BaselineFragmentOrder` | M.9.2.5, page 177 | In a file that lists `jpxb`, or `jhxb`, whose rules are the same (M.9.2, page 175), the first layer's fragments are in this file and in order |
 | `BaselineHeaderPosition` | M.9.2.7, page 177 | In such a file, `jp2h` is before the first `jp2c`, `ftbl`, `mdat`, `jpch` and `jplh` box |
 | `CrossReferencePlace` | M.11.4, page 188 | `cref` is only in `jpch`, `jplh` and `asoc` boxes |
+| `ExtensionMetadataPlace` | M.11.21, page 223 | In a `jclx` box, metadata is after the last group |
 
 The other rules of the baselines are not checked. An error of any other kind is
 an error of the reading.
@@ -199,7 +255,7 @@ an error of the reading.
 | Text | Doubt | Reading |
 |---|---|---|
 | M.8, page 175 | The minor version is said to be 1 beside a rule on files whose brand is `jpx `, without saying whether it is for others too | It is for that brand. A file of another brand has the version that its own standard gives |
-| M.5.1.1, page 164, and M.11.23, page 225 | Without `creg` boxes, each codestream is a layer. The other text wants a codestream at the top level for each layer that no `jclx` box describes | Without `creg` and `jclx` boxes, `layers` counts every codestream, those in `j2cx` boxes too. `jplh` boxes may not outnumber the codestreams of the top level |
+| M.5.1.1, page 164, and M.11.23, page 225 | Without `creg` boxes, each codestream is a layer. The other text wants a codestream at the top level for each layer that no `jclx` box describes | Without `creg` and `jclx` boxes, `layers` counts every codestream, those in `j2cx` boxes too. `jplh` boxes may not outnumber the codestreams of the top level. With a `jclx` box, each layer has a `jplh` box, and without `creg` boxes they may not outnumber the codestreams |
 | M.11.12, page 214 | It describes `nlst` as part of an association, and does not say that it is nowhere else | It is an error outside `asoc` and `grp ` boxes |
 | M.11.7.2, page 195 | The values of APPROX that are legal are for files of brand `jpx ` | In a file of another brand, any value is read |
 | M.11.4, page 188 | A `cref` box in a `cgrp` box is not directly in one of the boxes that the rule names, but a `cgrp` box is itself in a `jplh` box | The strict one: it is a departure. The colour is still read |
@@ -212,8 +268,15 @@ an error of the reading.
 | M.11.8 and M.11.23, pages 208 and 225 | One has `jp2c` at the top level only, and the other puts it in `j2cx` | It is read in both |
 | M.11.26 and M.11.27, pages 227 and 228 | The types of these two boxes are given as `dxml` and `hxml`, and as hexadecimal values that spell `xmld` and `xmlh`. Table M.13 repeats both | Either is read, and `JpxMetadataBox::box_type` says which it was |
 | Table M.13, page 182 | It names the type of the Intellectual Property box as `ipr`, with the hexadecimal value of `jp2i` | `jp2i`, as Part 1 has it |
+| M.11.21, page 224 | It counts repetitions, headers and layers from 1 in places, and codestreams and layers from 0 | All of them from 0, as M.11.6 and M.11.7 number the headers of the top level (pages 191 and 192) |
+| M.11.21, pages 223 to 225 | The figure of the box names the types of some boxes otherwise than the clauses that define them | The types that those clauses and Table M.13 state |
+| M.11.21, page 224, and M.11.4, page 188 | One admits a `cref` box directly in a `jclx` box, which the rule of the other does not name | It is read there without a departure, for metadata. The headers, the instructions and `jlxi` are themselves in the box |
+| M.11.21, page 223 | Nothing is before the `jpch` boxes but `jlxi`. The groups follow those boxes, and `inst` boxes follow the `jplh` boxes of their group, immediately. No place is named for metadata, nor for a box between two `jplh` or two `inst` boxes of a group | Metadata is after the last group, and a `free` box anywhere, by M.11.20 (page 222). Metadata between the `jpch` boxes and the end of the last group is a departure. It is still read, and does not end a group |
+| M.11.21, page 224 | A `creg` box in a second `jclx` box is to name codestreams of the top level or of its own. The range that is stated for its own begins at the first of them. The mapping to a repetition takes numbers that begin after the top level | The two are the same when no box before it has `jpch` boxes. Otherwise a number of the top level is certain, and a layer with another that either admits is refused. A number that neither admits is an error |
+| M.11.21, pages 224 and 225 | The numbers of an `nlst` box follow the same mapping, with no range stated | The mapping, for every number that is not of the top level |
 
-No sample depends on the readings above. The samples of a layer depend on these:
+No sample depends on the readings above, other than by a refusal. The samples of
+a layer depend on these:
 
 | Text | Doubt | Reading and evidence |
 |---|---|---|
@@ -250,6 +313,13 @@ The pictures of a composition depend on these:
 | M.11.10.2, page 210 | TICK is to be ignored when the instructions have no LIFE | They have a life of 0 then, and `tick` is 0 |
 | M.11.10.2.1, pages 210 and 211 | Widths and heights of 0 can be written, and a crop beyond the layer | With no width or height, nothing is drawn. A crop beyond the layer is an error |
 | M.5.3, page 166, and M.5.3.1 | Precision, rounding and the depth of the picture are not stated | As above. Colour and opacity are each rounded to the picture first, and mixed from there. For samples of 1, 2, 4 and 8 bits, and of 16 in a picture of 16, that scaling is exact. For others the mixture has the error of the rounded opacity, which moves the colour by more than one step where the opacity is low |
+| M.11.21, page 224 | A thread inherits the result of the Composition box, and nothing persists from one thread to another, in the same box or in another. A viewer can take thread 1 of one box for the same as thread 1 of the next | By the words: each group starts from the Composition box alone |
+| M.11.21, pages 224 and 225 | The pictures of the Composition box that are cut off by the start of a `jclx` box may or may not be part of what it leaves | They are. Only their times are said to change |
+| M.11.21, page 224, and M.5.3.2.1, page 167 | A sequence at the end of the Composition box or of a group that nothing closes could go on in the next box | It ends with its box, as at the end of the instructions |
+| M.11.21, page 225 | What is shown between the end of one box's pictures and the start of the next is not stated | The last picture stays. `duration` keeps the time that the instructions give |
+| M.11.22, page 225 | The box states the number of pictures of each thread. The instructions can make more or fewer | It is an error, once the thread comes to it. Pictures that a later box cuts off are not counted |
+| M.5.3.2.3, page 167, and M.11.21 | The Composition box states how many times to play the whole, and the extensions are not named | They are part of the animation, so they are played again with it |
+| M.11.21, page 224 | Whether the instructions of a group are repeated for each repetition of its layers is not stated outright | They are not. They run once through the layers of all repetitions, and a set that repeats itself can serve each |
 
 The resolution of a layer and of the picture has no part in this: an instruction
 is in samples of both. Copying a layer to the picture does not convert its
@@ -263,14 +333,14 @@ These are `J2kError::Unsupported`:
 - a file whose `ftyp` box does not list `jpx `, and a raw codestream;
 - a `cref` box to another file;
 - superboxes of one kind more than 32 deep;
-- instructions with parameters that are reserved, whose length is then not known,
-  or with a reserved rotation;
 - on asking for a codestream, a layer or a composition, a file with a departure,
   a fragment in another file, and a compression type other than JPEG 2000;
 - on asking for a layer, what the next table lists, and whatever its codestreams
   use that is not decoded; and
-- on composing the layers, a layer in CMYK, and two that are kept for one
-  instruction.
+- on composing the layers, a layer in CMYK, two that are kept for one
+  instruction, and instructions with parameters that are reserved, whose length
+  is then not known, or with a reserved rotation. `JpxInstructionSet::reserved`
+  names what is, and only the instructions of the thread that is asked for count.
 
 | What a layer has | Why it is refused |
 |---|---|
@@ -290,7 +360,7 @@ These are `J2kError::Unsupported`:
 | Opacity that differs between colours, several channels of one colour, or a colour of the whole image | How to combine them is not stated for a rendered image |
 | A sample that is not a number, and a palette index beyond the table | They have no colour |
 | Components that a CRG marker segment moves | As in JP2 files |
-| A codestream that only a `jclx` box can describe | The box is not read |
+| A codestream that the `creg` box of a second or later `jclx` box names in two ways | [Readings of doubtful text](#readings-of-doubtful-text) has them |
 
 The texts that the table names are not at hand.
 
@@ -305,7 +375,10 @@ Errors in the file are `J2kError::InvalidInput` or `J2kError::TruncatedInput`.
 They include headers that do not match the codestreams in number, a codestream
 without an `ihdr` box, a palette without a mapping, `opct` beside `cdef`, `creg`
 boxes in some layers and not in others or for codestreams that are not at the
-top level, and any count or length that its box does not bear out. In a layer,
+top level, and any count or length that its box does not bear out. So are the
+counts of a `jlxi` box that are not those of its `jclx` box, one that leaves out
+what only the last box can, and repetitions that do not fit the codestreams. In a
+layer,
 so are a colour without a channel, a definition, pixel format or key that does
 not fit the channels, bi-level samples of more than one bit, signed integer
 opacity, and components of another format than the file states.
@@ -329,17 +402,23 @@ decoded once, however many channels it makes. The bound on
 
 For a picture of a composition, `max_output_samples` also bounds its points times
 four, before anything is allocated. The pictures are kept as one or two buffers of
-16 bits a sample, the second only if an instruction does not persist. An
+16 bits a sample, the second only if an instruction does not persist. A thread
+that more than one `jclx` box adds to has another. An
 instruction can use a layer any number of times, so `JpxFrameLimits` bounds the
 work and what is kept for each picture:
 
 - `max_frame_instructions`, 65536 by default, counts the instructions executed,
   those that show nothing included;
 - `max_frame_samples`, 2^30 by default, counts the samples that are decoded,
-  rendered and drawn, and the bytes of codestreams and ICC profiles; and
+  rendered and drawn, the bytes of codestreams and ICC profiles, and a picture's
+  samples for each one that is left out before it; and
 - `max_held_samples`, 2^28 by default, counts the samples of the layers that are
   kept for a later instruction. A layer is decoded once for as long as it is
   kept.
+
+A Composition box whose instructions have no end leaves nothing that a thread
+could start from. Its pictures come up to the start of the first `jclx` box, and
+then one of the limits is reached.
 
 Past any of these, the result is `J2kError::LimitExceeded`. A cross-reference cannot
 stand for another one directly, and one that leads back to itself runs into the
@@ -376,5 +455,16 @@ and sets that repeat with and without an end. They state instructions that never
 make a picture and hostile sizes, cut a file whose instructions have every
 parameter at every byte, and change each of its bytes. Nothing independent has
 checked them.
+
+Layer extensions and presentation threads are implemented from the text and
+self-checked in the same way. The tests in
+`crates/emuella-j2k-container/src/jpx/tests/extensions.rs` compare the numbers of
+codestreams and layers, registrations and number lists of several boxes with
+values worked by hand from page 224, and state billions of repetitions. Those in
+`crates/emuella-j2k-core/src/jpx/composition/tests/threads.rs` do the same for
+every picture of several threads, with its start and its time: groups that follow
+their repetitions, boxes with fewer threads than others, pictures that a later
+box shortens or leaves out, and threads without an end. Both cut a file at every
+byte and change its bytes.
 
 No Annex H file of ISO/IEC 15444-4 has been decoded for this.
