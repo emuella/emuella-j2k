@@ -462,20 +462,20 @@ above bound the rest.
   first.
 
 Storage that would double grows by what is needed instead where a limit leaves
-no room to double. The count excludes the image, the output, and records that
-are few and small beside the 128 KiB: a program that meters every allocation
-holds the encoder to it.
+no room to double. The count excludes the image, the output, the stacks of
+threads, and records that are few and small beside the 128 KiB: a program that
+meters every allocation holds the encoder to it.
 
 ## Threading
 
-The number of threads never changes the output, nor whether there is one.
-Where an image has as many tiles as there are threads, each thread codes and
-writes tiles of its own into its own buffers, a few at a time, and these are
-joined in tile order. Otherwise tiles follow one another and the threads share
-the code-blocks of each tile-component. Code-blocks are coded alone, from
-coefficients that are complete before coding starts, and are stored in
-component, resolution, precinct, sub-band and raster order whatever the
-progression. The transforms of a tile run on one thread.
+The number of threads never changes the codestream. Where an image has as many
+tiles as there are threads, each thread codes and writes tiles of its own into
+its own buffers, a few at a time, and these are joined in tile order. Otherwise
+tiles follow one another and the threads share the code-blocks of each
+tile-component. Code-blocks are coded alone, from coefficients that are
+complete before coding starts, and are stored in component, resolution,
+precinct, sub-band and raster order whatever the progression. The transforms of
+a tile run on one thread.
 
 `GeneralEncodeControl::max_threads` sets the most threads, the calling one
 among them. Left unset, it is the size of rayon's current pool in a build with
@@ -595,7 +595,7 @@ either is right, so the encoder is checked in layers.
   number of them, and the output's length and the storage that the description
   settles also at one byte less. A flag set at the start and one set while
   other threads work both stop the encode. In all of these the caller's vector
-  must keep what it held. `general_encode_facade.rs` in the same directory
+  must keep what it held. `general_encode_facade.rs`, beside the round trips,
   repeats that through the facade, with its errors and image views.
 - **Allocations.** The `general_encode_allocations` example of the same crate
   meters every allocation of an encode. The bytes held at once must be within

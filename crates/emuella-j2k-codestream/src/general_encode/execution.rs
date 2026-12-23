@@ -5,7 +5,8 @@
 //! run of code-blocks or a run of tiles, and joined in that order, so the
 //! codestream does not depend on the number of threads. An encode that fails
 //! on several, for want of storage or through the image, starts again on one,
-//! which decides: neither does an error then depend on the number.
+//! which decides: any number encodes what one can, and an error is always that
+//! of one. Near a limit on storage several may succeed where one fails.
 
 use alloc::vec::Vec;
 use core::mem::size_of;
