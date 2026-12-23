@@ -158,8 +158,12 @@ pub(crate) fn for_request<'a>(
             let Some((parsed, admission)) = admitted else {
                 return Ok(None);
             };
+            let any_icc = options.any_icc_profile.map(|intent| icc::Request {
+                intent,
+                black_point_compensation: options.icc_black_point_compensation,
+            });
             let (outputs, color_model, converted) =
-                resolve_jp2(input, &container, &parsed, options.any_icc_profile)?;
+                resolve_jp2(input, &container, &parsed, any_icc)?;
             Plan::new(
                 bytes,
                 parsed,
@@ -281,7 +285,7 @@ fn resolve_jp2<'a>(
     input: &'a [u8],
     container: &container::Container,
     parsed: &codestream::Codestream,
-    any_icc: Option<IccRenderingIntent>,
+    any_icc: Option<icc::Request>,
 ) -> Result<(Vec<Output>, ColorModel, Option<Converted<'a>>)> {
     if container.codestreams.len() != 1 {
         return Err(unsupported_presentation(
@@ -344,13 +348,13 @@ fn resolve_jp2<'a>(
         }) => {
             // An input ICC profile of any class (ISO/IEC 15444-15:2019
             // D.4.2).
-            let Some(intent) = any_icc else {
+            let Some(request) = any_icc else {
                 return Err(unsupported(
                     UnsupportedFeature::ColorModel,
                     "an any-ICC colour specification is rendered only when the any_icc_profile decode option is set; set it, or request component mode",
                 ));
             };
-            Colourspace::AnyIcc(Box::new(icc::transform(profile()?, intent)?))
+            Colourspace::AnyIcc(Box::new(icc::transform(profile()?, request)?))
         }
         Some(container::ColorSpecificationBox {
             method: container::ColorSpecificationMethod::RestrictedIccProfile,
@@ -362,8 +366,8 @@ fn resolve_jp2<'a>(
                 // the option.
                 (Ok(profile), _) => Colourspace::RestrictedIcc(Box::new(profile)),
                 (Err(refusal), None) => return Err(refusal),
-                (Err(_), Some(intent)) => {
-                    Colourspace::AnyIcc(Box::new(icc::transform(profile, intent)?))
+                (Err(_), Some(request)) => {
+                    Colourspace::AnyIcc(Box::new(icc::transform(profile, request)?))
                 }
             }
         }

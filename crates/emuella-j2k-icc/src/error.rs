@@ -30,6 +30,9 @@ pub enum UnsupportedFeature {
     /// The computational model asked of a profile whose class, data colour
     /// space or PCS does not permit it (ICC.1:2010 clause 8 and Annex F).
     Model,
+    /// Black-point compensation of an ICC-absolute transform, or of a data
+    /// colour space to which ISO 18619:2015 does not apply (its 4.1).
+    BlackPointCompensation,
 }
 
 /// Why a profile, element or model was refused.

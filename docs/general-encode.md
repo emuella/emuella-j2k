@@ -7,6 +7,9 @@ error. It is the encoding counterpart of the
 [general Part 1 decode path](general-part1-decode.md), and lives in
 `emuella_j2k_codestream::general_encode`.
 
+`encode_general_file` puts the codestream in a
+[JP2 or JPH file](file-writing.md).
+
 This document records its design and what it admits: any image area and tile
 grid, quality layers by coding passes, the reversible 5-3 and irreversible 9-7
 transforms, precincts, tile-parts, progression order changes, the optional
@@ -629,8 +632,8 @@ sampling is described directly and no second model of the parameters exists.
 `general_encode_components` serves the images that the other encoders take:
 planes of one size. Its components can be changed before they are encoded.
 
-Containers stay outside: a raw codestream is what the encoder returns, and
-wrapping it is the container crate's work.
+Containers stay outside: a raw codestream is what the encoder returns, and the
+core crate's [file writer](file-writing.md) wraps it.
 
 ## Testing
 
@@ -831,10 +834,10 @@ either is right, so the encoder is checked in layers.
   at a layer. OpenJPEG 2.5 decoded each of the 1200 prefixes of their layers to
   exactly what it gave for one layer of the same passes, which is written by
   coding that stops there, and the 225 lossless images in whole to the input
-  samples. It gave no warning, so none of predictable termination. FFmpeg 9, which was asked for whole
-  images alone, gave for 289 the samples it gave for one layer. It refused the
-  other 11 for having more tile-parts than it takes. Neither says anything of
-  whether a contribution could be shorter.
+  samples. It gave no warning, so none of predictable termination. FFmpeg 9,
+  which was asked for whole images alone, gave for 289 the samples it gave for
+  one layer. It refused the other 11 for having more tile-parts than it takes.
+  Neither says anything of whether a contribution could be shorter.
 
 PPT over several tile-parts of a tile, and a tile's volumes in place of the
 image's, are thus implemented from the text and self-checked.

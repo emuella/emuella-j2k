@@ -33,6 +33,9 @@ when deciding whether a particular input and output request is covered.
   encoder writes raw codestreams of any image area, tiling, sampling and
   component count, described by
   [their coding parameters](https://github.com/emuella/emuella-j2k/blob/main/docs/general-encode.md).
+- Put a complete codestream, or the general encoder's, in a JP2 or JPH file
+  with greyscale, sRGB, sYCC or
+  [ICC colour](https://github.com/emuella/emuella-j2k/blob/main/docs/file-writing.md).
 - Request component, reduced-resolution or regional output for selected
   profiles. These routes have distinct input, geometry and output limits; see
   the [decoder contracts](https://github.com/emuella/emuella-j2k/blob/main/docs/decoding-profiles.md).
