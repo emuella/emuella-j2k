@@ -240,8 +240,9 @@ decodes packet headers with tag trees, Lblock state and SOP/EPH framing
 (B.10, pages 88–96). It concatenates each tile's tile-part bodies, reads
 packet headers inline, from the PPM collection of the tile-part, or from the
 PPT collection of the tile, which may sit in an earlier tile-part than the
-packets it describes (A.7.4 and A.7.5, pages 59–60), and counts SOP sequence numbers per
-tile across its tile-parts (A.8.1, pages 60–61). For the general path the
+packets it describes (A.7.4 and A.7.5, pages 59–60) or in one of several last
+tile-parts without data, and counts SOP sequence numbers per tile across its
+tile-parts (A.8.1, pages 60–61). For the general path the
 walker takes each tile's component styles, quantisation and Maxshift values
 from the resolved effective header state. Each component contributes packets
 only at the resolutions its own decomposition levels define, and the

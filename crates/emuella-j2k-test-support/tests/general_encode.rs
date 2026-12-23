@@ -4,8 +4,10 @@
 
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
-    GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeOptions, GeneralEncodeQuantization,
-    GeneralEncodeTileParts, encode,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeQuantization,
+    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume, encode,
+    encode_with_markers,
 };
 use emuella_j2k_codestream::transform::IrreversibleQuantizationStep as Step;
 use emuella_j2k_core::{
@@ -204,7 +206,20 @@ impl Plane {
 }
 
 fn encoded(area: impl Into<Area>, planes: &[Plane], options: &GeneralEncodeOptions) -> Vec<u8> {
-    let area = area.into();
+    marked(
+        area.into(),
+        planes,
+        options,
+        &GeneralEncodeMarkers::default(),
+    )
+}
+
+fn marked(
+    area: Area,
+    planes: &[Plane],
+    options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
+) -> Vec<u8> {
     let components: Vec<_> = planes
         .iter()
         .map(|plane| {
@@ -227,10 +242,11 @@ fn encoded(area: impl Into<Area>, planes: &[Plane], options: &GeneralEncodeOptio
             }
         })
         .collect();
-    encode(
+    encode_with_markers(
         &GeneralEncodeImage::new(area.size.0, area.size.1, &components)
             .with_origin(area.origin.0, area.origin.1),
         options,
+        markers,
     )
     .unwrap_or_else(|error| panic!("{area:?} {options:?}: {error}"))
 }
@@ -238,12 +254,17 @@ fn encoded(area: impl Into<Area>, planes: &[Plane], options: &GeneralEncodeOptio
 /// Encode, decode through the public API, compare every component
 /// description and return the decoded planes.
 fn round_trip(area: Area, planes: &[Plane], options: &GeneralEncodeOptions) -> Vec<Vec<u8>> {
-    let codestream = encoded(area, planes, options);
+    decoded(area, planes, &encoded(area, planes, options))
+        .unwrap_or_else(|error| panic!("{area:?} {options:?}: {error}"))
+}
+
+/// Decode an encoding of `planes` through the public API, compare every
+/// component description and return the decoded planes.
+fn decoded(area: Area, planes: &[Plane], codestream: &[u8]) -> Result<Vec<Vec<u8>>, J2kError> {
     let request = DecodeOptions::default()
         .with_mode(DecodeMode::Components)
         .with_target_layout(ComponentLayout::Planar);
-    let image = decode(&codestream, &request)
-        .unwrap_or_else(|error| panic!("{area:?} {options:?}: {error}"));
+    let image = decode(codestream, &request)?;
     assert_eq!((image.info.width, image.info.height), area.size);
     let ImageData::Planes(decoded) = image.data else {
         panic!("planar output was requested");
@@ -259,7 +280,7 @@ fn round_trip(area: Area, planes: &[Plane], options: &GeneralEncodeOptions) -> V
             plane.separation
         );
     }
-    decoded
+    Ok(decoded)
 }
 
 fn assert_round_trip(area: impl Into<Area>, planes: &[Plane], options: &GeneralEncodeOptions) {
@@ -271,6 +292,24 @@ fn assert_round_trip(area: impl Into<Area>, planes: &[Plane], options: &GeneralE
             "component {index} of {} differs: {area:?} {} bits, {options:?}",
             planes.len(),
             plane.bits
+        );
+    }
+}
+
+/// Encode with markers, decode and compare every sample.
+fn assert_marked_round_trip(
+    area: impl Into<Area>,
+    planes: &[Plane],
+    options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
+) {
+    let area = area.into();
+    let decoded = decoded(area, planes, &marked(area, planes, options, markers))
+        .unwrap_or_else(|error| panic!("{area:?} {options:?} {markers:?}: {error}"));
+    for (index, (decoded, plane)) in decoded.iter().zip(planes).enumerate() {
+        assert!(
+            *decoded == plane.samples,
+            "component {index} differs: {area:?} {options:?} {markers:?}"
         );
     }
 }
@@ -1379,5 +1418,225 @@ fn regions_tiles_and_reductions_decode_from_tiled_images() {
                 );
             }
         }
+    }
+}
+
+const PACKET_HEADERS: [GeneralEncodePacketHeaders; 3] = [
+    GeneralEncodePacketHeaders::BitStream,
+    GeneralEncodePacketHeaders::MainHeader,
+    GeneralEncodePacketHeaders::TilePartHeaders,
+];
+
+/// Volumes that cut the resolution levels of components 0 to 2 up unevenly,
+/// each in another progression, some of them with nothing left to place.
+fn uneven_volumes() -> [GeneralEncodeVolume; 6] {
+    let volume = GeneralEncodeVolume::new;
+    [
+        volume(ProgressionOrder::Pcrl)
+            .with_resolutions(0, 2)
+            .with_components(1, 3),
+        volume(ProgressionOrder::Rlcp).with_resolutions(0, 1),
+        volume(ProgressionOrder::Rlcp)
+            .with_resolutions(0, 1)
+            .with_components(0, 1),
+        volume(ProgressionOrder::Cprl)
+            .with_resolutions(1, 4)
+            .with_components(0, 2),
+        volume(ProgressionOrder::Lrcp).with_resolutions(20, 33),
+        volume(ProgressionOrder::Rpcl),
+    ]
+}
+
+/// Every combination of the optional markers with every place for the packet
+/// headers, division into tile-parts and progression, with and without
+/// progression order changes for the image and for one tile.
+#[test]
+fn every_marker_combination_round_trips() {
+    let area = Area {
+        origin: (13, 7),
+        size: (33, 20),
+    };
+    let planes = [
+        Plane::new(area, 8, false, (1, 1), Content::Noise, 1),
+        Plane::new(area, 12, true, (2, 1), Content::Noise, 2),
+        Plane::new(area, 5, false, (4, 8), Content::Smooth, 3),
+    ];
+    let volumes = uneven_volumes();
+    let [_, _, _, _, _, last] = volumes;
+    let own = [last.with_components(2, 3), volumes[1], last];
+    let tiles = [GeneralEncodeTileProgression::new(2, &own)];
+    let comments = [
+        GeneralEncodeComment::Latin(b"round trip"),
+        GeneralEncodeComment::Binary(&[0xff, 0x90, 0, 10]),
+    ];
+    let none = GeneralEncodeMarkers::default();
+    let changes = [
+        none,
+        none.with_progression_volumes(&volumes),
+        none.with_tile_progressions(&tiles),
+        none.with_progression_volumes(&volumes)
+            .with_tile_progressions(&tiles)
+            .with_comments(&comments),
+    ];
+    for progression in PROGRESSIONS {
+        for division in TILE_PARTS {
+            let options = options(3)
+                .with_code_block_exponents(3, 2)
+                .with_progression(progression)
+                .with_precinct_exponents(precincts(&[(2, 2), (4, 3), (3, 3), (3, 5)]))
+                .with_tile_origin(5, 3)
+                .with_tile_size(23, 17)
+                .with_tile_parts(division);
+            for (packet_headers, markers) in PACKET_HEADERS
+                .into_iter()
+                .flat_map(|packet_headers| changes.map(|markers| (packet_headers, markers)))
+            {
+                // Volumes for the whole image replace the progression.
+                if progression != PROGRESSIONS[0] && !markers.progression_volumes.is_empty() {
+                    continue;
+                }
+                for chosen in 0..16 {
+                    let markers = markers
+                        .with_packet_headers(packet_headers)
+                        .with_start_of_packet(chosen & 1 != 0)
+                        .with_end_of_packet_header(chosen & 2 != 0)
+                        .with_tile_part_lengths(chosen & 4 != 0)
+                        .with_packet_lengths(chosen & 8 != 0);
+                    assert_marked_round_trip(area, &planes, &options, &markers);
+                }
+            }
+        }
+    }
+}
+
+/// The last tile-parts of a tile may hold packet headers in PPT marker
+/// segments and no data at all: only component 0 has any here.
+#[test]
+fn packed_headers_of_tile_parts_without_data_round_trip() {
+    let grid = (20, 9);
+    let planes: Vec<_> = (0..4)
+        .map(|seed| {
+            let mut plane = Plane::new(grid, 8, false, (1, 1), Content::Noise, seed);
+            if seed > 0 {
+                plane.samples.fill(128);
+            }
+            plane
+        })
+        .collect();
+    let options = options(2)
+        .with_progression(ProgressionOrder::Cprl)
+        .with_tile_parts(GeneralEncodeTileParts::ByComponent);
+    for packet_headers in PACKET_HEADERS {
+        let markers = GeneralEncodeMarkers::default().with_packet_headers(packet_headers);
+        for markers in [markers, markers.with_packet_lengths(true)] {
+            assert_marked_round_trip(grid, &planes, &options, &markers);
+        }
+    }
+}
+
+/// Partial decodes, which may use the pointers to skip, give what they give
+/// without markers.
+#[test]
+fn markers_do_not_change_partial_decodes() {
+    let area = Area {
+        origin: (13, 7),
+        size: (64, 50),
+    };
+    let planes = [
+        Plane::new(area, 9, false, (1, 1), Content::Noise, 1),
+        Plane::new(area, 9, false, (2, 1), Content::Noise, 2),
+        Plane::new(area, 9, false, (2, 2), Content::Noise, 3),
+    ];
+    let volumes = uneven_volumes();
+    for division in TILE_PARTS {
+        let options = options(3)
+            .with_code_block_exponents(2, 3)
+            .with_precinct_exponents(precincts(&[(2, 2), (3, 2), (3, 3), (4, 3)]))
+            .with_tile_origin(5, 3)
+            .with_tile_size(23, 17)
+            .with_tile_parts(division);
+        let plain = encoded(area, &planes, &options);
+        for packet_headers in PACKET_HEADERS {
+            let markers = GeneralEncodeMarkers::default()
+                .with_progression_volumes(&volumes)
+                .with_start_of_packet(true)
+                .with_end_of_packet_header(true)
+                .with_tile_part_lengths(true)
+                .with_packet_lengths(true)
+                .with_packet_headers(packet_headers);
+            let marked = marked(area, &planes, &options, &markers);
+            for discard_levels in 0..=3 {
+                let request = PartialDecodeOptions::default()
+                    .with_resolution(match discard_levels {
+                        0 => ResolutionLevel::Full,
+                        _ => ResolutionLevel::Reduced { discard_levels },
+                    })
+                    .with_target_layout(ComponentLayout::Planar);
+                let tile = TileSelection {
+                    tile_x: 1,
+                    tile_y: 2,
+                };
+                let region = Region {
+                    x: 17,
+                    y: 3,
+                    width: 25,
+                    height: 31,
+                };
+                for request in [
+                    request.clone(),
+                    request.clone().with_tile(Some(tile)),
+                    request.with_region(Some(region)),
+                ] {
+                    let expected = decode_partial(&plain, &request).unwrap();
+                    let found = decode_partial(&marked, &request)
+                        .unwrap_or_else(|error| panic!("{markers:?} {request:?}: {error}"));
+                    assert_eq!(found.info, expected.info);
+                    assert!(found.data == expected.data, "{markers:?} {request:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Series of several marker segments: a tile of 65792 packets, whose numbers
+/// wrap, and as many tiles as there may be, for TLM and for PPM.
+#[test]
+fn markers_round_trip_in_several_segments() {
+    let all = GeneralEncodeMarkers::default()
+        .with_start_of_packet(true)
+        .with_end_of_packet_header(true)
+        .with_tile_part_lengths(true)
+        .with_packet_lengths(true);
+    let packets = (257, 256);
+    let plane = [Plane::new(packets, 3, false, (1, 1), Content::Noise, 1)];
+    let one_sample = options(0).with_precinct_exponents(precincts(&[(0, 0)]));
+    for packet_headers in PACKET_HEADERS {
+        let markers = all.with_packet_headers(packet_headers);
+        assert_marked_round_trip(packets, &plane, &one_sample, &markers);
+    }
+    let tiles = (255, 257);
+    let plane = [Plane::new(tiles, 8, false, (1, 1), Content::Noise, 4)];
+    let markers = all.with_packet_headers(GeneralEncodePacketHeaders::MainHeader);
+    assert_marked_round_trip(tiles, &plane, &options(1).with_tile_size(1, 1), &markers);
+}
+
+/// Progression order changes for every component there may be, in the two-byte
+/// form of their fields, and on both sides of where that form starts.
+#[test]
+fn progression_changes_round_trip_over_many_components() {
+    for count in [256_u16, 257, 16_384] {
+        let grid = (3, 2);
+        let planes: Vec<_> = (0..count)
+            .map(|seed| Plane::new(grid, 6, false, (1, 1), Content::Noise, seed.into()))
+            .collect();
+        let volumes = [
+            GeneralEncodeVolume::new(ProgressionOrder::Cprl).with_components(count - 1, 16_384),
+            GeneralEncodeVolume::new(ProgressionOrder::Rpcl).with_components(100, count),
+            GeneralEncodeVolume::new(ProgressionOrder::Rlcp),
+        ];
+        let markers = GeneralEncodeMarkers::default()
+            .with_progression_volumes(&volumes)
+            .with_packet_lengths(true);
+        assert_marked_round_trip(grid, &planes, &options(1), &markers);
     }
 }
