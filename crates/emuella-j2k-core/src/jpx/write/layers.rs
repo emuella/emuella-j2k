@@ -8,15 +8,16 @@ use alloc::collections::BTreeMap;
 use container::jpx::write::CodestreamHeaders;
 
 /// Check the layers of `file`, the outline of a file with `codestreams`, and
-/// give those that differ. A repetition of an extension that has no codestreams
-/// of its own is as the first one.
+/// give those that differ. In a file with registrations, a repetition of an
+/// extension that has no codestreams of its own is as the first one.
 pub(super) fn check(
     file: &JpxFile<'_>,
     codestreams: &[&JpxCodestreamSource<'_>],
     contents: &JpxContents<'_>,
 ) -> Result<BTreeMap<usize, Shape>> {
     // M.11.23 (page 225). The reader has the rule for a file with registrations.
-    if file.registration(0).is_none() && file.layers > file.top_level_codestreams {
+    let registered = file.registration(0).is_some();
+    if !registered && file.layers > file.top_level_codestreams {
         return refuse(
             "codestream_groups",
             "without registrations, each layer that no extension has needs a codestream that is \
@@ -25,7 +26,8 @@ pub(super) fn check(
     }
     let bytes: Vec<&[u8]> = codestreams.iter().map(|source| &*source.bytes).collect();
     let extended = file.extensions.iter().flat_map(|extension| {
-        let repetitions = if extension.codestream_headers.is_empty() {
+        // Without registrations, each layer is of the codestream of its number.
+        let repetitions = if registered && extension.codestream_headers.is_empty() {
             1
         } else {
             extension.repetitions as usize

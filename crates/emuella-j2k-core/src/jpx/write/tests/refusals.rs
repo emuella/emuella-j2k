@@ -347,6 +347,42 @@ fn bi_level_samples_are_of_one_bit() {
     }
 }
 
+/// Without registrations, a repetition of an extension is of codestreams of its
+/// own (M.11.21, page 224).
+#[test]
+fn the_layers_of_every_repetition_count() {
+    let one_bit = Stream::new((1, 1), &[plane(1, &[1])]);
+    let wide = Stream::new((2, 1), &[plane(1, &[1, 0])]);
+    let grey = grey((1, 1), &[1]);
+    let layer = || JpxLayerHeader::default();
+    let contents = |last| {
+        let streams = [&one_bit, &one_bit, last].map(source);
+        let mut contents = JpxContents::new(streams.into(), color(15));
+        contents.layer_headers = vec![layer()];
+        // Each layer in one place of one sample, for a time.
+        let shown = JpxInstruction::default()
+            .with_offset((0, 0))
+            .with_size((1, 1));
+        let set = |life| JpxInstructionSet::new(&[shown.with_life(Some(life))]).unwrap();
+        contents.composition = Some(JpxComposition::new(1, 1, vec![set(5)]));
+        let groups = vec![(vec![layer()], vec![set(6).with_repeats(None)])];
+        let extension = JpxLayerExtension::new(2, vec![], groups);
+        contents.extensions = vec![extension.with_timing(5, Some(2))];
+        contents
+    };
+    refused(&contents(&grey), "integers of one bit");
+
+    // Only the second repetition is of the codestream in pieces, and is scaled.
+    let mut last = contents(&wide);
+    last.codestreams[2].pieces = vec![wide.bytes.len() as u32];
+    let file = write_jpx(&last).unwrap();
+    let requirements = read(&file).requirements;
+    let listed = requirements.standard.iter().map(|one| one.feature);
+    assert_eq!(listed.collect::<Vec<_>>(), [2, 5, 13, 17, 25, 33, 48]);
+    let masks = (requirements.fully_understand, requirements.display);
+    assert_eq!(masks, (0xfe, 0xfe));
+}
+
 /// An image header is completed, and says that a box states rights in the image
 /// (M.11.5.1, pages 189 to 191).
 #[test]
