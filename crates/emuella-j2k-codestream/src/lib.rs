@@ -26616,16 +26616,7 @@ fn parse_quantization_marker_payload(
                 packed & 0x07ff,
             )
             .map_err(|_| CodestreamError::SizeOverflow)?;
-            for subband_index in 0..expected_subbands {
-                let level_delta = subband_index.saturating_sub(1) / 3;
-                let exponent = base
-                    .exponent
-                    .saturating_sub(u8::try_from(level_delta).unwrap_or(u8::MAX));
-                steps.push(
-                    transform::IrreversibleQuantizationStep::new(exponent, base.mantissa)
-                        .map_err(|_| CodestreamError::SizeOverflow)?,
-                );
-            }
+            steps = derived_quantization_steps(base, expected_subbands);
         }
         transform::QuantizationStyle::ScalarExpounded => {
             let expected_len = expected_subbands
@@ -26659,6 +26650,25 @@ fn parse_quantization_marker_payload(
         quantization.available_bitplanes(subband_index, entropy_coder)?;
     }
     Ok(quantization)
+}
+
+/// The steps of `subbands` sub-bands that follow from a scalar-derived
+/// declaration, by Part 1 equation E-5.
+fn derived_quantization_steps(
+    base: transform::IrreversibleQuantizationStep,
+    subbands: usize,
+) -> Vec<transform::IrreversibleQuantizationStep> {
+    (0..subbands)
+        .map(|subband_index| {
+            let level_delta = subband_index.saturating_sub(1) / 3;
+            transform::IrreversibleQuantizationStep {
+                exponent: base
+                    .exponent
+                    .saturating_sub(u8::try_from(level_delta).unwrap_or(u8::MAX)),
+                mantissa: base.mantissa,
+            }
+        })
+        .collect()
 }
 
 fn validate_quantization_transform_compatibility(
@@ -33327,20 +33337,16 @@ fn parse_quantization_declaration(
     )?;
     // Scalar-derived declarations can serve a later tile COD with more
     // resolutions. Retain their fully expanded Part 1 range after validating
-    // the declaration against its own header context.
-    let quantization = if validated.style == transform::QuantizationStyle::ScalarDerived {
-        parse_quantization_marker_payload(
-            payload,
-            97,
-            coding_style.transform,
-            coding_style.entropy_coder,
-            segment.marker,
-            segment.offset,
-            false,
-        )?
-    } else {
-        validated
-    };
+    // the declaration against its own header context. A step past that context
+    // may leave no magnitude bit-planes; it is checked where a tile uses it.
+    let mut quantization = validated;
+    if quantization.style == transform::QuantizationStyle::ScalarDerived {
+        let base = *quantization
+            .steps
+            .first()
+            .ok_or(CodestreamError::SizeOverflow)?;
+        quantization.steps = derived_quantization_steps(base, 97);
+    }
     Ok(QuantizationDeclaration {
         marker: segment.marker,
         marker_offset: segment.offset,

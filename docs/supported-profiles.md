@@ -63,8 +63,8 @@ rate and output-capacity restrictions belong to the linked contracts.
 
 The codestream crate also has a [general encoder](general-encode.md), described
 by codestream parameters rather than by profile. It is under development: it
-writes lossless single-tile Part 1 codestreams, and the facade does not offer
-it yet.
+writes single-tile Part 1 codestreams, lossless or quantised with step sizes
+that the caller sets, and the facade does not offer it yet.
 
 ## Where is the evidence?
 

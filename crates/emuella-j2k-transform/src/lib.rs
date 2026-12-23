@@ -615,7 +615,7 @@ const IRREVERSIBLE_97_INV_K: f32 = 0.812_893_1;
 
 /// Floating-point working sample of the irreversible 9/7 lifting steps and
 /// the irreversible component transform (Part 1 Table F.4 and equations
-/// G-12 to G-14). `f32` keeps the established single-precision paths; `f64`
+/// G-9 to G-14). `f32` keeps the established single-precision paths; `f64`
 /// serves components whose precision exceeds what `f32` holds exactly.
 trait IrreversibleSample:
     Copy
@@ -632,6 +632,14 @@ trait IrreversibleSample:
     const DELTA: Self;
     const K: Self;
     const INV_K: Self;
+    const RED_TO_Y: Self;
+    const GREEN_TO_Y: Self;
+    const BLUE_TO_Y: Self;
+    const RED_TO_CB: Self;
+    const GREEN_TO_CB: Self;
+    const GREEN_TO_CR: Self;
+    const BLUE_TO_CR: Self;
+    const HALF: Self;
     const CR_TO_RED: Self;
     const CB_TO_GREEN: Self;
     const CR_TO_GREEN: Self;
@@ -647,6 +655,14 @@ impl IrreversibleSample for f32 {
     const DELTA: Self = IRREVERSIBLE_97_DELTA;
     const K: Self = IRREVERSIBLE_97_K;
     const INV_K: Self = IRREVERSIBLE_97_INV_K;
+    const RED_TO_Y: Self = 0.299;
+    const GREEN_TO_Y: Self = 0.587;
+    const BLUE_TO_Y: Self = 0.114;
+    const RED_TO_CB: Self = 0.168_75;
+    const GREEN_TO_CB: Self = 0.331_26;
+    const GREEN_TO_CR: Self = 0.418_69;
+    const BLUE_TO_CR: Self = 0.081_31;
+    const HALF: Self = 0.5;
     const CR_TO_RED: Self = 1.402;
     const CB_TO_GREEN: Self = 0.344_13;
     const CR_TO_GREEN: Self = 0.714_14;
@@ -664,6 +680,14 @@ impl IrreversibleSample for f64 {
     const DELTA: Self = 0.443_506_852_043_971;
     const K: Self = 1.230_174_104_914_001;
     const INV_K: Self = 1.0 / 1.230_174_104_914_001;
+    const RED_TO_Y: Self = 0.299;
+    const GREEN_TO_Y: Self = 0.587;
+    const BLUE_TO_Y: Self = 0.114;
+    const RED_TO_CB: Self = 0.168_75;
+    const GREEN_TO_CB: Self = 0.331_26;
+    const GREEN_TO_CR: Self = 0.418_69;
+    const BLUE_TO_CR: Self = 0.081_31;
+    const HALF: Self = 0.5;
     const CR_TO_RED: Self = 1.402;
     const CB_TO_GREEN: Self = 0.344_13;
     const CR_TO_GREEN: Self = 0.714_14;
@@ -684,6 +708,26 @@ pub fn forward_irreversible_9_7(
     plane: &mut [f32],
     config: Irreversible97Config,
     scratch: &mut [f32],
+) -> Result<(), TransformError> {
+    forward_irreversible_9_7_generic(plane, config, scratch)
+}
+
+/// Apply [`forward_irreversible_9_7`] to `f64` samples.
+///
+/// Every sample of up to 38 bits is exact in `f64`, so coefficients keep the
+/// precision that quantisation of deep components needs.
+pub fn forward_irreversible_9_7_f64(
+    plane: &mut [f64],
+    config: Irreversible97Config,
+    scratch: &mut [f64],
+) -> Result<(), TransformError> {
+    forward_irreversible_9_7_generic(plane, config, scratch)
+}
+
+fn forward_irreversible_9_7_generic<T: IrreversibleSample>(
+    plane: &mut [T],
+    config: Irreversible97Config,
+    scratch: &mut [T],
 ) -> Result<(), TransformError> {
     validate_irreversible_config(plane, config, scratch)?;
     let max_axis = max_usize(config.width, config.height);
@@ -970,6 +1014,23 @@ pub fn forward_irreversible_color_transform(
     g_plane: &mut [f32],
     b_plane: &mut [f32],
 ) -> Result<(), TransformError> {
+    forward_irreversible_color_transform_generic(r_plane, g_plane, b_plane)
+}
+
+/// Apply [`forward_irreversible_color_transform`] to `f64` planes.
+pub fn forward_irreversible_color_transform_f64(
+    r_plane: &mut [f64],
+    g_plane: &mut [f64],
+    b_plane: &mut [f64],
+) -> Result<(), TransformError> {
+    forward_irreversible_color_transform_generic(r_plane, g_plane, b_plane)
+}
+
+fn forward_irreversible_color_transform_generic<T: IrreversibleSample>(
+    r_plane: &mut [T],
+    g_plane: &mut [T],
+    b_plane: &mut [T],
+) -> Result<(), TransformError> {
     if r_plane.len() != g_plane.len() || r_plane.len() != b_plane.len() {
         return Err(TransformError::ComponentLengthMismatch);
     }
@@ -977,10 +1038,10 @@ pub fn forward_irreversible_color_transform(
         let red = r_plane[index];
         let green = g_plane[index];
         let blue = b_plane[index];
-        let y = 0.299 * red + 0.587 * green + 0.114 * blue;
-        let cb = -0.168_75 * red - 0.331_26 * green + 0.5 * blue;
-        let cr = 0.5 * red - 0.418_69 * green - 0.081_31 * blue;
-        if !y.is_finite() || !cb.is_finite() || !cr.is_finite() {
+        let y = T::RED_TO_Y * red + T::GREEN_TO_Y * green + T::BLUE_TO_Y * blue;
+        let cb = -T::RED_TO_CB * red - T::GREEN_TO_CB * green + T::HALF * blue;
+        let cr = T::HALF * red - T::GREEN_TO_CR * green - T::BLUE_TO_CR * blue;
+        if !y.finite() || !cb.finite() || !cr.finite() {
             return Err(TransformError::NonFiniteSample { index });
         }
         r_plane[index] = y;
@@ -1055,11 +1116,11 @@ fn inverse_irreversible_9_7_line<T: IrreversibleSample>(
     inverse_irreversible_9_7_line_from_read(&mut work[..line.len()], line, low_samples, first);
 }
 
-fn forward_irreversible_9_7_line(
-    line: &mut [f32],
+fn forward_irreversible_9_7_line<T: IrreversibleSample>(
+    line: &mut [T],
     low_samples: usize,
     first: TransformBand,
-    work: &mut [f32],
+    work: &mut [T],
 ) {
     if line.len() <= 1 {
         return;
@@ -1078,15 +1139,15 @@ fn forward_irreversible_9_7_line(
         };
     }
     let (low, high) = work[..line.len()].split_at_mut(low_samples);
-    update_irreversible_high(low, high, first, IRREVERSIBLE_97_ALPHA);
-    update_irreversible_low(low, high, first, IRREVERSIBLE_97_BETA);
-    update_irreversible_high(low, high, first, IRREVERSIBLE_97_GAMMA);
-    update_irreversible_low(low, high, first, IRREVERSIBLE_97_DELTA);
+    update_irreversible_high(low, high, first, T::ALPHA);
+    update_irreversible_low(low, high, first, T::BETA);
+    update_irreversible_high(low, high, first, T::GAMMA);
+    update_irreversible_low(low, high, first, T::DELTA);
     for value in low.iter_mut() {
-        *value *= IRREVERSIBLE_97_INV_K;
+        *value *= T::INV_K;
     }
     for value in high.iter_mut() {
-        *value *= IRREVERSIBLE_97_K;
+        *value *= T::K;
     }
     line.copy_from_slice(&work[..line.len()]);
 }
@@ -2117,6 +2178,88 @@ mod irreversible_encode_tests {
             inverse_irreversible_9_7_f64(&mut nan, config, &mut [0.0; 8]),
             Err(TransformError::NonFiniteSample { .. })
         ));
+    }
+
+    /// Analysis in `f64` follows the `f32` form at every edge parity, and
+    /// synthesis undoes it at 31-bit magnitudes, which `f32` cannot hold.
+    #[test]
+    fn f64_forward_irreversible_9_7_matches_f32_and_keeps_wide_samples() {
+        for (x0, y0, width, height) in [(0, 0, 17, 13), (1, 0, 16, 9), (0, 1, 2, 7), (1, 1, 5, 2)] {
+            let config = Irreversible97Config {
+                width,
+                height,
+                stride: width + 3,
+                edges: Irreversible97Edges::from_tile_origin(x0, y0, width, height),
+            };
+            let len = (height - 1) * config.stride + width;
+            let source = (0..len)
+                .map(|index| ((index * 37 + index / width * 19) % 511) as f64 - 255.0)
+                .collect::<Vec<_>>();
+            let mut single = source.iter().map(|value| *value as f32).collect::<Vec<_>>();
+            let mut scratch = vec![0.0_f32; config.scratch_len()];
+            forward_irreversible_9_7(&mut single, config, &mut scratch).unwrap();
+            let mut double = source.clone();
+            let mut wide_scratch = vec![0.0_f64; config.scratch_len()];
+            forward_irreversible_9_7_f64(&mut double, config, &mut wide_scratch).unwrap();
+            for (single, double) in single.iter().zip(&double) {
+                assert!(
+                    (f64::from(*single) - double).abs() < 0.001,
+                    "{single} != {double}"
+                );
+            }
+
+            let wide = source
+                .iter()
+                .map(|value| value * f64::from(1_u32 << 22) + 1.0)
+                .collect::<Vec<_>>();
+            let mut plane = wide.clone();
+            forward_irreversible_9_7_f64(&mut plane, config, &mut wide_scratch).unwrap();
+            inverse_irreversible_9_7_f64(&mut plane, config, &mut wide_scratch).unwrap();
+            for (expected, actual) in wide.iter().zip(&plane) {
+                assert!((expected - actual).abs() < 1e-4, "{expected} != {actual}");
+            }
+        }
+        let config = Irreversible97Config {
+            width: 2,
+            height: 1,
+            stride: 2,
+            edges: Irreversible97Edges::from_tile_origin(0, 0, 2, 1),
+        };
+        assert!(matches!(
+            forward_irreversible_9_7_f64(&mut [0.0, f64::NAN], config, &mut [0.0; 4]),
+            Err(TransformError::NonFiniteSample { index: 1 })
+        ));
+    }
+
+    /// The transform of red, green, blue and grey, worked from equations G-9
+    /// to G-11.
+    #[test]
+    fn forward_irreversible_color_transform_follows_its_equations() {
+        let expected = [
+            [299.0, 587.0, 114.0, 1000.0],
+            [-168.75, -331.26, 500.0, -0.01],
+            [500.0, -418.69, -81.31, 0.0],
+        ];
+        let mut planes = [
+            [1000.0_f64, 0.0, 0.0, 1000.0],
+            [0.0, 1000.0, 0.0, 1000.0],
+            [0.0, 0.0, 1000.0, 1000.0],
+        ];
+        let mut single = planes.map(|plane| plane.map(|value| value as f32));
+        let [red, green, blue] = &mut planes;
+        forward_irreversible_color_transform_f64(red, green, blue).unwrap();
+        let [red, green, blue] = &mut single;
+        forward_irreversible_color_transform(red, green, blue).unwrap();
+        for ((expected, double), single) in expected.iter().zip(&planes).zip(&single) {
+            for ((expected, double), single) in expected.iter().zip(double).zip(single) {
+                assert!((expected - double).abs() < 1e-9, "{expected} != {double}");
+                assert!((expected - f64::from(*single)).abs() < 1e-3);
+            }
+        }
+        assert_eq!(
+            forward_irreversible_color_transform_f64(&mut [0.0], &mut [0.0], &mut []),
+            Err(TransformError::ComponentLengthMismatch)
+        );
     }
 
     #[test]
