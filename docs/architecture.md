@@ -63,7 +63,10 @@ converts the numbers with the functions that render JP2 files. The
 `compose_jpx`: it has each layer rendered as it is needed, draws it on the
 picture, and tells the renderer how much work the picture may still take. For
 `compose_jpx_thread` it goes on, stage by stage, with the instructions of layer
-extensions.
+extensions. `write_jpx` is the other way round: the container crate's
+`jpx::write` module writes the boxes of a description, and the core crate's
+completes the headers from the codestreams, checks each layer, finds the reader
+requirements, and has the file read again before it returns it.
 
 The experimental [`emuella-j2k-capi`](c-abi-safety-contract.md) adapter sits
 above the safe public facade in a separate crate. It contains the

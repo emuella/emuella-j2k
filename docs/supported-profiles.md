@@ -40,7 +40,8 @@ one does. `decode_jpx_layer` renders any one of its [compositing
 layers](jpx.md#rendering-a-compositing-layer), and `compose_jpx` the pictures and
 times that a file's [composition](jpx.md#composing-the-layers) makes of them.
 `compose_jpx_thread` adds those of its [layer
-extensions](jpx.md#presentation-threads). `inspect` and `decode` refuse a file
+extensions](jpx.md#presentation-threads), and `write_jpx` [writes](jpx.md#writing-a-file)
+files with any of this. `inspect` and `decode` refuse a file
 that is JPX only.
 
 ## I want to decode pixels
