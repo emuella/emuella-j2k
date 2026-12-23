@@ -69,8 +69,9 @@ requests remain bounded while the project prepares its first release.
   [lossy HTJ2K](ht-lossy-public-api.md) contain encoder limits and evidence.
 - [C ABI safety contract](c-abi-safety-contract.md) covers the experimental
   native interface, for decoding and encoding.
-- [Python binding](python-binding.md) covers the experimental in-memory
-  inspection, decode to numpy arrays and encode from arrays, and its typed
+- [Python binding](python-binding.md) covers the experimental
+  inspection, decode to numpy arrays from memory or as needed from a path or
+  file object, metadata reading and encode from arrays, and its typed
   exceptions.
 
 ## Integrate or contribute

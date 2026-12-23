@@ -50,7 +50,13 @@ def request_kwargs(request):
     for name in ("components", "max_quality_layers", "max_threads"):
         if request[name] is not None:
             kwargs[name] = request[name]
-    return kwargs
+    return kwargs | icc_kwargs(request)
+
+
+def icc_kwargs(request):
+    """The options for ICC profiles, which few requests have."""
+    names = ("any_icc_profile", "icc_black_point_compensation")
+    return {name: request[name] for name in names if request.get(name) is not None}
 
 
 def expected_planes(root, result):
@@ -114,13 +120,45 @@ class FacadeParity(unittest.TestCase):
 
     def test_rendered_shape(self):
         for fixture in self.manifest["fixtures"]:
-            with self.subTest(fixture=fixture["name"]):
-                decoder = self.decoder(fixture)
-                expected = fixture["rendered_shape"]
-                if "error" in expected:
-                    self.assert_refusal(expected["error"], decoder.rendered_shape)
-                else:
-                    self.assertEqual(decoder.rendered_shape(), expected)
+            decoder = self.decoder(fixture)
+            shapes = [({}, fixture["rendered_shape"])] + [
+                (icc_kwargs(case["request"]), case["rendered_shape"])
+                for case in fixture["cases"]
+                if "rendered_shape" in case
+            ]
+            for kwargs, expected in shapes:
+                with self.subTest(fixture=fixture["name"], **kwargs):
+                    if "error" in expected:
+                        self.assert_refusal(
+                            expected["error"], lambda: decoder.rendered_shape(**kwargs)
+                        )
+                    else:
+                        self.assertEqual(decoder.rendered_shape(**kwargs), expected)
+
+    def test_manifest_covers_the_icc_options(self):
+        cases = [case for fixture in self.manifest["fixtures"] for case in fixture["cases"]]
+        planes = {}
+        parts = 0
+        for case in cases:
+            options = icc_kwargs(case["request"])
+            if options and case["request"]["region"] is not None:
+                # Such a part is refused when its options are lost.
+                self.assertIn("planes", case["decode"])
+                parts += 1
+            elif options and case["request"]["mode"] == "rendered":
+                intent = options.get("any_icc_profile")
+                rendered = case["decode"].get("planes")
+                planes[intent, options["icc_black_point_compensation"]] = (
+                    rendered and (self.root / rendered).read_bytes()
+                )
+        self.assertEqual(parts, 2)
+        self.assertEqual(len(planes), 10)
+        self.assertIsNone(planes[None, False])
+        # Each intent and compensation gives other samples, so a comparison
+        # finds an option that has no effect.
+        rendered = [samples for samples in planes.values() if samples is not None]
+        self.assertEqual(len(rendered), 7)
+        self.assertEqual(len(set(rendered)), 7)
 
     def test_describe(self):
         for fixture in self.manifest["fixtures"]:
@@ -241,12 +279,21 @@ class Refusals(unittest.TestCase):
             {"max_threads": 0},
             {"region": (0, 0, 0, 1)},
             {"components": [9]},
+            {"any_icc_profile": "relative"},
+            {"mode": "rendered", "any_icc_profile": ""},
         ):
             with self.subTest(**{key: str(value) for key, value in kwargs.items()}):
                 with self.assertRaises(emuella_j2k.InvalidArgumentError):
                     decoder.decode(**kwargs)
                 with self.assertRaises(emuella_j2k.InvalidArgumentError):
                     decoder.describe(**kwargs)
+
+    def test_rendered_shape_arguments(self):
+        decoder = emuella_j2k.Decoder(self.jp2)
+        with self.assertRaises(emuella_j2k.InvalidArgumentError):
+            decoder.rendered_shape(any_icc_profile="relative")
+        with self.assertRaises(TypeError):
+            decoder.rendered_shape("perceptual")
 
     def test_output_sample_limit(self):
         decoder = emuella_j2k.Decoder(self.codestream)

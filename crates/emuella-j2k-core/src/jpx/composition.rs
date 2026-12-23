@@ -1,5 +1,6 @@
 //! The pictures that the compositing layers of a JPX file make together, one
-//! at a time, by the instructions of its Composition box.
+//! at a time, by the instructions of its Composition box and of its Compositing
+//! Layer Extensions boxes.
 //!
 //! Clauses are of ISO/IEC 15444-2:2021 (retrieval revision
 //! `cfb91bb6371f797e23b4a589faa555746fef4be6`), with PDF pages. `docs/jpx.md`
@@ -8,7 +9,7 @@
 use super::layer::{admit_options, render_layer};
 use super::map_error;
 use crate::*;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use container::jpx::{JpxComposition, JpxInstruction};
 
@@ -32,8 +33,8 @@ pub struct JpxFrameLimits {
     /// is decoded for it, those of its codestreams' components and of its
     /// channels, with a sample for each byte of its codestreams and ICC
     /// profiles and for each of its channels in each of its colour
-    /// specifications; and for each instruction, those that it draws. Defaults
-    /// to 2^30.
+    /// specifications; for each instruction, those that it draws; and for each
+    /// picture that is left out before it, those of a picture. Defaults to 2^30.
     pub max_frame_samples: u64,
     /// The most samples of layers that are held at a time because a later
     /// instruction has them again. Defaults to 2^28.
@@ -81,11 +82,20 @@ pub struct JpxFrame {
     pub image: Image,
     /// The milliseconds until the next picture, or `None` to wait for the user.
     /// It is 0 for a last picture that the file gives no time.
+    ///
+    /// The picture stays until the next one starts. In a presentation thread
+    /// that can be later than this says: see [`Self::start`].
     pub duration: Option<u64>,
+    /// The milliseconds from the start of the first picture to that of this
+    /// one, or `None` after a picture that waits for the user.
+    pub start: Option<u64>,
 }
 
 /// The pictures that the Composition box of `file` makes of its compositing
 /// layers, in order. Each is rendered when the iterator is asked for it.
+///
+/// This is the primary presentation. The instructions of Compositing Layer
+/// Extensions boxes are not part of it, and [`compose_jpx_thread`] has them.
 ///
 /// The iterator plays the composition once. It is to be repeated
 /// [`JpxComposition::repeats`] times: each time is the same again, from another
@@ -156,7 +166,8 @@ pub struct JpxFrame {
 /// # Errors
 /// - [`J2kError::InvalidParameter`] when the file has no Composition box.
 /// - [`J2kError::Unsupported`], naming the rule, for a file that breaks one of
-///   [`JpxRule`], and for options that ask for less than a whole layer.
+///   [`JpxRule`]; for instructions of which [`JpxInstructionSet::reserved`] has
+///   something to say; and for options that ask for less than a whole layer.
 /// - [`J2kError::LimitExceeded`] when the picture has more samples than the
 ///   limits admit.
 ///
@@ -175,6 +186,36 @@ pub fn compose_jpx<'f, 'a>(
     options: &DecodeOptions,
     limits: &JpxFrameLimits,
 ) -> Result<JpxFrames<'f, 'a>> {
+    compose_jpx_thread(file, 0, options, limits)
+}
+
+/// The pictures of presentation thread `thread` of `file`: those of
+/// [`compose_jpx`], and then those that each Compositing Layer Extensions box
+/// adds to that thread (M.11.21, pages 222 to 224).
+///
+/// Thread 0 is the primary presentation alone, as [`compose_jpx`] gives it. The
+/// others are numbered from 1 to [`JpxFile::presentation_threads`]. A box adds
+/// its compositing group of the thread's number, or its last group with
+/// instructions when it has fewer. A box without instructions adds nothing.
+///
+/// Each group starts over what the Composition box leaves, and no group sees
+/// what another has drawn. It starts at the time that its box states, which
+/// [`JpxFrame::start`] gives. By then the pictures before it have ended: one
+/// that would last longer is shorter, and one that would start then or later is
+/// left out. A picture that ends earlier stays until then.
+///
+/// # Errors
+/// Those of [`compose_jpx`], and [`J2kError::InvalidParameter`] when the file
+/// has no thread of this number. The iterator gives the same errors too, and
+/// [`J2kError::InvalidInput`] when a group does not make as many pictures as its
+/// box states. A Composition box whose instructions do not end leaves nothing to
+/// start over, and ends in [`J2kError::LimitExceeded`].
+pub fn compose_jpx_thread<'f, 'a>(
+    file: &'f JpxFile<'a>,
+    thread: usize,
+    options: &DecodeOptions,
+    limits: &JpxFrameLimits,
+) -> Result<JpxFrames<'f, 'a>> {
     let Some(composition) = &file.composition else {
         return Err(J2kError::InvalidParameter {
             parameter: "file",
@@ -182,25 +223,44 @@ pub fn compose_jpx<'f, 'a>(
         });
     };
     container::jpx::admit_samples(file).map_err(map_error)?;
+    if thread > file.presentation_threads() {
+        return Err(J2kError::InvalidParameter {
+            parameter: "thread",
+            message: "the file has no presentation thread of this number",
+        });
+    }
+    let stages = stages(file, composition, thread);
+    let mut sets = stages.iter().flat_map(|stage| stage.sets);
+    if let Some(reserved) = sets.clone().find_map(JpxInstructionSet::reserved) {
+        return Err(unsupported(UnsupportedFeature::ContainerBox, reserved));
+    }
     let samples = u64::from(composition.width)
         .saturating_mul(composition.height.into())
         .saturating_mul(CHANNELS as u64);
     check_output_sample_limit(Some(samples), admit_options(options)?)?;
     let samples = usize::try_from(samples).map_err(|_| sample_size_overflow())?;
     // Only a picture that leaves the background as it was needs a copy of it.
-    let restores = composition
-        .instruction_sets
-        .iter()
-        .flat_map(JpxInstructionSet::instructions)
-        .any(|one| !one.persist && one.life != Some(0));
+    let restores = sets.any(|set| {
+        let mut instructions = set.instructions();
+        instructions.any(|one| !one.persist && one.life != Some(0))
+    });
+    // The last stage can have the canvas itself.
+    let shared = stages.len() > 2;
     Ok(JpxFrames {
         file,
         composition,
         options: options.clone(),
         limits: *limits,
-        format: canvas_format(file),
+        format: canvas_format(file, thread),
+        stages,
+        stage: 0,
+        finished: false,
+        now: Some(0),
+        made: 0,
         canvas: transparent(samples)?,
         background: restores.then(|| transparent(samples)).transpose()?,
+        primary: shared.then(|| transparent(samples)).transpose()?,
+        drawn: false,
         restore: false,
         place: Place::default(),
         executed: 0,
@@ -212,6 +272,79 @@ pub fn compose_jpx<'f, 'a>(
     })
 }
 
+/// Instructions that follow one another, with layers of their own.
+struct Stage<'f, 'a> {
+    sets: &'f [JpxInstructionSet<'a>],
+    layers: Layers,
+    /// Milliseconds from the start of the first picture of all.
+    start: u64,
+    /// When a later stage starts, the first of them.
+    end: Option<u64>,
+    /// The number of pictures, when it is stated.
+    frames: Option<u32>,
+}
+
+/// The layers of a stage: `count` of them that follow one another, and again
+/// `stride` after the first of these.
+struct Layers {
+    first: usize,
+    count: usize,
+    stride: usize,
+    repetitions: u32,
+}
+
+impl Layers {
+    fn get(&self, position: usize) -> Option<usize> {
+        let repetition = position.checked_div(self.count)?;
+        (repetition as u64 <= u64::from(self.repetitions).checked_sub(1)?)
+            .then(|| self.first + repetition * self.stride + position % self.count)
+    }
+}
+
+/// The Composition box, and the groups that make `thread`.
+fn stages<'f, 'a>(
+    file: &'f JpxFile<'a>,
+    composition: &'f JpxComposition<'a>,
+    thread: usize,
+) -> Vec<Stage<'f, 'a>> {
+    let mut stages = Vec::from([Stage {
+        sets: &composition.instruction_sets,
+        layers: Layers {
+            first: 0,
+            count: file.layers,
+            stride: 0,
+            repetitions: 1,
+        },
+        start: 0,
+        end: None,
+        frames: None,
+    }]);
+    if thread != 0 {
+        stages.extend(file.extensions.iter().filter_map(|extension| {
+            let group = thread.min(extension.threads).checked_sub(1)?;
+            let group = extension.groups.get(group)?;
+            Some(Stage {
+                sets: &group.instruction_sets,
+                layers: Layers {
+                    first: extension.first_layer + group.layer_headers.start,
+                    count: group.layer_headers.len(),
+                    stride: extension.layer_headers.len(),
+                    repetitions: extension.repetitions,
+                },
+                start: extension.start?.into(),
+                end: None,
+                frames: extension.frames,
+            })
+        }));
+    }
+    let mut end = None;
+    for stage in stages.iter_mut().rev() {
+        stage.end = end;
+        end = Some(end.map_or(stage.start, |end: u64| end.min(stage.start)));
+    }
+    stages
+}
+
 fn transparent(samples: usize) -> Result<Vec<u16>> {
     let mut canvas = Vec::new();
     canvas
@@ -221,8 +354,10 @@ fn transparent(samples: usize) -> Result<Vec<u16>> {
     Ok(canvas)
 }
 
-/// Samples of 8 bits, unless the file states any of more.
-fn canvas_format(file: &JpxFile<'_>) -> SampleFormat {
+/// Samples of 8 bits, unless the file states any of more. The headers in
+/// extensions count for the threads that they add, and those of the codestreams
+/// of a layer at the top level for all.
+fn canvas_format(file: &JpxFile<'_>, thread: usize) -> SampleFormat {
     let fine = |format: &JpxSampleFormat| format.bits_per_sample > 8;
     let header = |header: &JpxCodestreamHeader<'_>| {
         let image = header.image.and_then(|image| image.sample_format);
@@ -230,30 +365,74 @@ fn canvas_format(file: &JpxFile<'_>) -> SampleFormat {
         let columns = header.palette.iter().flat_map(|palette| &palette.columns);
         image.iter().chain(components).chain(columns).any(fine)
     };
-    if header(&file.default_codestream_header) || file.codestream_headers.iter().any(header) {
+    let extended = if thread == 0 {
+        // Each header once, whatever uses it.
+        let numbers = (0..file.layers).flat_map(|layer| file.layer_codestreams(layer));
+        let places = numbers.filter_map(|number| {
+            let after = file
+                .extensions
+                .partition_point(|one| one.first_codestream <= number);
+            let extension = after.checked_sub(1)?;
+            let one = &file.extensions[extension];
+            let position = number - one.first_codestream;
+            Some((
+                extension,
+                position.checked_rem(one.codestream_headers.len())?,
+            ))
+        });
+        places
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .any(|(extension, one)| header(&file.extensions[extension].codestream_headers[one]))
+    } else {
+        let mut headers = file
+            .extensions
+            .iter()
+            .flat_map(|one| &one.codestream_headers);
+        headers.any(header)
+    };
+    if header(&file.default_codestream_header)
+        || file.codestream_headers.iter().any(header)
+        || extended
+    {
         SampleFormat::U16_LE
     } else {
         SampleFormat::U8
     }
 }
 
-/// The pictures of a composition. [`compose_jpx`] makes it.
+/// The pictures of a composition. [`compose_jpx`] and [`compose_jpx_thread`]
+/// make it.
 pub struct JpxFrames<'f, 'a> {
     file: &'f JpxFile<'a>,
     composition: &'f JpxComposition<'a>,
     options: DecodeOptions,
     limits: JpxFrameLimits,
     format: SampleFormat,
+    /// The Composition box first.
+    stages: Vec<Stage<'f, 'a>>,
+    stage: usize,
+    /// Whether the stage has no more instructions.
+    finished: bool,
+    /// When the next picture starts, in milliseconds, unless one before it in
+    /// the stage waits for the user.
+    now: Option<u64>,
+    /// The pictures of the stage so far.
+    made: u32,
     /// Red, green, blue and opacity of each pixel, not premultiplied.
     canvas: Vec<u16>,
     /// What the canvas was before the last picture, when any needs it.
     background: Option<Vec<u16>>,
+    /// What the Composition box leaves, when more than one stage starts from it.
+    primary: Option<Vec<u16>>,
+    /// Whether the canvas is drawn on since it was as `background` is.
+    drawn: bool,
     /// Whether the last picture is not part of the background of the next.
     restore: bool,
     place: Place,
-    /// Instructions so far.
+    /// Instructions of the stage so far.
     executed: u64,
-    /// The first layer that no instruction has had.
+    /// The first layer of the stage that no instruction has had.
     next_layer: usize,
     /// The layer that an instruction is to use again, by the number of the
     /// instruction.
@@ -285,9 +464,9 @@ struct Place {
 
 impl Place {
     /// The instruction here, with the tick of its set, and move on.
-    fn next(&mut self, composition: &JpxComposition<'_>) -> Option<(JpxInstruction, u32)> {
+    fn next(&mut self, sets: &[JpxInstructionSet<'_>]) -> Option<(JpxInstruction, u32)> {
         loop {
-            let set = composition.instruction_sets.get(self.set)?;
+            let set = sets.get(self.set)?;
             if let Some(instruction) = set.instruction(self.index) {
                 self.index += 1;
                 return Some((instruction, set.tick));
@@ -311,6 +490,20 @@ impl Place {
     }
 }
 
+/// What is done for one picture.
+#[derive(Default)]
+struct Work {
+    instructions: u64,
+    samples: u64,
+}
+
+impl Work {
+    fn charge(&mut self, samples: u64, limits: &JpxFrameLimits) -> Result<()> {
+        self.samples = self.samples.saturating_add(samples);
+        within("max_frame_samples", self.samples, limits.max_frame_samples)
+    }
+}
+
 impl Iterator for JpxFrames<'_, '_> {
     type Item = Result<JpxFrame>;
 
@@ -329,26 +522,114 @@ impl Iterator for JpxFrames<'_, '_> {
 impl core::iter::FusedIterator for JpxFrames<'_, '_> {}
 
 impl JpxFrames<'_, '_> {
-    /// Execute instructions until one has a life, or the end (M.5.3.2, pages
-    /// 166 and 167).
+    /// The next picture that is shown.
     fn frame(&mut self) -> Result<Option<JpxFrame>> {
-        if let Some(background) = &mut self.background {
+        let mut work = Work::default();
+        loop {
+            let stage = &self.stages[self.stage];
+            let over = |now: Option<u64>| {
+                stage
+                    .end
+                    .is_some_and(|end| now.is_none_or(|now| now >= end))
+            };
+            // Later stages start from what the first one leaves, and so it is
+            // executed to its end. No other is.
+            if self.finished || self.stage != 0 && over(self.now) {
+                if !self.next_stage() {
+                    self.ended = true;
+                    return Ok(None);
+                }
+                continue;
+            }
+            let (end, frames) = (stage.end, stage.frames);
+            let made = self.execute(&mut work)?;
+            self.made = self.made.saturating_add(made.is_some().into());
+            if frames
+                .is_some_and(|frames| self.made > frames || self.finished && self.made != frames)
+            {
+                return Err(J2kError::InvalidInput {
+                    offset: None,
+                    message: "a compositing group does not make as many pictures as its \
+                              Compositing Layer Extensions box states"
+                        .into(),
+                });
+            }
+            let Some(duration) = made else {
+                continue;
+            };
+            let start = self.now;
+            self.now = start
+                .zip(duration)
+                .map(|(start, duration)| start.saturating_add(duration));
+            // A picture ends when a later stage starts.
+            let duration = match (start, end) {
+                (_, None) => duration,
+                (Some(start), Some(end)) if start < end => {
+                    Some(duration.map_or(end - start, |duration| duration.min(end - start)))
+                }
+                _ => {
+                    work.charge(self.canvas.len() as u64, &self.limits)?;
+                    continue;
+                }
+            };
+            return self.picture(start, duration).map(Some);
+        }
+    }
+
+    /// Go on to the next stage, when there is one.
+    fn next_stage(&mut self) -> bool {
+        let Some(next) = self.stages.get(self.stage + 1) else {
+            return false;
+        };
+        self.now = Some(next.start);
+        if self.stage == 0 {
+            self.settle();
+            if let Some(primary) = &mut self.primary {
+                primary.copy_from_slice(&self.canvas);
+            }
+        } else if self.made != 0
+            && let Some(primary) = &self.primary
+        {
+            self.canvas.copy_from_slice(primary);
+            if let Some(background) = &mut self.background {
+                background.copy_from_slice(primary);
+            }
+            (self.drawn, self.restore) = (false, false);
+        }
+        self.stage += 1;
+        self.finished = false;
+        self.made = 0;
+        self.place = Place::default();
+        self.executed = 0;
+        self.next_layer = 0;
+        self.reuses.clear();
+        self.held.clear();
+        self.held_samples = 0;
+        true
+    }
+
+    /// Make the canvas the background of the next picture.
+    fn settle(&mut self) {
+        if let Some(background) = self.background.as_mut().filter(|_| self.drawn) {
             if self.restore {
                 self.canvas.copy_from_slice(background);
             } else {
                 background.copy_from_slice(&self.canvas);
             }
         }
-        self.restore = false;
-        let mut samples = 0;
-        let mut drawn = false;
-        for executed in 1.. {
-            let Some((instruction, tick)) = self.place.next(self.composition) else {
-                break;
-            };
+        (self.drawn, self.restore) = (false, false);
+    }
+
+    /// Execute instructions of the stage until one has a life, which is given,
+    /// or the end (M.5.3.2, pages 166 and 167).
+    fn execute(&mut self, work: &mut Work) -> Result<Option<Option<u64>>> {
+        self.settle();
+        let stage = self.stage;
+        while let Some((instruction, tick)) = self.place.next(self.stages[stage].sets) {
+            work.instructions += 1;
             within(
                 "max_frame_instructions",
-                executed,
+                work.instructions,
                 self.limits.max_frame_instructions,
             )?;
             let number = self.executed;
@@ -356,7 +637,7 @@ impl JpxFrames<'_, '_> {
             let Some(layer) = self.reuses.remove(&number).or_else(|| {
                 let layer = self.next_layer;
                 self.next_layer += 1;
-                (layer < self.file.layers).then_some(layer)
+                self.stages[stage].layers.get(layer)
             }) else {
                 break;
             };
@@ -376,34 +657,26 @@ impl JpxFrames<'_, '_> {
                 }
                 continue;
             }
-            self.show(layer, &instruction, &mut samples)?;
-            drawn = true;
+            self.show(layer, &instruction, work)?;
+            self.drawn = true;
             if instruction.life == Some(0) {
                 continue;
             }
             self.restore = !instruction.persist;
-            let duration = instruction
-                .life
-                .map(|life| u64::from(life) * u64::from(tick));
-            return Ok(Some(self.picture(duration)?));
+            return Ok(Some(
+                instruction
+                    .life
+                    .map(|life| u64::from(life) * u64::from(tick)),
+            ));
         }
         // The end closes what no instruction has closed.
-        self.ended = true;
-        drawn.then(|| self.picture(Some(0))).transpose()
+        self.finished = true;
+        Ok(self.drawn.then_some(Some(0)))
     }
 
-    /// Draw `layer` as `instruction` says. `samples` are those worked on for
-    /// the picture so far.
-    fn show(
-        &mut self,
-        layer: usize,
-        instruction: &JpxInstruction,
-        samples: &mut u64,
-    ) -> Result<()> {
-        let mut charge = |more: u64| {
-            *samples = samples.saturating_add(more);
-            within("max_frame_samples", *samples, self.limits.max_frame_samples)
-        };
+    /// Draw `layer` as `instruction` says.
+    fn show(&mut self, layer: usize, instruction: &JpxInstruction, work: &mut Work) -> Result<()> {
+        let mut charge = |more: u64| work.charge(more, &self.limits);
         let held = self.held.remove(&layer);
         self.held_samples -= held.as_ref().map_or(0, sample_count);
         let image = match held {
@@ -440,7 +713,7 @@ impl JpxFrames<'_, '_> {
     }
 
     /// The canvas as an image.
-    fn picture(&self, duration: Option<u64>) -> Result<JpxFrame> {
+    fn picture(&self, start: Option<u64>, duration: Option<u64>) -> Result<JpxFrame> {
         let bytes = self.format.bytes_per_sample();
         let layout = self.options.target_layout;
         let info = ImageInfo::new(
@@ -478,6 +751,7 @@ impl JpxFrames<'_, '_> {
                 data,
             },
             duration,
+            start,
         })
     }
 }

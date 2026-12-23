@@ -494,6 +494,39 @@ greyscale or sRGB colour and no palette, component mapping or channel
 definition box, is admitted on the same terms. The file's presentation boxes do
 not apply to these component requests.
 
+### Files read on demand
+
+`SourceFileDecoder` serves a JP2 or JPH file from a positioned
+`CodestreamSource`. Opening walks the headers of the top-level boxes, reads the
+contents of the signature, File Type and JP2 Header boxes, and scans the
+codestream's headers as [`SourceDecoder`](general-part1-decode.md#open-once-source-cancellation-and-threading)
+does. It never reads the contents of another box. `SourceFileLimits` bounds what
+it keeps: the number of boxes, the bytes of those three, and the header bytes,
+markers and tile-parts of the codestream.
+
+The boxes that were read are laid out as a small file, in which a box that was
+passed over is empty, and the container parser judges that. A file is therefore
+refused for the same faults as in memory, and the offset of a faulty box is given
+in the real file. `decode_rendered` resolves the palette, channels and colour as
+`decode` does and gives the same image. `decode_partial` gives the components
+that `SourceDecoder` gives. `decode_rendered_partial` renders the same
+[parts](#parts-of-an-image) as in memory and reads only the tiles that the part
+needs, and `rendered_partial_info` describes a part without a read.
+
+What is not read whole cannot be judged whole, so three things differ:
+
+- a codestream outside the general Part 1 admission is refused when the file is
+  opened, and in a JPH file so is any other codestream that is outside it, where
+  inspection in memory describes the file and each request is refused;
+- damage in the packets of an HTJ2K tile fails the request that reads the tile,
+  where inspection of a JPH file in memory finds it. Opening does check that each
+  codestream is HTJ2K and ends, at EOC, with its box; and
+- the offset of a fault within the codestream's headers is into those headers.
+
+A read that the source fails is `J2kError::Source`, at its offset in the file. A
+codestream whose headers ask for bytes beyond its box is
+`J2kError::TruncatedInput`.
+
 ### Annex G qualification
 
 The rendered-pixel Layer 2 journey ([testing](testing.md#rendered-annex-g-comparison))

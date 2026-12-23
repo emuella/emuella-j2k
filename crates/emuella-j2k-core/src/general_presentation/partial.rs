@@ -117,21 +117,34 @@ pub(crate) struct PartialPlan<'a> {
 impl<'a> PartialPlan<'a> {
     /// Resolve `options` for `input`, which `metadata` and `general` inspect,
     /// or return `None` when the general path does not render it.
-    pub(crate) fn new(
+    pub(crate) fn for_request(
         input: &'a [u8],
         metadata: &Metadata,
         options: &PartialDecodeOptions,
         general: GeneralPart1Inspection,
     ) -> Result<Option<Self>> {
-        let any_icc = options.any_icc_profile.map(|intent| icc::Request {
-            intent,
-            black_point_compensation: options.icc_black_point_compensation,
-        });
-        // A window of an image of any size is served: the bounds below are
-        // those of the window.
-        let Some(plan) = resolve(input, metadata, any_icc, general, |_, _| true)? else {
-            return Ok(None);
-        };
+        // A window of an image of any size is served: the bounds of the
+        // request are those of the window.
+        resolve(input, metadata, any_icc(options), general, |_, _| true)?
+            .map(|plan| Self::new(plan, options))
+            .transpose()
+    }
+
+    /// Resolve `options` for a JP2 or JPH file whose boxes are `file` and whose
+    /// codestream is read from `source`.
+    pub(crate) fn for_file<S: codestream::source::CodestreamSource>(
+        file: &'a [u8],
+        container: &container::Container,
+        source: &'a codestream::GeneralPart1Source<S>,
+        options: &PartialDecodeOptions,
+    ) -> Result<Self> {
+        Self::new(
+            resolve_file(file, container, source, any_icc(options))?,
+            options,
+        )
+    }
+
+    fn new(plan: Plan<'a>, options: &PartialDecodeOptions) -> Result<Self> {
         let region = rendered_region(&plan.parsed, options)?;
         let discard_levels = match options.resolution {
             ResolutionLevel::Full => 0,
@@ -202,7 +215,7 @@ impl<'a> PartialPlan<'a> {
             &options.limits,
         )?;
         components.check_bounds()?;
-        Ok(Some(Self {
+        Ok(Self {
             plan,
             sources,
             discard_levels,
@@ -214,7 +227,7 @@ impl<'a> PartialPlan<'a> {
             area,
             layout: options.target_layout,
             limits: options.limits,
-        }))
+        })
     }
 
     /// The description of the rendered image.
@@ -230,12 +243,40 @@ impl<'a> PartialPlan<'a> {
         self.plan.has_mixed_formats()
     }
 
-    pub(crate) fn decode(&self) -> Result<Image> {
-        self.decode_with_work().map(|(image, _)| image)
+    pub(crate) fn decode(&self, stop: Option<&AtomicBool>) -> Result<Image> {
+        self.decode_with_work(stop).map(|(image, _)| image)
     }
 
     /// [`Self::decode`], with the work of its codestream decode.
-    pub(crate) fn decode_with_work(&self) -> Result<(Image, codestream::GeneralPart1Work)> {
+    pub(crate) fn decode_with_work(
+        &self,
+        stop: Option<&AtomicBool>,
+    ) -> Result<(Image, codestream::GeneralPart1Work)> {
+        let Plan {
+            codestream,
+            parsed,
+            admission,
+            ..
+        } = &self.plan;
+        self.render(stop, |request, control| {
+            codestream::decode_general_part1_controlled_with_work(
+                codestream, parsed, admission, request, control,
+            )
+        })
+    }
+
+    /// The rendered image, whose components `decode` reconstructs, with the
+    /// work of that.
+    pub(crate) fn render(
+        &self,
+        stop: Option<&AtomicBool>,
+        decode: impl FnOnce(
+            codestream::GeneralPart1Request<'_>,
+            codestream::GeneralPart1Control<'_>,
+        ) -> codestream::Result<
+            Option<(codestream::DecodedImage, codestream::GeneralPart1Work)>,
+        >,
+    ) -> Result<(Image, codestream::GeneralPart1Work)> {
         let [columns, rows] = self.decoded;
         let region = (!self.whole)
             .then(|| {
@@ -243,22 +284,17 @@ impl<'a> PartialPlan<'a> {
             })
             .transpose()
             .map_err(map_codestream_error)?;
-        let (decoded, work) = codestream::decode_general_part1_controlled_with_work(
-            self.plan.codestream,
-            &self.plan.parsed,
-            &self.plan.admission,
-            codestream::GeneralPart1Request {
-                components: Some(&self.sources),
-                max_layers: self.max_layers,
-                discard_levels: self.discard_levels,
-                region,
-                ..codestream::GeneralPart1Request::default()
-            },
-            general_part1_control(&self.limits, None),
-        )
-        .map_err(map_codestream_error)?
-        .ok_or(J2kError::Cancelled)?;
-        let image = self.plan.render(
+        let request = codestream::GeneralPart1Request {
+            components: Some(&self.sources),
+            max_layers: self.max_layers,
+            discard_levels: self.discard_levels,
+            region,
+            ..codestream::GeneralPart1Request::default()
+        };
+        let (decoded, work) = decode(request, general_part1_control(&self.limits, stop))
+            .map_err(map_codestream_error)?
+            .ok_or(J2kError::Cancelled)?;
+        let image = self.plan.present(
             decoded,
             |source| {
                 let axes = axes(&self.plan.parsed, source, self.horizontal, self.vertical)?;
@@ -273,9 +309,18 @@ impl<'a> PartialPlan<'a> {
             self.area,
             self.layout,
             &self.limits,
+            stop,
         )?;
         Ok((image, work))
     }
+}
+
+/// The ICC conversion that `options` ask for.
+fn any_icc(options: &PartialDecodeOptions) -> Option<icc::Request> {
+    options.any_icc_profile.map(|intent| icc::Request {
+        intent,
+        black_point_compensation: options.icc_black_point_compensation,
+    })
 }
 
 /// The sample grids of component `source` across the reduced image.

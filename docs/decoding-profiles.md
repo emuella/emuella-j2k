@@ -469,6 +469,20 @@ and the C ABI status and Python exception follow that error. A region equal
 to the whole image, like the whole-image request, is still bounded by every
 tile.
 
+`decode_rendered_partial` and its siblings serve every input that `decode`
+renders whole through the general presentation, except raw codestreams that need
+ISO/IEC 15444-2 (#268). R4 bounded them to a region, at full resolution and
+from every quality layer, of an unmarked Profile-0 JP2 file in one tile with
+8-bit 4:2:0 sYCC colour and reversible coding. What they serve now beyond that
+is additive success: other colours, palettes, channel definitions, precisions
+and samplings; ICC profiles, with the options of the whole image; JPH files and
+raw codestreams; irreversible coding and several tiles; and tile selections,
+reductions and quality-layer limits. Every request that succeeded gives the same
+samples and descriptors as before. At full resolution each part is the same part
+of the whole render. The C ABI and the Python binding serve the same parts, with
+the same ICC options. See
+[parts of an image](jp2-presentation.md#parts-of-an-image).
+
 With its last native branch retired, `prepare_htj2k_reduced_component_decode`
 in `emuella-j2k-codestream` admits only codestream-domain shapes, which the
 domain adapter serves. Its owned decode, `decode_htj2k_reduced_component_owned`

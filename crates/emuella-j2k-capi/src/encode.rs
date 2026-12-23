@@ -9,13 +9,15 @@ use emuella_j2k::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
     FileFormat, FileImageHeader, FileMetadata, FilePalette, FileWriteOptions,
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeStep,
-    GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
-    GeneralEncodeVolume, ProgressionOrder, ResolutionInfo, encode_general_file,
-    encode_general_with, general_encode_requirements, wrap_codestream,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
+    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeStepError,
+    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume, ProgressionOrder,
+    ResolutionInfo, encode_general_file, encode_general_with, general_encode_requirements,
+    wrap_codestream,
 };
+use std::mem::offset_of;
 use std::slice;
 
 /// A writer callback returned a non-zero status.
@@ -28,6 +30,22 @@ pub const EMUELLA_J2K_ENCODE_MAX_COMPONENTS: u32 = 16_384;
 pub const EMUELLA_J2K_ENCODE_MAX_VOLUMES: u32 = 1 << 20;
 /// Most bytes that a writer callback receives at once by default: 1 MiB.
 pub const EMUELLA_J2K_ENCODED_DEFAULT_PIECE_BYTES: usize = 1 << 20;
+
+/// No profile: any structure that the options describe.
+pub const EMUELLA_J2K_PROFILE_UNRESTRICTED: u8 = 0;
+/// The 2K digital cinema profile: up to 2048 by 1080 samples, and up to 60
+/// frames a second.
+pub const EMUELLA_J2K_PROFILE_CINEMA_2K: u8 = 1;
+/// The 4K digital cinema profile: up to 4096 by 2160 samples, and up to 30
+/// frames a second.
+pub const EMUELLA_J2K_PROFILE_CINEMA_4K: u8 = 2;
+
+/// A component without a region of interest.
+pub const EMUELLA_J2K_REGION_NONE: u8 = 0;
+/// The region of interest is a rectangle of the component's samples.
+pub const EMUELLA_J2K_REGION_RECTANGLE: u8 = 1;
+/// The region of interest is the samples whose byte in a mask is not zero.
+pub const EMUELLA_J2K_REGION_MASK: u8 = 2;
 
 /// No quantisation, with the reversible 5-3 wavelet transform. No steps.
 pub const EMUELLA_J2K_QUANTIZATION_REVERSIBLE: u8 = 0;
@@ -190,7 +208,9 @@ pub struct EmuellaJ2kEncodeCodingV0 {
     /// Precincts given, up to 33.
     pub precinct_count: u16,
     /// Precincts by resolution level, the lowest first. Levels beyond the
-    /// count have maximal ones, whose exponents are 15.
+    /// count have maximal ones, whose exponents are 15. Those given beyond the
+    /// levels that the component has are not used, so one array may serve
+    /// components of any.
     pub precincts: *const EmuellaJ2kPrecinctV0,
 }
 
@@ -198,7 +218,8 @@ pub struct EmuellaJ2kEncodeCodingV0 {
 #[derive(Clone, Copy)]
 /// One component of an image to encode. The components of an image are an
 /// array of these, all with the same `struct_size`, which is also the distance
-/// from one to the next.
+/// from one to the next. A size that ends before `region_mask`, as this
+/// structure first did, is accepted, and has no region of interest.
 pub struct EmuellaJ2kEncodeComponentV0 {
     pub struct_size: usize,
     pub abi_version: u32,
@@ -238,6 +259,25 @@ pub struct EmuellaJ2kEncodeComponentV0 {
     /// Guard bits, 0 to 7; zero without `has_guard_bits`.
     pub guard_bits: u8,
     pub reserved_word: u32,
+    /// One byte for each sample of the component, in rows of its own, zero for
+    /// a sample outside the region; null for a region that is not a mask.
+    pub region_mask: *const u8,
+    /// Initialised bytes at `region_mask`, any between rows included.
+    pub region_mask_bytes: usize,
+    /// Bytes from the start of one row of the mask to the next.
+    pub region_mask_stride_bytes: usize,
+    /// Columns of the component left of a region that is a rectangle.
+    pub region_x: u32,
+    /// Rows of the component above it.
+    pub region_y: u32,
+    /// Its columns.
+    pub region_width: u32,
+    /// Its rows.
+    pub region_height: u32,
+    /// An `EMUELLA_J2K_REGION_*` value. Fields that it does not use must be
+    /// zero. The samples of the region are coded before the others.
+    pub region: u8,
+    pub region_reserved_bytes: [u8; 7],
 }
 
 #[repr(C)]
@@ -262,7 +302,9 @@ pub struct EmuellaJ2kEncodeImageV0 {
 #[repr(C)]
 #[derive(Clone, Copy)]
 /// How to encode an image. A null pointer to this structure is as one with
-/// every field after `reserved` zero.
+/// every field after `reserved` zero. A size that ends before
+/// `frame_rate_frames`, as this structure first did, is accepted, and has no
+/// profile.
 pub struct EmuellaJ2kEncodeOptionsV0 {
     pub struct_size: usize,
     pub abi_version: u32,
@@ -284,6 +326,16 @@ pub struct EmuellaJ2kEncodeOptionsV0 {
     /// An `EMUELLA_J2K_TILE_PARTS_*` value.
     pub tile_parts: u8,
     pub reserved_bytes: [u8; 5],
+    /// How many frames there are in `frame_rate_seconds`, for a cinema profile;
+    /// zero without one.
+    pub frame_rate_frames: u32,
+    /// How many seconds `frame_rate_frames` last, for a cinema profile; zero
+    /// without one. A rate such as 24000 frames in 1001 seconds is exact.
+    pub frame_rate_seconds: u32,
+    /// An `EMUELLA_J2K_PROFILE_*` value. The codestream declares the profile
+    /// and keeps it: the encoder refuses a description outside it.
+    pub profile: u8,
+    pub profile_reserved_bytes: [u8; 7],
 }
 
 #[repr(C)]
@@ -364,6 +416,11 @@ pub struct EmuellaJ2kEncodeMarkersV0 {
 #[derive(Clone, Copy, Default)]
 /// Limits of one encode. A null pointer to this structure is as one with every
 /// field after `reserved` zero.
+///
+/// Set both `max_working_bytes` and `max_output_bytes` for an image or
+/// parameters that come from someone who is not trusted. Neither bounds the
+/// other: a small image of many tiles or components needs working storage that
+/// its codestream does not show.
 pub struct EmuellaJ2kEncodeControlV0 {
     pub struct_size: usize,
     pub abi_version: u32,
@@ -635,16 +692,22 @@ fn check_extent(
 }
 
 /// An input structure that starts with an [`AbiHeader`].
-trait Versioned: Copy {
+pub(crate) trait Versioned: Copy {
     const NAME: &'static str;
+    /// The structure as it was first declared: itself, or one that ends sooner.
+    type First: Copy + Into<Self>;
     /// Check the fields that must be zero.
     fn reserved_are_zero(&self) -> bool;
 }
 
-macro_rules! versioned {
+macro_rules! input_structure {
     ($type:ty, $name:literal, |$value:ident| $reserved:expr) => {
+        input_structure!($type, $type, $name, |$value| $reserved);
+    };
+    ($type:ty, $first:ty, $name:literal, |$value:ident| $reserved:expr) => {
         impl Versioned for $type {
             const NAME: &'static str = $name;
+            type First = $first;
             fn reserved_are_zero(&self) -> bool {
                 let $value = self;
                 $value.reserved == 0 && $reserved
@@ -653,47 +716,152 @@ macro_rules! versioned {
     };
 }
 
-versioned!(EmuellaJ2kEncodeCodingV0, "coding", |_value| true);
-versioned!(EmuellaJ2kEncodeComponentV0, "component", |value| {
+pub(crate) use input_structure;
+
+/// Declare a private structure of the fields that a grown one first had, and
+/// what the fields that were added are without them.
+macro_rules! first_version {
+    (
+        $first:ident of $whole:ident { $($field:ident: $type:ty,)* }
+        then $next:ident: $next_value:expr, $($added:ident: $value:expr,)*
+    ) => {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        pub(crate) struct $first {
+            $($field: $type,)*
+        }
+
+        impl From<$first> for $whole {
+            fn from(first: $first) -> Self {
+                Self {
+                    $($field: first.$field,)*
+                    $next: $next_value,
+                    $($added: $value,)*
+                }
+            }
+        }
+
+        const _: () = {
+            $(assert!(offset_of!($first, $field) == offset_of!($whole, $field));)*
+            assert!(size_of::<$first>() == offset_of!($whole, $next));
+            assert!(align_of::<$first>() == align_of::<$whole>());
+        };
+    };
+}
+
+first_version! {
+    EncodeComponentFirst of EmuellaJ2kEncodeComponentV0 {
+        struct_size: usize,
+        abi_version: u32,
+        reserved: u32,
+        samples: *const u8,
+        sample_bytes: usize,
+        stride_bytes: usize,
+        step_bytes: usize,
+        coding: *const EmuellaJ2kEncodeCodingV0,
+        steps: *const EmuellaJ2kEncodeStepV0,
+        step_count: u32,
+        bits_per_sample: u8,
+        is_signed: u8,
+        big_endian: u8,
+        horizontal_separation: u8,
+        vertical_separation: u8,
+        quantization: u8,
+        has_guard_bits: u8,
+        guard_bits: u8,
+        reserved_word: u32,
+    }
+    then region_mask: ptr::null(),
+    region_mask_bytes: 0,
+    region_mask_stride_bytes: 0,
+    region_x: 0,
+    region_y: 0,
+    region_width: 0,
+    region_height: 0,
+    region: EMUELLA_J2K_REGION_NONE,
+    region_reserved_bytes: [0; 7],
+}
+
+first_version! {
+    EncodeOptionsFirst of EmuellaJ2kEncodeOptionsV0 {
+        struct_size: usize,
+        abi_version: u32,
+        reserved: u32,
+        coding: *const EmuellaJ2kEncodeCodingV0,
+        tile_width: u32,
+        tile_height: u32,
+        tile_x_origin: u32,
+        tile_y_origin: u32,
+        progression: u8,
+        component_transform: u8,
+        tile_parts: u8,
+        reserved_bytes: [u8; 5],
+    }
+    then frame_rate_frames: 0,
+    frame_rate_seconds: 0,
+    profile: EMUELLA_J2K_PROFILE_UNRESTRICTED,
+    profile_reserved_bytes: [0; 7],
+}
+
+input_structure!(EmuellaJ2kEncodeCodingV0, "coding", |_value| true);
+input_structure!(
+    EmuellaJ2kEncodeComponentV0,
+    EncodeComponentFirst,
+    "component",
+    |value| value.reserved_word == 0 && value.region_reserved_bytes == [0; 7]
+);
+input_structure!(EmuellaJ2kEncodeImageV0, "image", |value| {
     value.reserved_word == 0
 });
-versioned!(EmuellaJ2kEncodeImageV0, "image", |value| {
-    value.reserved_word == 0
-});
-versioned!(EmuellaJ2kEncodeOptionsV0, "options", |value| {
-    value.reserved_bytes == [0; 5]
-});
-versioned!(EmuellaJ2kEncodeMarkersV0, "markers", |value| {
+input_structure!(
+    EmuellaJ2kEncodeOptionsV0,
+    EncodeOptionsFirst,
+    "options",
+    |value| value.reserved_bytes == [0; 5] && value.profile_reserved_bytes == [0; 7]
+);
+input_structure!(EmuellaJ2kEncodeMarkersV0, "markers", |value| {
     value.reserved_bytes == [0; 2]
 });
-versioned!(EmuellaJ2kEncodeControlV0, "control", |value| {
+input_structure!(EmuellaJ2kEncodeControlV0, "control", |value| {
     value.reserved_word == 0
 });
-versioned!(EmuellaJ2kFileImageHeaderV0, "header", |value| {
+input_structure!(EmuellaJ2kFileImageHeaderV0, "header", |value| {
     value.reserved_word == 0
 });
-versioned!(EmuellaJ2kFilePaletteV0, "palette", |value| {
+input_structure!(EmuellaJ2kFilePaletteV0, "palette", |value| {
     value.reserved_word == 0
 });
-versioned!(EmuellaJ2kFileOptionsV0, "file", |value| {
+input_structure!(EmuellaJ2kFileOptionsV0, "file", |value| {
     value.reserved_word == 0
 });
-versioned!(EmuellaJ2kWriterV0, "writer", |_value| true);
+input_structure!(EmuellaJ2kWriterV0, "writer", |_value| true);
 
 /// # Safety
 /// For a non-null aligned pointer, the caller supplies a readable, initialised
-/// size/version prefix and, when it advertises the full size, the whole structure.
+/// size/version prefix and as much of the structure as it states.
 unsafe fn versioned<T: Versioned>(pointer: *const T) -> Result<T, AbiFailure> {
     // SAFETY: The caller supplies initialised input storage for the prefix.
     let header = unsafe { checked_read(pointer.cast::<AbiHeader>(), T::NAME) }?;
-    validate_header(header.struct_size, header.abi_version, size_of::<T>()).map_err(|failure| {
+    let first_size = size_of::<T::First>();
+    // A size between two versions is of a structure that no header declared.
+    let minimum = if header.struct_size == first_size {
+        first_size
+    } else {
+        size_of::<T>()
+    };
+    validate_header(header.struct_size, header.abi_version, minimum).map_err(|failure| {
         AbiFailure {
             message: format!("{}: {}", T::NAME, failure.message),
             ..failure
         }
     })?;
-    // SAFETY: The prefix advertises the whole structure, which the caller supplies.
-    let value = unsafe { checked_read(pointer, T::NAME) }?;
+    let value: T = if header.struct_size == first_size {
+        // SAFETY: The caller supplies the structure that the prefix states, the first one.
+        unsafe { checked_read(pointer.cast::<T::First>(), T::NAME) }?.into()
+    } else {
+        // SAFETY: The caller supplies the structure that the prefix states, the whole one.
+        unsafe { checked_read(pointer, T::NAME) }?
+    };
     require(value.reserved_are_zero(), || {
         format!("{} reserved fields must be zero", T::NAME)
     })?;
@@ -702,7 +870,7 @@ unsafe fn versioned<T: Versioned>(pointer: *const T) -> Result<T, AbiFailure> {
 
 /// # Safety
 /// As [`versioned`] for a non-null pointer.
-unsafe fn optional<T: Versioned>(pointer: *const T) -> Result<Option<T>, AbiFailure> {
+pub(crate) unsafe fn optional<T: Versioned>(pointer: *const T) -> Result<Option<T>, AbiFailure> {
     if pointer.is_null() {
         return Ok(None);
     }
@@ -710,7 +878,7 @@ unsafe fn optional<T: Versioned>(pointer: *const T) -> Result<Option<T>, AbiFail
     unsafe { versioned(pointer) }.map(Some)
 }
 
-fn require(condition: bool, message: impl FnOnce() -> String) -> Result<(), AbiFailure> {
+pub(crate) fn require(condition: bool, message: impl FnOnce() -> String) -> Result<(), AbiFailure> {
     if condition {
         Ok(())
     } else {
@@ -718,11 +886,11 @@ fn require(condition: bool, message: impl FnOnce() -> String) -> Result<(), AbiF
     }
 }
 
-fn unknown(name: &'static str) -> AbiFailure {
+pub(crate) fn unknown(name: &'static str) -> AbiFailure {
     AbiFailure::invalid(format!("{name} is not a known value"))
 }
 
-fn flag(value: u8, name: &'static str) -> Result<bool, AbiFailure> {
+pub(crate) fn flag(value: u8, name: &'static str) -> Result<bool, AbiFailure> {
     match value {
         0 => Ok(false),
         1 => Ok(true),
@@ -840,11 +1008,48 @@ unsafe fn read_coding(
 struct ComponentInput<'call> {
     raw: EmuellaJ2kEncodeComponentV0,
     samples: &'call [u8],
+    mask: &'call [u8],
     steps: Vec<GeneralEncodeStep>,
     coding: Option<GeneralEncodeCoding>,
 }
 
 impl ComponentInput<'_> {
+    fn region(&self) -> Result<Option<GeneralEncodeRegion<'_>>, AbiFailure> {
+        let raw = &self.raw;
+        let rectangle = [
+            raw.region_x,
+            raw.region_y,
+            raw.region_width,
+            raw.region_height,
+        ];
+        let no_mask = raw.region_mask.is_null()
+            && (raw.region_mask_bytes, raw.region_mask_stride_bytes) == (0, 0);
+        let (region, unused) = match raw.region {
+            EMUELLA_J2K_REGION_NONE => (None, no_mask && rectangle == [0; 4]),
+            EMUELLA_J2K_REGION_RECTANGLE => (
+                Some(GeneralEncodeRegion::Rectangle {
+                    x: raw.region_x,
+                    y: raw.region_y,
+                    width: raw.region_width,
+                    height: raw.region_height,
+                }),
+                no_mask,
+            ),
+            EMUELLA_J2K_REGION_MASK => (
+                Some(GeneralEncodeRegion::Mask {
+                    samples: self.mask,
+                    stride_bytes: raw.region_mask_stride_bytes,
+                }),
+                rectangle == [0; 4],
+            ),
+            _ => return Err(unknown("region")),
+        };
+        require(unused, || {
+            "region fields that its kind does not use must be zero".into()
+        })?;
+        Ok(region)
+    }
+
     fn component(&self) -> Result<GeneralEncodeComponent<'_>, AbiFailure> {
         let raw = &self.raw;
         let quantization = match raw.quantization {
@@ -892,6 +1097,9 @@ impl ComponentInput<'_> {
         if let Some(coding) = &self.coding {
             component = component.with_coding(coding);
         }
+        if let Some(region) = self.region()? {
+            component = component.with_region(region);
+        }
         Ok(component)
     }
 }
@@ -938,8 +1146,8 @@ fn step(raw: &EmuellaJ2kEncodeStepV0) -> Result<GeneralEncodeStep, AbiFailure> {
 }
 
 /// # Safety
-/// As [`versioned`], for the image, each component, and the steps, coding and
-/// (when `with_samples`) samples that a component names.
+/// As [`versioned`], for the image, each component, and the steps, coding, mask
+/// and (when `with_samples`) samples that a component names.
 unsafe fn read_image<'call>(
     call: &'call ForeignCall,
     pointer: *const EmuellaJ2kEncodeImageV0,
@@ -976,12 +1184,21 @@ unsafe fn read_image<'call>(
         } else {
             &[]
         };
+        // SAFETY: The caller supplies `region_mask_bytes` initialised bytes for the call.
+        let mask = unsafe {
+            call.slice(
+                component.region_mask,
+                component.region_mask_bytes,
+                "region_mask",
+            )
+        }?;
         // SAFETY: The caller supplies the steps that the component counts. A component has at
         // most three sub-bands at each of 32 levels and one more.
         let steps = unsafe { call.bounded(component.steps, component.step_count, 97, "steps") }?;
         components.push(ComponentInput {
             raw: component,
             samples,
+            mask,
             steps: steps.iter().map(step).collect::<Result<_, _>>()?,
             // SAFETY: The caller supplies the coding structure of a non-null pointer.
             coding: unsafe { read_coding(call, component.coding) }?,
@@ -1023,7 +1240,23 @@ unsafe fn read_options(
             EMUELLA_J2K_TILE_PARTS_BY_RESOLUTION => GeneralEncodeTileParts::ByResolution,
             EMUELLA_J2K_TILE_PARTS_BY_COMPONENT => GeneralEncodeTileParts::ByComponent,
             _ => return Err(unknown("tile_parts")),
-        }))
+        })
+        .with_profile(profile(&raw)?))
+}
+
+fn profile(raw: &EmuellaJ2kEncodeOptionsV0) -> Result<GeneralEncodeProfile, AbiFailure> {
+    let rate = GeneralEncodeFrameRate::new(raw.frame_rate_frames, raw.frame_rate_seconds);
+    Ok(match raw.profile {
+        EMUELLA_J2K_PROFILE_UNRESTRICTED => {
+            require(rate == GeneralEncodeFrameRate::new(0, 0), || {
+                "a frame rate without a cinema profile must be zero".into()
+            })?;
+            GeneralEncodeProfile::Unrestricted
+        }
+        EMUELLA_J2K_PROFILE_CINEMA_2K => GeneralEncodeProfile::Cinema2k(rate),
+        EMUELLA_J2K_PROFILE_CINEMA_4K => GeneralEncodeProfile::Cinema4k(rate),
+        _ => return Err(unknown("profile")),
+    })
 }
 
 /// The values of the quality layers, of the type that each kind has.
@@ -1207,9 +1440,9 @@ unsafe fn read_markers<'call>(
 
 /// # Safety
 /// As [`versioned`] for a non-null pointer.
-unsafe fn read_control(
+unsafe fn read_control<'call>(
     pointer: *const EmuellaJ2kEncodeControlV0,
-) -> Result<GeneralEncodeControl<'static>, AbiFailure> {
+) -> Result<GeneralEncodeControl<'call>, AbiFailure> {
     let mut control = GeneralEncodeControl::default();
     // SAFETY: The caller supplies the control structure of a non-null pointer.
     let Some(raw) = unsafe { optional(pointer) }? else {
@@ -1597,15 +1830,20 @@ pub unsafe extern "C" fn emuella_j2k_encode_requirements(
 /// `emuella_j2k_encoded_copy`, or `emuella_j2k_encoded_write`. Failure clears
 /// `output` to null and publishes nothing.
 ///
+/// Set both ceilings of `control` where the image or its parameters come from
+/// someone who is not trusted; `EmuellaJ2kEncodeControlV0` says why.
+///
 /// A description that cannot be encoded, a quality layer's target included,
 /// fails with `INVALID_ARGUMENT`, a sample outside its declared precision with
 /// `INVALID_INPUT`, and an exceeded limit of `control` or bound of the encoder
-/// with `RESOURCE_LIMIT`.
+/// with `RESOURCE_LIMIT`. A stride, step or dimensions whose products overflow,
+/// and memory that the system does not give the encoder, are also
+/// `INVALID_INPUT`, with the cause in the diagnostic.
 ///
 /// # Safety
 /// Every non-null input structure must provide a readable, initialised
-/// size/version prefix and, when it advertises the supported full size, the
-/// complete initialised structure. An image's components must be
+/// size/version prefix and as much of the initialised structure as its
+/// `struct_size` states. An image's components must be
 /// `component_count` such structures, each `struct_size` bytes after the one
 /// before. Every pointer with a non-zero count must name that many readable,
 /// initialised, consecutive values, padding in and between rows of samples
@@ -1625,6 +1863,45 @@ pub unsafe extern "C" fn emuella_j2k_encode(
     output: *mut *mut EmuellaJ2kEncoded,
     error_output: *mut *mut EmuellaJ2kError,
 ) -> EmuellaJ2kStatus {
+    // SAFETY: The export's obligations are those of the companion, and a null
+    // cancellation handle has none.
+    unsafe {
+        emuella_j2k_encode_cancellable(
+            image,
+            options,
+            markers,
+            control,
+            file,
+            ptr::null(),
+            output,
+            error_output,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+/// Encode as `emuella_j2k_encode` does, until `cancel` is requested.
+///
+/// A request that is seen returns `EMUELLA_J2K_STATUS_CANCELLED` and clears
+/// `output` to null. It is looked for before each code-block, each level of a
+/// wavelet transform and each tile. A null `cancel` is an encode that cannot be
+/// stopped.
+///
+/// # Safety
+/// The obligations of `emuella_j2k_encode` apply. `cancel` must be null or an
+/// exact live cancellation handle from this library, not destroyed during the
+/// call.
+#[allow(clippy::too_many_arguments, reason = "the C signature")]
+pub unsafe extern "C" fn emuella_j2k_encode_cancellable(
+    image: *const EmuellaJ2kEncodeImageV0,
+    options: *const EmuellaJ2kEncodeOptionsV0,
+    markers: *const EmuellaJ2kEncodeMarkersV0,
+    control: *const EmuellaJ2kEncodeControlV0,
+    file: *const EmuellaJ2kFileOptionsV0,
+    cancel: *const EmuellaJ2kCancel,
+    output: *mut *mut EmuellaJ2kEncoded,
+    error_output: *mut *mut EmuellaJ2kError,
+) -> EmuellaJ2kStatus {
     let operation = || {
         let call = ForeignCall;
         // SAFETY: The export supplies exclusive, disjoint output storage.
@@ -1636,7 +1913,11 @@ pub unsafe extern "C" fn emuella_j2k_encode(
         // SAFETY: The export supplies the markers and what they name.
         let markers = unsafe { read_markers(&call, markers) }?;
         // SAFETY: The export supplies the control structure.
-        let control = unsafe { read_control(control) }?;
+        let mut control = unsafe { read_control(control) }?;
+        // SAFETY: The export keeps a non-null cancellation handle live for this call.
+        if let Some(stop) = unsafe { stop_flag(cancel) }? {
+            control = control.with_stop(stop);
+        }
         // SAFETY: The export supplies the file description and what it names.
         let file = unsafe { read_file(&call, file) }?;
         #[cfg(test)]
@@ -1783,7 +2064,8 @@ pub unsafe extern "C" fn emuella_j2k_encoded_copy(
 /// context valid for its callback throughout the call. The callback must use
 /// the platform C calling convention, return normally without unwinding, read
 /// no more than `length` bytes, neither write to them nor retain the pointer,
-/// and not call this library with, or destroy, the same handle. A non-null
+/// and not destroy the handle. It may otherwise call this library, with the
+/// same handle too. A non-null
 /// `error_output` must provide writable, disjoint storage for one error pointer.
 pub unsafe extern "C" fn emuella_j2k_encoded_write(
     encoded: *const EmuellaJ2kEncoded,

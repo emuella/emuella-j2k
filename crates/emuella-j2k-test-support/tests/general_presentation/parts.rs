@@ -164,11 +164,38 @@ fn at_lower_quality(input: &[u8], discard_levels: u8, layers: Option<u16>) -> Op
     Some(file)
 }
 
+/// What the image of `request` is with a stop signal that stays unset, and,
+/// for a file, through a source that is read as the request needs it.
+fn other_readings(input: &[u8], request: &PartialDecodeOptions) -> Vec<Result<Image>> {
+    let unset = std::sync::atomic::AtomicBool::new(false);
+    let mut readings = vec![decode_rendered_partial_with_stop(input, request, &unset)];
+    if codestream_start(input) != 0 {
+        let source = SourceFileDecoder::open(SliceSource::new(input));
+        readings.push(source.and_then(|source| {
+            let image = source.decode_rendered_partial(request)?;
+            assert_eq!(source.rendered_partial_info(request)?, image.info);
+            Ok(image)
+        }));
+    }
+    readings
+}
+
 /// `request` gives `expected`, its description, and its samples in
 /// caller-owned storage, or fails as `expected` does before it writes there.
+/// Each other reading of the input gives the same.
 #[track_caller]
 fn gives(input: &[u8], request: &PartialDecodeOptions, expected: &Result<Image>) {
     let part = decode_rendered_partial(input, request);
+    for other in other_readings(input, request) {
+        match (&other, &part) {
+            (Err(other), Err(error)) => assert_eq!(
+                std::mem::discriminant(other),
+                std::mem::discriminant(error),
+                "{request:?}: {other:?}, {error:?}"
+            ),
+            _ => assert_eq!(other, part, "{request:?}"),
+        }
+    }
     let expected = match (&part, expected) {
         (Ok(part), Ok(expected)) => {
             assert_eq!(part, expected, "{request:?}");
@@ -425,6 +452,10 @@ fn a_tile_is_its_part_of_the_rendered_image() {
 fn refuses(input: &[u8], request: &PartialDecodeOptions, error: fn(&J2kError) -> bool) {
     let owned = decode_rendered_partial(input, request).unwrap_err();
     assert!(error(&owned), "{request:?}: {owned:?}");
+    for other in other_readings(input, request) {
+        let other = other.unwrap_err();
+        assert!(error(&other), "{request:?}: {other:?}");
+    }
     let info = ImageInfo::new(
         W,
         H,

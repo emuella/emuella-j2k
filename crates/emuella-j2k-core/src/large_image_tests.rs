@@ -1022,8 +1022,7 @@ fn rendered_lines(name: &str, input: &[u8], offsets: &[(&str, u32)]) -> Vec<Stri
     lines
 }
 
-/// A one-tile 8-bit 4:2:0 sYCC image without declared precincts, as the
-/// bounded rendered partial of revision `a143253` took.
+/// A one-tile 8-bit 4:2:0 sYCC image without declared precincts.
 fn sycc(size: u32, sample: impl Fn(u32, u32) -> i64) -> Vec<u8> {
     let mut spec = SyntheticSpec::new(size, size);
     spec.decomposition_levels = 1;
