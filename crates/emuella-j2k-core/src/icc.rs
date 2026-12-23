@@ -168,10 +168,13 @@ pub fn apply_icc_profile(image: &Image, profile: &[u8], intent: RenderingIntent)
 /// [`apply_icc_profile`] does, with the black-point compensation of ISO
 /// 18619:2015.
 ///
-/// The darkest colour that the profile can give then becomes black, white does
-/// not move, and the colours between are scaled in CIE XYZ before the conversion
-/// to sRGB. Any profile that [`apply_icc_profile`] uses may be given, also one
-/// that Part 1 admits. To render a file so, set
+/// The luminance of the darkest colour that the profile can give then becomes 0,
+/// white does not move, and the colours between are scaled in CIE XYZ before the
+/// conversion to sRGB. A darkest colour lighter than L\* 50 counts as one of L\*
+/// 50, so it stays above black, and one with a tint can keep a trace of it.
+///
+/// Any profile that [`apply_icc_profile`] uses may be given, also one that Part 1
+/// admits. To render a file so, set
 /// [`DecodeOptions::icc_black_point_compensation`].
 ///
 /// # Errors

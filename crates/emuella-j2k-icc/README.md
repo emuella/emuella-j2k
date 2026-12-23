@@ -336,7 +336,8 @@ which [Version 2](#version-2) changes in places:
 `Error::MissingTag` names a tag the transform or model needs: `A2B0` where the
 class offers nothing else, a curve or matrix column, `wtpt` for the
 ICC-absolute intent, or `B2A0` for black-point compensation of a CMYK profile
-that has another transform from the PCS. `Error::OutOfMemory` means curves that could not be stored.
+that has another transform from the PCS. `Error::OutOfMemory` means curves that
+could not be stored.
 
 Some rules do not affect these results and are not enforced: the presence of
 required tags that a transform does not read, such as the description and
@@ -362,9 +363,10 @@ bytes as a curve, as a lookup table, as a profile, and as the tag table and
 elements that follow a valid header of version 2 or 4. It also builds lookup
 tables of each type with a valid layout and the bytes as their contents, alone
 and in a profile of each version and PCS. It converts under every intent, with
-and without black-point compensation, to every output. It checks that every result is finite, and that curves, lookup
-tables and sRGB stay within 0 to 1. With `cargo-fuzz` and a nightly toolchain,
-run it from `crates/emuella-j2k-codestream`:
+and without black-point compensation, to every output. It checks that every
+result is finite, and that curves, lookup tables and sRGB stay within 0 to 1.
+With `cargo-fuzz` and a nightly toolchain, run it from
+`crates/emuella-j2k-codestream`:
 
 ```sh
 cargo +nightly fuzz run icc_profile

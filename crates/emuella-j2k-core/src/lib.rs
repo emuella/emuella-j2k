@@ -7041,8 +7041,10 @@ pub struct DecodeOptions {
     /// Apply the black-point compensation of ISO 18619:2015 to the profiles
     /// that [`any_icc_profile`](Self::any_icc_profile) renders.
     ///
-    /// The darkest colour that the profile can give then becomes black, and
-    /// white does not move. `false` is the default. With `true`, a file is
+    /// The luminance of the darkest colour that the profile can give then
+    /// becomes 0, and white does not move. A darkest colour lighter than L\* 50
+    /// counts as one of L\* 50, so it stays above black, and one with a tint
+    /// can keep a trace of it. `false` is the default. With `true`, a file is
     /// [`J2kError::Unsupported`] under the ICC-absolute colorimetric intent and
     /// when its profile is outside what
     /// [`apply_icc_profile_with_black_point_compensation`] takes.

@@ -348,9 +348,9 @@ its tests compare it with values worked from the profile's own transform.
 A profile's darkest colour is seldom the black of sRGB: ink on paper reflects
 some light. By default the conversion keeps that colour, so the darkest parts of
 the image are dark grey. `DecodeOptions::icc_black_point_compensation` applies
-the black-point compensation of ISO 18619:2015 instead. The profile's darkest
-colour becomes black, white does not move, and every colour between is scaled in
-CIE XYZ. The option is off by default, and
+the black-point compensation of ISO 18619:2015 instead. The luminance of the
+profile's darkest colour becomes 0, white does not move, and every colour between
+is scaled in CIE XYZ. The option is off by default, and
 `apply_icc_profile_with_black_point_compensation` does the same for decoded
 components.
 
@@ -363,6 +363,9 @@ components.
   image, so images with one profile are adjusted alike. The
   [package](../crates/emuella-j2k-icc/README.md#black-point-compensation) states
   the method.
+- **When it is not quite black.** A darkest colour lighter than L\* 50 counts as
+  one of L\* 50, so it gets darker but not black. Only luminance is matched, so a
+  darkest colour with a tint can keep a trace of it.
 - **Refusals.** The ICC-absolute colorimetric intent, and profiles of data other
   than grey, RGB, CMYK and L\*a\*b\*, are outside ISO 18619:2015. They are
   `Unsupported` (`ColorModel`) with the option, not rendered without

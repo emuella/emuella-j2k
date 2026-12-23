@@ -48,7 +48,7 @@ tables below has a chainable `with_<field>` setter on its options type; see
 | `allow_best_effort_backend_decode` | Default `false`. Legacy compatibility attempt for selected native Part 1 inputs classified unsupported; it may still fail. It enables no external codec and does not admit JPH, raw HTJ2K or unknown formats. |
 | `limits` | `DecodeLimits` budgets; see [caller decode limits](#caller-decode-limits). `decode_shape` and caller-output execution apply them too. |
 | `any_icc_profile` | Default `None`. `Some(IccRenderingIntent)` also renders JP2 and JPH files whose ICC profile Part 1 does not admit, as sRGB, under that rendering intent. No effect in component mode; see [any ICC profile](jp2-presentation.md#any-icc-profile). |
-| `icc_black_point_compensation` | Default `false`. `true` also maps the darkest colour of a profile that `any_icc_profile` renders to black. No effect without that option, in component mode or on a profile that Part 1 admits; see [black-point compensation](jp2-presentation.md#black-point-compensation). |
+| `icc_black_point_compensation` | Default `false`. `true` also maps the luminance of the darkest colour of a profile that `any_icc_profile` renders to 0, or part of the way when that colour is lighter than L\* 50. No effect without that option, in component mode or on a profile that Part 1 admits; see [black-point compensation](jp2-presentation.md#black-point-compensation). |
 
 `InspectOptions` has two independent booleans, both defaulting to `true`, and
 a `limits` pre-flight budget described under

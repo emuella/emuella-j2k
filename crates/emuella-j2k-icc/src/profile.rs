@@ -170,8 +170,9 @@ impl<'a> Profile<'a> {
     /// The profile's darkest colour, by the method of ISO 18619:2015 4.2.3,
     /// then has a luminance of 0, which is the black of each output of this
     /// package. The PCS white point does not move, and every colour between
-    /// moves in proportion in XYZ. The package README states the method, its
-    /// limits and the choices that the text leaves open.
+    /// moves in proportion in XYZ. A darkest colour lighter than L\* 50 counts as
+    /// one of L\* 50, so its luminance stays above 0. The package README
+    /// states the method, its limits and the choices that the text leaves open.
     ///
     /// The black point of CMYK data comes from the profile's transform from the
     /// PCS to CMYK for the perceptual intent, `B2A0`, when the profile has any
