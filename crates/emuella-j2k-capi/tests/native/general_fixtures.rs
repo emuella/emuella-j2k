@@ -364,3 +364,35 @@ pub fn kernel_fixture() -> GeneralFixture {
         bytes: encode(&spec, &components),
     }
 }
+
+/// A Part 2 codestream with a bypass from the second bit-plane and steps for
+/// single precincts, in the main header and in that of the fifth tile. It
+/// serves the cases that [`component_transform_fixture`] does.
+#[allow(dead_code)]
+pub fn precinct_fixture() -> GeneralFixture {
+    use emuella_j2k_codestream::general_part1_fixture::{
+        SyntheticPrecinctQuantiser, SyntheticSpec, encode, synthetic_component,
+    };
+    let mut spec = SyntheticSpec::new(37, 29);
+    spec.tile_size = Some((16, 12));
+    spec.layers = 2;
+    spec.irreversible = true;
+    spec.precincts = Some(vec![(2, 2), (2, 2), (3, 3)]);
+    spec.code_block_style = 1;
+    spec.bypass_start = Some(1);
+    let main = SyntheticPrecinctQuantiser::new(2, 1);
+    let mut tile = main.clone();
+    tile.tile = Some(4);
+    tile.component = Some(1);
+    tile.finer_steps = 2;
+    spec.precinct_quantisers = vec![main, tile];
+    let components = [(8, false), (12, true), (9, true)]
+        .into_iter()
+        .zip(101..)
+        .map(|((bits, signed), seed)| synthetic_component(bits, signed, 37, 29, seed))
+        .collect::<Vec<_>>();
+    GeneralFixture {
+        name: "precinct",
+        bytes: encode(&spec, &components),
+    }
+}

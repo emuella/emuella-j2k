@@ -200,7 +200,10 @@ fn coding_style(style: &Part2CodingStyle) -> String {
         add("code-block anchor away from the origin".into());
     }
     if let Some(delay) = style.bypass_delay {
-        add(format!("bypass start delayed by {delay} bit-planes"));
+        add(format!(
+            "bypass from bit-plane {}",
+            super::block_coder::bitplane(delay)
+        ));
     }
     text
 }

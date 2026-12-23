@@ -193,7 +193,9 @@ pub struct Part2CodingStyle {
     pub single_sample_overlap: Option<u16>,
     /// Packed precinct exponents, from the lowest resolution level.
     pub precincts: Vec<u8>,
-    /// SXcod: how many bit-planes later the arithmetic coding bypass starts.
+    /// The low bits of SXcod, which move the start of the arithmetic coding
+    /// bypass: 0 leaves it at the fifth significant bit-plane, and 1, 2 and 3
+    /// put it at the second, third and fourth.
     pub bypass_delay: Option<u8>,
 }
 
@@ -1385,11 +1387,23 @@ pub(super) struct LengthRun {
     /// Descriptors of the members still to come, when the first one is an
     /// index.
     described: Option<VecDeque<u16>>,
+    /// The bytes that the first one, when it is an index, gives for all the
+    /// others.
+    total: u32,
+    /// The bytes of the others so far, with their markers.
+    bytes: usize,
 }
 
 impl LengthRun {
     pub(super) fn complete(&self) -> bool {
         self.described.as_ref().is_none_or(VecDeque::is_empty)
+    }
+
+    /// Whether the index, if there is one, gives the size of the others. A
+    /// marker segment is its marker and all that follows it (ISO/IEC 15444-1
+    /// A.1), so the size counts the marker, Lrlt and Srlt of each.
+    pub(super) fn total_agrees(&self) -> bool {
+        self.described.is_none() || usize::try_from(self.total) == Ok(self.bytes)
     }
 }
 
@@ -1421,6 +1435,8 @@ pub(super) fn precinct_lengths(
         *run = Some(LengthRun {
             next,
             described: Some(descriptors.iter().copied().collect()),
+            total: kind,
+            bytes: 0,
         });
         return Ok(Part2PrecinctLengths::Index {
             total_bytes: kind,
@@ -1435,7 +1451,10 @@ pub(super) fn precinct_lengths(
     let run = run.get_or_insert(LengthRun {
         next,
         described: None,
+        total: 0,
+        bytes: 0,
     });
+    run.bytes = run.bytes.saturating_add(next - fields.offset);
     run.next = next;
     if let Some(described) = &mut run.described {
         fields.require(

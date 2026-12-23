@@ -495,8 +495,12 @@ fn decode(raw: &[u8], ht: bool, discard: u8) -> Observation {
         } else {
             entropy += segment.len();
             passes += usize::from(c.coding_passes);
-            let spec = code_block_decode_spec(parsed.uniform_effective_coding_style().unwrap(), &c)
-                .unwrap();
+            let spec = code_block_decode_spec(
+                parsed.uniform_effective_coding_style().unwrap(),
+                &c,
+                PART1_BYPASS_BITPLANE,
+            )
+            .unwrap();
             tier1::decode_irreversible_code_block_with_scratch(
                 segment,
                 spec,
