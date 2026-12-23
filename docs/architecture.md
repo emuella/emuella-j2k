@@ -62,8 +62,11 @@ through a separate general decoder handle over the facade's `SourceDecoder`,
 whole-image and partial decode of the Part 1 and HTJ2K codestreams that the
 general Part 1 path admits. A container decoder handle reads a JP2 or JPH file
 into memory within a size ceiling and calls the facade's in-memory inspection,
-component-mode and rendered decode operations on it. The facade owns
-source parsing, admission, metadata and source-error provenance; the adapter
+component-mode and rendered decode operations on it. For
+[encoding](c-abi-safety-contract.md#encoding) it borrows the caller's planes and
+descriptions for the length of a call, gives them to the general encoder or the
+file writer, and keeps the bytes for the caller to copy or have written. The
+facade owns source parsing, admission, metadata and source-error provenance; the adapter
 owns only C representation, handle lifetimes, panic containment and failure
 translation.
 
