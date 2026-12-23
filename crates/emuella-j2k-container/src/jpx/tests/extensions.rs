@@ -76,11 +76,11 @@ fn headers_repeat_in_the_order_of_their_numbers() {
     let places = file.extensions.iter();
     let places = places.map(|one| (one.repetitions, one.first_codestream, one.first_layer));
     assert_eq!(places.collect::<Vec<_>>(), [(2, 1, 1), (3, 5, 3)]);
-    let widths = (0..9).map(|index| file.image_header(index).map(|one| one.width));
+    let mut widths = (0..9).map(|index| file.image_header(index).map(|one| one.width));
     let expected = [1, 5, 6, 5, 6, 7, 7, 7].map(Some);
     assert_eq!(widths.clone().take(8).collect::<Vec<_>>(), expected);
-    assert_eq!(widths.last(), Some(None));
-    let spaces = (0..7).map(|index| {
+    assert_eq!(widths.next_back(), Some(None));
+    let mut spaces = (0..7).map(|index| {
         let one = file.color_specifications(index).first()?;
         Some(matches!(
             one.method,
@@ -89,7 +89,7 @@ fn headers_repeat_in_the_order_of_their_numbers() {
     });
     let expected = [false, true, true, false, false, false].map(Some);
     assert_eq!(spaces.clone().take(6).collect::<Vec<_>>(), expected);
-    assert_eq!(spaces.last(), Some(None));
+    assert_eq!(spaces.next_back(), Some(None));
     // Without registration, layer n is codestream n.
     assert_eq!(file.layer_codestreams(5), [5]);
     assert_eq!(file.layer_codestreams(6), [0; 0]);
