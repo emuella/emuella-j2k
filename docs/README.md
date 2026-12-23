@@ -36,6 +36,8 @@ requests remain bounded while the project prepares its first release.
   same for the full and approximate reconstruction of trellis coded indices.
 - [Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md) does the
   same for the splits that DFS and ADS marker segments describe.
+- [Part 2 symmetric kernels](part2-symmetric-kernels.md) does the same for the
+  wavelet kernels that ATK marker segments describe.
 - [General encoding](general-encode.md) records the design, public API, limits
   and staging of the construct-based encoder.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)

@@ -10,7 +10,7 @@
 //! short runs of samples, because each output sample depends only on the
 //! samples at its own position.
 //!
-//! A wavelet kernel that ATK defines is refused by name where a tile uses it.
+//! A wavelet-based transform may use a wavelet kernel that ATK defines.
 //! The readings chosen where Annex J misprints an equation or is silent are
 //! recorded in `docs/part2-component-transforms.md`.
 
@@ -21,8 +21,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::segments::{
-    CBD, MCC, MCO, MCT, Part2ArrayKind, Part2ComponentTransform, Part2Elements, Part2McCollection,
-    Part2McOperator, Part2SegmentContent, Part2WaveletReference,
+    CBD, MCC, MCO, MCT, Part2ArrayKind, Part2ComponentTransform, Part2Elements, Part2Kernel,
+    Part2McCollection, Part2McOperator, Part2SegmentContent, Part2WaveletReference,
 };
 use super::{Part2Header, Part2Signalling};
 use crate::general_part1::round_ties_even_f64_to_i64;
@@ -35,10 +35,11 @@ mod lifting;
 mod selection;
 mod wavelet;
 
+use super::kernel::Kernel;
 use lifting::{DEPENDENCY_COUNT, Layout, Lifting, dependency_elements, dependency_row};
 use selection::{CollectionSelection, Masks, Steps, on};
 pub(crate) use selection::{Selection, Selections};
-use wavelet::Wavelet;
+use wavelet::{Filter, Wavelet};
 
 /// The bytes that the plans of a codestream may take together. MCO can name a
 /// collection up to 255 times and every tile can override it, so the plans may
@@ -198,6 +199,9 @@ fn malformed(offset: usize, marker: Marker, message: &'static str) -> Codestream
 struct Definitions<'a> {
     arrays: BTreeMap<(u8, u8), (usize, &'a Part2Elements)>,
     collections: BTreeMap<u8, (usize, &'a [Part2McCollection])>,
+    /// Whether a wavelet-based transform names a kernel that ATK defines.
+    names_kernel: bool,
+    kernels: BTreeMap<u8, (usize, &'a Part2Kernel)>,
     order: Option<(usize, &'a [u8])>,
     coding: Option<(usize, Part2ComponentTransform)>,
 }
@@ -216,7 +220,21 @@ impl<'a> Definitions<'a> {
                         .arrays
                         .insert((*kind as u8, *index), (segment.offset, elements));
                 }
+                Part2SegmentContent::Kernel(kernel) => {
+                    definitions
+                        .kernels
+                        .insert(kernel.index, (segment.offset, kernel));
+                }
                 Part2SegmentContent::ComponentCollections { index, collections } => {
+                    definitions.names_kernel |= collections.iter().any(|collection| {
+                        matches!(
+                            collection.operator,
+                            Part2McOperator::Wavelet {
+                                wavelet: Part2WaveletReference::Kernel(_),
+                                ..
+                            }
+                        )
+                    });
                     definitions
                         .collections
                         .insert(*index, (segment.offset, collections));
@@ -270,6 +288,16 @@ struct Arrays {
     /// The masks of an array for each count of columns that it is read with.
     masks: BTreeMap<(usize, usize), Arc<Masks>>,
     liftings: BTreeMap<usize, Arc<Lifting>>,
+    filters: BTreeMap<FilterSource, Arc<Filter>>,
+}
+
+/// What defines the filter of a wavelet-based transform.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FilterSource {
+    Irreversible97,
+    Reversible53,
+    /// The ATK marker segment at this offset.
+    Segment(usize),
 }
 
 /// Resolves plans for the tiles of one codestream.
@@ -416,7 +444,9 @@ impl<'a> Resolver<'a> {
                 "transformation stages for a tile whose COD selects no Part 2 component transform are ambiguous",
             ));
         }
-        let overrides = own.as_ref().is_some_and(Definitions::transforms);
+        let overrides = own.as_ref().is_some_and(|own| {
+            own.transforms() || self.main.names_kernel && !own.kernels.is_empty()
+        });
         let shared = self.shared.get(&kinds);
         if !overrides && let Some(plan) = shared.and_then(|plans| plans.get(irreversible)) {
             return Ok(Some(*plan));
@@ -493,7 +523,6 @@ impl<'a> Resolver<'a> {
     }
 }
 
-const KERNEL_REFUSAL: &str = "a wavelet-based component transform with a wavelet kernel that ATK defines (ISO/IEC 15444-2 J.3.2) is not implemented";
 const KIND_REFUSAL: &str =
     "a transformation stage of a kind that the COD of its tile does not select is ambiguous";
 
@@ -644,7 +673,7 @@ impl<'a> Builder<'a, '_> {
                     real: match &operator {
                         Operator::Matrix { .. } | Operator::Dependency { .. } => true,
                         Operator::IntegerOffsets(_) | Operator::Lifting { .. } => false,
-                        Operator::Wavelet { wavelet, .. } => !wavelet.reversible,
+                        Operator::Wavelet { wavelet, .. } => !wavelet.reversible(),
                         Operator::Copy => collection
                             .inputs
                             .get(position)
@@ -786,13 +815,8 @@ impl<'a> Builder<'a, '_> {
         if !self.kinds.wavelet {
             return Err(refused(offset, MCC, KIND_REFUSAL));
         }
-        let reversible = match wavelet {
-            Part2WaveletReference::Irreversible97 => false,
-            Part2WaveletReference::Reversible53 => true,
-            Part2WaveletReference::Kernel(_) => {
-                return Err(refused(offset, MCC, KERNEL_REFUSAL));
-            }
-        };
+        let filter = self.filter(offset, wavelet)?;
+        let reversible = filter.reversible;
         if reversible && real {
             return Err(refused(offset, MCC, REVERSIBLE_REFUSAL));
         }
@@ -803,9 +827,42 @@ impl<'a> Builder<'a, '_> {
         };
         self.charge(1, collection.inputs.len(), size_of::<u16>())?;
         Ok(Operator::Wavelet {
-            wavelet: Wavelet::new(reversible, levels, origin, collection.inputs.len())?,
+            wavelet: Wavelet::new(filter, levels, origin, collection.inputs.len())?,
             offsets,
         })
+    }
+
+    /// The filter that a wavelet-based transform of the stage at `offset`
+    /// names.
+    fn filter(&mut self, offset: usize, wavelet: Part2WaveletReference) -> Result<Arc<Filter>> {
+        let (source, kernel) = match wavelet {
+            Part2WaveletReference::Irreversible97 => (FilterSource::Irreversible97, None),
+            Part2WaveletReference::Reversible53 => (FilterSource::Reversible53, None),
+            Part2WaveletReference::Kernel(index) => {
+                let (at, kernel) = self
+                    .in_force
+                    .get(|header| header.kernels.get(&index).copied())
+                    .ok_or(malformed(
+                        offset,
+                        MCC,
+                        "a component collection names a wavelet kernel that no ATK marker segment defines for the tile",
+                    ))?;
+                (FilterSource::Segment(at), Some((at, kernel)))
+            }
+        };
+        if let Some(filter) = self.arrays.filters.get(&source) {
+            return Ok(Arc::clone(filter));
+        }
+        let filter = Arc::new(match kernel {
+            Some((at, kernel)) => {
+                let kernel = Kernel::new(kernel, at)?;
+                self.charge(2, 2, kernel.retained_bytes())?;
+                Filter::new(&kernel)
+            }
+            None => Filter::part1(source == FilterSource::Reversible53),
+        });
+        self.arrays.filters.insert(source, Arc::clone(&filter));
+        Ok(filter)
     }
 
     /// The array that `index` names for a collection of the stage at
@@ -1019,7 +1076,7 @@ impl StorageShape {
             let gathered = match &collection.operator {
                 Operator::Matrix { .. } | Operator::Dependency { .. } => &mut shape.multiplied,
                 Operator::Lifting { .. } => &mut shape.lifted,
-                Operator::Wavelet { wavelet, .. } if wavelet.reversible => &mut shape.lifted,
+                Operator::Wavelet { wavelet, .. } if wavelet.reversible() => &mut shape.lifted,
                 Operator::Wavelet { .. } => &mut shape.multiplied,
                 Operator::Copy | Operator::IntegerOffsets(_) => continue,
             };
@@ -1433,7 +1490,7 @@ impl Collection {
                 };
                 let coefficients =
                     inputs.map(|(input, component)| (wavelet.position(input), component));
-                if wavelet.reversible {
+                if wavelet.reversible() {
                     scratch.gather_integers(coefficients, current, run)?;
                     wavelet.apply_integer(ranks, &mut scratch.integers, stride, run)?;
                 } else {
@@ -1442,7 +1499,7 @@ impl Collection {
                 }
                 for (position, output) in outputs {
                     let samples = position * stride..position * stride + run;
-                    if wavelet.reversible {
+                    if wavelet.reversible() {
                         let offset = match offsets {
                             Offsets::Integers(offsets) => offsets[position],
                             _ => 0,

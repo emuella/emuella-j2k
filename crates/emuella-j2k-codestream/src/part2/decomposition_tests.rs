@@ -30,12 +30,12 @@ fn packed(elements: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn dfs(index: u8, splits: &[u8]) -> (u16, Vec<u8>) {
+pub(crate) fn dfs(index: u8, splits: &[u8]) -> (u16, Vec<u8>) {
     let payload = [&[index, splits.len() as u8][..], &packed(splits)].concat();
     (DFS_CODE, payload)
 }
 
-fn ads(index: u8, depths: &[u8], splits: &[u8]) -> (u16, Vec<u8>) {
+pub(crate) fn ads(index: u8, depths: &[u8], splits: &[u8]) -> (u16, Vec<u8>) {
     let mut payload = vec![index, depths.len() as u8];
     payload.extend(packed(depths));
     payload.push(splits.len() as u8);
@@ -242,24 +242,25 @@ fn derived_steps_follow_the_depth_of_each_band() {
     let built = structure(&[1, 1], Some((&[2, 1], &[0, 0, 1]))).unwrap();
     assert_eq!(
         built.derived_exponents(10),
-        Some(vec![10, 10, 10, 10, 10, 10, 10, 10, 9, 9])
+        Ok(vec![10, 10, 10, 10, 10, 10, 10, 10, 9, 9])
     );
     let built = structure(&[1, 1], None).unwrap();
     assert_eq!(
         built.derived_exponents(10),
-        Some(vec![10, 10, 10, 10, 9, 9, 9])
+        Ok(vec![10, 10, 10, 10, 9, 9, 9])
     );
     // A level that splits one way, and a band split one way.
     assert_eq!(
         structure(&[2, 2], None).unwrap().derived_exponents(10),
-        None
+        Err("derived quantisation is not defined where a decomposition level splits one direction")
     );
     let built = structure(&[1], Some((&[2], &[0, 2, 0]))).unwrap();
-    assert_eq!(built.derived_exponents(10), None);
+    let message = built.derived_exponents(10).unwrap_err();
+    assert!(message.contains("an odd number of sub-levels split"));
 }
 
 /// An image of three components whose spec `change` completes.
-fn image(
+pub(crate) fn image(
     (width, height): (u32, u32),
     bits: u8,
     change: impl Fn(&mut SyntheticSpec),
@@ -307,12 +308,19 @@ fn cropped(plane: &[i64], width: usize, [x0, y0, x1, y1]: [usize; 4]) -> Vec<i64
 }
 
 #[track_caller]
-fn assert_decodes(spec: &SyntheticSpec, components: &[SyntheticComponent], context: &str) {
+pub(crate) fn assert_decodes(
+    spec: &SyntheticSpec,
+    components: &[SyntheticComponent],
+    context: &str,
+) {
     let input = encode(spec, components);
     assert_eq!(input[6] & 0x80, 0x80);
-    assert_eq!(input[7] & 0x20, 0x20);
+    assert_ne!(input[7], 0);
     let decoded = decode(&input);
-    let tolerance = i64::from(spec.irreversible);
+    let codings = spec.tile_overrides.iter().map(|tile| &tile.coding);
+    let codings = codings.chain(spec.component_coding.iter().map(|(_, coding)| coding));
+    let irreversible = codings.chain([spec]).any(|coding| coding.irreversible);
+    let tolerance = i64::from(irreversible);
     for (coded, decoded) in components.iter().zip(&decoded) {
         assert_eq!(coded.samples.len(), decoded.len());
         for (at, (sample, decoded)) in coded.samples.iter().zip(decoded).enumerate() {
@@ -608,6 +616,21 @@ fn derived_steps_decode_or_are_refused_by_name() {
     tile.cod = true;
     spec.tile_overrides = vec![tile];
     assert_decodes(&spec, &components, "derived steps");
+
+    // Beside a component with the decomposition of Part 1 the same.
+    let plain = SyntheticSpec {
+        decomposition: None,
+        decomposition_segments: Vec::new(),
+        decomposition_levels: 3,
+        tile_overrides: Vec::new(),
+        ..spec.clone()
+    };
+    let mut expounded = plain.clone();
+    expounded.quantisation = SyntheticQuantisation::Expounded;
+    let mut mixed = spec.clone();
+    mixed.tile_overrides = Vec::new();
+    mixed.component_coding = vec![(1, plain), (2, expounded)];
+    assert_decodes(&mixed, &components, "derived steps beside Part 1 levels");
 
     let (input, ..) = build(&[2, 3], vec![Across(vec![Coded]), Down(vec![Coded])]);
     let (_, message) = refused(&input);

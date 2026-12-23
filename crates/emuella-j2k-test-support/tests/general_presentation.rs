@@ -2868,6 +2868,7 @@ fn resolution_boxes_surface_as_stored() {
 #[test]
 fn files_with_part_2_codestreams_are_refused_by_name() {
     use emuella_j2k_codestream::general_part1_fixture::SyntheticBand::{Across, Coded};
+    use emuella_j2k_codestream::general_part1_fixture::{SyntheticKernel, SyntheticNumbers};
     use emuella_j2k_codestream::part2_fixture::{
         DFS, NonLinearity, Offsets, Segment, dco, nlt, with_dc_offsets, with_point_transforms,
         with_precinct_lengths,
@@ -2900,6 +2901,17 @@ fn files_with_part_2_codestreams_are_refused_by_name() {
         // One level that splits rows alone.
         spec.decomposition_segments = vec![(DFS, vec![1, 1, 0x80])];
         spec.decompose(0x81, vec![Across(vec![Coded])]);
+        let decomposed = encode(&spec, &rgb);
+        spec.decomposition = None;
+        // The coefficients stand for the samples of a lazy wavelet.
+        let lazy = SyntheticKernel {
+            index: 2,
+            starts_odd: false,
+            scale: None,
+            steps: Vec::new(),
+        };
+        spec.decomposition_segments = vec![lazy.segment(SyntheticNumbers::I8)];
+        spec.transform_with(&lazy);
         for (name, codestream) in [
             ("Annex K", with_point_transforms(&plain, &curves, &[])),
             (
@@ -2913,7 +2925,8 @@ fn files_with_part_2_codestreams_are_refused_by_name() {
             ),
             ("Annex C", adjusted),
             ("Annex D", trellis),
-            ("Annex F", encode(&spec, &rgb)),
+            ("Annex F", decomposed),
+            ("Annex G", encode(&spec, &rgb)),
             ("A.3.14", with_precinct_lengths(&plain, 1, true)),
         ] {
             // The codestream by itself decodes.

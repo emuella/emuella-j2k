@@ -21,12 +21,14 @@ Inspection also reads the headers of raw codestreams that use ISO/IEC 15444-2
 extensions and names each one ([Part 2 signalling](part2-signalling.md)). Only
 the multiple component transforms, the non-linear point transforms, variable DC
 offsets, variable scalar quantisation, trellis coded quantisation, arbitrary
-decomposition styles and precinct lengths are decoded, from raw codestreams; see
+decomposition styles, whole-sample symmetric kernels and precinct lengths are
+decoded, from raw codestreams; see
 [Part 2 component transforms](part2-component-transforms.md),
 [Part 2 point transforms](part2-point-transforms.md),
 [Part 2 offsets and deadzones](part2-offsets-and-deadzones.md),
-[Part 2 trellis coded quantisation](part2-trellis-quantisation.md) and
-[Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md).
+[Part 2 trellis coded quantisation](part2-trellis-quantisation.md),
+[Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md) and
+[Part 2 symmetric kernels](part2-symmetric-kernels.md).
 
 ## I want to decode pixels
 

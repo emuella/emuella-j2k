@@ -14,7 +14,7 @@ fn signalling(headers: &Headers) -> Part2Signalling {
 }
 
 /// The content of the last segment with marker `code` in `headers`.
-fn content(headers: &Headers, code: u16) -> Part2SegmentContent {
+pub(crate) fn content(headers: &Headers, code: u16) -> Part2SegmentContent {
     let signalling = signalling(headers);
     core::iter::once(&signalling.main)
         .chain(&signalling.tile_parts)
@@ -98,6 +98,7 @@ fn every_extension_is_parsed_and_refused_by_name() {
                 | Part2Extension::VariableScalarQuantisation
                 | Part2Extension::TrellisCodedQuantisation
                 | Part2Extension::ArbitraryDecomposition
+                | Part2Extension::WholeSampleSymmetricKernel
                 | Part2Extension::PrecinctLengths
         ) {
             assert_eq!(opened(), None);

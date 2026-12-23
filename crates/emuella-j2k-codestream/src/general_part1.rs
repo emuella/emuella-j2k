@@ -39,6 +39,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 mod component_stages;
+mod kernel_synthesis;
 mod offset_stage;
 mod one_direction;
 mod point_stage;
@@ -51,10 +52,12 @@ use crate::part2::component_transform::{
 };
 use crate::part2::dc_offset::DcOffsets;
 use crate::part2::decomposition::{Decomposition, Split, TileDecompositions};
+use crate::part2::kernel::{Kernel, Kernels, Real};
 use crate::part2::point_transform::PointTransforms;
 use crate::part2::quantiser::{Quantiser, Quantisers};
 use crate::part2::{
-    Part2Signalling, is_decoded_segment, is_decomposition_segment, precinct_length, trellis,
+    Part2Signalling, is_decoded_segment, is_decomposition_segment, is_kernel_segment,
+    precinct_length, trellis,
 };
 
 pub(crate) use reuse::SourceReuse;
@@ -1901,7 +1904,28 @@ pub(crate) fn tile_component_styles(
             }
         }
     }
+    if let Some(kernels) = &state.kernels {
+        for (component, style) in (0..component_count).zip(&mut styles) {
+            kernels.apply(tile_index, Some(component), style)?;
+        }
+    }
     Ok(styles)
+}
+
+/// The wavelet kernel of each component of `components` in one tile, or `None`
+/// for a Part 1 transform.
+fn tile_kernels(
+    kernels: Option<&Kernels>,
+    tile_index: u16,
+    components: &[u16],
+) -> Result<Vec<Option<Arc<Kernel>>>> {
+    components
+        .iter()
+        .map(|component| match kernels {
+            Some(kernels) => Ok(kernels.get(Some(tile_index), Some(*component))?.cloned()),
+            None => Ok(None),
+        })
+        .collect()
 }
 
 /// The effective quantisation declaration of every component in one tile,
@@ -2008,11 +2032,7 @@ fn derived_quantization(
     };
     let steps = decomposition
         .derived_exponents(base.exponent)
-        .ok_or_else(|| {
-            refusal(
-                "derived quantisation is not defined where a decomposition level splits one direction",
-            )
-        })?
+        .map_err(refusal)?
         .into_iter()
         .map(|exponent| transform::IrreversibleQuantizationStep::new(exponent, base.mantissa))
         .collect::<core::result::Result<Vec<_>, _>>()
@@ -2082,6 +2102,10 @@ fn reject_unadmitted_markers(
             marker if is_decomposition_segment(marker) && !tile_headers_readable => Some((
                 UnsupportedConstruct::Part2Capabilities,
                 "an arbitrary decomposition needs the codestream bytes for general Part 1 admission",
+            )),
+            marker if is_kernel_segment(marker) && !tile_headers_readable => Some((
+                UnsupportedConstruct::Part2Capabilities,
+                "a wavelet kernel that ATK defines needs the codestream bytes for general Part 1 admission",
             )),
             marker if part2_extensions && is_decoded_segment(marker) => None,
             Marker::Unknown(_) => Some((
@@ -3492,6 +3516,15 @@ fn decode_tile(
         },
         tile.rect.tile_index,
     );
+    let mut own_kernels = Vec::new();
+    if let Some((_, scope)) = &header {
+        own_kernels = tile_kernels(
+            scope.effective_headers()?.state.kernels.as_ref(),
+            tile.rect.tile_index,
+            &decode_set,
+        )?;
+    }
+    let kernels = kept.as_ref().map_or(&own_kernels, |plan| &plan.kernels);
     for (slot, index) in decode_set.iter().enumerate() {
         let style = *match (&kept, &header) {
             (Some(plan), _) => plan.styles.get(slot),
@@ -3545,8 +3578,10 @@ fn decode_tile(
             // their synthesis is checked against `i32`, and coefficients
             // left at zero must not raise an overflow a complete decode
             // would not. So does an arbitrary decomposition, whose bands these
-            // intervals do not describe.
+            // intervals do not describe, and a kernel that ATK defines, whose
+            // filters may read further.
             topology.decomposition.is_none()
+                && kernels[slot].is_none()
                 && !(style.transform == WaveletTransform::Reversible53
                     && component.bits_per_sample > MAX_NARROW_PRECISION),
         )?);
@@ -3589,6 +3624,7 @@ fn decode_tile(
             let plan = Arc::new(TilePlan {
                 component_transform: first_transform,
                 styles,
+                kernels: core::mem::take(&mut own_kernels),
                 shifts,
                 topologies,
                 contributions: parsed.contributions,
@@ -3605,6 +3641,7 @@ fn decode_tile(
         decode_set: &decode_set,
         topologies: &plan.topologies,
         styles,
+        kernels: &plan.kernels,
         shifts: &plan.shifts,
         windows: &windows,
         discard_levels: request.discard_levels,
@@ -3948,6 +3985,8 @@ struct ComponentGeometry<'a> {
     decode_set: &'a [u16],
     topologies: &'a [Part1PrecinctTopology],
     styles: &'a [CodingStyleMarker],
+    /// The wavelet kernels that ATK defines.
+    kernels: &'a [Option<Arc<Kernel>>],
     shifts: &'a [Option<u8>],
     windows: &'a [SlotWindow],
     /// Resolution levels discarded; every slot has at least this many
@@ -4565,6 +4604,11 @@ impl SlotWindow {
 }
 
 impl ComponentGeometry<'_> {
+    /// The wavelet kernel of `slot`, if ATK defines it.
+    fn kernel(&self, slot: usize) -> Option<&Kernel> {
+        self.kernels.get(slot)?.as_deref()
+    }
+
     /// The arbitrary decomposition of `slot`, if it has one.
     fn decomposition(&self, slot: usize) -> Option<&Decomposition> {
         self.topologies.get(slot)?.decomposition.as_deref()
@@ -5213,7 +5257,8 @@ impl ComponentGeometry<'_> {
     /// lower resolution's origin is the next one's halved with ceiling. Any
     /// other slot synthesises whole, as do slots that return every sample,
     /// none, or only the unsynthesised lowest resolution, and slots with an
-    /// arbitrary decomposition, whose bands the plan does not know.
+    /// arbitrary decomposition, whose bands the plan does not know, or a
+    /// wavelet kernel that ATK defines, whose reach it does not.
     fn window_plan(
         &self,
         slot: usize,
@@ -5221,7 +5266,7 @@ impl ComponentGeometry<'_> {
     ) -> Option<transform::WindowSynthesisPlan> {
         let output = self.windows.get(slot)?.output?;
         let retained = self.retained_resolution(slot).ok()?;
-        if retained == 0 || self.decomposition(slot).is_some() {
+        if retained == 0 || self.decomposition(slot).is_some() || self.kernel(slot).is_some() {
             return None;
         }
         let bounds = self
@@ -5782,8 +5827,25 @@ fn reconstruct_reversible(
                 work.whole(&[], geometry.retained_samples(slot)?, transform);
                 continue;
             }
-            let wide = geometry.wide(siz, slot)?;
             let levels = geometry.levels(slot)?;
+            if let Some(kernel) = geometry.kernel(slot) {
+                let scratch = &mut storage.transform_scratch;
+                kernel_synthesis::reversible(
+                    kernel,
+                    kernel_synthesis::Run {
+                        plane,
+                        stride,
+                        levels: &levels,
+                        threads,
+                        stop: geometry.stop,
+                    },
+                    scratch,
+                )?;
+                work.whole(&levels, geometry.retained_samples(slot)?, transform);
+                geometry.crop_output(slot, plane)?;
+                continue;
+            }
+            let wide = geometry.wide(siz, slot)?;
             // Both forms give the same samples where the bound holds, and
             // the unchecked one is faster.
             type Plane = fn(
@@ -6067,6 +6129,22 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                 continue;
             }
             let levels = geometry.levels(slot)?;
+            if let Some(kernel) = geometry.kernel(slot) {
+                kernel_synthesis::irreversible(
+                    kernel,
+                    kernel_synthesis::Run {
+                        plane,
+                        stride,
+                        levels: &levels,
+                        threads,
+                        stop: geometry.stop,
+                    },
+                    T::line_scratch(storage).unwrap_or(&mut scratch),
+                )?;
+                work.whole(&levels, geometry.retained_samples(slot)?, transform);
+                geometry.crop_output(slot, plane)?;
+                continue;
+            }
             for band in &levels {
                 let &SynthesisLevel {
                     width,
@@ -6575,9 +6653,7 @@ fn copy_band<T: Copy>(
 /// The sample type of irreversible reconstruction: `f32`, as the profile
 /// routes use, for components up to 16 bits, and `f64` above, where `f32`
 /// cannot hold the dequantised magnitudes exactly.
-trait IrreversibleSample:
-    Pooled + Send + Sync + core::ops::Mul<Output = Self> + core::ops::MulAssign
-{
+trait IrreversibleSample: Pooled + Send + Sync + Real + core::ops::MulAssign {
     const ZERO: Self;
     const HALF: Self;
 

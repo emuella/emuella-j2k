@@ -1,8 +1,14 @@
 //! The wavelet-based transforms of J.3.2.
 
+use alloc::sync::Arc;
+
 use super::super::selection::Bits;
-use super::super::wavelet::Wavelet;
+use super::super::wavelet::{Filter, Wavelet};
 use super::*;
+use crate::general_part1_fixture::SyntheticNumbers;
+use crate::part2::kernel::tests::{
+    lifted, odd_irreversible, odd_reversible, parsed, wide_irreversible, wide_reversible,
+};
 
 fn stream(coded: &[u8], collection: Collection<'_>, shifts: &[i16]) -> Vec<u8> {
     let depths = vec![(9, true); collection.outputs.len()];
@@ -97,6 +103,20 @@ fn sample(signal: &[f64], origin: i64, coordinate: i64) -> f64 {
 /// F.3.8: split the bands, synthesise the low band, interleave and filter
 /// into a new signal for every step.
 fn synthesise(reversible: bool, levels: u8, origin: i64, inputs: &[f64]) -> Vec<f64> {
+    let filter = |origin, signal: &mut Vec<f64>| part1_filter(reversible, origin, signal);
+    synthesise_with(&filter, reversible, levels, origin, inputs)
+}
+
+/// Change the interleaved coefficients of a signal into its samples.
+type FilterLine<'a> = &'a dyn Fn(i64, &mut Vec<f64>);
+
+fn synthesise_with(
+    filter: FilterLine<'_>,
+    reversible: bool,
+    levels: u8,
+    origin: i64,
+    inputs: &[f64],
+) -> Vec<f64> {
     if levels == 0 {
         return inputs.to_vec();
     }
@@ -104,7 +124,7 @@ fn synthesise(reversible: bool, levels: u8, origin: i64, inputs: &[f64]) -> Vec<
     let coordinates = origin..origin + count;
     let low_origin = origin.div_euclid(2) + origin.rem_euclid(2);
     let lows = coordinates.clone().filter(|at| at % 2 == 0).count();
-    let low = synthesise(reversible, levels - 1, low_origin, &inputs[..lows]);
+    let low = synthesise_with(filter, reversible, levels - 1, low_origin, &inputs[..lows]);
     let (mut low, mut high) = (low.into_iter(), inputs[lows..].iter().copied());
     let mut signal = coordinates
         .clone()
@@ -119,8 +139,16 @@ fn synthesise(reversible: bool, levels: u8, origin: i64, inputs: &[f64]) -> Vec<
         }
         return signal;
     }
+    if count > 1 {
+        filter(origin, &mut signal);
+    }
+    signal
+}
+
+fn part1_filter(reversible: bool, origin: i64, signal: &mut [f64]) {
+    let coordinates = origin..origin + signal.len() as i64;
     let mut step = |parity: i64, change: &dyn Fn(f64, f64) -> f64| {
-        let before = signal.clone();
+        let before = signal.to_vec();
         for at in coordinates.clone().filter(|at| at.rem_euclid(2) == parity) {
             let around = sample(&before, origin, at - 1) + sample(&before, origin, at + 1);
             let index = (at - origin) as usize;
@@ -139,7 +167,6 @@ fn synthesise(reversible: bool, levels: u8, origin: i64, inputs: &[f64]) -> Vec<
         step(0, &|sample, around| sample + 0.052_980_118_572_961 * around);
         step(1, &|sample, around| sample + 1.586_134_342_059_924 * around);
     }
-    signal
 }
 
 /// Every count of components, coordinate and level that a small signal
@@ -148,7 +175,23 @@ fn synthesise(reversible: bool, levels: u8, origin: i64, inputs: &[f64]) -> Vec<
 #[test]
 fn wavelets_match_the_plain_transform_for_every_output() {
     let inputs = synthetic_component(9, true, 40, 1, 5).samples;
-    for reversible in [true, false] {
+    let part1 = [true, false].map(|reversible| (reversible, None));
+    let kernels = [
+        wide_reversible(),
+        odd_reversible(),
+        wide_irreversible(),
+        odd_irreversible(),
+    ];
+    let kernels = kernels.map(|kernel| (kernel.scale.is_none(), Some(kernel)));
+    for (reversible, kernel) in part1.into_iter().chain(kernels) {
+        let filter = Arc::new(match &kernel {
+            Some(kernel) => Filter::new(&parsed(kernel, SyntheticNumbers::F64).unwrap()),
+            None => Filter::part1(reversible),
+        });
+        let line = |origin, signal: &mut Vec<f64>| match &kernel {
+            Some(kernel) => lifted(kernel, origin, signal),
+            None => part1_filter(reversible, origin, signal),
+        };
         for count in 1..=19_usize {
             for (levels, origin) in (0..=4)
                 .flat_map(|levels| (0..=9).map(move |origin| (levels, origin)))
@@ -158,8 +201,9 @@ fn wavelets_match_the_plain_transform_for_every_output() {
                     .iter()
                     .map(|sample| *sample as f64)
                     .collect::<Vec<_>>();
-                let wavelet = Wavelet::new(reversible, levels, origin, count).unwrap();
-                let expected = synthesise(reversible, levels, i64::from(origin), &inputs);
+                let wavelet = Wavelet::new(Arc::clone(&filter), levels, origin, count).unwrap();
+                let expected =
+                    synthesise_with(&line, reversible, levels, i64::from(origin), &inputs);
                 let context = (reversible, count, levels, origin);
                 let apply = |outputs: &[usize]| {
                     let mut needed = Bits::new(count);
@@ -294,4 +338,55 @@ fn both_kinds_of_transform_combine() {
         &with_selected_component_transforms(&coded, 6, &segments, &[]),
         &[43, 29, 29],
     );
+}
+
+/// The kernels of J.3.2 that ATK defines, from the main header and from a
+/// tile that gives the index another meaning.
+#[test]
+fn a_wavelet_transform_uses_the_kernels_of_its_tile() {
+    let coded = constants(&[10, 20, 3, -5]);
+    let all = [0, 1, 2, 3];
+    let collection = Collection::wavelet(&all, 2, 1, 0);
+    let segments = |kernel: Option<crate::general_part1_fixture::SyntheticKernel>| {
+        let mut segments = main(
+            &[(9, true); 4],
+            &[(MCC, mcc(1, &[collection])), (MCO, mco(&[1]))],
+        );
+        segments.extend(kernel.map(|kernel| kernel.segment(SyntheticNumbers::I8)));
+        segments
+    };
+    let stream = |main: &[Segment], tile: &[(u16, Vec<Segment>)]| {
+        let mut bytes = with_selected_component_transforms(&coded, 4, main, tile);
+        bytes[7] |= 0x80;
+        bytes
+    };
+    // The lines worked by hand in the tests of the kernels.
+    let bytes = stream(&segments(Some(wide_reversible())), &[]);
+    assert_constants(&bytes, &[8, 15, 20, 18]);
+    let mut own = odd_reversible();
+    own.index = 2;
+    // Low (10, 20) and high (3, −5) over 0 to 3: x₁ = 3 − ⌊(−90 + 1)/4⌋ = 26,
+    // x₃ = −5 − ⌊(−120 + 1)/4⌋ = 25, x₀ = 10 − ⌊(52 − 50 + 1)/2⌋ = 9 and
+    // x₂ = 20 − ⌊(51 − 52 + 1)/2⌋ = 20.
+    let own = vec![own.segment(SyntheticNumbers::I8)];
+    for main in [Some(wide_reversible()), None] {
+        let bytes = stream(&segments(main), &[(0, own.clone())]);
+        assert_constants(&bytes, &[9, 26, 20, 25]);
+    }
+    assert!(rejected(&stream(&segments(None), &[])).contains("no applicable header defines"));
+    // An irreversible kernel, whose real results are rounded.
+    let mut real = segments(None);
+    let mut kernel = odd_irreversible();
+    kernel.index = 2;
+    real.push(kernel.segment(SyntheticNumbers::F32));
+    let decoded = decode(&stream(&real, &[])).unwrap();
+    let mut expected = [10.0, 3.0, 20.0, -5.0];
+    lifted(&odd_irreversible(), 0, &mut expected);
+    for (samples, expected) in decoded.iter().zip(expected) {
+        assert!(
+            samples
+                .iter()
+                .all(|sample| *sample == expected.round() as i64)
+        );
+    }
 }

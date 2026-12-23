@@ -41,6 +41,7 @@ pub(super) struct TilePlan {
     /// Whether component 0 of the tile uses the component transform.
     pub(super) component_transform: Option<bool>,
     pub(super) styles: Vec<CodingStyleMarker>,
+    pub(super) kernels: Vec<Option<Arc<Kernel>>>,
     pub(super) shifts: Vec<Option<u8>>,
     pub(super) topologies: Vec<Part1PrecinctTopology>,
     pub(super) contributions: Vec<PacketCodeBlockContribution>,
@@ -85,10 +86,18 @@ impl TilePlan {
                             },
                         ))
                 });
+        let kernels =
+            self.kernels
+                .iter()
+                .flatten()
+                .fold(capacity_bytes(&self.kernels), |bytes, kernel| {
+                    bytes.saturating_add(u64::try_from(kernel.retained_bytes()).unwrap_or(u64::MAX))
+                });
         u64::try_from(size_of::<Self>())
             .unwrap_or(u64::MAX)
             .saturating_add(capacity_bytes(&key.decode_set))
             .saturating_add(capacity_bytes(&self.styles))
+            .saturating_add(kernels)
             .saturating_add(capacity_bytes(&self.shifts))
             .saturating_add(topologies)
             .saturating_add(contributions)

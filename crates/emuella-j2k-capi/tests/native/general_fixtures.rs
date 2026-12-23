@@ -315,3 +315,52 @@ pub fn decomposition_fixture() -> GeneralFixture {
         bytes: encode(&spec, &components),
     }
 }
+
+/// A Part 2 codestream whose main COD names a reversible wavelet kernel of
+/// ATK, and whose fifth tile names an irreversible one of its own. It serves
+/// the cases that [`component_transform_fixture`] does.
+#[allow(dead_code)]
+pub fn kernel_fixture() -> GeneralFixture {
+    use emuella_j2k_codestream::general_part1_fixture::{
+        SyntheticKernel, SyntheticNumbers, SyntheticSpec, SyntheticStep, SyntheticTileOverride,
+        encode, synthetic_component,
+    };
+    let step = |coefficients: &[f64], offset, exponent| SyntheticStep {
+        coefficients: coefficients.to_vec(),
+        offset,
+        exponent,
+    };
+    let reversible = SyntheticKernel {
+        index: 2,
+        starts_odd: false,
+        scale: None,
+        steps: vec![step(&[-5.0, 1.0], 4.0, 3), step(&[1.0], 2.0, 2)],
+    };
+    let irreversible = SyntheticKernel {
+        index: 3,
+        starts_odd: true,
+        scale: Some(1.25),
+        steps: vec![step(&[0.25, -0.125], 0.0, 0), step(&[-0.5], 0.0, 0)],
+    };
+    let mut spec = SyntheticSpec::new(37, 29);
+    spec.tile_size = Some((16, 12));
+    spec.layers = 2;
+    spec.transform_with(&reversible);
+    let mut coding = spec.clone();
+    spec.decomposition_segments = vec![reversible.segment(SyntheticNumbers::I8)];
+    coding.transform_with(&irreversible);
+    coding.decomposition_segments = vec![irreversible.segment(SyntheticNumbers::F32)];
+    let mut tile = SyntheticTileOverride::new(4, coding);
+    tile.cod = true;
+    tile.qcd = true;
+    spec.tile_overrides = vec![tile];
+    let components = [(8, false), (12, true), (9, true)]
+        .into_iter()
+        .zip(91..)
+        .map(|((bits, signed), seed)| synthetic_component(bits, signed, 37, 29, seed))
+        .collect::<Vec<_>>();
+    GeneralFixture {
+        name: "kernel",
+        bytes: encode(&spec, &components),
+    }
+}

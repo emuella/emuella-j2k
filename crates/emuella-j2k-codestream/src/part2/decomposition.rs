@@ -242,12 +242,17 @@ impl Decomposition {
     }
 
     /// The exponents that Equation E-5 derives from the signalled `exponent`,
-    /// or `None` when it gives none: a band can be a whole number of half
-    /// levels deep, and the lowest band less than N_L levels deep.
-    pub(crate) fn derived_exponents(&self, exponent: u8) -> Option<Vec<u8>> {
+    /// or why it gives none: a band can be an odd number of half levels deep,
+    /// and the lowest band less than N_L levels deep.
+    pub(crate) fn derived_exponents(
+        &self,
+        exponent: u8,
+    ) -> core::result::Result<Vec<u8>, &'static str> {
         let lowest = self.levels.len() * 2;
         if self.bands.first().map(|band| usize::from(band.half_levels)) != Some(lowest) {
-            return None;
+            return Err(
+                "derived quantisation is not defined where a decomposition level splits one direction",
+            );
         }
         self.bands
             .iter()
@@ -255,12 +260,14 @@ impl Decomposition {
                 let depth = usize::from(band.half_levels);
                 // A step past the range leaves no magnitude bit-planes, or
                 // more than any coefficient store has, as in Part 1.
-                (depth % 2 == 0).then(|| {
-                    (usize::from(exponent) + depth / 2)
-                        .saturating_sub(self.levels.len())
-                        .try_into()
-                        .unwrap_or(u8::MAX)
-                })
+                (depth % 2 == 0)
+                    .then(|| {
+                        (usize::from(exponent) + depth / 2)
+                            .saturating_sub(self.levels.len())
+                            .try_into()
+                            .unwrap_or(u8::MAX)
+                    })
+                    .ok_or("derived quantisation is not defined for a sub-band that an odd number of sub-levels split in one direction")
             })
             .collect()
     }
@@ -659,8 +666,7 @@ impl Decompositions {
         }
         let mut named = false;
         for segment in main {
-            let Some((component, value)) = decomposition_field(siz, segment, payload(segment)?)?
-            else {
+            let Some((component, value)) = coding_field(siz, segment, payload(segment)?, 0)? else {
                 continue;
             };
             let levels = if value > 0x80 {
@@ -705,8 +711,7 @@ impl Decompositions {
                 }
             }
             for segment in header {
-                let Some((component, value)) =
-                    decomposition_field(siz, segment, payload(segment)?)?
+                let Some((component, value)) = coding_field(siz, segment, payload(segment)?, 0)?
                 else {
                     continue;
                 };
@@ -805,11 +810,13 @@ fn undefined(segment: &MarkerSegment) -> CodestreamError {
     )
 }
 
-/// The component and the decomposition field of a COD or COC segment.
-fn decomposition_field(
+/// The component of a COD or COC segment, and its field `after` bytes after
+/// the decomposition field.
+pub(super) fn coding_field(
     siz: &SizMarker,
     segment: &MarkerSegment,
     payload: &[u8],
+    after: usize,
 ) -> Result<Option<(Option<u16>, u8)>> {
     let (component, field) = match segment.marker {
         Marker::Cod => (None, 5),
@@ -825,7 +832,7 @@ fn decomposition_field(
         _ => return Ok(None),
     };
     payload
-        .get(field)
+        .get(field + after)
         .map(|value| Some((component, *value)))
         .ok_or_else(|| {
             invalid(
