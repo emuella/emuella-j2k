@@ -105,8 +105,10 @@ impl CodeBlockEncodeCut {
 /// `code` starts with the bytes that encoding the whole block gave and has
 /// room for [`CodeBlockEncodeCut::MAX_TAIL_BYTES`] more. Afterwards it starts
 /// with the bytes that encoding no more than these passes gives, whose length
-/// is [`CodeBlockEncodeCut::ended_len`] of the last. The same block can be
-/// ended again after fewer passes, but not after more.
+/// is [`CodeBlockEncodeCut::ended_len`] of the last. Only the last
+/// [`CodeBlockEncodeCut::MAX_TAIL_BYTES`] of these may have changed. The same
+/// block can be ended again after fewer passes, and after more once the bytes
+/// that changed are as they were.
 ///
 /// # Errors
 /// [`Tier1Error::MalformedBitstream`] if `code` is too short for the cuts.

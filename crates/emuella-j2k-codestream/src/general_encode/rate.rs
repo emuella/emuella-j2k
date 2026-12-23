@@ -487,7 +487,7 @@ pub(super) fn search_bytes(demand: &Demand, layers: u16, tiles: u64) -> Result<u
     [
         (u64::from(layers), 2 * size_of::<u64>()),
         (demand.precincts, size_of::<u16>()),
-        (demand.code_blocks, size_of::<u8>()),
+        (demand.code_blocks, size_of::<u8>() + size_of::<Uncut>()),
         (tiles, size_of::<CodedTile<'_>>() + size_of::<u64>()),
     ]
     .into_iter()
@@ -598,46 +598,119 @@ impl Choice {
 /// are chosen first, for the last layer, as if it were the only one with
 /// passes. The other layers then take what fits them in order, and the last
 /// one the rest. If that is too much, because several layers need longer
-/// headers than one, the blocks are ended again for fewer bytes.
+/// headers than one, the ends are chosen again for fewer bytes. How many
+/// fewer is not to be told from the excess, so that number is searched for
+/// too, between the least that was too much and the most that was not.
 pub(super) fn choose_layers<'e>(
     encoder: Encoder<'e>,
     sizes: &Sizes,
     tiles: &mut [CodedTile<'e>],
 ) -> Result<()> {
     let mut search = Search::new(encoder, sizes, tiles)?;
-    let last = encoder.layers.count() - 1;
-    let target = sizes.most[usize::from(last)];
-    // The bytes that block ends are chosen for, and those that every layer is
-    // to leave free.
-    let (mut most, mut left) = (target, 0);
-    for attempt in 0_u32.. {
-        search.restart();
-        let ended = search.end_blocks(most)?;
-        let mut excess = 0;
-        for layer in 0..last {
-            let most = sizes.most[usize::from(layer)];
-            let size = search.fill_layer(layer, most.saturating_sub(left))?;
-            excess = size.saturating_sub(most);
-            if excess > 0 {
-                break;
+    // The bytes that block ends are chosen for: a number that leads to layers
+    // that fit, and a higher one that does not. No bytes mean no pass at all,
+    // which `Sizes::set_targets` has seen to fit.
+    let (mut fits, mut exceeds) = (0, u64::MAX);
+    let mut most = search.last_target();
+    // What every layer but the last is to leave free for those after it.
+    let mut left = 0_u64;
+    let (mut failures, mut overflows) = (0_u32, 0_u32);
+    let doubled = |excess: u64, times: u32| excess.saturating_mul(1 << times.min(63));
+    loop {
+        let mut step = 0;
+        match search.try_layers(most, left)? {
+            Fit::All { spare } => {
+                if failures == 0 || spare <= search.last_target() / CLOSE {
+                    return Ok(());
+                }
+                fits = most;
+            }
+            _ if most == 0 => {
+                return Err(GeneralEncodeError::Internal {
+                    message: "packets without a pass are larger than they were measured",
+                });
+            }
+            Fit::EarlyExceeds(excess) => {
+                left = left.saturating_add(doubled(excess, overflows));
+                overflows += 1;
+                fits = 0;
+                continue;
+            }
+            Fit::LastExceeds { ended, excess } => {
+                exceeds = ended.min(most);
+                step = doubled(excess, failures);
+                failures += 1;
             }
         }
-        // Doubling what is taken away ends in a try at no pass at all, which
-        // `Sizes::set_targets` has seen to fit.
-        let more = |excess: u64| excess.saturating_mul(1 << attempt.min(63));
-        if excess > 0 {
-            left = left.saturating_add(more(excess));
+        let close = exceeds.saturating_sub(fits) <= exceeds / CLOSE + 1;
+        if most == fits && close {
+            return Ok(());
+        }
+        most = if close {
+            fits
+        } else if step > 0 {
+            fits.midpoint(exceeds).max(exceeds.saturating_sub(step))
         } else {
-            search.choose(last, Choice::ALL)?;
-            let size = sizes.size(last, &search.measure(last, true)?);
-            excess = size.saturating_sub(target);
-        }
-        if excess == 0 {
-            break;
-        }
-        most = ended.saturating_sub(more(excess));
+            fits.midpoint(exceeds)
+        };
     }
-    Ok(())
+}
+
+/// The part of the bytes that is not worth another try to fill it.
+const CLOSE: u64 = 128;
+
+/// What came of a try to fill all layers.
+enum Fit {
+    /// Every layer, with so many bytes left of the last target.
+    All { spare: u64 },
+    /// A layer but the last is so many bytes too large.
+    EarlyExceeds(u64),
+    /// The last is, where one layer of `ended` bytes ends the code-blocks.
+    LastExceeds { ended: u64, excess: u64 },
+}
+
+/// What it takes to end a code-block after more passes than it was ended
+/// after.
+#[derive(Debug, Clone, Copy)]
+struct Uncut {
+    /// How many passes it has in all.
+    passes: u8,
+    /// The bytes that [`ending`] is about, before they were changed.
+    bytes: [u8; CodeBlockEncodeCut::MAX_TAIL_BYTES],
+}
+
+/// Where the last bytes of a code-block's code are, the only ones that ending
+/// it there has changed.
+fn ending(block: &CodedBlock) -> Range<usize> {
+    let end = block.offset + block.length as usize;
+    end - (block.length as usize).min(CodeBlockEncodeCut::MAX_TAIL_BYTES)..end
+}
+
+impl Uncut {
+    fn new(block: &CodedBlock, data: &[u8]) -> Self {
+        let mut uncut = Self {
+            passes: block.segments,
+            bytes: Default::default(),
+        };
+        uncut.keep(block, data);
+        uncut
+    }
+
+    /// Keep what ending `block` at its length is to change.
+    fn keep(&mut self, block: &CodedBlock, data: &[u8]) {
+        for (kept, byte) in self.bytes.iter_mut().zip(&data[ending(block)]) {
+            *kept = *byte;
+        }
+    }
+
+    /// Give `block` all its passes and their bytes again.
+    fn restore(&self, block: &mut CodedBlock, data: &mut [u8]) {
+        for (byte, kept) in data[ending(block)].iter_mut().zip(self.bytes) {
+            *byte = kept;
+        }
+        block.segments = self.passes;
+        block.passes = self.passes;
+    }
 }
 
 /// The state of a search: which layers are chosen is in the segments of the
@@ -647,6 +720,8 @@ struct Search<'s, 'e> {
     sizes: &'s Sizes,
     tiles: &'s mut [CodedTile<'e>],
     blocks: u64,
+    /// Of each code-block.
+    uncut: Vec<Uncut>,
     /// Of the layers chosen so far: their bytes, by tile and together, and
     /// where they leave the packet headers of each precinct (its tag trees
     /// have told of so many layers) and code-block (its length indicator).
@@ -669,11 +744,21 @@ impl<'s, 'e> Search<'s, 'e> {
         told.resize(precincts, 0);
         reserve(&mut indicators, blocks)?;
         indicators.resize(blocks, FIRST_INDICATOR);
+        let mut uncut = Vec::new();
+        reserve(&mut uncut, blocks)?;
+        for tile in &*tiles {
+            uncut.extend(
+                tile.blocks
+                    .iter()
+                    .map(|block| Uncut::new(block, &tile.data)),
+            );
+        }
         Ok(Self {
             encoder,
             sizes,
             tiles,
             blocks: blocks as u64,
+            uncut,
             totals: Totals::default(),
             in_tiles,
             told,
@@ -682,15 +767,49 @@ impl<'s, 'e> Search<'s, 'e> {
         })
     }
 
-    /// Take every pass from its layer again.
+    fn last_target(&self) -> u64 {
+        self.sizes.most[usize::from(self.encoder.layers.count() - 1)]
+    }
+
+    /// End the code-blocks for one layer of `most` bytes and fill the layers
+    /// with their passes, every layer but the last to `left` bytes less than
+    /// it may have.
+    fn try_layers(&mut self, most: u64, left: u64) -> Result<Fit> {
+        self.restart();
+        let ended = self.end_blocks(most)?;
+        let last = self.encoder.layers.count() - 1;
+        for layer in 0..last {
+            let most = self.sizes.most[usize::from(layer)];
+            let size = self.fill_layer(layer, most.saturating_sub(left))?;
+            if size > most {
+                return Ok(Fit::EarlyExceeds(size - most));
+            }
+        }
+        self.choose(last, Choice::ALL)?;
+        let size = self.measure(last, true)?;
+        let size = self.sizes.size(last, &size);
+        Ok(match size.saturating_sub(self.last_target()) {
+            0 => Fit::All {
+                spare: self.last_target() - size,
+            },
+            excess => Fit::LastExceeds { ended, excess },
+        })
+    }
+
+    /// Take every pass from its layer again, and give every code-block back
+    /// those after its end.
     fn restart(&mut self) {
         self.totals = Totals::default();
         self.in_tiles.fill(0);
         self.told.fill(0);
         self.indicators.fill(FIRST_INDICATOR);
+        let mut uncut = self.uncut.iter();
         for tile in &mut *self.tiles {
             for segment in tile.segments.iter_mut() {
                 segment.layer = NO_LAYER;
+            }
+            for (block, uncut) in tile.blocks.iter_mut().zip(&mut uncut) {
+                uncut.restore(block, &mut tile.data);
             }
         }
     }
@@ -736,8 +855,9 @@ impl<'s, 'e> Search<'s, 'e> {
         self.choose(0, choice)?;
         let mut cuts = Vec::new();
         reserve(&mut cuts, u8::MAX.into())?;
+        let mut uncut = self.uncut.iter_mut();
         for tile in &mut *self.tiles {
-            for block in tile.blocks.iter_mut() {
+            for (block, uncut) in tile.blocks.iter_mut().zip(&mut uncut) {
                 self.encoder.execution.check()?;
                 let own = own_passes(block);
                 let kept = tile.segments[own.clone()].partition_point(|pass| pass.layer == 0);
@@ -746,6 +866,8 @@ impl<'s, 'e> Search<'s, 'e> {
                 block.passes = kept as u8;
                 cuts.clear();
                 cuts.extend(tile.cuts[own.clone()].iter().map(|pass| pass.cut));
+                block.length = cuts.last().map_or(0, |cut| cut.ended_len() as u32);
+                uncut.keep(block, &tile.data);
                 let mut length = 0;
                 let mut segments = tile.segments[own].iter_mut();
                 end_code_block_after_cut(&mut tile.data[block.offset..], &cuts, |pass| {
@@ -758,7 +880,7 @@ impl<'s, 'e> Search<'s, 'e> {
                         length = pass.byte_len;
                     }
                 })?;
-                block.length = length as u32;
+                debug_assert_eq!(block.length as usize, length);
             }
         }
         Ok(size)

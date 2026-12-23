@@ -463,10 +463,16 @@ fn a_block_ended_after_coding_is_one_that_stopped_there() {
                 )
                 .unwrap();
                 let mut ended = Vec::new();
+                let before = code.clone();
                 end_code_block_after_cut(&mut code, &cuts[..most], |pass| ended.push(pass))
                     .unwrap();
                 assert_eq!(ended, passes, "{name}");
                 assert_eq!(code[..bytes.len()], bytes, "{name}");
+                let same = bytes
+                    .len()
+                    .saturating_sub(CodeBlockEncodeCut::MAX_TAIL_BYTES);
+                assert_eq!(code[..same], before[..same], "{name}");
+                assert_eq!(code[bytes.len()..], before[bytes.len()..], "{name}");
                 if let Some(last) = most.checked_sub(1).map(|last| cuts[last]) {
                     assert_eq!(last.ended_len(), bytes.len(), "{name}");
                     cut_inside += usize::from(!last.is_terminated());

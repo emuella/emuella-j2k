@@ -396,9 +396,9 @@ describes for an encoder, which the text leaves free.
    before the end depend on it. The code-blocks are ended there. Then the
    layers take their passes in order, and the last one what remains.
 5. Several layers need longer headers than one. If the last layer then exceeds
-   its target, the blocks are ended again for that many bytes fewer, and twice
-   as many each time after that. The last resort is no pass at all, which has
-   been seen to fit.
+   its target, the blocks are ended again for fewer bytes. How many fewer is
+   searched for between a number that fits and one that does not, until the
+   last layer is within 1/128 of its target or the two numbers are as close.
 
 A pass that takes no error away is left out unless every pass fits, as with
 `u64::MAX` for the last layer, which stands for all passes. A smaller target
@@ -406,9 +406,24 @@ for an early layer also leaves room for the headers of later ones where their
 targets are close to it.
 
 The slope is a local measure: a code-block may have a pass that does not fit
-while a smaller one would. Layers of code-blocks of 8 by 8 to 32 by 32 samples
-come within 40 bytes of their targets in the tests, and those of the default 64
-by 64 within one part in a hundred.
+while a smaller one would. In the tests, five layers of code-blocks of 8 by 8
+samples come within 40 bytes of their targets, and layers of the default 64 by
+64 within one part in a hundred.
+
+**What many layers cost.** A packet that holds any pass tells of every
+code-block of its precinct, or of groups of them that are still out. A block
+that is still out where some of its neighbours are in takes a bit for each layer
+until it comes in, also for the empty ones in between (B.10.3 and B.10.4, page
+92). So many layers a few bytes apart are mostly headers, the more so the smaller
+the code-blocks. An image of 512 by 512 samples has 16384 code-blocks of 4 by 4
+samples, about 2 KiB of such bits a layer. In one, 100 layers spread evenly from
+8000 to 20000 bytes ended at 8707 bytes, no better than the first layer alone.
+Up to 60000 bytes they filled the target, for less than a tenth of what one layer
+of that size gains over the first. With code-blocks of 64 by 64 samples the same
+100 layers lost little. No error tells of this; the last layer is at least about
+as good as the first would be alone. The search takes time for each layer too:
+0.06 seconds for those 100 layers with code-blocks of 64 by 64 samples, and up to
+20 seconds with those of 4 by 4.
 
 **Quantisation.** The search drops passes and does not choose step sizes. An
 irreversible component should have steps fine enough that the target is met by

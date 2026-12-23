@@ -236,6 +236,48 @@ fn a_target_must_have_room_for_headers() {
     }
 }
 
+/// Many layers a few bytes apart need headers that a single one does not. They
+/// must still hold what the first alone would, and fill the last target.
+#[test]
+fn many_close_layers_leave_no_target_empty() {
+    const SIDE: usize = 96;
+    let plane = samples(SIDE, SIDE, 9);
+    let components = [GeneralEncodeComponent::new(8, false, &plane, SIDE)];
+    let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &components);
+    let error = |stream: &[u8]| -> f64 {
+        let decoded = crate::decode_general_part1(stream, None, None).unwrap();
+        let decoded = &decoded.components[0].samples;
+        let errors = plane.iter().zip(decoded.iter());
+        errors
+            .map(|(before, after)| (f64::from(*before) - f64::from(*after)).powi(2))
+            .sum()
+    };
+    for (exponent, count, last, least) in
+        [(2, 100, 2400, 95), (2, 15, 2400, 98), (3, 100, 2400, 98)]
+    {
+        let name = format!("{exponent} {count} {last}");
+        let options = GeneralEncodeOptions::default().with_code_block_exponents(exponent, exponent);
+        let first = 600;
+        let targets: Vec<_> = (0..count)
+            .map(|layer| first + (last - first) * layer / (count - 1))
+            .collect();
+        let encode = |targets: &[u64]| {
+            let layers = GeneralEncodeLayers::Bytes(targets);
+            let markers = GeneralEncodeMarkers::default().with_quality_layers(layers);
+            encode_with_markers(&image, &options, &markers).unwrap()
+        };
+        let stream = encode(&targets);
+        let length = stream.len() as u64;
+        assert!(length <= last, "{name}");
+        assert!(length * 100 >= last * least, "{name}: {length}");
+        // The headers of the later layers are taken from the first too.
+        let one = encode(&targets[..1]);
+        let empty = encode(&[one.len() as u64 / 2]);
+        let [layered, one, empty] = [&stream, &one, &empty].map(|stream| error(stream));
+        assert!(layered < one + (empty - one) / 4.0, "{name}");
+    }
+}
+
 /// Without a limit the one layer is that of an encode without layers.
 #[test]
 fn an_endless_target_keeps_every_pass() {
