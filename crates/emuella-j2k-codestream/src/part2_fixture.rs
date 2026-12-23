@@ -1,0 +1,284 @@
+//! Hand-built codestream headers for the ISO/IEC 15444-2 signalling tests.
+//!
+//! Every value is written from Annex A of that part. The tile-parts hold one
+//! empty packet, so that nothing here is decodable image data.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use super::part2::Part2Extension;
+
+/// A marker code and its segment's payload, without the length field.
+pub type Segment = (u16, Vec<u8>);
+
+pub const CAP: u16 = 0xff50;
+pub const COD: u16 = 0xff52;
+pub const COC: u16 = 0xff53;
+pub const QPD: u16 = 0xff5a;
+pub const QPC: u16 = 0xff5b;
+pub const QCD: u16 = 0xff5c;
+pub const QCC: u16 = 0xff5d;
+pub const RGN: u16 = 0xff5e;
+pub const POC: u16 = 0xff5f;
+pub const PPT: u16 = 0xff61;
+pub const DCO: u16 = 0xff70;
+pub const VMS: u16 = 0xff71;
+pub const DFS: u16 = 0xff72;
+pub const ADS: u16 = 0xff73;
+pub const MCT: u16 = 0xff74;
+pub const MCC: u16 = 0xff75;
+pub const NLT: u16 = 0xff76;
+pub const MCO: u16 = 0xff77;
+pub const CBD: u16 = 0xff78;
+pub const ATK: u16 = 0xff79;
+pub const RLT: u16 = 0xff95;
+
+/// The headers of an 8 × 8, one-tile codestream.
+#[derive(Debug, Clone)]
+pub struct Headers {
+    pub rsiz: u16,
+    /// Ssiz of each component.
+    pub components: Vec<u8>,
+    /// Main header segments after SIZ, before the default COD and QCD.
+    pub main: Vec<Segment>,
+    /// The segments of each tile-part header.
+    pub tile_parts: Vec<Vec<Segment>>,
+}
+
+impl Headers {
+    #[must_use]
+    pub fn new(rsiz: u16) -> Self {
+        Self {
+            rsiz,
+            components: vec![7; 3],
+            main: Vec::new(),
+            tile_parts: vec![Vec::new()],
+        }
+    }
+
+    #[must_use]
+    pub fn main(mut self, code: u16, payload: impl Into<Vec<u8>>) -> Self {
+        self.main.push((code, payload.into()));
+        self
+    }
+
+    /// Add a segment to the first tile-part header.
+    #[must_use]
+    pub fn tile(mut self, code: u16, payload: impl Into<Vec<u8>>) -> Self {
+        self.tile_parts[0].push((code, payload.into()));
+        self
+    }
+
+    #[must_use]
+    pub fn components(mut self, depths: &[u8]) -> Self {
+        self.components = depths.to_vec();
+        self
+    }
+
+    /// Serialise, adding a one-level COD and QCD where `main` has none.
+    #[must_use]
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut siz = self.rsiz.to_be_bytes().to_vec();
+        for value in [8_u32, 8, 0, 0, 8, 8, 0, 0] {
+            siz.extend(value.to_be_bytes());
+        }
+        siz.extend((self.components.len() as u16).to_be_bytes());
+        for depth in &self.components {
+            siz.extend([*depth, 1, 1]);
+        }
+        let mut bytes = vec![0xff, 0x4f];
+        push(&mut bytes, 0xff51, &siz);
+        for (code, payload) in &self.main {
+            push(&mut bytes, *code, payload);
+        }
+        if !self.main.iter().any(|(code, _)| *code == COD) {
+            push(&mut bytes, COD, &cod(0, 0, 0, 1, 1));
+        }
+        if !self.main.iter().any(|(code, _)| *code == QCD) {
+            push(&mut bytes, QCD, &[0x40, 64, 72, 72, 80]);
+        }
+        for (part, segments) in self.tile_parts.iter().enumerate() {
+            let start = bytes.len();
+            let mut sot = vec![0; 6];
+            if self.rsiz & 0x8800 == 0x8800 {
+                sot.extend((part as u16).to_be_bytes());
+                sot.extend((self.tile_parts.len() as u16).to_be_bytes());
+            } else {
+                sot.extend([part as u8, self.tile_parts.len() as u8]);
+            }
+            push(&mut bytes, 0xff90, &sot);
+            for (code, payload) in segments {
+                push(&mut bytes, *code, payload);
+            }
+            bytes.extend([0xff, 0x93, 0]);
+            let length = (bytes.len() - start) as u32;
+            bytes[start + 6..start + 10].copy_from_slice(&length.to_be_bytes());
+        }
+        bytes.extend([0xff, 0xd9]);
+        bytes
+    }
+}
+
+fn push(bytes: &mut Vec<u8>, code: u16, payload: &[u8]) {
+    bytes.extend(code.to_be_bytes());
+    bytes.extend((payload.len() as u16 + 2).to_be_bytes());
+    bytes.extend(payload);
+}
+
+/// A COD payload with one layer and 64 × 64 code-blocks.
+#[must_use]
+pub fn cod(style: u8, progression: u8, transform: u8, decomposition: u8, wavelet: u8) -> Vec<u8> {
+    vec![
+        style,
+        progression,
+        0,
+        1,
+        transform,
+        decomposition,
+        4,
+        4,
+        0,
+        wavelet,
+    ]
+}
+
+/// `payload` followed by `tail`.
+#[must_use]
+pub fn join(payload: &[u8], tail: &[u8]) -> Vec<u8> {
+    [payload, tail].concat()
+}
+
+/// A gamma NLT payload for all components with 12-bit unsigned output.
+#[must_use]
+pub fn gamma_nlt() -> Vec<u8> {
+    vec![
+        0xff, 0xff, 11, 1, 0, 0x80, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+    ]
+}
+
+/// Two codestream components decorrelated into four reconstructed ones, with
+/// an offset for each.
+#[must_use]
+pub fn component_transform() -> Headers {
+    let matrix: Vec<u8> = [1.0_f32, 0.0, 0.0, 1.0, 0.5, 0.5, -1.0, 1.0]
+        .iter()
+        .flat_map(|value| value.to_be_bytes())
+        .collect();
+    let offsets: Vec<u8> = [0_i16, 0, 512, -512]
+        .iter()
+        .flat_map(|value| value.to_be_bytes())
+        .collect();
+    Headers::new(0x8100)
+        .components(&[0x88, 0x88])
+        .main(COD, cod(0, 0, 2, 1, 0))
+        .main(MCO, [1, 5])
+        .main(CBD, [0x80, 4, 9])
+        .main(
+            MCC,
+            [
+                0, 0, 5, 0, 0, 0, 1, 1, 0, 2, 0, 1, 0, 4, 0, 1, 2, 3, 0, 2, 7,
+            ],
+        )
+        .main(MCT, join(&[0, 0, 0x02, 2, 0, 0], &offsets))
+        .main(MCT, join(&[0, 0, 0x09, 7, 0, 0], &matrix))
+}
+
+/// An ATK payload: kernel `index`, reversible with two lifting steps.
+#[must_use]
+pub fn kernel(index: u8, whole_sample_symmetric: bool) -> Vec<u8> {
+    if whole_sample_symmetric {
+        vec![0x58, index, 2, 2, 2, 1, 1, 1, 0, 1, 0xff]
+    } else {
+        vec![0x50, index, 2, 0, 2, 2, 2, 1, 1, 0xff, 1, 0, 2, 0xff, 0xff]
+    }
+}
+
+/// One codestream for each extension that the headers can signal, which uses
+/// that extension alone.
+#[must_use]
+pub fn extension_streams() -> Vec<(Part2Extension, Headers)> {
+    use Part2Extension as Extension;
+
+    let plain = || Headers::new(0x8000);
+    let ccap2 =
+        |value: u16| Headers::new(0xc000).main(CAP, join(&[0x40, 0, 0, 0], &value.to_be_bytes()));
+    vec![
+        (Extension::MultipleComponentTransform, component_transform()),
+        (
+            Extension::NonLinearPointTransform,
+            Headers::new(0x8200).main(NLT, gamma_nlt()),
+        ),
+        (
+            Extension::VariableDcOffset,
+            Headers::new(0x8001).main(DCO, [1, 0, 5, 0xff, 0xfb, 0, 0]),
+        ),
+        (
+            Extension::VariableScalarQuantisation,
+            Headers::new(0x8002)
+                .main(COD, cod(0, 0, 0, 1, 0))
+                .main(QCD, [0x43, 0xff, 0x9c, 0x48, 0x01]),
+        ),
+        (
+            Extension::TrellisCodedQuantisation,
+            Headers::new(0x8004)
+                .main(COD, cod(0, 0, 0, 1, 0))
+                .main(QCD, [0x49, 0x48, 0x01]),
+        ),
+        (
+            Extension::VisualMasking,
+            Headers::new(0x8008).main(VMS, [0xff, 0xff, 0x81, 4, 2, 90, 64]),
+        ),
+        (
+            Extension::ArbitraryDecomposition,
+            Headers::new(0x8020)
+                .main(COD, cod(0, 0, 0, 0x81, 1))
+                .main(DFS, [1, 2, 0x60]),
+        ),
+        (
+            Extension::WholeSampleSymmetricKernel,
+            Headers::new(0x8080)
+                .main(COD, cod(0, 0, 0, 1, 2))
+                .main(ATK, kernel(2, true)),
+        ),
+        (
+            Extension::ArbitraryKernel,
+            Headers::new(0x8040)
+                .main(COD, cod(0, 0, 0, 1, 2))
+                .main(ATK, kernel(2, false)),
+        ),
+        (
+            Extension::SingleSampleOverlap,
+            Headers::new(0x8010).main(COD, join(&cod(0, 0, 0, 1, 1), &[0xc8, 0])),
+        ),
+        (
+            Extension::CodeBlockAnchor,
+            plain().main(COD, cod(0x08, 0, 0, 1, 1)),
+        ),
+        (
+            Extension::ArbitraryRegionOfInterest,
+            Headers::new(0x8400).main(
+                RGN,
+                [1, 1, 9, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 5, 0, 0, 0, 6],
+            ),
+        ),
+        (
+            Extension::PrecinctDependentQuantisation,
+            Headers::new(0x8800).tile(QPD, [1, 0, 0x40, 72, 72, 80]),
+        ),
+        (
+            Extension::BlockCoderExtensions,
+            ccap2(0x8000).main(COD, join(&cod(0x20, 0, 0, 1, 1), &[0, 2])),
+        ),
+        (
+            Extension::PrclProgression,
+            ccap2(0x4000).main(COD, cod(0, 5, 0, 1, 1)),
+        ),
+        (
+            Extension::PrecinctLengths,
+            plain()
+                .main(COD, cod(0, 2, 0, 1, 1))
+                .tile(RLT, [0x80, 0, 0, 0, 0, 1, 0, 0]),
+        ),
+        (Extension::ReservedCapability, Headers::new(0x9000)),
+    ]
+}

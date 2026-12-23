@@ -22,6 +22,7 @@ pub use emuella_j2k_ht as ht;
 pub use emuella_j2k_tier1 as tier1;
 pub use emuella_j2k_transform as transform;
 
+pub mod general_encode;
 mod general_part1;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod general_part1_fixture;
@@ -39,6 +40,10 @@ mod ht_lossy_calibration;
 pub mod ht_lossy_test_support;
 #[cfg(all(test, feature = "std"))]
 mod ht_quality_calibration;
+pub mod part2;
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
+pub mod part2_fixture;
 #[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
 #[doc(hidden)]
 pub use ht_high_component::encode_htj2k_high_component_entropy_failure_test_fixture;
@@ -2069,7 +2074,13 @@ fn scan_part1_source_headers_with_limits(
             data_len,
         });
         match marker {
-            Marker::Siz => siz = Some(parse_siz(segment, marker_offset)?),
+            Marker::Siz => {
+                let parsed = parse_siz(segment, marker_offset)?;
+                if parsed.capabilities & part2::PART2_RSIZ_BIT != 0 {
+                    part2::refuse_used_extensions(source, limits)?;
+                }
+                siz = Some(parsed);
+            }
             Marker::Cod => coding_style = Some(parse_cod(segment, marker_offset)?),
             Marker::Cap => set_once(
                 &mut capability,
@@ -2653,7 +2664,13 @@ fn parse_with_selected_region(
         });
 
         match marker {
-            Marker::Siz => siz = Some(parse_siz(segment, marker_offset)?),
+            Marker::Siz => {
+                let parsed = parse_siz(segment, marker_offset)?;
+                if parsed.capabilities & part2::PART2_RSIZ_BIT != 0 {
+                    part2::refuse_used_extensions(&source::SliceSource::new(input), None)?;
+                }
+                siz = Some(parsed);
+            }
             Marker::Cod => coding_style = Some(parse_cod(segment, marker_offset)?),
             Marker::Cap => set_once(
                 &mut capability,
@@ -26615,16 +26632,7 @@ fn parse_quantization_marker_payload(
                 packed & 0x07ff,
             )
             .map_err(|_| CodestreamError::SizeOverflow)?;
-            for subband_index in 0..expected_subbands {
-                let level_delta = subband_index.saturating_sub(1) / 3;
-                let exponent = base
-                    .exponent
-                    .saturating_sub(u8::try_from(level_delta).unwrap_or(u8::MAX));
-                steps.push(
-                    transform::IrreversibleQuantizationStep::new(exponent, base.mantissa)
-                        .map_err(|_| CodestreamError::SizeOverflow)?,
-                );
-            }
+            steps = derived_quantization_steps(base, expected_subbands);
         }
         transform::QuantizationStyle::ScalarExpounded => {
             let expected_len = expected_subbands
@@ -26658,6 +26666,25 @@ fn parse_quantization_marker_payload(
         quantization.available_bitplanes(subband_index, entropy_coder)?;
     }
     Ok(quantization)
+}
+
+/// The steps of `subbands` sub-bands that follow from a scalar-derived
+/// declaration, by Part 1 equation E-5.
+fn derived_quantization_steps(
+    base: transform::IrreversibleQuantizationStep,
+    subbands: usize,
+) -> Vec<transform::IrreversibleQuantizationStep> {
+    (0..subbands)
+        .map(|subband_index| {
+            let level_delta = subband_index.saturating_sub(1) / 3;
+            transform::IrreversibleQuantizationStep {
+                exponent: base
+                    .exponent
+                    .saturating_sub(u8::try_from(level_delta).unwrap_or(u8::MAX)),
+                mantissa: base.mantissa,
+            }
+        })
+        .collect()
 }
 
 fn validate_quantization_transform_compatibility(
@@ -33326,20 +33353,16 @@ fn parse_quantization_declaration(
     )?;
     // Scalar-derived declarations can serve a later tile COD with more
     // resolutions. Retain their fully expanded Part 1 range after validating
-    // the declaration against its own header context.
-    let quantization = if validated.style == transform::QuantizationStyle::ScalarDerived {
-        parse_quantization_marker_payload(
-            payload,
-            97,
-            coding_style.transform,
-            coding_style.entropy_coder,
-            segment.marker,
-            segment.offset,
-            false,
-        )?
-    } else {
-        validated
-    };
+    // the declaration against its own header context. A step past that context
+    // may leave no magnitude bit-planes; it is checked where a tile uses it.
+    let mut quantization = validated;
+    if quantization.style == transform::QuantizationStyle::ScalarDerived {
+        let base = *quantization
+            .steps
+            .first()
+            .ok_or(CodestreamError::SizeOverflow)?;
+        quantization.steps = derived_quantization_steps(base, 97);
+    }
     Ok(QuantizationDeclaration {
         marker: segment.marker,
         marker_offset: segment.offset,

@@ -228,15 +228,16 @@ Types expected to grow are `#[non_exhaustive]`:
 
 - enums `J2kError`, `UnsupportedFeature`, `SupportStatus`, `InputFormat`,
   `CodestreamKind`, `OutputFormat`, `ColorModel`, `WaveletTransform`,
-  `EntropyCoder`, `MetadataKind`, `EncodeQuality` and `SourceErrorKind`: give
-  an exhaustive `match` a wildcard arm;
+  `EntropyCoder`, `MetadataKind`, `EncodeQuality`, `Part2Extension` and
+  `SourceErrorKind`: give an exhaustive `match` a wildcard arm;
 - options and limits `DecodeOptions`, `InspectOptions`, `PartialDecodeOptions`,
   `DecodeLimits`, `EncodeOptions`, `Htj2kEncodeOptions`, `Htj2kLossyEncodeOptions`,
   `Part1ExecutionOptions`, `LosslessEncodeLimits` and `Part1SourceIndexLimits`:
   start from `Default::default()` or `Htj2kLossyEncodeOptions::new`, then use
   the `with_<field>` setters or assign the public fields;
 - `SourceError`: source implementations construct it with `SourceError::new`;
-- returned records `Metadata`, `CodestreamInfo`, `ContainerInfo`,
+- returned records `Metadata`, `CodestreamInfo`, `Part2Info`,
+  `Part2MarkerSegment`, `ContainerInfo`,
   `DecodeShape`, `ComponentInfo`, `Part1SourceInspection`, `Part1DecodeWork`,
   `LosslessEncodeRequirements` and `SourceMetrics`: read their fields; callers
   do not construct them, except that a source implementation may start

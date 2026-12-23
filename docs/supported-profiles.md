@@ -17,6 +17,10 @@ mixed classic/HT code-blocks have narrower bounds than structural
 inspection; see [JPH inspection](decoding-profiles.md#jph-inspection) and the
 [HTMIX decoding decision](htmix-decoding.md).
 
+Inspection also reads the headers of raw codestreams that use ISO/IEC 15444-2
+extensions and names each one. No such extension is decoded; see
+[Part 2 signalling](part2-signalling.md).
+
 ## I want to decode pixels
 
 | Input and request | Supported output to start with | Exact contract |
@@ -60,6 +64,11 @@ relying on region, caller-buffer or workspace behaviour.
 These rows are independent profiles. Container availability for one encoder
 does not make it available for another. Input layout, precision, dimensions,
 rate and output-capacity restrictions belong to the linked contracts.
+
+The codestream crate also has a [general encoder](general-encode.md), described
+by codestream parameters rather than by profile. It is under development: it
+writes single-tile Part 1 codestreams, lossless or quantised with step sizes
+that the caller sets, and the facade does not offer it yet.
 
 ## Where is the evidence?
 

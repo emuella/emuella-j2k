@@ -113,7 +113,6 @@ pub const MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES: u64 =
 /// that are tens of millions of samples long.
 const MAX_GENERAL_PART1_WINDOW_SAMPLES: u64 = 1 << 33;
 
-const PART2_CAPABILITIES_BIT: u16 = 0x8000;
 const MAX_GENERAL_PART1_PRECISION: u8 = 32;
 /// Precision above which irreversible components reconstruct in `f64` and
 /// output samples take three or four bytes.
@@ -1090,14 +1089,15 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
     };
     let siz = &codestream.siz;
     // A codestream that flags Part 2 capabilities but has the structure of a
-    // supported Part 1 profile uses none of them.
-    if siz.capabilities & PART2_CAPABILITIES_BIT != 0
+    // supported Part 1 profile uses none of them. One that uses an extension
+    // was refused when its SIZ was parsed.
+    if siz.capabilities & super::part2::PART2_RSIZ_BIT != 0
         && !input.is_some_and(|input| super::is_algorithmic_baseline_codestream(input, codestream))
     {
         return Err(general_unsupported(
             Some(Marker::Siz),
             UnsupportedConstruct::Part2Capabilities,
-            "Part 2 capabilities are outside the general Part 1 path",
+            super::part2::declared_refusal(siz.capabilities),
         ));
     }
     for component in &siz.components {
