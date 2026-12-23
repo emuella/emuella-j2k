@@ -312,7 +312,7 @@ reader of JP2 files knows. Metadata is not needed for display.
 
 ### The baseline
 
-With `JpxContents::baseline`, the `ftyp` box lists `jpxb`, or `jpxh` when the
+With `JpxContents::baseline`, the `ftyp` box lists `jpxb`, or `jhxb` when the
 first codestream is an HTONLY one, and the file is refused unless a reader of that
 baseline can display its first layer (M.9.2, pages 175 to 177). A codestream with
 the irreversible array-based decorrelation is refused, though the baseline has it.
