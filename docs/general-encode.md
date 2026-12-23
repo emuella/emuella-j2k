@@ -1024,7 +1024,9 @@ how many coded the image.
 The types are those above, re-exported, so that a component with its own
 sampling is described directly and no second model of the parameters exists.
 `general_encode_components` serves the images that the other encoders take:
-planes of one size. Its components can be changed before they are encoded.
+planes of one size. Its components can be changed before they are encoded. It
+takes an image of any `ColorModel`, CMYK included, since a codestream does not say
+what its components are. The other encoders take grey and RGB alone.
 
 Containers stay outside: a raw codestream is what the encoder returns, and the
 core crate's [file writer](file-writing.md) wraps it.
