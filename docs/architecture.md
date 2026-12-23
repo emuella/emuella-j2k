@@ -35,6 +35,12 @@ runtime CPU detection. Callers reach them only through checked safe wrappers
 that validate geometry and source bounds first. The C API unsafe inventory and
 its audit do not cover this crate.
 
+The container crate's `mj2` module reads the structure of
+[Motion JPEG 2000](motion-jpeg-2000.md) files over a borrowed byte slice: the
+tracks, their timing, and where each frame's codestreams are. It shares the
+JP2 Header box reader with JP2 and JPH files and decodes nothing. The core
+crate and the facade do not use it yet.
+
 The experimental [`emuella-j2k-capi`](c-abi-safety-contract.md) adapter sits
 above the safe public facade in a separate crate. It contains the
 foreign-language unsafe boundary. Over positioned raw codestreams it offers
