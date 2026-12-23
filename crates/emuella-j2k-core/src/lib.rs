@@ -16065,7 +16065,9 @@ pub enum J2kError {
     /// reported before decode work or output allocation begins, or of
     /// [`GeneralEncodeControl`], [`FileMetadataLimits`], [`JpxLimits`] or
     /// [`JpxFrameLimits`]. The general encoder also reports the counts above its
-    /// own bounds, such as those of tiles, in this way.
+    /// own bounds, such as those of tiles, in this way, and a finished
+    /// codestream above the bytes that a cinema [`GeneralEncodeProfile`] lets a
+    /// frame or one component have.
     LimitExceeded {
         /// Name of the exceeded field, or of what the encoder counts.
         limit: &'static str,

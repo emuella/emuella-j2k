@@ -192,6 +192,8 @@ to the samples given. `general_encode_components` describes an `ImageView`.
 `GeneralEncodeQuantization` chooses the 9/7 transform with quantiser steps,
 `GeneralEncodeBlockCoder` classic or HT code-blocks or the shorter of the two,
 and `GeneralEncodeCoding` how one component differs from the rest.
+`GeneralEncodeComponent::with_region` marks samples, as a `GeneralEncodeRegion`,
+that are to be coded [before all others](general-encode.md#region-of-interest).
 
 `GeneralEncodeOptions::with_profile` declares a digital cinema profile,
 `GeneralEncodeProfile::Cinema2k` or `Cinema4k`, at a frame rate. It changes no
