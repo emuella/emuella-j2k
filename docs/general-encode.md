@@ -1109,6 +1109,10 @@ what its components are. The other encoders take grey and RGB alone.
 Containers stay outside: a raw codestream is what the encoder returns, and the
 core crate's [file writer](file-writing.md) wraps it.
 
+The [C ABI](../crates/emuella-j2k-capi/README.md#encoding) takes the same
+parameters but for the digital cinema profiles, for codestreams and files, and
+returns the same bytes.
+
 ## Testing
 
 A round trip through our own decoder shows that the two agree, not that

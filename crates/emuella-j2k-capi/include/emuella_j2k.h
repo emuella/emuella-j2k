@@ -11,7 +11,11 @@
  * bytes, length and context identity must remain unchanged, and read_at must be
  * safe for concurrent invocation, fill the requested range completely, retain
  * no destination pointer, avoid related-handle re-entry and return without
- * unwinding. See the complete contract at
+ * unwinding.
+ *
+ * Encoding borrows every input for its one synchronous call and retains none.
+ * All of them, the samples included, must stay initialised and unwritten until
+ * the call returns. See the complete contract at
  * https://github.com/emuella/emuella-j2k/blob/main/docs/c-abi-safety-contract.md.
  */
 
@@ -32,6 +36,97 @@
  */
 #define EMUELLA_J2K_ABI_VERSION 0
 
+/**
+ * Every code-block coded as in Part 1.
+ */
+#define EMUELLA_J2K_BLOCK_CODER_CLASSIC 0
+
+/**
+ * Every code-block coded as in Part 15 (HTJ2K).
+ */
+#define EMUELLA_J2K_BLOCK_CODER_HIGH_THROUGHPUT 1
+
+/**
+ * Each code-block coded in the way of the two that takes fewer bytes.
+ */
+#define EMUELLA_J2K_BLOCK_CODER_MIXED 2
+
+/**
+ * Channel association: the whole image. Others are the number of a colour,
+ * from 1, or `EMUELLA_J2K_CHANNEL_ASSOCIATION_NONE`.
+ */
+#define EMUELLA_J2K_CHANNEL_ASSOCIATION_IMAGE 0
+
+/**
+ * Channel association: no colour.
+ */
+#define EMUELLA_J2K_CHANNEL_ASSOCIATION_NONE 65535
+
+/**
+ * Channel kind: a colour whose meaning is the application's, in a JPH file.
+ */
+#define EMUELLA_J2K_CHANNEL_KIND_APPLICATION_DEFINED 3
+
+/**
+ * Channel kind: a colour.
+ */
+#define EMUELLA_J2K_CHANNEL_KIND_COLOR 0
+
+/**
+ * Channel kind: straight opacity.
+ */
+#define EMUELLA_J2K_CHANNEL_KIND_OPACITY 1
+
+/**
+ * Channel kind: opacity that the colour samples are already multiplied by.
+ */
+#define EMUELLA_J2K_CHANNEL_KIND_PREMULTIPLIED_OPACITY 2
+
+/**
+ * Channel kind: a meaning that the file does not give.
+ */
+#define EMUELLA_J2K_CHANNEL_KIND_UNSPECIFIED 65535
+
+/**
+ * A channel is a component as it is.
+ */
+#define EMUELLA_J2K_CHANNEL_SOURCE_COMPONENT 0
+
+/**
+ * A channel is a component's samples looked up in a palette column.
+ */
+#define EMUELLA_J2K_CHANNEL_SOURCE_PALETTE 1
+
+/**
+ * Code-block style bit: selective arithmetic coding bypass.
+ */
+#define EMUELLA_J2K_CODE_BLOCK_BYPASS 1
+
+/**
+ * Code-block style bit: predictable termination.
+ */
+#define EMUELLA_J2K_CODE_BLOCK_PREDICTABLE_TERMINATION 16
+
+/**
+ * Code-block style bit: reset of contexts after each coding pass.
+ */
+#define EMUELLA_J2K_CODE_BLOCK_RESET_CONTEXTS 2
+
+/**
+ * Code-block style bit: segmentation symbols.
+ */
+#define EMUELLA_J2K_CODE_BLOCK_SEGMENTATION_SYMBOLS 32
+
+/**
+ * Code-block style bit: termination of each coding pass.
+ */
+#define EMUELLA_J2K_CODE_BLOCK_TERMINATE_EACH_PASS 4
+
+/**
+ * Code-block style bit: vertically causal contexts.
+ */
+#define EMUELLA_J2K_CODE_BLOCK_VERTICALLY_CAUSAL 8
+
 #define EMUELLA_J2K_COLOR_MODEL_GRAYSCALE 1
 
 #define EMUELLA_J2K_COLOR_MODEL_RGB 2
@@ -49,6 +144,16 @@
 #define EMUELLA_J2K_COLOR_MODEL_UNKNOWN 0
 
 #define EMUELLA_J2K_COLOR_MODEL_YCBCR 5
+
+/**
+ * A comment of any bytes.
+ */
+#define EMUELLA_J2K_COMMENT_BINARY 0
+
+/**
+ * A comment of ISO/IEC 8859-15 text.
+ */
+#define EMUELLA_J2K_COMMENT_LATIN 1
 
 /**
  * Codestream components, before any inverse component transform.
@@ -75,6 +180,22 @@
  * presentation. Zero, so a zero-initialised container request renders.
  */
 #define EMUELLA_J2K_DECODE_MODE_RENDERED 0
+
+/**
+ * Most bytes that a writer callback receives at once by default: 1 MiB.
+ */
+#define EMUELLA_J2K_ENCODED_DEFAULT_PIECE_BYTES (1 << 20)
+
+/**
+ * Most components of an image to encode, and of an image header.
+ */
+#define EMUELLA_J2K_ENCODE_MAX_COMPONENTS 16384
+
+/**
+ * Most progression order volumes of one encode, in the image and all its
+ * tiles together; a C request limit, not codec admission.
+ */
+#define EMUELLA_J2K_ENCODE_MAX_VOLUMES (1 << 20)
 
 #define EMUELLA_J2K_ENDIAN_BIG 2
 
@@ -116,6 +237,36 @@
 #define EMUELLA_J2K_FEATURE_WAVELET_TRANSFORM 6
 
 /**
+ * The input ICC profile given, of any kind, which only a JPH file may hold.
+ */
+#define EMUELLA_J2K_FILE_COLOR_ANY_ICC 4
+
+/**
+ * Greyscale.
+ */
+#define EMUELLA_J2K_FILE_COLOR_GRAYSCALE 0
+
+/**
+ * The restricted ICC profile given, which a JP2 or JPH file may hold.
+ */
+#define EMUELLA_J2K_FILE_COLOR_RESTRICTED_ICC 3
+
+/**
+ * sRGB.
+ */
+#define EMUELLA_J2K_FILE_COLOR_SRGB 1
+
+/**
+ * sYCC.
+ */
+#define EMUELLA_J2K_FILE_COLOR_SYCC 2
+
+/**
+ * No colour specification, which only a JPH file may lack.
+ */
+#define EMUELLA_J2K_FILE_COLOR_UNSPECIFIED 5
+
+/**
  * A JP2 file (ISO/IEC 15444-1 Annex I).
  */
 #define EMUELLA_J2K_FORMAT_JP2 1
@@ -129,6 +280,120 @@
  * Inline component slots of a general request; a C request limit, not codec admission.
  */
 #define EMUELLA_J2K_GENERAL_COMPONENT_SLOTS 16
+
+/**
+ * High-throughput code-blocks have a cleanup pass alone.
+ */
+#define EMUELLA_J2K_HT_PASSES_CLEANUP 0
+
+/**
+ * High-throughput code-blocks have refinement passes as well.
+ */
+#define EMUELLA_J2K_HT_PASSES_REFINEMENT 1
+
+/**
+ * Each layer value is the bytes of the codestream up to the layer.
+ */
+#define EMUELLA_J2K_LAYERS_BYTES 2
+
+/**
+ * Each layer value is the size of the codestream up to the layer, in
+ * thousandths of a bit for each sample of all components.
+ */
+#define EMUELLA_J2K_LAYERS_MILLIBITS_PER_SAMPLE 3
+
+/**
+ * One quality layer of everything. No layer values.
+ */
+#define EMUELLA_J2K_LAYERS_ONE 0
+
+/**
+ * Each layer value is the coding passes that the layer adds.
+ */
+#define EMUELLA_J2K_LAYERS_PASSES 1
+
+/**
+ * Each layer value is the peak signal-to-noise ratio up to the layer, in
+ * thousandths of a decibel, as the encoder estimates it.
+ */
+#define EMUELLA_J2K_LAYERS_PSNR_MILLIDECIBELS 4
+
+/**
+ * An Intellectual Property box. `data` is its contents.
+ */
+#define EMUELLA_J2K_METADATA_INTELLECTUAL_PROPERTY 3
+
+/**
+ * A UUID box. `ids` is its one identifier and `data` what follows it.
+ */
+#define EMUELLA_J2K_METADATA_UUID 1
+
+/**
+ * A UUID Info box. `ids` are its identifiers and `data` its URL in UTF-8,
+ * without a terminating NUL.
+ */
+#define EMUELLA_J2K_METADATA_UUID_INFO 2
+
+/**
+ * An XML box. `data` is the document.
+ */
+#define EMUELLA_J2K_METADATA_XML 0
+
+/**
+ * Packet headers in the bit stream, each before its packet's data.
+ */
+#define EMUELLA_J2K_PACKET_HEADERS_BIT_STREAM 0
+
+/**
+ * Packet headers packed in the main header.
+ */
+#define EMUELLA_J2K_PACKET_HEADERS_MAIN_HEADER 1
+
+/**
+ * Packet headers packed in the tile-part headers.
+ */
+#define EMUELLA_J2K_PACKET_HEADERS_TILE_PART_HEADERS 2
+
+/**
+ * Packets by component, position, resolution level and layer.
+ */
+#define EMUELLA_J2K_PROGRESSION_CPRL 4
+
+/**
+ * Packets by layer, resolution level, component and position.
+ */
+#define EMUELLA_J2K_PROGRESSION_LRCP 0
+
+/**
+ * Packets by position, component, resolution level and layer.
+ */
+#define EMUELLA_J2K_PROGRESSION_PCRL 3
+
+/**
+ * Packets by resolution level, layer, component and position.
+ */
+#define EMUELLA_J2K_PROGRESSION_RLCP 1
+
+/**
+ * Packets by resolution level, position, component and layer.
+ */
+#define EMUELLA_J2K_PROGRESSION_RPCL 2
+
+/**
+ * No quantisation, with the reversible 5-3 wavelet transform. No steps.
+ */
+#define EMUELLA_J2K_QUANTIZATION_REVERSIBLE 0
+
+/**
+ * One step for the lowest sub-band, from which the others follow, with the
+ * irreversible 9-7 wavelet transform.
+ */
+#define EMUELLA_J2K_QUANTIZATION_SCALAR_DERIVED 1
+
+/**
+ * One step for each sub-band, with the irreversible 9-7 wavelet transform.
+ */
+#define EMUELLA_J2K_QUANTIZATION_SCALAR_EXPOUNDED 2
 
 /**
  * `EmuellaJ2kComponentInfoV0::source_component` for a rendered channel, which
@@ -152,6 +417,21 @@
 #define EMUELLA_J2K_SUPPORT_UNSUPPORTED 1
 
 /**
+ * A tile-part for each component of a tile.
+ */
+#define EMUELLA_J2K_TILE_PARTS_BY_COMPONENT 2
+
+/**
+ * A tile-part for each resolution level of a tile.
+ */
+#define EMUELLA_J2K_TILE_PARTS_BY_RESOLUTION 1
+
+/**
+ * One tile-part for each tile.
+ */
+#define EMUELLA_J2K_TILE_PARTS_SINGLE 0
+
+/**
  * A general request decodes the whole image.
  */
 #define EMUELLA_J2K_WINDOW_IMAGE 0
@@ -169,6 +449,11 @@
 typedef struct EmuellaJ2kContainerDecoder EmuellaJ2kContainerDecoder;
 
 typedef struct EmuellaJ2kDecoder EmuellaJ2kDecoder;
+
+/**
+ * An encoded codestream or file, immutable and owned by the library.
+ */
+typedef struct EmuellaJ2kEncoded EmuellaJ2kEncoded;
 
 typedef struct EmuellaJ2kError EmuellaJ2kError;
 
@@ -394,6 +679,541 @@ typedef struct EmuellaJ2kSourceIndexOptionsV0 {
 } EmuellaJ2kSourceIndexOptionsV0;
 
 /**
+ * A precinct's size as powers of two.
+ */
+typedef struct EmuellaJ2kPrecinctV0 {
+  uint8_t width_exponent;
+  uint8_t height_exponent;
+} EmuellaJ2kPrecinctV0;
+
+/**
+ * How to transform and code a component. A null pointer to this structure
+ * selects 5 decomposition levels, code-blocks of 64 by 64 (both exponents 6),
+ * no style bits, the classic coder and maximal precincts.
+ */
+typedef struct EmuellaJ2kEncodeCodingV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  uint8_t decomposition_levels;
+  /**
+   * The width of a code-block as a power of two.
+   */
+  uint8_t code_block_width_exponent;
+  /**
+   * The height of a code-block as a power of two.
+   */
+  uint8_t code_block_height_exponent;
+  /**
+   * A sum of `EMUELLA_J2K_CODE_BLOCK_*` bits.
+   */
+  uint8_t code_block_style;
+  /**
+   * An `EMUELLA_J2K_BLOCK_CODER_*` value.
+   */
+  uint8_t block_coder;
+  /**
+   * An `EMUELLA_J2K_HT_PASSES_*` value; zero for the classic coder.
+   */
+  uint8_t ht_passes;
+  /**
+   * Precincts given, up to 33.
+   */
+  uint16_t precinct_count;
+  /**
+   * Precincts by resolution level, the lowest first. Levels beyond the
+   * count have maximal ones, whose exponents are 15.
+   */
+  const struct EmuellaJ2kPrecinctV0 *precincts;
+} EmuellaJ2kEncodeCodingV0;
+
+/**
+ * A quantiser step: an exponent of 0 to 31 and a mantissa of 0 to 2047.
+ */
+typedef struct EmuellaJ2kEncodeStepV0 {
+  uint8_t exponent;
+  uint8_t reserved_byte;
+  uint16_t mantissa;
+} EmuellaJ2kEncodeStepV0;
+
+/**
+ * One component of an image to encode. The components of an image are an
+ * array of these, all with the same `struct_size`, which is also the distance
+ * from one to the next.
+ */
+typedef struct EmuellaJ2kEncodeComponentV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The component's own rows, in samples of `bits_per_sample` rounded up to
+   * whole bytes, sign-extended when signed. A sample outside the declared
+   * precision is refused, not clamped.
+   */
+  const uint8_t *samples;
+  /**
+   * Initialised bytes at `samples`, any between rows and samples included.
+   */
+  size_t sample_bytes;
+  /**
+   * Bytes from the start of one row to the next.
+   */
+  size_t stride_bytes;
+  /**
+   * Bytes from the start of one sample to the next in its row, or zero where
+   * they follow one another. A larger step reads one component of
+   * interleaved samples.
+   */
+  size_t step_bytes;
+  /**
+   * How to code this component, or null for the way of the options.
+   */
+  const struct EmuellaJ2kEncodeCodingV0 *coding;
+  /**
+   * The quantiser steps: none, one or one for each sub-band, the lowest
+   * first, by `quantization`.
+   */
+  const struct EmuellaJ2kEncodeStepV0 *steps;
+  uint32_t step_count;
+  /**
+   * Precision, 1 to 27 bits.
+   */
+  uint8_t bits_per_sample;
+  /**
+   * One where samples are two's complement, or zero.
+   */
+  uint8_t is_signed;
+  /**
+   * One where the most significant byte of a sample comes first, or zero.
+   */
+  uint8_t big_endian;
+  /**
+   * Horizontal distance between samples on the reference grid. Zero is as 1.
+   */
+  uint8_t horizontal_separation;
+  /**
+   * Vertical distance between samples on the reference grid. Zero is as 1.
+   */
+  uint8_t vertical_separation;
+  /**
+   * An `EMUELLA_J2K_QUANTIZATION_*` value.
+   */
+  uint8_t quantization;
+  /**
+   * One where `guard_bits` is set, or zero for the encoder's choice.
+   */
+  uint8_t has_guard_bits;
+  /**
+   * Guard bits, 0 to 7; zero without `has_guard_bits`.
+   */
+  uint8_t guard_bits;
+  uint32_t reserved_word;
+} EmuellaJ2kEncodeComponentV0;
+
+/**
+ * An image to encode: an area of the reference grid and its components.
+ */
+typedef struct EmuellaJ2kEncodeImageV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  uint32_t width;
+  uint32_t height;
+  /**
+   * Horizontal offset of the image on the reference grid.
+   */
+  uint32_t x_origin;
+  /**
+   * Vertical offset of the image on the reference grid.
+   */
+  uint32_t y_origin;
+  const struct EmuellaJ2kEncodeComponentV0 *components;
+  /**
+   * Components, 1 to `EMUELLA_J2K_ENCODE_MAX_COMPONENTS`.
+   */
+  uint32_t component_count;
+  uint32_t reserved_word;
+} EmuellaJ2kEncodeImageV0;
+
+/**
+ * How to encode an image. A null pointer to this structure is as one with
+ * every field after `reserved` zero.
+ */
+typedef struct EmuellaJ2kEncodeOptionsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * How to code components without a way of their own, or null for the
+   * default that `EmuellaJ2kEncodeCodingV0` describes.
+   */
+  const struct EmuellaJ2kEncodeCodingV0 *coding;
+  /**
+   * Tile width, or zero, with a zero height, for one tile.
+   */
+  uint32_t tile_width;
+  uint32_t tile_height;
+  /**
+   * Horizontal offset of the first tile on the reference grid.
+   */
+  uint32_t tile_x_origin;
+  /**
+   * Vertical offset of the first tile on the reference grid.
+   */
+  uint32_t tile_y_origin;
+  /**
+   * An `EMUELLA_J2K_PROGRESSION_*` value.
+   */
+  uint8_t progression;
+  /**
+   * One to decorrelate the first three components, or zero.
+   */
+  uint8_t component_transform;
+  /**
+   * An `EMUELLA_J2K_TILE_PARTS_*` value.
+   */
+  uint8_t tile_parts;
+  uint8_t reserved_bytes[5];
+} EmuellaJ2kEncodeOptionsV0;
+
+/**
+ * A progression order volume. Ends are exclusive and may lie past the image's
+ * own: 33 resolution levels, 16384 components and 65535 layers are all.
+ */
+typedef struct EmuellaJ2kEncodeVolumeV0 {
+  /**
+   * An `EMUELLA_J2K_PROGRESSION_*` value.
+   */
+  uint8_t progression;
+  uint8_t first_resolution;
+  uint8_t end_resolution;
+  uint8_t reserved_byte;
+  uint16_t first_component;
+  uint16_t end_component;
+  uint16_t end_layer;
+  uint16_t reserved_short;
+} EmuellaJ2kEncodeVolumeV0;
+
+/**
+ * The progression order volumes of one tile, in place of the image's.
+ */
+typedef struct EmuellaJ2kEncodeTileProgressionV0 {
+  const struct EmuellaJ2kEncodeVolumeV0 *volumes;
+  uint32_t volume_count;
+  /**
+   * Tile index, in raster order from zero.
+   */
+  uint16_t tile;
+  uint16_t reserved_short;
+} EmuellaJ2kEncodeTileProgressionV0;
+
+/**
+ * A comment for the main header, of 1 to 65531 bytes.
+ */
+typedef struct EmuellaJ2kEncodeCommentV0 {
+  const uint8_t *data;
+  size_t data_bytes;
+  /**
+   * An `EMUELLA_J2K_COMMENT_*` value.
+   */
+  uint8_t kind;
+  uint8_t reserved_bytes[7];
+} EmuellaJ2kEncodeCommentV0;
+
+/**
+ * Optional markers and quality layers. A null pointer to this structure is as
+ * one with every field after `reserved` zero.
+ */
+typedef struct EmuellaJ2kEncodeMarkersV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Progression order volumes for every tile, in codestream order.
+   */
+  const struct EmuellaJ2kEncodeVolumeV0 *progression_volumes;
+  /**
+   * Tiles with volumes of their own, in ascending tile order.
+   */
+  const struct EmuellaJ2kEncodeTileProgressionV0 *tile_progressions;
+  /**
+   * Comments, in order.
+   */
+  const struct EmuellaJ2kEncodeCommentV0 *comments;
+  /**
+   * One value for each quality layer, as `layers` says.
+   */
+  const uint64_t *layer_values;
+  uint32_t progression_volume_count;
+  uint32_t tile_progression_count;
+  uint32_t comment_count;
+  uint32_t layer_count;
+  /**
+   * An `EMUELLA_J2K_LAYERS_*` value.
+   */
+  uint8_t layers;
+  /**
+   * One to start each packet with an SOP marker segment, or zero.
+   */
+  uint8_t start_of_packet;
+  /**
+   * One to end each packet header with an EPH marker, or zero.
+   */
+  uint8_t end_of_packet_header;
+  /**
+   * One to list the length of every tile-part in TLM marker segments, or
+   * zero.
+   */
+  uint8_t tile_part_lengths;
+  /**
+   * One to list the length of every packet in PLT marker segments, or zero.
+   */
+  uint8_t packet_lengths;
+  /**
+   * An `EMUELLA_J2K_PACKET_HEADERS_*` value.
+   */
+  uint8_t packet_headers;
+  uint8_t reserved_bytes[2];
+} EmuellaJ2kEncodeMarkersV0;
+
+/**
+ * Limits of one encode. A null pointer to this structure is as one with every
+ * field after `reserved` zero.
+ */
+typedef struct EmuellaJ2kEncodeControlV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Most bytes of working storage at once, besides the image and the
+   * output, or zero for no ceiling.
+   */
+  uint64_t max_working_bytes;
+  /**
+   * Most bytes of codestream, or zero for no ceiling. The boxes of a file
+   * are not counted.
+   */
+  uint64_t max_output_bytes;
+  /**
+   * Most threads, counting the calling one, or zero for the build's
+   * default. More than 64 act as 64.
+   */
+  uint32_t max_threads;
+  uint32_t reserved_word;
+} EmuellaJ2kEncodeControlV0;
+
+/**
+ * The precision and sign of a component or palette column.
+ */
+typedef struct EmuellaJ2kSampleFormatV0 {
+  uint8_t bits_per_sample;
+  /**
+   * One where samples are two's complement, or zero.
+   */
+  uint8_t is_signed;
+} EmuellaJ2kSampleFormatV0;
+
+/**
+ * An image header that the codestream must agree with.
+ */
+typedef struct EmuellaJ2kFileImageHeaderV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  uint32_t width;
+  uint32_t height;
+  const struct EmuellaJ2kSampleFormatV0 *components;
+  uint32_t component_count;
+  uint32_t reserved_word;
+} EmuellaJ2kFileImageHeaderV0;
+
+/**
+ * Where a channel comes from.
+ */
+typedef struct EmuellaJ2kFileChannelSourceV0 {
+  uint16_t component;
+  /**
+   * The palette column; zero for a component as it is.
+   */
+  uint16_t column;
+  /**
+   * An `EMUELLA_J2K_CHANNEL_SOURCE_*` value.
+   */
+  uint8_t kind;
+  uint8_t reserved_byte;
+} EmuellaJ2kFileChannelSourceV0;
+
+/**
+ * A palette and the channels that a file makes with it.
+ */
+typedef struct EmuellaJ2kFilePaletteV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The format of each column, 1 to 255 of them.
+   */
+  const struct EmuellaJ2kSampleFormatV0 *columns;
+  /**
+   * The values, one entry of every column after another.
+   */
+  const int64_t *values;
+  /**
+   * Where each channel comes from, in channel order.
+   */
+  const struct EmuellaJ2kFileChannelSourceV0 *channels;
+  /**
+   * The columns times the entries, of which there are at most 1024.
+   */
+  uint32_t value_count;
+  uint32_t column_count;
+  uint32_t channel_count;
+  uint32_t reserved_word;
+} EmuellaJ2kFilePaletteV0;
+
+/**
+ * What a channel means.
+ */
+typedef struct EmuellaJ2kFileChannelDefinitionV0 {
+  /**
+   * Channel index, from zero.
+   */
+  uint16_t channel;
+  /**
+   * An `EMUELLA_J2K_CHANNEL_KIND_*` value.
+   */
+  uint16_t kind;
+  /**
+   * The number of a colour, from 1, or an
+   * `EMUELLA_J2K_CHANNEL_ASSOCIATION_*` value.
+   */
+  uint16_t association;
+} EmuellaJ2kFileChannelDefinitionV0;
+
+/**
+ * A metadata box for a file.
+ */
+typedef struct EmuellaJ2kFileMetadataV0 {
+  const uint8_t *data;
+  size_t data_bytes;
+  /**
+   * Identifiers of 16 bytes each, one after another; none but for the kinds
+   * that say so.
+   */
+  const uint8_t *ids;
+  uint32_t id_count;
+  /**
+   * An `EMUELLA_J2K_METADATA_*` value.
+   */
+  uint8_t kind;
+  uint8_t reserved_bytes[3];
+} EmuellaJ2kFileMetadataV0;
+
+/**
+ * The JP2 or JPH file to write around a codestream.
+ */
+typedef struct EmuellaJ2kFileOptionsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * `EMUELLA_J2K_FORMAT_JP2` or `EMUELLA_J2K_FORMAT_JPH`.
+   */
+  uint8_t format;
+  /**
+   * An `EMUELLA_J2K_FILE_COLOR_*` value.
+   */
+  uint8_t color;
+  /**
+   * One to write `capture` as the capture resolution, or zero.
+   */
+  uint8_t has_capture_resolution;
+  /**
+   * One to write `display` as the default display resolution, or zero.
+   */
+  uint8_t has_display_resolution;
+  /**
+   * Channel definitions, or zero for channels that are the colours in order.
+   */
+  uint32_t channel_count;
+  /**
+   * The ICC profile, for a colour that has one.
+   */
+  const uint8_t *icc_profile;
+  size_t icc_profile_bytes;
+  /**
+   * A header for the codestream to agree with, or null.
+   */
+  const struct EmuellaJ2kFileImageHeaderV0 *header;
+  /**
+   * A palette, or null for channels that are the components in order.
+   */
+  const struct EmuellaJ2kFilePaletteV0 *palette;
+  const struct EmuellaJ2kFileChannelDefinitionV0 *channels;
+  /**
+   * Metadata boxes, in order.
+   */
+  const struct EmuellaJ2kFileMetadataV0 *metadata;
+  uint32_t metadata_count;
+  uint32_t reserved_word;
+  /**
+   * The capture resolution; all zero without `has_capture_resolution`.
+   */
+  struct EmuellaJ2kGridResolutionV0 capture;
+  /**
+   * The display resolution; all zero without `has_display_resolution`.
+   */
+  struct EmuellaJ2kGridResolutionV0 display;
+} EmuellaJ2kFileOptionsV0;
+
+/**
+ * What an image needs to be encoded, as far as its samples have no say.
+ */
+typedef struct EmuellaJ2kEncodeRequirementsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Samples in all components together.
+   */
+  uint64_t component_samples;
+  /**
+   * Code-blocks in all tile-components together.
+   */
+  uint64_t code_blocks;
+  /**
+   * Working bytes on one thread, besides the coded data, whose size depends
+   * on the samples. An encode needs a larger `max_working_bytes`.
+   */
+  uint64_t working_bytes;
+} EmuellaJ2kEncodeRequirementsV0;
+
+/**
+ * A writer callback takes `length` bytes that belong at `offset`, all of them.
+ * Any non-zero return ends the writing with `EMUELLA_J2K_STATUS_WRITER_IO`.
+ */
+typedef EmuellaJ2kStatus (*EmuellaJ2kWriteFn)(void *context,
+                                              uint64_t offset,
+                                              const uint8_t *bytes,
+                                              size_t length);
+
+/**
+ * Consumer-owned writer, borrowed for one call.
+ */
+typedef struct EmuellaJ2kWriterV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  void *context;
+  EmuellaJ2kWriteFn write;
+  /**
+   * Most bytes to pass at once, or zero for
+   * `EMUELLA_J2K_ENCODED_DEFAULT_PIECE_BYTES`.
+   */
+  size_t max_piece_bytes;
+} EmuellaJ2kWriterV0;
+
+/**
  * One request to a general decoder over a raw Part 1 or HTJ2K codestream.
  * Zero-initialised storage with `struct_size` and `abi_version` set requests
  * the whole image, every component, every layer and the image domain. Fields
@@ -572,6 +1392,11 @@ typedef struct EmuellaJ2kImageInfoV0 {
 #define EMUELLA_J2K_STATUS_SOURCE_IO 4
 
 #define EMUELLA_J2K_STATUS_UNSUPPORTED 3
+
+/**
+ * A writer callback returned a non-zero status.
+ */
+#define EMUELLA_J2K_STATUS_WRITER_IO 8
 
 #ifdef __cplusplus
 extern "C" {
@@ -857,6 +1682,244 @@ void emuella_j2k_decoder_destroy(struct EmuellaJ2kDecoder *decoder);
 EmuellaJ2kStatus emuella_j2k_decoder_inspect(const struct EmuellaJ2kDecoder *decoder,
                                              struct EmuellaJ2kInspection **output,
                                              struct EmuellaJ2kError **error_output);
+
+/**
+ * Encode an image to a raw codestream, or to a JP2 or JPH file.
+ *
+ * A null `file` gives the raw codestream. `options`, `markers` and `control`
+ * may be null for the defaults. The bytes are those of the Rust facade's
+ * `encode_general_with` and `encode_general_file` for the same description.
+ * Read the result with `emuella_j2k_encoded_size` and
+ * `emuella_j2k_encoded_copy`, or `emuella_j2k_encoded_write`. Failure clears
+ * `output` to null and publishes nothing.
+ *
+ * A description that cannot be encoded, a quality layer's target included,
+ * fails with `INVALID_ARGUMENT`, a sample outside its declared precision with
+ * `INVALID_INPUT`, and an exceeded limit of `control` or bound of the encoder
+ * with `RESOURCE_LIMIT`.
+ *
+ * # Safety
+ * Every non-null input structure must provide a readable, initialised
+ * size/version prefix and, when it advertises the supported full size, the
+ * complete initialised structure. An image's components must be
+ * `component_count` such structures, each `struct_size` bytes after the one
+ * before. Every pointer with a non-zero count must name that many readable,
+ * initialised, consecutive values, padding in and between rows of samples
+ * included. All of it must stay readable and unwritten throughout this
+ * synchronous call, by any thread; nothing is retained after it. `output` must
+ * provide writable storage for one handle and a non-null `error_output` for
+ * one error pointer, disjoint from every input and from each other. Returned
+ * handles belong to the caller and must be released exactly once with their
+ * matching destroy function. Null, misaligned and overflowing arguments are
+ * rejected where checked; these checks do not establish allocation validity.
+ */
+EmuellaJ2kStatus emuella_j2k_encode(const struct EmuellaJ2kEncodeImageV0 *image,
+                                    const struct EmuellaJ2kEncodeOptionsV0 *options,
+                                    const struct EmuellaJ2kEncodeMarkersV0 *markers,
+                                    const struct EmuellaJ2kEncodeControlV0 *control,
+                                    const struct EmuellaJ2kFileOptionsV0 *file,
+                                    struct EmuellaJ2kEncoded **output,
+                                    struct EmuellaJ2kError **error_output);
+
+/**
+ * Encode an image to a raw codestream, or to a JP2 or JPH file.
+ *
+ * A null `file` gives the raw codestream. `options`, `markers` and `control`
+ * may be null for the defaults. The bytes are those of the Rust facade's
+ * `encode_general_with` and `encode_general_file` for the same description.
+ * Read the result with `emuella_j2k_encoded_size` and
+ * `emuella_j2k_encoded_copy`, or `emuella_j2k_encoded_write`. Failure clears
+ * `output` to null and publishes nothing.
+ *
+ * A description that cannot be encoded, a quality layer's target included,
+ * fails with `INVALID_ARGUMENT`, a sample outside its declared precision with
+ * `INVALID_INPUT`, and an exceeded limit of `control` or bound of the encoder
+ * with `RESOURCE_LIMIT`.
+ *
+ * # Safety
+ * Every non-null input structure must provide a readable, initialised
+ * size/version prefix and, when it advertises the supported full size, the
+ * complete initialised structure. An image's components must be
+ * `component_count` such structures, each `struct_size` bytes after the one
+ * before. Every pointer with a non-zero count must name that many readable,
+ * initialised, consecutive values, padding in and between rows of samples
+ * included. All of it must stay readable and unwritten throughout this
+ * synchronous call, by any thread; nothing is retained after it. `output` must
+ * provide writable storage for one handle and a non-null `error_output` for
+ * one error pointer, disjoint from every input and from each other. Returned
+ * handles belong to the caller and must be released exactly once with their
+ * matching destroy function. Null, misaligned and overflowing arguments are
+ * rejected where checked; these checks do not establish allocation validity.
+ */
+EmuellaJ2kStatus emuella_j2k_encode(const struct EmuellaJ2kEncodeImageV0 *image,
+                                    const struct EmuellaJ2kEncodeOptionsV0 *options,
+                                    const struct EmuellaJ2kEncodeMarkersV0 *markers,
+                                    const struct EmuellaJ2kEncodeControlV0 *control,
+                                    const struct EmuellaJ2kFileOptionsV0 *file,
+                                    struct EmuellaJ2kEncoded **output,
+                                    struct EmuellaJ2kError **error_output);
+
+/**
+ * Tell what an image needs to be encoded, making every check of
+ * `emuella_j2k_encode` that comes before the samples.
+ *
+ * `samples` and `sample_bytes` of each component are not read; the other
+ * fields are. `options` and `markers` may be null for the defaults.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_encode` for `image`, `options`, `markers`
+ * and `error_output` apply, but for the samples. `output` must provide
+ * writable storage for one structure, disjoint from every input.
+ */
+EmuellaJ2kStatus emuella_j2k_encode_requirements(const struct EmuellaJ2kEncodeImageV0 *image,
+                                                 const struct EmuellaJ2kEncodeOptionsV0 *options,
+                                                 const struct EmuellaJ2kEncodeMarkersV0 *markers,
+                                                 struct EmuellaJ2kEncodeRequirementsV0 *output,
+                                                 struct EmuellaJ2kError **error_output);
+
+/**
+ * Tell what an image needs to be encoded, making every check of
+ * `emuella_j2k_encode` that comes before the samples.
+ *
+ * `samples` and `sample_bytes` of each component are not read; the other
+ * fields are. `options` and `markers` may be null for the defaults.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_encode` for `image`, `options`, `markers`
+ * and `error_output` apply, but for the samples. `output` must provide
+ * writable storage for one structure, disjoint from every input.
+ */
+EmuellaJ2kStatus emuella_j2k_encode_requirements(const struct EmuellaJ2kEncodeImageV0 *image,
+                                                 const struct EmuellaJ2kEncodeOptionsV0 *options,
+                                                 const struct EmuellaJ2kEncodeMarkersV0 *markers,
+                                                 struct EmuellaJ2kEncodeRequirementsV0 *output,
+                                                 struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy an encoded codestream or file to caller-owned memory.
+ *
+ * A `capacity` below the size that `emuella_j2k_encoded_size` gives fails with
+ * `INVALID_ARGUMENT` before a byte is written. Bytes beyond the size are left
+ * as they are.
+ *
+ * # Safety
+ * `encoded` must be null or an exact live handle from this library, kept alive
+ * for the call. `destination` must provide `capacity` writable bytes,
+ * exclusively accessible during the call and disjoint from the handle. A
+ * non-null `error_output` must provide writable, disjoint storage for one error
+ * pointer.
+ */
+EmuellaJ2kStatus emuella_j2k_encoded_copy(const struct EmuellaJ2kEncoded *encoded,
+                                          uint8_t *destination,
+                                          size_t capacity,
+                                          struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy an encoded codestream or file to caller-owned memory.
+ *
+ * A `capacity` below the size that `emuella_j2k_encoded_size` gives fails with
+ * `INVALID_ARGUMENT` before a byte is written. Bytes beyond the size are left
+ * as they are.
+ *
+ * # Safety
+ * `encoded` must be null or an exact live handle from this library, kept alive
+ * for the call. `destination` must provide `capacity` writable bytes,
+ * exclusively accessible during the call and disjoint from the handle. A
+ * non-null `error_output` must provide writable, disjoint storage for one error
+ * pointer.
+ */
+EmuellaJ2kStatus emuella_j2k_encoded_copy(const struct EmuellaJ2kEncoded *encoded,
+                                          uint8_t *destination,
+                                          size_t capacity,
+                                          struct EmuellaJ2kError **error_output);
+
+/**
+ * Destroy an encoded codestream or file.
+ *
+ * # Safety
+ * `encoded` must be null or the exact live handle returned by this library. A
+ * non-null handle transfers ownership back exactly once, after every call
+ * using it has returned, and must not be used again or destroyed concurrently.
+ */
+void emuella_j2k_encoded_destroy(struct EmuellaJ2kEncoded *encoded);
+
+/**
+ * Destroy an encoded codestream or file.
+ *
+ * # Safety
+ * `encoded` must be null or the exact live handle returned by this library. A
+ * non-null handle transfers ownership back exactly once, after every call
+ * using it has returned, and must not be used again or destroyed concurrently.
+ */
+void emuella_j2k_encoded_destroy(struct EmuellaJ2kEncoded *encoded);
+
+/**
+ * Read the exact size of an encoded codestream or file.
+ *
+ * # Safety
+ * `encoded` must be null or an exact live handle from this library, kept alive
+ * for the call. `output` must provide writable storage for one value and a
+ * non-null `error_output` for one error pointer, disjoint from each other.
+ */
+EmuellaJ2kStatus emuella_j2k_encoded_size(const struct EmuellaJ2kEncoded *encoded,
+                                          size_t *output,
+                                          struct EmuellaJ2kError **error_output);
+
+/**
+ * Read the exact size of an encoded codestream or file.
+ *
+ * # Safety
+ * `encoded` must be null or an exact live handle from this library, kept alive
+ * for the call. `output` must provide writable storage for one value and a
+ * non-null `error_output` for one error pointer, disjoint from each other.
+ */
+EmuellaJ2kStatus emuella_j2k_encoded_size(const struct EmuellaJ2kEncoded *encoded,
+                                          size_t *output,
+                                          struct EmuellaJ2kError **error_output);
+
+/**
+ * Pass an encoded codestream or file to a writer callback.
+ *
+ * The callback runs on the calling thread, once for each piece of at most
+ * `max_piece_bytes`, in ascending offsets without gaps. Its first non-zero
+ * return ends the writing with `WRITER_IO`, and what it took is the caller's to
+ * discard. The handle does not change, so the writing may start again.
+ *
+ * # Safety
+ * `encoded` must be null or an exact live handle from this library, kept alive
+ * for the call. `writer` must provide a readable, initialised size/version
+ * prefix and, when it advertises the full size, the complete structure, with a
+ * context valid for its callback throughout the call. The callback must use
+ * the platform C calling convention, return normally without unwinding, read
+ * no more than `length` bytes, neither write to them nor retain the pointer,
+ * and not call this library with, or destroy, the same handle. A non-null
+ * `error_output` must provide writable, disjoint storage for one error pointer.
+ */
+EmuellaJ2kStatus emuella_j2k_encoded_write(const struct EmuellaJ2kEncoded *encoded,
+                                           const struct EmuellaJ2kWriterV0 *writer,
+                                           struct EmuellaJ2kError **error_output);
+
+/**
+ * Pass an encoded codestream or file to a writer callback.
+ *
+ * The callback runs on the calling thread, once for each piece of at most
+ * `max_piece_bytes`, in ascending offsets without gaps. Its first non-zero
+ * return ends the writing with `WRITER_IO`, and what it took is the caller's to
+ * discard. The handle does not change, so the writing may start again.
+ *
+ * # Safety
+ * `encoded` must be null or an exact live handle from this library, kept alive
+ * for the call. `writer` must provide a readable, initialised size/version
+ * prefix and, when it advertises the full size, the complete structure, with a
+ * context valid for its callback throughout the call. The callback must use
+ * the platform C calling convention, return normally without unwinding, read
+ * no more than `length` bytes, neither write to them nor retain the pointer,
+ * and not call this library with, or destroy, the same handle. A non-null
+ * `error_output` must provide writable, disjoint storage for one error pointer.
+ */
+EmuellaJ2kStatus emuella_j2k_encoded_write(const struct EmuellaJ2kEncoded *encoded,
+                                           const struct EmuellaJ2kWriterV0 *writer,
+                                           struct EmuellaJ2kError **error_output);
 
 /**
  * Destroy an immutable diagnostic handle.
@@ -1278,6 +2341,44 @@ EmuellaJ2kStatus emuella_j2k_workspace_create(struct EmuellaJ2kWorkspace **outpu
  * be used again or destroyed concurrently.
  */
 void emuella_j2k_workspace_destroy(struct EmuellaJ2kWorkspace *workspace);
+
+/**
+ * Write a JP2 or JPH file around a codestream, whose bytes do not change.
+ *
+ * The bytes are those of the Rust facade's `wrap_codestream`. A codestream
+ * that is damaged or truncated fails with `INVALID_INPUT`, and one that the
+ * file cannot describe with the status of the reason. Failure clears `output`
+ * to null and publishes nothing.
+ *
+ * # Safety
+ * `codestream` must provide `codestream_bytes` readable, initialised bytes.
+ * `file` must not be null. The obligations of `emuella_j2k_encode` for `file`,
+ * `output` and `error_output`, and for inputs that must stay unwritten, apply.
+ */
+EmuellaJ2kStatus emuella_j2k_wrap_codestream(const uint8_t *codestream,
+                                             size_t codestream_bytes,
+                                             const struct EmuellaJ2kFileOptionsV0 *file,
+                                             struct EmuellaJ2kEncoded **output,
+                                             struct EmuellaJ2kError **error_output);
+
+/**
+ * Write a JP2 or JPH file around a codestream, whose bytes do not change.
+ *
+ * The bytes are those of the Rust facade's `wrap_codestream`. A codestream
+ * that is damaged or truncated fails with `INVALID_INPUT`, and one that the
+ * file cannot describe with the status of the reason. Failure clears `output`
+ * to null and publishes nothing.
+ *
+ * # Safety
+ * `codestream` must provide `codestream_bytes` readable, initialised bytes.
+ * `file` must not be null. The obligations of `emuella_j2k_encode` for `file`,
+ * `output` and `error_output`, and for inputs that must stay unwritten, apply.
+ */
+EmuellaJ2kStatus emuella_j2k_wrap_codestream(const uint8_t *codestream,
+                                             size_t codestream_bytes,
+                                             const struct EmuellaJ2kFileOptionsV0 *file,
+                                             struct EmuellaJ2kEncoded **output,
+                                             struct EmuellaJ2kError **error_output);
 
 #ifdef __cplusplus
 }  // extern "C"

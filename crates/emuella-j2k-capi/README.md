@@ -1,12 +1,13 @@
 # emuella-j2k-capi
 
-Experimental, read-only C ABI for raw JPEG 2000 Part 1 and HTJ2K codestreams,
-and JP2 and JPH files, read from positioned sources.
+Experimental C ABI that decodes raw JPEG 2000 Part 1 and HTJ2K codestreams, and
+JP2 and JPH files, from positioned sources, and encodes caller-owned planes to
+all of them.
 The generated header in `include/emuella_j2k.h` is not yet an ABI-major-one
 compatibility promise. See the repository C ABI safety contract for ownership,
 threading and callback requirements.
 
-The current surface creates a decoder from a consumer-owned exact positioned
+The first part of the surface creates a decoder from a consumer-owned exact positioned
 read callback, inspects reference-image and component geometry, reuses an
 explicit workspace for single- or multi-component region decode, retains decoded bytes in an
 immutable Rust-owned image, and copies rows into an explicitly sized consumer
@@ -185,3 +186,83 @@ channel definitions with opacity and premultiplied opacity, HTJ2K in JPH and a
 restricted ICC profile, and the in-memory facade's packed planes or refusal for
 each mirrored request. Both native languages compare every descriptor, colour
 model and padded copy, or the status and feature, with them.
+
+## Encoding
+
+`emuella_j2k_encode` encodes the caller's planes with the facade's general
+encoder and returns an `EmuellaJ2kEncoded` that holds the whole codestream or
+file. The bytes are those that the facade returns for the same parameters. All
+structures but the image may be null:
+
+- `EmuellaJ2kEncodeImageV0` gives the size and origin on the reference grid and
+  an array of `EmuellaJ2kEncodeComponentV0`. Each component names its samples,
+  the bytes from row to row and, for interleaved samples, from sample to sample,
+  its precision of 1 to 27 bits and sign, and optionally its byte order,
+  separation, quantisation and guard bits, and a coding of its own;
+- `EmuellaJ2kEncodeOptionsV0` gives the coding of the other components, tiles,
+  progression order, component transform and tile-parts;
+- `EmuellaJ2kEncodeMarkersV0` gives progression order changes, comments, quality
+  layers, packet markers and length markers;
+- `EmuellaJ2kEncodeControlV0` gives the working-memory and output limits and the
+  thread count; and
+- `EmuellaJ2kFileOptionsV0` asks for a JP2 or JPH file with its colour, palette,
+  channels, resolutions and metadata boxes. Null gives a raw codestream.
+
+Set every structure to zero, then set its `struct_size` and `abi_version`, and
+then what is wanted. A null `EmuellaJ2kEncodeCodingV0` gives the facade's
+defaults, but a coding that is given states all of its fields, so zero
+decomposition levels means none. Array elements without a `struct_size` have
+fixed layouts. The header documents every field and what zero means there, and
+the repository records of
+[general encoding](../../docs/general-encode.md) and
+[file writing](../../docs/file-writing.md) describe what is admitted. The
+digital cinema profiles cannot be chosen from C yet.
+
+`emuella_j2k_encode_requirements` takes the same image, options and markers, and
+reports the samples, code-blocks and working memory of the encode. It does not
+read the samples, so their pointers and sizes need not be known yet.
+`emuella_j2k_wrap_codestream` writes a file around a codestream that exists
+already, unchanged.
+
+Read an `EmuellaJ2kEncoded` with `emuella_j2k_encoded_size` and
+`emuella_j2k_encoded_copy`, which copies all of it or nothing, or have
+`emuella_j2k_encoded_write` pass it to a callback in order, in pieces of at most
+`max_piece_bytes`, by default 1 MiB. Pieces are parts of bytes that are already
+in memory, not a streaming encoder. A non-zero status from the callback ends the
+call with `EMUELLA_J2K_STATUS_WRITER_IO`. Destroy the handle with
+`emuella_j2k_encoded_destroy`.
+
+```c
+EmuellaJ2kEncodeComponentV0 gray = {0};
+gray.struct_size = sizeof(gray);
+gray.abi_version = EMUELLA_J2K_ABI_VERSION;
+gray.samples = samples; /* width * height bytes */
+gray.sample_bytes = (size_t)width * height;
+gray.stride_bytes = width;
+gray.bits_per_sample = 8;
+
+EmuellaJ2kEncodeImageV0 image = {0};
+image.struct_size = sizeof(image);
+image.abi_version = EMUELLA_J2K_ABI_VERSION;
+image.width = width;
+image.height = height;
+image.components = &gray;
+image.component_count = 1;
+
+EmuellaJ2kEncoded *encoded = NULL;
+EmuellaJ2kError *error = NULL;
+EmuellaJ2kStatus status =
+    emuella_j2k_encode(&image, NULL, NULL, NULL, NULL, &encoded, &error);
+```
+
+A description that is malformed or that the encoder refuses fails with
+`EMUELLA_J2K_STATUS_INVALID_ARGUMENT` or `EMUELLA_J2K_STATUS_UNSUPPORTED`, a
+sample outside its precision with `EMUELLA_J2K_STATUS_INVALID_INPUT`, and an
+encode beyond a limit with `EMUELLA_J2K_STATUS_RESOURCE_LIMIT`. The planes and
+everything else that a call names stay the caller's: they must stay unwritten
+until the call returns, and the library keeps no pointer to them afterwards.
+
+The fixture generator encodes project-authored images with the in-memory facade,
+and both native languages describe the same images to the C ABI and compare
+the bytes: greyscale with every default, tiled and layered RGBA in JP2 with
+markers and metadata, signed HTJ2K in JPH, a palette, and a wrapped codestream.
