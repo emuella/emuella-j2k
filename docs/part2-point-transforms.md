@@ -51,7 +51,7 @@ that it selects.
 | A tile that gives a component another depth than the main header does | A decoded component has one depth |
 | Decoded components above 32 bits | The limit of the general path |
 | Requests for codestream components (`ComponentDomain::Codestream`) | The samples before the curve have no public description |
-| Another Part 2 extension that is not decoded beside the point transform | Not implemented; the refusal names the other extension |
+| Another Part 2 extension that is [not decoded](part2-signalling.md#not-decoded) beside the point transform | Not implemented; the refusal names the other extension |
 | A CAP marker segment beside point transforms, unless it declares no part but 2 and 15 | The general path admits no other capability declaration |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
 | `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |

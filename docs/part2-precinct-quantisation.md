@@ -43,7 +43,7 @@ request for codestream components is served as it is under Part 1.
 | More than 255 tile-parts in a tile | A bound of this decoder, whose tile-part numbers are those of Part 1 |
 | An SOT marker segment with the length that the text prints | See the [readings](part2-signalling.md#readings-of-the-text) |
 | Derived quantisation where [arbitrary decomposition](part2-arbitrary-decomposition.md#refused-by-name) gives no exponent | The same rule as for QCD and QCC |
-| Another Part 2 extension that is not decoded | Not implemented; the refusal names the other extension |
+| Another Part 2 extension that is [not decoded](part2-signalling.md#not-decoded) | Not implemented; the refusal names the other extension |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
 | `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |
 

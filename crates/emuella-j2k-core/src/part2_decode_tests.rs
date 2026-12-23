@@ -494,10 +494,12 @@ fn component_transforms_outside_the_service_are_refused_by_name() {
         .position(|marker| marker == COD.to_be_bytes())
         .unwrap();
     let mut both = input[..cod].to_vec();
-    both.extend([0xff, 0x71, 0, 9, 0xff, 0xff, 0x81, 4, 2, 90, 64]);
+    // A rectangular region of interest: its corner, width and height.
+    both.extend([0xff, 0x5e, 0, 21, 0, 1, 3]);
+    both.extend([0, 0, 2, 2].map(u32::to_be_bytes).concat());
     both.extend(&input[cod..]);
-    both[6..8].copy_from_slice(&0x8208_u16.to_be_bytes());
-    let name = Part2Extension::VisualMasking.name();
+    both[6..8].copy_from_slice(&0x8600_u16.to_be_bytes());
+    let name = Part2Extension::ArbitraryRegionOfInterest.name();
     let detail = refusal(decode(&both, &components()));
     assert!(detail.contains(name), "{detail}");
     let support = inspect(&both, &InspectOptions::default()).unwrap().support;
@@ -997,6 +999,57 @@ fn every_entry_point_decodes_symmetric_kernels() {
         }
         let image = decode(&input, &DecodeOptions::default()).unwrap();
         assert_eq!(planes(&image), decoded);
+    }
+}
+
+/// Visual masking of every component, and other masking of one in the header
+/// of a tile.
+#[test]
+fn every_entry_point_decodes_visual_masking() {
+    use codestream::general_part1_fixture::SyntheticMasking;
+    use codestream::part2_fixture::with_visual_masking;
+    for ht in [false, true] {
+        let main = SyntheticMasking {
+            tile: None,
+            component: None,
+            minimum_level: 0,
+            respect_block_boundaries: ht,
+            window_width: 2,
+            bits_retained: 10,
+            alpha: 110,
+            beta: 64,
+        };
+        let tile = SyntheticMasking {
+            tile: Some(1),
+            component: Some(2),
+            minimum_level: 1,
+            ..main
+        };
+        let mut spec = SyntheticSpec::new(WIDTH, HEIGHT);
+        spec.tile_size = Some((20, 16));
+        spec.irreversible = true;
+        spec.guard_bits = 4;
+        spec.finer_steps = 4;
+        spec.code_block_style = if ht { 0x40 } else { 0 };
+        spec.visual_masking = vec![tile, main];
+        let components = (0..3)
+            .map(|index| synthetic_component(8, false, WIDTH, HEIGHT, 7 + index))
+            .collect::<Vec<_>>();
+        let input = encode(&spec, &components);
+        let used = [Part2Extension::VisualMasking];
+        let whole = with_visual_masking(&input, &[main.segment()], &[]);
+        let input = with_visual_masking(&input, &[main.segment()], &[(1, vec![tile.segment()])]);
+        let decoded = entry_points_agree(&input, ht, &used);
+        for (component, decoded) in components.iter().zip(&decoded) {
+            for (sample, decoded) in component.samples.iter().zip(decoded) {
+                assert!((sample - i64::from(*decoded)).abs() <= 1);
+            }
+        }
+        assert_ne!(
+            entry_points_agree(&whole, ht, &used),
+            decoded,
+            "the segment of the tile counts"
+        );
     }
 }
 

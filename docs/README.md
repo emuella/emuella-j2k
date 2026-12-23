@@ -22,9 +22,9 @@ requests remain bounded while the project prepares its first release.
   and its domain adapter, and records the retired bounded routes.
 - [General Part 1 decode](general-part1-decode.md) records the design, limits
   and staging of the construct-based decode path that serves every decode.
-- [Part 2 signalling](part2-signalling.md) describes what inspection reports of
-  ISO/IEC 15444-2 extensions, how decoding refuses them, and the readings chosen
-  where the text is unclear.
+- [Part 2 signalling](part2-signalling.md) lists the ISO/IEC 15444-2 extensions that
+  are decoded and those that are refused, what inspection reports of them, and
+  the readings chosen where the text is unclear.
 - [Part 2 component transforms](part2-component-transforms.md) describes the
   transforms between components that are decoded, their limits, the
   readings chosen and the evidence.
@@ -42,6 +42,8 @@ requests remain bounded while the project prepares its first release.
   the same for QPD and QPC marker segments and the wide SOT.
 - [Part 2 bypass start](part2-block-coder.md) does the same for the bit-plane at
   which the arithmetic coding bypass starts.
+- [Part 2 visual masking](part2-visual-masking.md) does the same for the
+  expansion of coefficients by their neighbourhood.
 - [General encoding](general-encode.md) records the design, public API, limits
   and staging of the construct-based encoder.
 - [Writing JP2 and JPH files](file-writing.md) describes the boxes written round

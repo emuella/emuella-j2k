@@ -739,10 +739,12 @@ fn decode_request_or_error(input: &[u8]) -> crate::Result<Vec<Vec<i64>>> {
 #[test]
 fn another_extension_is_refused_by_name() {
     let (input, _) = combined(false);
-    let masking = [0xff, 0xff, 0x81, 4, 2, 90, 64];
-    let mut input = with_dc_offsets(&input, &[], &[(1, vec![(VMS, masking.to_vec())])]);
-    input[7] |= 0x08;
-    assert!(refused(&input).1.contains("visual masking"));
+    // A rectangle: its corner, width and height.
+    let mut region = vec![0, 1, 3];
+    region.extend([0, 0, 2, 2].map(u32::to_be_bytes).concat());
+    let mut input = with_dc_offsets(&input, &[(RGN, region)], &[]);
+    input[6] |= 0x04;
+    assert!(refused(&input).1.contains("shaped region of interest"));
 }
 
 /// One tile of `count` components of 4096 by 4096 samples, in code-blocks of

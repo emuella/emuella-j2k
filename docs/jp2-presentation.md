@@ -326,10 +326,10 @@ negative columns. Profiles of other major versions stay `Unsupported`.
   channels and colours are refused as in the previous section. So are colour
   channels above 32 bits. A profile that cannot be used is `Unsupported`
   (`ColorModel`) with the package's own reason.
-- **Part 2 component transforms.** A JP2 or JPH file whose codestream uses the
-  multiple component transformation of ISO/IEC 15444-2 Annex J is `Unsupported`
-  by that name, in rendered and component mode, whether or not the option is
-  set. Only a raw codestream decodes through those transforms.
+- **Part 2 extensions.** A JP2 or JPH file whose codestream uses an extension of
+  ISO/IEC 15444-2 is `Unsupported` by the name of the extension, in rendered and
+  component mode, whether or not the option is set. Only a raw codestream
+  [decodes](part2-signalling.md#decoded) with them.
 
 `apply_icc_profile` makes the same conversion of decoded components, by a
 profile that the caller supplies. Its image holds the profile's device channels

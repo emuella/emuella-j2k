@@ -291,12 +291,14 @@ mod tests {
 
     #[test]
     fn reports_a_typed_refusal_apart_from_a_failure() {
-        // Visual masking of Part 2, declared by Rsiz and signalled after SIZ.
+        // A shaped region of interest of Part 2, declared by Rsiz and signalled
+        // after SIZ.
         let mut codestream = codestream();
-        codestream[6..8].copy_from_slice(&0x8008_u16.to_be_bytes());
+        codestream[6..8].copy_from_slice(&0x8400_u16.to_be_bytes());
         let after_siz = 4 + usize::from(u16::from_be_bytes([codestream[4], codestream[5]]));
-        let masking = [0xff, 0x71, 0, 9, 0xff, 0xff, 0x81, 4, 2, 90, 64];
-        codestream.splice(after_siz..after_siz, masking);
+        let mut region = vec![0xff, 0x5e, 0, 21, 0, 1, 3];
+        region.extend([0, 0, 2, 2].map(u32::to_be_bytes).concat());
+        codestream.splice(after_siz..after_siz, region);
         let measured = measure(&codestream, 3, None, |index| Ok(reference(index)));
         assert!(
             matches!(measured, Ok(Measurement::Refused(..))),

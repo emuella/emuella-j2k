@@ -404,6 +404,22 @@ pub fn with_dc_offsets(bytes: &[u8], main: &[Segment], tiles: &[(u16, Vec<Segmen
     with_segments(bytes, 0x8001, main, tiles)
 }
 
+/// Declare visual masking in a codestream without component transforms of
+/// Part 2, and add the segments of `main` and `tiles` as
+/// [`with_component_transforms`] does.
+///
+/// # Panics
+///
+/// Panics as [`with_component_transforms`] does.
+#[must_use]
+pub fn with_visual_masking(
+    bytes: &[u8],
+    main: &[Segment],
+    tiles: &[(u16, Vec<Segment>)],
+) -> Vec<u8> {
+    with_segments(bytes, 0x8008, main, tiles)
+}
+
 /// The offsets of a DCO segment (Table A.21).
 #[derive(Debug, Clone, Copy)]
 pub enum Offsets<'a> {
@@ -645,7 +661,10 @@ pub fn extension_streams() -> Vec<(Part2Extension, Headers)> {
         ),
         (
             Extension::VisualMasking,
-            Headers::new(0x8008).main(VMS, [0xff, 0xff, 0x81, 4, 2, 90, 64]),
+            Headers::new(0x8008)
+                .main(COD, cod(0, 0, 0, 1, 0))
+                .main(QCD, [0x41, 0x48, 0x01])
+                .main(VMS, [0xff, 0xff, 0x81, 4, 2, 90, 64]),
         ),
         (
             Extension::ArbitraryDecomposition,
