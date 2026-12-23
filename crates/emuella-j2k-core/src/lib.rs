@@ -48,11 +48,11 @@ pub use file_writer::{
 pub use general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeRequirements, GeneralEncodeTileParts,
-    GeneralEncodeTileProgression, GeneralEncodeVolume, IrreversibleQuantizationStep,
-    TransformError, encode_general, encode_general_into, encode_general_with,
-    general_encode_components, general_encode_requirements,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRequirements,
+    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume,
+    IrreversibleQuantizationStep, TransformError, encode_general, encode_general_into,
+    encode_general_with, general_encode_components, general_encode_requirements,
 };
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 

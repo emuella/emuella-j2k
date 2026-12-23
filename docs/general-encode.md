@@ -11,12 +11,12 @@ error. It is the encoding counterpart of the
 [JP2 or JPH file](file-writing.md).
 
 This document records its design and what it admits: any image area and tile
-grid, one quality layer, the reversible 5-3 and irreversible 9-7 transforms,
-precincts, tile-parts, progression order changes, the optional marker
-segments, classic code-blocks of every style, high-throughput (HT)
+grid, quality layers by coding passes, the reversible 5-3 and irreversible 9-7
+transforms, precincts, tile-parts, progression order changes, the optional
+marker segments, classic code-blocks of every style, high-throughput (HT)
 code-blocks, both kinds in one component, and components that differ in how
-they are coded. It was built in [stages](#stages), of which the last, hardening
-and measurement, is still to come.
+they are coded. It was built in [stages](#stages), of which hardening and
+measurement, and rate control, are still to come.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
 revision `34e5d1639b9f121807e620c001893ca9d2c8f977`. Those that name Part 15
@@ -99,22 +99,24 @@ HT or whichever is shorter, block by block, and for HT ones which passes to use
 a whole: what its header must declare follows from its components.
 
 `GeneralEncodeMarkers` holds progression order changes, for the image or for a
-tile, and the markers a codestream may do without: SOP, EPH, TLM, PLT, comments,
-and where the packet headers go. `encode_with_markers` takes it beside the
-options, and `encode` writes none of them. The two types are apart because
-volumes and comments are lists that the caller owns: markers borrow them, while
-options stay plain values without a lifetime.
+tile, and the markers a codestream may do without: SOP, EPH, TLM, PLT,
+comments, where the packet headers go, and the [quality
+layers](#quality-layers). `encode_with_markers` takes it beside the options,
+and `encode` writes none of them and one layer. The two types are apart because
+volumes, layers and comments are lists that the caller owns: markers borrow
+them, while options stay plain values without a lifetime.
 
 Steps are the exponents and mantissas of the marker segment rather than sizes
 in sample units, so nothing is rounded on the caller's behalf. There is no
 default step: what loss is acceptable is the caller's to say, and choosing
 steps for a rate or a quality target is separate work.
 
-Quality layers, rate control and region of interest come later. They divide or
-reorder coding passes that the encoder has already produced, so they attach
-between tile coding and packet writing, where each code-block's passes, length
-and bytes are held apart from the packets. The tag-tree writer already takes a
-layer threshold.
+`GeneralEncodeLayers` is an enum so that a target rate or quality can join it
+as another way to say what each layer holds. Rate control and region of
+interest come later. Rate control only chooses the pass at which each layer
+leaves a code-block, so it attaches between tile coding and packet writing,
+where each code-block's passes, lengths and bytes are held apart from the
+packets.
 
 ## What the encoder writes
 
@@ -141,7 +143,7 @@ layer threshold.
 | Pointers | TLM for every tile-part, PLT for every packet |
 | Packet headers | In the bit stream, or all in PPM or all in PPT marker segments |
 | Comments | Any number of 1 to 65531 bytes, binary or ISO/IEC 8859-15, in the main header |
-| Layers | One |
+| Layers | 1 to 65535, each by the number of coding passes it holds, where every code-block is classic; otherwise one |
 
 The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
 component whose coding or quantisation differs from component 0's, any POC,
@@ -214,6 +216,122 @@ that end predictably use the flush of D.4.2 (page 125).
 The other three change how passes are coded, not how they divide: contexts
 reset after each pass, contexts that do not look below their stripe, and the
 symbol at the end of each cleanup pass.
+
+### Quality layers
+
+A layer adds coding passes to what the layers before it hold of each
+code-block, possibly none of some (B.8, page 88). The caller gives one number a
+layer, `GeneralEncodeLayers::Passes`: how many passes, from its first, every
+code-block has by the end of that layer. The numbers never fall, a code-block
+that has fewer passes ends with its last, and 255, more than any has, stands
+for all. Passes past the last number are neither coded nor written, so that the
+codestream decodes to less than was given. The number counts from a
+code-block's own first pass, not from a bit-plane of the image: it exposes what
+a codestream can say, and is no measure of quality. Code-blocks of one layer
+that end at passes of their own are for [rate control](#stages) to choose; the
+packet writer already takes them and is tested on them.
+
+`One`, the default, writes what the encoder wrote before it had layers, byte
+for byte, and so does `Passes(&[255])`, one layer of all passes.
+
+**Packets.** Every layer has a packet for each precinct of each resolution
+level and component, in the order that the progression gives it (B.12.1, pages
+96 and 97), and one that no code-block adds to is a single zero bit. All count
+towards the limit on packets. The state of a precinct carries over from layer
+to layer: its two tag trees, in which a code-block first appears at the layer
+that holds its first pass, and the length indicator of each code-block, which
+only grows (B.10.2 to B.10.7, pages 91 to 93). An empty packet leaves it alone.
+
+**Progression order changes.** A volume also ends at a layer,
+`GeneralEncodeVolume::end_layer`, which like its other ends may lie past the
+last and is then written as the number of layers. It has no first layer,
+because the text gives it none: for each precinct it starts with the first
+layer that no earlier volume has written (B.12.2, page 98).
+
+**Lengths.** A layer may end inside a codeword segment that a later layer
+continues. Its bytes are then a prefix of the segment; the encoder does not end
+the codeword, so layers cost nothing but their packet headers. The text leaves
+the length of such a prefix to the encoder, as long as every pass in it decodes
+(D.4.3, page 125), with ones read past its end (D.4.1, page 124). The [Tier-1
+encoder](../crates/emuella-j2k-tier1/src/pass_lengths.rs) gives the length of
+every pass:
+
+| Where a layer ends | Bytes of the segment that it needs |
+|---|---|
+| At the end of a segment, in any style | All, with their termination |
+| Inside an arithmetic segment that goes on | To the first byte in which the finished segment differs from the top of the coder's interval at the end of the pass, `C + A` |
+| Inside a raw segment that goes on | To the byte that holds the last bit of the pass, and the one after it where that byte is 0xFF |
+
+The second follows from what an arithmetic codeword is. A decoder makes the
+decisions up to a point for every code value in the interval that the encoder
+had there, and for no other. The finished segment lies in that interval. A
+prefix read with ones after it is the largest value that starts with it, so it
+decodes when, and only when, the prefix is already below the top. This is the
+least length but for one case: the coder never writes the largest values after
+a byte of 0xFF, so there one byte fewer can at times be enough. The byte at the
+cut is smaller than its counterpart in the top, so it is never 0xFF, with which
+no contribution may end (B.10.7, page 93). Lengths never fall from one pass to
+the next.
+
+A segment that no layer continues is not cut but ended: coding stops at the
+last pass that any layer holds, with the termination of the style. Predictable
+termination demands this. It is a promise in the main header on how every
+segment ends (D.4.2, page 125, and D.6, page 126), and a prefix does not keep
+it. A choice of passes made after coding, as rate control makes it, has to end
+the last segment again in that style, or cut only where a segment ends.
+
+Lengths are known only when the segment ends, because a carry can still change
+bytes already coded. The encoder keeps the coder's state after each pass of the
+open segment, at most 94, and settles them there.
+
+**What decodes.** A decoder that stops after a layer has the first passes of
+each code-block. It places a coefficient in the middle of the interval that its
+decoded bit-planes leave (E.1.1.2 and E.1.2.2 with r = 1/2, page 130), so what
+a prefix of the layers decodes to is settled by the numbers alone, and is the
+same as for a codestream that has those passes in one layer.
+
+HT code-blocks end their codeword segments only at the passes of a
+[form](#ht-code-blocks), so their layers follow other rules and are refused for
+now, in a component of both kinds as well.
+
+### What a coding pass is worth
+
+A layer by rate or quality needs the error that remains when a code-block stops
+at each pass. This is the measure, on which rate control will rest. It is a sum
+over code-blocks, as J.13.3 (page 213) needs it to be:
+
+`error = sum over code-blocks of W * E(pass)`
+
+`E(pass)` is the squared error of the code-block's coefficients in squared
+steps, between the indices and what the decoder makes of their first bit-planes
+as above. `code_block_pass_squared_errors` of the Tier-1 crate finds it for
+every pass at once, from the indices alone, in whole quarters of a squared
+step. It does not estimate from tables of fractional bits, as J.13.4 (pages 214
+and 215) suggests an encoder may, so without a wavelet transform it is the
+image's squared error exactly. With quantisation an index stands for the middle
+of its interval. What the quantiser itself loses is then no part of `E`: no
+choice of passes changes it, so it matters to a target of quality but not to
+where layers are cut.
+
+`W` turns squared steps of one sub-band into squared units of the samples:
+
+| Factor | Value |
+|---|---|
+| Step | The square of the sub-band's step, or 1 without quantisation |
+| Wavelet | The energy of the waveform that a coefficient of 1 synthesises, the product of one for the rows and one for the columns. For a level's low-pass and high-pass filters it is found level by level from the inner products of the shifted low-pass waveforms |
+| Component transform | The energy that an error of 1 in the component has in the three it is made of: 3, 11/16 and 11/16 for the reversible one, the squared columns of the inverse for the other |
+
+The weights hold away from the edges of a tile, where the filters fold, and the
+sum over coefficients and code-blocks holds as far as their errors do not
+correlate, which J.13.3 also grants. Rounding inside the reversible transforms
+is left out. There is no visual weighting.
+
+Neither measure nor lengths depend on the number of threads or on the machine.
+`E` is an integer, found inside one code-block. `W` is made of sums and
+products of `f64` in one fixed order, without functions that a library might
+round otherwise. Rate control will sum over code-blocks in their stored order,
+which is that of [Threading](#threading), after all threads have joined. Until
+it does, only tests read the weights.
 
 ### HT code-blocks
 
@@ -308,11 +426,11 @@ ones.
 ### Progression order changes
 
 A volume (`GeneralEncodeVolume`) is a range of resolution levels and a range of
-components in one progression. Volumes are written in the order given, and may
-overlap: a packet goes with the first volume that covers it, as B.12.2 (page
-98) has it. A volume that finds nothing left to place adds nothing. Together
-the volumes must cover every packet of each tile they serve, or the image is
-refused.
+components, up to a [layer](#quality-layers), in one progression. Volumes are
+written in the order given, and may overlap: a packet goes with the first
+volume that covers it, as B.12.2 (page 98) has it. A volume that finds nothing
+left to place adds nothing. Together the volumes must cover every packet of
+each tile they serve, or the image is refused.
 
 A tile's own volumes replace the image's for that tile (A.6.6, page 54). Both
 replace the progression of the options, which COD still declares. RPCL and PCRL
@@ -440,14 +558,17 @@ the component transform:
 | 9-7 | 8, and 4 more in one component at a time |
 
 To that add 128 KiB for the state of the block coder, and a record for each
-code-block, codeword segment and packet of the tile, and its coded data besides
-the output. A code-block coded both ways holds both results there until the
-longer is dropped. The packet headers of a tile-part are held apart until it is
-written, those for PPM until the end, and TLM takes eight bytes a tile-part; PPM
-and TLM segments are then inserted after the main header, in the output's own
-storage. The coded data and the output grow by doubling, so either may hold up
-to about twice its content, and three times while it moves to a larger buffer.
-Coefficients, tables and output are reserved fallibly.
+code-block, codeword segment and packet of the tile, in every layer, and its
+coded data besides the output. With layers every coding pass is a record like a
+segment, since any layer may end there, and the packet headers of the tile are
+held together until its packets are written. A code-block coded both ways holds
+both results there until the longer is dropped. The packet headers of a
+tile-part are held apart until it is written, those for PPM until the end, and
+TLM takes eight bytes a tile-part; PPM and TLM segments are then inserted after
+the main header, in the output's own storage. The coded data and the output
+grow by doubling, so either may hold up to about twice its content, and three
+times while it moves to a larger buffer. Coefficients, tables and output are
+reserved fallibly.
 
 `GeneralEncodeControl` limits both kinds of storage, and by default neither: an
 image is no larger than the samples its caller already holds, and the counts
@@ -581,6 +702,26 @@ either is right, so the encoder is checked in layers.
   refinement segments of blocks to 4096 samples to its decoder. Longer series
   cover 65792 packets in a tile, 65535 tiles, and volumes over 16384
   components.
+- **Layers.** Packet headers of several layers, with blocks that start late,
+  pause and end inside a segment, are worked by hand, and so are the orders of
+  all five progressions over two layers and those of volumes that end at a
+  layer, with their POC marker segment. The lengths of raw passes are worked by
+  hand too. Those of arithmetic ones are held to what they claim after every
+  decision of random codewords: they decode, and one byte fewer does not but in
+  the case above. For blocks in all 64 styles each pass is decoded from its
+  length, and what comes back has the error measured for it. Coding that stops
+  at any pass ends with the termination of the style: after a cleanup pass a
+  block is coded as the same block without its lower bit-planes, and in a raw
+  pass predictable termination changes only the filling bits, to 0 and 1 by
+  turns. `general_encode_layers.rs` decodes through the public `decode`: in
+  every style, without a wavelet transform, 32 layers leave exactly the squared
+  error measured for their passes. Every style in every progression, with tiles,
+  precincts, tile-parts, markers, volumes and both transforms among them,
+  decodes in every prefix of its layers to what one layer of the same passes
+  does, and in whole to what the image does without layers. Unit tests also cut
+  every code-block at passes of its own. The sub-band weights are held to the
+  energy of single coefficients put through the inverse transforms, and 65535
+  layers decode.
 - **Error bounds.** With quantisation the same file holds every sample to the
   largest error that its steps allow, computed from equations E-3 to E-9 and
   the response of a synthesis filter written out in the test, tile by tile. The
@@ -606,9 +747,10 @@ either is right, so the encoder is checked in layers.
   counts, transforms and coders.
 - **Fuzzing.** `general_encode_round_trip` in the codestream crate's fuzz
   workspace takes an image, its coding, markers and threads from its input. An
-  encode may refuse them as invalid, but not fail otherwise; what it writes must
-  be the same on one thread and on several, and decode, to the input samples
-  where nothing is quantised.
+  encode may refuse them as invalid, but not fail otherwise; what it writes
+  must be the same on one thread and on several, and decode, to the input
+  samples where nothing is quantised or left out. Each prefix of its layers
+  must decode as one layer of the same passes does.
 - **Extremes.** Images built from the signs of the filters' responses reach
   the worst-case coefficients at 25 to 27 bits. They round trip, or are
   refused as described above.
@@ -686,6 +828,17 @@ either is right, so the encoder is checked in layers.
   so they held both. In the other two images FFmpeg also reported damage in a
   codestream of one kind, which OpenJPEG read as it should.
 
+  For layers, 300 grey and colour images of 1 to 16 bits drew 2 to 6 layers,
+  their passes, every classic style, both transforms, tiles, precincts,
+  progressions, tile-parts and markers; a fifth had volumes, one of which ended
+  at a layer. OpenJPEG 2.5 decoded each of the 1200 prefixes of their layers to
+  exactly what it gave for one layer of the same passes, which is written by
+  coding that stops there, and the 225 lossless images in whole to the input
+  samples. It gave no warning, so none of predictable termination. FFmpeg 9,
+  which was asked for whole images alone, gave for 289 the samples it gave for
+  one layer. It refused the other 11 for having more tile-parts than it takes.
+  Neither says anything of whether a contribution could be shorter.
+
 PPT over several tile-parts of a tile, and a tile's volumes in place of the
 image's, are thus implemented from the text and self-checked.
 
@@ -711,7 +864,8 @@ packets, and a hand-written codestream covers that reading.
 | 6 | HT code-blocks with cleanup and refinement passes, CAP and Rsiz (implemented) |
 | 7 | Classic and HT code-blocks in one component (implemented) |
 | 8 | The facade API, limits, cancellation, threads and a round-trip fuzz target (implemented) |
-| 9 | Hardening, a wider black-box matrix, and time and memory beside the bounded profiles |
+| 9 | Quality layers by coding passes for classic code-blocks, with the length and the worth of each pass (implemented) |
+| 10 | Hardening, a wider black-box matrix, and time and memory beside the bounded profiles |
 
-Quality layers, rate and distortion targets, region of interest and cinema
-profiles, container output and Part 2 are separate work on top of these.
+Layers of HT code-blocks, rate and distortion targets, region of interest and
+cinema profiles, container output and Part 2 are separate work on top of these.

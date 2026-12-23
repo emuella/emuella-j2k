@@ -475,6 +475,21 @@ impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeI
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeImage<'a>
 impl<'a> pub const fn emuella_j2k::GeneralEncodeImage<'a>::new(width: u32, height: u32, components: &'a [emuella_j2k::GeneralEncodeComponent<'a>]) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeImage<'a>::with_origin(self, x: u32, y: u32) -> Self
+#[non_exhaustive] pub enum emuella_j2k::GeneralEncodeLayers<'a>
+emuella_j2k::GeneralEncodeLayers::One
+emuella_j2k::GeneralEncodeLayers::Passes
+pub emuella_j2k::GeneralEncodeLayers::Passes::0: &'a [u8]
+impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodeLayers<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodeLayers<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodeLayers<'a>
+impl<'a> core::default::Default for emuella_j2k::GeneralEncodeLayers<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::GeneralEncodeLayers<'a>
+impl<'a> core::marker::Copy for emuella_j2k::GeneralEncodeLayers<'a>
+impl<'a> core::marker::Send for emuella_j2k::GeneralEncodeLayers<'a>
+impl<'a> core::marker::Sync for emuella_j2k::GeneralEncodeLayers<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::GeneralEncodeLayers<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeLayers<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeLayers<'a>
 #[non_exhaustive] pub struct emuella_j2k::GeneralEncodeMarkers<'a>
 pub emuella_j2k::GeneralEncodeMarkers::progression_volumes: &'a [emuella_j2k::GeneralEncodeVolume]
 pub emuella_j2k::GeneralEncodeMarkers::tile_progressions: &'a [emuella_j2k::GeneralEncodeTileProgression<'a>]
@@ -484,6 +499,7 @@ pub emuella_j2k::GeneralEncodeMarkers::tile_part_lengths: bool
 pub emuella_j2k::GeneralEncodeMarkers::packet_lengths: bool
 pub emuella_j2k::GeneralEncodeMarkers::packet_headers: emuella_j2k::GeneralEncodePacketHeaders
 pub emuella_j2k::GeneralEncodeMarkers::comments: &'a [emuella_j2k::GeneralEncodeComment<'a>]
+pub emuella_j2k::GeneralEncodeMarkers::quality_layers: emuella_j2k::GeneralEncodeLayers<'a>
 impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodeMarkers<'a>
 impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodeMarkers<'a>
 impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodeMarkers<'a>
@@ -500,6 +516,7 @@ impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_end_of_packet_
 impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_packet_headers(self, packet_headers: emuella_j2k::GeneralEncodePacketHeaders) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_packet_lengths(self, packet_lengths: bool) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_progression_volumes(self, volumes: &'a [emuella_j2k::GeneralEncodeVolume]) -> Self
+impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_quality_layers(self, quality_layers: emuella_j2k::GeneralEncodeLayers<'a>) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_start_of_packet(self, start_of_packet: bool) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_tile_part_lengths(self, tile_part_lengths: bool) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_tile_progressions(self, progressions: &'a [emuella_j2k::GeneralEncodeTileProgression<'a>]) -> Self
@@ -615,6 +632,7 @@ pub emuella_j2k::GeneralEncodeVolume::end_resolution: u8
 pub emuella_j2k::GeneralEncodeVolume::first_component: u16
 pub emuella_j2k::GeneralEncodeVolume::end_component: u16
 pub emuella_j2k::GeneralEncodeVolume::progression: emuella_j2k::ProgressionOrder
+pub emuella_j2k::GeneralEncodeVolume::end_layer: u16
 impl core::clone::Clone for emuella_j2k::GeneralEncodeVolume
 impl core::cmp::Eq for emuella_j2k::GeneralEncodeVolume
 impl core::cmp::PartialEq for emuella_j2k::GeneralEncodeVolume
@@ -627,6 +645,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeVolum
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeVolume
 pub const fn emuella_j2k::GeneralEncodeVolume::new(progression: emuella_j2k::ProgressionOrder) -> Self
 pub const fn emuella_j2k::GeneralEncodeVolume::with_components(self, first: u16, end: u16) -> Self
+pub const fn emuella_j2k::GeneralEncodeVolume::with_end_layer(self, end: u16) -> Self
 pub const fn emuella_j2k::GeneralEncodeVolume::with_resolutions(self, first: u8, end: u8) -> Self
 #[non_exhaustive] pub struct emuella_j2k::GridResolution
 pub emuella_j2k::GridResolution::vertical_numerator: u16
