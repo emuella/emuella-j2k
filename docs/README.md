@@ -54,7 +54,8 @@ requests remain bounded while the project prepares its first release.
   lists every box that is read or written, the readings chosen between two
   editions of the text, and what is refused.
 - [JPX files](jpx.md) lists every box that the reader of JPX files uses, how a
-  caller takes one codestream to decode, the rules that a file may break and
+  caller takes one codestream to decode, renders one compositing layer or plays
+  the pictures that the layers make together, the rules that a file may break and
   still be described, and what is refused.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation

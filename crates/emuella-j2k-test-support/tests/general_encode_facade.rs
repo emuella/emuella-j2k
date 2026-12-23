@@ -6,12 +6,13 @@ use std::sync::atomic::AtomicBool;
 
 use emuella_j2k::{
     ColorModel, ComponentLayout, DecodeMode, DecodeOptions, GeneralEncodeBlockCoder,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeStep,
-    GeneralEncodeTileParts, GeneralEncodeVolume, ImageData, ImageInfo, ImageView, J2kError, Plane,
-    ProgressionOrder, SampleEndian, SampleFormat, decode, encode_general, encode_general_into,
-    encode_general_with, general_encode_components, general_encode_requirements,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
+    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
+    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
+    ImageData, ImageInfo, ImageView, J2kError, Plane, ProgressionOrder, SampleEndian, SampleFormat,
+    decode, encode_general, encode_general_into, encode_general_with, general_encode_components,
+    general_encode_requirements,
 };
 
 /// Large enough for several threads at one component's transform and blocks.
@@ -314,6 +315,58 @@ fn layers_of_a_target_quality_come_through_the_facade() {
         ),
         "{refused:?}"
     );
+}
+
+/// A cinema profile refuses by name what breaks it, before the samples exist
+/// where they do not matter, and leaves the caller's output alone.
+#[test]
+fn cinema_profiles_come_through_the_facade() {
+    let mut state = 1_u32;
+    let noise: Vec<u8> = (0..350 * 350)
+        .flat_map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            ((state >> 20) as u16).to_le_bytes()
+        })
+        .collect();
+    let components = [GeneralEncodeComponent::new(12, false, &noise, 700); 3];
+    let image = GeneralEncodeImage::new(350, 350, &components);
+    let profile = GeneralEncodeProfile::Cinema2k(GeneralEncodeFrameRate::new(59, 1));
+    let mut precincts = [(8, 8); 33];
+    precincts[0] = (7, 7);
+    let options = GeneralEncodeOptions::default()
+        .with_profile(profile)
+        .with_decomposition_levels(1)
+        .with_code_block_exponents(5, 5)
+        .with_precinct_exponents(precincts)
+        .with_progression(ProgressionOrder::Cprl)
+        .with_tile_parts(GeneralEncodeTileParts::ByComponent);
+    let markers = GeneralEncodeMarkers::default();
+    assert!(matches!(
+        general_encode_requirements(&image, &options, &markers),
+        Err(J2kError::InvalidParameter {
+            parameter: "tile_part_lengths",
+            ..
+        })
+    ));
+
+    let markers = markers.with_tile_part_lengths(true);
+    let mut output = vec![7; 3];
+    let error = encode_general_into(&image, &mut output, &options, &markers, &Default::default());
+    // 250 million bits a second in 59 frames.
+    assert!(
+        matches!(
+            error,
+            Err(J2kError::LimitExceeded {
+                limit: "cinema frame bytes",
+                requested: 529_662..,
+                maximum: 529_661,
+            })
+        ),
+        "{error:?}"
+    );
+    assert_eq!(output, [7; 3]);
 }
 
 #[test]

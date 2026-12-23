@@ -1032,8 +1032,8 @@ fn container_kind(file_type: &FileTypeBox) -> Result<ContainerKind> {
         offset: None,
         box_type: Some(boxes::FILE_TYPE),
         message: if file_type.compatible_brands.contains(&FourCc::new(*b"jpx ")) {
-            "the compositing layers of a JPX file are not rendered, but its codestreams can be \
-             read one by one"
+            "the compositing layers of a JPX file are not rendered here, but each layer and \
+             codestream can be read by itself, and a composition played"
         } else {
             "file type box does not declare jp2 or jph compatibility"
         }

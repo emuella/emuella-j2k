@@ -52,7 +52,14 @@ their codestreams, headers, defaults, reader requirements and metadata. The core
 crate maps its errors, and the facade offers it as `read_jpx` and
 `read_jpx_codestream`. The entry points for raw codestreams decode what these
 give. One function in the module refuses the codestreams of files that break a
-rule of the text.
+rule of the text. The core crate's `jpx::layer` module renders one compositing
+layer, as `decode_jpx_layer`: it decodes the components that the layer uses
+through the same entry points, and puts them on the layer's grid. `channels` says
+what each channel is for and what number each sample stands for, and `colour`
+converts the numbers with the functions that render JP2 files. The
+`jpx::composition` module executes the instructions of a Composition box, as
+`compose_jpx`: it has each layer rendered as it is needed, draws it on the
+picture, and tells the renderer how much work the picture may still take.
 
 The experimental [`emuella-j2k-capi`](c-abi-safety-contract.md) adapter sits
 above the safe public facade in a separate crate. It contains the
