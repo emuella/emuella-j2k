@@ -6,10 +6,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::{
-    Execution, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent,
-    GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodeTileParts, GeneralEncodeVolume, MAX_PACKETS, Schedules,
-    check_grid, encode, encode_layers_into, encode_with_markers, plan_packets, requirements,
+    Execution, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent, GeneralEncodeControl,
+    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodeTileParts,
+    GeneralEncodeVolume, MAX_PACKETS, Schedules, check_grid, encode, encode_layers_into,
+    encode_with_markers, plan_packets, requirements,
 };
 use super::*;
 use crate::PacketByteSource;
@@ -50,13 +50,6 @@ fn layers_outside_part_1_are_refused() {
     assert_eq!(refusal(&options, &vec![0; 65_535]), None);
     assert_eq!(refusal(&options, &[3, 2]), refused);
     assert_eq!(refusal(&options, &[0, 2, 2, 255]), None);
-    for coder in [
-        GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Cleanup),
-        GeneralEncodeBlockCoder::Mixed(GeneralEncodeHtPasses::Refinement),
-    ] {
-        let options = options.with_block_coder(coder);
-        assert_eq!(refusal(&options, &[255]), Some(("quality_layers", Some(0))));
-    }
 }
 
 /// 65535 layers of 64 precincts are 2^22 - 64 packets, and 65 precincts are

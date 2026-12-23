@@ -6,8 +6,8 @@ use core::sync::atomic::Ordering;
 use super::*;
 use crate::general_encode::layers::Layers;
 use crate::general_encode::rate::code_tiles;
-use crate::general_encode::rate::tests::{with_encoder, with_turn};
-use crate::general_encode::{Demand, GeneralEncodeLayers};
+use crate::general_encode::rate::tests::{CODERS, with_encoder, with_turn};
+use crate::general_encode::{Demand, GeneralEncodeBlockCoder, GeneralEncodeLayers};
 
 #[test]
 fn errors_are_powers_of_ten() {
@@ -40,8 +40,12 @@ fn rounding_adds_up_to_its_most() {
 }
 
 /// Encoder, demand and coded tiles of a turn.
-fn with_search(turn: usize, each: impl FnOnce(Encoder<'_>, &Demand)) {
-    with_turn(turn, |image, options, markers| {
+fn with_search(
+    coder: GeneralEncodeBlockCoder,
+    turn: usize,
+    each: impl FnOnce(Encoder<'_>, &Demand),
+) {
+    with_turn(coder, turn, |image, options, markers| {
         let layers = GeneralEncodeLayers::PsnrMillidecibels(&[9000, 21_000, 21_000, 30_000]);
         let markers = markers.with_quality_layers(layers);
         with_encoder(image, options, &markers, each);
@@ -52,11 +56,13 @@ fn with_search(turn: usize, each: impl FnOnce(Encoder<'_>, &Demand)) {
 /// each choice is the first in that order to reach its target.
 #[test]
 fn a_choice_is_the_least_that_reaches_its_target() {
-    for turn in 0..8 {
-        with_search(turn, |encoder, demand| {
-            let tiles = code_tiles(encoder, demand).unwrap();
-            let mut search = Search::new(encoder, &tiles).unwrap();
-            let mut slopes: Vec<_> = tiles
+    let turns = (0..8).zip([CODERS[0]; 8]);
+    for (turn, coder) in turns.chain((0..8).zip(CODERS[1..].iter().copied().cycle())) {
+        with_search(coder, turn, |encoder, demand| {
+            let mut tiles = code_tiles(encoder, demand).unwrap();
+            let mut search = Search::new(encoder, &mut tiles).unwrap();
+            let mut slopes: Vec<_> = search
+                .tiles
                 .iter()
                 .flat_map(|tile| tile.cuts.iter().map(|pass| pass.slope))
                 .filter(|slope| *slope > 0)
@@ -100,25 +106,27 @@ fn a_choice_is_the_least_that_reaches_its_target() {
 /// wherever it does, the encode ends there.
 #[test]
 fn a_search_can_be_stopped() {
-    with_search(0, |encoder, demand| {
-        let checks = &encoder.execution.checks;
-        let Layers::Quality { targets, .. } = *encoder.layers else {
-            panic!("the layers have targets of quality")
-        };
-        let search = |allowed| {
-            checks.store(usize::MAX, Ordering::Relaxed);
-            let mut tiles = code_tiles(encoder, demand).unwrap();
-            checks.store(allowed, Ordering::Relaxed);
-            let result = choose_layers(encoder, targets, &mut tiles);
-            (result, allowed.wrapping_sub(checks.load(Ordering::Relaxed)))
-        };
-        let (result, made) = search(usize::MAX);
-        assert_eq!(result, Ok(()));
-        // Three searches of ten trials or more.
-        assert!(made as u64 > 30 * demand.code_blocks, "{made}");
-        for allowed in [0, 1, made / 7, made / 2, made - 1] {
-            assert_eq!(search(allowed).0, Err(GeneralEncodeError::Cancelled));
-        }
-        assert_eq!(search(made).0, Ok(()));
-    });
+    for coder in CODERS {
+        with_search(coder, 0, |encoder, demand| {
+            let checks = &encoder.execution.checks;
+            let Layers::Quality { targets, .. } = *encoder.layers else {
+                panic!("the layers have targets of quality")
+            };
+            let search = |allowed| {
+                checks.store(usize::MAX, Ordering::Relaxed);
+                let mut tiles = code_tiles(encoder, demand).unwrap();
+                checks.store(allowed, Ordering::Relaxed);
+                let result = choose_layers(encoder, targets, &mut tiles);
+                (result, allowed.wrapping_sub(checks.load(Ordering::Relaxed)))
+            };
+            let (result, made) = search(usize::MAX);
+            assert_eq!(result, Ok(()));
+            // Three searches of ten trials or more.
+            assert!(made as u64 > 30 * demand.code_blocks, "{made}");
+            for allowed in [0, 1, made / 7, made / 2, made - 1] {
+                assert_eq!(search(allowed).0, Err(GeneralEncodeError::Cancelled));
+            }
+            assert_eq!(search(made).0, Ok(()));
+        });
+    }
 }

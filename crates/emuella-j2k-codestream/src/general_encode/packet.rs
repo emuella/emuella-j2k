@@ -28,14 +28,17 @@ pub(super) struct CodedBlock {
 }
 
 impl CodedBlock {
-    /// The block's part of all coded segments.
+    /// The block's part of all coded segments, less those of no passes, which
+    /// can only be the first.
     pub(super) fn own<'a>(&self, segments: &'a [Segment]) -> Result<&'a [Segment]> {
-        segments
+        let own = segments
             .get(self.first_segment..)
             .and_then(|segments| segments.get(..usize::from(self.segments)))
             .ok_or(GeneralEncodeError::Internal {
                 message: "a code-block names codeword segments that were not coded",
-            })
+            })?;
+        let first = own.iter().take_while(|segment| segment.passes == 0).count();
+        Ok(&own[first..])
     }
 }
 
@@ -45,12 +48,14 @@ impl CodedBlock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Segment {
     pub(super) length: u32,
+    /// None if this is an HT set that the codestream does without.
     pub(super) passes: u8,
     /// Whether the codeword segment ends here, and not in a later one of
     /// these.
     pub(super) terminated: bool,
     /// The quality layer that adds the passes, which
-    /// [`Layers::Rated`](super::Layers::Rated) alone goes by.
+    /// [`Layers::Rated`](super::Layers::Rated) and
+    /// [`Layers::Quality`](super::Layers::Quality) alone go by.
     pub(super) layer: u16,
 }
 
@@ -182,7 +187,8 @@ impl<'a> PrecinctHeaders<'a> {
                 if segments.is_empty() {
                     continue;
                 }
-                if band.inclusion.value(index) == u32::from(layer) {
+                let is_first = band.inclusion.value(index) == u32::from(layer);
+                if is_first {
                     // B.10.5: the zero bit-planes, in full.
                     band.zero_planes
                         .tell(index, u32::from(block.zero_planes) + 1, &mut bits);
@@ -191,7 +197,7 @@ impl<'a> PrecinctHeaders<'a> {
                 put_lengths(
                     &mut bits,
                     segments,
-                    block.told_apart,
+                    block.told_apart && is_first,
                     &mut band.indicators[index],
                 );
             }
@@ -229,11 +235,11 @@ fn put_pass_count(bits: &mut BitWriter<'_, '_>, passes: u8) -> Result<()> {
 /// the packets before it left once, before the first of them, as far as the
 /// one that needs it the most.
 ///
-/// Where a component has both kinds of code-block, an HT one is `told_apart`:
-/// its indicator is above 3 and its first length, that of its cleanup pass,
-/// starts with a zero bit (Part 15 A.4, PDF page 38). A classic one there is
-/// one segment, so its length starts with a one wherever its indicator is
-/// above 3, and the two are never confused.
+/// Where a component has both kinds of code-block, an HT one is `told_apart`
+/// in its first packet: its indicator is above 3 and its first length, that of
+/// its cleanup pass, starts with a zero bit (Part 15 A.4, PDF page 38). A
+/// classic one there has one length a packet, so the first that raises its
+/// indicator above 3 starts with a one, and the two are never confused.
 fn put_lengths(
     bits: &mut BitWriter<'_, '_>,
     segments: &[Segment],
