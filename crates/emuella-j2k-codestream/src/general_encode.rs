@@ -782,7 +782,8 @@ pub enum GeneralEncodeError {
     },
     /// The first `layer` + 1 quality layers cannot be as few bytes as their
     /// target asks: without a single coding pass they need `needed`, which
-    /// the headers and markers take.
+    /// the headers and markers take. `target` is the frame limit of a cinema
+    /// [`GeneralEncodeProfile`] where that is less than was asked for.
     LayerTargetTooSmall {
         layer: u16,
         needed: u64,

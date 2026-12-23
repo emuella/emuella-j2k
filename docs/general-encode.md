@@ -385,6 +385,9 @@ exceeds its target.
 
 **What is refused.** A layer whose empty packets and markers alone exceed its
 target is `LayerTargetTooSmall`, which names the layer and the bytes it needs.
+Under a [cinema profile](#digital-cinema-profiles) the target it names can be
+the profile's limit for a frame, where markers such as long comments alone
+exceed that.
 That depends on geometry and markers alone, so
 `general_encode_requirements` refuses it too, and an encode does before it
 codes any sample. Nothing else about a target is refused: where no pass fits, a
@@ -419,9 +422,10 @@ describes for an encoder, which the text leaves free.
    again to leave that much room.
 
 A pass that takes no error away is left out unless every pass fits, as with
-`u64::MAX` for the last layer, which stands for all passes. A smaller target
-for an early layer also leaves room for the headers of later ones where their
-targets are close to it.
+`u64::MAX` for the last layer, which stands for all passes, or for the best
+frame that fits under a [cinema profile](#digital-cinema-profiles). A smaller
+target for an early layer also leaves room for the headers of later ones where
+their targets are close to it.
 
 The slope is a local measure: a code-block may have a pass that does not fit
 while a smaller one would. In the tests, five layers of code-blocks of 8 by 8
@@ -882,7 +886,7 @@ about 15 bits. No step size recovers it.
 | Error | Cause |
 |---|---|
 | `InvalidParameter` | A value or combination outside the table above, or a plane shorter than its component; names the parameter and component |
-| `LayerTargetTooSmall` | A quality layer whose [target size](#layers-of-a-target-size) the headers alone exceed; names the layer and the bytes it needs |
+| `LayerTargetTooSmall` | A quality layer whose [target size](#layers-of-a-target-size) the headers and markers alone exceed, or a [profile's](#digital-cinema-profiles) frame limit that they do; names the layer and the bytes it needs |
 | `LayerTargetTooHigh` | A quality layer whose [target quality](#layers-of-a-target-quality) every coding pass together does not reach; names the layer and the ratio they give, as the encoder estimates it |
 | `LimitExceeded` | More than 65535 tiles, 2^22 tile-components, 2^22 packets or 255 tile-parts in a tile, or 2^20 code-blocks in a sub-band of a tile; more volumes than a POC marker segment holds, 256 marker segments in a TLM, PLT, PPM or PPT series, or a packet header too long for one PPM or PPT segment; a codestream above the byte limits of its [profile](#digital-cinema-profiles); or more working or output bytes than [the caller allows](#limits-and-storage) |
 | `Cancelled` | The caller's stop flag was set |

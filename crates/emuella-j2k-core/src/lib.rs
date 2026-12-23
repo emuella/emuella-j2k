@@ -16088,7 +16088,8 @@ pub enum J2kError {
         layer: u16,
         /// The bytes that the headers need.
         needed: u64,
-        /// The bytes of the target.
+        /// The bytes of the target, or the frame limit of a cinema
+        /// [`GeneralEncodeProfile`] where that is less.
         target: u64,
     },
     /// Every coding pass together does not give a general encode the peak

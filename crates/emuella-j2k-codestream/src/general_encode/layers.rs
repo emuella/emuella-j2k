@@ -26,14 +26,17 @@ pub enum GeneralEncodeLayers<'a> {
     /// One layer for each number, 1 to 65535 of them. The number is the most
     /// bytes that the codestream may have if it holds that layer and those
     /// before it alone, headers and markers counted, so the numbers never
-    /// fall. `u64::MAX` as the last stands for every coding pass.
+    /// fall. `u64::MAX` as the last stands for every coding pass, or for the
+    /// best frame that fits under a cinema
+    /// [`GeneralEncodeProfile`](super::GeneralEncodeProfile).
     ///
     /// The encoder chooses the passes that lower the squared error of the
     /// samples most for their bytes, in fractions of each component's range.
     /// A layer never exceeds its number, and falls short of it where the next
     /// pass does not fit.
     /// [`GeneralEncodeError::LayerTargetTooSmall`] refuses a number that the
-    /// headers alone exceed.
+    /// headers and markers alone exceed. A cinema profile's limit for a frame
+    /// takes the place of a number above it, there too.
     ///
     /// High-throughput code-blocks do not build on their coding passes as
     /// classic ones do. To refine one, a layer codes it anew and more finely,
