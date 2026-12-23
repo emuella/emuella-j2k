@@ -34,10 +34,13 @@ requests remain bounded while the project prepares its first release.
   lengths](part2-offsets-and-deadzones.md) does the same for those three.
 - [Part 2 trellis coded quantisation](part2-trellis-quantisation.md) does the
   same for the full and approximate reconstruction of trellis coded indices.
+- [Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md) does the
+  same for the splits that DFS and ADS marker segments describe.
 - [General encoding](general-encode.md) records the design, public API, limits
   and staging of the construct-based encoder.
 - [Writing JP2 and JPH files](file-writing.md) describes the boxes written round
-  a codestream, the colour and ICC profiles admitted, and what is refused.
+  a codestream, the colour, ICC profiles, palettes and channels admitted, and
+  what is refused.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.

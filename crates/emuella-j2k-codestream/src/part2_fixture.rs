@@ -650,7 +650,7 @@ pub fn extension_streams() -> Vec<(Part2Extension, Headers)> {
             Extension::ArbitraryDecomposition,
             Headers::new(0x8020)
                 .main(COD, cod(0, 0, 0, 0x81, 1))
-                .main(DFS, [1, 2, 0x60]),
+                .main(DFS, [1, 1, 0x40]),
         ),
         (
             Extension::WholeSampleSymmetricKernel,

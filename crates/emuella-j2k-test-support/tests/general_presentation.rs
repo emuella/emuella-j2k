@@ -2867,8 +2867,9 @@ fn resolution_boxes_surface_as_stored() {
 /// colour specification, and whether or not any ICC profile may render.
 #[test]
 fn files_with_part_2_codestreams_are_refused_by_name() {
+    use emuella_j2k_codestream::general_part1_fixture::SyntheticBand::{Across, Coded};
     use emuella_j2k_codestream::part2_fixture::{
-        NonLinearity, Offsets, Segment, dco, nlt, with_dc_offsets, with_point_transforms,
+        DFS, NonLinearity, Offsets, Segment, dco, nlt, with_dc_offsets, with_point_transforms,
         with_precinct_lengths,
     };
     let table = NonLinearity::LookUpTable(0, u32::MAX, 8, &[255, 0]);
@@ -2894,6 +2895,11 @@ fn files_with_part_2_codestreams_are_refused_by_name() {
         let adjusted = encode(&spec, &rgb);
         spec.deadzones.clear();
         spec.trellis = true;
+        let trellis = encode(&spec, &rgb);
+        spec.trellis = false;
+        // One level that splits rows alone.
+        spec.decomposition_segments = vec![(DFS, vec![1, 1, 0x80])];
+        spec.decompose(0x81, vec![Across(vec![Coded])]);
         for (name, codestream) in [
             ("Annex K", with_point_transforms(&plain, &curves, &[])),
             (
@@ -2906,7 +2912,8 @@ fn files_with_part_2_codestreams_are_refused_by_name() {
                 with_dc_offsets(&plain, &[], &[(0, offsets.clone())]),
             ),
             ("Annex C", adjusted),
-            ("Annex D", encode(&spec, &rgb)),
+            ("Annex D", trellis),
+            ("Annex F", encode(&spec, &rgb)),
             ("A.3.14", with_precinct_lengths(&plain, 1, true)),
         ] {
             // The codestream by itself decodes.
