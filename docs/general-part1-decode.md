@@ -241,9 +241,12 @@ decodes packet headers with tag trees, Lblock state and SOP/EPH framing
 packet headers inline, from the PPM collection of the tile-part, or from the
 PPT collection of the tile, which may sit in an earlier tile-part than the
 packets it describes (A.7.4 and A.7.5, pages 59–60) or in one of several last
-tile-parts without data, and counts SOP sequence numbers per tile across its
-tile-parts (A.8.1, pages 60–61). For the general path the
-walker takes each tile's component styles, quantisation and Maxshift values
+tile-parts without data. A packet without data past the last body of its tile
+may be in any tile-part from there on that has or follows both its header and
+the POC that schedules it (A.6.6, page 54), so a POC of a later tile-part
+without data applies to headers in an earlier one. The walker counts SOP
+sequence numbers per tile across its tile-parts (A.8.1, pages 60–61). For the
+general path the walker takes each tile's component styles, quantisation and Maxshift values
 from the resolved effective header state. Each component contributes packets
 only at the resolutions its own decomposition levels define, and the
 position-driven orders test precinct positions with each component's own

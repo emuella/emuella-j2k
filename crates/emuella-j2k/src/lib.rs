@@ -123,8 +123,8 @@ pub use emuella_j2k_core::{
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
     GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
     GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRequirements,
-    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume,
-    IrreversibleQuantizationStep, TransformError, encode_general, encode_general_into,
+    GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
+    GeneralEncodeTileProgression, GeneralEncodeVolume, encode_general, encode_general_into,
     encode_general_with, general_encode_components, general_encode_requirements,
 };
 
