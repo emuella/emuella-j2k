@@ -71,7 +71,7 @@ pub use general_encode::{
     encode_general_with, general_encode_components, general_encode_requirements,
 };
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
-pub use jpx::{read_jpx, read_jpx_codestream};
+pub use jpx::{decode_jpx_layer, read_jpx, read_jpx_codestream};
 pub use mj2::{
     Mj2AudioDescription, Mj2CleanAperture, Mj2Codestream, Mj2Edit, Mj2EditContent, Mj2FieldCoding,
     Mj2FieldOrder, Mj2Frame, Mj2FrameDescription, Mj2Frames, Mj2GraphicsMode, Mj2Matrix, Mj2Media,
@@ -6151,6 +6151,10 @@ pub enum ColorModel {
     RgbaPremultiplied,
     /// Luma and chroma interpretation; rendered projection is profile-bounded.
     YCbCr,
+    /// Cyan, magenta, yellow and black ink coverages, from none at 0 to full at
+    /// the greatest sample value. The samples are those of the file: no
+    /// conversion to RGB is applied. [`decode_jpx_layer`] gives it.
+    Cmyk,
     /// No inferred colour interpretation. For native eight-component lossless
     /// encoding, positions are independent unsigned U16 bands; decode with
     /// `DecodeMode::Components` preserves those positions.
@@ -10592,7 +10596,7 @@ fn colour_channel_count(color_model: ColorModel, components: u16) -> Result<u16>
     match color_model {
         ColorModel::Grayscale => Ok(1),
         ColorModel::Rgb | ColorModel::YCbCr => Ok(3),
-        ColorModel::Rgba | ColorModel::RgbaPremultiplied => Ok(4),
+        ColorModel::Rgba | ColorModel::RgbaPremultiplied | ColorModel::Cmyk => Ok(4),
         ColorModel::Unknown if (1..=4).contains(&components) => Ok(components),
         ColorModel::Unknown => Err(unsupported(
             UnsupportedFeature::ColorModel,
