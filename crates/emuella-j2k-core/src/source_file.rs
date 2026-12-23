@@ -256,12 +256,12 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
     ///
     /// # Errors
     /// [`J2kError::Unsupported`] for a raw codestream, for a file of another
-    /// brand, and for a codestream that the general Part 1 admission refuses. [`J2kError::LimitExceeded`], naming the field
-    /// of [`FileMetadataLimits`], before more of the boxes is kept than it
-    /// allows. [`J2kError::Source`] for a read that fails. Otherwise the error
-    /// of [`inspect`] for a malformed file. The offset of a source error and of
-    /// a malformed box is into the file, and that of a malformed codestream is
-    /// into its headers.
+    /// brand, and for a codestream that the general Part 1 admission refuses.
+    /// [`J2kError::LimitExceeded`], naming the field of [`FileMetadataLimits`],
+    /// before more of the boxes is kept than it allows. [`J2kError::Source`] for
+    /// a read that fails. Otherwise the error of [`inspect`] for a malformed
+    /// file. The offset of a source error and of a malformed box is into the
+    /// file, and that of a malformed codestream is into its headers.
     pub fn open_with_limits(source: S, limits: SourceFileLimits) -> Result<Self> {
         let outline = FileOutline::read(&source, &limits.boxes, |box_type| {
             matches!(

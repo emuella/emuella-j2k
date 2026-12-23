@@ -500,6 +500,10 @@ impl FileMetadataState {
 /// reading fails with `RESOURCE_LIMIT`. It may be null for the defaults. A
 /// file without such boxes gives a handle to none.
 ///
+/// The handle keeps a copy of what was read, so this call can briefly hold
+/// about twice the `max_bytes` of `limits`. Allow for that where memory is
+/// scarce.
+///
 /// The contents are the file's, and are not to be trusted: the library parses
 /// no XML and follows no URL.
 ///
