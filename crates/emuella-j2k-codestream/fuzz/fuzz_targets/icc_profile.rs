@@ -1,6 +1,6 @@
 #![no_main]
 
-use emuella_j2k_icc::{Curve, Lut, PcsColour, Profile};
+use emuella_j2k_icc::{Curve, Lut, PcsColour, Profile, RenderingIntent, Transform};
 use libfuzzer_sys::fuzz_target;
 
 const DEVICE: [f64; 7] = [-1.0, 0.0, 0.04, 0.5, 1.0, 2.0, f64::NAN];
@@ -47,6 +47,8 @@ fn lut(element: &[u8]) {
         let values = lut.evaluate(&device).expect("one value for each input");
         assert!(values.iter().all(|value| (0.0..=1.0).contains(value)));
     }
+    table_profile(element, b"XYZ ");
+    table_profile(element, b"Lab ");
 }
 
 /// The bytes as the tables of a lut8Type or lut16Type with a valid header and
@@ -175,6 +177,72 @@ fn models(bytes: &[u8]) {
             finite(model.evaluate([x, 0.5, 1.0 - x]));
         }
     }
+    for intent in [
+        RenderingIntent::Perceptual,
+        RenderingIntent::MediaRelativeColorimetric,
+        RenderingIntent::Saturation,
+        RenderingIntent::IccAbsoluteColorimetric,
+    ] {
+        if let Ok(transform) = profile.transform(intent) {
+            convert(&transform);
+        }
+    }
+}
+
+fn convert(transform: &Transform<'_>) {
+    // A table of many channels is slow, and `lut` covers it.
+    if transform.inputs() > 6 {
+        return;
+    }
+    for x in DEVICE {
+        let device: Vec<f64> = (0..transform.inputs())
+            .map(|channel| x / (channel + 1) as f64)
+            .collect();
+        let colour = transform
+            .evaluate(&device)
+            .expect("one value for each input");
+        finite(colour);
+        for output in [colour.to_xyz(), colour.to_linear_srgb()] {
+            finite(PcsColour::Xyz(output));
+        }
+        let encoded = colour.to_srgb();
+        assert!(encoded.iter().all(|value| (0.0..=1.0).contains(value)));
+    }
+}
+
+/// `element` as each lookup-table tag of a profile that suits its inputs.
+fn table_profile(element: &[u8], pcs: &[u8; 4]) {
+    let space = match element.get(8) {
+        Some(1) => b"GRAY",
+        Some(3) => b"Lab ",
+        Some(4) => b"CMYK",
+        _ => return,
+    };
+    let tags = [b"A2B0", b"A2B1", b"wtpt"];
+    let start = 132 + 12 * tags.len();
+    let white = element.len().next_multiple_of(4) + start;
+    let mut profile = vec![0; 128];
+    profile[8] = 4;
+    profile[12..16].copy_from_slice(b"spac");
+    profile[16..20].copy_from_slice(space);
+    profile[20..24].copy_from_slice(pcs);
+    profile[36..40].copy_from_slice(b"acsp");
+    profile.extend((tags.len() as u32).to_be_bytes());
+    for (tag, offset, size) in [
+        (tags[0], start, element.len()),
+        (tags[1], start, element.len()),
+        (tags[2], white, 20),
+    ] {
+        profile.extend(tag);
+        profile.extend((offset as u32).to_be_bytes());
+        profile.extend((size as u32).to_be_bytes());
+    }
+    profile.extend(element);
+    profile.resize(white, 0);
+    profile.extend(b"XYZ \0\0\0\0\0\0\xC0\0\0\0\xD0\0\0\0\xA0\0");
+    let size = profile.len() as u32;
+    profile[..4].copy_from_slice(&size.to_be_bytes());
+    models(&profile);
 }
 
 fn finite(colour: PcsColour) {

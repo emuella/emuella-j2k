@@ -21,8 +21,11 @@ pub enum UnsupportedFeature {
     /// A parametricCurveType function type (ICC.1:2010 10.16).
     CurveFunction,
     /// A lookup table that does not give the three components of a PCS
-    /// colour.
+    /// colour, or gives them in no encoding that the text defines.
     LookupTable,
+    /// The floating-point transforms of a DToB0Tag to DToB3Tag (ICC.1:2010
+    /// 9.2.24 to 9.2.27), in a profile with no other transform.
+    FloatingPointTransform,
     /// The computational model asked of a profile whose class, data colour
     /// space or PCS does not permit it (ICC.1:2010 clause 8 and Annex F).
     Model,

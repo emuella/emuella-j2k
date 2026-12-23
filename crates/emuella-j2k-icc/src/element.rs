@@ -48,17 +48,19 @@ pub(crate) fn type_signature(element: &[u8]) -> Result<[u8; 4]> {
     Ok([a, b, c, d])
 }
 
-/// The one XYZNumber of a matrix column's XYZType element (10.29), whose
-/// tristimulus values must be non-negative.
+/// The one XYZNumber of an XYZType element (10.29) that holds a matrix column
+/// or the media white point, whose tristimulus values must be non-negative.
 pub(crate) fn xyz_element(element: &[u8]) -> Result<[f64; 3]> {
     if type_signature(element)? != *b"XYZ " {
-        return Err(malformed("a matrix column tag is not of XYZType"));
+        return Err(malformed(
+            "a matrix column or white point tag is not of XYZType",
+        ));
     }
     let value = xyz_number_at(element, 8)
         .ok_or_else(|| truncated("an XYZType element ends within its first value"))?;
     if element.len() != 20 {
         return Err(malformed(
-            "a matrix column tag does not hold exactly one XYZNumber",
+            "a matrix column or white point tag does not hold exactly one XYZNumber",
         ));
     }
     if value.iter().any(|component| *component < 0.0) {

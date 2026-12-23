@@ -5,48 +5,11 @@ use emuella_j2k_icc::{
     ColourSpace, Curve, DeviceClass, Error, Pcs, PcsColour, Profile, RenderingIntent, Signature,
     UnsupportedFeature, Version,
 };
-use support::{assert_close, assert_components, curv, fixed, is_malformed, is_truncated, para};
+use support::{
+    assert_close, assert_components, curv, is_malformed, is_truncated, para, profile, xyz,
+};
 
 mod support;
-
-fn xyz(value: [f64; 3]) -> Vec<u8> {
-    let mut element = b"XYZ \0\0\0\0".to_vec();
-    element.extend(value.iter().flat_map(|component| fixed(*component)));
-    element
-}
-
-/// A version 4.3 profile holding `tags` in order, each padded to four bytes.
-fn profile(
-    class: &[u8; 4],
-    space: &[u8; 4],
-    pcs: &[u8; 4],
-    tags: &[(&[u8; 4], Vec<u8>)],
-) -> Vec<u8> {
-    let mut bytes = vec![0; 128];
-    bytes[8..10].copy_from_slice(&[4, 0x30]);
-    bytes[12..16].copy_from_slice(class);
-    bytes[16..20].copy_from_slice(space);
-    bytes[20..24].copy_from_slice(pcs);
-    bytes[36..40].copy_from_slice(b"acsp");
-    for (index, value) in [0.9642, 1.0, 0.8249].into_iter().enumerate() {
-        bytes[68 + 4 * index..72 + 4 * index].copy_from_slice(&fixed(value));
-    }
-    bytes.extend((tags.len() as u32).to_be_bytes());
-    let mut offset = 132 + 12 * tags.len();
-    for (signature, element) in tags {
-        bytes.extend(*signature);
-        bytes.extend((offset as u32).to_be_bytes());
-        bytes.extend((element.len() as u32).to_be_bytes());
-        offset += element.len().next_multiple_of(4);
-    }
-    for (_, element) in tags {
-        bytes.extend(element);
-        bytes.resize(bytes.len().next_multiple_of(4), 0);
-    }
-    let size = bytes.len() as u32;
-    bytes[..4].copy_from_slice(&size.to_be_bytes());
-    bytes
-}
 
 fn matrix_tags() -> Vec<(&'static [u8; 4], Vec<u8>)> {
     vec![

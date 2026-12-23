@@ -48,11 +48,11 @@ owns only C representation, handle lifetimes, panic containment and failure
 translation.
 
 The dependency-free [`emuella-j2k-icc`](../crates/emuella-j2k-icc/README.md)
-crate parses ICC profiles within stated bounds and evaluates their grey and
-matrix models, and lookup-table elements, from device values to the profile
-connection space. No other package depends on it yet, so it is absent from the
-tree above: the core crate's private `restricted_icc` module still renders the
-profiles that JP2 allows.
+crate parses ICC profiles within stated bounds and converts device values
+through their grey, matrix or lookup-table transforms to sRGB, linear sRGB or
+D50 XYZ, under each rendering intent. No other package depends on it yet, so it
+is absent from the tree above: the core crate's private `restricted_icc` module
+still renders the profiles that JP2 allows.
 
 Classic block coding in `emuella-j2k-tier1` uses a project-authored Annex C MQ
 coder and Annex D coefficient-context model. Its standards basis, design
