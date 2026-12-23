@@ -4557,6 +4557,7 @@ unsafe { decoder(&mut source) };
             component_transform_fixture(),
             point_transform_fixture(),
             offset_and_deadzone_fixture(),
+            trellis_fixture(),
         ]) {
             for options in [None, Some(&explicit)] {
                 let mut source = general_source(&fixture.bytes);
@@ -4570,7 +4571,9 @@ unsafe { decoder(&mut source) };
                     let expected = emuella_j2k::decode_partial(&fixture.bytes, &case.options());
                     // Under a Part 2 transform or DC offset the facade refuses
                     // codestream components, and so does each call.
-                    if !fixture.name.starts_with("general-") && case.codestream_domain {
+                    let refuses =
+                        !fixture.name.starts_with("general-") && fixture.name != "trellis";
+                    if refuses && case.codestream_domain {
                         assert!(matches!(expected, Err(J2kError::Unsupported { .. })));
                         // SAFETY: The decoder and source stay live for these calls.
                         let (status, inspection) =

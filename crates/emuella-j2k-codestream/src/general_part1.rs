@@ -49,9 +49,9 @@ use crate::part2::component_transform::{
     TransformPlan,
 };
 use crate::part2::dc_offset::DcOffsets;
-use crate::part2::deadzone::Deadzones;
 use crate::part2::point_transform::PointTransforms;
-use crate::part2::{Part2Signalling, is_decoded_segment, precinct_length};
+use crate::part2::quantiser::{Quantiser, Quantisers};
+use crate::part2::{Part2Signalling, is_decoded_segment, precinct_length, trellis};
 
 pub(crate) use reuse::SourceReuse;
 pub use reuse::{GENERAL_PART1_RETAINED_PLAN_BYTES, GENERAL_PART1_RETAINED_WORKSPACE_BYTES};
@@ -278,7 +278,7 @@ pub(crate) struct AdmittedTiles<'a> {
     pub(crate) transforms: Option<&'a ComponentTransforms>,
     pub(crate) points: Option<&'a PointTransforms>,
     pub(crate) offsets: Option<&'a DcOffsets>,
-    pub(crate) deadzones: Option<&'a Deadzones>,
+    pub(crate) quantisers: Option<&'a Quantisers>,
 }
 
 impl<'a> AdmittedTiles<'a> {
@@ -340,8 +340,8 @@ pub struct GeneralPart1Admission {
     points: Option<Arc<PointTransforms>>,
     /// The Part 2 DC offsets, for a source that admits them.
     offsets: Option<Arc<DcOffsets>>,
-    /// The Part 2 deadzone adjustments, for a source that admits them.
-    deadzones: Option<Arc<Deadzones>>,
+    /// The Part 2 quantisers, for a source that admits them.
+    quantisers: Option<Arc<Quantisers>>,
     /// What the admission was resolved from, so that a decode can refuse an
     /// admission of another codestream.
     siz: SizMarker,
@@ -372,7 +372,7 @@ pub(crate) fn plan_with_part2(
         transforms: admitted.transforms.map(Arc::new),
         points: admitted.points.map(Arc::new),
         offsets: admitted.offsets.map(Arc::new),
-        deadzones: admitted.deadzones.map(Arc::new),
+        quantisers: admitted.quantisers.map(Arc::new),
         siz: codestream.siz.clone(),
         input_len: input.len(),
         marker_segments: codestream.markers.len(),
@@ -952,7 +952,7 @@ pub(crate) fn decode_admitted_controlled_into(
         transforms: tiles.transforms,
         points: tiles.points,
         offsets: tiles.offsets,
-        deadzones: tiles.deadzones,
+        quantisers: tiles.quantisers,
         stop: &stop,
         selections: &resolved.selections,
         selected: &resolved.selected,
@@ -985,7 +985,7 @@ impl GeneralPart1Admission {
             transforms: self.transforms.as_deref(),
             points: self.points.as_deref(),
             offsets: self.offsets.as_deref(),
-            deadzones: self.deadzones.as_deref(),
+            quantisers: self.quantisers.as_deref(),
         }
     }
 
@@ -1189,7 +1189,7 @@ pub fn decode_general_part1(
             transforms: None,
             points: None,
             offsets: None,
-            deadzones: None,
+            quantisers: None,
         },
         GeneralPart1Request {
             components,
@@ -1214,7 +1214,7 @@ struct Admitted {
     transforms: Option<ComponentTransforms>,
     points: Option<PointTransforms>,
     offsets: Option<DcOffsets>,
-    deadzones: Option<Deadzones>,
+    quantisers: Option<Quantisers>,
 }
 
 /// [`admit`], resolving the extensions of `part2` for each tile. Without
@@ -1399,7 +1399,7 @@ fn admit_with_part2(
         transforms,
         points,
         offsets: part2.map(DcOffsets::resolve).transpose()?.flatten(),
-        deadzones: part2.and_then(Deadzones::resolve),
+        quantisers: part2.and_then(Quantisers::resolve),
     })
 }
 
@@ -2466,7 +2466,7 @@ fn decode_admitted_with_work(
         transforms: tiles.transforms,
         points: tiles.points,
         offsets: tiles.offsets,
-        deadzones: tiles.deadzones,
+        quantisers: tiles.quantisers,
         stop,
         selections: &selections,
         selected: &selected,
@@ -2987,7 +2987,7 @@ struct TileDecode<'a> {
     transforms: Option<&'a ComponentTransforms>,
     points: Option<&'a PointTransforms>,
     offsets: Option<&'a DcOffsets>,
-    deadzones: Option<&'a Deadzones>,
+    quantisers: Option<&'a Quantisers>,
     selections: &'a Selections,
     stop: &'a Stop<'a>,
     selected: &'a [u16],
@@ -3189,7 +3189,7 @@ impl TileDecode<'_> {
             self.payloads,
             self.transforms,
             self.offsets,
-            self.deadzones,
+            self.quantisers,
             self.selections,
             self.stop,
             threads,
@@ -3301,7 +3301,7 @@ fn decode_tile(
     payloads: TilePayloads<'_>,
     transforms: Option<&ComponentTransforms>,
     offsets: Option<&DcOffsets>,
-    deadzones: Option<&Deadzones>,
+    quantisers: Option<&Quantisers>,
     selections: &Selections,
     stop: &Stop<'_>,
     threads: &Threads,
@@ -3484,7 +3484,7 @@ fn decode_tile(
         discard_levels: request.discard_levels,
         stop,
         undecided_mixed: &plan.undecided_mixed,
-        deadzones: deadzones.map(|deadzones| (deadzones, tile.rect.tile_index)),
+        quantisers: quantisers.map(|quantisers| (quantisers, tile.rect.tile_index)),
         reuse,
     };
     let offset = |component| offsets.and_then(|all| all.get(tile.rect.tile_index, component));
@@ -3832,8 +3832,8 @@ struct ComponentGeometry<'a> {
     /// Ascending indices of the contributions whose mixed code-block method
     /// no packet decides.
     undecided_mixed: &'a [usize],
-    /// The Part 2 deadzone adjustments, and the tile to find them for.
-    deadzones: Option<(&'a Deadzones, u16)>,
+    /// The Part 2 quantisers, and the tile to find them for.
+    quantisers: Option<(&'a Quantisers, u16)>,
     /// Where coefficient planes and code-block scratch are taken from and
     /// kept for later requests.
     reuse: Option<&'a SourceReuse>,
@@ -4439,13 +4439,12 @@ impl SlotWindow {
 }
 
 impl ComponentGeometry<'_> {
-    /// The deadzone adjustment of a contribution to `slot`, in parts of 2^15
-    /// of a step, which is zero for the Part 1 quantiser.
-    fn deadzone(&self, slot: usize, contribution: &PacketCodeBlockContribution) -> i16 {
-        let (Some((deadzones, tile)), Some(component)) =
-            (self.deadzones, self.decode_set.get(slot))
+    /// The quantiser of a contribution to `slot`.
+    fn quantiser(&self, slot: usize, contribution: &PacketCodeBlockContribution) -> Quantiser {
+        let (Some((quantisers, tile)), Some(component)) =
+            (self.quantisers, self.decode_set.get(slot))
         else {
-            return 0;
+            return Quantiser::Scalar(0);
         };
         // The sub-bands in the order of QCD: LL, then HL, LH and HH of each
         // resolution (ISO/IEC 15444-1 A.6.4).
@@ -4456,7 +4455,7 @@ impl ComponentGeometry<'_> {
             PacketSubbandKind::HighHigh => 3,
         };
         let below = usize::from(contribution.resolution.saturating_sub(1)) * 3;
-        deadzones.get(tile, *component, below + orientation)
+        quantisers.get(tile, *component, below + orientation)
     }
 
     /// Refuse contribution `index` when it is the zero-length placeholder of
@@ -4879,7 +4878,8 @@ impl ComponentGeometry<'_> {
             if !self.retains(slot, contribution)? {
                 continue;
             }
-            let largest = declared_magnitude(contribution.available_bitplanes, self.shift(slot)?);
+            let quantiser = self.quantiser(slot, contribution);
+            let largest = declared_steps(contribution, self.shift(slot)?, quantiser);
             // An unusable step size leaves the band unbounded, and the
             // decode of its code-blocks to report it.
             let scale = match self.style(slot)?.transform {
@@ -5240,6 +5240,27 @@ fn decode_code_block_with_peak(
     Ok(None)
 }
 
+/// The HT set that [`decode_ht_code_block`] decodes, if any carries bytes.
+///
+/// A set whose Cleanup pass lies below the sub-band's least significant
+/// bit-plane codes no magnitude bit, so the last earlier set that does not is
+/// decoded instead. With no such set the last set is passed on, and the HT
+/// decoder refuses it.
+fn decoded_ht_set(contribution: &PacketCodeBlockContribution) -> Option<HtCodeBlockCodingSet> {
+    let mut last = None;
+    let mut last_above_lsb = None;
+    for set in contribution
+        .ht_coding_sets()
+        .filter(|set| set.cleanup_byte_len > 0)
+    {
+        if set.missing_most_significant_bitplanes < contribution.available_bitplanes {
+            last_above_lsb = Some(set);
+        }
+        last = Some(set);
+    }
+    last_above_lsb.or(last)
+}
+
 /// Decode one HT code-block (ISO/IEC 15444-15 clause 7) into the same
 /// coefficient convention as [`decode_code_block`].
 ///
@@ -5262,23 +5283,8 @@ fn decode_ht_code_block(
     // The HT decoder writes every coefficient of a set it decodes, so only a
     // code-block without one needs its coefficients cleared here.
     workspace.coefficient_scratch.resize(count, 0);
-    // A set whose Cleanup pass lies below the sub-band's least significant
-    // bit-plane codes no magnitude bit, so the last earlier set that does not
-    // is decoded instead. With no such set the last set is passed on, and
-    // the HT decoder refuses it.
     let magnitude_bitplanes = contribution.available_bitplanes;
-    let mut last = None;
-    let mut last_above_lsb = None;
-    for set in contribution
-        .ht_coding_sets()
-        .filter(|set| set.cleanup_byte_len > 0)
-    {
-        if set.missing_most_significant_bitplanes < magnitude_bitplanes {
-            last_above_lsb = Some(set);
-        }
-        last = Some(set);
-    }
-    let Some(set) = last_above_lsb.or(last) else {
+    let Some(set) = decoded_ht_set(contribution) else {
         workspace.coefficient_scratch.fill(0);
         return Ok(peak.then_some(0));
     };
@@ -5747,6 +5753,16 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                         shift,
                     )?;
                 }
+                let quantiser = geometry.quantiser(slot, contribution);
+                let trellis_complete =
+                    quantiser == Quantiser::Trellis && last_bitplane_is_complete(contribution);
+                if trellis_complete {
+                    trellis::reconstruct(
+                        &mut workspace.coefficient_scratch,
+                        usize::from(contribution.width),
+                        usize::from(contribution.height),
+                    );
+                }
                 // The irreversible Tier-1 decoder returns coefficients in
                 // half-step units with the E.1.1.2 reconstruction offset r = 1/2
                 // applied.
@@ -5755,27 +5771,41 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                     Some(peak) => peak,
                     None => largest_magnitude(contribution, &workspace.coefficient_scratch),
                 };
-                let deadzone = geometry.deadzone(slot, contribution);
                 placed.with(|(planes, peaks, work)| {
                     let place = geometry.place(layout, slot, contribution)?;
                     let coefficients = &workspace.coefficient_scratch;
                     let plane = &mut planes[slot];
-                    if deadzone == 0 {
-                        place.write(plane, contribution, coefficients, |coefficient| {
-                            T::scaled(coefficient, scale)
-                        })?;
-                    } else {
-                        place.write(plane, contribution, coefficients, |coefficient| {
-                            T::adjusted(coefficient, deadzone, scale)
-                        })?;
+                    match quantiser {
+                        Quantiser::Scalar(0) => {
+                            place.write(plane, contribution, coefficients, |coefficient| {
+                                T::scaled(coefficient, scale)
+                            })?;
+                        }
+                        Quantiser::Scalar(deadzone) => {
+                            place.write(plane, contribution, coefficients, |coefficient| {
+                                T::adjusted(coefficient, deadzone, scale)
+                            })?;
+                        }
+                        // The step of Equation D-1 is the half step, and that
+                        // of Equation D-2 the whole one.
+                        Quantiser::Trellis if trellis_complete => {
+                            let eighth = scale * T::HALF * T::HALF * T::HALF;
+                            place.write(plane, contribution, coefficients, |value| {
+                                match trellis::offset_eighths(value) {
+                                    Some(eighths) => T::scaled(eighths, eighth),
+                                    None => T::scaled(value, scale),
+                                }
+                            })?;
+                        }
+                        Quantiser::Trellis => {
+                            place.write(plane, contribution, coefficients, |coefficient| {
+                                T::scaled(trellis::approximate(coefficient), scale)
+                            })?;
+                        }
                     }
                     // In half steps.
-                    debug_assert!(
-                        largest / 2 <= declared_magnitude(contribution.available_bitplanes, shift)
-                    );
-                    // A wider deadzone moves every magnitude out by at most one
-                    // step.
-                    let largest = largest.saturating_add(if deadzone < 0 { 2 } else { 0 });
+                    debug_assert!(largest / 2 <= declared_steps(contribution, shift, quantiser));
+                    let largest = largest.saturating_add(2 * outward_steps(quantiser));
                     record_peak(&mut peaks[slot], contribution, largest, scale.magnitude());
                     work.code_block(contribution);
                     Ok(())
@@ -5960,6 +5990,41 @@ fn declared_magnitude(coded: u8, shift: Option<u8>) -> u32 {
         coded.min(shift.max(coded.saturating_sub(shift)))
     });
     1_u32.checked_shl(u32::from(planes)).unwrap_or(u32::MAX)
+}
+
+/// How many steps, at most, `quantiser` moves a magnitude out from that of the
+/// Part 1 quantiser: one for a wider deadzone (Equation C-3 of ISO/IEC
+/// 15444-2). A trellis coded index is reconstructed below its magnitude as
+/// that quantiser gives it.
+fn outward_steps(quantiser: Quantiser) -> u32 {
+    u32::from(matches!(quantiser, Quantiser::Scalar(..=-1)))
+}
+
+/// The bound, in steps, that the headers alone give the magnitudes of a
+/// code-block once `quantiser` reconstructs them.
+fn declared_steps(
+    contribution: &PacketCodeBlockContribution,
+    shift: Option<u8>,
+    quantiser: Quantiser,
+) -> u32 {
+    declared_magnitude(contribution.available_bitplanes, shift)
+        .saturating_add(outward_steps(quantiser))
+}
+
+/// Whether the decoded coding passes of a code-block end with a cleanup pass
+/// of its least significant bit-plane, so that every bit of its indices is
+/// decoded. A later packet cannot add a byte to such a code-block, since it
+/// would have to add a coding pass.
+fn last_bitplane_is_complete(contribution: &PacketCodeBlockContribution) -> bool {
+    let bitplanes = u16::from(contribution.available_bitplanes);
+    if contribution.ht_coded {
+        return decoded_ht_set(contribution)
+            .is_some_and(|set| u16::from(set.missing_most_significant_bitplanes) + 1 == bitplanes);
+    }
+    // The first bit-plane has a cleanup pass alone, and each other one has
+    // three passes (ISO/IEC 15444-1 D.3).
+    let coded = bitplanes.saturating_sub(contribution.missing_most_significant_bitplanes.into());
+    coded > 0 && contribution.coding_passes >= 3 * coded - 2
 }
 
 /// Record `largest`, the largest magnitude of a placed code-block, whose
@@ -10118,6 +10183,105 @@ mod tests {
         }
     }
 
+    /// A classic code-block of `available` bit-planes, or an HT one of `sets`.
+    fn code_block(
+        available: u8,
+        missing: u8,
+        coding_passes: u16,
+        sets: Option<Vec<HtCodeBlockCodingSet>>,
+    ) -> PacketCodeBlockContribution {
+        PacketCodeBlockContribution {
+            component_index: 0,
+            resolution: 0,
+            subband: PacketSubbandKind::LowLow,
+            subband_index: 0,
+            code_block_x: 0,
+            code_block_y: 0,
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+            available_bitplanes: available,
+            irreversible_quantization_step: None,
+            missing_most_significant_bitplanes: missing,
+            coding_passes,
+            codeword_len: 0,
+            payload_offset: 0,
+            segment_ranges: Vec::new(),
+            coding_segments: Vec::new(),
+            ht_coded: sets.is_some(),
+            expanded_ht_coding_sets: sets.map(Vec::into_boxed_slice),
+        }
+    }
+
+    /// Of `n` coded bit-planes the first has one pass and the others three. An
+    /// HT code-block is complete when the set that is decoded has its Cleanup
+    /// pass in the last bit-plane, whatever sets follow it.
+    #[test]
+    fn a_code_block_is_complete_after_the_cleanup_pass_of_its_last_bit_plane() {
+        for (available, missing, coding_passes, complete) in [
+            (5, 4, 0, false),
+            (5, 4, 1, true),
+            (5, 2, 6, false),
+            (5, 2, 7, true),
+            (30, 0, 87, false),
+            (30, 0, 88, true),
+            (5, 5, 0, false),
+            (5, 5, 1, false),
+        ] {
+            let block = code_block(available, missing, coding_passes, None);
+            assert_eq!(last_bitplane_is_complete(&block), complete, "{block:?}");
+        }
+        let set = |cleanup_byte_len, coding_passes, missing| HtCodeBlockCodingSet {
+            byte_offset: 0,
+            byte_len: cleanup_byte_len,
+            cleanup_byte_len,
+            coding_passes,
+            missing_most_significant_bitplanes: missing,
+        };
+        for (sets, complete) in [
+            (vec![], false),
+            (vec![set(9, 1, 4)], true),
+            (vec![set(9, 3, 3)], false),
+            (vec![set(9, 3, 3), set(9, 1, 4)], true),
+            (vec![set(9, 3, 3), set(0, 0, 4)], false),
+            (vec![set(9, 3, 4), set(9, 1, 5)], true),
+            (vec![set(9, 3, 3), set(9, 1, 5)], false),
+            (vec![set(9, 1, 5)], false),
+        ] {
+            let block = code_block(5, 4, 1, Some(sets));
+            assert_eq!(last_bitplane_is_complete(&block), complete, "{block:?}");
+        }
+    }
+
+    /// The bound that the headers give covers the largest magnitude that each
+    /// quantiser reconstructs.
+    #[test]
+    fn declared_steps_bound_what_every_quantiser_reconstructs() {
+        for bitplanes in [1, 7, 30] {
+            let largest = (1_i32 << (bitplanes - 1)) - 1 + (1 << (bitplanes - 1));
+            // In half steps, with the reconstruction offset.
+            let coefficient = largest.checked_mul(2).unwrap() + 1;
+            let bound = |quantiser| {
+                f64::from(declared_steps(
+                    &code_block(bitplanes, 0, 1, None),
+                    None,
+                    quantiser,
+                ))
+            };
+            for deadzone in [i16::MIN, -1, 0, 1, i16::MAX] {
+                let sample = <f64 as IrreversibleSample>::adjusted(-coefficient, deadzone, 0.5);
+                let bound = bound(Quantiser::Scalar(deadzone));
+                assert!(-sample <= bound, "{bitplanes} {deadzone}");
+                assert_eq!(bound > f64::from(largest) + 1.0, deadzone < 0);
+            }
+            let mut coefficients = [coefficient; 16];
+            trellis::reconstruct(&mut coefficients, 4, 4);
+            let value = coefficients.into_iter().max().unwrap();
+            assert!(f64::from(value) / 2.0 <= bound(Quantiser::Trellis));
+        }
+    }
+
     /// The headers of a grid of `grid` by `grid` tiles, each of `tile` by
     /// `tile` samples in every component of `formats`, without the packets
     /// they need.
@@ -10317,7 +10481,7 @@ mod tests {
                 transforms: None,
                 points: None,
                 offsets: None,
-                deadzones: None,
+                quantisers: None,
                 selections: &Selections::default(),
                 stop: &Stop::new(None),
                 selected: &selected,

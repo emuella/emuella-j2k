@@ -33395,7 +33395,7 @@ fn parse_quantization_declaration(
             "quantization marker is truncated before its payload",
         )
     })?;
-    let part1 = part2::deadzone::part1_payload(siz.capabilities, payload);
+    let part1 = part2::quantiser::part1_payload(siz.capabilities, payload);
     let payload = part1.as_deref().unwrap_or(payload);
     let validated = parse_quantization_marker_payload(
         payload,

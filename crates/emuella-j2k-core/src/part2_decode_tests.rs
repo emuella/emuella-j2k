@@ -786,6 +786,31 @@ fn every_entry_point_decodes_offsets_and_precinct_lengths() {
     }
 }
 
+/// Trellis coded quantisation, whose fine steps bring every sample back within
+/// one. Codestream components are the samples of the image.
+#[test]
+fn every_entry_point_decodes_trellis_coded_indices() {
+    for ht in [false, true] {
+        let mut spec = SyntheticSpec::new(WIDTH, HEIGHT);
+        spec.irreversible = true;
+        spec.trellis = true;
+        spec.code_block_style = if ht { 0x40 } else { 0 };
+        let components = (0..3)
+            .map(|index| synthetic_component(8, false, WIDTH, HEIGHT, 7 + index))
+            .collect::<Vec<_>>();
+        let input = encode(&spec, &components);
+        let decoded = entry_points_agree(&input, ht, &[Part2Extension::TrellisCodedQuantisation]);
+        for (component, decoded) in components.iter().zip(&decoded) {
+            for (sample, decoded) in component.samples.iter().zip(decoded) {
+                assert!((sample - i64::from(*decoded)).abs() <= 1);
+            }
+        }
+        let image = decode(&input, &DecodeOptions::default()).unwrap();
+        assert_eq!(image.info.color_model, ColorModel::Rgb);
+        assert_eq!(planes(&image), decoded);
+    }
+}
+
 /// Adjusted deadzones, whose fine steps bring every sample back within one.
 #[test]
 fn every_entry_point_decodes_adjusted_deadzones() {
