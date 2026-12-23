@@ -8191,6 +8191,56 @@ mod tests {
         assert_round_trip(&spec, &[(8, false), (12, true)]);
     }
 
+    /// A codestream of one mid-grey sample, written out by hand: 9-7, one
+    /// guard bit and a derived step of exponent 5, with a main COD of one
+    /// decomposition level and, where given, a tile COD of another count.
+    /// Each resolution level is one empty packet.
+    fn derived_step_codestream(tile_levels: Option<u8>) -> Vec<u8> {
+        let cod = |levels| [0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, levels, 4, 4, 0, 0];
+        let tile_header = tile_levels.map(cod);
+        let packets = 1 + tile_levels.unwrap_or(1);
+        let length = 14 + tile_header.map_or(0, |cod| cod.len()) as u8 + packets;
+        let mut bytes = Vec::new();
+        #[rustfmt::skip]
+        bytes.extend([
+            0xff, 0x4f,
+            0xff, 0x51, 0, 41, 0, 0,
+            0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 1, 7, 1, 1,
+        ]);
+        bytes.extend(cod(1));
+        bytes.extend([0xff, 0x5c, 0, 5, (1 << 5) | 1, 5 << 3, 0]);
+        bytes.extend([0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, length, 0, 1]);
+        bytes.extend(tile_header.into_iter().flatten());
+        bytes.extend([0xff, 0x93]);
+        bytes.resize(bytes.len() + usize::from(packets), 0);
+        bytes.extend([0xff, 0xd9]);
+        bytes
+    }
+
+    /// A tile's own COD applies the main header's derived step to more
+    /// levels, and each takes one off the finest exponent (equation E-5, PDF
+    /// page 130). With one guard bit a sub-band has as many bit-planes as its
+    /// exponent (equation E-2, PDF page 129): one at five levels plus the
+    /// base's, and none a level later, where the tile is refused.
+    #[test]
+    fn a_tile_cod_cannot_take_a_derived_step_below_one_bitplane() {
+        for tile_levels in [None, Some(0), Some(1), Some(4), Some(5)] {
+            let decoded =
+                decode_general_part1(&derived_step_codestream(tile_levels), None, None).unwrap();
+            assert_eq!(decoded.components[0].samples, [128], "{tile_levels:?}");
+        }
+        for tile_levels in [6, 7, 32] {
+            let refused =
+                decode_general_part1(&derived_step_codestream(Some(tile_levels)), None, None);
+            assert!(
+                matches!(refused, Err(CodestreamError::InvalidMarker { .. })),
+                "{tile_levels}: {refused:?}"
+            );
+        }
+    }
+
     fn volume(
         layer_end: u16,
         resolution_end: u8,
