@@ -7,11 +7,16 @@
  * must be the exact live value returned by this library and must be destroyed
  * exactly once after all calls using it have quiesced; destroy accepts null.
  *
- * A decoder borrows the source context until decoder destruction. The source
- * bytes, length and context identity must remain unchanged, and read_at must be
- * safe for concurrent invocation, fill the requested range completely, retain
- * no destination pointer, avoid related-handle re-entry and return without
- * unwinding.
+ * A decoder borrows the source context until decoder destruction. Only
+ * emuella_j2k_container_decoder_create and emuella_j2k_file_metadata_read need
+ * it no longer than their one call. The source bytes, length and context
+ * identity must remain unchanged, and read_at must be safe for concurrent
+ * invocation, fill the requested range completely, retain no destination
+ * pointer, use no related handle but to request cancellation, and return
+ * without unwinding.
+ *
+ * Any thread may request or reset cancellation at any time until the
+ * cancellation handle is destroyed, which must follow every call that has it.
  *
  * Encoding borrows every input for its one synchronous call and retains none.
  * All of them, the samples included, must stay initialised and unwritten until
@@ -292,6 +297,31 @@
 #define EMUELLA_J2K_HT_PASSES_REFINEMENT 1
 
 /**
+ * Render any ICC profile with the ICC-absolute colorimetric intent.
+ */
+#define EMUELLA_J2K_ICC_INTENT_ABSOLUTE_COLORIMETRIC 4
+
+/**
+ * Render any ICC profile with the media-relative colorimetric intent.
+ */
+#define EMUELLA_J2K_ICC_INTENT_MEDIA_RELATIVE_COLORIMETRIC 2
+
+/**
+ * Render only the ICC profiles that Part 1 admits.
+ */
+#define EMUELLA_J2K_ICC_INTENT_NONE 0
+
+/**
+ * Render any ICC profile with the perceptual intent.
+ */
+#define EMUELLA_J2K_ICC_INTENT_PERCEPTUAL 1
+
+/**
+ * Render any ICC profile with the saturation intent.
+ */
+#define EMUELLA_J2K_ICC_INTENT_SATURATION 3
+
+/**
  * Each layer value is the bytes of the codestream up to the layer.
  */
 #define EMUELLA_J2K_LAYERS_BYTES 2
@@ -324,6 +354,16 @@
 #define EMUELLA_J2K_METADATA_INTELLECTUAL_PROPERTY 3
 
 /**
+ * A metadata box at the top level of a file.
+ */
+#define EMUELLA_J2K_METADATA_PLACE_FILE 0
+
+/**
+ * A metadata box in the JP2 Header box.
+ */
+#define EMUELLA_J2K_METADATA_PLACE_JP2_HEADER 1
+
+/**
  * A UUID box. `ids` is its one identifier and `data` what follows it.
  */
 #define EMUELLA_J2K_METADATA_UUID 1
@@ -353,6 +393,23 @@
  * Packet headers packed in the tile-part headers.
  */
 #define EMUELLA_J2K_PACKET_HEADERS_TILE_PART_HEADERS 2
+
+/**
+ * The 2K digital cinema profile: up to 2048 by 1080 samples, and up to 60
+ * frames a second.
+ */
+#define EMUELLA_J2K_PROFILE_CINEMA_2K 1
+
+/**
+ * The 4K digital cinema profile: up to 4096 by 2160 samples, and up to 30
+ * frames a second.
+ */
+#define EMUELLA_J2K_PROFILE_CINEMA_4K 2
+
+/**
+ * No profile: any structure that the options describe.
+ */
+#define EMUELLA_J2K_PROFILE_UNRESTRICTED 0
 
 /**
  * Packets by component, position, resolution level and layer.
@@ -394,6 +451,21 @@
  * One step for each sub-band, with the irreversible 9-7 wavelet transform.
  */
 #define EMUELLA_J2K_QUANTIZATION_SCALAR_EXPOUNDED 2
+
+/**
+ * The region of interest is the samples whose byte in a mask is not zero.
+ */
+#define EMUELLA_J2K_REGION_MASK 2
+
+/**
+ * A component without a region of interest.
+ */
+#define EMUELLA_J2K_REGION_NONE 0
+
+/**
+ * The region of interest is a rectangle of the component's samples.
+ */
+#define EMUELLA_J2K_REGION_RECTANGLE 1
 
 /**
  * `EmuellaJ2kComponentInfoV0::source_component` for a rendered channel, which
@@ -446,6 +518,17 @@
  */
 #define EMUELLA_J2K_WINDOW_TILE 2
 
+/**
+ * A request to stop operations, owned by the library.
+ *
+ * One handle may be given to any number of operations, at once or in turn. A
+ * request stops those that are running: each looks for it before every tile
+ * and code-block, and returns `EMUELLA_J2K_STATUS_CANCELLED` without
+ * publishing anything. An operation that has passed its last check completes.
+ * One that is given a handle already requested decodes or codes nothing.
+ */
+typedef struct EmuellaJ2kCancel EmuellaJ2kCancel;
+
 typedef struct EmuellaJ2kContainerDecoder EmuellaJ2kContainerDecoder;
 
 typedef struct EmuellaJ2kDecoder EmuellaJ2kDecoder;
@@ -456,6 +539,11 @@ typedef struct EmuellaJ2kDecoder EmuellaJ2kDecoder;
 typedef struct EmuellaJ2kEncoded EmuellaJ2kEncoded;
 
 typedef struct EmuellaJ2kError EmuellaJ2kError;
+
+/**
+ * The metadata boxes of a file, immutable and owned by the library.
+ */
+typedef struct EmuellaJ2kFileMetadata EmuellaJ2kFileMetadata;
 
 typedef struct EmuellaJ2kGeneralDecoder EmuellaJ2kGeneralDecoder;
 
@@ -503,6 +591,29 @@ typedef struct EmuellaJ2kContainerDecodeRequestV0 {
 } EmuellaJ2kContainerDecodeRequestV0;
 
 /**
+ * How a whole-image rendered request treats an ICC profile that Part 1 does
+ * not admit. A null pointer to this structure is as one with every field after
+ * `reserved` zero, and refuses such a file.
+ *
+ * The options change nothing for a file that renders without them.
+ */
+typedef struct EmuellaJ2kIccOptionsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * An `EMUELLA_J2K_ICC_INTENT_*` value.
+   */
+  uint8_t any_profile_intent;
+  /**
+   * One for black point compensation, or zero. It needs an intent, and the
+   * ICC-absolute colorimetric one has none.
+   */
+  uint8_t black_point_compensation;
+  uint8_t reserved_bytes[6];
+} EmuellaJ2kIccOptionsV0;
+
+/**
  * A positioned-read callback fills the complete requested destination range.
  * Any non-zero return is translated to source I/O failure.
  */
@@ -536,6 +647,41 @@ typedef struct EmuellaJ2kContainerOptionsV0 {
    */
   uint64_t max_file_bytes;
 } EmuellaJ2kContainerOptionsV0;
+
+/**
+ * Limits on the boxes of a file that is read through a positioned source. A
+ * null pointer to this structure is as one with every field after `reserved`
+ * zero.
+ */
+typedef struct EmuellaJ2kBoxLimitsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Most bytes in the contents of the boxes that are kept, together, or zero
+   * for 256 MiB. The contents of a codestream box are never kept.
+   */
+  uint64_t max_bytes;
+  /**
+   * Most boxes, or zero for 65536.
+   */
+  uint32_t max_boxes;
+  uint32_t reserved_word;
+} EmuellaJ2kBoxLimitsV0;
+
+/**
+ * Explicit positive ceilings for required retained Part 1 source indexing.
+ * Marker bytes exclude metadata overhead; counts bound retained descriptors.
+ * Zero ceilings or a non-zero reserved field are invalid arguments.
+ */
+typedef struct EmuellaJ2kSourceIndexOptionsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  uint64_t max_header_bytes;
+  uint32_t max_markers;
+  uint32_t max_tile_parts;
+} EmuellaJ2kSourceIndexOptionsV0;
 
 /**
  * One grid resolution of a JP2 or JPH Resolution box, as stored: vertical and
@@ -665,20 +811,6 @@ typedef struct EmuellaJ2kDecodeComponentsRequestV0 {
 } EmuellaJ2kDecodeComponentsRequestV0;
 
 /**
- * Explicit positive ceilings for required retained Part 1 source indexing.
- * Marker bytes exclude metadata overhead; counts bound retained descriptors.
- * Zero ceilings or a non-zero reserved field are invalid arguments.
- */
-typedef struct EmuellaJ2kSourceIndexOptionsV0 {
-  size_t struct_size;
-  uint32_t abi_version;
-  uint32_t reserved;
-  uint64_t max_header_bytes;
-  uint32_t max_markers;
-  uint32_t max_tile_parts;
-} EmuellaJ2kSourceIndexOptionsV0;
-
-/**
  * A precinct's size as powers of two.
  */
 typedef struct EmuellaJ2kPrecinctV0 {
@@ -722,7 +854,9 @@ typedef struct EmuellaJ2kEncodeCodingV0 {
   uint16_t precinct_count;
   /**
    * Precincts by resolution level, the lowest first. Levels beyond the
-   * count have maximal ones, whose exponents are 15.
+   * count have maximal ones, whose exponents are 15. Those given beyond the
+   * levels that the component has are not used, so one array may serve
+   * components of any.
    */
   const struct EmuellaJ2kPrecinctV0 *precincts;
 } EmuellaJ2kEncodeCodingV0;
@@ -739,7 +873,8 @@ typedef struct EmuellaJ2kEncodeStepV0 {
 /**
  * One component of an image to encode. The components of an image are an
  * array of these, all with the same `struct_size`, which is also the distance
- * from one to the next.
+ * from one to the next. A size that ends before `region_mask`, as this
+ * structure first did, is accepted, and has no region of interest.
  */
 typedef struct EmuellaJ2kEncodeComponentV0 {
   size_t struct_size;
@@ -808,6 +943,41 @@ typedef struct EmuellaJ2kEncodeComponentV0 {
    */
   uint8_t guard_bits;
   uint32_t reserved_word;
+  /**
+   * One byte for each sample of the component, in rows of its own, zero for
+   * a sample outside the region; null for a region that is not a mask.
+   */
+  const uint8_t *region_mask;
+  /**
+   * Initialised bytes at `region_mask`, any between rows included.
+   */
+  size_t region_mask_bytes;
+  /**
+   * Bytes from the start of one row of the mask to the next.
+   */
+  size_t region_mask_stride_bytes;
+  /**
+   * Columns of the component left of a region that is a rectangle.
+   */
+  uint32_t region_x;
+  /**
+   * Rows of the component above it.
+   */
+  uint32_t region_y;
+  /**
+   * Its columns.
+   */
+  uint32_t region_width;
+  /**
+   * Its rows.
+   */
+  uint32_t region_height;
+  /**
+   * An `EMUELLA_J2K_REGION_*` value. Fields that it does not use must be
+   * zero. The samples of the region are coded before the others.
+   */
+  uint8_t region;
+  uint8_t region_reserved_bytes[7];
 } EmuellaJ2kEncodeComponentV0;
 
 /**
@@ -837,7 +1007,9 @@ typedef struct EmuellaJ2kEncodeImageV0 {
 
 /**
  * How to encode an image. A null pointer to this structure is as one with
- * every field after `reserved` zero.
+ * every field after `reserved` zero. A size that ends before
+ * `frame_rate_frames`, as this structure first did, is accepted, and has no
+ * profile.
  */
 typedef struct EmuellaJ2kEncodeOptionsV0 {
   size_t struct_size;
@@ -874,6 +1046,22 @@ typedef struct EmuellaJ2kEncodeOptionsV0 {
    */
   uint8_t tile_parts;
   uint8_t reserved_bytes[5];
+  /**
+   * How many frames there are in `frame_rate_seconds`, for a cinema profile;
+   * zero without one.
+   */
+  uint32_t frame_rate_frames;
+  /**
+   * How many seconds `frame_rate_frames` last, for a cinema profile; zero
+   * without one. A rate such as 24000 frames in 1001 seconds is exact.
+   */
+  uint32_t frame_rate_seconds;
+  /**
+   * An `EMUELLA_J2K_PROFILE_*` value. The codestream declares the profile
+   * and keeps it: the encoder refuses a description outside it.
+   */
+  uint8_t profile;
+  uint8_t profile_reserved_bytes[7];
 } EmuellaJ2kEncodeOptionsV0;
 
 /**
@@ -979,6 +1167,11 @@ typedef struct EmuellaJ2kEncodeMarkersV0 {
 /**
  * Limits of one encode. A null pointer to this structure is as one with every
  * field after `reserved` zero.
+ *
+ * Set both `max_working_bytes` and `max_output_bytes` for an image or
+ * parameters that come from someone who is not trusted. Neither bounds the
+ * other: a small image of many tiles or components needs working storage that
+ * its codestream does not show.
  */
 typedef struct EmuellaJ2kEncodeControlV0 {
   size_t struct_size;
@@ -1214,6 +1407,34 @@ typedef struct EmuellaJ2kWriterV0 {
 } EmuellaJ2kWriterV0;
 
 /**
+ * One metadata box that was read.
+ */
+typedef struct EmuellaJ2kFileMetadataInfoV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Bytes that `emuella_j2k_file_metadata_copy_data` gives.
+   */
+  size_t data_bytes;
+  /**
+   * Identifiers of 16 bytes each that `emuella_j2k_file_metadata_copy_ids`
+   * gives.
+   */
+  uint32_t id_count;
+  /**
+   * An `EMUELLA_J2K_METADATA_*` value, which says what the data and the
+   * identifiers are, as in `EmuellaJ2kFileMetadataV0`.
+   */
+  uint8_t kind;
+  /**
+   * An `EMUELLA_J2K_METADATA_PLACE_*` value.
+   */
+  uint8_t place;
+  uint8_t reserved_bytes[2];
+} EmuellaJ2kFileMetadataInfoV0;
+
+/**
  * One request to a general decoder over a raw Part 1 or HTJ2K codestream.
  * Zero-initialised storage with `struct_size` and `abi_version` set requests
  * the whole image, every component, every layer and the image domain. Fields
@@ -1377,16 +1598,34 @@ typedef struct EmuellaJ2kImageInfoV0 {
   uint8_t reserved_bytes[7];
 } EmuellaJ2kImageInfoV0;
 
+/**
+ * The operation was given a cancellation handle, and saw its request.
+ */
+#define EMUELLA_J2K_STATUS_CANCELLED 9
+
 #define EMUELLA_J2K_STATUS_INTERNAL 6
 
+/**
+ * An argument that this library refuses before it reads or codes anything, or
+ * a parameter that the codec names.
+ */
 #define EMUELLA_J2K_STATUS_INVALID_ARGUMENT 1
 
+/**
+ * Damaged or truncated input, or a sample outside its declared precision. The
+ * codec also reports so an image whose dimensions, stride or step overflow its
+ * arithmetic, and one that the system has no memory for.
+ */
 #define EMUELLA_J2K_STATUS_INVALID_INPUT 2
 
 #define EMUELLA_J2K_STATUS_OK 0
 
 #define EMUELLA_J2K_STATUS_PANIC 7
 
+/**
+ * A stated limit was exceeded, or this library had no memory for a file or
+ * metadata that it holds.
+ */
 #define EMUELLA_J2K_STATUS_RESOURCE_LIMIT 5
 
 #define EMUELLA_J2K_STATUS_SOURCE_IO 4
@@ -1405,6 +1644,54 @@ extern "C" {
 uint32_t emuella_j2k_abi_version(void);
 
 /**
+ * Create a cancellation handle, not requested.
+ *
+ * # Safety
+ * `output` must provide writable storage for one handle and a non-null
+ * `error_output` for one error pointer, correctly aligned and disjoint from
+ * each other. The handle belongs to the caller and must be released exactly
+ * once with `emuella_j2k_cancel_destroy`.
+ */
+EmuellaJ2kStatus emuella_j2k_cancel_create(struct EmuellaJ2kCancel **output,
+                                           struct EmuellaJ2kError **error_output);
+
+/**
+ * Destroy a cancellation handle.
+ *
+ * # Safety
+ * `cancel` must be null or the exact live handle returned by this library. A
+ * non-null handle transfers ownership back exactly once, after every operation
+ * that it was given to and every request on it has returned, and must not be
+ * used again or destroyed concurrently.
+ */
+void emuella_j2k_cancel_destroy(struct EmuellaJ2kCancel *cancel);
+
+/**
+ * Ask every operation that has this handle to stop, and return at once.
+ *
+ * Any thread may call it, and so may a source or writer callback of the same
+ * operation. It neither waits nor allocates. A null handle is
+ * `INVALID_ARGUMENT`.
+ *
+ * # Safety
+ * `cancel` must be null or an exact live handle from this library, not
+ * destroyed during the call.
+ */
+EmuellaJ2kStatus emuella_j2k_cancel_request(const struct EmuellaJ2kCancel *cancel);
+
+/**
+ * Withdraw a request, so that the handle may be given to more operations.
+ *
+ * Call it once every operation that was to stop has returned: one that has not
+ * seen the request yet may now miss it. A null handle is `INVALID_ARGUMENT`.
+ *
+ * # Safety
+ * `cancel` must be null or an exact live handle from this library, not
+ * destroyed during the call.
+ */
+EmuellaJ2kStatus emuella_j2k_cancel_reset(const struct EmuellaJ2kCancel *cancel);
+
+/**
  * Decode one container request into a new immutable Rust-owned planar image.
  *
  * Component mode calls the facade's `decode_partial`: native components in
@@ -1413,14 +1700,18 @@ uint32_t emuella_j2k_abi_version(void);
  * for a window or reduction, and applies only the presentation the facade
  * admits; its channel descriptors report `EMUELLA_J2K_SOURCE_COMPONENT_NONE`
  * and `emuella_j2k_image_color_model` reports the rendered model. Refusals
- * keep the facade's typed status and feature, so rendering any-ICC colour
- * returns `UNSUPPORTED` with `EMUELLA_J2K_FEATURE_COLOR_MODEL`. The image
+ * keep the facade's typed status and feature, so rendering an ICC profile that
+ * Part 1 does not admit returns `UNSUPPORTED` with
+ * `EMUELLA_J2K_FEATURE_COLOR_MODEL`; `emuella_j2k_container_decode_with` takes
+ * the options that render it, and a cancellation handle. The image
  * carries no work observations. Failure clears `output` to null and
  * publishes no partial image. Concurrent calls on one decoder are permitted.
  *
  * # Safety
  * `decoder` must be null or an exact live container decoder from this
- * library, kept alive for the call. `request` must contain a readable,
+ * library, kept alive for the call. The source and callback obligations of one
+ * that reads its file on demand still apply, including concurrent callback
+ * safety. `request` must contain a readable,
  * initialised size/version prefix and, when it advertises the supported full
  * size, the complete initialised request. `output` must provide writable
  * storage for one value of its declared type.
@@ -1439,6 +1730,34 @@ EmuellaJ2kStatus emuella_j2k_container_decode(const struct EmuellaJ2kContainerDe
                                               struct EmuellaJ2kError **error_output);
 
 /**
+ * Decode as `emuella_j2k_container_decode` does, with ICC options and until
+ * `cancel` is requested. Both may be null.
+ *
+ * With an intent in `icc`, a whole-image rendered request at full resolution
+ * also renders the ICC profiles that Part 1 does not admit, as sRGB with any
+ * opacity after it. Any other request with an intent is `INVALID_ARGUMENT`.
+ *
+ * A request to cancel that is seen returns `EMUELLA_J2K_STATUS_CANCELLED`,
+ * clears `output` to null and leaves the decoder ready for more. It is looked
+ * for before each tile and code-block and before colours are converted, which
+ * runs to its end. A read that is waiting in a source callback is not
+ * interrupted.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_container_decode` apply. A non-null `icc`
+ * must provide a readable, initialised size/version prefix and, when it
+ * advertises the full size, the complete initialised structure, for this call
+ * and disjoint from writable outputs. `cancel` must be null or an exact live
+ * cancellation handle from this library, not destroyed during the call.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decode_with(const struct EmuellaJ2kContainerDecoder *decoder,
+                                                   const struct EmuellaJ2kContainerDecodeRequestV0 *request,
+                                                   const struct EmuellaJ2kIccOptionsV0 *icc,
+                                                   const struct EmuellaJ2kCancel *cancel,
+                                                   struct EmuellaJ2kImage **output,
+                                                   struct EmuellaJ2kError **error_output);
+
+/**
  * Open a container decoder over a JP2 or JPH file.
  *
  * Opening reads the whole source once, in one positioned read, into
@@ -1448,7 +1767,8 @@ EmuellaJ2kStatus emuella_j2k_container_decode(const struct EmuellaJ2kContainerDe
  * with `UNSUPPORTED`: open it with `emuella_j2k_general_decoder_create`.
  * Damaged input fails closed with its typed status. A file whose rendering
  * inspection refuses still opens, since its components may decode; read the
- * refusal with `emuella_j2k_container_decoder_info`.
+ * refusal with `emuella_j2k_container_decoder_info`. To read a file only as
+ * requests need it, use `emuella_j2k_container_decoder_create_positioned`.
  *
  * # Safety
  * All source, callback, context, output and error-output obligations of
@@ -1463,6 +1783,39 @@ EmuellaJ2kStatus emuella_j2k_container_decoder_create(const struct EmuellaJ2kSou
                                                       const struct EmuellaJ2kContainerOptionsV0 *options,
                                                       struct EmuellaJ2kContainerDecoder **output,
                                                       struct EmuellaJ2kError **error_output);
+
+/**
+ * Open a container decoder that reads a JP2 or JPH file as requests need it.
+ *
+ * The handle is as one from `emuella_j2k_container_decoder_create`, and every
+ * operation that takes one takes it. Creation reads the box headers of the
+ * top level, the contents of the signature, File Type and JP2 Header boxes, and
+ * the headers of the codestream and its tile-parts. A decode then reads the
+ * packets of the tiles that it needs. The file's size has no ceiling.
+ *
+ * `box_limits` bounds the boxes and what is kept of them, and `index_limits`
+ * what is kept of the codestream's headers; past either, creation fails, with
+ * `RESOURCE_LIMIT` for the boxes. Both may be null for the defaults.
+ *
+ * A file is refused as the decoder in memory refuses it, but for this: a file
+ * whose codestream the general path does not admit is refused here, and damage
+ * in the packets of an HTJ2K codestream fails the request that reads them. A
+ * raw codestream is `UNSUPPORTED` with `EMUELLA_J2K_FEATURE_INPUT_FORMAT`.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_decoder_create` for `source`, `output` and
+ * `error_output` apply. The source's context, callback and bytes must stay
+ * valid and unchanged until the handle is destroyed, and concurrent use of the
+ * handle calls the callback concurrently. Each non-null limits pointer must
+ * provide a readable, initialised size/version prefix and, when it advertises
+ * the full size, the complete initialised structure, for this call and
+ * disjoint from writable outputs.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decoder_create_positioned(const struct EmuellaJ2kSourceV0 *source,
+                                                                 const struct EmuellaJ2kBoxLimitsV0 *box_limits,
+                                                                 const struct EmuellaJ2kSourceIndexOptionsV0 *index_limits,
+                                                                 struct EmuellaJ2kContainerDecoder **output,
+                                                                 struct EmuellaJ2kError **error_output);
 
 /**
  * Describe the image and components that `emuella_j2k_container_decode`
@@ -1549,6 +1902,24 @@ EmuellaJ2kStatus emuella_j2k_container_decoder_info(const struct EmuellaJ2kConta
 EmuellaJ2kStatus emuella_j2k_container_decoder_rendered_shape(const struct EmuellaJ2kContainerDecoder *decoder,
                                                               struct EmuellaJ2kRenderedShapeV0 *output,
                                                               struct EmuellaJ2kError **error_output);
+
+/**
+ * Resolve the whole-image rendered output shape of a request with ICC options,
+ * as `emuella_j2k_container_decoder_rendered_shape` does without.
+ *
+ * `icc` may be null. A file whose rendering the options do not admit returns
+ * that refusal.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_container_decoder_rendered_shape` apply. A
+ * non-null `icc` must provide a readable, initialised size/version prefix and,
+ * when it advertises the full size, the complete initialised structure, for
+ * this call and disjoint from writable outputs.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decoder_rendered_shape_with(const struct EmuellaJ2kContainerDecoder *decoder,
+                                                                   const struct EmuellaJ2kIccOptionsV0 *icc,
+                                                                   struct EmuellaJ2kRenderedShapeV0 *output,
+                                                                   struct EmuellaJ2kError **error_output);
 
 /**
  * Decode one component region into a new immutable Rust-owned image.
@@ -1693,15 +2064,20 @@ EmuellaJ2kStatus emuella_j2k_decoder_inspect(const struct EmuellaJ2kDecoder *dec
  * `emuella_j2k_encoded_copy`, or `emuella_j2k_encoded_write`. Failure clears
  * `output` to null and publishes nothing.
  *
+ * Set both ceilings of `control` where the image or its parameters come from
+ * someone who is not trusted; `EmuellaJ2kEncodeControlV0` says why.
+ *
  * A description that cannot be encoded, a quality layer's target included,
  * fails with `INVALID_ARGUMENT`, a sample outside its declared precision with
  * `INVALID_INPUT`, and an exceeded limit of `control` or bound of the encoder
- * with `RESOURCE_LIMIT`.
+ * with `RESOURCE_LIMIT`. A stride, step or dimensions whose products overflow,
+ * and memory that the system does not give the encoder, are also
+ * `INVALID_INPUT`, with the cause in the diagnostic.
  *
  * # Safety
  * Every non-null input structure must provide a readable, initialised
- * size/version prefix and, when it advertises the supported full size, the
- * complete initialised structure. An image's components must be
+ * size/version prefix and as much of the initialised structure as its
+ * `struct_size` states. An image's components must be
  * `component_count` such structures, each `struct_size` bytes after the one
  * before. Every pointer with a non-zero count must name that many readable,
  * initialised, consecutive values, padding in and between rows of samples
@@ -1731,15 +2107,20 @@ EmuellaJ2kStatus emuella_j2k_encode(const struct EmuellaJ2kEncodeImageV0 *image,
  * `emuella_j2k_encoded_copy`, or `emuella_j2k_encoded_write`. Failure clears
  * `output` to null and publishes nothing.
  *
+ * Set both ceilings of `control` where the image or its parameters come from
+ * someone who is not trusted; `EmuellaJ2kEncodeControlV0` says why.
+ *
  * A description that cannot be encoded, a quality layer's target included,
  * fails with `INVALID_ARGUMENT`, a sample outside its declared precision with
  * `INVALID_INPUT`, and an exceeded limit of `control` or bound of the encoder
- * with `RESOURCE_LIMIT`.
+ * with `RESOURCE_LIMIT`. A stride, step or dimensions whose products overflow,
+ * and memory that the system does not give the encoder, are also
+ * `INVALID_INPUT`, with the cause in the diagnostic.
  *
  * # Safety
  * Every non-null input structure must provide a readable, initialised
- * size/version prefix and, when it advertises the supported full size, the
- * complete initialised structure. An image's components must be
+ * size/version prefix and as much of the initialised structure as its
+ * `struct_size` states. An image's components must be
  * `component_count` such structures, each `struct_size` bytes after the one
  * before. Every pointer with a non-zero count must name that many readable,
  * initialised, consecutive values, padding in and between rows of samples
@@ -1758,6 +2139,50 @@ EmuellaJ2kStatus emuella_j2k_encode(const struct EmuellaJ2kEncodeImageV0 *image,
                                     const struct EmuellaJ2kFileOptionsV0 *file,
                                     struct EmuellaJ2kEncoded **output,
                                     struct EmuellaJ2kError **error_output);
+
+/**
+ * Encode as `emuella_j2k_encode` does, until `cancel` is requested.
+ *
+ * A request that is seen returns `EMUELLA_J2K_STATUS_CANCELLED` and clears
+ * `output` to null. It is looked for before each code-block, each level of a
+ * wavelet transform and each tile. A null `cancel` is an encode that cannot be
+ * stopped.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_encode` apply. `cancel` must be null or an
+ * exact live cancellation handle from this library, not destroyed during the
+ * call.
+ */
+EmuellaJ2kStatus emuella_j2k_encode_cancellable(const struct EmuellaJ2kEncodeImageV0 *image,
+                                                const struct EmuellaJ2kEncodeOptionsV0 *options,
+                                                const struct EmuellaJ2kEncodeMarkersV0 *markers,
+                                                const struct EmuellaJ2kEncodeControlV0 *control,
+                                                const struct EmuellaJ2kFileOptionsV0 *file,
+                                                const struct EmuellaJ2kCancel *cancel,
+                                                struct EmuellaJ2kEncoded **output,
+                                                struct EmuellaJ2kError **error_output);
+
+/**
+ * Encode as `emuella_j2k_encode` does, until `cancel` is requested.
+ *
+ * A request that is seen returns `EMUELLA_J2K_STATUS_CANCELLED` and clears
+ * `output` to null. It is looked for before each code-block, each level of a
+ * wavelet transform and each tile. A null `cancel` is an encode that cannot be
+ * stopped.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_encode` apply. `cancel` must be null or an
+ * exact live cancellation handle from this library, not destroyed during the
+ * call.
+ */
+EmuellaJ2kStatus emuella_j2k_encode_cancellable(const struct EmuellaJ2kEncodeImageV0 *image,
+                                                const struct EmuellaJ2kEncodeOptionsV0 *options,
+                                                const struct EmuellaJ2kEncodeMarkersV0 *markers,
+                                                const struct EmuellaJ2kEncodeControlV0 *control,
+                                                const struct EmuellaJ2kFileOptionsV0 *file,
+                                                const struct EmuellaJ2kCancel *cancel,
+                                                struct EmuellaJ2kEncoded **output,
+                                                struct EmuellaJ2kError **error_output);
 
 /**
  * Tell what an image needs to be encoded, making every check of
@@ -1892,7 +2317,8 @@ EmuellaJ2kStatus emuella_j2k_encoded_size(const struct EmuellaJ2kEncoded *encode
  * context valid for its callback throughout the call. The callback must use
  * the platform C calling convention, return normally without unwinding, read
  * no more than `length` bytes, neither write to them nor retain the pointer,
- * and not call this library with, or destroy, the same handle. A non-null
+ * and not destroy the handle. It may otherwise call this library, with the
+ * same handle too. A non-null
  * `error_output` must provide writable, disjoint storage for one error pointer.
  */
 EmuellaJ2kStatus emuella_j2k_encoded_write(const struct EmuellaJ2kEncoded *encoded,
@@ -1914,7 +2340,8 @@ EmuellaJ2kStatus emuella_j2k_encoded_write(const struct EmuellaJ2kEncoded *encod
  * context valid for its callback throughout the call. The callback must use
  * the platform C calling convention, return normally without unwinding, read
  * no more than `length` bytes, neither write to them nor retain the pointer,
- * and not call this library with, or destroy, the same handle. A non-null
+ * and not destroy the handle. It may otherwise call this library, with the
+ * same handle too. A non-null
  * `error_output` must provide writable, disjoint storage for one error pointer.
  */
 EmuellaJ2kStatus emuella_j2k_encoded_write(const struct EmuellaJ2kEncoded *encoded,
@@ -1998,6 +2425,104 @@ EmuellaJ2kStatus emuella_j2k_error_unsupported_feature(const struct EmuellaJ2kEr
                                                        uint8_t *output);
 
 /**
+ * Copy the data of the metadata box at `index` to caller-owned memory.
+ *
+ * A `capacity` below its `data_bytes` fails with `INVALID_ARGUMENT` before a
+ * byte is written. Bytes beyond them are left as they are, and text has no
+ * terminating NUL.
+ *
+ * # Safety
+ * `metadata` must be null or an exact live handle from this library, kept alive
+ * for the call. `destination` must provide `capacity` writable bytes,
+ * exclusively accessible during the call and disjoint from the handle. A
+ * non-null `error_output` must provide writable, disjoint storage for one error
+ * pointer.
+ */
+EmuellaJ2kStatus emuella_j2k_file_metadata_copy_data(const struct EmuellaJ2kFileMetadata *metadata,
+                                                     size_t index,
+                                                     uint8_t *destination,
+                                                     size_t capacity,
+                                                     struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy the identifiers of the metadata box at `index`, 16 bytes each, to
+ * caller-owned memory.
+ *
+ * A `capacity` below 16 bytes for each of its `id_count` fails with
+ * `INVALID_ARGUMENT` before a byte is written.
+ *
+ * # Safety
+ * As `emuella_j2k_file_metadata_copy_data`.
+ */
+EmuellaJ2kStatus emuella_j2k_file_metadata_copy_ids(const struct EmuellaJ2kFileMetadata *metadata,
+                                                    size_t index,
+                                                    uint8_t *destination,
+                                                    size_t capacity,
+                                                    struct EmuellaJ2kError **error_output);
+
+/**
+ * Read how many metadata boxes a handle has.
+ *
+ * # Safety
+ * `metadata` must be null or an exact live handle from this library, kept alive
+ * for the call. `output` must provide writable storage for one value and a
+ * non-null `error_output` for one error pointer, disjoint from each other.
+ */
+EmuellaJ2kStatus emuella_j2k_file_metadata_count(const struct EmuellaJ2kFileMetadata *metadata,
+                                                 size_t *output,
+                                                 struct EmuellaJ2kError **error_output);
+
+/**
+ * Destroy a metadata handle.
+ *
+ * # Safety
+ * `metadata` must be null or the exact live handle returned by this library. A
+ * non-null handle transfers ownership back exactly once, after every call
+ * using it has returned, and must not be used again or destroyed concurrently.
+ */
+void emuella_j2k_file_metadata_destroy(struct EmuellaJ2kFileMetadata *metadata);
+
+/**
+ * Describe the metadata box at `index`, from zero.
+ *
+ * # Safety
+ * `metadata` must be null or an exact live handle from this library, kept alive
+ * for the call. `output` must provide writable storage for one structure and a
+ * non-null `error_output` for one error pointer, disjoint from each other.
+ */
+EmuellaJ2kStatus emuella_j2k_file_metadata_info(const struct EmuellaJ2kFileMetadata *metadata,
+                                                size_t index,
+                                                struct EmuellaJ2kFileMetadataInfoV0 *output,
+                                                struct EmuellaJ2kError **error_output);
+
+/**
+ * Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or
+ * JPH file, at its top level and in its JP2 Header box, in file order.
+ *
+ * It gives every such box or fails, and does not judge the codestream, whose
+ * contents it never reads. `limits` bounds the boxes that the file has at its
+ * top level and those returned, and the bytes that are kept; past either, the
+ * reading fails with `RESOURCE_LIMIT`. It may be null for the defaults. A
+ * file without such boxes gives a handle to none.
+ *
+ * The contents are the file's, and are not to be trusted: the library parses
+ * no XML and follows no URL.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_decoder_create` for `source`, `output` and
+ * `error_output` apply for the duration of this call only: the handle retains
+ * no source, context or callback. A non-null `limits` must provide a readable,
+ * initialised size/version prefix and, when it advertises the full size, the
+ * complete initialised structure, for this call and disjoint from writable
+ * outputs. The handle belongs to the caller and must be released exactly once
+ * with `emuella_j2k_file_metadata_destroy`.
+ */
+EmuellaJ2kStatus emuella_j2k_file_metadata_read(const struct EmuellaJ2kSourceV0 *source,
+                                                const struct EmuellaJ2kBoxLimitsV0 *limits,
+                                                struct EmuellaJ2kFileMetadata **output,
+                                                struct EmuellaJ2kError **error_output);
+
+/**
  * Decode one general request into a new immutable Rust-owned planar image.
  *
  * Planes follow the request's output order and use the existing image
@@ -2029,6 +2554,25 @@ EmuellaJ2kStatus emuella_j2k_general_decode(const struct EmuellaJ2kGeneralDecode
                                             const struct EmuellaJ2kGeneralDecodeRequestV0 *request,
                                             struct EmuellaJ2kImage **output,
                                             struct EmuellaJ2kError **error_output);
+
+/**
+ * Decode as `emuella_j2k_general_decode` does, until `cancel` is requested.
+ *
+ * A request that is seen returns `EMUELLA_J2K_STATUS_CANCELLED`, clears
+ * `output` to null and leaves the decoder ready for more. A read that is
+ * waiting in the source callback is not interrupted. A null `cancel` is an
+ * operation that cannot be stopped.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_general_decode` apply. `cancel` must be null
+ * or an exact live cancellation handle from this library, not destroyed during
+ * the call.
+ */
+EmuellaJ2kStatus emuella_j2k_general_decode_cancellable(const struct EmuellaJ2kGeneralDecoder *decoder,
+                                                        const struct EmuellaJ2kGeneralDecodeRequestV0 *request,
+                                                        const struct EmuellaJ2kCancel *cancel,
+                                                        struct EmuellaJ2kImage **output,
+                                                        struct EmuellaJ2kError **error_output);
 
 /**
  * Open a general decoder over a raw Part 1 or HTJ2K codestream.

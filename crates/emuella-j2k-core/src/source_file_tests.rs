@@ -361,6 +361,11 @@ fn a_file_gives_what_it_gives_in_memory() {
                     decode_rendered_partial(&file, &options),
                     &context,
                 );
+                assert_alike(
+                    decoder.rendered_partial_info(&options),
+                    decode_rendered_partial_info(&file, &options),
+                    &context,
+                );
             }
         }
         let limits = FileMetadataLimits::default();

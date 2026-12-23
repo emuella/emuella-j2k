@@ -454,6 +454,15 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
         self.render_window(options, Some(stop))
     }
 
+    /// The image description that [`Self::decode_rendered_partial`] returns for
+    /// `options`, without source reads.
+    ///
+    /// # Errors
+    /// As for [`decode_rendered_partial_info`].
+    pub fn rendered_partial_info(&self, options: &PartialDecodeOptions) -> Result<ImageInfo> {
+        bounded_sycc_output_info(self.rendered_window(options)?, options.target_layout)
+    }
+
     fn presentation(&self, options: &DecodeOptions) -> Result<general_presentation::Plan<'_>> {
         if options.mode != DecodeMode::Rendered {
             return Err(J2kError::InvalidParameter {
@@ -495,11 +504,9 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
         general_part1_plan_image(decoded, plan, options)
     }
 
-    fn render_window(
-        &self,
-        options: &PartialDecodeOptions,
-        stop: Option<&AtomicBool>,
-    ) -> Result<Image> {
+    /// The region of a rendered window, once the file and the request are of
+    /// the profile that has them.
+    fn rendered_window(&self, options: &PartialDecodeOptions) -> Result<Region> {
         refuse_rendered_codestream_domain(options)?;
         let maximum = options.limits.lowered_max_output_samples()?;
         if self.metadata.format != InputFormat::Jp2 {
@@ -519,6 +526,15 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
             self.codestream.codestream(),
             self.ends_at_eoc,
         )?;
+        Ok(region)
+    }
+
+    fn render_window(
+        &self,
+        options: &PartialDecodeOptions,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Image> {
+        let region = self.rendered_window(options)?;
         render_bounded_sycc_window(
             self.codestream.codestream(),
             region,

@@ -475,7 +475,7 @@ refused for the same faults as in memory, and the offset of a faulty box is give
 in the real file. `decode_rendered` resolves the palette, channels and colour as
 `decode` does and gives the same image. `decode_partial` gives the components
 that `SourceDecoder` gives, and `decode_rendered_partial` the windows of the one
-profile that has them.
+profile that has them, which `rendered_partial_info` describes without a read.
 
 What is not read whole cannot be judged whole, so three things differ:
 

@@ -359,11 +359,12 @@ This amendment authorises reading a file's XML, UUID, UUID Info and Intellectual
 Property boxes through the facade's `read_source_file_metadata`.
 `emuella_j2k_file_metadata_read` returns an immutable handle that owns the
 contents of the boxes, within the same two limits on boxes and bytes. It keeps
-neither the source nor its context. The kinds, and the place of a box before or
-after the codestream, are the numbers that the encoder takes, so that boxes that
-were read can be written. The contents cross the boundary by the existing bounded
-copy, whole or not at all. They are the file's bytes and are not to be trusted:
-the library does not parse XML, resolve an address or follow a link.
+neither the source nor its context. The kinds are the numbers that the encoder
+takes, so that boxes that were read can be written, and each box says whether it
+was at the top level or in the JP2 Header box. The contents cross the boundary
+by the existing bounded copy, whole or not at all. They are the file's bytes and
+are not to be trusted: the library does not parse XML, resolve an address or
+follow a link.
 
 ## Cinema profiles and regions of interest
 
