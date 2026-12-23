@@ -65,9 +65,10 @@ requests remain bounded while the project prepares its first release.
   [rate control](encoder-rate-control-calibration.md) and
   [lossy HTJ2K](ht-lossy-public-api.md) contain encoder limits and evidence.
 - [C ABI safety contract](c-abi-safety-contract.md) covers the experimental
-  native interface.
+  native interface, for decoding and encoding.
 - [Python binding](python-binding.md) covers the experimental in-memory
-  inspection and decode to numpy arrays, and its typed exceptions.
+  inspection, decode to numpy arrays and encode from arrays, and its typed
+  exceptions.
 
 ## Integrate or contribute
 

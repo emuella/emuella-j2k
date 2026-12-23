@@ -7,6 +7,8 @@
 //! a `.planes` file of packed planes in output order, or the typed exception
 //! and refused feature the binding should raise. The values are spelt out
 //! here from the facade's records, not through the binding under test.
+//! `encode.json` records encodes in the same way; `support/python_encoding.rs`
+//! describes it.
 use std::path::{Path, PathBuf};
 
 use emuella_j2k::{
@@ -20,6 +22,9 @@ mod capi {
     include!("../../emuella-j2k-capi/tests/native/general_fixtures.rs");
     include!("../../emuella-j2k-capi/tests/native/container_fixtures.rs");
 }
+
+#[path = "support/python_encoding.rs"]
+mod encoding;
 
 fn feature(feature: UnsupportedFeature) -> &'static str {
     match feature {
@@ -52,6 +57,11 @@ fn refusal(error: &J2kError) -> Value {
         } => ("UnsupportedError", Some(feature(*refused))),
         J2kError::Source { .. } => ("SourceError", None),
         J2kError::LimitExceeded { .. } => ("ResourceLimitError", None),
+        J2kError::SampleOutOfRange { .. } => ("SampleRangeError", None),
+        J2kError::LayerTargetTooSmall { .. } | J2kError::LayerTargetTooHigh { .. } => {
+            ("LayerTargetError", None)
+        }
+        J2kError::Cancelled => ("CancelledError", None),
         _ => ("InternalError", None),
     };
     json!({"error": {"exception": exception, "feature": refused}})
@@ -263,6 +273,7 @@ fn request(
 fn main() {
     let destination = PathBuf::from(std::env::args_os().nth(1).expect("fixture directory"));
     std::fs::create_dir_all(&destination).unwrap();
+    encoding::write(&destination);
     let mut fixtures = Vec::new();
 
     for general in capi::general_fixtures().into_iter().chain([
