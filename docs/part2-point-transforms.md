@@ -96,8 +96,8 @@ of at most 256 KiB, where a tile holds at least that many samples of it. Other
 samples are computed one at a time. Tables, linear parts and sign-magnitude
 conversion use exact integer arithmetic. The curved part of a gamma transform
 uses the codec's own power function, so its results do not depend on the
-platform, and the tests hold them to within 0.50001 of the true value. A tile
-holds the samples of one component before and after its transform at the same
+platform. For the parameters in the tests they lie within 0.50001 of the
+value that the platform's power function gives. A tile holds the samples of one component before and after its transform at the same
 time, and no more. Cancellation and the time limit are checked every 4,096
 samples.
 
@@ -130,7 +130,8 @@ What remains unproved is agreement with an independent implementation, and the
 sign-magnitude conversion and signed tables have no external reference at all.
 The optional codestream `nlt1.j2k` codes a gamma curve after the Part 1
 irreversible component transform. It has references without error bounds, so the
-distance from them is only [measured](testing.md#annex-h-measurements).
+distance from them is only [measured](testing.md#annex-h-measurements): every
+component is within 2 of its reference.
 
 ## References
 
