@@ -130,7 +130,8 @@ These are errors in the file, `ContainerError::InvalidBox` or `TruncatedInput`:
   too short for its fields;
 - no `mjp2` video track, or two tracks with one identifier;
 - a timescale of zero, a projective matrix, an empty last edit, a pixel side of
-  zero, a size or a denominator in `clap` that is not above zero, or a value that the text does not define for the fields of a frame;
+  zero, a size or a denominator in `clap` that is not above zero, or a value
+  that the text does not define for the fields of a frame;
 - sample tables that do not agree with each other on the number of samples and
   chunks, or a chunk that is not wholly in the file;
 - a sample entry whose width or height differs from its image header (Part 3
