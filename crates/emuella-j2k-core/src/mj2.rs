@@ -9,6 +9,8 @@
 mod picture;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_field_tests;
 mod weave;
 mod write;
 
