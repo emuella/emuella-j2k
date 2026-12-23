@@ -45,8 +45,7 @@ pub struct EmuellaJ2kBoxLimitsV0 {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-/// How a whole-image rendered request treats an ICC profile that Part 1 does
-/// not admit. A null pointer to this structure is as one with every field after
+/// How a rendered request treats an ICC profile that Part 1 does not admit. A null pointer to this structure is as one with every field after
 /// `reserved` zero, and refuses such a file.
 ///
 /// The options change nothing for a file that renders without them.
@@ -240,11 +239,14 @@ fn with_icc(
                 .with_any_icc_profile(intent)
                 .with_icc_black_point_compensation(compensation),
         )),
+        ContainerRequest::RenderedPartial(options) => Ok(ContainerRequest::RenderedPartial(
+            options
+                .with_any_icc_profile(intent)
+                .with_icc_black_point_compensation(compensation),
+        )),
         request => {
             require(intent.is_none(), || {
-                "ICC options apply only to a rendered request for the whole image at full \
-                 resolution"
-                    .into()
+                "ICC options apply only to a rendered request".into()
             })?;
             Ok(request)
         }
@@ -357,9 +359,9 @@ pub unsafe extern "C" fn emuella_j2k_container_decoder_rendered_shape_with(
 /// Decode as `emuella_j2k_container_decode` does, with ICC options and until
 /// `cancel` is requested. Both may be null.
 ///
-/// With an intent in `icc`, a whole-image rendered request at full resolution
-/// also renders the ICC profiles that Part 1 does not admit, as sRGB with any
-/// opacity after it. Any other request with an intent is `INVALID_ARGUMENT`.
+/// With an intent in `icc`, a rendered request also renders the ICC profiles
+/// that Part 1 does not admit, as sRGB with any opacity after it. A component
+/// request with an intent is `INVALID_ARGUMENT`.
 ///
 /// A request to cancel that is seen returns `EMUELLA_J2K_STATUS_CANCELLED`,
 /// clears `output` to null and leaves the decoder ready for more. It is looked

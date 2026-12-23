@@ -208,10 +208,9 @@ other. `emuella_j2k_container_decode_with` and
 `emuella_j2k_container_decoder_rendered_shape_with` take an
 `EmuellaJ2kIccOptionsV0`, whose `any_profile_intent` lets the facade render
 through every profile that it can evaluate, with the intent that is named. Set
-`black_point_compensation` to one to map the profile's black to black. The
-options belong to a whole rendered image: beside a request in component mode, or
-for a region, tile or reduction, an intent fails with
-`EMUELLA_J2K_STATUS_INVALID_ARGUMENT`.
+`black_point_compensation` to one to map the profile's black to black. A region,
+tile or reduction takes the options as the whole image does. Beside a request in
+component mode, an intent fails with `EMUELLA_J2K_STATUS_INVALID_ARGUMENT`.
 
 ### Metadata
 

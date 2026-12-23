@@ -1360,9 +1360,8 @@ mod tests {
     use alloc::vec::Vec;
 
     #[test]
-    fn eight_bit_sycc_matches_the_bounded_rendered_partial() {
-        // Every Y, Cb and Cr on a grid that includes both ends of the range
-        // converts as the bounded sYCC rendered partial projects it.
+    fn eight_bit_sycc_rounds_the_decimal_equation() {
+        // Every Y, Cb and Cr on a grid that includes both ends of the range.
         let steps = (0..=255_u8).step_by(5).chain([1, 127, 128, 129, 254]);
         let values = steps.collect::<Vec<_>>();
         let (mut y, mut cb, mut cr) = (Vec::new(), Vec::new(), Vec::new());

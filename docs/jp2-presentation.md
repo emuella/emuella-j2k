@@ -509,8 +509,9 @@ passed over is empty, and the container parser judges that. A file is therefore
 refused for the same faults as in memory, and the offset of a faulty box is given
 in the real file. `decode_rendered` resolves the palette, channels and colour as
 `decode` does and gives the same image. `decode_partial` gives the components
-that `SourceDecoder` gives, and `decode_rendered_partial` the windows of the one
-profile that has them, which `rendered_partial_info` describes without a read.
+that `SourceDecoder` gives. `decode_rendered_partial` renders the same
+[parts](#parts-of-an-image) as in memory and reads only the tiles that the part
+needs, and `rendered_partial_info` describes a part without a read.
 
 What is not read whole cannot be judged whole, so three things differ:
 

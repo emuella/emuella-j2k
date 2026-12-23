@@ -2492,7 +2492,6 @@ fn decodes_components(input: &[u8], components: &[&SyntheticComponent]) {
     // file's codestream does, ignoring its presentation boxes: a region is
     // the window of each component and a subset the selected components,
     // with agreeing descriptions, incremental decode and caller planes.
-    // Rendered partial requests stay refused.
     let region = Region {
         x: 2,
         y: 1,

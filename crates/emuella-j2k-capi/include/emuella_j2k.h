@@ -591,8 +591,7 @@ typedef struct EmuellaJ2kContainerDecodeRequestV0 {
 } EmuellaJ2kContainerDecodeRequestV0;
 
 /**
- * How a whole-image rendered request treats an ICC profile that Part 1 does
- * not admit. A null pointer to this structure is as one with every field after
+ * How a rendered request treats an ICC profile that Part 1 does not admit. A null pointer to this structure is as one with every field after
  * `reserved` zero, and refuses such a file.
  *
  * The options change nothing for a file that renders without them.
@@ -1733,9 +1732,9 @@ EmuellaJ2kStatus emuella_j2k_container_decode(const struct EmuellaJ2kContainerDe
  * Decode as `emuella_j2k_container_decode` does, with ICC options and until
  * `cancel` is requested. Both may be null.
  *
- * With an intent in `icc`, a whole-image rendered request at full resolution
- * also renders the ICC profiles that Part 1 does not admit, as sRGB with any
- * opacity after it. Any other request with an intent is `INVALID_ARGUMENT`.
+ * With an intent in `icc`, a rendered request also renders the ICC profiles
+ * that Part 1 does not admit, as sRGB with any opacity after it. A component
+ * request with an intent is `INVALID_ARGUMENT`.
  *
  * A request to cancel that is seen returns `EMUELLA_J2K_STATUS_CANCELLED`,
  * clears `output` to null and leaves the decoder ready for more. It is looked
