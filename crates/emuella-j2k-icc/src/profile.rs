@@ -164,6 +164,34 @@ impl<'a> Profile<'a> {
         Transform::new(self, intent)
     }
 
+    /// The transform for `intent`, as [`transform`](Self::transform) gives it,
+    /// followed by the black-point compensation of ISO 18619:2015.
+    ///
+    /// The profile's darkest colour, by the method of ISO 18619:2015 4.2.3,
+    /// then has a luminance of 0, which is the black of each output of this
+    /// package. The PCS white point does not move, and every colour between
+    /// moves in proportion in XYZ. The package README states the method, its
+    /// limits and the choices that the text leaves open.
+    ///
+    /// The black point of CMYK data comes from the profile's transform from the
+    /// PCS to CMYK for the perceptual intent, `B2A0`, when the profile has any
+    /// such transform. That tag must then be present and valid.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`transform`](Self::transform), and any of them for
+    /// `B2A0`. The ICC-absolute colorimetric intent, and a data colour space
+    /// other than grey, RGB, CMYK and L\*a\*b\*, are
+    /// [`UnsupportedFeature::BlackPointCompensation`].
+    ///
+    /// [`UnsupportedFeature::BlackPointCompensation`]: crate::UnsupportedFeature::BlackPointCompensation
+    pub fn transform_with_black_point_compensation(
+        &self,
+        intent: RenderingIntent,
+    ) -> Result<Transform<'a>> {
+        Transform::with_black_point_compensation(self, intent)
+    }
+
     fn curve(&self, tag: &[u8; 4]) -> Result<Curve> {
         let element = self.required(tag)?;
         // ICC.1:2001-04 6.4.5, 6.4.19 and 6.4.21 (PDF pages 39 to 42).
@@ -182,6 +210,13 @@ impl<'a> Profile<'a> {
             return Err(malformed("a version 2 matrix column has a negative value"));
         }
         Ok(column)
+    }
+
+    /// Whether the tag table names any of `tags`.
+    pub(crate) fn has_any(&self, tags: &[&[u8; 4]]) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| tags.iter().any(|tag| entry[..4] == **tag))
     }
 
     pub(crate) fn required(&self, tag: &[u8; 4]) -> Result<&'a [u8]> {

@@ -168,6 +168,7 @@ pub emuella_j2k::DecodeOptions::max_quality_layers: core::option::Option<u16>
 pub emuella_j2k::DecodeOptions::target_layout: emuella_j2k::ComponentLayout
 pub emuella_j2k::DecodeOptions::limits: emuella_j2k::DecodeLimits
 pub emuella_j2k::DecodeOptions::any_icc_profile: core::option::Option<emuella_j2k::IccRenderingIntent>
+pub emuella_j2k::DecodeOptions::icc_black_point_compensation: bool
 impl core::clone::Clone for emuella_j2k::DecodeOptions
 impl core::cmp::Eq for emuella_j2k::DecodeOptions
 impl core::cmp::PartialEq for emuella_j2k::DecodeOptions
@@ -180,6 +181,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DecodeOptions
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::DecodeOptions
 pub fn emuella_j2k::DecodeOptions::with_allow_best_effort_backend_decode(self, allow_best_effort_backend_decode: bool) -> Self
 pub fn emuella_j2k::DecodeOptions::with_any_icc_profile(self, any_icc_profile: core::option::Option<emuella_j2k::IccRenderingIntent>) -> Self
+pub fn emuella_j2k::DecodeOptions::with_icc_black_point_compensation(self, icc_black_point_compensation: bool) -> Self
 pub fn emuella_j2k::DecodeOptions::with_limits(self, limits: emuella_j2k::DecodeLimits) -> Self
 pub fn emuella_j2k::DecodeOptions::with_max_quality_layers(self, max_quality_layers: core::option::Option<u16>) -> Self
 pub fn emuella_j2k::DecodeOptions::with_mode(self, mode: emuella_j2k::DecodeMode) -> Self
@@ -1104,6 +1106,7 @@ impl core::marker::Unpin for emuella_j2k::WaveletTransform
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::WaveletTransform
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::WaveletTransform
 pub fn emuella_j2k::apply_icc_profile(image: &emuella_j2k::Image, profile: &[u8], intent: emuella_j2k::IccRenderingIntent) -> emuella_j2k::Result<emuella_j2k::Image>
+pub fn emuella_j2k::apply_icc_profile_with_black_point_compensation(image: &emuella_j2k::Image, profile: &[u8], intent: emuella_j2k::IccRenderingIntent) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::decode(input: &[u8], options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::decode_component_info(input: &[u8], options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::ComponentInfo>>
 pub fn emuella_j2k::decode_htj2k_with_workspace(input: &[u8], options: &emuella_j2k::DecodeOptions, workspace: &mut emuella_j2k::Htj2kDecodeWorkspace) -> emuella_j2k::Result<core::option::Option<emuella_j2k::Image>>

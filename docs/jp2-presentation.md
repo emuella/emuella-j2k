@@ -343,6 +343,34 @@ platform.
 No independent implementation or reference image has checked this rendering;
 its tests compare it with values worked from the profile's own transform.
 
+#### Black-point compensation
+
+A profile's darkest colour is seldom the black of sRGB: ink on paper reflects
+some light. By default the conversion keeps that colour, so the darkest parts of
+the image are dark grey. `DecodeOptions::icc_black_point_compensation` applies
+the black-point compensation of ISO 18619:2015 instead. The profile's darkest
+colour becomes black, white does not move, and every colour between is scaled in
+CIE XYZ. The option is off by default, and
+`apply_icc_profile_with_black_point_compensation` does the same for decoded
+components.
+
+- **What it applies to.** The option qualifies `any_icc_profile`, and changes
+  only the files that that option renders. It does nothing without that option,
+  in component mode, or on a `METH` 2 profile that
+  [restricted ICC](#restricted-icc) admits, since Part 1 states how such a
+  profile renders. The function takes any profile, including those.
+- **How the darkest colour is found.** By the profile and the intent, not by the
+  image, so images with one profile are adjusted alike. The
+  [package](../crates/emuella-j2k-icc/README.md#black-point-compensation) states
+  the method.
+- **Refusals.** The ICC-absolute colorimetric intent, and profiles of data other
+  than grey, RGB, CMYK and L\*a\*b\*, are outside ISO 18619:2015. They are
+  `Unsupported` (`ColorModel`) with the option, not rendered without
+  compensation. So is a CMYK profile with transforms to CMYK of which none is a
+  usable `B2A0`.
+
+This too is implemented from the text and self-checked.
+
 ### Signed channels
 
 Enumerated greyscale, sRGB and sYCC carry unsigned channel values only
@@ -499,10 +527,11 @@ rendered case. For any ICC profile it covers a CMYK lookup-table profile with
 and without the option, with reordering channel definitions and opacity, and in
 JP2 and JPH files; the other profile classes, colour spaces and intents;
 restricted profiles, which render alike with either setting; each refusal and
-the work bound; and `apply_icc_profile` on decoded components. It works the
-expected values from the profile's own tables. The `restricted_icc` module's unit tests check the profile
-reader's refusals, each curve form, the power function and the sRGB
-encoding. The bounded profile's vectors in
+the work bound; `apply_icc_profile` on decoded components; and black-point
+compensation in a file and on components, with its refusals. It works the
+expected values from the profile's own tables. The `restricted_icc` module's
+unit tests check the profile reader's refusals, each curve form, the power
+function and the sRGB encoding. The bounded profile's vectors in
 `crates/emuella-j2k-test-support/tests/jp2_presentation.rs` check the
 general presentation on that profile and on its neighbours.
 

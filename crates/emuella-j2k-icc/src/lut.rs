@@ -41,7 +41,7 @@ pub struct Lut<'a> {
     input_matrix: Option<Matrix>,
     /// The input tables or "A" curves, one for each input, and the table they
     /// lead to.
-    grid: Option<(Vec<Curve>, Grid<'a>)>,
+    grid: Option<(Vec<Curve>, Grid<'a, OUTPUTS>)>,
     /// The "M" curves and the matrix they lead to.
     matrix: Option<([Curve; OUTPUTS], Matrix)>,
     /// The output tables or "B" curves.
@@ -90,7 +90,15 @@ impl<'a> Lut<'a> {
         }
         match lut_type {
             LutType::Lut8 | LutType::Lut16 => {
-                multi_function(element, lut_type, inputs, last, xyz_data)
+                let table = multi_function(element, lut_type, inputs, last, xyz_data)?;
+                Ok(Self {
+                    lut_type,
+                    inputs,
+                    input_matrix: table.matrix,
+                    grid: Some((table.input, table.grid)),
+                    matrix: None,
+                    output: table.output,
+                })
             }
             LutType::LutAToB => a_to_b(element, inputs, last),
         }
@@ -144,22 +152,23 @@ impl<'a> Lut<'a> {
     }
 }
 
-fn evaluate_each(curves: &[Curve; OUTPUTS], values: [f64; OUTPUTS]) -> [f64; OUTPUTS] {
+pub(crate) fn evaluate_each<const N: usize>(curves: &[Curve; N], values: [f64; N]) -> [f64; N] {
     core::array::from_fn(|channel| curves[channel].evaluate(values[channel]))
 }
 
-/// The matrix of a lutAToBType (10.10.5), or that of a lut8Type or lut16Type,
-/// which has no offsets.
+/// The matrix of a lutAToBType (10.10.5) or lutBToAType (10.11.3), or that of
+/// a lut8Type or lut16Type, which has no offsets.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Matrix {
+pub(crate) struct Matrix {
     rows: [[f64; 3]; OUTPUTS],
     offsets: [f64; OUTPUTS],
 }
 
 impl Matrix {
-    /// The result is not clipped: the "B" curves or input tables that follow
-    /// clip their arguments, to the range that 10.10.5 requires of the former.
-    fn evaluate(&self, [x, y, z]: [f64; 3]) -> [f64; OUTPUTS] {
+    /// The result is not clipped: the curves or input tables that follow clip
+    /// their arguments, to the range that 10.10.5 and 10.11.3 require of the
+    /// former.
+    pub(crate) fn evaluate(&self, [x, y, z]: [f64; 3]) -> [f64; OUTPUTS] {
         core::array::from_fn(|index| {
             let [a, b, c] = self.rows[index];
             a * x + b * y + c * z + self.offsets[index]
@@ -167,20 +176,20 @@ impl Matrix {
     }
 }
 
-/// A multidimensional table (CLUT). The first channel's grid position varies
-/// least rapidly.
+/// A multidimensional table (CLUT) of `N` outputs. The first channel's grid
+/// position varies least rapidly.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Grid<'a> {
+pub(crate) struct Grid<'a, const N: usize> {
     /// The grid points of each dimension, at least two for each input.
     sizes: [u8; MOST_INPUTS],
-    values: Values<'a>,
+    values: Values<'a, N>,
 }
 
 /// The output values of each grid point.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Values<'a> {
-    Bytes(&'a [[u8; OUTPUTS]]),
-    Words(&'a [[u8; 2 * OUTPUTS]]),
+enum Values<'a, const N: usize> {
+    Bytes(&'a [[u8; N]]),
+    Words(&'a [[[u8; 2]; N]]),
 }
 
 /// Where a colour lies along one dimension of a grid.
@@ -194,7 +203,7 @@ struct Place {
     fraction: f64,
 }
 
-impl<'a> Grid<'a> {
+impl<'a, const N: usize> Grid<'a, N> {
     /// The grid that starts `data` with `sizes[..inputs]` grid points and
     /// `width` bytes a value, and its length in bytes.
     fn read(
@@ -211,7 +220,7 @@ impl<'a> Grid<'a> {
         let short = || truncated("a lookup table ends within its grid points");
         let length = sizes[..inputs]
             .iter()
-            .try_fold(OUTPUTS * width, |length, size| {
+            .try_fold(N * width, |length, size| {
                 length.checked_mul(usize::from(*size))
             })
             .ok_or_else(short)?;
@@ -219,15 +228,16 @@ impl<'a> Grid<'a> {
         let values = if width == 1 {
             Values::Bytes(data.as_chunks().0)
         } else {
-            Values::Words(data.as_chunks().0)
+            Values::Words(data.as_chunks().0.as_chunks().0)
         };
         Ok((Self { sizes, values }, length))
     }
 
-    fn evaluate(&self, curves: &[Curve], device: &[f64]) -> [f64; OUTPUTS] {
+    /// The outputs, 0 to 1, for the results of `curves` at `input`.
+    pub(crate) fn evaluate(&self, curves: &[Curve], input: &[f64]) -> [f64; N] {
         let mut places = [Place::default(); MOST_INPUTS];
         for (((place, size), curve), value) in
-            places.iter_mut().zip(self.sizes).zip(curves).zip(device)
+            places.iter_mut().zip(self.sizes).zip(curves).zip(input)
         {
             let size = usize::from(size);
             let position = curve.evaluate(*value) * (size - 1) as f64;
@@ -250,7 +260,7 @@ impl<'a> Grid<'a> {
     /// Multilinear interpolation over the dimensions of `places`, among the
     /// grid points whose indices in the earlier dimensions combine to `point`.
     /// It recurses once for each dimension.
-    fn interpolate(&self, places: &[Place], point: usize) -> [f64; OUTPUTS] {
+    fn interpolate(&self, places: &[Place], point: usize) -> [f64; N] {
         let Some((place, rest)) = places.split_first() else {
             return self.values.at(point);
         };
@@ -265,27 +275,35 @@ impl<'a> Grid<'a> {
     }
 }
 
-impl Values<'_> {
-    fn at(&self, point: usize) -> [f64; OUTPUTS] {
+impl<const N: usize> Values<'_, N> {
+    fn at(&self, point: usize) -> [f64; N] {
         match self {
             Self::Bytes(points) => points[point].map(f64::from),
-            Self::Words(points) => {
-                let [a, b, c, d, e, f] = points[point];
-                [[a, b], [c, d], [e, f]].map(|word| f64::from(u16::from_be_bytes(word)))
-            }
+            Self::Words(points) => points[point].map(|word| f64::from(u16::from_be_bytes(word))),
         }
     }
 }
 
-/// Read a lut8Type or lut16Type element (Tables 41 and 37). `last` holds the
-/// grid points of every dimension and a reserved byte.
-fn multi_function<'a>(
-    element: &'a [u8],
+/// The contents of a lut8Type or lut16Type element of `N` outputs, in the order
+/// that they apply.
+pub(crate) struct MultiFunction<'a, const N: usize> {
+    /// The matrix, unless it is the identity.
+    pub(crate) matrix: Option<Matrix>,
+    pub(crate) input: Vec<Curve>,
+    pub(crate) grid: Grid<'a, N>,
+    pub(crate) output: [Curve; N],
+}
+
+/// Read a lut8Type or lut16Type element (Tables 41 and 37). The last argument
+/// but one holds the grid points of every dimension and a reserved byte. Only
+/// with `xyz_input` may the matrix be other than the identity.
+pub(crate) fn multi_function<const N: usize>(
+    element: &[u8],
     lut_type: LutType,
     inputs: usize,
     [size, reserved]: [u8; 2],
-    xyz_data: bool,
-) -> Result<Lut<'a>> {
+    xyz_input: bool,
+) -> Result<MultiFunction<'_, N>> {
     const MATRIX: usize = 12;
     const IDENTITY: [i32; 9] = [0x1_0000, 0, 0, 0, 0x1_0000, 0, 0, 0, 0x1_0000];
     let short = || truncated("a lookup table ends within its header or tables");
@@ -298,13 +316,13 @@ fn multi_function<'a>(
         // The matrix is the identity unless the input is PCSXYZ, and the input
         // of a tag from device values to the PCS never is. ICC.1:2001-04 (PDF
         // pages 55 and 58) permits one for any input in XYZ.
-        if !xyz_data && *entry != IDENTITY[index] {
+        if !xyz_input && *entry != IDENTITY[index] {
             return Err(malformed(
-                "a lookup table of device values has a matrix other than the identity",
+                "a lookup table whose input is not XYZ has a matrix other than the identity",
             ));
         }
     }
-    let input_matrix = (entries != IDENTITY).then(|| {
+    let matrix = (entries != IDENTITY).then(|| {
         let [a, b, c, d, e, f, g, h, i] = entries.map(fixed_value);
         Matrix {
             rows: [[a, b, c], [d, e, f], [g, h, i]],
@@ -330,10 +348,10 @@ fn multi_function<'a>(
     let input_tables = element.get(tables..start).ok_or_else(short)?;
     let (grid, length) = Grid::read(&element[start..], [size; MOST_INPUTS], inputs, width)?;
     let output_tables = &element[start + length..];
-    if output_tables.len() < output_length * OUTPUTS {
+    if output_tables.len() < output_length * N {
         return Err(short());
     }
-    if output_tables.len() > output_length * OUTPUTS {
+    if output_tables.len() > output_length * N {
         return Err(malformed("a lookup table is longer than its contents"));
     }
     let table = |bytes: &[u8]| {
@@ -348,49 +366,51 @@ fn multi_function<'a>(
     let input = curves(inputs, |index| {
         table(&input_tables[index * input_length..][..input_length])
     })?;
-    let output = |index: usize| table(&output_tables[index * output_length..][..output_length]);
-    Ok(Lut {
-        lut_type,
-        inputs,
-        input_matrix,
-        grid: Some((input, grid)),
-        matrix: None,
-        output: [output(0)?, output(1)?, output(2)?],
+    let output =
+        each_curve(|index| table(&output_tables[index * output_length..][..output_length]))?;
+    Ok(MultiFunction {
+        matrix,
+        input,
+        grid,
+        output,
     })
 }
 
-/// Read a lutAToBType element (Table 42).
-fn a_to_b(element: &[u8], inputs: usize, reserved: [u8; 2]) -> Result<Lut<'_>> {
+/// The bytes from the offset of each part of a lutAToBType or lutBToAType
+/// element (Tables 42 and 44), or `None` for an absent part: the "B" curves, the
+/// matrix, the "M" curves, the CLUT and the "A" curves. `reserved` holds bytes
+/// 10 and 11.
+pub(crate) fn parts(element: &[u8], reserved: [u8; 2]) -> Result<[Option<&[u8]>; 5]> {
     const DATA: u32 = 32;
     if reserved != [0; 2] {
         return Err(malformed(
-            "a lutAToBType element's reserved bytes 10 and 11 are not zero",
+            "a lookup table's reserved bytes 10 and 11 are not zero",
         ));
     }
-    // The bytes from each part's offset, or `None` for an absent part.
     let mut parts = [None; 5];
     for (index, part) in parts.iter_mut().enumerate() {
-        let short = || truncated("a lutAToBType element ends before one of its parts");
+        let short = || truncated("a lookup table ends before one of its parts");
         let offset = u32_at(element, 12 + 4 * index).ok_or_else(short)?;
         if offset == 0 {
             continue;
         }
         if offset < DATA || offset % 4 != 0 {
             return Err(malformed(
-                "a lutAToBType offset is inside the header or not a multiple of four",
+                "a lookup table's offset is inside its header or not a multiple of four",
             ));
         }
         *part = Some(element.get(offset as usize..).ok_or_else(short)?);
     }
-    let [Some(b), matrix, m, clut, a] = parts else {
+    Ok(parts)
+}
+
+/// Read a lutAToBType element (Table 42).
+fn a_to_b(element: &[u8], inputs: usize, reserved: [u8; 2]) -> Result<Lut<'_>> {
+    let [Some(b), matrix, m, clut, a] = parts(element, reserved)? else {
         return Err(malformed("a lutAToBType element has no \"B\" curves"));
     };
     let grid = match (a, clut) {
-        (Some(a), Some(clut)) => {
-            let mut sequence = Sequence(a);
-            let curves = curves(inputs, |_| sequence.next())?;
-            Some((curves, clut_grid(clut, inputs)?))
-        }
+        (Some(a), Some(clut)) => Some((embedded_curve_list(a, inputs)?, clut_grid(clut, inputs)?)),
         (None, None) if inputs == OUTPUTS => None,
         (None, None) => {
             return Err(malformed(
@@ -404,7 +424,7 @@ fn a_to_b(element: &[u8], inputs: usize, reserved: [u8; 2]) -> Result<Lut<'_>> {
         }
     };
     let matrix = match (m, matrix) {
-        (Some(m), Some(matrix)) => Some((three_curves(m)?, matrix_at(matrix)?)),
+        (Some(m), Some(matrix)) => Some((embedded_curves(m)?, matrix_at(matrix)?)),
         (None, None) => None,
         _ => {
             return Err(malformed(
@@ -418,12 +438,13 @@ fn a_to_b(element: &[u8], inputs: usize, reserved: [u8; 2]) -> Result<Lut<'_>> {
         input_matrix: None,
         grid,
         matrix,
-        output: three_curves(b)?,
+        output: embedded_curves(b)?,
     })
 }
 
-/// The CLUT of a lutAToBType, from its first byte (Table 43).
-fn clut_grid(clut: &[u8], inputs: usize) -> Result<Grid<'_>> {
+/// The CLUT of a lutAToBType or lutBToAType, from its first byte (Tables 43
+/// and 45).
+pub(crate) fn clut_grid<const N: usize>(clut: &[u8], inputs: usize) -> Result<Grid<'_, N>> {
     const HEADER: usize = 20;
     let [sizes @ .., width, r0, r1, r2] = bytes_at::<HEADER>(clut, 0)?;
     let (used, unused) = sizes.split_at(inputs);
@@ -439,13 +460,13 @@ fn clut_grid(clut: &[u8], inputs: usize) -> Result<Grid<'_>> {
     Ok(grid)
 }
 
-/// The matrix of a lutAToBType, from its first byte.
-fn matrix_at(bytes: &[u8]) -> Result<Matrix> {
+/// The matrix of a lutAToBType or lutBToAType, from its first byte.
+pub(crate) fn matrix_at(bytes: &[u8]) -> Result<Matrix> {
     let mut entries = [0.0; 12];
     for (index, entry) in entries.iter_mut().enumerate() {
         *entry = s15_fixed16_at(bytes, 4 * index)
             .map(fixed_value)
-            .ok_or_else(|| truncated("a lutAToBType element ends within its matrix"))?;
+            .ok_or_else(|| truncated("a lookup table ends within its matrix"))?;
     }
     let [a, b, c, d, e, f, g, h, i, offsets @ ..] = entries;
     Ok(Matrix {
@@ -454,8 +475,8 @@ fn matrix_at(bytes: &[u8]) -> Result<Matrix> {
     })
 }
 
-/// The curves embedded one after another in a lutAToBType, each on a four-byte
-/// boundary.
+/// The curves embedded one after another in a lutAToBType or lutBToAType, each
+/// on a four-byte boundary.
 struct Sequence<'a>(&'a [u8]);
 
 impl Sequence<'_> {
@@ -467,9 +488,23 @@ impl Sequence<'_> {
     }
 }
 
-fn three_curves(bytes: &[u8]) -> Result<[Curve; OUTPUTS]> {
+pub(crate) fn embedded_curves<const N: usize>(bytes: &[u8]) -> Result<[Curve; N]> {
     let mut sequence = Sequence(bytes);
-    Ok([sequence.next()?, sequence.next()?, sequence.next()?])
+    each_curve(|_| sequence.next())
+}
+
+/// `count` curves, at most [`MOST_INPUTS`].
+pub(crate) fn embedded_curve_list(bytes: &[u8], count: usize) -> Result<Vec<Curve>> {
+    let mut sequence = Sequence(bytes);
+    curves(count, |_| sequence.next())
+}
+
+fn each_curve<const N: usize>(mut read: impl FnMut(usize) -> Result<Curve>) -> Result<[Curve; N]> {
+    let mut curves = [const { Curve::IDENTITY }; N];
+    for (index, curve) in curves.iter_mut().enumerate() {
+        *curve = read(index)?;
+    }
+    Ok(curves)
 }
 
 /// `count` curves, at most [`MOST_INPUTS`].
@@ -484,7 +519,7 @@ fn curves(count: usize, mut read: impl FnMut(usize) -> Result<Curve>) -> Result<
     Ok(curves)
 }
 
-fn bytes_at<const N: usize>(bytes: &[u8], at: usize) -> Result<&[u8; N]> {
+pub(crate) fn bytes_at<const N: usize>(bytes: &[u8], at: usize) -> Result<&[u8; N]> {
     bytes
         .get(at..)
         .and_then(<[u8]>::first_chunk)
