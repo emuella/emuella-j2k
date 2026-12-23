@@ -510,7 +510,7 @@ fn component_transforms_outside_the_service_are_refused_by_name() {
 }
 
 /// A version 2 profile of linear RGB data with a matrix model.
-fn icc_profile() -> Vec<u8> {
+pub(crate) fn icc_profile() -> Vec<u8> {
     let fixed = |value: f64| ((value * 65536.0).round() as i32).to_be_bytes();
     let xyz = |value: [f64; 3]| [&b"XYZ \0\0\0\0"[..], &value.map(fixed).concat()].concat();
     let curve = || b"curv\0\0\0\0\0\0\0\0".to_vec();

@@ -27,7 +27,7 @@ mod headers;
 mod tests;
 
 use boxes_in_file::{
-    CROSS_REFERENCE, FRAGMENT_LIST, Item, Reader, fragment_list, join, name, placed,
+    CROSS_REFERENCE, FRAGMENT_LIST, Item, Reader, fragment_list, join, name, placed, within,
 };
 
 const BRAND_JPX: FourCc = FourCc::new(*b"jpx ");
@@ -1633,4 +1633,25 @@ pub fn read_codestream<'a>(file: &JpxFile<'a>, index: usize) -> Result<Cow<'a, [
         )));
     }
     Ok(bytes)
+}
+
+/// The bytes of each codestream of `indices`, as [`read_codestream`] gives
+/// them, with one limit for all of them that have to be joined.
+///
+/// # Errors
+/// Those of [`read_codestream`], and [`JpxError::LimitExceeded`] when more
+/// bytes would have to be joined for all of them together than the limits of
+/// the reading admit.
+pub fn read_codestreams<'a>(file: &JpxFile<'a>, indices: &[usize]) -> Result<Vec<Cow<'a, [u8]>>> {
+    let mut joined = 0_u64;
+    let mut read = Vec::new();
+    for &index in indices {
+        let bytes = read_codestream(file, index)?;
+        if let Cow::Owned(bytes) = &bytes {
+            joined += bytes.len() as u64;
+            within("max_bytes", joined, file.max_bytes)?;
+        }
+        read.push(bytes);
+    }
+    Ok(read)
 }
