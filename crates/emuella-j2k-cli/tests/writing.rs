@@ -13,9 +13,9 @@ use emuella_j2k_core::{
     GeneralEncodeCodeBlockStyle, GeneralEncodeComment, GeneralEncodeComponent,
     GeneralEncodeControl, GeneralEncodeFrameRate, GeneralEncodeHtPasses, GeneralEncodeImage,
     GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodeProfile,
-    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
-    GridResolution, ProgressionOrder, ResolutionInfo, SampleFormat, encode_general_file,
-    encode_general_with,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts,
+    GeneralEncodeVolume, GridResolution, ProgressionOrder, ResolutionInfo, SampleFormat,
+    encode_general_file, encode_general_with,
 };
 use std::fs;
 use std::path::Path;
@@ -183,6 +183,56 @@ fn coding_options_reach_the_codec() {
          --guard-bits 3 in.ppm a.j2k",
         &raw(&picture(&unlike), &options, &none),
     );
+}
+
+#[test]
+fn regions_of_interest_reach_the_codec() {
+    let folder = with_picture("write-regions");
+    let marked = |index: usize| index.is_multiple_of(7);
+    let mask = (0..WIDTH * HEIGHT).map(|index| u8::from(marked(index)));
+    let mask = mask.collect::<Vec<_>>();
+    // In 16 bits, so that a reader of the first byte alone finds nothing.
+    let deep = mask.iter().flat_map(|sample| [0, *sample]);
+    let deep = pnm("P5", 65535, &deep.collect::<Vec<_>>());
+    fs::write(folder.join("mask.pgm"), deep).unwrap();
+    let planes = planes();
+    let base = components(&planes);
+    let none = GeneralEncodeMarkers::default();
+    let rectangle = GeneralEncodeRegion::Rectangle {
+        x: 3,
+        y: 2,
+        width: 9,
+        height: 5,
+    };
+    let drawn = GeneralEncodeRegion::Mask {
+        samples: &mask,
+        stride_bytes: WIDTH,
+    };
+    let all = base.iter().map(|each| each.with_region(rectangle));
+    let all = all.collect::<Vec<_>>();
+    check(
+        &folder,
+        "--roi 3,2,9,5 in.ppm a.j2k",
+        &raw(&picture(&all), &rgb(), &none),
+    );
+    let some = [
+        base[0].with_region(drawn),
+        base[1],
+        base[2].with_region(rectangle),
+    ];
+    let layers = none.with_quality_layers(GeneralEncodeLayers::Bytes(&[900, u64::MAX]));
+    check(
+        &folder,
+        "--bytes 900,all --roi-mask mask.pgm --component 1 --roi none \
+         --component 2 --roi 3,2,9,5 in.ppm a.jhc",
+        &raw(&picture(&some), &rgb().with_block_coder(HT), &layers),
+    );
+    // A mask is an input too.
+    let error = fail(
+        &folder,
+        "encode --force --format j2k --roi-mask mask.pgm in.ppm mask.pgm",
+    );
+    assert!(error.contains("mask.pgm"), "{error}");
 }
 
 #[test]
@@ -629,6 +679,7 @@ fn a_refused_request_leaves_no_file() {
     let folder = with_picture("write-refusals");
     fs::write(folder.join("short.ppm"), b"P6 2 2 255\n12345").unwrap();
     fs::write(folder.join("not.icc"), b"not a profile").unwrap();
+    fs::write(folder.join("small.pgm"), b"P5 2 1 255\n\0\x01").unwrap();
     let before = names(&folder);
     for (line, message) in [
         ("in.ppm", "one INPUT or more"),
@@ -653,6 +704,10 @@ fn a_refused_request_leaves_no_file() {
         ("in.ppm a.j2k --comment-file missing", "missing"),
         ("in.ppm a.j2k --ht-passes cleanup", "--ht-passes"),
         ("in.ppm no/a.j2k", "cannot write no/a.j2k"),
+        ("in.ppm a.j2k --roi 39,0,2,1", "out of the component"),
+        ("in.ppm a.j2k --roi-mask missing.pgm", "missing.pgm"),
+        ("in.ppm a.j2k --roi-mask in.ppm", "a mask has one component"),
+        ("in.ppm a.j2k --roi-mask small.pgm", "has 2x1 samples"),
         (
             "in.ppm a.j2k --component-transform on --component 1 --step 1",
             "cannot encode a.j2k",

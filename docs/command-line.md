@@ -147,8 +147,8 @@ A picture that a format cannot hold is refused before any file is opened.
 
 `--max-output-samples N` refuses an image of more samples before its storage is
 taken, and is worth setting for files that others supply. Without it, the limit
-is 268,435,456 samples. `--max-threads N`
-bounds the threads of a program that was built with the `parallel` feature.
+is 268,435,456 samples. `--max-threads N` bounds the threads of a program that
+was built with the `parallel` feature.
 
 ## `encode`
 
@@ -159,8 +159,7 @@ emuella-j2k encode [options] INPUT... OUTPUT
 `encode` writes one picture through the library's [general
 encoder](general-encode.md). Without options it loses nothing: `decode` gives
 back the samples of the picture. The options choose the same parameters as the
-library, whose page tells what each combination may be; one that JPEG 2000 does
-not allow is refused.
+library, whose page tells which combinations it takes. The others are refused.
 
 ### Inputs
 
@@ -241,7 +240,15 @@ N alone, counted from 0. A component starts from what the others have.
 | `--precincts WxH,...`, powers of two: one size, or one for each resolution from the lowest | The largest |
 | `--guard-bits N`, 0 to 7 | What the samples need |
 
-The quantisation options of [quality](#quality) may differ by component too.
+The quantisation options of [quality](#quality) may differ by component too, and
+so may a [region of interest](general-encode.md#region-of-interest), a part that
+is coded before the rest: whatever cuts the codestream short, or a small quality
+layer, then leaves that part the better. `--roi X,Y,WIDTH,HEIGHT` is a rectangle
+in columns and rows of the component's own samples, and `--roi-mask FILE` marks
+those that are not 0 in a PNM, PGX or PNG picture of one component and of the
+same size. `--roi none` leaves out one component where the others have a region.
+With a component transform a region should be that of all three. It takes as many
+bit-planes again, so samples of more than 11 or 12 bits may be refused.
 
 ### Image, tiles and packets
 
@@ -348,11 +355,10 @@ they read, or that is a symbolic link to one.
 gives it the name of OUTPUT once everything is written. A file that replaces
 another is made for its owner's eyes alone, then takes the read, write and
 execute permissions of the other before anything is written to it. It belongs to
-whoever runs the command. Other names of a replaced
-file, or the file that a symbolic link led to, keep what they held. An OUTPUT
-that is a device or a pipe is written to directly, and so is one that leads to
-the file that standard output or standard error goes to, as `/dev/stdout` does
-after `> image.png`.
+whoever runs the command. Other names of a replaced file, or the file that a
+symbolic link led to, keep what they held. An OUTPUT that is a device or a pipe is
+written to directly, and so is one that leads to the file that standard output or
+standard error goes to, as `/dev/stdout` does after `> image.png`.
 
 When writing fails, the files that it made are removed and those that it was to
 replace are as they were. Two cases are different. The files of a PGX set get

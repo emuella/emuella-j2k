@@ -1,6 +1,7 @@
 //! How the components of an image are coded: the options that one component
 //! may have of its own.
 
+use super::region::Region;
 use super::values::{choice, list, power_pair};
 use crate::arguments::{Arguments, number, set};
 use emuella_j2k_core::{
@@ -21,6 +22,7 @@ pub(super) struct CodingOptions {
     precincts: Option<Vec<(u8, u8)>>,
     guard_bits: Option<u8>,
     quantization: Option<Quantization>,
+    pub(super) region: Option<Region>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +127,17 @@ impl CodingOptions {
                 set(&mut self.guard_bits, name, arguments.number(name)?)?;
                 return Ok(true);
             }
+            "--roi" | "--roi-mask" => {
+                let region = if name == "--roi" {
+                    Region::rectangle(name, arguments)?
+                } else {
+                    Region::Mask(arguments.value(name)?.into())
+                };
+                if self.region.replace(region).is_some() {
+                    return Err("only one of --roi and --roi-mask may be given, once".to_owned());
+                }
+                return Ok(true);
+            }
             "--reversible" => Quantization::Reversible,
             "--step" => Quantization::Size(size(&arguments.value(name)?, name)?),
             "--derived-step" => Quantization::Derived(step(&arguments.value(name)?, name)?),
@@ -157,6 +170,7 @@ impl CodingOptions {
                 .quantization
                 .clone()
                 .or_else(|| image.quantization.clone()),
+            region: self.region.clone().or_else(|| image.region.clone()),
         }
     }
 
@@ -347,17 +361,24 @@ mod tests {
     #[test]
     fn a_component_starts_from_the_coding_of_the_image() {
         let image = options(&["--levels=2", "--step=1", "--precincts=64x64"]).unwrap();
-        let component = options(&["--reversible", "--code-block=16x16"]).unwrap();
+        let component = options(&["--reversible", "--code-block=16x16", "--roi=1,2,3,4"]);
+        let component = component.unwrap();
         assert_eq!(
             component.over(&image),
             options(&[
                 "--levels=2",
                 "--reversible",
                 "--precincts=64x64",
-                "--code-block=16x16"
+                "--code-block=16x16",
+                "--roi=1,2,3,4",
             ])
             .unwrap()
         );
+        let image = options(&["--roi-mask", "m.pgm"]).unwrap();
+        assert_eq!(component.over(&image).region, component.region);
+        let none = options(&["--roi", "none"]).unwrap();
+        assert_eq!(none.over(&image).region, Some(Region::None));
+        assert_eq!(options(&[]).unwrap().over(&image).region, image.region);
     }
 
     #[test]
@@ -378,6 +399,9 @@ mod tests {
             (&["--steps", "8:0,8:2048"], "more than 2047"),
             (&["--reversible", "--step", "1"], "only one of"),
             (&["--step", "1", "--step", "1"], "only one of"),
+            (&["--roi", "1,2,3"], "none, or 4 numbers"),
+            (&["--roi", "1,2,3,-4"], "whole number"),
+            (&["--roi=1,2,3,4", "--roi-mask=m.pgm"], "only one of"),
         ] {
             let error = options(line).unwrap_err();
             assert!(error.contains(message), "{line:?}: {error}");

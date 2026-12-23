@@ -123,7 +123,7 @@ fn sample_count(width: u32, height: u32, channels: usize, limit: u64) -> Result<
 }
 
 /// Storage for `length` bytes, or an error when there is none.
-fn storage(length: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn storage(length: u64) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     usize::try_from(length)
         .ok()

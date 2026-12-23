@@ -2,6 +2,7 @@
 
 mod coding;
 mod file;
+mod region;
 mod stream;
 mod values;
 
@@ -14,6 +15,7 @@ use emuella_j2k_core::{
     GeneralEncodeOptions, J2kError, encode_general_file, encode_general_with,
 };
 use file::FileOptions;
+use region::Masks;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -59,6 +61,8 @@ coding, of every component, or after --component of that one alone:
   --precincts WxH,...          one size, or one for each resolution from the
                                lowest
   --guard-bits N               guard bits, 0 to 7
+  --roi X,Y,WIDTH,HEIGHT       code this part of the component first; or none
+  --roi-mask FILE              ... the samples that are not 0 in this picture
 
 image and tiles:
   --image-size WxH             size on the reference grid
@@ -158,6 +162,23 @@ struct Grid {
     separations: Option<Vec<(u8, u8)>>,
 }
 
+impl Request {
+    /// The coding options of a component.
+    fn coding_of(&self, index: usize) -> CodingOptions {
+        match self.components.get(&index) {
+            Some(own) => own.over(&self.coding),
+            None => self.coding.clone(),
+        }
+    }
+
+    /// The files that masks are read from.
+    fn masks(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(&self.coding)
+            .chain(self.components.values())
+            .filter_map(|coding| coding.region.as_ref()?.file())
+    }
+}
+
 pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     let Some(request) = parse(arguments)? else {
         return print_text(HELP);
@@ -168,6 +189,7 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
         .map(PathBuf::as_path)
         .chain(request.stream.files())
         .chain(request.file.files())
+        .chain(request.masks())
         .collect::<Vec<_>>();
     // Before the work of an encode that could not be written.
     output::check(&request.output, &inputs, request.force)?;
@@ -378,27 +400,30 @@ fn encode(request: &Request, sources: &[Source]) -> Result<Vec<u8>, String> {
         .coding
         .resolve(first.planes[0].bits, high_throughput)?;
     request.coding.check(&image_coding.coding)?;
-    let codings = planes
-        .iter()
-        .enumerate()
-        .map(|(index, (_, plane))| {
-            let own = request.components.get(&index);
-            let options = own.map(|own| own.over(&request.coding));
-            let coding = options
-                .as_ref()
-                .unwrap_or(&request.coding)
-                .resolve(plane.bits, high_throughput)?;
-            own.map_or(Ok(()), |own| own.check(&coding.coding))?;
-            Ok(coding)
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let mut codings = Vec::new();
+    let mut regions = Vec::new();
+    let mut masks = Masks::default();
+    for (index, (source, plane)) in planes.iter().enumerate() {
+        let options = request.coding_of(index);
+        let coding = options.resolve(plane.bits, high_throughput)?;
+        if let Some(own) = request.components.get(&index) {
+            own.check(&coding.coding)?;
+        }
+        codings.push(coding);
+        if let Some(region) = &options.region {
+            let size = (source.width, source.height);
+            masks.read(region, size, request.read.max_samples)?;
+        }
+        regions.push(options.region);
+    }
 
     let (size, separations) = grid(&request.grid, &planes)?;
     let components = planes
         .iter()
         .zip(&codings)
+        .zip(&regions)
         .zip(&separations)
-        .map(|(((source, plane), coding), (horizontal, vertical))| {
+        .map(|((((source, plane), coding), region), separation)| {
             let component = GeneralEncodeComponent::new(
                 plane.bits,
                 plane.signed,
@@ -407,10 +432,15 @@ fn encode(request: &Request, sources: &[Source]) -> Result<Vec<u8>, String> {
             )
             .with_step_bytes(plane.step)
             .with_big_endian(plane.big_endian)
-            .with_separation(*horizontal, *vertical)
+            .with_separation(separation.0, separation.1)
             .with_quantization(coding.quantization());
             let component = match coding.guard_bits {
                 Some(guard_bits) => component.with_guard_bits(guard_bits),
+                None => component,
+            };
+            let region = region.as_ref().and_then(|region| region.borrowed(&masks));
+            let component = match region {
+                Some(region) => component.with_region(region),
                 None => component,
             };
             if coding.coding == image_coding.coding {
