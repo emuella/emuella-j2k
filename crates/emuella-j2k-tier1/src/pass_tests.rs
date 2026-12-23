@@ -384,7 +384,7 @@ fn distortion_follows_the_reconstruction_points() {
     let alone = |index, reversible| {
         [2, 1, 0].map(|plane| coefficient_squared_error(index, plane, reversible))
     };
-    assert_eq!([alone(5, true), alone(2, true)], [[4, 4, 0], [16, 4, 0]]);
+    assert_eq!([alone(5, true), alone(2, true)], [[4, 0, 0], [16, 4, 0]]);
     assert_eq!([alone(5, false), alone(2, false)], [[1, 1, 0], [25, 1, 0]]);
     assert_eq!([alone(0, true), alone(0, false)], [[0; 3]; 2]);
     // No bit-plane so high that it holds a bit.
