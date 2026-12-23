@@ -47,7 +47,8 @@ impl Scene {
 
     fn field(&self, first: usize) -> Self {
         let lines = |plane: &Vec<i32>| {
-            let lines = plane.chunks_exact(WIDTH).skip(first).step_by(2);
+            let (lines, _) = plane.as_chunks::<WIDTH>();
+            let lines = lines.iter().skip(first).step_by(2);
             lines.flatten().copied().collect()
         };
         Self {

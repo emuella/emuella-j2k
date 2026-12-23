@@ -1277,7 +1277,8 @@ fn a_picture_that_uses_part_2_is_refused_as_a_jp2_file_is() {
             spec.code_block_style = if high_throughput { 0x40 } else { 0 };
             encode(&spec, &[synthetic_component(8, false, 21, height, 5)])
         };
-        let extensions: [fn(&[u8]) -> Vec<u8>; 2] = [
+        type Extend = fn(&[u8]) -> Vec<u8>;
+        let extensions: [Extend; 2] = [
             |plain| with_dc_offsets(plain, &[dco(Offsets::I16(&[3]))], &[]),
             |plain| {
                 with_point_transforms(

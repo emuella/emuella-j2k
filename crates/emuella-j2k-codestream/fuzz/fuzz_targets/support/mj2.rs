@@ -131,7 +131,6 @@ fn check_time(
 
 /// The edit, the media time and the index of the sample that is shown, if there
 /// is one, or the outer `None` where the file can be read in two ways.
-#[expect(clippy::type_complexity)]
 fn expected(
     movie_timescale: u32,
     track: &Mj2Track<'_>,
@@ -196,8 +195,9 @@ fn expected(
     }
 }
 
-/// Decodes a frame whole, by field and in part. One codestream must decode as a JP2 file of it
-/// does, two as their lines in turn, and a rendered part as that part.
+/// Decodes a frame whole, by field and in part. One codestream must decode as
+/// a JP2 file of it does, two as their lines in turn, and a rendered part as
+/// that part.
 fn pictures(frame: &Mj2Frame<'_, '_>, jp2_header: &[u8]) {
     let limits = DecodeLimits::default()
         .with_max_output_samples(MOST_OUTPUT_SAMPLES)

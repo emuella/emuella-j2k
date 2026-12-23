@@ -493,7 +493,7 @@ It read 223 files of the writer:
 | 196 of whole frames: greyscale, sRGB, sRGB with opacity, and sYCC whole and with halved chroma, at 8, 10, 12 and 16 bits; and a palette | Each sample of each component. All but the four with a palette are in pairs, reversible and quantised. Half of the files have HT blocks alone, with and without refinement passes, and a quarter have both kinds of block | The samples that were encoded, or within 4 of them where quantised |
 | 12 of two fields, both orders, odd and even heights | The order of the fields, and the samples of the first field | The same |
 | 8 with audio: both encodings, 8 and 16 bits, one and two channels, one and two audio tracks | Format, rate, channels and bytes | The same, except that it takes 16-bit offset binary for two's complement |
-| 7 of frames with different durations, 6 of them with edits | Sizes, places and times of samples, the shape of a pixel, and when each picture is shown | The same, but for two kinds of edit |
+| 7 of frames with different durations, 6 of them with edits | When each picture is shown. For the one without edits, also the size, place and duration of each sample and the shape of a pixel | The same, but for two kinds of edit |
 
 The two kinds of edit are these. Where an edit starts inside a sample, FFmpeg
 leaves that sample out and starts with the next, and here the rest of it is
@@ -509,16 +509,22 @@ had put that of one field. The header box was made from FFmpeg's own, whose
 precision is one too high and which does not describe opacity. Durations, edits,
 the order of the fields and the tables of samples stayed as FFmpeg wrote them:
 
-- 80 files that it encoded gave the samples that went in where reversible, and
-  its own decoding within 1 where not. They are greyscale, sRGB, sRGB with
-  opacity, and sYCC with whole and halved chroma, of 8 to 16 bits, with one tile
-  or several.
+- 84 files that it encoded gave the samples that went in where reversible, and
+  its own decoding within 1 where not. They are greyscale and sRGB, each with
+  and without opacity, and sYCC with whole and halved chroma, of 8 to 16 bits,
+  with one tile or several. For greyscale with opacity, which its header box
+  calls sYCC, the script also put the colour right.
+- It was also asked for SOP markers. On one thread, every file had them wrong
+  from the second frame on. On its usual number of threads, few files did. Such
+  a file is an error here, and OpenJPEG 2.5.4 complains of the same frames and
+  not of the first. The 84 files have no SOP markers.
 - 7 files with durations and edits of its own gave the same time for each
   picture as FFmpeg does, except the one with an edit that starts inside a
   sample. That differs as above.
 - 27 files that it copied from ours, track by track, gave the same pictures,
   both fields of each frame among them, and the same field order. The times of
-  the copies agree with FFmpeg's.
+  the copies agree with FFmpeg's. It rewrote signed 8-bit audio in a format of
+  QuickTime, which is listed here as another kind of track.
 
 These say little or nothing about the following, which stay checked by this
 project alone:
