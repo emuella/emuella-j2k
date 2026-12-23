@@ -11,9 +11,9 @@ pub use emuella_j2k_codestream::general_encode::{
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
     GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
     GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeRequirements,
-    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume,
+    GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
+    GeneralEncodeTileProgression, GeneralEncodeVolume,
 };
-pub use emuella_j2k_codestream::transform::{IrreversibleQuantizationStep, TransformError};
 
 /// Encode an image as a raw codestream of the structure that `options`
 /// describes, or refuse it.

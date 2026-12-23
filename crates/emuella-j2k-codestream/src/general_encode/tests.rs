@@ -617,8 +617,39 @@ fn storage_and_tile_part_lengths_that_do_not_fit_are_refused() {
     }
 }
 
-const fn step(exponent: u8, mantissa: u16) -> IrreversibleQuantizationStep {
-    IrreversibleQuantizationStep { exponent, mantissa }
+const fn step(exponent: u8, mantissa: u16) -> GeneralEncodeStep {
+    GeneralEncodeStep { exponent, mantissa }
+}
+
+/// A step holds the values of Table A.30's fields and no others.
+#[test]
+fn steps_outside_their_fields_are_refused() {
+    let greatest = GeneralEncodeStep::new(31, 2047).unwrap();
+    assert_eq!((greatest.exponent(), greatest.mantissa()), (31, 2047));
+    assert_eq!(GeneralEncodeStep::new(0, 0), Ok(step(0, 0)));
+    for (exponent, mantissa, error, message) in [
+        (
+            32,
+            0,
+            GeneralEncodeStepError::ExponentOutOfRange { exponent: 32 },
+            "step exponent 32 is more than 31",
+        ),
+        (
+            255,
+            2048,
+            GeneralEncodeStepError::ExponentOutOfRange { exponent: 255 },
+            "step exponent 255 is more than 31",
+        ),
+        (
+            31,
+            2048,
+            GeneralEncodeStepError::MantissaOutOfRange { mantissa: 2048 },
+            "step mantissa 2048 is more than 2047",
+        ),
+    ] {
+        assert_eq!(GeneralEncodeStep::new(exponent, mantissa), Err(error));
+        assert_eq!(error.to_string(), message);
+    }
 }
 
 #[test]
@@ -648,12 +679,7 @@ fn quantisation_outside_part_1_is_refused() {
     let steps = Err("quantization");
     let guards = Err("guard_bits");
 
-    // Field widths.
-    assert_eq!(attempt(ScalarDerived(step(8, 2047)), None, 0), Ok(()));
-    assert_eq!(attempt(ScalarDerived(step(8, 2048)), None, 0), steps);
-    assert_eq!(attempt(ScalarDerived(step(31, 0)), None, 0), Ok(()));
-    assert_eq!(attempt(ScalarDerived(step(32, 0)), None, 0), steps);
-    assert_eq!(attempt(ScalarDerived(step(255, 0)), None, 0), steps);
+    assert_eq!(attempt(ScalarDerived(step(31, 2047)), None, 0), Ok(()));
     // Equation E-5 takes one off for each level but the coarsest.
     assert_eq!(attempt(ScalarDerived(step(4, 0)), None, 5), Ok(()));
     assert_eq!(attempt(ScalarDerived(step(3, 0)), None, 5), steps);
@@ -670,18 +696,6 @@ fn quantisation_outside_part_1_is_refused() {
     assert_eq!(attempt(ScalarExpounded(&seven[..6]), None, 2), steps);
     assert_eq!(attempt(ScalarExpounded(&seven), None, 1), steps);
     assert_eq!(attempt(ScalarExpounded(&[]), None, 0), steps);
-    for last in [step(32, 0), step(9, 2048)] {
-        let mut seven = seven;
-        seven[6] = last;
-        let component = grey.with_quantization(ScalarExpounded(&seven));
-        assert_eq!(
-            refusal(
-                &GeneralEncodeImage::new(4, 4, &[component]),
-                &GeneralEncodeOptions::default().with_decomposition_levels(2)
-            ),
-            ("quantization", Some(0))
-        );
-    }
 
     // Guard bits: their own range, then 1 to 30 bit-planes a sub-band.
     assert_eq!(attempt(Reversible, Some(7), 1), Ok(()));
@@ -769,7 +783,7 @@ fn coefficients_are_quantised_as_equation_e_9() {
     let samples = [0; 4];
     // One decomposition of two by two samples has a coefficient in each
     // sub-band.
-    let quantized = |steps: &[IrreversibleQuantizationStep; 4], plane: [f64; 4]| {
+    let quantized = |steps: &[GeneralEncodeStep; 4], plane: [f64; 4]| {
         let component =
             grey(&samples, 2).with_quantization(GeneralEncodeQuantization::ScalarExpounded(steps));
         let components = [component];
@@ -823,8 +837,9 @@ fn steps_reach_their_sub_bands() {
     assert!(expounded.every(3).eq(steps.iter().copied()));
 }
 
-/// Two guard bits wherever they fit, or as many as do, and the largest
-/// coefficients that the bit-planes they leave can hold.
+/// Two guard bits, or three where there may be HT code-blocks, wherever they
+/// fit, or as many as do, and the largest coefficients that the bit-planes
+/// they leave can hold.
 #[test]
 fn guard_bits_cover_the_coefficients_within_thirty_planes() {
     let geometry = |levels| TileComponent {
@@ -838,15 +853,18 @@ fn guard_bits_cover_the_coefficients_within_thirty_planes() {
         code_block: (6, 6),
         precincts: MAXIMUM_PRECINCTS,
     };
-    let quantization = |component: u16, bits, levels| {
+    let coded = |coder, component: u16, bits, levels| {
         Quantization::new(
             component,
             &GeneralEncodeComponent::new(bits, true, &[], 0),
             &GeneralEncodeOptions::default()
+                .with_block_coder(coder)
                 .with_decomposition_levels(levels)
                 .with_component_transform(true),
         )
     };
+    let quantization =
+        |component, bits, levels| coded(GeneralEncodeBlockCoder::Classic, component, bits, levels);
     let holds = |quantization: Quantization<'_>, levels, plane: [i32; 2]| {
         quantization.holds(&geometry(levels), &plane, 2).unwrap()
     };
@@ -864,6 +882,25 @@ fn guard_bits_cover_the_coefficients_within_thirty_planes() {
     assert!(holds(split, 1, [(1 << 28) - 1, (1 << 29) - 1]));
     assert!(!holds(split, 1, [1 << 28, 0]));
     assert!(!holds(split, 1, [0, -(1 << 29)]));
+
+    for coder in [HT_CLEANUP, HT_REFINEMENT, MIXED_CLEANUP, MIXED_REFINEMENT] {
+        for (component, bits, levels, guard_bits) in [
+            (0, 1, 0, 3),
+            (0, 8, 5, 3),
+            // HH has an exponent of 28, and 28 + 3 - 1 is thirty.
+            (0, 26, 1, 3),
+            (1, 26, 1, 2),
+            (0, 27, 0, 3),
+            (0, 27, 1, 2),
+            (1, 27, 1, 1),
+        ] {
+            let quantization = coded(coder, component, bits, levels);
+            assert_eq!(quantization.guard_bits, guard_bits, "{bits} {levels}");
+        }
+        let component = GeneralEncodeComponent::new(8, true, &[], 0).with_guard_bits(2);
+        let options = GeneralEncodeOptions::default().with_block_coder(coder);
+        assert_eq!(Quantization::new(0, &component, &options).guard_bits, 2);
+    }
 }
 
 /// Main header of three unlike components, written out by hand from Annex A.
@@ -1122,18 +1159,22 @@ fn component_coding_fields_follow_annex_a() {
     #[rustfmt::skip]
     let expected = [
         0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1,
-        0xff, 0x5c, 0, 7, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
+        // QCD: the seven exponents of component 1, which has the most levels,
+        // and so a QCC with four for component 0.
+        0xff, 0x5c, 0, 10, 0x40,
+        8 << 3, 9 << 3, 9 << 3, 10 << 3, 9 << 3, 9 << 3, 10 << 3,
+        0xff, 0x5d, 0, 8, 0, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
         // COC of component 1: 9 bytes and three precincts, which Scoc
         // announces; two levels, 8 by 16, all six styles, 5-3.
         0xff, 0x53, 0, 12, 1, 1, 2, 1, 2, 0x3f, 1, 0xff, 0x65, 0x87,
-        // Its QCC, with three exponents more.
-        0xff, 0x5d, 0, 11, 1, 0x40,
-        8 << 3, 9 << 3, 9 << 3, 10 << 3, 9 << 3, 9 << 3, 10 << 3,
         // Component 2: the coding of COD but 9-7, and its step.
         0xff, 0x53, 0, 9, 2, 0, 1, 4, 4, 0, 0,
         0xff, 0x5d, 0, 6, 2, 0x41, 0x49, 0x55,
-        // Component 4 alone differs in style, but not in quantisation.
+        // Component 3: the coding of COD, and the exponents of component 0.
+        0xff, 0x5d, 0, 8, 3, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
+        // Component 4 differs from those two in style.
         0xff, 0x53, 0, 9, 4, 0, 1, 4, 4, 1, 1,
+        0xff, 0x5d, 0, 8, 4, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
     ];
     assert_eq!(header(&components, &options, false), expected);
 
@@ -1148,6 +1189,21 @@ fn component_coding_fields_follow_annex_a() {
         0xff, 0x53, 0, 9, 1, 0, 1, 4, 4, 0, 0,
     ];
     assert_eq!(header(&components, &options, true), expected);
+
+    // The first derived step serves for QCD, though another component has
+    // more levels.
+    let components = [base, derived, base.with_coding(&deep)];
+    #[rustfmt::skip]
+    let expected = [
+        0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1,
+        0xff, 0x5c, 0, 5, 0x41, 0x49, 0x55,
+        0xff, 0x5d, 0, 8, 0, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
+        0xff, 0x53, 0, 9, 1, 0, 1, 4, 4, 0, 0,
+        0xff, 0x53, 0, 12, 2, 1, 2, 1, 2, 0x3f, 1, 0xff, 0x65, 0x87,
+        0xff, 0x5d, 0, 11, 2, 0x40,
+        8 << 3, 9 << 3, 9 << 3, 10 << 3, 9 << 3, 9 << 3, 10 << 3,
+    ];
+    assert_eq!(header(&components, &options, false), expected);
 
     // A coding of its own that is the options' changes nothing.
     let own = options.coding();
@@ -1212,10 +1268,11 @@ fn high_throughput_header_fields_follow_annex_a() {
 
     #[rustfmt::skip]
     let expected = [
-        // Pcap: the bit of Part 15. Ccap15: every code-block HT, P = 3.
-        0xff, 0x50, 0, 8, 0, 2, 0, 0, 0, 3,
+        // Pcap: the bit of Part 15. Ccap15: every code-block HT, P = 4.
+        0xff, 0x50, 0, 8, 0, 2, 0, 0, 0, 4,
         0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0x40, 1,
-        0xff, 0x5c, 0, 7, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
+        // Three guard bits.
+        0xff, 0x5c, 0, 7, 0x60, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
         // Component 1 alone differs: which passes there are is not declared.
         0xff, 0x53, 0, 9, 1, 0, 1, 4, 4, 0x48, 1,
     ];
@@ -1227,10 +1284,12 @@ fn high_throughput_header_fields_follow_annex_a() {
     #[rustfmt::skip]
     let expected = [
         // A tile-component is all HT or all classic.
-        0xff, 0x50, 0, 8, 0, 2, 0, 0, 0x80, 3,
+        0xff, 0x50, 0, 8, 0, 2, 0, 0, 0x80, 4,
         0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1,
         0xff, 0x5c, 0, 7, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
         0xff, 0x53, 0, 9, 1, 0, 1, 4, 4, 0x40, 1,
+        // The guard bits differ as the kinds do.
+        0xff, 0x5d, 0, 8, 1, 0x60, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
     ];
     let codestream = header(&[base.with_coding(&classic), base]);
     assert_eq!(codestream[4..8], [0, 44, 0x40, 0]);
@@ -1249,11 +1308,13 @@ fn high_throughput_header_fields_follow_annex_a() {
         .with_code_block_style(styles);
     #[rustfmt::skip]
     let expected = [
-        0xff, 0x50, 0, 8, 0, 2, 0, 0, 0xc0, 3,
+        0xff, 0x50, 0, 8, 0, 2, 0, 0, 0xc0, 4,
         0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1,
         0xff, 0x5c, 0, 7, 0x40, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
         0xff, 0x53, 0, 9, 1, 0, 1, 4, 4, 0xfa, 1,
+        0xff, 0x5d, 0, 8, 1, 0x60, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
         0xff, 0x53, 0, 9, 2, 0, 1, 4, 4, 0x40, 1,
+        0xff, 0x5d, 0, 8, 2, 0x60, 8 << 3, 9 << 3, 9 << 3, 10 << 3,
     ];
     let components = [base.with_coding(&classic), base.with_coding(&mixed), base];
     let codestream = header(&components);
@@ -1310,19 +1371,19 @@ fn high_throughput_capabilities_follow_what_is_written() {
     assert_eq!(reversible(25, 2, 1), 20);
     assert_eq!(reversible(27, 2, 1), 20);
 
-    // Two guard bits make the bit-planes one more than the exponent. The
+    // Three guard bits make the bit-planes two more than the exponent. The
     // 9-7 bound of a sub-band is less by its level and more by one.
-    assert_eq!(lossy(ScalarDerived(step(9, 0)), 0), 1 << 5 | 3);
-    assert_eq!(lossy(ScalarDerived(step(9, 0)), 1), 1 << 5 | 2);
-    // At five levels every bound is six: the exponent falls with the level.
+    assert_eq!(lossy(ScalarDerived(step(9, 0)), 0), 1 << 5 | 4);
+    assert_eq!(lossy(ScalarDerived(step(9, 0)), 1), 1 << 5 | 3);
+    // At five levels every bound is seven: the exponent falls with the level.
     assert_eq!(lossy(ScalarDerived(step(9, 0)), 5), 1 << 5);
     // LL and the coarser sub-bands are of level 2, the others of level 1.
     let mut steps = [step(9, 0); 7];
-    assert_eq!(lossy(ScalarExpounded(&steps), 2), 1 << 5 | 2);
+    assert_eq!(lossy(ScalarExpounded(&steps), 2), 1 << 5 | 3);
     steps[1].exponent = 13;
-    assert_eq!(lossy(ScalarExpounded(&steps), 2), 1 << 5 | 5);
-    steps[6].exponent = 13;
     assert_eq!(lossy(ScalarExpounded(&steps), 2), 1 << 5 | 6);
+    steps[6].exponent = 13;
+    assert_eq!(lossy(ScalarExpounded(&steps), 2), 1 << 5 | 7);
 
     // Classic components count for the first field alone.
     let base = grey(&samples, 4);
@@ -1333,14 +1394,14 @@ fn high_throughput_capabilities_follow_what_is_written() {
         deep.with_coding(&classic),
         coarse.with_coding(&classic),
     ];
-    assert_eq!(capability(&mixed, 5, &none), 1 << 15 | 3);
+    assert_eq!(capability(&mixed, 5, &none), 1 << 15 | 4);
 
     // Those of both kinds count for every field, as their blocks may be HT.
     let both = classic.with_block_coder(MIXED_CLEANUP);
     let mixed = [base, deep.with_coding(&both), coarse.with_coding(&classic)];
-    assert_eq!(capability(&mixed, 5, &none), 0b11 << 14 | 11);
+    assert_eq!(capability(&mixed, 5, &none), 0b11 << 14 | 12);
     let mixed = [base, coarse.with_coding(&both)];
-    assert_eq!(capability(&mixed, 5, &none), 0b11 << 14 | 1 << 5 | 3);
+    assert_eq!(capability(&mixed, 5, &none), 0b11 << 14 | 1 << 5 | 4);
 
     // Progression changes in the main header leave tile-part headers alone,
     // as do packet headers there.
@@ -1353,7 +1414,7 @@ fn high_throughput_capabilities_follow_what_is_written() {
         (none.with_tile_progressions(&tiles), true),
         (headers(GeneralEncodePacketHeaders::TilePartHeaders), true),
     ] {
-        let expected = u16::from(heterogeneous) << 11 | 3;
+        let expected = u16::from(heterogeneous) << 11 | 4;
         assert_eq!(capability(&[base], 1, &markers), expected, "{markers:?}");
     }
 }
@@ -1494,7 +1555,9 @@ fn components_of_both_kinds_keep_the_shorter_of_each_block() {
         grey(&shallow, width as usize),
         deep,
         deep.with_quantization(GeneralEncodeQuantization::ScalarDerived(step(14, 77))),
-    ];
+    ]
+    // The same for every coder, so that the missing bit-planes compare.
+    .map(|component| component.with_guard_bits(3));
     let image = GeneralEncodeImage::new(width, height, &components);
 
     // How many blocks were shorter as HT ones, alike, and shorter as classic.

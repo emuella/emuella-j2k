@@ -11,10 +11,9 @@ use crate::general_encode::layers::Targets;
 use crate::general_encode::{
     Execution, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent, GeneralEncodeControl,
     GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeOptions, GeneralEncodeQuantization,
-    GeneralEncodeTileParts, GeneralEncodeVolume, SORT_GRAIN, check_grid, encode_with_control,
-    encode_with_markers, requirements,
+    GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume, SORT_GRAIN, check_grid,
+    encode_with_control, encode_with_markers, requirements,
 };
-use crate::transform::IrreversibleQuantizationStep;
 
 const PROGRESSIONS: [ProgressionOrder; 5] = [
     ProgressionOrder::Lrcp,
@@ -47,10 +46,7 @@ fn with_turn(
 ) {
     const SIDE: usize = 60;
     let planes = [1, 2, 3].map(|seed| samples(SIDE, SIDE, seed));
-    let steps = GeneralEncodeQuantization::ScalarDerived(IrreversibleQuantizationStep {
-        exponent: 9,
-        mantissa: 300,
-    });
+    let steps = GeneralEncodeQuantization::ScalarDerived(GeneralEncodeStep::new(9, 300).unwrap());
     let components = planes.each_ref().map(|plane| {
         let component = GeneralEncodeComponent::new(8, false, plane, SIDE);
         if turn.is_multiple_of(2) {
@@ -466,10 +462,7 @@ fn planning_can_be_stopped() {
 fn pass_errors_foretell_the_error_of_the_image() {
     const SIDE: usize = 256;
     let planes = [1, 2, 3].map(|seed| samples(SIDE, SIDE, seed));
-    let step = IrreversibleQuantizationStep {
-        exponent: 12,
-        mantissa: 0,
-    };
+    let step = GeneralEncodeStep::new(12, 0).unwrap();
     for (reversible, transformed, levels) in [
         (true, false, 0),
         (true, false, 1),

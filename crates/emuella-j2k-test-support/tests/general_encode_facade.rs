@@ -8,11 +8,10 @@ use emuella_j2k::{
     ColorModel, ComponentLayout, DecodeMode, DecodeOptions, GeneralEncodeBlockCoder,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
     GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeTileParts,
-    GeneralEncodeVolume, ImageData, ImageInfo, ImageView, IrreversibleQuantizationStep, J2kError,
-    Plane, ProgressionOrder, SampleEndian, SampleFormat, decode, encode_general,
-    encode_general_into, encode_general_with, general_encode_components,
-    general_encode_requirements,
+    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeStep,
+    GeneralEncodeTileParts, GeneralEncodeVolume, ImageData, ImageInfo, ImageView, J2kError, Plane,
+    ProgressionOrder, SampleEndian, SampleFormat, decode, encode_general, encode_general_into,
+    encode_general_with, general_encode_components, general_encode_requirements,
 };
 
 /// Large enough for several threads at one component's transform and blocks.
@@ -67,7 +66,7 @@ fn decoded(codestream: &[u8]) -> Vec<Vec<u8>> {
 fn the_number_of_threads_does_not_change_the_codestream() {
     let planes = planes(WIDTH, HEIGHT);
     let reversible = components(&planes, WIDTH);
-    let step = IrreversibleQuantizationStep::new(14, 0).unwrap();
+    let step = GeneralEncodeStep::new(14, 0).unwrap();
     let quantised: Vec<_> = reversible
         .iter()
         .map(|component| {

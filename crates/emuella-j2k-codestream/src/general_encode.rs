@@ -113,18 +113,87 @@ const MAX_DECOMPOSITION_LEVELS: u8 = 32;
 /// typical, and both filters' worst-case gains stay below what two provide,
 /// at the edges of a tile as inside it.
 const PREFERRED_GUARD_BITS: u8 = 2;
+/// Those of a component that may have HT code-blocks. Part 1 allows zero to
+/// seven (Table A.28, PDF page 53). FFmpeg takes some HT blocks that use every
+/// bit-plane their sub-band declares for damaged ones, and the third guard bit
+/// leaves the topmost plane unused, for one more missing plane a block.
+const PREFERRED_HT_GUARD_BITS: u8 = 3;
 const MAX_GUARD_BITS: u8 = 7;
+
+/// The size of a quantisation step, as the exponent and mantissa that the
+/// codestream carries (Table A.30, PDF page 53).
+///
+/// For a component of `R` bits it stands for a step size of
+/// `2^(R + g - exponent) * (1 + mantissa / 2048)` (equations E-3 and E-4, PDF
+/// pages 129 and 130), where `g` is 0 in LL, 1 in HL and LH and 2 in HH. `R`
+/// is the component's own precision with or without the component transform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GeneralEncodeStep {
+    exponent: u8,
+    mantissa: u16,
+}
+
+impl GeneralEncodeStep {
+    /// A step of an exponent of 0 to 31 and a mantissa of 0 to 2047, the
+    /// values that their five and eleven bits hold.
+    pub const fn new(
+        exponent: u8,
+        mantissa: u16,
+    ) -> core::result::Result<Self, GeneralEncodeStepError> {
+        if exponent > 31 {
+            return Err(GeneralEncodeStepError::ExponentOutOfRange { exponent });
+        }
+        if mantissa > 0x7ff {
+            return Err(GeneralEncodeStepError::MantissaOutOfRange { mantissa });
+        }
+        Ok(Self { exponent, mantissa })
+    }
+
+    pub const fn exponent(self) -> u8 {
+        self.exponent
+    }
+
+    pub const fn mantissa(self) -> u16 {
+        self.mantissa
+    }
+
+    /// The step size in a sub-band of gain `log2_gain` (equation E-3).
+    fn size(self, bits_per_sample: u8, log2_gain: u8) -> Result<f64> {
+        let step = IrreversibleQuantizationStep::new(self.exponent, self.mantissa)?;
+        Ok(step.delta_f64(bits_per_sample, log2_gain)?)
+    }
+}
+
+/// Why a [`GeneralEncodeStep`] cannot be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GeneralEncodeStepError {
+    /// The exponent is more than 31.
+    ExponentOutOfRange { exponent: u8 },
+    /// The mantissa is more than 2047.
+    MantissaOutOfRange { mantissa: u16 },
+}
+
+impl fmt::Display for GeneralEncodeStepError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ExponentOutOfRange { exponent } => {
+                write!(f, "step exponent {exponent} is more than 31")
+            }
+            Self::MantissaOutOfRange { mantissa } => {
+                write!(f, "step mantissa {mantissa} is more than 2047")
+            }
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for GeneralEncodeStepError {}
 
 /// How a component's coefficients are quantised, which also chooses its
 /// wavelet transform: Part 1 pairs the reversible 5-3 transform with no
 /// quantisation and the irreversible 9-7 transform with scalar quantisation
 /// (Tables A.28 to A.30, PDF page 53).
-///
-/// A step is the exponent and mantissa that the codestream carries. For a
-/// component of `R` bits it stands for a step size of
-/// `2^(R + g - exponent) * (1 + mantissa / 2048)` (equations E-3 and E-4, PDF
-/// pages 129 and 130), where `g` is 0 in LL, 1 in HL and LH and 2 in HH. `R`
-/// is the component's own precision with or without the component transform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GeneralEncodeQuantization<'a> {
@@ -134,10 +203,10 @@ pub enum GeneralEncodeQuantization<'a> {
     /// from it: they keep the mantissa, and the exponent falls by one with
     /// each decomposition level finer than the coarsest (equation E-5, PDF
     /// page 130). It must not fall below zero.
-    ScalarDerived(IrreversibleQuantizationStep),
+    ScalarDerived(GeneralEncodeStep),
     /// The 9-7 transform with a step for each sub-band: LL, then HL, LH and
     /// HH of each decomposition level from the coarsest to the finest.
-    ScalarExpounded(&'a [IrreversibleQuantizationStep]),
+    ScalarExpounded(&'a [GeneralEncodeStep]),
 }
 
 impl GeneralEncodeQuantization<'_> {
@@ -342,12 +411,13 @@ pub struct GeneralEncodeComponent<'a> {
     /// quantisation setting of a component need agree with another's.
     pub quantization: GeneralEncodeQuantization<'a>,
     /// Guard bits, 0 to 7, or `None` for the encoder's choice: two, which
-    /// hold any input, or one or none where the sub-bands lack the room. A
+    /// hold any input, and three in a component that may have HT code-blocks,
+    /// for readers that need the room, or fewer where the sub-bands lack it. A
     /// sub-band has its exponent plus the guard bits less one magnitude
     /// bit-planes (equation E-2, PDF page 129), which must be 1 to
     /// [`MAX_MAGNITUDE_BITPLANES`]. Without quantisation the exponent is the
-    /// precision plus the sub-band's `g` above, plus one in components 1 and
-    /// 2 under the component transform.
+    /// precision plus the `g` of [`GeneralEncodeStep`], plus one in components
+    /// 1 and 2 under the component transform.
     pub guard_bits: Option<u8>,
     /// How to code this component, or `None` for the way of the options.
     /// Those must be ones that Part 1 allows even when no component follows
@@ -1611,8 +1681,8 @@ enum Steps<'a> {
     Reversible {
         precision: u8,
     },
-    Derived(IrreversibleQuantizationStep),
-    Expounded(&'a [IrreversibleQuantizationStep]),
+    Derived(GeneralEncodeStep),
+    Expounded(&'a [GeneralEncodeStep]),
 }
 
 impl<'a> Steps<'a> {
@@ -1634,46 +1704,33 @@ impl<'a> Steps<'a> {
         }
     }
 
-    /// Whether the steps are values of Table A.30 (PDF page 53) for each
-    /// sub-band of `levels` decompositions, or why not.
+    /// Whether there is a step for each sub-band of `levels` decompositions,
+    /// or why not.
     fn check(&self, levels: u8) -> core::result::Result<(), &'static str> {
-        let steps = match self {
-            Self::Reversible { .. } => &[],
-            Self::Derived(step) => {
-                if step.exponent < levels.saturating_sub(1) {
-                    return Err("the derived exponent falls below zero at the finest level");
-                }
-                core::slice::from_ref(step)
+        match self {
+            Self::Derived(step) if step.exponent < levels.saturating_sub(1) => {
+                Err("the derived exponent falls below zero at the finest level")
             }
-            Self::Expounded(steps) => {
-                if steps.len() != 1 + 3 * usize::from(levels) {
-                    return Err("expounded quantisation needs a step for every sub-band");
-                }
-                steps
+            Self::Expounded(steps) if steps.len() != 1 + 3 * usize::from(levels) => {
+                Err("expounded quantisation needs a step for every sub-band")
             }
-        };
-        if steps
-            .iter()
-            .any(|step| step.exponent > 31 || step.mantissa > 0x7ff)
-        {
-            return Err("a step has an exponent of 0 to 31 and a mantissa of 0 to 2047");
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// The exponent and mantissa of a sub-band. They must have passed
     /// [`check`](Self::check).
-    fn step(&self, resolution: u8, orientation: Orientation) -> IrreversibleQuantizationStep {
+    fn step(&self, resolution: u8, orientation: Orientation) -> GeneralEncodeStep {
         // Decomposition levels between the sub-band and the coarsest.
         let finer = resolution.saturating_sub(1);
         match self {
             // Equation E-10 (PDF page 131).
-            Self::Reversible { precision } => IrreversibleQuantizationStep {
+            Self::Reversible { precision } => GeneralEncodeStep {
                 exponent: precision + orientation.log2_gain(),
                 mantissa: 0,
             },
             // Equation E-5 (PDF page 130).
-            Self::Derived(step) => IrreversibleQuantizationStep {
+            Self::Derived(step) => GeneralEncodeStep {
                 exponent: step.exponent - finer,
                 mantissa: step.mantissa,
             },
@@ -1686,7 +1743,7 @@ impl<'a> Steps<'a> {
     }
 
     /// The steps of every sub-band, in codestream order (F.3.1, PDF page 133).
-    fn every(&self, levels: u8) -> impl Iterator<Item = IrreversibleQuantizationStep> {
+    fn every(&self, levels: u8) -> impl Iterator<Item = GeneralEncodeStep> {
         core::iter::once(self.step(0, Orientation::Ll)).chain((1..=levels).flat_map(|resolution| {
             [Orientation::Hl, Orientation::Lh, Orientation::Hh]
                 .map(|orientation| self.step(resolution, orientation))
@@ -1726,9 +1783,14 @@ impl<'a> Quantization<'a> {
         options: &GeneralEncodeOptions,
     ) -> Self {
         let steps = Steps::new(index, component, options);
-        let levels = component.coding(options).decomposition_levels;
+        let coding = component.coding(options);
+        let levels = coding.decomposition_levels;
         let allowed = steps.guard_bit_range(levels);
-        let preferred = PREFERRED_GUARD_BITS.min(*allowed.end());
+        let preferred = match coding.block_coder {
+            GeneralEncodeBlockCoder::Classic => PREFERRED_GUARD_BITS,
+            _ => PREFERRED_HT_GUARD_BITS,
+        }
+        .min(*allowed.end());
         Self {
             levels,
             guard_bits: component
@@ -2150,11 +2212,10 @@ impl Part<'_> {
     fn step_size(&self, resolution: u8, orientation: Orientation) -> Result<f64> {
         // R_I of equation E-4 (PDF page 129) is the SIZ precision, whatever
         // the component transform.
-        Ok(self
-            .quantization
+        self.quantization
             .steps
             .step(resolution, orientation)
-            .delta_f64(self.component.bits_per_sample, orientation.log2_gain())?)
+            .size(self.component.bits_per_sample, orientation.log2_gain())
     }
 
     /// The code-blocks in the order of [`CodedTile`].
@@ -3309,9 +3370,10 @@ fn put_u32(output: &mut Vec<u8>, value: u32) {
     output.extend(value.to_be_bytes());
 }
 
-/// Write SOC, SIZ (A.5.1), COD (A.6.1) and QCD (A.6.4) for component 0, COC
-/// (A.6.2) and QCC (A.6.5) for each component that differs from it, and any
-/// POC and COM. TLM and PPM follow once the tile-parts are written.
+/// Write SOC, SIZ (A.5.1), COD (A.6.1) for component 0 and QCD (A.6.4) for the
+/// first component with as many steps as that needs, COC (A.6.2) and QCC
+/// (A.6.5) for each component that differs from them, and any POC and COM. TLM
+/// and PPM follow once the tile-parts are written.
 fn write_main_header(
     output: &mut Store<'_, u8>,
     image: &GeneralEncodeImage<'_>,
@@ -3334,10 +3396,26 @@ fn write_main_header(
             )
         })
     };
-    let (_, default_coding, default_quantization) =
-        codings().next().ok_or(GeneralEncodeError::Internal {
+    // QCD has a step for each sub-band of the component with the most levels,
+    // even if each such component has a QCC (A.6.4, PDF page 52), or one
+    // derived step.
+    let most_levels = codings()
+        .map(|(_, _, quantization)| quantization.levels)
+        .max();
+    let default_quantization =
+        codings()
+            .map(|(_, _, quantization)| quantization)
+            .find(|quantization| {
+                matches!(quantization.steps, Steps::Derived(_))
+                    || Some(quantization.levels) == most_levels
+            });
+    let (Some((_, default_coding, _)), Some(default_quantization)) =
+        (codings().next(), default_quantization)
+    else {
+        return Err(GeneralEncodeError::Internal {
             message: "an image without components was admitted",
-        })?;
+        });
+    };
     // For every component at most 6 bytes and its quantisation in QCC, 7
     // bytes and its coding in COC and 3 bytes in SIZ, and under 128 bytes
     // besides, 38 of them the coding in COD.
@@ -3555,9 +3633,8 @@ fn put_quantization(output: &mut Vec<u8>, quantization: &Quantization<'_>) {
     let levels = quantization.levels;
     let guard_bits = quantization.guard_bits << 5;
     let steps = &quantization.steps;
-    let packed = |step: IrreversibleQuantizationStep| {
-        ((u16::from(step.exponent) << 11) | step.mantissa).to_be_bytes()
-    };
+    let packed =
+        |step: GeneralEncodeStep| ((u16::from(step.exponent) << 11) | step.mantissa).to_be_bytes();
     match steps {
         Steps::Reversible { .. } => {
             output.push(guard_bits);

@@ -4,10 +4,9 @@ use emuella_j2k_codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError,
     GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeQuantization,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeStep,
     GeneralEncodeTileParts, GeneralEncodeVolume, encode_with_control, requirements,
 };
-use emuella_j2k_codestream::transform::IrreversibleQuantizationStep;
 use emuella_j2k_codestream::{ProgressionOrder, decode_general_part1};
 use libfuzzer_sys::fuzz_target;
 
@@ -84,7 +83,7 @@ struct Described {
     bits: u8,
     signed: bool,
     separation: (u8, u8),
-    step: Option<IrreversibleQuantizationStep>,
+    step: Option<GeneralEncodeStep>,
     coding: Option<GeneralEncodeCoding>,
     big_endian: bool,
     samples: Vec<u8>,
@@ -180,7 +179,7 @@ fuzz_target!(|data: &[u8]| {
                 .flag()
                 .then(|| {
                     let mantissa = u16::from(choices.byte()) << 3;
-                    IrreversibleQuantizationStep::new(choices.below(32), mantissa).ok()
+                    GeneralEncodeStep::new(choices.below(32), mantissa).ok()
                 })
                 .flatten(),
             coding: choices.flag().then(|| choices.coding()),
@@ -197,7 +196,7 @@ fuzz_target!(|data: &[u8]| {
             (component.bits, component.separation) = (bits, separation);
             if component.step.is_none() != reversible {
                 component.step = (!reversible)
-                    .then(|| IrreversibleQuantizationStep::new(bits.min(31), 0).ok())
+                    .then(|| GeneralEncodeStep::new(bits.min(31), 0).ok())
                     .flatten();
             }
         }

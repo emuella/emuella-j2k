@@ -6,10 +6,9 @@ use crate::ProgressionOrder;
 use crate::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeHtPasses, GeneralEncodeImage,
     GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeTileParts, encode_into, encode_with_control,
-    encode_with_markers, requirements,
+    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, encode_into,
+    encode_with_control, encode_with_markers, requirements,
 };
-use crate::transform::IrreversibleQuantizationStep;
 
 const SIDE: usize = 40;
 
@@ -78,10 +77,7 @@ fn cases() -> Vec<(GeneralEncodeOptions, GeneralEncodeMarkers<'static>)> {
 
 fn with_images(mut each: impl FnMut(&GeneralEncodeImage<'_>)) {
     let samples = samples();
-    let step = IrreversibleQuantizationStep {
-        exponent: 8,
-        mantissa: 3,
-    };
+    let step = GeneralEncodeStep::new(8, 3).unwrap();
     for quantization in [
         GeneralEncodeQuantization::Reversible,
         GeneralEncodeQuantization::ScalarDerived(step),

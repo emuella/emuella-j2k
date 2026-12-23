@@ -9,14 +9,13 @@ use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
     GeneralEncodeCodeBlockStyle, GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeLayers,
     GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeTileParts, GeneralEncodeVolume, encode,
-    encode_with_markers,
+    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
+    encode, encode_with_markers,
 };
 use emuella_j2k_codestream::tier1::{
     CodeBlockDimensions, CodeBlockDistortionScratch, CodeBlockEncodeSpec, Subband,
     code_block_pass_squared_errors,
 };
-use emuella_j2k_codestream::transform::IrreversibleQuantizationStep;
 use emuella_j2k_core::{
     ComponentLayout, DecodeMode, DecodeOptions, ImageData, PartialDecodeOptions, ResolutionLevel,
     decode, decode_partial,
@@ -209,7 +208,7 @@ fn every_prefix_decodes_in_every_style_and_progression() {
             samples(width, height, 300, (across + 2 * down) as u32),
         )
     });
-    let step = IrreversibleQuantizationStep::new(11, 300).unwrap();
+    let step = GeneralEncodeStep::new(11, 300).unwrap();
     let components: Vec<_> = planes
         .iter()
         .zip(separations)
@@ -276,7 +275,7 @@ fn every_prefix_decodes_in_every_style_and_progression() {
 fn prefixes_decode_under_component_transforms_and_reductions() {
     const SIDE: usize = 90;
     let planes = [1, 2, 3].map(|seed| samples(SIDE, SIDE, 3000, seed));
-    let step = IrreversibleQuantizationStep::new(13, 0).unwrap();
+    let step = GeneralEncodeStep::new(13, 0).unwrap();
     for quantization in [
         GeneralEncodeQuantization::Reversible,
         GeneralEncodeQuantization::ScalarDerived(step),
@@ -396,7 +395,7 @@ fn the_most_layers_decode() {
 fn layers_of_a_target_size_lower_the_error() {
     const SIDE: usize = 64;
     let planes = [1, 2, 3].map(|seed| samples(SIDE, SIDE, 1500, seed));
-    let step = IrreversibleQuantizationStep::new(13, 0).unwrap();
+    let step = GeneralEncodeStep::new(13, 0).unwrap();
     let headers = [
         GeneralEncodePacketHeaders::BitStream,
         GeneralEncodePacketHeaders::MainHeader,
