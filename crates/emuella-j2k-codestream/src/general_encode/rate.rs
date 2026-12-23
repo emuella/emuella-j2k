@@ -982,10 +982,16 @@ impl<'s, 'e> Search<'s, 'e> {
             true => self.end_blocks(most)?,
             false => (Choice::NONE, 0),
         };
+        // Where the classic ones end before the regions of interest do, HT ones
+        // have nothing beyond them in any layer either.
+        let least = match end.slope {
+            REGION.. if self.has_regions && self.has_classic => REGION,
+            _ => 0,
+        };
         for layer in 0..last {
             let most = self.sizes.most[usize::from(layer)];
             let none = (Choice::NONE, most);
-            let size = self.fill_layer(layer, most.saturating_sub(left), none, 0, false)?;
+            let size = self.fill_layer(layer, most.saturating_sub(left), none, least, false)?;
             if size > most {
                 return Ok(Fit::EarlyExceeds(size - most));
             }
@@ -1002,12 +1008,6 @@ impl<'s, 'e> Search<'s, 'e> {
         let size = self.measure(last, !self.has_sets)?;
         let mut size = self.sizes.size(last, &size);
         if size <= most && self.has_sets {
-            // Where the classic ones end before their region of interest does,
-            // HT ones have nothing beyond theirs either.
-            let least = match end.slope {
-                REGION.. if self.has_regions && self.has_classic => REGION,
-                _ => 0,
-            };
             size = self.fill_layer(last, most, (end, size), least, true)?;
         }
         Ok(match size.saturating_sub(most) {

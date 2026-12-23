@@ -6,10 +6,11 @@
 
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
-    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent,
-    GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodeQuantization, GeneralEncodeRegion,
-    GeneralEncodeStep, GeneralEncodeTileParts, encode, encode_with_control, encode_with_markers,
+    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage,
+    GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodeQuantization,
+    GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts, encode, encode_with_control,
+    encode_with_markers,
 };
 use emuella_j2k_core::{ComponentLayout, DecodeMode, DecodeOptions, ImageData, decode};
 
@@ -368,6 +369,57 @@ fn bytes_that_do_not_end_a_region_stay_unused() {
         }
     }
     assert!(cut > 10 && complete > 10, "{cut} {complete}");
+}
+
+/// Nor do they in an earlier layer, whose target may be so near the last one
+/// that it has room for more than the region passes before those ends.
+#[test]
+fn layers_of_near_sizes_keep_the_region_first() {
+    let mut noise = Noise(0x1b87_3593);
+    let step = GeneralEncodeStep::new(12, 0).unwrap();
+    let mut cut = 0;
+    for turn in 0..240 {
+        let size = 12 + noise.below(20);
+        let mut image_planes = [
+            Plane::new(&mut noise, (0, size), 12, 1, 1 << 11),
+            Plane::new(&mut noise, (0, size), 12, 1, 1 << 11),
+        ];
+        let radius = size + noise.below(size);
+        let mask = (0..size * size).map(|at| u8::from(at % size + at / size < radius));
+        image_planes[0].mask = Some(mask.collect());
+        // Either component is the one of HT code-blocks.
+        let coding = GeneralEncodeCoding::default()
+            .with_decomposition_levels(4)
+            .with_code_block_exponents(2, 2)
+            .with_block_coder(CODERS[1 + turn % 2]);
+        let mut components = image_planes.each_ref().map(|plane| {
+            let quantization = GeneralEncodeQuantization::ScalarDerived(step);
+            plane.component().with_quantization(quantization)
+        });
+        let own = usize::from(turn % 8 < 6);
+        components[own] = components[own].with_coding(&coding);
+        let image = GeneralEncodeImage::new(size, size, &components);
+        let options = GeneralEncodeOptions::default().with_decomposition_levels(4);
+        let whole = encode(&image, &options).unwrap();
+        let last = 200 + whole.len() as u64 * u64::from(20 + noise.below(50)) / 100;
+        let gap = u64::from(noise.below(3) * 8);
+        let targets = [last - 2 * gap, last - gap, last];
+        let markers = GeneralEncodeMarkers::default()
+            .with_quality_layers(GeneralEncodeLayers::Bytes(&targets));
+        let codestream = encode_with_markers(&image, &options, &markers).unwrap();
+        let whole = planes(&whole, None);
+        for layers in 1..=3 {
+            let decoded = planes(&codestream, Some(layers));
+            if image_planes[0].of_region(&decoded[0]) != image_planes[0].of_region(&whole[0]) {
+                cut += 1;
+                assert!(
+                    image_planes[1].is_blank(&decoded[1]),
+                    "{turn} {targets:?}: layer {layers}"
+                );
+            }
+        }
+    }
+    assert!(cut > 100, "{cut}");
 }
 
 /// The most bit-planes that a region leaves room for: 13-bit samples of the
