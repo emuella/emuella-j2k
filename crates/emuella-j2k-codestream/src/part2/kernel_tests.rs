@@ -78,7 +78,9 @@ pub(crate) fn odd_irreversible() -> SyntheticKernel {
     }
 }
 
-/// The filters of ISO/IEC 15444-1.
+/// The filters of ISO/IEC 15444-1, from its Equation F-9 with the subtracted
+/// `floor(x / 2)` written as the added `floor((1 - x) / 2)`, Equation F-10 and
+/// the lifting parameters of its Table F.4.
 fn part1(reversible: bool) -> SyntheticKernel {
     let (scale, steps) = if reversible {
         let steps = vec![divided(&[-1.0], 1.0, 1), divided(&[1.0], 2.0, 2)];
