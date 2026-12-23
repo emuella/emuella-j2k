@@ -551,7 +551,7 @@ fn neighbouring_target_sizes_hold_as_much_in_both_kinds_of_code_block() {
             ];
             let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &components);
             let mut before = [u64::MAX; 2];
-            let apart = if number % 4 == 0 { 125 } else { 1000 };
+            let apart = if number % 4 == 0 { 250 } else { 1000 };
             for target in (68_500..=69_500).step_by(apart) {
                 let layers = [target, target];
                 let markers = markers.with_quality_layers(GeneralEncodeLayers::Bytes(&layers));

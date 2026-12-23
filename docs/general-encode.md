@@ -1335,12 +1335,14 @@ layer only and was not asked.
 | Any with HT, several sets declared | 1769 | 131 | 0 |
 
 **No codestream was found wrong** in the first four rows. The refusals and the
-samples that differ, 21 images in all, have the causes above, or for OpenJPEG
-cleanup and refinement passes in different layers. FFmpeg also refused 82 images
-in which components of both kinds stand beside others of one kind, which Part 15
-Table A.2 (page 36) does not rule out. The last row is no evidence for several
-sets: CAP says that there may be several, and where OpenJPEG read an image we
-did not look at whether there were.
+samples that differ, 6 images of OpenJPEG and 16 of FFmpeg, have the causes
+above, or for OpenJPEG cleanup and refinement passes in different layers. Its
+program also gave one image with subsampled components another size, so that it
+could not be compared. FFmpeg also refused 82 images in which components of both
+kinds stand beside others of one kind, which Part 15 Table A.2 (page 36) does
+not rule out. The last row is no evidence for several sets: CAP says that there
+may be several, and where OpenJPEG read an image we did not look at whether
+there were.
 
 Of these images, 3232 have components that a greyscale or sRGB file can hold.
 They were wrapped as 1488 JP2 files and 1744 JPH files, of which 1267 and 1514
