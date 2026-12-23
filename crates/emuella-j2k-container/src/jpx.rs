@@ -1619,11 +1619,12 @@ pub fn admit_samples(file: &JpxFile<'_>) -> Result<()> {
 ///
 /// # Errors
 /// [`ContainerError::Unsupported`] for a file that breaks a rule in a way that
-/// leaves a picture in doubt ([`JpxDeparture::doubt`]), for a codestream with a fragment in another file, and for one
-/// that is not of JPEG 2000. [`ContainerError::InvalidBox`] when there is no
-/// such codestream, or when it is not one of the size and the number of
-/// components that its Image Header box states. The number is not compared for a
-/// codestream of Part 2, whose transformations can change it.
+/// leaves a picture in doubt ([`JpxDeparture::doubt`]), for a codestream with a
+/// fragment in another file, and for one that is not of JPEG 2000.
+/// [`ContainerError::InvalidBox`] when there is no such codestream, or when it is
+/// not one of the size and the number of components that its Image Header box
+/// states. The number is not compared for a codestream of Part 2, whose
+/// transformations can change it.
 /// [`JpxError::LimitExceeded`] when more bytes would have to be joined than the
 /// limits of the reading admit.
 pub fn read_codestream<'a>(file: &JpxFile<'a>, index: usize) -> Result<Cow<'a, [u8]>> {

@@ -9,17 +9,20 @@
 //! | Application task | Entry points | Principal contracts |
 //! |---|---|---|
 //! | Inspect structure without reconstructing samples | [`inspect`] | [`InspectOptions`], [`Metadata`], [`SupportStatus`] |
+//! | Learn the layers, decomposition levels and code-blocks of a codestream, and the colour of a file | [`inspect_coding`], [`inspect_file_color`] | [`CodingInfo`], [`ComponentCodingInfo`], [`FileColorInfo`] |
 //! | Decode an owned full image | [`decode`] | [`DecodeOptions`], [`DecodeMode`], [`Image`], [`ImageData`] |
 //! | Discover and fill caller-owned storage | [`decode_shape`], [`decode_component_info`], [`decode_into`] | [`DecodeShape`], [`ComponentInfo`], [`ImageInfo`], [`ImageViewMut`], [`PlaneMut`] |
 //! | Select native components, a region or reduction | [`decode_partial`], [`decode_partial_info`], [`decode_partial_component_info`], [`decode_partial_into`] | [`PartialDecodeOptions`], [`ComponentInfo`] |
-//! | Request bounded rendered partial output | [`decode_rendered_partial`], [`decode_rendered_partial_info`], [`decode_rendered_partial_into`] | [`PartialDecodeOptions`] and the sYCC profile |
+//! | Render a region, tile, reduction or the first quality layers | [`decode_rendered_partial`], [`decode_rendered_partial_info`], [`decode_rendered_partial_into`] | [`PartialDecodeOptions`], [`IccRenderingIntent`] |
+//! | Decode a JP2 or JPH file from a positioned source, without reading it whole | [`SourceFileDecoder`] | [`SourceFileLimits`], [`CodestreamSource`] |
+//! | Stop a decode that is running | [`decode_with_stop`], [`decode_partial_with_stop`], [`decode_rendered_partial_with_stop`], [`SourceDecoder::decode_with_stop`] | [`J2kError::Cancelled`] |
 //! | Render or convert through an ICC profile that Part 1 does not admit | [`DecodeOptions::any_icc_profile`], [`apply_icc_profile`], [`apply_icc_profile_with_black_point_compensation`] | [`IccRenderingIntent`], [`DecodeOptions::icc_black_point_compensation`], [`Image`] |
 //! | Encode Part 1 lossless or target-rate output | [`encode`], [`encode_into`] | [`ImageView`], [`EncodeOptions`], [`EncodeQuality`] |
 //! | Encode lossless HTJ2K raw/JPH | [`encode_htj2k`], [`encode_htj2k_jph`] | [`Htj2kEncodeOptions`] |
 //! | Encode target-rate HTJ2K raw/JPH | [`encode_htj2k_lossy`], [`encode_htj2k_lossy_jph`] | [`Htj2kLossyEncodeOptions`] |
 //! | Choose the structure of a raw Part 1 or HTJ2K codestream | [`encode_general`], [`encode_general_with`], [`encode_general_into`], [`general_encode_components`], [`general_encode_requirements`] | [`GeneralEncodeImage`], [`GeneralEncodeOptions`], [`GeneralEncodeMarkers`], [`GeneralEncodeControl`] |
 //! | Write a JP2 or JPH file, with its colour, channels, palette, resolution and metadata, round a codestream or an image | [`wrap_codestream`], [`wrap_codestream_into`], [`encode_general_file`], [`encode_general_file_into`] | [`FileWriteOptions`], [`FileFormat`], [`FileColor`], [`FilePalette`], [`FileChannelDefinition`], [`ResolutionInfo`], [`FileMetadata`], [`FileImageHeader`] |
-//! | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file | [`read_file_metadata`] | [`FileMetadataBox`], [`FileMetadata`], [`FileMetadataLimits`] |
+//! | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file | [`read_file_metadata`], [`read_source_file_metadata`] | [`FileMetadataBox`], [`FileMetadata`], [`FileMetadataLimits`] |
 //! | Describe a JPX file, and take any of its codestreams to decode | [`read_jpx`], [`read_jpx_codestream`] | [`JpxFile`], [`JpxLimits`], [`JpxRule`] |
 //! | Render one compositing layer of a JPX file | [`decode_jpx_layer`] | [`JpxFile`], [`DecodeOptions`], [`Image`], [`ColorModel`] |
 //! | Compose and animate the layers of a JPX file, one picture at a time | [`compose_jpx`] | [`JpxFrames`], [`JpxFrame`], [`JpxFrameLimits`], [`JpxComposition`] |
@@ -96,10 +99,11 @@ pub use emuella_j2k_core::{
 
 // Inspection.
 pub use emuella_j2k_core::{
-    CodestreamInfo, CodestreamKind, ContainerInfo, EntropyCoder, GridResolution, InputFormat,
-    InspectOptions, Metadata, MetadataKind, MetadataRecord, Part2Extension, Part2Info,
-    Part2MarkerSegment, ProgressionOrder, ResolutionInfo, SupportStatus, TileGrid,
-    WaveletTransform, inspect,
+    CodestreamInfo, CodestreamKind, CodingInfo, ComponentCodingInfo, ContainerInfo, EntropyCoder,
+    FileColorInfo, GridResolution, InputFormat, InspectOptions, Metadata, MetadataKind,
+    MetadataRecord, Part2Extension, Part2Info, Part2MarkerSegment, ProgressionOrder,
+    ResolutionInfo, SupportStatus, TileGrid, WaveletTransform, inspect, inspect_coding,
+    inspect_file_color,
 };
 
 // Full, caller-output and partial decode.
@@ -107,8 +111,9 @@ pub use emuella_j2k_core::{
     ComponentDomain, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions, DecodeShape,
     Image, ImageData, PartialDecodeOptions, Region, ResolutionLevel, TileSelection, decode,
     decode_component_info, decode_into, decode_partial, decode_partial_component_info,
-    decode_partial_info, decode_partial_into, decode_rendered_partial,
-    decode_rendered_partial_info, decode_rendered_partial_into, decode_shape,
+    decode_partial_info, decode_partial_into, decode_partial_with_stop, decode_rendered_partial,
+    decode_rendered_partial_info, decode_rendered_partial_into, decode_rendered_partial_with_stop,
+    decode_shape, decode_with_stop,
 };
 
 // ICC profiles.
@@ -139,8 +144,9 @@ pub use emuella_j2k_core::{
 pub use emuella_j2k_core::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
     FileFormat, FileImageHeader, FileMetadata, FileMetadataBox, FileMetadataLimits,
-    FileMetadataPlace, FilePalette, FileWriteOptions, encode_general_file,
-    encode_general_file_into, read_file_metadata, wrap_codestream, wrap_codestream_into,
+    FileMetadataPlace, FilePalette, FileWriteOptions, SourceFileMetadata, encode_general_file,
+    encode_general_file_into, read_file_metadata, read_source_file_metadata, wrap_codestream,
+    wrap_codestream_into,
 };
 
 // JPX files.
@@ -185,9 +191,9 @@ pub use emuella_j2k_core::{
 pub use emuella_j2k_core::{
     CodestreamSource, Part1ComponentDecodeRequest, Part1DecodeWork, Part1ExecutionOptions,
     Part1SourceIndex, Part1SourceIndexLimits, Part1SourceInspection, PreparedPart1Decode,
-    SliceSource, SourceDecoder, SourceError, SourceErrorKind, SourceMetrics, TileRegionRequest,
-    execute_prepared_part1_decode, inspect_part1_source, prepare_part1_decode,
-    prepare_part1_decode_from_source,
+    SliceSource, SourceDecoder, SourceError, SourceErrorKind, SourceFileDecoder, SourceFileLimits,
+    SourceMetrics, TileRegionRequest, execute_prepared_part1_decode, inspect_part1_source,
+    prepare_part1_decode, prepare_part1_decode_from_source,
 };
 
 /// Compile-time boundary checks for the facade's compatibility surface.

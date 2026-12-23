@@ -1,5 +1,7 @@
 mod encode;
 mod general;
+mod metadata;
+mod source;
 
 use bytemuck::cast_slice;
 #[cfg(target_endian = "little")]
@@ -503,6 +505,8 @@ fn emuella_j2k(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Htj2kCodec>()?;
     module.add_function(wrap_pyfunction!(version, module)?)?;
     general::register(module)?;
+    metadata::register(module)?;
+    source::register(module)?;
     encode::register(module)?;
     Ok(())
 }

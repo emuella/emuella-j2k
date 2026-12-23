@@ -520,7 +520,7 @@ fn metadata_where_it_cannot_be_is_refused() {
     let stream = grey((1, 1), &[1]);
     // The profile of a printing process (M.11.15.1, page 216), and checksums of
     // all bytes before the box (M.11.17, pages 220 and 221).
-    let mut profile = icc_profile();
+    let mut profile = part2::icc_profile();
     profile[12..16].copy_from_slice(b"prtr");
     let reproductions = boxed(b"gtso", &profile);
     const MD5: [u8; 18] = [0; 18];

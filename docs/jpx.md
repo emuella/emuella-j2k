@@ -363,8 +363,10 @@ the bytes of each codestream. These are checked too:
   `xml ` box of the same length there, and add a `chck` box with a range of 0 and 0
   as the last metadata of the top level. The Reader Requirements box, which says
   that there is a signature, then has its final length, and the boxes beside the
-  signature are where they will be without the added one. No digest is computed or
-  compared, here or in reading.
+  signature are where they will be without the added one. The codestreams are not:
+  in that first file they come later by the length of the added box, so allow for
+  it in a range that covers one. No digest is computed or compared, here or in
+  reading.
 
 An error names the field of `JpxContents`, or the rule. `cref` and `dtbl` boxes
 are never written, nor pieces in other files, codestreams of another compression

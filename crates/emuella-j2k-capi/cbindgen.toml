@@ -11,11 +11,16 @@ header = """
  * must be the exact live value returned by this library and must be destroyed
  * exactly once after all calls using it have quiesced; destroy accepts null.
  *
- * A decoder borrows the source context until decoder destruction. The source
- * bytes, length and context identity must remain unchanged, and read_at must be
- * safe for concurrent invocation, fill the requested range completely, retain
- * no destination pointer, avoid related-handle re-entry and return without
- * unwinding.
+ * A decoder borrows the source context until decoder destruction. Only
+ * emuella_j2k_container_decoder_create and emuella_j2k_file_metadata_read need
+ * it no longer than their one call. The source bytes, length and context
+ * identity must remain unchanged, and read_at must be safe for concurrent
+ * invocation, fill the requested range completely, retain no destination
+ * pointer, use no related handle but to request cancellation, and return
+ * without unwinding.
+ *
+ * Any thread may request or reset cancellation at any time until the
+ * cancellation handle is destroyed, which must follow every call that has it.
  *
  * Encoding borrows every input for its one synchronous call and retains none.
  * All of them, the samples included, must stay initialised and unwritten until

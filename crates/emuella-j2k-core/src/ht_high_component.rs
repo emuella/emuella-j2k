@@ -15,11 +15,15 @@ pub(super) fn admits(input: &[u8], options: &DecodeOptions) -> Result<bool> {
 
 /// Component zero before the inverse RCT, from the domain adapter, for a
 /// request that the high-component admission admits.
-pub(super) fn decode(input: &[u8], options: &DecodeOptions) -> Result<Option<Image>> {
+pub(super) fn decode(
+    input: &[u8],
+    options: &DecodeOptions,
+    stop: Option<&AtomicBool>,
+) -> Result<Option<Image>> {
     if !admits(input, options)? {
         return Ok(None);
     }
-    decode_component_zero_through_domain_adapter(input, options).map(Some)
+    decode_component_zero_through_domain_adapter(input, options, stop).map(Some)
 }
 
 pub(super) fn shape(
