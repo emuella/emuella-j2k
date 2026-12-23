@@ -340,6 +340,49 @@ fn both_kinds_of_transform_combine() {
     );
 }
 
+/// Sums beyond 64 bits, which only components can reach: the first step makes
+/// their samples large. Low (0, 0) and high (100, -156) over 0 to 3 give
+///
+/// - x₀ = 0 − 2²⁸(2 × 100 + 2 × 156) = −2³⁷ and
+///   x₂ = 0 − 2²⁸(100 − 156 − 2 × 100) = 2³⁶;
+/// - x₁ = 100 − ⌊2²⁸(x₀ + x₂ − 2x₂)/2ᴱ⌋ = 100 + 3 × 2⁶⁴⁻ᴱ and
+///   x₃ = −156 − ⌊2²⁸(2x₂ − 2x₀)/2ᴱ⌋ = −156 − 6 × 2⁶⁴⁻ᴱ, each quotient
+///   rounded down.
+#[test]
+fn a_reversible_step_divides_sums_beyond_64_bits() {
+    let coded = constants(&[0, 0, 100, -156]);
+    let all = [0, 1, 2, 3];
+    let mut kernel = wide_reversible();
+    let coefficients = vec![2_f64.powi(28), -(2_f64.powi(28))];
+    for step in &mut kernel.steps {
+        step.coefficients.clone_from(&coefficients);
+        (step.offset, step.exponent) = (0.0, 0);
+    }
+    for (exponent, odd) in [
+        (63, [106, -168]),
+        (64, [103, -162]),
+        (65, [102, -159]),
+        (66, [101, -157]),
+        (67, [101, -156]),
+        (127, [101, -156]),
+        (255, [101, -156]),
+    ] {
+        kernel.steps[0].exponent = exponent;
+        let mut segments = main(
+            &[(9, true); 4],
+            &[
+                (MCC, mcc(1, &[Collection::wavelet(&all, 2, 1, 0)])),
+                (MCO, mco(&[1])),
+            ],
+        );
+        segments.push(kernel.segment(SyntheticNumbers::F64));
+        let mut bytes = with_selected_component_transforms(&coded, 4, &segments, &[]);
+        bytes[7] |= 0x80;
+        // The outputs of the first step exceed the 9 bits of a component.
+        assert_constants(&bytes, &[-256, odd[0], 255, odd[1]]);
+    }
+}
+
 /// The kernels of J.3.2 that ATK defines, from the main header and from a
 /// tile that gives the index another meaning.
 #[test]

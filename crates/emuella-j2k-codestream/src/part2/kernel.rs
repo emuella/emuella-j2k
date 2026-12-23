@@ -73,7 +73,8 @@ pub(crate) struct Lift {
 
 /// Subtract from each sample of one parity the rounded quotient of a sum:
 /// `residue`, and for each coefficient its product with the sum of the
-/// samples at its distance ([`distance`]), over two to the power `shift`.
+/// samples at its distance ([`distance`]), over two to the power `shift`. The
+/// shift suits sums of 128 bits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RoundedStep {
     pub(crate) odd: bool,
@@ -120,13 +121,20 @@ impl Kernel {
         let coefficients = numbers(&kernel.coefficients);
         let residues = numbers(&kernel.residues);
         let scale = kernel.scale.as_ref().map(numbers).unwrap_or_default();
-        if coefficients
+        let mut infinite = coefficients
             .iter()
             .chain(&residues)
             .chain(&scale)
-            .any(|number| !number.value.is_finite())
-        {
-            return Err(malformed("a number of a wavelet kernel is not finite"));
+            .filter(|number| !number.value.is_finite())
+            .peekable();
+        if infinite.peek().is_some() {
+            return Err(if infinite.any(|number| number.exact) {
+                malformed("a number of a wavelet kernel is not finite")
+            } else {
+                refused(
+                    "a wavelet kernel with a number beyond the range of 64-bit floating point is not implemented",
+                )
+            });
         }
         let mut split = Vec::with_capacity(kernel.steps.len());
         let mut rest = coefficients.as_slice();
@@ -236,6 +244,8 @@ impl Kernel {
         let mut line = Line::new(samples, low_samples, first, work)?;
         for step in steps {
             let (targets, sources, frame) = line.lifted(step.odd);
+            // A larger shift leaves the same of a sum of 64 bits.
+            let shift = step.shift.min(63);
             for (start, targets) in (0..).step_by(BLOCK).zip(targets.chunks_mut(BLOCK)) {
                 let mut sums = [step.residue; BLOCK];
                 let sums = &mut sums[..targets.len()];
@@ -245,7 +255,7 @@ impl Kernel {
                     });
                 }
                 for (target, sum) in targets.iter_mut().zip(sums) {
-                    *target = i32::try_from(i64::from(*target) - (*sum >> step.shift))
+                    *target = i32::try_from(i64::from(*target) - (*sum >> shift))
                         .map_err(|_| TransformError::ArithmeticOverflow)?;
                 }
             }
@@ -485,9 +495,10 @@ fn quadruple(bytes: [u8; 16]) -> Number {
             // Below 2^113, so this rounds and never overflows.
             let rounded = significand as f64;
             let scale = power_of_two(exponent - 16383);
+            let value = rounded * power_of_two(-(FRACTION_BITS as i32)) * scale;
             (
-                rounded * power_of_two(-(FRACTION_BITS as i32)) * scale,
-                rounded as u128 == significand && scale != 0.0,
+                value,
+                rounded as u128 == significand && scale != 0.0 && value.is_finite(),
             )
         }
     };
@@ -555,8 +566,8 @@ fn rounded(
         odd,
         coefficients: converted,
         residue,
-        // Each sum is below 2^63, so that a larger shift gives the same.
-        shift: (u32::from(exponent) + lowest.unsigned_abs()).min(63),
+        // A larger shift leaves the same of a sum of 128 bits.
+        shift: (u32::from(exponent) + lowest.unsigned_abs()).min(127),
     })
 }
 

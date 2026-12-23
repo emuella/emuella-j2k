@@ -350,8 +350,9 @@ fn quadruple_numbers_are_rounded() {
     assert_eq!(number(0x3fff_0000_0000_0000, 1), (1.0, false));
     assert_eq!(number(0x3c00_0000_0000_0000, 0), (0.0, false));
     assert_eq!(number(0, 1), (0.0, false));
-    assert_eq!(number(0x7ffe_0000_0000_0000, 0).0, f64::INFINITY);
-    assert_eq!(number(0x7fff_0000_0000_0000, 0).0, f64::INFINITY);
+    // Too large for 64 bits, and infinite in 128 bits.
+    assert_eq!(number(0x7ffe_0000_0000_0000, 0), (f64::INFINITY, false));
+    assert_eq!(number(0x7fff_0000_0000_0000, 0), (f64::INFINITY, true));
     assert!(number(0x7fff_0000_0000_0000, 1).0.is_nan());
 }
 
@@ -403,6 +404,19 @@ fn ill_formed_kernels_are_rejected() {
         kernel.steps[1] = lift(&[value]);
         assert_eq!(failure(&kernel, F64), (true, finite));
     }
+
+    // A finite number of 128 bits that 64 bits cannot hold: 2^1024.
+    let mut kernel = wide_irreversible();
+    kernel.index = 2;
+    kernel.scale = Some(1.0);
+    let (_, mut segment) = kernel.segment(F128);
+    let one = 0x3fff_u16.to_be_bytes();
+    let at = segment.windows(2).position(|pair| pair == one).unwrap();
+    segment[at..at + 2].copy_from_slice(&(0x3fff_u16 + 1024).to_be_bytes());
+    assert_eq!(
+        refused(&headers(0x8080, &[segment]).bytes()).1,
+        "a wavelet kernel with a number beyond the range of 64-bit floating point is not implemented"
+    );
 
     // No lifting steps leave the coefficients as they are, which K cannot
     // scale.
