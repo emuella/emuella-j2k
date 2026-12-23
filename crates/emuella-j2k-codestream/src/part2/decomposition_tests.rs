@@ -11,8 +11,8 @@ use super::super::point_transform::tests::{
 use super::*;
 use crate::general_part1_fixture::SyntheticBand::{self as Tree, Across, Coded, Down, Joint};
 use crate::general_part1_fixture::{
-    SyntheticComponent, SyntheticPacketHeaders, SyntheticQuantisation, SyntheticRoi, SyntheticSpec,
-    SyntheticTileOverride, encode, reduced_reference, synthetic_component,
+    SyntheticComponent, SyntheticPacketHeaders, SyntheticPoc, SyntheticQuantisation, SyntheticRoi,
+    SyntheticSpec, SyntheticTileOverride, encode, reduced_reference, synthetic_component,
 };
 use crate::part2_fixture::{self as fixture, Headers, cod, join, with_dc_offsets};
 use crate::part2_fixture::{COD, Offsets, dco, nlt, with_point_transforms};
@@ -567,6 +567,52 @@ fn coding_styles_apply_in_the_order_of_part_1() {
         tile.qcd = true;
         spec.tile_overrides.push(tile);
         assert_decodes(&spec, &components, "precedence");
+    }
+}
+
+/// Packed headers may come before the progression changes of later tile-parts
+/// that have no data (ISO/IEC 15444-1 A.6.6 and A.7.5), whether DFS alone or
+/// ADS too gives the tile's structure.
+#[test]
+fn packed_headers_come_before_progression_changes_without_data() {
+    for headers_first in [false, true] {
+        for noise in 0..8 {
+            let (mut spec, mut components) = image((60, 40), 8, |spec| {
+                spec.tile_size = Some((30, 40));
+                spec.layers = 2;
+                spec.packet_headers = SyntheticPacketHeaders::Ppt;
+                spec.ppt_in_first_tile_part = headers_first;
+                structured(spec);
+            });
+            let mut plain = spec.clone();
+            plain.tile_overrides = Vec::new();
+            plain.decomposition_segments = Vec::new();
+            spec.tile_overrides
+                .push(SyntheticTileOverride::new(1, plain));
+            // A tile-part for the packets of each component.
+            for tile in &mut spec.tile_overrides {
+                tile.poc_segments = (1..=3)
+                    .map(|component_end| {
+                        vec![SyntheticPoc {
+                            resolution_start: 0,
+                            component_start: 0,
+                            layer_end: 2,
+                            resolution_end: 4,
+                            component_end,
+                            progression: ProgressionOrder::Rlcp,
+                        }]
+                    })
+                    .collect();
+            }
+            for (index, component) in components.iter_mut().enumerate() {
+                if noise >> index & 1 == 0 {
+                    // Mid-grey, whose packets have no data.
+                    let grey = if component.signed { 0 } else { 128 };
+                    component.samples.fill(grey);
+                }
+            }
+            assert_decodes(&spec, &components, &alloc::format!("{noise:03b}"));
+        }
     }
 }
 
