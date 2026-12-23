@@ -605,7 +605,8 @@ depth or the box limit.
 ## Evidence
 
 This is implemented from the text and self-checked, but for what
-[other programs](#as-read-by-other-programs) could read. The tests in
+[other programs](#as-read-by-other-programs) could read and for
+[three measured files](#annex-h-of-isoiec-15444-4). The tests in
 `crates/emuella-j2k-container/src/jpx/tests.rs` build files box by box and compare what is read with values worked by hand. They
 cut a file that has every kind of superbox at every byte, change each of its
 bytes, and state hostile sizes, counts, depths and references. The tests in
@@ -695,6 +696,12 @@ So other programs have checked the structure of the written files up to their
 codestreams, and the colour, palette and `cdef` boxes in `jp2h`. None of them
 reads a `jplh`, `creg`, `comp` or `jclx` box, or writes a JPX file. Registration,
 composition, threads, pieces and every reading above on the samples of a layer or
-a picture remain implemented from the text and self-checked.
+a picture remain implemented from the text and self-checked, but for what the
+files of Annex H show.
 
-No Annex H file of ISO/IEC 15444-4 has been decoded for this.
+### Annex H of ISO/IEC 15444-4
+
+The three JPX files of Annex H break rules, all of which leave their pictures
+certain, and every picture is given. [Annex H JPX files](testing.md#annex-h-jpx-files)
+has how far each is from its reference. Annex H is informative and states no
+bounds, so these are measurements and support no claim of conformance.

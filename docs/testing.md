@@ -276,12 +276,36 @@ the pictures and the references to what the case declares.
 - A picture without a reference is only rendered.
 - A layer must have one colour specification, and the half floats must be its
   colours in order. Otherwise the case fails.
+- The report counts the broken rules. It says `broken_rules=unknown` when the
+  worker measured nothing and listed none.
 
 Annex H does not say which picture a reference shows, and each reference records
 how the catalogue settled it. When a file has several references of one shape,
 each picture is compared with all of them. The report then says if its own is the
 `nearest`. If it is not, the mapping is `contradicted`, and no reference is
 exchanged.
+
+At codec revision `5d584e4` and catalogue revision `503d2d2` the runner measured
+every case as follows, with one thread and with four. No result is a pass.
+
+| Case | Picture | Broken rules | Peak absolute error | Mean-squared error |
+|---|---|---|---|---|
+| `float` | The only one | `MinorVersion` | 0.00208 to 0.00415 | 3.70e-8 to 6.29e-8 |
+| `multi-img` | 0 | `MinorVersion` | 1 | 0.067 to 0.118 |
+| `multi-img` | 1 | The same | 1 | 0.076 to 0.127 |
+| `reboxing` | 0 | Six: all but `ExtensionMetadataPlace` | 1 | 0.000039 to 0.000046 |
+| `reboxing` | 1 | The same | No reference | No reference |
+
+Each figure is the range over the three channels. Those of `float` are in the
+units of its numbers, where 1 is the nominal white. The others are in steps of 8
+bits.
+
+The mapping of `multi-img` is supported. The mean-squared errors of either
+picture against the other's reference are from 8946 to 11235. The mapping of
+`reboxing` rests on the shape of the picture alone. Both references of
+`multi-img` are upright with the high bit first, and embed the same ICC profile.
+It describes sRGB: its colorants are within 0.0002 of those of sRGB, and its
+curves within 0.00001. The profile therefore calls for no conversion.
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must
@@ -1005,6 +1029,13 @@ P7 increment 5 repinned the lock to suite revision 27 (catalogue
 revision only orders the references of the Annex H table anew and records the
 order of each case. The inspection run, all four derived sets and the rendered
 comparisons give the same counts again.
+
+P9 increment 3b repinned the lock to suite revision 28 (catalogue
+`503d2d21831e1ea894c923ad41b1904abe047c92`; the pack is unchanged). That
+revision only adds the [table of JPX files](#annex-h-jpx-files). The inspection
+run, all four derived sets, the records above for both decoder families, the
+rendered comparisons and the Annex H codestreams give the results of revision
+27.
 
 ### Mapped JP2 presentation
 
