@@ -34,6 +34,11 @@ are decoded, from raw codestreams; see
 [Part 2 bypass start](part2-block-coder.md) and
 [Part 2 visual masking](part2-visual-masking.md).
 
+`read_jpx` describes the structure of a [JPX file](jpx.md), and
+`read_jpx_codestream` gives any one of its codestreams, which decodes as a raw
+one does. The file's compositing layers are not rendered, and `inspect` and
+`decode` refuse a file that is JPX only.
+
 ## I want to decode pixels
 
 | Input and request | Supported output to start with | Exact contract |

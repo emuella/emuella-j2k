@@ -14,8 +14,8 @@ use codestream::part2_fixture::{
     with_selected_component_transforms,
 };
 
-const WIDTH: u32 = 37;
-const HEIGHT: u32 = 29;
+pub(crate) const WIDTH: u32 = 37;
+pub(crate) const HEIGHT: u32 = 29;
 /// Row by row, the image components over the three codestream components.
 const MATRIX: [[i64; 3]; 4] = [[1, 1, 0], [0, 1, -1], [2, 0, 1], [1, -1, 1]];
 const OFFSETS: [i64; 4] = [128, 100, 90, -3];
@@ -35,7 +35,7 @@ fn coded(ht: bool) -> (Vec<u8>, Vec<SyntheticComponent>) {
 
 /// A stream with the first `outputs` rows of [`MATRIX`], and its image
 /// components as little-endian planes of `depths`.
-fn stream(ht: bool, depths: &[(u8, bool)]) -> (Vec<u8>, Vec<Vec<u8>>) {
+pub(crate) fn stream(ht: bool, depths: &[(u8, bool)]) -> (Vec<u8>, Vec<Vec<u8>>) {
     let (bytes, components) = coded(ht);
     let rows = &MATRIX[..depths.len()];
     let matrix = rows
@@ -84,14 +84,14 @@ fn stream(ht: bool, depths: &[(u8, bool)]) -> (Vec<u8>, Vec<Vec<u8>>) {
     (with_component_transforms(&bytes, &main, &[]), planes)
 }
 
-fn planes(image: &Image) -> &[Vec<u8>] {
+pub(crate) fn planes(image: &Image) -> &[Vec<u8>] {
     match &image.data {
         ImageData::Planes(planes) => planes,
         ImageData::Interleaved(_) => panic!("planar request returned interleaved samples"),
     }
 }
 
-fn components() -> DecodeOptions {
+pub(crate) fn components() -> DecodeOptions {
     DecodeOptions::default()
         .with_mode(DecodeMode::Components)
         .with_target_layout(ComponentLayout::Planar)
@@ -617,7 +617,7 @@ const NEGATIVE: NonLinearity<'static> = NonLinearity::LookUpTable(0, u32::MAX, 8
 /// The coded components, and those that point transforms make of them: the
 /// first is converted from binary complement, and the second gets eight more
 /// bits, from a table of two points that adds half of the range.
-fn point_stream(ht: bool) -> (Vec<u8>, Vec<Vec<u8>>) {
+pub(crate) fn point_stream(ht: bool) -> (Vec<u8>, Vec<Vec<u8>>) {
     let (bytes, components) = coded(ht);
     let line = NonLinearity::LookUpTable(0, u32::MAX, 1, &[0, 1]);
     let main = [
