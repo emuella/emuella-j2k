@@ -544,14 +544,14 @@ pub(super) fn general_answer(input: &[u8], options: &DecodeOptions) -> Result<Im
     let mut general = admitted(input, &metadata);
     if options.mode == DecodeMode::Rendered {
         return match general_presentation::for_request(input, &metadata, options, general)? {
-            Some(plan) => plan.decode(options),
+            Some(plan) => plan.decode(options, None),
             None => Err(unsupported(
                 UnsupportedFeature::ContainerBox,
                 "the general presentation does not render this input",
             )),
         };
     }
-    decode_general_part1(input, &metadata, options, &mut general)?.ok_or_else(|| {
+    decode_general_part1(input, &metadata, options, &mut general, None)?.ok_or_else(|| {
         unsupported(
             UnsupportedFeature::EntropyCoder,
             "the general Part 1 path does not admit this codestream",
