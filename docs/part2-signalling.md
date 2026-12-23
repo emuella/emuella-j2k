@@ -1,7 +1,9 @@
 # Part 2 signalling
 
-Status: headers are parsed, inspected and refused. No Part 2 extension is
-decoded.
+Status: headers are parsed and inspected. Raw codestreams whose only extension
+is the array-based component transform are decoded
+([Part 2 component transforms](part2-component-transforms.md)); every other
+extension is refused.
 
 A codestream that uses ISO/IEC 15444-2 sets bit 15 of Rsiz. The parser in
 `crates/emuella-j2k-codestream/src/part2.rs` then reads every header of the
@@ -14,18 +16,18 @@ check, and a Part 2 marker in it stays an unknown marker.
 ## What callers see
 
 `inspect` accepts a raw J2K or HTJ2K codestream that uses extensions. It
-reports `SupportStatus::Unsupported`, names every extension in use, and fills
-`CodestreamInfo::part2`: the extensions that Rsiz declares, those that the
+reports `SupportStatus::Unsupported` unless the codestream can be decoded, names
+every extension in use, and fills `CodestreamInfo::part2`: the extensions that Rsiz declares, those that the
 headers use, and a description of up to 1,024 marker segments with their
 true count. `Metadata::image` describes the decoded image. Its component count
 and depths come from CBD and the main-header NLT when they apply
 (J.2.1, PDF pages 131–132, and K.1.2, pages 146–147), and it is absent when the
 components differ in depth or signedness.
 
-Decoding, partial decoding, source indexing and prepared requests refuse the
-codestream with `J2kError::Unsupported` and `UnsupportedFeature::MarkerSegment`.
-The detail names the first extension in the order of `Part2Extension`. The
-refusal precedes any packet work and leaves caller storage unwritten.
+Decoding, partial decoding, source indexing and prepared requests refuse a
+codestream that uses any extension but component transforms, with
+`J2kError::Unsupported` and `UnsupportedFeature::MarkerSegment`. The detail names
+the first such extension in the order of `Part2Extension`. The refusal precedes any packet work and leaves caller storage unwritten.
 
 A codestream can declare an extension and not use it. Such a codestream keeps
 the route that it had: it decodes when it otherwise has the structure of an
@@ -52,9 +54,10 @@ anchors of Annex I.
 - Allocation is bounded by the bytes present in each segment, and the walk by
   the source-index limits when the caller supplies a source.
 
-These checks concern signalling. Rules that need the transform itself, such as
-the element count that Annex J requires of a matrix or the precinct count of an
-arbitrary decomposition, belong to the decoder of each extension. So do these,
+These checks concern signalling. Rules that need the transform itself belong to
+the decoder of each extension: the element counts of Annex J to the
+[component transforms](part2-component-transforms.md#refused-by-name), and the
+precinct count of an arbitrary decomposition to a later one. So do these,
 which the parser does not check: the total byte count that an RLT index
 declares, the filter category of an ATK against the kernel that Rsiz declares,
 the consistency of RGN styles between main and tile-part headers (A.2.5), and
@@ -100,7 +103,9 @@ truncation at every byte, wrong lengths, and byte mutation. The
 
 The Layer 2 inspection journey reads `mct1.j2k`, `mct2.j2k` and `mct3o.j2k`
 ([optional corpus verification](testing.md#optional-corpus-verification)).
-It proves that their headers parse, and nothing about their pixels.
+It proves that their headers parse, and nothing about their pixels. The
+evidence for decoding is with
+[Part 2 component transforms](part2-component-transforms.md#evidence).
 
 ## References
 

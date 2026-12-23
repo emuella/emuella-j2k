@@ -9,11 +9,15 @@
 use super::*;
 use general_part1::{
     GeneralPart1Control, SourceReuse, TilePayloads, decode_admitted_controlled,
-    decode_admitted_controlled_into, general_part1_request_tiles,
+    decode_admitted_controlled_into, general_part1_request_tiles, plan_with_part2,
 };
 
 /// A raw codestream behind a positioned source, opened once for the general
 /// Part 1 path.
+///
+/// It also admits the array-based multiple component transformation of ISO/IEC
+/// 15444-2 Annex J, which a whole-codestream parse refuses. Requests then
+/// select the components of [`GeneralPart1Admission::image_siz`].
 ///
 /// Opening reads the main header and every tile-part header (A.4), checks
 /// the tile-part sequence, and admits the codestream as
@@ -97,7 +101,7 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
             &scan.codestream,
             &scan.work.tile_part_order,
         )?;
-        let admission = plan_general_part1_codestream(&scan.marker_bytes, &scan.codestream)?;
+        let admission = plan_with_part2(&scan.marker_bytes, &scan.codestream, scan.part2.as_ref())?;
         Ok(Self {
             source,
             header_bytes: scan.marker_bytes,
@@ -131,7 +135,7 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
     /// The image and component geometry of the headers, as
     /// [`inspect_part1_source`] reports it.
     pub fn inspect(&self) -> Result<Part1SourceInspection> {
-        inspect_part1_source_codestream(&self.codestream)
+        inspect_part1_source_codestream(&self.codestream, self.admission.image_siz())
     }
 
     /// The number of tile-parts the headers hold.

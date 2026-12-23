@@ -1,7 +1,7 @@
 //! Inspection of codestreams that signal ISO/IEC 15444-2 extensions.
 //!
 //! A codestream that uses such an extension does not pass the Part 1 parse
-//! that every decode route starts with, so inspection describes it from the
+//! that the other routes start with, so inspection describes it from the
 //! typed Part 2 signalling instead.
 
 use super::*;
@@ -92,13 +92,22 @@ pub(super) fn inspect(
     }
     let info = info(&signalling);
     let support = if options.classify_support {
-        let names: Vec<_> = info.used.iter().map(|extension| extension.name()).collect();
-        SupportStatus::Unsupported {
-            feature: UnsupportedFeature::MarkerSegment,
-            detail: alloc::format!(
-                "the codestream uses ISO/IEC 15444-2 extensions that are not implemented: {}",
-                names.join(", ")
-            ),
+        match part2_decode::open_signalled(input, &signalling) {
+            Ok(Some(_)) => SupportStatus::Supported,
+            Ok(None) => {
+                let names: Vec<_> = info.used.iter().map(|extension| extension.name()).collect();
+                SupportStatus::Unsupported {
+                    feature: UnsupportedFeature::MarkerSegment,
+                    detail: alloc::format!(
+                        "the codestream uses ISO/IEC 15444-2 extensions that are not implemented: {}",
+                        names.join(", ")
+                    ),
+                }
+            }
+            Err(J2kError::Unsupported { feature, detail }) => {
+                SupportStatus::Unsupported { feature, detail }
+            }
+            Err(error) => return Err(error),
         }
     } else {
         SupportStatus::Unknown {
@@ -202,16 +211,17 @@ fn output_samples(signalling: &Part2Signalling) -> u64 {
             component.vertical_separation,
         ))
     };
-    let coded = siz
-        .components
-        .iter()
-        .map(samples)
-        .fold(0, u64::saturating_add);
-    let smallest = siz.components.iter().map(samples).min().unwrap_or(0);
-    let created = signalling.component_depths().map_or(0, |depths| {
-        smallest.saturating_mul(u64::try_from(depths.len()).unwrap_or(u64::MAX))
-    });
-    coded.max(created)
+    match signalling.component_depths() {
+        Some(depths) => {
+            let smallest = siz.components.iter().map(samples).min().unwrap_or(0);
+            smallest.saturating_mul(u64::try_from(depths.len()).unwrap_or(u64::MAX))
+        }
+        None => siz
+            .components
+            .iter()
+            .map(samples)
+            .fold(0, u64::saturating_add),
+    }
 }
 
 fn uniform<T: PartialEq>(mut values: impl Iterator<Item = T>) -> Option<T> {

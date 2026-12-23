@@ -308,22 +308,25 @@ impl TileReferenceRect {
         tile_y: u32,
         tile_index: u16,
     ) -> Result<Option<Self>> {
-        let x = tile_origin_x
-            .checked_add(
-                tile_x
-                    .checked_mul(tile_width)
-                    .ok_or(CodestreamError::SizeOverflow)?,
-            )
-            .ok_or(CodestreamError::SizeOverflow)?;
-        let y = tile_origin_y
-            .checked_add(
-                tile_y
-                    .checked_mul(tile_height)
-                    .ok_or(CodestreamError::SizeOverflow)?,
-            )
-            .ok_or(CodestreamError::SizeOverflow)?;
-        let nominal = ReferenceGridRect::from_origin_and_size(x, y, tile_width, tile_height)?;
-        Ok(image.intersection(nominal).map(|bounds| Self {
+        // Clip in 64 bits: B.3 (PDF page 81) bounds a tile's size and its
+        // grid's origin, not where a tile at the image's edge would end.
+        let clip = |origin: u32, size: u32, index: u32, (first, last): (u32, u32)| {
+            let start = u64::from(origin) + u64::from(index) * u64::from(size);
+            let end = start.saturating_add(u64::from(size));
+            Some((
+                u32::try_from(start.max(first.into())).ok()?,
+                u32::try_from(end.min(last.into())).ok()?,
+            ))
+        };
+        if tile_width == 0 || tile_height == 0 {
+            return Err(CodestreamError::SizeOverflow);
+        }
+        let columns = clip(tile_origin_x, tile_width, tile_x, (image.x0(), image.x1()));
+        let rows = clip(tile_origin_y, tile_height, tile_y, (image.y0(), image.y1()));
+        let bounds = columns
+            .zip(rows)
+            .and_then(|((x0, x1), (y0, y1))| ReferenceGridRect::new(x0, y0, x1, y1).ok());
+        Ok(bounds.map(|bounds| Self {
             tile_index,
             tile_x,
             tile_y,
@@ -612,6 +615,32 @@ mod tests {
             (2, 3, 6, 6)
         );
         assert_eq!(plan.bounds().intersection(common_tile), Some(common_tile));
+    }
+
+    /// Tiles that would end past 2^32 - 1 are clipped to the image like any
+    /// other.
+    #[test]
+    fn tiles_past_the_reference_grid_are_clipped_to_the_image() {
+        const END: u32 = u32::MAX;
+        let image = ReferenceGridRect::new(END - 10, 5, END, 9).unwrap();
+        let tile = |origin, size: (u32, u32), index: (u32, u32)| {
+            let (x, y) = origin;
+            TileReferenceRect::clipped_to_image(image, x, y, size.0, size.1, index.0, index.1, 0)
+                .map(|tile| tile.map(TileReferenceRect::bounds))
+        };
+        let rect = |x0, y0, x1, y1| Ok(Some(ReferenceGridRect::new(x0, y0, x1, y1).unwrap()));
+        assert_eq!(tile((END - 11, 5), (END, END), (0, 0)), Ok(Some(image)));
+        assert_eq!(
+            tile((END - 11, 4), (7, 3), (0, 0)),
+            rect(END - 10, 5, END - 4, 7)
+        );
+        assert_eq!(
+            tile((END - 11, 4), (7, 3), (1, 1)),
+            rect(END - 4, 7, END, 9)
+        );
+        assert_eq!(tile((END - 11, 4), (7, 3), (2, 0)), Ok(None));
+        assert_eq!(tile((0, 4), (END, 3), (END, END)), Ok(None));
+        assert!(tile((0, 4), (0, 3), (0, 0)).is_err());
     }
 
     #[test]

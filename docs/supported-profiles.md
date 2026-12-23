@@ -18,8 +18,9 @@ inspection; see [JPH inspection](decoding-profiles.md#jph-inspection) and the
 [HTMIX decoding decision](htmix-decoding.md).
 
 Inspection also reads the headers of raw codestreams that use ISO/IEC 15444-2
-extensions and names each one. No such extension is decoded; see
-[Part 2 signalling](part2-signalling.md).
+extensions and names each one ([Part 2 signalling](part2-signalling.md)). Only
+the array-based component transform is decoded, from raw codestreams; see
+[Part 2 component transforms](part2-component-transforms.md).
 
 ## I want to decode pixels
 
@@ -67,8 +68,8 @@ rate and output-capacity restrictions belong to the linked contracts.
 
 The codestream crate also has a [general encoder](general-encode.md), described
 by codestream parameters rather than by profile. It is under development: it
-writes single-tile Part 1 codestreams, lossless or quantised with step sizes
-that the caller sets, and the facade does not offer it yet.
+writes Part 1 codestreams with any tile grid, lossless or quantised with step
+sizes that the caller sets, and the facade does not offer it yet.
 
 ## Where is the evidence?
 

@@ -24,7 +24,8 @@
 //! packed in PPM or PPT, any component sampling, classic Tier-1 coding, the
 //! reversible 5-3 or irreversible 9-7 transform chosen per tile-component, no
 //! multiple component transform or the transform that matches the wavelet of
-//! components 0 to 2, Maxshift RGN, and 1- to 32-bit signed or unsigned
+//! components 0 to 2, or, from a source, the array-based transforms of ISO/IEC
+//! 15444-2 Annex J, Maxshift RGN, and 1- to 32-bit signed or unsigned
 //! components (A.5.1, page 47, allows up to 38 bits). Every sub-band's
 //! magnitude bit-planes (E-2), with any Maxshift added, must fit the classic
 //! Tier-1 coefficient store of 30 planes. Main- and tile-header COD, COC, QCD, QCC, RGN and POC are
@@ -37,8 +38,14 @@ use super::*;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+mod component_stages;
 mod reuse;
 mod threads;
+
+use crate::part2::Part2Signalling;
+use crate::part2::component_transform::{
+    self, CodedPlanes, ComponentTransforms, MAX_COMPONENT_TRANSFORM_OPERATIONS, TransformPlan,
+};
 
 pub(crate) use reuse::SourceReuse;
 pub use reuse::{GENERAL_PART1_RETAINED_PLAN_BYTES, GENERAL_PART1_RETAINED_WORKSPACE_BYTES};
@@ -79,7 +86,9 @@ std::thread_local! {
 /// Largest tile count times component count the general Part 1 path admits.
 /// Admission resolves each tile-component's coding style and precinct
 /// topology, including tile-components that hold no samples, so this bounds
-/// that work independently of the decoded-sample bounds.
+/// that work independently of the decoded-sample bounds. Where Part 2
+/// component transforms make more image components than the codestream has,
+/// those count instead, because a decode visits each of them in every tile.
 pub const MAX_GENERAL_PART1_TILE_COMPONENTS: u64 = 1 << 22;
 
 /// Upper bound on the samples one request decodes, summed over the
@@ -126,8 +135,10 @@ const MAX_CLASSIC_MAGNITUDE_BITPLANES: u8 = 30;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GeneralPart1Tile {
     rect: TileRect,
-    /// COD selects a multiple component transform for the tile.
+    /// COD selects a multiple component transform of Part 1 for the tile.
     component_transform: bool,
+    /// The plan of the Part 2 component transform that the tile applies.
+    array_transform: Option<u32>,
 }
 
 /// Effective Maxshift region-of-interest scaling values (A.6.3, PDF pages
@@ -254,6 +265,43 @@ pub fn admit_general_part1_codestream(input: &[u8], codestream: &Codestream) -> 
     admit(Some(input), codestream).map(|_| ())
 }
 
+/// Admitted tiles, with the Part 2 component transforms that they name.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AdmittedTiles<'a> {
+    pub(crate) tiles: &'a [GeneralPart1Tile],
+    pub(crate) transforms: Option<&'a ComponentTransforms>,
+}
+
+impl<'a> AdmittedTiles<'a> {
+    /// SIZ with the components that a decode returns: the codestream's own,
+    /// or those that CBD declares for Part 2 component transforms.
+    fn image_siz<'b>(&self, codestream: &'b Codestream) -> &'b SizMarker
+    where
+        'a: 'b,
+    {
+        self.transforms
+            .map_or(&codestream.siz, ComponentTransforms::image_siz)
+    }
+
+    /// The codestream components that `tile` reconstructs for the image
+    /// components `selected`.
+    fn decode_set(
+        &self,
+        siz: &SizMarker,
+        tile: GeneralPart1Tile,
+        selected: &[u16],
+        before_component_transform: bool,
+    ) -> Vec<u16> {
+        match (self.transforms, tile.array_transform) {
+            (Some(transforms), Some(_)) => transforms.coded_components(siz, selected),
+            _ => decode_set(
+                selected,
+                tile.component_transform && !before_component_transform,
+            ),
+        }
+    }
+}
+
 /// The tiles of a codestream that passed the complete general Part 1
 /// admission, ready for [`decode_general_part1_planned`].
 ///
@@ -262,6 +310,8 @@ pub fn admit_general_part1_codestream(input: &[u8], codestream: &Codestream) -> 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneralPart1Admission {
     tiles: Vec<GeneralPart1Tile>,
+    /// The Part 2 component transforms, for a source that admits them.
+    transforms: Option<Arc<ComponentTransforms>>,
     /// What the admission was resolved from, so that a decode can refuse an
     /// admission of another codestream.
     siz: SizMarker,
@@ -277,12 +327,25 @@ pub fn plan_general_part1_codestream(
     input: &[u8],
     codestream: &Codestream,
 ) -> Result<GeneralPart1Admission> {
-    admit(Some(input), codestream).map(|tiles| GeneralPart1Admission {
-        tiles,
-        siz: codestream.siz.clone(),
-        input_len: input.len(),
-        marker_segments: codestream.markers.len(),
-        header_digest: header_digest(input, codestream),
+    plan_with_part2(input, codestream, None)
+}
+
+/// [`plan_general_part1_codestream`] for a codestream whose headers use the
+/// multiple component transformation of `part2`.
+pub(crate) fn plan_with_part2(
+    input: &[u8],
+    codestream: &Codestream,
+    part2: Option<&Part2Signalling>,
+) -> Result<GeneralPart1Admission> {
+    admit_with_part2(Some(input), codestream, part2).map(|(tiles, transforms)| {
+        GeneralPart1Admission {
+            tiles,
+            transforms: transforms.map(Arc::new),
+            siz: codestream.siz.clone(),
+            input_len: input.len(),
+            marker_segments: codestream.markers.len(),
+            header_digest: header_digest(input, codestream),
+        }
     })
 }
 
@@ -693,7 +756,7 @@ pub fn decode_general_part1_controlled_with_work(
     decode_admitted_controlled(
         input,
         codestream,
-        &admission.tiles,
+        admission.admitted_tiles(),
         request,
         TilePayloads::Input,
         control,
@@ -708,7 +771,7 @@ pub fn decode_general_part1_controlled_with_work(
 pub(crate) fn decode_admitted_controlled(
     input: &[u8],
     codestream: &Codestream,
-    tiles: &[GeneralPart1Tile],
+    tiles: AdmittedTiles<'_>,
     request: GeneralPart1Request<'_>,
     payloads: TilePayloads<'_>,
     control: GeneralPart1Control<'_>,
@@ -813,7 +876,7 @@ pub fn decode_general_part1_controlled_into(
     decode_admitted_controlled_into(
         input,
         codestream,
-        &admission.tiles,
+        admission.admitted_tiles(),
         request,
         TilePayloads::Input,
         control,
@@ -828,7 +891,7 @@ pub fn decode_general_part1_controlled_into(
 pub(crate) fn decode_admitted_controlled_into(
     input: &[u8],
     codestream: &Codestream,
-    tiles: &[GeneralPart1Tile],
+    tiles: AdmittedTiles<'_>,
     request: GeneralPart1Request<'_>,
     payloads: TilePayloads<'_>,
     control: GeneralPart1Control<'_>,
@@ -838,7 +901,7 @@ pub(crate) fn decode_admitted_controlled_into(
     let stop = Stop::new(control.stop);
     let storage = control.storage.map(|storage| &storage.0).or(reuse);
     let resolved = resolve_bounded_request(codestream, tiles, request)?;
-    let Some(rows) = TargetRows::new(&codestream.siz, &resolved, target)? else {
+    let Some(rows) = TargetRows::new(tiles.image_siz(codestream), &resolved, target)? else {
         return Ok(GeneralPart1Written::Mismatched);
     };
     let mut decoded = Vec::new();
@@ -855,6 +918,7 @@ pub(crate) fn decode_admitted_controlled_into(
         input,
         codestream,
         payloads,
+        transforms: tiles.transforms,
         stop: &stop,
         selected: &resolved.selected,
         request,
@@ -869,19 +933,39 @@ pub(crate) fn decode_admitted_controlled_into(
         Err(_) if stop.observed() => return Ok(GeneralPart1Written::Stopped),
         Err(error) => return Err(error),
     }
-    rows.write(&codestream.siz, &resolved, request.discard_levels, &decoded)?;
+    rows.write(
+        tiles.image_siz(codestream),
+        &resolved,
+        request.discard_levels,
+        &decoded,
+    )?;
     Ok(GeneralPart1Written::Written(work))
 }
 
 impl GeneralPart1Admission {
     /// The admitted tiles, for decodes of an admitted source.
-    pub(crate) fn admitted_tiles(&self) -> &[GeneralPart1Tile] {
-        &self.tiles
+    pub(crate) fn admitted_tiles(&self) -> AdmittedTiles<'_> {
+        AdmittedTiles {
+            tiles: &self.tiles,
+            transforms: self.transforms.as_deref(),
+        }
+    }
+
+    /// SIZ as the decoded image has it. Where the codestream uses the multiple
+    /// component transformation of ISO/IEC 15444-2, its components are the
+    /// reconstructed image components of CBD (J.2.1), which a request
+    /// selects and a decode returns, instead of the codestream components.
+    pub fn image_siz(&self) -> &SizMarker {
+        self.transforms
+            .as_ref()
+            .map_or(&self.siz, |transforms| transforms.image_siz())
     }
 
     /// True when some tile's COD selects a multiple component transform.
     pub fn component_transform(&self) -> bool {
-        self.tiles.iter().any(|tile| tile.component_transform)
+        self.tiles
+            .iter()
+            .any(|tile| tile.component_transform || tile.array_transform.is_some())
     }
 }
 
@@ -919,7 +1003,7 @@ pub fn decode_general_part1_request(
     decode_admitted(
         input,
         codestream,
-        &admission.tiles,
+        admission.admitted_tiles(),
         request,
         TilePayloads::Input,
         &Stop::new(None),
@@ -941,7 +1025,9 @@ pub fn general_part1_decomposition_levels(
 ) -> Result<u8> {
     check_admission_owner(input, codestream, admission)?;
     let siz = &codestream.siz;
-    let selected = selected_components(siz, request.components)?;
+    let tiles = admission.admitted_tiles();
+    let image_siz = tiles.image_siz(codestream);
+    let selected = selected_components(image_siz, request.components)?;
     let scope = CodestreamPacketScope::new(input, codestream, None);
     let headers = scope.effective_headers()?;
     // The selected components' projections of the region at full
@@ -953,7 +1039,7 @@ pub fn general_part1_decomposition_levels(
         Some(region) => {
             let region = request_region(siz, Some(region))?;
             let outputs = decode_set(&selected, false);
-            let windows = region_windows(siz, region, &outputs, 0)?;
+            let windows = region_windows(image_siz, region, &outputs, 0)?;
             Some((outputs, windows))
         }
     };
@@ -963,10 +1049,7 @@ pub fn general_part1_decomposition_levels(
         let styles =
             tile_component_styles(&headers.state, siz.component_count(), tile.rect.tile_index)?;
         let mut tile_fewest = u8::MAX;
-        for index in decode_set(
-            &selected,
-            tile.component_transform && !request.before_component_transform,
-        ) {
+        for index in tiles.decode_set(siz, *tile, &selected, request.before_component_transform) {
             let style = styles
                 .get(usize::from(index))
                 .ok_or(CodestreamError::SizeOverflow)?;
@@ -974,7 +1057,7 @@ pub fn general_part1_decomposition_levels(
         }
         fewest = fewest.min(tile_fewest);
         if let Some((outputs, windows)) = &projections
-            && tile_meets_region(siz, tile.rect, outputs, windows, 0)?
+            && tile_meets_region(image_siz, tile.rect, outputs, windows, 0)?
         {
             fewest_touched =
                 Some(fewest_touched.map_or(tile_fewest, |touched| touched.min(tile_fewest)));
@@ -1049,7 +1132,10 @@ pub fn decode_general_part1(
     decode_admitted(
         input,
         &codestream,
-        &tiles,
+        AdmittedTiles {
+            tiles: &tiles,
+            transforms: None,
+        },
         GeneralPart1Request {
             components,
             max_layers,
@@ -1064,6 +1150,16 @@ pub fn decode_general_part1(
 /// Admit a codestream tile by tile. With `input`, tile-header markers are
 /// resolved; without it, they are refused.
 fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPart1Tile>> {
+    admit_with_part2(input, codestream, None).map(|(tiles, _)| tiles)
+}
+
+/// [`admit`], resolving the multiple component transformation of `part2` for
+/// each tile. Without `part2` a codestream that uses one is refused.
+fn admit_with_part2(
+    input: Option<&[u8]>,
+    codestream: &Codestream,
+    part2: Option<&Part2Signalling>,
+) -> Result<(Vec<GeneralPart1Tile>, Option<ComponentTransforms>)> {
     // An HTJ2K codestream is admitted when its CAP marker declares Part 15
     // alone. Ccap^15 bits 14 and 15 then declare the code-block population:
     // HTONLY, HTDECLARED or MIXED (ISO/IEC 15444-15 clauses 8.2 and A.3.2,
@@ -1091,7 +1187,8 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
     // A codestream that flags Part 2 capabilities but has the structure of a
     // supported Part 1 profile uses none of them. One that uses an extension
     // was refused when its SIZ was parsed.
-    if siz.capabilities & super::part2::PART2_RSIZ_BIT != 0
+    if part2.is_none()
+        && siz.capabilities & super::part2::PART2_RSIZ_BIT != 0
         && !input.is_some_and(|input| super::is_algorithmic_baseline_codestream(input, codestream))
     {
         return Err(general_unsupported(
@@ -1126,12 +1223,16 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
             ));
         }
     }
-    reject_unadmitted_markers(codestream, input.is_some())?;
+    reject_unadmitted_markers(codestream, input.is_some(), part2.is_some())?;
 
     let rects = tile_rects(codestream)?;
     // Admission resolves and validates every tile-component, including those
     // with no samples, which the sample bounds above do not count.
-    let tile_components = (rects.len() as u64).saturating_mul(u64::from(siz.component_count()));
+    let image_components = part2
+        .and_then(Part2Signalling::component_depths)
+        .map_or(0, <[_]>::len);
+    let components = siz.components.len().max(image_components);
+    let tile_components = (rects.len() as u64).saturating_mul(components as u64);
     if tile_components > MAX_GENERAL_PART1_TILE_COMPONENTS {
         return Err(general_unsupported(
             Some(Marker::Siz),
@@ -1169,6 +1270,7 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
         }
     };
 
+    let mut transforms = part2.map(component_transform::Resolver::new).transpose()?;
     let mut tiles = Vec::new();
     tiles
         .try_reserve_exact(rects.len())
@@ -1195,12 +1297,23 @@ fn admit(input: Option<&[u8]>, codestream: &Codestream) -> Result<Vec<GeneralPar
             Part1PrecinctTopology::new(siz, rect, index, *style)?;
         }
         let first = styles.first().ok_or(CodestreamError::SizeOverflow)?;
+        let array_transform = match &mut transforms {
+            Some(resolver) => {
+                let irreversible = styles
+                    .iter()
+                    .map(|style| style.transform == WaveletTransform::Irreversible97)
+                    .collect::<Vec<_>>();
+                resolver.tile(rect.tile_index, &irreversible)?
+            }
+            None => None,
+        };
         tiles.push(GeneralPart1Tile {
             rect,
             component_transform: applies_component_transform(siz, first),
+            array_transform,
         });
     }
-    Ok(tiles)
+    Ok((tiles, transforms.map(component_transform::Resolver::finish)))
 }
 
 /// True when the component transform that COD selects applies to components 0
@@ -1734,7 +1847,11 @@ pub(crate) fn tile_component_quantization(
 /// Admit marker segments by where they occur. Tile-header coding,
 /// quantisation and progression overrides, and region-of-interest scaling
 /// anywhere, are admitted only when their contents can be read.
-fn reject_unadmitted_markers(codestream: &Codestream, tile_headers_readable: bool) -> Result<()> {
+fn reject_unadmitted_markers(
+    codestream: &Codestream,
+    tile_headers_readable: bool,
+    component_transforms: bool,
+) -> Result<()> {
     let first_tile_offset = codestream
         .markers
         .iter()
@@ -1779,6 +1896,7 @@ fn reject_unadmitted_markers(codestream: &Codestream, tile_headers_readable: boo
                 "capability and profile declarations are outside the general Part 1 path",
             )),
             Marker::Unknown(code) if Marker::Unknown(code).is_reserved_parameterless() => None,
+            marker if component_transforms && component_transform::is_segment(marker) => None,
             Marker::Unknown(_) => Some((
                 UnsupportedConstruct::MarkerSegment,
                 "unknown marker segments are outside the general Part 1 path",
@@ -1874,11 +1992,13 @@ pub fn general_part1_request_tiles(
     request: GeneralPart1Request<'_>,
 ) -> Result<Vec<TileRect>> {
     check_admission_owner(input, codestream, admission)?;
-    Ok(resolve_request(codestream, &admission.tiles, request)?
-        .needed
-        .into_iter()
-        .map(|tile| tile.rect)
-        .collect())
+    Ok(
+        resolve_request(codestream, admission.admitted_tiles(), request)?
+            .needed
+            .into_iter()
+            .map(|tile| tile.rect)
+            .collect(),
+    )
 }
 
 /// Refuse what the decode of `request` refuses before reading any packet,
@@ -1889,7 +2009,7 @@ pub fn check_general_part1_request(
     admission: &GeneralPart1Admission,
     request: GeneralPart1Request<'_>,
 ) -> Result<()> {
-    resolve_bounded_request(codestream, &admission.tiles, request).map(|_| ())
+    resolve_bounded_request(codestream, admission.admitted_tiles(), request).map(|_| ())
 }
 
 /// A request resolved against its admitted tiles: the selected components,
@@ -1907,23 +2027,35 @@ struct ResolvedRequest {
 
 fn resolve_request(
     codestream: &Codestream,
-    tiles: &[GeneralPart1Tile],
+    tiles: AdmittedTiles<'_>,
     request: GeneralPart1Request<'_>,
 ) -> Result<ResolvedRequest> {
-    let siz = &codestream.siz;
+    let siz = tiles.image_siz(codestream);
     let selected = selected_components(siz, request.components)?;
     let discard_levels = request.discard_levels;
     if discard_levels > MAX_DECOMPOSITION_LEVELS {
         return Err(reduction_beyond_decomposition_levels());
     }
     if request.before_component_transform
-        && tiles.iter().any(|tile| tile.component_transform)
+        && tiles.tiles.iter().any(|tile| tile.component_transform)
         && selected.iter().any(|index| matches!(index, 1 | 2))
     {
         return Err(general_unsupported(
             Some(Marker::Cod),
             UnsupportedConstruct::Transform,
             "components 1 and 2 of a tile with a component transform are not returned before the inverse transform",
+        ));
+    }
+    if request.before_component_transform
+        && tiles
+            .tiles
+            .iter()
+            .any(|tile| tile.array_transform.is_some())
+    {
+        return Err(general_unsupported(
+            Some(Marker::Cod),
+            UnsupportedConstruct::Transform,
+            "codestream components are not returned before a Part 2 component transform",
         ));
     }
 
@@ -1944,7 +2076,7 @@ fn resolve_request(
     // on some selected component; no other tile is read. A request without a
     // region reads every tile, so damage anywhere fails closed.
     let mut needed = Vec::new();
-    for tile in tiles {
+    for tile in tiles.tiles {
         let meets = tile_meets_region(siz, tile.rect, &outputs, &windows, discard_levels)?;
         if meets || request.region.is_none() {
             needed
@@ -2023,34 +2155,57 @@ fn tile_meets_region(
 /// One on any other image counts each component's samples on its own grid.
 fn resolve_bounded_request(
     codestream: &Codestream,
-    tiles: &[GeneralPart1Tile],
+    tiles: AdmittedTiles<'_>,
     request: GeneralPart1Request<'_>,
 ) -> Result<ResolvedRequest> {
     let siz = &codestream.siz;
     let resolved = resolve_request(codestream, tiles, request)?;
     let any_component_transform = !request.before_component_transform
         && resolved.needed.iter().any(|tile| tile.component_transform);
+    let mut coded = decode_set(&resolved.selected, any_component_transform);
+    // A tile with a Part 2 component transform reconstructs codestream
+    // components, in `f64` where they are irreversible, and holds its output
+    // beside them.
+    let transformed = match tiles.transforms {
+        Some(transforms)
+            if resolved
+                .needed
+                .iter()
+                .any(|tile| tile.array_transform.is_some()) =>
+        {
+            coded = transforms.coded_components(siz, &resolved.selected);
+            check_transform_operations(codestream, transforms, &resolved, request.discard_levels)?;
+            true
+        }
+        _ => false,
+    };
     let reference_grid = !general_part1_components_are_bounded(siz);
-    let aggregate = weighted_decode_samples(
-        siz,
-        &decode_set(&resolved.selected, any_component_transform),
-        |component| {
-            let (width, height) = if reference_grid {
-                (resolved.width, resolved.height)
-            } else {
-                ReducedWindow::new(
-                    resolved.region,
-                    component.horizontal_separation,
-                    component.vertical_separation,
-                    request.discard_levels,
-                )?
-                .dimensions()?
-            };
-            width
-                .checked_mul(height)
-                .ok_or(CodestreamError::SizeOverflow)
-        },
-    )?;
+    let mut aggregate = weighted_decode_samples(siz, &coded, |component| {
+        let (width, height) = if reference_grid {
+            (resolved.width, resolved.height)
+        } else {
+            ReducedWindow::new(
+                resolved.region,
+                component.horizontal_separation,
+                component.vertical_separation,
+                request.discard_levels,
+            )?
+            .dimensions()?
+        };
+        width
+            .checked_mul(height)
+            .ok_or(CodestreamError::SizeOverflow)
+    })?;
+    if transformed {
+        aggregate =
+            resolved
+                .windows
+                .iter()
+                .try_fold(aggregate.saturating_mul(2), |samples, window| {
+                    let (width, height) = window.dimensions()?;
+                    Ok::<_, CodestreamError>(samples.saturating_add(width.saturating_mul(height)))
+                })?;
+    }
     if aggregate > MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES {
         return Err(general_unsupported(
             Some(Marker::Siz),
@@ -2061,10 +2216,53 @@ fn resolve_bounded_request(
     Ok(resolved)
 }
 
+/// Refuse a request whose Part 2 component transforms would cost more than
+/// [`MAX_COMPONENT_TRANSFORM_OPERATIONS`].
+fn check_transform_operations(
+    codestream: &Codestream,
+    transforms: &ComponentTransforms,
+    resolved: &ResolvedRequest,
+    discard_levels: u8,
+) -> Result<()> {
+    let siz = &codestream.siz;
+    let mut operations = 0_u64;
+    let samplings = transforms.samplings(&resolved.selected);
+    for tile in &resolved.needed {
+        let Some(plan) = tile.array_transform else {
+            continue;
+        };
+        for sampling in &samplings {
+            let grid = ComponentParameters {
+                bits_per_sample: 1,
+                signed: false,
+                horizontal_separation: sampling.0,
+                vertical_separation: sampling.1,
+            };
+            let window =
+                ReducedWindow::new(resolved.region, sampling.0, sampling.1, discard_levels)?;
+            let Some(placement) = window.placement(siz, tile.rect, &grid, discard_levels)? else {
+                continue;
+            };
+            operations = operations.saturating_add(transforms.plan(plan)?.operations(
+                *sampling,
+                u64::from(placement.width) * u64::from(placement.height),
+            ));
+        }
+    }
+    if operations > MAX_COMPONENT_TRANSFORM_OPERATIONS {
+        return Err(general_unsupported(
+            None,
+            UnsupportedConstruct::PacketDecode,
+            "the Part 2 component transforms of the request exceed the bounded number of operations",
+        ));
+    }
+    Ok(())
+}
+
 fn decode_admitted(
     input: &[u8],
     codestream: &Codestream,
-    tiles: &[GeneralPart1Tile],
+    tiles: AdmittedTiles<'_>,
     request: GeneralPart1Request<'_>,
     payloads: TilePayloads<'_>,
     stop: &Stop<'_>,
@@ -2087,14 +2285,14 @@ fn decode_admitted(
 fn decode_admitted_with_work(
     input: &[u8],
     codestream: &Codestream,
-    tiles: &[GeneralPart1Tile],
+    tiles: AdmittedTiles<'_>,
     request: GeneralPart1Request<'_>,
     payloads: TilePayloads<'_>,
     stop: &Stop<'_>,
     threads: usize,
     reuse: TileReuse<'_>,
 ) -> Result<(DecodedImage, GeneralPart1Work)> {
-    let siz = &codestream.siz;
+    let siz = tiles.image_siz(codestream);
     let discard_levels = request.discard_levels;
     let ResolvedRequest {
         selected,
@@ -2183,6 +2381,7 @@ fn decode_admitted_with_work(
         input,
         codestream,
         payloads,
+        transforms: tiles.transforms,
         stop,
         selected: &selected,
         request,
@@ -2691,6 +2890,7 @@ struct TileDecode<'a> {
     input: &'a [u8],
     codestream: &'a Codestream,
     payloads: TilePayloads<'a>,
+    transforms: Option<&'a ComponentTransforms>,
     stop: &'a Stop<'a>,
     selected: &'a [u16],
     request: GeneralPart1Request<'a>,
@@ -2775,9 +2975,15 @@ impl TileDecode<'_> {
         for tile in tiles {
             let samples = weighted_decode_samples(
                 &self.codestream.siz,
-                &decode_set(
+                &AdmittedTiles {
+                    tiles,
+                    transforms: self.transforms,
+                }
+                .decode_set(
+                    &self.codestream.siz,
+                    *tile,
                     self.selected,
-                    tile.component_transform && !self.request.before_component_transform,
+                    self.request.before_component_transform,
                 ),
                 |component| {
                     Ok(tile_component_placement(
@@ -2791,6 +2997,13 @@ impl TileDecode<'_> {
                     }))
                 },
             )?;
+            // A Part 2 component transform holds its irreversible inputs in
+            // `f64`.
+            let samples = if tile.array_transform.is_some() {
+                samples.saturating_mul(2)
+            } else {
+                samples
+            };
             total = total.saturating_add(samples);
             largest = largest.max(samples);
         }
@@ -2880,6 +3093,7 @@ impl TileDecode<'_> {
         decode_tile(
             scope,
             self.payloads,
+            self.transforms,
             self.stop,
             threads,
             tile,
@@ -2978,6 +3192,7 @@ impl SourceTilePayload {
 fn decode_tile(
     scope: &CodestreamPacketScope<'_>,
     payloads: TilePayloads<'_>,
+    transforms: Option<&ComponentTransforms>,
     stop: &Stop<'_>,
     threads: &Threads,
     tile: GeneralPart1Tile,
@@ -2992,7 +3207,15 @@ fn decode_tile(
     } = reuse;
     let siz = &scope.codestream.siz;
     let component_transform = tile.component_transform && !request.before_component_transform;
-    let decode_set = decode_set(selected, component_transform);
+    let array_transform = match (transforms, tile.array_transform) {
+        (Some(transforms), Some(plan)) => Some((transforms, transforms.plan(plan)?)),
+        (None, None) | (Some(_), None) => None,
+        (None, Some(_)) => return Err(foreign_admission()),
+    };
+    let decode_set = match array_transform {
+        Some((transforms, _)) => transforms.coded_components(siz, selected),
+        None => decode_set(selected, component_transform),
+    };
     let key = plans.map(|_| PlanKey {
         tile: tile.rect.tile_index,
         max_layers: request.max_layers,
@@ -3154,11 +3377,11 @@ fn decode_tile(
     // A tile whose irreversible components include one above 16 bits
     // reconstructs all of them in `f64`, so that a component transform
     // combines one sample type; `f32` cannot hold their magnitudes exactly.
-    let wide_irreversible =
-        decode_set
-            .iter()
-            .zip(styles)
-            .try_fold(false, |wide, (index, style)| -> Result<bool> {
+    // A Part 2 component transform reads only `f64`.
+    let wide_irreversible = array_transform.is_some()
+        || decode_set.iter().zip(styles).try_fold(
+            false,
+            |wide, (index, style)| -> Result<bool> {
                 let component = siz
                     .components
                     .get(usize::from(*index))
@@ -3166,7 +3389,8 @@ fn decode_tile(
                 Ok(wide
                     || (style.transform == WaveletTransform::Irreversible97
                         && component.bits_per_sample > MAX_NARROW_PRECISION))
-            })?;
+            },
+        )?;
     let layout = geometry.layout(siz, wide_irreversible, &plan.contributions)?;
     let mut work = GeneralPart1Work::default();
     // The tile thread's synthesis storage, kept from one tile-component to
@@ -3186,6 +3410,7 @@ fn decode_tile(
         packable.push(
             style.transform == WaveletTransform::Reversible53
                 && component.bits_per_sample <= MAX_NARROW_PRECISION
+                && array_transform.is_none()
                 && selected.contains(index)
                 && !(component_transform && decode_set.starts_with(&[0, 1, 2]) && slot < 3),
         );
@@ -3272,6 +3497,31 @@ fn decode_tile(
             }
             None => return Err(CodestreamError::SizeOverflow),
         }
+    }
+
+    if let Some((transforms, plan)) = array_transform {
+        let samples = component_stages::transform(
+            transforms,
+            plan,
+            CodedPlanes {
+                components: &decode_set,
+                reversible: &reversible,
+                irreversible: &wide,
+            },
+            siz,
+            selected,
+            threads,
+            stop,
+        )?;
+        if let Some(reuse) = reuse {
+            for plane in reversible.into_iter().rev() {
+                reuse.give_plane::<i32>(plane);
+            }
+            for plane in wide.into_iter().rev() {
+                reuse.give_plane::<f64>(plane);
+            }
+        }
+        return Ok((samples, work));
     }
 
     let mut samples = Vec::new();
@@ -6046,7 +6296,7 @@ const WIDE_ROUNDING_BOUND: f64 = (1_u64 << 40) as f64;
 
 /// Round a reconstructed irreversible sample to the nearest integer, ties to
 /// even, as the `f32` profile routes do.
-fn round_ties_even_f64_to_i64(value: f64) -> Result<i64> {
+pub(crate) fn round_ties_even_f64_to_i64(value: f64) -> Result<i64> {
     if !value.is_finite() {
         return Err(invalid(
             None,
@@ -7941,6 +8191,56 @@ mod tests {
         assert_round_trip(&spec, &[(8, false), (12, true)]);
     }
 
+    /// A codestream of one mid-grey sample, written out by hand: 9-7, one
+    /// guard bit and a derived step of exponent 5, with a main COD of one
+    /// decomposition level and, where given, a tile COD of another count.
+    /// Each resolution level is one empty packet.
+    fn derived_step_codestream(tile_levels: Option<u8>) -> Vec<u8> {
+        let cod = |levels| [0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, levels, 4, 4, 0, 0];
+        let tile_header = tile_levels.map(cod);
+        let packets = 1 + tile_levels.unwrap_or(1);
+        let length = 14 + tile_header.map_or(0, |cod| cod.len()) as u8 + packets;
+        let mut bytes = Vec::new();
+        #[rustfmt::skip]
+        bytes.extend([
+            0xff, 0x4f,
+            0xff, 0x51, 0, 41, 0, 0,
+            0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 1, 7, 1, 1,
+        ]);
+        bytes.extend(cod(1));
+        bytes.extend([0xff, 0x5c, 0, 5, (1 << 5) | 1, 5 << 3, 0]);
+        bytes.extend([0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, length, 0, 1]);
+        bytes.extend(tile_header.into_iter().flatten());
+        bytes.extend([0xff, 0x93]);
+        bytes.resize(bytes.len() + usize::from(packets), 0);
+        bytes.extend([0xff, 0xd9]);
+        bytes
+    }
+
+    /// A tile's own COD applies the main header's derived step to more
+    /// levels, and each takes one off the finest exponent (equation E-5, PDF
+    /// page 130). With one guard bit a sub-band has as many bit-planes as its
+    /// exponent (equation E-2, PDF page 129): one at five levels plus the
+    /// base's, and none a level later, where the tile is refused.
+    #[test]
+    fn a_tile_cod_cannot_take_a_derived_step_below_one_bitplane() {
+        for tile_levels in [None, Some(0), Some(1), Some(4), Some(5)] {
+            let decoded =
+                decode_general_part1(&derived_step_codestream(tile_levels), None, None).unwrap();
+            assert_eq!(decoded.components[0].samples, [128], "{tile_levels:?}");
+        }
+        for tile_levels in [6, 7, 32] {
+            let refused =
+                decode_general_part1(&derived_step_codestream(Some(tile_levels)), None, None);
+            assert!(
+                matches!(refused, Err(CodestreamError::InvalidMarker { .. })),
+                "{tile_levels}: {refused:?}"
+            );
+        }
+    }
+
     fn volume(
         layer_end: u16,
         resolution_end: u8,
@@ -8705,7 +9005,7 @@ mod tests {
         decode_admitted_controlled(
             bytes,
             &parsed,
-            &admission.tiles,
+            admission.admitted_tiles(),
             request,
             TilePayloads::Input,
             control,
@@ -9834,6 +10134,7 @@ mod tests {
                 input: &bytes,
                 codestream: &parsed,
                 payloads: TilePayloads::Input,
+                transforms: None,
                 stop: &Stop::new(None),
                 selected: &selected,
                 request,
@@ -10672,7 +10973,7 @@ mod tests {
     fn output_layout(bytes: &[u8], request: GeneralPart1Request<'_>) -> Vec<(u32, u32, usize)> {
         let parsed = parse(bytes).unwrap();
         let admission = plan_general_part1_codestream(bytes, &parsed).unwrap();
-        let resolved = resolve_request(&parsed, &admission.tiles, request).unwrap();
+        let resolved = resolve_request(&parsed, admission.admitted_tiles(), request).unwrap();
         resolved
             .selected
             .iter()
@@ -10880,7 +11181,7 @@ mod tests {
                     let owned = decode_admitted_controlled(
                         &bytes,
                         &parsed,
-                        &admission.tiles,
+                        admission.admitted_tiles(),
                         request,
                         TilePayloads::Input,
                         GeneralPart1Control::default(),
@@ -10985,7 +11286,7 @@ mod tests {
                         let decoded = decode_admitted_controlled(
                             &bytes,
                             &parsed,
-                            &admission.tiles,
+                            admission.admitted_tiles(),
                             request,
                             TilePayloads::Input,
                             GeneralPart1Control::default().with_threads(1),

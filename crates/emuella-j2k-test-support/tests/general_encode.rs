@@ -5,11 +5,13 @@
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
     GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeOptions, GeneralEncodeQuantization,
-    encode,
+    GeneralEncodeTileParts, encode,
 };
 use emuella_j2k_codestream::transform::IrreversibleQuantizationStep as Step;
 use emuella_j2k_core::{
-    ComponentLayout, DecodeMode, DecodeOptions, ImageData, SampleEndian, decode,
+    ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions, ImageData, J2kError,
+    PartialDecodeOptions, Region, ResolutionLevel, SampleEndian, TileSelection, decode,
+    decode_partial,
 };
 
 const PROGRESSIONS: [ProgressionOrder; 5] = [
@@ -19,6 +21,77 @@ const PROGRESSIONS: [ProgressionOrder; 5] = [
     ProgressionOrder::Pcrl,
     ProgressionOrder::Cprl,
 ];
+
+const TILE_PARTS: [GeneralEncodeTileParts; 3] = [
+    GeneralEncodeTileParts::Single,
+    GeneralEncodeTileParts::ByResolution,
+    GeneralEncodeTileParts::ByComponent,
+];
+
+/// Columns or rows from the first to before the second.
+type Span = (u64, u64);
+
+/// The multiples of `divisor` in a span, counted in units of it.
+fn divided((start, end): Span, divisor: u64) -> Span {
+    (start.div_ceil(divisor), end.div_ceil(divisor))
+}
+
+fn length((start, end): Span) -> usize {
+    (end - start) as usize
+}
+
+/// The image area: its corner on the reference grid and its extent.
+#[derive(Clone, Copy, Debug)]
+struct Area {
+    origin: (u32, u32),
+    size: (u32, u32),
+}
+
+impl From<(u32, u32)> for Area {
+    fn from(size: (u32, u32)) -> Self {
+        Self {
+            origin: (0, 0),
+            size,
+        }
+    }
+}
+
+impl Area {
+    /// Its columns and its rows.
+    fn spans(self) -> [Span; 2] {
+        [(self.origin.0, self.size.0), (self.origin.1, self.size.1)]
+            .map(|(origin, size)| (origin.into(), u64::from(origin) + u64::from(size)))
+    }
+
+    /// The columns and the rows of a component's samples.
+    fn sampled(self, separation: (u8, u8)) -> [Span; 2] {
+        let [across, down] = self.spans();
+        [
+            divided(across, separation.0.into()),
+            divided(down, separation.1.into()),
+        ]
+    }
+
+    /// The columns and then the rows into which the tiles cut the area, found
+    /// by walking the tile grid.
+    fn tiles(self, options: &GeneralEncodeOptions) -> [Vec<Span>; 2] {
+        let [across, down] = self.spans();
+        let Some((width, height)) = options.tile_size else {
+            return [vec![across], vec![down]];
+        };
+        [
+            (across, options.tile_origin.0, u64::from(width)),
+            (down, options.tile_origin.1, u64::from(height)),
+        ]
+        .map(|((start, end), origin, size)| {
+            (u64::from(origin)..end)
+                .step_by(size as usize)
+                .map(|at| (at.max(start), (at + size).min(end)))
+                .filter(|(from, to)| from < to)
+                .collect()
+        })
+    }
+}
 
 /// One component's description and tightly packed samples.
 struct Plane {
@@ -50,15 +123,17 @@ enum Content {
 
 impl Plane {
     fn new(
-        grid: (u32, u32),
+        area: impl Into<Area>,
         bits: u8,
         signed: bool,
         separation: (u8, u8),
         content: Content,
         seed: u32,
     ) -> Self {
-        let width = grid.0.div_ceil(separation.0.into());
-        let height = grid.1.div_ceil(separation.1.into());
+        let [width, height] = area
+            .into()
+            .sampled(separation)
+            .map(|span| length(span) as u32);
         let mask = (1_u32 << bits) - 1;
         let mut state = seed.wrapping_mul(0x9e37_79b9) | 1;
         let mut samples = Vec::new();
@@ -108,13 +183,6 @@ impl Plane {
         self
     }
 
-    fn size(&self, grid: (u32, u32)) -> (usize, usize) {
-        (
-            grid.0.div_ceil(self.separation.0.into()) as usize,
-            grid.1.div_ceil(self.separation.1.into()) as usize,
-        )
-    }
-
     /// Tightly packed samples of this plane's form as integers.
     fn values(&self, samples: &[u8]) -> Vec<i64> {
         let bytes = usize::from(self.bits.div_ceil(8));
@@ -135,11 +203,12 @@ impl Plane {
     }
 }
 
-fn encoded(grid: (u32, u32), planes: &[Plane], options: &GeneralEncodeOptions) -> Vec<u8> {
+fn encoded(area: impl Into<Area>, planes: &[Plane], options: &GeneralEncodeOptions) -> Vec<u8> {
+    let area = area.into();
     let components: Vec<_> = planes
         .iter()
         .map(|plane| {
-            let width = grid.0.div_ceil(plane.separation.0.into()) as usize;
+            let width = length(area.sampled(plane.separation)[0]);
             let component = GeneralEncodeComponent::new(
                 plane.bits,
                 plane.signed,
@@ -159,22 +228,23 @@ fn encoded(grid: (u32, u32), planes: &[Plane], options: &GeneralEncodeOptions) -
         })
         .collect();
     encode(
-        &GeneralEncodeImage::new(grid.0, grid.1, &components),
+        &GeneralEncodeImage::new(area.size.0, area.size.1, &components)
+            .with_origin(area.origin.0, area.origin.1),
         options,
     )
-    .unwrap_or_else(|error| panic!("{grid:?} {options:?}: {error}"))
+    .unwrap_or_else(|error| panic!("{area:?} {options:?}: {error}"))
 }
 
 /// Encode, decode through the public API, compare every component
 /// description and return the decoded planes.
-fn round_trip(grid: (u32, u32), planes: &[Plane], options: &GeneralEncodeOptions) -> Vec<Vec<u8>> {
-    let codestream = encoded(grid, planes, options);
+fn round_trip(area: Area, planes: &[Plane], options: &GeneralEncodeOptions) -> Vec<Vec<u8>> {
+    let codestream = encoded(area, planes, options);
     let request = DecodeOptions::default()
         .with_mode(DecodeMode::Components)
         .with_target_layout(ComponentLayout::Planar);
     let image = decode(&codestream, &request)
-        .unwrap_or_else(|error| panic!("{grid:?} {options:?}: {error}"));
-    assert_eq!((image.info.width, image.info.height), grid);
+        .unwrap_or_else(|error| panic!("{area:?} {options:?}: {error}"));
+    assert_eq!((image.info.width, image.info.height), area.size);
     let ImageData::Planes(decoded) = image.data else {
         panic!("planar output was requested");
     };
@@ -192,12 +262,13 @@ fn round_trip(grid: (u32, u32), planes: &[Plane], options: &GeneralEncodeOptions
     decoded
 }
 
-fn assert_round_trip(grid: (u32, u32), planes: &[Plane], options: &GeneralEncodeOptions) {
-    let decoded = round_trip(grid, planes, options);
+fn assert_round_trip(area: impl Into<Area>, planes: &[Plane], options: &GeneralEncodeOptions) {
+    let area = area.into();
+    let decoded = round_trip(area, planes, options);
     for (index, (decoded, plane)) in decoded.iter().zip(planes).enumerate() {
         assert!(
             *decoded == plane.samples,
-            "component {index} of {} differs: {grid:?} {} bits, {options:?}",
+            "component {index} of {} differs: {area:?} {} bits, {options:?}",
             planes.len(),
             plane.bits
         );
@@ -436,9 +507,10 @@ fn sub_band_steps(coding: &Coding, levels: u8) -> Vec<Step> {
     }
 }
 
-/// One level of 9-7 synthesis of a line from coordinate zero, straight from
-/// F.3.8.2 and Table F.4 (PDF pages 141 and 142): extend, scale and lift.
-fn synthesise(low: &[f64], high: &[f64]) -> Vec<f64> {
+/// One level of 9-7 synthesis of a line from coordinate `start`, straight
+/// from F.3.6, F.3.8.2 and Table F.4 (PDF pages 140 to 142): halve a lone odd
+/// sample, or else extend, scale and lift, even places first.
+fn synthesise(start: u64, low: &[f64], high: &[f64]) -> Vec<f64> {
     const ALPHA: f64 = -1.586_134_342_059_924;
     const BETA: f64 = -0.052_980_118_572_961;
     const GAMMA: f64 = 0.882_911_075_530_934;
@@ -446,54 +518,92 @@ fn synthesise(low: &[f64], high: &[f64]) -> Vec<f64> {
     const K: f64 = 1.230_174_104_914_001;
     let length = low.len() + high.len();
     if length == 1 {
-        return low.to_vec();
+        return low
+            .iter()
+            .copied()
+            .chain(high.iter().map(|value| value / 2.0))
+            .collect();
     }
     // Four samples of whole-sample symmetric extension on each side.
+    let is_even = |index: usize| (start + index as u64).is_multiple_of(2);
     let mut line: Vec<f64> = (-4..length as i64 + 4)
         .map(|place| {
             let period = 2 * (length as i64 - 1);
             let folded = place.rem_euclid(period);
-            let place = folded.min(period - folded) as usize;
+            let place = start + folded.min(period - folded) as u64;
             if place.is_multiple_of(2) {
-                K * low[place / 2]
+                K * low[(place / 2 - start.div_ceil(2)) as usize]
             } else {
-                high[place / 2] / K
+                high[(place / 2 - start / 2) as usize] / K
             }
         })
         .collect();
-    for (first, weight) in [(1, DELTA), (2, GAMMA), (3, BETA), (4, ALPHA)] {
-        for place in (first..line.len() - first).step_by(2) {
-            line[place] -= weight * (line[place - 1] + line[place + 1]);
+    for (step, weight) in [DELTA, GAMMA, BETA, ALPHA].into_iter().enumerate() {
+        for index in 1 + step..line.len() - 1 - step {
+            if is_even(index) == step.is_multiple_of(2) {
+                line[index] -= weight * (line[index - 1] + line[index + 1]);
+            }
         }
     }
     line[4..4 + length].to_vec()
+}
+
+/// The filters pass a constant through the low band alone, unchanged, and an
+/// alternation through the high band alone, doubled.
+#[test]
+fn the_reference_synthesis_has_the_filters_gains() {
+    for start in 0..2_u64 {
+        for length in 1..12 {
+            let end = start + length;
+            let low = (end.div_ceil(2) - start.div_ceil(2)) as usize;
+            let high = length as usize - low;
+            let near = |line: Vec<f64>, expected: &dyn Fn(u64) -> f64| {
+                assert_eq!(line.len(), length as usize);
+                for (place, value) in (start..).zip(line) {
+                    assert!((value - expected(place)).abs() < 1e-9, "{start} {length}");
+                }
+            };
+            if low > 0 {
+                near(
+                    synthesise(start, &vec![1.0; low], &vec![0.0; high]),
+                    &|_| 1.0,
+                );
+            }
+            if high > 0 {
+                near(
+                    synthesise(start, &vec![0.0; low], &vec![2.0; high]),
+                    &|place| if place.is_multiple_of(2) { -1.0 } else { 1.0 },
+                );
+            }
+        }
+    }
 }
 
 /// How far an error of at most one in every coefficient of a band can move a
 /// sample of a line: the largest sum of response magnitudes, for the low band
 /// left after `levels` and then for the high band of each level from the
 /// coarsest.
-fn line_gains(length: usize, levels: u8) -> Vec<f64> {
-    let lengths: Vec<_> = (0..=levels)
-        .map(|level| length.div_ceil(1_usize.checked_shl(level.into()).unwrap()))
+fn line_gains(line: Span, levels: u8) -> Vec<f64> {
+    let spans: Vec<_> = (0..=levels)
+        .map(|level| divided(line, 1 << level))
         .collect();
     let gain = |level: usize, high: bool| {
         let count = if high {
-            lengths[level - 1] - lengths[level]
+            length(spans[level - 1]) - length(spans[level])
         } else {
-            lengths[level]
+            length(spans[level])
         };
-        let mut sums = vec![0.0_f64; length];
+        let mut sums = vec![0.0_f64; length(line)];
         for at in 0..count {
-            let impulse: Vec<_> = (0..count).map(|k| f64::from(u8::from(k == at))).collect();
-            let mut line = impulse;
+            let mut line: Vec<_> = (0..count).map(|k| f64::from(u8::from(k == at))).collect();
             let mut band_is_high = high;
             for level in (1..=level).rev() {
-                let other = vec![0.0; lengths[level - 1] - line.len()];
+                let joined = spans[level - 1];
+                let other = vec![0.0; length(joined) - line.len()];
                 line = if band_is_high {
-                    synthesise(&other, &line)
+                    synthesise(joined.0, &other, &line)
                 } else {
-                    synthesise(&line, &other)
+                    synthesise(joined.0, &line, &other)
                 };
                 band_is_high = false;
             }
@@ -517,40 +627,61 @@ fn line_gains(length: usize, levels: u8) -> Vec<f64> {
 /// (equations G-12 to G-14, PDF page 155) add those up at worst by the
 /// magnitudes of their weights. The coefficients of that transform are
 /// rounded, so that undoing it (equations G-9 to G-11, PDF page 154) also
-/// misses by up to some 32 parts in a million of the largest sample.
-fn error_bounds(grid: (u32, u32), planes: &[Plane], options: &GeneralEncodeOptions) -> Vec<f64> {
+/// misses by up to some 32 parts in a million of the largest sample. The
+/// bound is that of the worst tile.
+fn error_bounds(area: Area, planes: &[Plane], options: &GeneralEncodeOptions) -> Vec<f64> {
     let levels = options.decomposition_levels;
     let mut errors: Vec<f64> = planes
         .iter()
         .map(|plane| {
-            let (width, height) = plane.size(grid);
-            let across = line_gains(width, levels);
-            // The low band that a level's high band joins, by level.
-            let low = |length| -> Vec<f64> {
-                (1..=levels)
-                    .rev()
-                    .map(|level| line_gains(length, level)[0])
+            // Of each tile's lines, the gains from every band and from the low
+            // band that each level's high band joins, coarsest first.
+            let gains = |spans: Vec<Span>, separation: u8| -> Vec<(Vec<f64>, Vec<f64>)> {
+                let mut spans: Vec<_> = spans
+                    .into_iter()
+                    .map(|span| divided(span, separation.into()))
+                    .filter(|(start, end)| start < end)
+                    .collect();
+                spans.dedup();
+                spans
+                    .into_iter()
+                    .map(|span| {
+                        let low = (1..=levels).rev().map(|level| line_gains(span, level)[0]);
+                        (line_gains(span, levels), low.collect())
+                    })
                     .collect()
             };
-            let (down, low_across, low_down) =
-                (line_gains(height, levels), low(width), low(height));
-            sub_band_steps(&plane.coding, levels)
-                .into_iter()
-                .enumerate()
-                .map(|(band, step)| {
-                    let place = band.saturating_sub(1) / 3;
-                    let (gain, spread) = match (band, band % 3) {
-                        (0, _) => (0, across[0] * down[0]),
-                        (_, 1) => (1, across[place + 1] * low_down[place]),
-                        (_, 2) => (1, low_across[place] * down[place + 1]),
-                        _ => (2, across[place + 1] * down[place + 1]),
-                    };
-                    // Equations E-3 and E-4 (PDF pages 129 and 130).
-                    let power = i32::from(plane.bits) + gain - i32::from(step.exponent);
-                    let size = 2_f64.powi(power) * (1.0 + f64::from(step.mantissa) / 2048.0);
-                    size * spread
-                })
-                .sum()
+            let [columns, rows] = area.tiles(options);
+            let (columns, rows) = (
+                gains(columns, plane.separation.0),
+                gains(rows, plane.separation.1),
+            );
+            let steps = sub_band_steps(&plane.coding, levels);
+            let error = |(across, low_across): &(Vec<f64>, Vec<f64>),
+                         (down, low_down): &(Vec<f64>, Vec<f64>)|
+             -> f64 {
+                steps
+                    .iter()
+                    .enumerate()
+                    .map(|(band, step)| {
+                        let place = band.saturating_sub(1) / 3;
+                        let (gain, spread) = match (band, band % 3) {
+                            (0, _) => (0, across[0] * down[0]),
+                            (_, 1) => (1, across[place + 1] * low_down[place]),
+                            (_, 2) => (1, low_across[place] * down[place + 1]),
+                            _ => (2, across[place + 1] * down[place + 1]),
+                        };
+                        // Equations E-3 and E-4 (PDF pages 129 and 130).
+                        let power = i32::from(plane.bits) + gain - i32::from(step.exponent);
+                        let size = 2_f64.powi(power) * (1.0 + f64::from(step.mantissa) / 2048.0);
+                        size * spread
+                    })
+                    .sum()
+            };
+            columns
+                .iter()
+                .flat_map(|across| rows.iter().map(|down| error(across, down)))
+                .fold(0.0, f64::max)
         })
         .collect();
     if options.component_transform {
@@ -591,12 +722,13 @@ fn error_bounds(grid: (u32, u32), planes: &[Plane], options: &GeneralEncodeOptio
 /// Encode, decode and hold every sample to its component's bound. Returns the
 /// largest whole error each bound allows.
 fn assert_within_bounds(
-    grid: (u32, u32),
+    area: impl Into<Area>,
     planes: &[Plane],
     options: &GeneralEncodeOptions,
 ) -> Vec<i64> {
-    let decoded = round_trip(grid, planes, options);
-    let bounds = error_bounds(grid, planes, options);
+    let area = area.into();
+    let decoded = round_trip(area, planes, options);
+    let bounds = error_bounds(area, planes, options);
     decoded
         .iter()
         .zip(planes)
@@ -622,7 +754,7 @@ fn assert_within_bounds(
                 .unwrap();
             assert!(
                 largest <= allowed,
-                "component {index} of {} is off by {largest}, over {allowed}: {grid:?} {} bits, {options:?}",
+                "component {index} of {} is off by {largest}, over {allowed}: {area:?} {} bits, {options:?}",
                 planes.len(),
                 plane.bits
             );
@@ -789,6 +921,463 @@ fn quantised_components_mix_with_every_progression() {
                 .with_progression(progression)
                 .with_component_transform(transform);
             assert_within_bounds(grid, &planes, &options);
+        }
+    }
+}
+
+fn precincts(sizes: &[(u8, u8)]) -> [(u8, u8); 33] {
+    let mut exponents = [*sizes.last().unwrap(); 33];
+    exponents[..sizes.len()].copy_from_slice(sizes);
+    exponents
+}
+
+/// Every way to place a short line of samples, the tile grid's start and the
+/// tiles' length within a few samples of one another, paired with a shuffle
+/// of the same for the rows.
+#[test]
+fn every_small_origin_and_tile_round_trips() {
+    let mut lines = Vec::new();
+    for origin in 0..=4_u32 {
+        for size in 1..=7 {
+            for tile in 1..=6 {
+                for tile_origin in (origin + 1).saturating_sub(tile)..=origin {
+                    lines.push((origin, size, tile, tile_origin));
+                }
+            }
+        }
+    }
+    let count = lines.len();
+    assert_eq!(count, 490);
+    for (index, across) in lines.iter().enumerate() {
+        // 211 is prime to the count, so each row line serves once.
+        let down = lines[(index * 211 + 97) % count];
+        let area = Area {
+            origin: (across.0, down.0),
+            size: (across.1, down.1),
+        };
+        let separations = [(1, 1), (2, 3), (4, 1)]
+            .into_iter()
+            .filter(|separation| area.sampled(*separation).iter().all(|(a, b)| a < b));
+        let planes = |coding: Coding| -> Vec<_> {
+            separations
+                .clone()
+                .zip(1..)
+                .map(|(separation, seed)| {
+                    Plane::new(area, 8, seed == 2, separation, Content::Noise, seed)
+                        .coded(coding.clone())
+                })
+                .collect()
+        };
+        for levels in [0, 1, 3] {
+            let options = options(levels)
+                .with_code_block_exponents(2, 2)
+                .with_tile_origin(across.3, down.3)
+                .with_tile_size(across.2, down.2);
+            assert_round_trip(area, &planes(Coding::Reversible), &options);
+            for exponent in [18, 8] {
+                let planes = planes(Coding::Derived(step(exponent, 700)));
+                let allowed = assert_within_bounds(area, &planes, &options);
+                assert!(exponent == 8 || allowed.iter().all(|error| *error == 0));
+            }
+        }
+    }
+}
+
+/// Precincts of every small size and shape, alike and unlike from one
+/// resolution level to the next, under every progression and every division
+/// into tile-parts, on tiles away from the origin. Components sampled by
+/// powers of two suit every progression.
+#[test]
+fn precincts_and_tile_parts_round_trip_in_every_progression() {
+    let area = Area {
+        origin: (13, 7),
+        size: (45, 38),
+    };
+    let planes = [
+        Plane::new(area, 8, false, (1, 1), Content::Noise, 1),
+        Plane::new(area, 12, true, (2, 1), Content::Noise, 2),
+        Plane::new(area, 5, false, (4, 8), Content::Smooth, 3),
+    ];
+    let sizes = [
+        precincts(&[(0, 0), (1, 1), (1, 1), (1, 1)]),
+        precincts(&[(0, 1), (1, 2), (2, 1), (3, 4)]),
+        precincts(&[(2, 0), (4, 3), (3, 3), (1, 5)]),
+        precincts(&[(15, 15), (3, 2), (15, 4), (5, 15)]),
+    ];
+    for exponents in sizes {
+        for levels in [0, 1, 3] {
+            for progression in PROGRESSIONS {
+                for division in TILE_PARTS {
+                    let options = options(levels)
+                        .with_code_block_exponents(3, 2)
+                        .with_progression(progression)
+                        .with_precinct_exponents(exponents)
+                        .with_tile_origin(5, 3)
+                        .with_tile_size(23, 17);
+                    // Precincts of a sample or two give a position
+                    // progression more tile-parts than a tile may have.
+                    let division = if exponents[levels as usize].0 < 3 {
+                        GeneralEncodeTileParts::Single
+                    } else {
+                        division
+                    };
+                    let options = options.with_tile_parts(division);
+                    assert_round_trip(area, &planes, &options);
+                }
+            }
+        }
+    }
+}
+
+/// The component transforms work on each tile alone.
+#[test]
+fn component_transforms_round_trip_in_tiles() {
+    let area = Area {
+        origin: (31, 9),
+        size: (40, 33),
+    };
+    let options = options(2)
+        .with_component_transform(true)
+        .with_tile_origin(30, 0)
+        .with_tile_size(17, 11);
+    for coding in [Coding::Reversible, Coding::Derived(step(20, 77))] {
+        let planes = [1, 2, 3, 4].map(|seed| {
+            Plane::new(area, 8, false, (1, 1), Content::Noise, seed).coded(coding.clone())
+        });
+        match coding {
+            Coding::Reversible => assert_round_trip(area, &planes, &options),
+            _ => assert_eq!(assert_within_bounds(area, &planes, &options), [0; 4]),
+        }
+    }
+}
+
+/// The far corner of the reference grid, where a tile or a precinct would end
+/// past 2^32 - 1.
+#[test]
+fn an_image_at_the_end_of_the_reference_grid_round_trips() {
+    let area = Area {
+        origin: (u32::MAX - 41, u32::MAX - 30),
+        size: (41, 30),
+    };
+    let planes = [(1, 1), (2, 2), (3, 5)]
+        .map(|separation| Plane::new(area, 11, true, separation, Content::Noise, 8));
+    for levels in [0, 2, 32] {
+        let options = options(levels).with_tile_origin(u32::MAX - 50, u32::MAX - 33);
+        for options in [
+            options,
+            options.with_tile_size(16, 9),
+            options.with_tile_size(u32::MAX, u32::MAX),
+        ] {
+            assert_round_trip(area, &planes, &options);
+            // The last tile alone, which ends past the grid.
+            let [columns, rows] = area.tiles(&options);
+            let (across, down) = (columns[columns.len() - 1], rows[rows.len() - 1]);
+            let window = Area {
+                origin: (across.0 as u32, down.0 as u32),
+                size: (length(across) as u32, length(down) as u32),
+            };
+            // Of the components that have a sample there.
+            let held: Vec<_> = (0..)
+                .zip(&planes)
+                .filter(|(_, plane)| {
+                    let spans = window.sampled(plane.separation);
+                    spans.iter().all(|(start, end)| start < end)
+                })
+                .collect();
+            assert!(held.len() >= 2);
+            let request = PartialDecodeOptions::default()
+                .with_tile(Some(TileSelection {
+                    tile_x: columns.len() as u32 - 1,
+                    tile_y: rows.len() as u32 - 1,
+                }))
+                .with_components(ComponentSelection::Indices(
+                    held.iter().map(|(index, _)| *index).collect(),
+                ))
+                .with_target_layout(ComponentLayout::Planar);
+            let image = decode_partial(&encoded(area, &planes, &options), &request)
+                .unwrap_or_else(|error| panic!("{request:?} {options:?}: {error}"));
+            let ImageData::Planes(decoded) = image.data else {
+                panic!("planar output was requested");
+            };
+            assert_eq!(decoded.len(), held.len());
+            for (decoded, (_, plane)) in decoded.iter().zip(held) {
+                let source = plane.values(&plane.samples);
+                let expected = cropped(area, window, plane, &source, 0);
+                assert!(plane.values(decoded) == expected, "{options:?}");
+            }
+        }
+    }
+}
+
+/// The most tiles a codestream may have, one sample each.
+#[test]
+fn the_largest_tile_count_round_trips() {
+    let area = Area {
+        origin: (1, 2),
+        size: (255, 257),
+    };
+    let planes = [Plane::new(area, 8, false, (1, 1), Content::Noise, 4)];
+    let options = options(1).with_tile_origin(1, 2).with_tile_size(1, 1);
+    assert_round_trip(area, &planes, &options);
+}
+
+/// Steps for each of the 94 or 97 sub-bands of 31 and 32 decompositions,
+/// which only the expounded form can signal.
+#[test]
+fn expounded_steps_hold_at_the_most_decompositions() {
+    for levels in [31, 32] {
+        let bands = 1 + 3 * u16::from(levels);
+        for (origin, size) in [
+            ((0, 0), (61, 35)),
+            ((0, 0), (1, 1)),
+            ((7, 3), (40, 1)),
+            ((3, 7), (1, 40)),
+        ] {
+            let area = Area { origin, size };
+            for exponent in [20, 9] {
+                let planes = [(8, false, 1), (10, true, 2)].map(|(bits, signed, seed)| {
+                    let steps = (0..bands)
+                        .map(|band| step(exponent + (band % 4) as u8, band * 21))
+                        .collect();
+                    Plane::new(area, bits, signed, (1, 1), Content::Noise, seed)
+                        .coded(Coding::Expounded(steps))
+                });
+                let allowed = assert_within_bounds(area, &planes, &options(levels));
+                assert!(exponent == 9 || allowed == [0; 2], "{allowed:?}");
+            }
+        }
+    }
+}
+
+/// The low band of one level of 5-3 analysis of a line from coordinate
+/// `start` (F.4.6 and equations F-9 and F-10, PDF pages 150 and 151).
+fn low_pass(start: u64, line: &[i64]) -> Vec<i64> {
+    let count = line.len() as i64;
+    let first = (start % 2) as i64;
+    if count == 1 {
+        return line[first as usize..].to_vec();
+    }
+    let at = |place: i64| {
+        let folded = place.rem_euclid(2 * count - 2);
+        line[folded.min(2 * count - 2 - folded) as usize]
+    };
+    let high = |place| at(place) - (at(place - 1) + at(place + 1)).div_euclid(2);
+    (first..count)
+        .step_by(2)
+        .map(|place| at(place) + (high(place - 1) + high(place + 1) + 2).div_euclid(4))
+        .collect()
+}
+
+/// The image that a component's 5-3 low band gives after `levels`, tile by
+/// tile and columns before rows, within the range of its samples.
+fn reduced(area: Area, plane: &Plane, options: &GeneralEncodeOptions, levels: u8) -> Vec<i64> {
+    let [(left, right), (top, _)] = area.sampled(plane.separation);
+    let source = plane.values(&plane.samples);
+    let scale = 1 << levels;
+    let [(low_left, low_right), low_rows] = area
+        .sampled(plane.separation)
+        .map(|span| divided(span, scale));
+    let width = length((low_left, low_right));
+    let mut output = vec![0; width * length(low_rows)];
+    let [columns, rows] = area.tiles(options);
+    for down in &rows {
+        for across in &columns {
+            let mut across = divided(*across, plane.separation.0.into());
+            let mut down = divided(*down, plane.separation.1.into());
+            // The tile as columns.
+            let mut tile: Vec<Vec<i64>> = (across.0..across.1)
+                .map(|x| {
+                    (down.0..down.1)
+                        .map(|y| source[((y - top) * (right - left) + x - left) as usize])
+                        .collect()
+                })
+                .collect();
+            for _ in 0..levels {
+                if length(across) == 0 || length(down) == 0 {
+                    break;
+                }
+                for column in &mut tile {
+                    *column = low_pass(down.0, column);
+                }
+                down = divided(down, 2);
+                let rows: Vec<Vec<i64>> = (0..length(down))
+                    .map(|y| {
+                        let row: Vec<_> = tile.iter().map(|column| column[y]).collect();
+                        low_pass(across.0, &row)
+                    })
+                    .collect();
+                across = divided(across, 2);
+                tile = (0..length(across))
+                    .map(|x| rows.iter().map(|row| row[x]).collect())
+                    .collect();
+            }
+            for (x, column) in (across.0..across.1).zip(&tile) {
+                for (y, value) in (down.0..down.1).zip(column) {
+                    output[(y - low_rows.0) as usize * width + (x - low_left) as usize] = *value;
+                }
+            }
+        }
+    }
+    let least = if plane.signed {
+        -(1 << (plane.bits - 1))
+    } else {
+        0
+    };
+    let most = least + (1 << plane.bits) - 1;
+    output
+        .iter()
+        .map(|value| (*value).clamp(least, most))
+        .collect()
+}
+
+/// The part of a component's reduced image that shows the grid's `window`.
+fn cropped(area: Area, window: Area, plane: &Plane, image: &[i64], levels: u8) -> Vec<i64> {
+    let spans = |area: Area| {
+        area.sampled(plane.separation)
+            .map(|s| divided(s, 1 << levels))
+    };
+    let ([across, down], [columns, rows]) = (spans(area), spans(window));
+    (rows.0..rows.1)
+        .flat_map(|y| {
+            let row = (y - down.0) as usize * length(across);
+            let start = row + (columns.0 - across.0) as usize;
+            &image[start..start + length(columns)]
+        })
+        .copied()
+        .collect()
+}
+
+/// Whole images, single tiles and regions at every reduction. A reversible
+/// component must match the low band worked out here from the source; a
+/// quantised one must match its own decode of the whole image, which other
+/// tests hold to its error bound.
+#[test]
+fn regions_tiles_and_reductions_decode_from_tiled_images() {
+    let area = Area {
+        origin: (13, 7),
+        size: (64, 50),
+    };
+    let separations = [(1, 1), (2, 1), (2, 3)];
+    let options = options(3)
+        .with_code_block_exponents(2, 3)
+        .with_precinct_exponents(precincts(&[(1, 2), (2, 2), (3, 3), (4, 3)]))
+        .with_tile_origin(5, 3)
+        .with_tile_size(23, 17);
+    // The image starts within the first tile, which leaves it one more column
+    // and row of tiles than its size alone would.
+    let [columns, rows] = area.tiles(&options);
+    assert_eq!((columns.len(), rows.len()), (4, 4));
+    let codings = [
+        Coding::Reversible,
+        Coding::Expounded((0..10).map(|band| step(9, 100 * band)).collect()),
+    ];
+    for (coding, (progression, division)) in codings.into_iter().zip([
+        (ProgressionOrder::Lrcp, GeneralEncodeTileParts::ByResolution),
+        (ProgressionOrder::Cprl, GeneralEncodeTileParts::ByComponent),
+    ]) {
+        // The decoder describes components of one form and of several apart.
+        let mixed = matches!(coding, Coding::Reversible);
+        let planes: Vec<_> = separations
+            .into_iter()
+            .zip(1..)
+            .map(|(separation, seed)| {
+                Plane::new(
+                    area,
+                    9,
+                    mixed && seed == 2,
+                    separation,
+                    Content::Noise,
+                    seed,
+                )
+                .coded(coding.clone())
+            })
+            .collect();
+        let options = options
+            .with_progression(progression)
+            .with_tile_parts(division);
+        let codestream = encoded(area, &planes, &options);
+        for discard_levels in 0..=3 {
+            let decode = |request: PartialDecodeOptions| -> Option<Vec<Vec<i64>>> {
+                let request = request
+                    .with_resolution(match discard_levels {
+                        0 => ResolutionLevel::Full,
+                        _ => ResolutionLevel::Reduced { discard_levels },
+                    })
+                    .with_target_layout(ComponentLayout::Planar);
+                let image = match decode_partial(&codestream, &request) {
+                    Ok(image) => image,
+                    Err(J2kError::InvalidParameter { .. }) => return None,
+                    Err(error) => panic!("{request:?}: {error}"),
+                };
+                let ImageData::Planes(decoded) = image.data else {
+                    panic!("planar output was requested");
+                };
+                let values = decoded
+                    .iter()
+                    .zip(&planes)
+                    .map(|(samples, plane)| plane.values(samples))
+                    .collect();
+                Some(values)
+            };
+            let whole = decode(PartialDecodeOptions::default()).unwrap();
+            if matches!(coding, Coding::Reversible) {
+                for (decoded, plane) in whole.iter().zip(&planes) {
+                    let expected = reduced(area, plane, &options, discard_levels);
+                    assert!(*decoded == expected, "{discard_levels} levels fewer");
+                }
+            }
+            let check = |request: PartialDecodeOptions, window: Area| {
+                let expected: Vec<_> = planes
+                    .iter()
+                    .zip(&whole)
+                    .map(|(plane, whole)| cropped(area, window, plane, whole, discard_levels))
+                    .collect();
+                // A component may have no sample of a small window left.
+                let found = decode(request);
+                if expected.iter().any(Vec::is_empty) {
+                    assert_eq!(found, None, "{window:?} at {discard_levels} fewer");
+                } else {
+                    assert!(
+                        found == Some(expected),
+                        "{window:?} at {discard_levels} fewer"
+                    );
+                }
+            };
+            for (tile_y, down) in (0..).zip(&rows) {
+                for (tile_x, across) in (0..).zip(&columns) {
+                    let window = Area {
+                        origin: (across.0 as u32, down.0 as u32),
+                        size: (length(*across) as u32, length(*down) as u32),
+                    };
+                    let tile = TileSelection { tile_x, tile_y };
+                    check(
+                        PartialDecodeOptions::default().with_tile(Some(tile)),
+                        window,
+                    );
+                }
+            }
+            // From within one tile to across all sixteen, at odd places.
+            for (x, y, width, height) in [
+                (0, 0, 24, 24),
+                (17, 3, 25, 31),
+                (1, 1, 63, 49),
+                (33, 21, 24, 24),
+            ] {
+                let window = Area {
+                    origin: (area.origin.0 + x, area.origin.1 + y),
+                    size: (width, height),
+                };
+                let region = Region {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                check(
+                    PartialDecodeOptions::default().with_region(Some(region)),
+                    window,
+                );
+            }
         }
     }
 }

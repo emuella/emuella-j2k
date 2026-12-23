@@ -12,7 +12,9 @@ earlier `Htj2kCodec` class and `version()` function unchanged.
 ## Decoding
 
 `Decoder(data)` takes the whole input as `bytes`: a raw Part 1 or HTJ2K
-codestream, or a JP2 or JPH file. It copies the data and inspects it once.
+codestream, which may use the
+[Part 2 component transforms](part2-component-transforms.md), or a JP2 or JPH
+file. It copies the data and inspects it once.
 Damaged or truncated input fails closed with a typed exception, usually
 `InvalidInputError`, there or at the first request that reaches the damage.
 Each request then runs on that copy without

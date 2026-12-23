@@ -150,6 +150,40 @@ fn general_ht_fixture() -> GeneralFixture {
     }
 }
 
+/// A Part 2 codestream whose array-based component transform makes three
+/// image components of two that are coded. It serves the cases of
+/// [`GENERAL_CASES`] but the last, whose codestream component is refused. The
+/// native fixture generator leaves it out.
+#[allow(dead_code)]
+pub fn component_transform_fixture() -> GeneralFixture {
+    use emuella_j2k_codestream::general_part1_fixture::{SyntheticSpec, encode, synthetic_component};
+    use emuella_j2k_codestream::part2_fixture::{
+        CBD, Collection, DECORRELATION, Elements, MCC, MCO, MCT, OFFSET, cbd, mcc, mco, mct,
+        with_component_transforms,
+    };
+    let mut spec = SyntheticSpec::new(37, 29);
+    spec.tile_size = Some((16, 12));
+    spec.layers = 2;
+    let components = (0..2)
+        .map(|index| synthetic_component(9, true, 37, 29, index + 21))
+        .collect::<Vec<_>>();
+    let matrix = [1.0, 0.5, 0.25, -1.0, 1.0, 1.0];
+    let main = [
+        (CBD, cbd(&[(8, false), (12, true), (10, false)])),
+        (MCT, mct(DECORRELATION, 1, Elements::F64(&matrix))),
+        (MCT, mct(OFFSET, 1, Elements::I16(&[128, 0, 512]))),
+        (
+            MCC,
+            mcc(1, &[Collection::irreversible(&[0, 1], &[0, 1, 2], 1, 1)]),
+        ),
+        (MCO, mco(&[1])),
+    ];
+    GeneralFixture {
+        name: "component-transform",
+        bytes: with_component_transforms(&encode(&spec, &components), &main, &[]),
+    }
+}
+
 pub fn general_fixtures() -> [GeneralFixture; 2] {
     [general_part1_fixture(), general_ht_fixture()]
 }
