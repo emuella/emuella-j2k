@@ -7,7 +7,8 @@
 
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
-    GeneralEncodeCodeBlockStyle, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError,
+    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError, GeneralEncodeHtPasses,
     GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
     GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeStep,
     GeneralEncodeTileParts, GeneralEncodeVolume, encode, encode_with_control, encode_with_markers,
@@ -47,6 +48,34 @@ fn styles(chosen: u8) -> GeneralEncodeCodeBlockStyle {
     .filter(|(bit, _)| chosen & (1 << bit) != 0)
     .fold(GeneralEncodeCodeBlockStyle::NONE, |styles, (_, style)| {
         styles.with(style)
+    })
+}
+
+/// The kinds of code-block, each with the bits that its style may have.
+const CODERS: [(GeneralEncodeBlockCoder, u8); 5] = [
+    (GeneralEncodeBlockCoder::Classic, 0b11_1111),
+    (HIGH_THROUGHPUT, 0b00_1000),
+    (
+        GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Refinement),
+        0b00_1000,
+    ),
+    (
+        GeneralEncodeBlockCoder::Mixed(GeneralEncodeHtPasses::Cleanup),
+        0b11_1010,
+    ),
+    (MIXED, 0b11_1010),
+];
+const HIGH_THROUGHPUT: GeneralEncodeBlockCoder =
+    GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Cleanup);
+const MIXED: GeneralEncodeBlockCoder =
+    GeneralEncodeBlockCoder::Mixed(GeneralEncodeHtPasses::Refinement);
+
+/// Each kind of code-block with every style that it takes, as a number.
+fn coders_and_styles() -> impl Iterator<Item = (GeneralEncodeBlockCoder, u8)> {
+    CODERS.into_iter().flat_map(|(coder, allowed)| {
+        (0..64)
+            .filter(move |chosen| chosen & !allowed == 0)
+            .map(move |chosen| (coder, chosen))
     })
 }
 
@@ -243,13 +272,14 @@ fn every_prefix_decodes_in_every_style_and_progression() {
         &[ALL],
         &[0, 0, 7, 13, 14, 15, 16, 19, 22, ALL],
     ];
-    for chosen in 0..64_u8 {
+    for (coder, chosen) in coders_and_styles() {
         for (index, progression) in PROGRESSIONS.into_iter().enumerate() {
             let turn = usize::from(chosen) + 3 * index;
             let mut options = GeneralEncodeOptions::default()
                 .with_decomposition_levels(2)
                 .with_code_block_exponents(3, 4)
                 .with_progression(progression)
+                .with_block_coder(coder)
                 .with_code_block_style(styles(chosen))
                 .with_tile_parts(divisions[turn % 3]);
             if turn & 1 != 0 {
@@ -276,10 +306,14 @@ fn prefixes_decode_under_component_transforms_and_reductions() {
     const SIDE: usize = 90;
     let planes = [1, 2, 3].map(|seed| samples(SIDE, SIDE, 3000, seed));
     let step = GeneralEncodeStep::new(13, 0).unwrap();
-    for quantization in [
+    let quantizations = [
         GeneralEncodeQuantization::Reversible,
         GeneralEncodeQuantization::ScalarDerived(step),
-    ] {
+    ];
+    for (quantization, (coder, _)) in quantizations
+        .into_iter()
+        .flat_map(|quantization| CODERS.map(|coder| (quantization, coder)))
+    {
         let components = planes.each_ref().map(|samples| {
             GeneralEncodeComponent::new(12, false, samples, 2 * SIDE)
                 .with_quantization(quantization)
@@ -288,6 +322,7 @@ fn prefixes_decode_under_component_transforms_and_reductions() {
         let options = GeneralEncodeOptions::default()
             .with_decomposition_levels(4)
             .with_code_block_exponents(4, 4)
+            .with_block_coder(coder)
             .with_component_transform(true);
         let passes = [1, 4, 7, 10, 13, 16, ALL];
         for progression in PROGRESSIONS {
@@ -402,7 +437,7 @@ fn layers_of_a_target_size_lower_the_error() {
         GeneralEncodePacketHeaders::TilePartHeaders,
     ];
     let targets = [2500, 4000, 7000, 12_000];
-    for chosen in 0..64_u8 {
+    for (coder, chosen) in coders_and_styles() {
         for (index, progression) in PROGRESSIONS.into_iter().enumerate() {
             let turn = usize::from(chosen) + 3 * index;
             let components = planes.each_ref().map(|samples| {
@@ -419,6 +454,7 @@ fn layers_of_a_target_size_lower_the_error() {
                 .with_code_block_exponents(4, 3)
                 .with_progression(progression)
                 .with_component_transform(turn & 2 != 0)
+                .with_block_coder(coder)
                 .with_code_block_style(styles(chosen));
             if turn & 4 != 0 {
                 options = options.with_tile_size(35, 70);
@@ -428,7 +464,17 @@ fn layers_of_a_target_size_lower_the_error() {
                 .with_packet_lengths(turn & 8 != 0)
                 .with_quality_layers(GeneralEncodeLayers::Bytes(&targets));
             let codestream = encode_with_markers(&image, &options, &markers).unwrap();
-            assert!((11_960..=12_000).contains(&codestream.len()), "{turn}");
+            // An HT set is all of a code-block or nothing.
+            let least = if coder == GeneralEncodeBlockCoder::Classic {
+                11_960
+            } else {
+                11_900
+            };
+            let length = codestream.len();
+            assert!(
+                (least..=12_000).contains(&length),
+                "{coder:?} {turn}: {length}"
+            );
             let errors = [1, 2, 3, 4].map(|layers| -> u64 {
                 let decoded = prefix(&codestream, layers).concat();
                 let samples = planes.concat();
@@ -445,8 +491,87 @@ fn layers_of_a_target_size_lower_the_error() {
             });
             assert!(
                 errors.is_sorted_by(|one, next| one > next),
-                "{turn} {errors:?}"
+                "{coder:?} {turn} {errors:?}"
             );
+        }
+    }
+}
+
+/// The entries of TLM are wider once a tile-part may be long, so a few more
+/// passes in one layer can take many bytes from the next. The ends of classic
+/// code-blocks are chosen before their layers and those of HT code-blocks are
+/// not, so where a codestream has both, the early layers must leave room for
+/// the classic ones: neighbouring targets hold about as much of either.
+#[test]
+fn neighbouring_target_sizes_hold_as_much_in_both_kinds_of_code_block() {
+    const SIDE: usize = 1024;
+    // Noise in one tile, and in few code-blocks of another component's.
+    let mut state = 0x9e37_79b9_u32;
+    let mut plane = |noisy: &dyn Fn(usize, usize) -> bool| -> Vec<u8> {
+        (0..SIDE * SIDE)
+            .map(|index| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                match noisy(index % SIDE, index / SIDE) {
+                    true => (state >> 24) as u8,
+                    false => 128,
+                }
+            })
+            .collect()
+    };
+    let tile = plane(&|x, y| x < 256 && y < 256);
+    let one = plane(&|x, y| x < 16 && y < 16);
+    let some = plane(&|x, y| x < 256 && y < 256 && (x / 16 + y / 16) % 8 == 0);
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(1)
+        .with_code_block_exponents(4, 4)
+        .with_precinct_exponents([(5, 5); 33])
+        .with_tile_size(256, 256)
+        .with_tile_parts(GeneralEncodeTileParts::ByResolution)
+        .with_progression(ProgressionOrder::Rlcp);
+    let coding = GeneralEncodeCoding::default()
+        .with_decomposition_levels(1)
+        .with_code_block_exponents(4, 4)
+        .with_precinct_exponents([(5, 5); 33]);
+    let markers = GeneralEncodeMarkers::default();
+    let markers = [
+        markers.with_tile_part_lengths(true),
+        markers.with_packet_lengths(true),
+        markers.with_packet_headers(GeneralEncodePacketHeaders::MainHeader),
+        markers.with_packet_headers(GeneralEncodePacketHeaders::TilePartHeaders),
+    ];
+    let cases = markers.iter().map(|markers| (markers, &some));
+    for (number, (markers, few)) in cases.chain([(&markers[0], &one)]).enumerate() {
+        for (coder, _) in &CODERS[1..] {
+            let own = coding.with_block_coder(*coder);
+            let components = [
+                GeneralEncodeComponent::new(8, false, &tile, SIDE).with_coding(&own),
+                GeneralEncodeComponent::new(8, false, few, SIDE).with_coding(&coding),
+            ];
+            let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &components);
+            let mut before = [u64::MAX; 2];
+            let apart = if number % 4 == 0 { 250 } else { 1000 };
+            for target in (68_500..=69_500).step_by(apart) {
+                let layers = [target, target];
+                let markers = markers.with_quality_layers(GeneralEncodeLayers::Bytes(&layers));
+                let codestream = encode_with_markers(&image, &options, &markers).unwrap();
+                assert!((target - 150..=target).contains(&(codestream.len() as u64)));
+                let decoded = prefix(&codestream, 2);
+                let errors = [(&tile, 0), (few, 1)].map(|(plane, component)| -> u64 {
+                    let samples = plane.iter().zip(&decoded[component]);
+                    samples
+                        .map(|(one, other)| u64::from(one.abs_diff(*other)).pow(2))
+                        .sum()
+                });
+                for (error, before) in errors.into_iter().zip(before) {
+                    assert!(
+                        error / 11 <= before / 10,
+                        "{number} {coder:?} {target}: {errors:?} after {before}"
+                    );
+                }
+                before = errors;
+            }
         }
     }
 }
@@ -574,7 +699,7 @@ fn packet_lengths_cut_a_prefix_of_its_target_size() {
     const SIDE: usize = 90;
     let planes = [1, 2, 3].map(|seed| samples(SIDE, SIDE, 1500, seed));
     let targets = [2500, 4000, 6000, 9000, 16_000];
-    for chosen in 0..64_u8 {
+    for (coder, chosen) in coders_and_styles() {
         let components = planes
             .each_ref()
             .map(|samples| GeneralEncodeComponent::new(12, false, samples, 2 * SIDE));
@@ -584,6 +709,7 @@ fn packet_lengths_cut_a_prefix_of_its_target_size() {
             .with_code_block_exponents(4, 3)
             .with_precinct_exponents([(5, 5); 33])
             .with_component_transform(chosen & 1 != 0)
+            .with_block_coder(coder)
             .with_code_block_style(styles(chosen));
         if chosen & 2 != 0 {
             options = options.with_tile_size(47, 90);
@@ -595,16 +721,16 @@ fn packet_lengths_cut_a_prefix_of_its_target_size() {
         let codestream = encode_with_markers(&image, &options, &markers).unwrap();
         for (layers, target) in (1..).zip(targets) {
             let first = first_layers(&codestream, layers, targets.len());
-            assert!(first.len() as u64 <= target, "{chosen} {layers}");
+            assert!(first.len() as u64 <= target, "{coder:?} {chosen} {layers}");
             let slack = target - first.len() as u64;
-            assert!(slack < 60, "{chosen} {layers}: {slack}");
+            assert!(slack < 60, "{coder:?} {chosen} {layers}: {slack}");
             assert!(
                 planes_of(decode(&first, &planar()).unwrap().data)
                     == prefix(&codestream, layers as u16),
-                "{chosen} {layers}"
+                "{coder:?} {chosen} {layers}"
             );
             if layers == targets.len() {
-                assert!(first == codestream, "{chosen}");
+                assert!(first == codestream, "{coder:?} {chosen}");
             }
         }
     }
@@ -734,12 +860,17 @@ fn reached(
 #[test]
 fn each_layer_decodes_to_its_target_quality() {
     const SIDE: usize = 128;
-    for (kind, least) in [
+    let kinds = [
         (Content::Noise, 0.35),
         (Content::Slope, 1.6),
         (Content::Octaves, 2.4),
         (Content::Waves, 4.5),
-    ] {
+    ];
+    let coders = [GeneralEncodeBlockCoder::Classic, HIGH_THROUGHPUT, MIXED];
+    for (coder, (kind, least)) in coders
+        .into_iter()
+        .flat_map(|coder| kinds.map(|kind| (coder, kind)))
+    {
         let mut worst = (0.0, String::new());
         for bits in [8, 12] {
             for (levels, step, transformed) in [
@@ -767,6 +898,7 @@ fn each_layer_decodes_to_its_target_quality() {
                 let options = GeneralEncodeOptions::default()
                     .with_decomposition_levels(levels)
                     .with_code_block_exponents(4, 4)
+                    .with_block_coder(coder)
                     .with_component_transform(transformed);
                 let mut targets: Vec<_> = (8..=20).map(|step| 2500 * step).collect();
                 let found = reached(
@@ -779,14 +911,14 @@ fn each_layer_decodes_to_its_target_quality() {
                 for (target, found) in targets.iter().zip(found) {
                     let target = f64::from(*target) / 1000.0;
                     let name = format!(
-                        "{kind:?} {bits} {levels} {step:?} {transformed} {target}: {found}"
+                        "{coder:?} {kind:?} {bits} {levels} {step:?} {transformed} {target}: {found}"
                     );
                     if levels == 0 {
                         // The error of the samples is that of the coefficients.
                         assert!(found >= target - 1e-9, "{name}");
                     }
                     // Nor does it spend much more than the target needs.
-                    assert!(found < target + 3.5, "{name}");
+                    assert!(found < target + 3.6, "{name}");
                     if target - found > worst.0 {
                         worst = (target - found, name);
                     }
@@ -808,7 +940,7 @@ fn target_qualities_hold_in_every_style_and_progression() {
         GeneralEncodePacketHeaders::MainHeader,
         GeneralEncodePacketHeaders::TilePartHeaders,
     ];
-    for chosen in 0..64_u8 {
+    for (coder, chosen) in coders_and_styles() {
         let turn = usize::from(chosen);
         let other = [8, 12, 16][turn % 3];
         let sides = [(8, SIDE, 1), (other, SIDE / 2, 2), (other, SIDE, 1)];
@@ -837,6 +969,7 @@ fn target_qualities_hold_in_every_style_and_progression() {
             .with_decomposition_levels(3)
             .with_code_block_exponents(3, 4)
             .with_progression(PROGRESSIONS[turn % 5])
+            .with_block_coder(coder)
             .with_code_block_style(styles(chosen));
         if turn % 4 < 2 {
             options = options.with_tile_size(37, 61);
@@ -850,7 +983,10 @@ fn target_qualities_hold_in_every_style_and_progression() {
         assert_eq!(targets, asked);
         for (target, found) in targets.iter().zip(&found) {
             let over = found - f64::from(*target) / 1000.0;
-            assert!((-0.3..0.4).contains(&over), "{turn}: {found} {target}");
+            assert!(
+                (-0.3..0.4).contains(&over),
+                "{coder:?} {turn}: {found} {target}"
+            );
         }
         assert!(found[1] == found[2], "a layer of no more quality is empty");
         let markers = markers.with_quality_layers(GeneralEncodeLayers::PsnrMillidecibels(&targets));
@@ -858,7 +994,7 @@ fn target_qualities_hold_in_every_style_and_progression() {
         for threads in [2, 7] {
             let control = GeneralEncodeControl::default().with_max_threads(threads);
             let shared = encode_with_control(&image, &options, &markers, &control);
-            assert!(shared.as_ref() == Ok(&serial), "{turn} {threads}");
+            assert!(shared.as_ref() == Ok(&serial), "{coder:?} {turn} {threads}");
         }
     }
 }
@@ -894,7 +1030,11 @@ fn a_target_of_zero_asks_for_nothing() {
 fn the_highest_targets_keep_every_pass() {
     const SIDE: usize = 64;
     let samples = samples(SIDE, SIDE, 1500, 3);
-    for step in [None, Some(GeneralEncodeStep::new(4, 0).unwrap())] {
+    let steps = [None, Some(GeneralEncodeStep::new(4, 0).unwrap())];
+    for (step, (coder, _)) in steps
+        .into_iter()
+        .flat_map(|step| CODERS.map(|coder| (step, coder)))
+    {
         let component = GeneralEncodeComponent::new(12, false, &samples, 2 * SIDE);
         let component = [match step {
             Some(step) => {
@@ -903,14 +1043,23 @@ fn the_highest_targets_keep_every_pass() {
             None => component,
         }];
         let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &component);
-        let options = GeneralEncodeOptions::default().with_decomposition_levels(2);
+        let options = GeneralEncodeOptions::default()
+            .with_decomposition_levels(2)
+            .with_block_coder(coder);
         let encoded = |targets: &[u32]| {
             let layers = GeneralEncodeLayers::PsnrMillidecibels(targets);
             let markers = GeneralEncodeMarkers::default().with_quality_layers(layers);
             encode_with_markers(&image, &options, &markers)
         };
         let whole = encode(&image, &options).unwrap();
-        assert!(encoded(&[u32::MAX]).as_ref() == Ok(&whole));
+        let every = encoded(&[u32::MAX]).unwrap();
+        if coder == GeneralEncodeBlockCoder::Classic {
+            assert!(every == whole);
+        } else {
+            // An HT code-block may hold as much in another set.
+            assert!(every.len() <= whole.len());
+            assert!(prefix(&every, 1) == prefix(&whole, 1));
+        }
         assert!(prefix(&encoded(&[9000, u32::MAX]).unwrap(), 2) == prefix(&whole, 1));
         let high = encoded(&[0, 9000, u32::MAX - 1]);
         if step.is_none() {

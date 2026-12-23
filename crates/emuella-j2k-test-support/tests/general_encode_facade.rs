@@ -156,19 +156,15 @@ fn quality_layers_come_through_the_facade() {
         }
     }
 
-    let ht = GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Cleanup);
-    let layered = GeneralEncodeMarkers::default().with_quality_layers(layers);
-    let result = encode_general_with(&image, &options.with_block_coder(ht), &layered, &control);
-    assert!(
-        matches!(
-            result,
-            Err(J2kError::InvalidParameter {
-                parameter: "quality_layers",
-                ..
-            })
-        ),
-        "{result:?}"
-    );
+    // High-throughput code-blocks, in layers of coding passes and of target
+    // sizes.
+    let ht = GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Refinement);
+    let options = options.with_block_coder(ht);
+    for layers in [layers, GeneralEncodeLayers::Bytes(&[9000, u64::MAX])] {
+        let layered = GeneralEncodeMarkers::default().with_quality_layers(layers);
+        let codestream = encode_general_with(&image, &options, &layered, &control).unwrap();
+        assert_eq!(decoded(&codestream), planes);
+    }
 }
 
 /// Targets by the byte and by the rate, shared out by tile and by code-block,

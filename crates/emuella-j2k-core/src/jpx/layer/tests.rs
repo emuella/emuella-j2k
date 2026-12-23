@@ -249,7 +249,7 @@ pub(in crate::jpx) fn invalid_by<T: core::fmt::Debug>(result: Result<T>, expecte
 }
 
 /// M.11.7.7: the area of a codestream runs from its offset for a step a point,
-/// and a point of the layer shows the codestream's point at or before it.
+/// and a point of the layer shows the codestream's point nearest to it.
 #[test]
 fn an_axis_covers_whole_points_that_show_the_nearest_of_its_own() {
     let shown = |size, grid, step, offset| {

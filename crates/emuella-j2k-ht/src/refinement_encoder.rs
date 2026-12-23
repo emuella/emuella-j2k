@@ -42,11 +42,17 @@ pub struct HtRefinementEncodedSegment {
     /// The segment's bytes: at most 2046, and none where the passes code no
     /// bit or the HT SigProp pass alone codes only zeros.
     pub segment: Vec<u8>,
-    /// Whether a decoder gives every coefficient back. The HT SigProp pass
-    /// reaches only samples with a significant neighbour, so a coefficient of
-    /// magnitude 1 apart from the others is lost. Bit 0 of the larger ones is
-    /// unknown without the HT MagRef pass.
+    /// Whether a decoder gives every coefficient back: none is among
+    /// [`unreached`](Self::unreached), and bit 0 of the larger ones is known,
+    /// which takes the HT MagRef pass.
     pub exact: bool,
+    /// How many of the first bytes the HT SigProp pass needs, if the segment
+    /// is cut after it. They do not end in `0xFF`.
+    pub sigprop_len: usize,
+    /// The samples of magnitude 1 that the HT SigProp pass leaves at zero, as
+    /// their places in the code-block row by row, in the order of the pass. It
+    /// reaches only samples with a significant neighbour.
+    pub unreached: Vec<u16>,
 }
 
 /// Why refinement passes were not encoded.
@@ -105,21 +111,31 @@ pub fn encode_ht_refinement_segment(
     }
 
     let mut block = Block::new(request, width, height);
-    let mut exact = true;
+    let mut unreached = Vec::new();
     let mut sigprop = SigPropWriter::new();
-    block.propagate_significance(request.vertically_causal, &mut sigprop, &mut exact);
-    let segment = if request.magnitude_refinement {
+    block.propagate_significance(request.vertically_causal, &mut sigprop, &mut unreached);
+    let mut exact = unreached.is_empty();
+    let (segment, sigprop_len) = if request.magnitude_refinement {
         let mut magref = MagRefWriter::new();
         block.refine_magnitudes(&mut magref);
-        join(sigprop, magref)
+        // Its unfinished byte, if any, is below `0x80` after `join`.
+        let sigprop_len = sigprop.bytes.len() + usize::from(sigprop.mask() != 0);
+        (join(sigprop, magref), sigprop_len)
     } else {
         exact &= !block.holds_larger_than_one();
-        sigprop.finish()
+        let segment = sigprop.finish();
+        let sigprop_len = segment.len();
+        (segment, sigprop_len)
     };
     // Each sample has at most two bits in the segment, and stuffing takes at
     // most one bit in eight, so 4096 samples fill under 1200 bytes.
     debug_assert!(segment.len() < 2047 && segment.last() != Some(&0xff));
-    Ok(HtRefinementEncodedSegment { segment, exact })
+    Ok(HtRefinementEncodedSegment {
+        segment,
+        exact,
+        sigprop_len,
+        unreached,
+    })
 }
 
 /// A code-block with the significance of each sample as the passes build it.
@@ -198,7 +214,7 @@ impl<'a> Block<'a> {
         &mut self,
         vertically_causal: bool,
         bits: &mut SigPropWriter,
-        exact: &mut bool,
+        unreached: &mut Vec<u16>,
     ) {
         for top in (0..self.height).step_by(4) {
             let stripe = top..(top + 4).min(self.height);
@@ -212,7 +228,10 @@ impl<'a> Block<'a> {
                         }
                         let value = self.coefficient(x, y);
                         if !self.is_reached(x, y, vertically_causal && y + 1 == stripe.end) {
-                            *exact &= value == 0;
+                            if value != 0 {
+                                // Under 4096.
+                                unreached.push((y * self.width + x) as u16);
+                            }
                             continue;
                         }
                         bits.put(value != 0);

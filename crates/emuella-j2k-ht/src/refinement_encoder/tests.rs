@@ -99,6 +99,37 @@ fn bytes_are_stuffed_where_the_readers_expect_it() {
     assert_eq!(ones(22), (vec![0x7f, 0xff, 0x7f], true));
 }
 
+/// Where a segment of both passes is cut after the first, and what that one
+/// leaves out, in the order of the scan.
+#[test]
+fn a_segment_tells_where_its_first_pass_ends_and_what_it_misses() {
+    let encode = |coefficients: &[i32], width| {
+        let encoded = encode_ht_refinement_segment(&HtRefinementEncodeRequest {
+            coefficients,
+            width,
+            height: coefficients.len() as u16 / width,
+            stride: usize::from(width),
+            magnitude_refinement: true,
+            vertically_causal: false,
+        })
+        .unwrap();
+        (encoded.segment, encoded.sigprop_len, encoded.unreached)
+    };
+    // Five bits of the first pass, with the MagRef bit in a byte of its own
+    // or in the same one.
+    assert_eq!(encode(&[2, 1, -1, 0], 4), (vec![0b1_0011, 0], 1, vec![]));
+    assert_eq!(encode(&[3, 1, -1, 0], 4), (vec![0b1_0011], 1, vec![]));
+    // Eight ones, and the byte that must follow them.
+    assert_eq!(encode(&[-1, 2, -1, -1, -1], 1).1, 2);
+    // No bit of the first pass, and seven of the second.
+    assert_eq!(encode(&[3; 7], 7), (vec![0x7f], 0, vec![]));
+    // The columns of a stripe come before its rows.
+    let block = [0, 0, 1, 1, 0, 0, 0, 0];
+    assert_eq!(encode(&block, 4), (vec![], 0, vec![2, 3]));
+    let block = [0, 1, 1, 0];
+    assert_eq!(encode(&block, 2), (vec![], 0, vec![2, 1]));
+}
+
 /// Zeros at the end of a SigProp pass alone need no bytes.
 #[test]
 fn a_pass_of_zeros_leaves_an_empty_segment() {
@@ -210,42 +241,73 @@ fn refinement_segments_round_trip_through_the_decoder() {
                     let Some(cleanup) = cleanup.unwrap() else {
                         continue;
                     };
-                    let mut decoded = vec![0; width * height];
-                    decode_ht_set(
-                        &HtSetDecodeRequest {
-                            width: width as u16,
-                            height: height as u16,
-                            cleanup: &cleanup.segment,
-                            refinement: &refined.segment,
-                            coding_passes: 2 + u16::from(magnitude_refinement),
-                            skipped_bitplanes: 8,
-                            magnitude_bitplanes: 10,
-                            vertically_causal,
-                        },
-                        &mut decoded,
-                        &mut HtSetScratch::new(),
-                    )
-                    .unwrap();
+                    let decode = |refinement: &[u8], coding_passes| {
+                        let mut decoded = vec![0; width * height];
+                        decode_ht_set(
+                            &HtSetDecodeRequest {
+                                width: width as u16,
+                                height: height as u16,
+                                cleanup: &cleanup.segment,
+                                refinement,
+                                coding_passes,
+                                skipped_bitplanes: 8,
+                                magnitude_bitplanes: 10,
+                                vertically_causal,
+                            },
+                            &mut decoded,
+                            &mut HtSetScratch::new(),
+                        )
+                        .unwrap();
+                        decoded
+                    };
+                    let decoded = decode(&refined.segment, 2 + u16::from(magnitude_refinement));
+                    let mut unreached = Vec::new();
                     // The doubled form of each coefficient whose last bit is
                     // known is odd, and that of zero is zero.
                     let mut exact = true;
-                    for (row, decoded) in coefficients.chunks(stride).zip(decoded.chunks(width)) {
-                        for (value, decoded) in row.iter().zip(decoded) {
-                            if *decoded == 2 * value + value.signum() {
-                                continue;
-                            }
-                            exact = false;
-                            let expected = match value.abs() {
-                                1 => 0,
-                                magnitude => {
-                                    assert!(!magnitude_refinement);
-                                    2 * (magnitude & !1) + 2
-                                }
-                            };
-                            assert_eq!(*decoded, value.signum() * expected);
+                    let rows = coefficients.chunks(stride).map(|row| &row[..width]);
+                    for (place, (value, decoded)) in rows.flatten().zip(&decoded).enumerate() {
+                        if *decoded == 2 * value + value.signum() {
+                            continue;
                         }
+                        exact = false;
+                        let expected = match value.abs() {
+                            1 => {
+                                unreached.push(place as u16);
+                                0
+                            }
+                            magnitude => {
+                                assert!(!magnitude_refinement);
+                                2 * (magnitude & !1) + 2
+                            }
+                        };
+                        assert_eq!(*decoded, value.signum() * expected);
                     }
                     assert_eq!(exact, refined.exact, "{width} by {height}, {zeros} {ones}");
+                    // The scan goes by stripes and columns.
+                    let mut found = refined.unreached.clone();
+                    found.sort_unstable();
+                    assert_eq!(found, unreached);
+
+                    // Cut after the HT SigProp pass, a segment of both passes
+                    // gives what that pass alone does.
+                    let cut = &refined.segment[..refined.sigprop_len];
+                    validate_ht_refinement_segment(cut).unwrap();
+                    if magnitude_refinement {
+                        let alone = encode_ht_refinement_segment(&HtRefinementEncodeRequest {
+                            coefficients: &coefficients,
+                            width: width as u16,
+                            height: height as u16,
+                            stride,
+                            magnitude_refinement: false,
+                            vertically_causal,
+                        })
+                        .unwrap();
+                        assert_eq!(alone.unreached, refined.unreached);
+                        assert!(decode(cut, 2) == decode(&alone.segment, 2));
+                    } else {
+                        assert_eq!(refined.sigprop_len, refined.segment.len());
+                    }
                     exact_blocks[usize::from(exact)] += 1;
                 }
             }

@@ -336,6 +336,14 @@ that are not sYCC, and turned those into RGB. That says that the boxes lead
 both to the codestream and its shape. It does not check what either makes of a
 profile, and nothing outside this project has checked the refusals.
 
+Files of several quality layers read as their codestreams do. In one run 1477
+JP2 files of several layers read exactly as their raw codestreams did in
+OpenJPEG and FFmpeg. In another so did 1267 JP2 files and 1514 JPH files, with
+layers by coding passes, of target sizes and of target qualities: the same
+samples, or a refusal of both. What the two make of the codestreams, and that
+neither reads several HT sets in a code-block, is in
+[general encoding](general-encode.md#quality-layers-raw-and-in-files).
+
 The same two programs read 26 files of 96 by 80 samples with the boxes above,
 13 in each format: opacity, straight and premultiplied, at 8 and 12 bits;
 reordered channels; palettes of 8 and 12 bits; and resolution. OpenJPEG returned

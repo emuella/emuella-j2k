@@ -106,7 +106,9 @@ time and no other layer: [the composition](#composing-the-layers) has those.
 - **Colour.** The table below. Of the colour specifications that apply to the
   layer, the one of highest precedence that can be rendered with the layer's
   channels and opacity is used, and the first of these when several have it. When
-  none can be, the refusal is that of the first choice.
+  none can be, the refusal is that of the first choice. A specification that the
+  channels contradict, such as one with a colour that no channel has, is an
+  error, and is not passed over for the next.
 - **Opacity.** One channel for the whole image, or one shared by every colour,
   straight or premultiplied, from a `cdef` or `opct` box. A chroma key becomes an
   opacity plane of 0 and the greatest value.
