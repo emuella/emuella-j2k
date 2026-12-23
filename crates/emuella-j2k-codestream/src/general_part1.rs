@@ -8769,6 +8769,210 @@ mod tests {
         }
     }
 
+    /// Two tiles of three tile-parts, one for each component's packets, whose
+    /// headers are in PPT segments. Each tile-part but the first of a tile
+    /// says in a POC segment which component is next.
+    fn component_tile_parts(headers_first: bool) -> SyntheticSpec {
+        let mut spec = tiled(base(), (20, 32));
+        spec.packet_headers = SyntheticPacketHeaders::Ppt;
+        spec.ppt_in_first_tile_part = headers_first;
+        spec.tile_overrides = (0..2)
+            .map(|tile| {
+                let mut entry = SyntheticTileOverride::new(tile, base());
+                entry.poc_segments = [
+                    ProgressionOrder::Lrcp,
+                    ProgressionOrder::Rpcl,
+                    ProgressionOrder::Rlcp,
+                ]
+                .into_iter()
+                .zip(1..)
+                .map(|(order, component_end)| vec![volume(3, 4, component_end, order)])
+                .collect();
+                entry
+            })
+            .collect();
+        spec
+    }
+
+    /// Components of [`component_tile_parts`], mid-grey where not in `noise`,
+    /// so that their packets have no data.
+    fn components_with_noise_in(spec: &SyntheticSpec, noise: [bool; 3]) -> Vec<SyntheticComponent> {
+        let mut planes = components(spec, &[(8, false); 3]);
+        for (plane, _) in planes.iter_mut().zip(noise).filter(|(_, noise)| !noise) {
+            plane.samples.fill(128);
+        }
+        planes
+    }
+
+    /// Where each tile-part's SOT, data and end are.
+    fn tile_part_ranges(bytes: &[u8]) -> Vec<(usize, core::ops::Range<usize>)> {
+        sot_offsets(bytes)
+            .into_iter()
+            .map(|sot| {
+                let length = u32::from_be_bytes(bytes[sot + 6..sot + 10].try_into().unwrap());
+                let sod = sot
+                    + bytes[sot..]
+                        .windows(2)
+                        .position(|pair| pair == [0xff, 0x93])
+                        .unwrap();
+                (sot, sod + 2..sot + length as usize)
+            })
+            .collect()
+    }
+
+    /// Take the data of a tile-part away, and return it.
+    fn take_tile_part_data(bytes: &mut Vec<u8>, tile_part: usize) -> Vec<u8> {
+        let (sot, data) = tile_part_ranges(bytes)[tile_part].clone();
+        let length = (data.start - sot) as u32;
+        bytes[sot + 6..sot + 10].copy_from_slice(&length.to_be_bytes());
+        bytes.drain(data).collect()
+    }
+
+    #[test]
+    fn packed_headers_ahead_of_progression_changes_without_data_round_trip() {
+        // The headers of every packet may come in the first tile-part (A.7.5,
+        // page 60), and a progression change in the last tile-part that comes
+        // before the packets it describes (A.6.6, page 54). Packets without
+        // data belong to that tile-part though nothing of theirs is in it.
+        for headers_first in [false, true] {
+            for noise in 0..8 {
+                let noise = [noise & 1 != 0, noise & 2 != 0, noise & 4 != 0];
+                for order in [
+                    SyntheticTilePartOrder::TileMajor,
+                    SyntheticTilePartOrder::Interleaved,
+                ] {
+                    for lengths in [SyntheticPacketLengths::None, SyntheticPacketLengths::Plt] {
+                        let mut spec = component_tile_parts(headers_first);
+                        spec.tile_part_order = order;
+                        spec.packet_lengths = lengths;
+                        let planes = components_with_noise_in(&spec, noise);
+                        let bytes = encode(&spec, &planes);
+                        for (part, (_, data)) in tile_part_ranges(&bytes).iter().enumerate() {
+                            let component = match order {
+                                SyntheticTilePartOrder::TileMajor => part % 3,
+                                SyntheticTilePartOrder::Interleaved => part / 2,
+                            };
+                            assert_eq!(!data.is_empty(), noise[component]);
+                        }
+                        let decoded = decode_general_part1(&bytes, None, None)
+                            .unwrap_or_else(|error| panic!("{noise:?} {spec:?}: {error}"));
+                        for (decoded, plane) in decoded.components.iter().zip(&planes) {
+                            assert_matches(&spec, decoded, plane, &alloc::format!("{noise:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packet_data_ahead_of_its_progression_change_is_refused() {
+        // Data does say which tile-part a packet is in: here, one before that
+        // of the POC segment that schedules the packet.
+        for headers_first in [false, true] {
+            let spec = component_tile_parts(headers_first);
+            let planes = components_with_noise_in(&spec, [true, false, true]);
+            let mut bytes = encode(&spec, &planes);
+            assert!(decode_general_part1(&bytes, None, None).is_ok());
+            let data = take_tile_part_data(&mut bytes, 2);
+            let (sot, first) = tile_part_ranges(&bytes)[0].clone();
+            let length = (first.end + data.len() - sot) as u32;
+            bytes[sot + 6..sot + 10].copy_from_slice(&length.to_be_bytes());
+            bytes.splice(first.end..first.end, data);
+            let marker = match decode_general_part1(&bytes, None, None) {
+                Err(CodestreamError::InvalidMarker { marker, .. }) => marker,
+                other => panic!("expected an invalid marker, got {other:?}"),
+            };
+            assert_eq!(marker, Some(Marker::Poc));
+        }
+    }
+
+    #[test]
+    fn packed_headers_of_missing_packet_data_fail_closed() {
+        // Tile-parts whose data is gone, though the headers in PPT segments
+        // still count on it, in the last tile-parts of the first tile and so
+        // ahead of another tile's data, and in those of the last tile.
+        for headers_first in [false, true] {
+            let spec = component_tile_parts(headers_first);
+            let planes = components_with_noise_in(&spec, [true; 3]);
+            let whole = encode(&spec, &planes);
+            assert!(decode_general_part1(&whole, None, None).is_ok());
+            for gone in [&[2][..], &[1, 2], &[0, 1, 2], &[5], &[4, 5], &[3, 4, 5]] {
+                let mut bytes = whole.clone();
+                for tile_part in gone {
+                    assert!(!take_tile_part_data(&mut bytes, *tile_part).is_empty());
+                }
+                assert!(
+                    matches!(
+                        decode_general_part1(&bytes, None, None),
+                        Err(CodestreamError::TruncatedInput { .. })
+                    ),
+                    "{headers_first} {gone:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn damaged_packed_headers_of_tile_parts_without_data_fail_closed() {
+        for headers_first in [false, true] {
+            for lengths in [SyntheticPacketLengths::None, SyntheticPacketLengths::Plt] {
+                let mut spec = component_tile_parts(headers_first);
+                spec.packet_lengths = lengths;
+                let planes = components_with_noise_in(&spec, [true, false, false]);
+                let whole = encode(&spec, &planes);
+                assert!(decode_general_part1(&whole, None, None).is_ok());
+                let segments: Vec<_> = parse(&whole)
+                    .unwrap()
+                    .markers
+                    .iter()
+                    .filter(|segment| segment.marker == Marker::Ppt)
+                    .map(|segment| segment.offset)
+                    .collect();
+                for offset in segments {
+                    let length = u16::from_be_bytes([whole[offset + 2], whole[offset + 3]]);
+                    let end = offset + 2 + usize::from(length);
+                    let sot = *sot_offsets(&whole)
+                        .iter()
+                        .rfind(|sot| **sot < offset)
+                        .unwrap();
+                    if headers_first || whole[sot + 10] != 0 {
+                        // The last header is that of a packet without data: a
+                        // bit that says it describes code-blocks, and then
+                        // zeros, for it includes none of them. Include some.
+                        assert_eq!(whole[end - 1] & 0x7f, 0);
+                        let mut claimed = whole.clone();
+                        claimed[end - 1] = 0xff;
+                        assert!(decode_general_part1(&claimed, None, None).is_err());
+                    }
+
+                    // A segment one byte short has a header too few, and one
+                    // a byte long has a header too many.
+                    let part = u32::from_be_bytes(whole[sot + 6..sot + 10].try_into().unwrap());
+                    let resized = |length: u16, part: u32| {
+                        let mut bytes = whole.clone();
+                        bytes[offset + 2..offset + 4].copy_from_slice(&length.to_be_bytes());
+                        bytes[sot + 6..sot + 10].copy_from_slice(&part.to_be_bytes());
+                        bytes
+                    };
+                    let mut short = resized(length - 1, part - 1);
+                    short.remove(end - 1);
+                    assert!(decode_general_part1(&short, None, None).is_err());
+                    let mut long = resized(length + 1, part + 1);
+                    long.insert(end, 0);
+                    assert!(decode_general_part1(&long, None, None).is_err());
+
+                    // Whatever one bit of the headers says, decoding returns.
+                    for bit in 8 * (offset + 5)..8 * end {
+                        let mut damaged = whole.clone();
+                        damaged[bit / 8] ^= 0x80 >> (bit % 8);
+                        let _ = decode_general_part1(&damaged, None, None);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn packet_length_markers_round_trip_across_tiles_and_tile_parts() {
         // PLM, PLT and TLM (A.7.1 to A.7.3) over a tile grid with

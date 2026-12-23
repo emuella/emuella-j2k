@@ -18929,11 +18929,20 @@ fn parse_default_precinct_packets_in_scope(
                 }
                 Some(packed) if packed.kind == PacketHeaderSourceKind::Ppt => packed
                     .available_tile_part_at(header_offset)
-                    .filter(|available| {
-                        // Profile-scoped routes keep their established refusal
-                        // of the second case.
-                        final_tile_part_ordinal == Some(*available)
-                            || (general_part1 && physical_tile_part.is_none())
+                    .and_then(|available| {
+                        if final_tile_part_ordinal == Some(available) {
+                            Some(available)
+                        } else {
+                            // Past the last body of the tile a packet has no
+                            // data, whichever of the remaining tile-parts it
+                            // is in. The first that can hold it, with neither
+                            // its header (A.7.5) nor the POC that schedules it
+                            // (A.6.6) still to come, stands for them all.
+                            // Profile-scoped routes keep their established
+                            // refusal.
+                            (general_part1 && physical_tile_part.is_none())
+                                .then(|| available.max(scheduled.declared_tile_part))
+                        }
                     }),
                 _ => None,
             };
@@ -18945,9 +18954,6 @@ fn parse_default_precinct_packets_in_scope(
                 // body scope exists. Either can disambiguate a header-only
                 // packet at a shared empty-span offset; any subsequently
                 // parsed non-empty body is checked against the physical span.
-                // Past the last body of the tile, a PPT packet has no data
-                // whichever of the remaining tile-parts holds it, so the one
-                // with its header stands for them all.
                 packed_scope_tile_part.ok_or(CodestreamError::SizeOverflow)?
             } else {
                 physical_tile_part.ok_or(CodestreamError::SizeOverflow)?

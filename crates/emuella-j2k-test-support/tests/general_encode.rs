@@ -7,10 +7,9 @@ use emuella_j2k_codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeHtPasses, GeneralEncodeImage,
     GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeTileParts, GeneralEncodeTileProgression,
-    GeneralEncodeVolume, encode, encode_with_markers,
+    GeneralEncodeQuantization, GeneralEncodeStep as Step, GeneralEncodeTileParts,
+    GeneralEncodeTileProgression, GeneralEncodeVolume, encode, encode_with_markers,
 };
-use emuella_j2k_codestream::transform::IrreversibleQuantizationStep as Step;
 use emuella_j2k_core::{
     ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions, ImageData, J2kError,
     PartialDecodeOptions, Region, ResolutionLevel, SampleEndian, TileSelection, decode,
@@ -542,8 +541,8 @@ fn the_reversible_component_transform_allows_shared_sampling_and_mixed_signs() {
     }
 }
 
-const fn step(exponent: u8, mantissa: u16) -> Step {
-    Step { exponent, mantissa }
+fn step(exponent: u8, mantissa: u16) -> Step {
+    Step::new(exponent, mantissa).unwrap()
 }
 
 /// The exponent and mantissa in force in each sub-band, LL first and then HL,
@@ -558,7 +557,7 @@ fn sub_band_steps(coding: &Coding, levels: u8) -> Vec<Step> {
                 } else {
                     levels - (band - 1) / 3
                 };
-                step(first.exponent + level - levels, first.mantissa)
+                step(first.exponent() + level - levels, first.mantissa())
             })
             .collect(),
         Coding::Expounded(steps) => steps.clone(),
@@ -733,8 +732,8 @@ fn error_bounds(area: Area, planes: &[Plane], options: &GeneralEncodeOptions) ->
                             _ => (2, across[place + 1] * down[place + 1]),
                         };
                         // Equations E-3 and E-4 (PDF pages 129 and 130).
-                        let power = i32::from(plane.bits) + gain - i32::from(step.exponent);
-                        let size = 2_f64.powi(power) * (1.0 + f64::from(step.mantissa) / 2048.0);
+                        let power = i32::from(plane.bits) + gain - i32::from(step.exponent());
+                        let size = 2_f64.powi(power) * (1.0 + f64::from(step.mantissa()) / 2048.0);
                         size * spread
                     })
                     .sum()

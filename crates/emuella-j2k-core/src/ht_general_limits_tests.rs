@@ -9,10 +9,9 @@
 use super::*;
 use codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeHtPasses, GeneralEncodeImage,
-    GeneralEncodeOptions, GeneralEncodeQuantization, encode,
+    GeneralEncodeOptions, GeneralEncodeQuantization, GeneralEncodeStep, encode,
 };
 use codestream::source::SliceSource;
-use codestream::transform::IrreversibleQuantizationStep;
 
 /// A smooth gradient with some texture, different in each component.
 fn plane(width: u32, height: u32, seed: u32) -> Vec<u8> {
@@ -37,7 +36,7 @@ fn irreversible((width, height): (u32, u32), components: u32) -> Stream {
     let planes = (0..components)
         .map(|seed| plane(width, height, seed))
         .collect::<Vec<_>>();
-    let step = IrreversibleQuantizationStep::new(12, 0).unwrap();
+    let step = GeneralEncodeStep::new(12, 0).unwrap();
     let parts = planes
         .iter()
         .map(|samples| {

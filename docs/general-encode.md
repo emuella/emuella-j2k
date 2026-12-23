@@ -78,7 +78,9 @@ breaking callers.
 allows no other pairing (Tables A.28 to A.30, page 53): `Reversible` is the 5-3
 transform without quantisation, and `ScalarDerived` and `ScalarExpounded` are
 the 9-7 transform with one step for LL or a step for every sub-band. It belongs
-to the component, as QCD and QCC do.
+to the component, as QCD and QCC do. A step is a `GeneralEncodeStep`, the
+exponent and mantissa of Table A.30, whose constructor refuses values that
+their fields do not hold.
 
 `GeneralEncodeCoding` is what COC can say of one component besides that
 transform: levels, code-block size, coder and style, and precincts. The options
@@ -146,21 +148,22 @@ packets.
 | Layers | 1 to 65535, each by the number of coding passes it holds, where every code-block is classic; otherwise one |
 
 The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
-component whose coding or quantisation differs from component 0's, any POC,
+component whose coding or quantisation differs from what those say, any POC,
 COM, TLM and PPM in that order, the tile-parts and EOC. A tile-part header is
 SOT, any POC, PLT and PPT, and SOD. `Rsiz` is zero without HT code-blocks. A
 packet none of whose code-blocks holds a non-zero coefficient is written as an
 empty one.
 
-COD and QCD describe component 0, so one image has one main header however its
-description divides between options and components. COC and QCC are written
-only where what they say would differ: precincts of a level that a component
-does not have, or one derived step at two numbers of levels, make no
-difference. COD and COC list precinct sizes only when one in use is below the
-maximum. The text gives QCD as many steps as the component with the most levels
-needs (A.6.4, page 52). Here every component with another number of levels
-and a step for each sub-band has a QCC, and QCD holds the steps of those it
-governs.
+COD describes component 0. QCD describes the first component that has as many
+steps as QCD must hold, which is one for each sub-band of the component with
+the most levels (A.6.4, page 52), or one derived step (Table A.28, page 53). So
+one image has one main header however its description divides between options
+and components. COC and QCC are written only where what they say would differ:
+precincts of a level that a component does not have, or one derived step at two
+numbers of levels, make no difference. COD and COC list precinct sizes only
+when one in use is below the maximum. The text does not say that components
+under a QCC may be left out of the count, so component 0 has a QCC of its own
+where another component has more levels, unless its step is derived.
 
 ### Tiles and tile-parts
 
@@ -476,22 +479,32 @@ bit-planes, the capacities are the same or larger. A test measures those gains
 from the transforms themselves, from even and odd coordinates and over short
 lines, where the edges weigh most.
 
-The encoder therefore writes two guard bits, or as near to two as the sub-bands
-have room for. It settles them from the parameters, before any tile is coded,
-because the main header declares them for the whole image. Guard bits that the
-caller sets are written as set: a value that leaves a sub-band outside 1 to 30
-bit-planes is refused from the parameters. Either way, guard bits that a
+The encoder therefore writes two guard bits for a classic component, or as near
+to two as the sub-bands have room for. For a component that may have HT
+code-blocks it writes three where there is room. The coefficients need no more
+than two, and the third is a choice for compatibility that the text allows: a
+component may have zero to seven (Table A.28, page 53). An HT code-block of a
+sub-band with two can fill every bit-plane that the sub-band declares, and
+FFmpeg takes some such blocks for damaged ones, as [Testing](#testing) records.
+The third guard bit adds one to the zero bit-planes of every HT code-block and
+to the magnitude bound in CAP; the bytes of a cleanup pass do not depend on it.
+The profile-scoped HT encoders keep the guard bits they had.
+
+The encoder settles the guard bits from the parameters, before any tile is
+coded, because the main header declares them for the whole image. Guard bits
+that the caller sets are written as set: a value that leaves a sub-band outside
+1 to 30 bit-planes is refused from the parameters. Either way, guard bits that a
 coefficient does not fit are never raised: the image is refused as
 `MagnitudeOverflow`.
 
 The decoder's Tier-1 store holds 30 magnitude bit-planes, and the encoder
-declares no more. Without quantisation, two guard bits then admit 27 bits, or
-26 under the component transform, whose difference components need one more. At
-27 bits with the transform those two components are written with one guard bit,
-which all but the extremes of their range fit. An image that does not fit is
-refused as `MagnitudeOverflow` once its coefficients are known, and encodes
-without the transform. Wider precision needs wider Tier-1 storage and is not
-planned here.
+declares no more. Without quantisation, three guard bits then admit 26 bits and
+two 27, or one bit less under the component transform, whose difference
+components need one more. At 27 bits with the transform those two components are
+written with one guard bit, which all but the extremes of their range fit. An
+image that does not fit is refused as `MagnitudeOverflow` once its coefficients
+are known, and encodes without the transform. Wider precision needs wider Tier-1
+storage and is not planned here.
 
 A derived exponent falls by one with each level finer than the coarsest
 (equation E-5, page 130). Over more than 30 decompositions no first exponent
@@ -545,11 +558,15 @@ an error in the caller's description, and would not round trip.
 All parameters, plane sizes and counts are checked before any working storage
 is reserved, apart from the packet list of one tile at a time when tiles divide
 into tile-parts. The counted limits are the codestream's or the decoder's own,
-so the decoder admits what the encoder writes, at least region by region, with
-one exception. The decoder also bounds the packet state of a tile in bytes,
-which the encoder does not check: it can write a tile of very many small
-precincts that the decoder refuses, for a region too. A whole-image decode has
-its own sample limits. The decode document gives [both
+so the decoder admits what the encoder writes, at least region by region, but
+for bounds on the storage of a tile that the encoder does not check. The
+decoder bounds the packet state of a tile in bytes, so the encoder can write a
+tile of very many small precincts that the decoder refuses, for a region too.
+Nor does the decoder hold more than 256 Mi coefficients of a tile's whole
+planes: above that it takes a region from the coefficients the region needs,
+and refuses, for a region too, a tile that it can only synthesise whole, such
+as one with a reversible component above 16 bits. A whole-image decode has its
+own sample limits. The decode document gives [these
 bounds](general-part1-decode.md#limits).
 
 A thread codes and writes tiles one at a time, in storage that each uses again.
@@ -832,6 +849,23 @@ either is right, so the encoder is checked in layers.
   so they held both. In the other two images FFmpeg also reported damage in a
   codestream of one kind, which OpenJPEG read as it should.
 
+  In the tenth, the choice of three guard bits for HT code-blocks was tested on
+  3000 more images drawn as in the seventh, each written once with it and once
+  with the two bits used before. With two, FFmpeg 9 reported damage in 40
+  images coded all in HT code-blocks with cleanup passes alone, and in 25 with
+  refinement passes, and gave wrong samples for them. With three it did so in
+  two, whose all-classic form it reports as damaged as well. For the other 2998
+  it gave the samples it gave for the all-classic form, in both HT forms and
+  with both kinds of code-block, and for the 308 lossless images of 8 or 16
+  bits the input samples. OpenJPEG and OpenJPH read the lossless images of one
+  kind exactly, those two among them. The third bit added 0.015 per cent to
+  the bytes.
+
+  A further 1500 images, of components that drew their own levels and
+  quantisation, compared QCD for component 0 with QCD for the component with the
+  most steps. OpenJPEG and FFmpeg read the 285 all-classic codestreams that
+  changed to the same samples as before.
+
   For layers, 300 grey and colour images of 1 to 16 bits drew 2 to 6 layers,
   their passes, every classic style, both transforms, tiles, precincts,
   progressions, tile-parts and markers; a fifth had volumes, one of which ended
@@ -869,7 +903,7 @@ packets, and a hand-written codestream covers that reading.
 | 7 | Classic and HT code-blocks in one component (implemented) |
 | 8 | The facade API, limits, cancellation, threads and a round-trip fuzz target (implemented) |
 | 9 | Quality layers by coding passes for classic code-blocks, with the length and the worth of each pass (implemented) |
-| 10 | Hardening, a wider black-box matrix, and time and memory beside the bounded profiles |
+| 10 | Three guard bits for HT code-blocks, QCD with the steps that the component with the most levels needs (implemented); hardening, a wider black-box matrix, and time and memory beside the bounded profiles |
 
 Layers of HT code-blocks, rate and distortion targets, region of interest and
 cinema profiles, container output and Part 2 are separate work on top of these.
