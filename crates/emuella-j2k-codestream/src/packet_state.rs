@@ -43,7 +43,7 @@ const fn size<T>() -> u64 {
 /// Bytes that an allocation of `count` values of `size` bytes takes: a
 /// general-purpose allocator adds a header of eight bytes, and rounds up to
 /// 16 bytes and to no less than 32. An empty vector allocates nothing.
-fn allocation(count: u64, size: u64) -> u64 {
+pub(super) fn allocation(count: u64, size: u64) -> u64 {
     match count.saturating_mul(size) {
         0 => 0,
         bytes => (bytes.saturating_add(23) & !15).max(32),
@@ -150,7 +150,10 @@ impl Part1SubbandTopology {
 /// Bytes that the sub-bands of one tile-component hold: some for each
 /// sub-band even without a sample, which bounds the counting itself.
 fn subband_bytes(topology: &Part1PrecinctTopology, coding_style: CodingStyleMarker) -> Result<u64> {
-    let subbands = 1 + 3 * u64::from(coding_style.decomposition_levels);
+    let subbands = match &topology.decomposition {
+        Some(decomposition) => decomposition.bands().len() as u64,
+        None => 1 + 3 * u64::from(coding_style.decomposition_levels),
+    };
     let mut bytes = allocation(subbands, size::<DefaultPrecinctSubband>());
     for resolution in 0..=coding_style.decomposition_levels {
         let precincts = topology.resolution(resolution)?;
@@ -191,26 +194,37 @@ fn component_bytes(
 }
 
 /// Bytes that the packet state of `tile` takes, whose components have
-/// `styles`. Once they exceed `bound`, what is left is not counted.
+/// `styles` and `decompositions`, and the lists of sub-bands of the latter.
+/// Once they exceed `bound`, what is left is not counted.
 fn tile_bytes(
     siz: &SizMarker,
     tile: TileRect,
     styles: &[CodingStyleMarker],
+    decompositions: &mut TileDecompositions<'_>,
     bound: u64,
 ) -> Result<u64> {
     let mut total = 0_u64;
     let mut previous = None;
     for ((index, component), style) in (0..=u16::MAX).zip(&siz.components).zip(styles) {
+        let decomposition = decompositions.get(index)?;
         // Components usually share their geometry with the one before.
+        // `decompositions` keeps each structure at one address.
         let geometry = (
             component.horizontal_separation,
             component.vertical_separation,
             style,
+            decomposition.as_ref().map(Arc::as_ptr),
         );
         let bytes = match previous {
             Some((shared, bytes)) if shared == geometry => bytes,
             _ => component_bytes(
-                &Part1PrecinctTopology::new(siz, tile, index, *style)?,
+                &Part1PrecinctTopology::with_decomposition(
+                    siz,
+                    tile,
+                    index,
+                    *style,
+                    decomposition,
+                )?,
                 *style,
             )?,
         };
@@ -220,7 +234,7 @@ fn tile_bytes(
             break;
         }
     }
-    Ok(total)
+    Ok(total.saturating_add(decompositions.bytes()))
 }
 
 /// Refuse a tile whose packet state would take more than
@@ -229,8 +243,10 @@ pub(super) fn check_tile(
     siz: &SizMarker,
     tile: TileRect,
     styles: &[CodingStyleMarker],
+    decompositions: &mut TileDecompositions<'_>,
 ) -> Result<()> {
-    if tile_bytes(siz, tile, styles, MAX_PACKET_STATE_BYTES)? > MAX_PACKET_STATE_BYTES {
+    let bytes = tile_bytes(siz, tile, styles, decompositions, MAX_PACKET_STATE_BYTES)?;
+    if bytes > MAX_PACKET_STATE_BYTES {
         return Err(unsupported(
             None,
             Some(Marker::Cod),
@@ -244,19 +260,27 @@ pub(super) fn check_tile(
 /// The most of `tiles`, at least one, to decode at once, so that the packet
 /// state held at once stays within [`MAX_PACKET_STATE_BYTES`].
 ///
-/// A tile that [`check_tile`] refuses, or whose `styles` do not resolve,
-/// allocates none, and is left for its decode to refuse.
+/// `structure` gives the coding styles and the decompositions of a tile's
+/// components. A tile that [`check_tile`] refuses, or whose structure does
+/// not resolve, allocates none, and is left for its decode to refuse.
 #[cfg(feature = "std")]
-pub(super) fn tile_workers(
+pub(super) fn tile_workers<'a>(
     siz: &SizMarker,
     tiles: impl ExactSizeIterator<Item = TileRect>,
-    mut styles: impl FnMut(TileRect) -> Result<Vec<CodingStyleMarker>>,
+    mut structure: impl FnMut(TileRect) -> Result<(Vec<CodingStyleMarker>, TileDecompositions<'a>)>,
 ) -> usize {
     let count = tiles.len().max(1);
     let (mut total, mut largest) = (0_u64, 1_u64);
     for tile in tiles {
-        let bytes =
-            styles(tile).and_then(|styles| tile_bytes(siz, tile, &styles, MAX_PACKET_STATE_BYTES));
+        let bytes = structure(tile).and_then(|(styles, mut decompositions)| {
+            tile_bytes(
+                siz,
+                tile,
+                &styles,
+                &mut decompositions,
+                MAX_PACKET_STATE_BYTES,
+            )
+        });
         if let Ok(bytes) = bytes
             && bytes <= MAX_PACKET_STATE_BYTES
         {
@@ -296,14 +320,16 @@ impl SignallingBudget {
     }
 
     /// Take the bytes of `tile`, or return `false` when the budget does not
-    /// hold them.
+    /// hold them. Neither walk enters a codestream with an arbitrary
+    /// decomposition, so its sub-bands are those of Part 1.
     pub(super) fn take(
         &mut self,
         siz: &SizMarker,
         tile: TileRect,
         styles: &[CodingStyleMarker],
     ) -> Result<bool> {
-        let bytes = tile_bytes(siz, tile, styles, self.remaining)?;
+        let part1 = &mut TileDecompositions::new(None, tile.tile_index);
+        let bytes = tile_bytes(siz, tile, styles, part1, self.remaining)?;
         let left = self.remaining.checked_sub(bytes);
         self.remaining = left.unwrap_or(0);
         Ok(left.is_some())
@@ -441,11 +467,100 @@ mod tests {
         }
     }
 
+    /// An arbitrary decomposition has as many sub-bands as it lists.
+    #[test]
+    fn the_bytes_counted_cover_an_arbitrary_decomposition() {
+        let siz = siz(301, 90);
+        let decomposition = crate::part2::decomposition::tests::three_levels();
+        assert_eq!(decomposition.bands().len(), 15);
+        for (block, precinct) in [(3, 15), (2, 5), (4, 6)] {
+            let style = style(3, block, precinct);
+            let mut quantization = quantization(style);
+            quantization.steps.resize(15, quantization.steps[0]);
+            for tile in tile_rects_for_siz(&siz).unwrap() {
+                let topology = Part1PrecinctTopology::with_decomposition(
+                    &siz,
+                    tile,
+                    1,
+                    style,
+                    Some(decomposition.clone()),
+                )
+                .unwrap();
+                let state = default_precinct_subbands(
+                    &topology,
+                    style,
+                    &quantization,
+                    None,
+                    PacketBitplaneDomain::ClassicCoefficientStore,
+                )
+                .unwrap();
+                assert_eq!(
+                    subband_bytes(&topology, style).unwrap(),
+                    held_by_subbands(&state),
+                    "{block} {precinct} {tile:?}"
+                );
+            }
+        }
+    }
+
+    /// Components with one coding style and sampling may still have different
+    /// sub-bands, and a structure's list is held once.
+    #[test]
+    fn like_components_are_counted_by_their_own_decompositions() {
+        use crate::part2_fixture::{COC, COD, DFS, Headers, QCD, cod};
+        // Two levels, split both ways or across: seven sub-bands or three.
+        let input = Headers::new(0x8020)
+            .main(COD, cod(0, 0, 0, 0x81, 1))
+            .main(COC, [1, 0, 0x82, 4, 4, 0, 1])
+            .main(QCD, [0x40, 64, 72, 72, 72, 72, 72, 72])
+            .main(DFS, [1, 2, 0x50])
+            .main(DFS, [2, 2, 0xa0])
+            .bytes();
+        let source = GeneralPart1Source::open(
+            source::SliceSource::new(&input),
+            Part1SourceIndexLimits::default(),
+        )
+        .unwrap();
+        let parsed = source.codestream();
+        let scope = CodestreamPacketScope::new(source.header_bytes(), parsed, None);
+        let state = &scope.effective_headers().unwrap().state;
+        let tile = tile_rects(parsed).unwrap()[0];
+        let styles = vec![style(2, 4, 15); 3];
+        let decompositions = || TileDecompositions::new(state.decompositions.as_ref(), 0);
+        let mut lists = decompositions();
+        let each = [0, 1, 2].map(|component| {
+            let decomposition = lists.get(component).unwrap();
+            let count = decomposition.as_ref().unwrap().bands().len();
+            assert_eq!(count, [7, 3, 7][usize::from(component)]);
+            let style = styles[0];
+            let topology = Part1PrecinctTopology::with_decomposition(
+                &parsed.siz,
+                tile,
+                component,
+                style,
+                decomposition,
+            );
+            component_bytes(&topology.unwrap(), style).unwrap()
+        });
+        assert!(each[1] < each[0]);
+        assert_eq!(each[2], each[0]);
+        assert_ne!(lists.bytes(), 0);
+        assert_eq!(
+            tile_bytes(&parsed.siz, tile, &styles, &mut decompositions(), u64::MAX).unwrap(),
+            each.iter().sum::<u64>() + lists.bytes()
+        );
+    }
+
     /// Bytes of a tile whose components have one style.
     fn bytes(siz: &SizMarker, style: CodingStyleMarker) -> u64 {
         let tile = tile_rects_for_siz(siz).unwrap()[0];
         let styles = vec![style; siz.components.len()];
-        tile_bytes(siz, tile, &styles, u64::MAX).unwrap()
+        tile_bytes(siz, tile, &styles, &mut part1(), u64::MAX).unwrap()
+    }
+
+    /// Every component has the sub-bands of Part 1.
+    fn part1() -> TileDecompositions<'static> {
+        TileDecompositions::new(None, 0)
     }
 
     /// The `side` by `side` image of one tile with `count` like components.
@@ -467,7 +582,7 @@ mod tests {
         for (count, admitted) in [(1, true), (fits, true), (fits + 1, false)] {
             let siz = like(1 << 12, count);
             let tile = tile_rects_for_siz(&siz).unwrap()[0];
-            let result = check_tile(&siz, tile, &vec![style; count]);
+            let result = check_tile(&siz, tile, &vec![style; count], &mut part1());
             assert_eq!(result.is_ok(), admitted, "{count}: {result:?}");
         }
     }
@@ -520,7 +635,9 @@ mod tests {
         let fits = usize::try_from(MAX_PACKET_STATE_BYTES / bytes(&siz, style)).unwrap();
         assert!(fits > 1);
         let workers = |tiles, styles: &dyn Fn() -> Result<Vec<CodingStyleMarker>>| {
-            tile_workers(&siz, vec![tile; tiles].into_iter(), |_| styles())
+            tile_workers(&siz, vec![tile; tiles].into_iter(), |_| {
+                Ok((styles()?, part1()))
+            })
         };
         for (tiles, expected) in [(1, 1), (fits, fits), (fits + 1, fits), (3 * fits, fits)] {
             assert_eq!(workers(tiles, &|| Ok(styles.clone())), expected, "{tiles}");
