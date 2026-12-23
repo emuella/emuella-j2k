@@ -1045,8 +1045,8 @@ decode and caller-owned decode agree; output descriptors carry absolute
 origins, unit separation and no source-component identity. Absent and all-zero
 CRG forms are equivalent.
 
-The work counts of the focused request show that it reads packet bodies and
-decodes code-blocks for its part only. A matrix of files a step from the fixture
+The work counts of the focused request show that it decodes fewer code-blocks and
+synthesises fewer samples than the whole image. A matrix of files a step from the fixture
 covers invalid regions and option combinations, incompatible SIZ and coding
 shapes, CRG variants, MCT, multiple codestreams, indirect or additional colour
 metadata, unrecognised metadata, malformed container and codestream boundaries,
