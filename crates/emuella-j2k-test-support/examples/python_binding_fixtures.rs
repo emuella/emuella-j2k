@@ -273,6 +273,7 @@ fn main() {
         capi::decomposition_fixture(),
         capi::kernel_fixture(),
         capi::precinct_fixture(),
+        capi::masking_fixture(),
     ]) {
         let file = format!("{}.j2k", general.name);
         std::fs::write(destination.join(&file), &general.bytes).unwrap();

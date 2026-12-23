@@ -8,8 +8,10 @@
 //! Part 1 parse of such a codestream passes; it names an extension in use. The
 //! general source path passes `admit_decoded` instead, which lets through a
 //! codestream whose only extensions are those that the private
-//! `component_transform`, `point_transform`, `dc_offset`, `quantiser` and
-//! `decomposition` modules resolve, and precinct lengths, which `precinct_length` checks.
+//! `component_transform`, `point_transform`, `dc_offset`, `quantiser`,
+//! `decomposition`, `kernel`, `precinct_quantiser`, `block_coder` and
+//! `visual_masking` modules resolve, and precinct lengths, which
+//! `precinct_length` checks.
 //!
 //! A codestream whose Rsiz does not signal Part 2 is never walked. The
 //! readings chosen where Annex A misprints a field are recorded in
@@ -39,12 +41,15 @@ pub(crate) mod precinct_quantiser;
 pub(crate) mod quantiser;
 #[cfg(test)]
 mod sample_tests;
-mod segments;
+pub(crate) mod segments;
 #[cfg(test)]
 mod tests;
 pub(crate) mod trellis;
 #[cfg(test)]
 mod trellis_tests;
+pub(crate) mod visual_masking;
+#[cfg(test)]
+mod visual_masking_tests;
 
 pub use segments::{
     Part2ArrayKind, Part2AtkStep, Part2CodingStyle, Part2ComponentDepth, Part2ComponentTransform,
@@ -177,7 +182,7 @@ impl Part2Extension {
                 "Part 2 trellis coded quantisation (ISO/IEC 15444-2 Annex D) is decoded from a raw codestream by the general path alone"
             }
             Self::VisualMasking => {
-                "Part 2 visual masking (ISO/IEC 15444-2 Annex E) is not implemented"
+                "Part 2 visual masking (ISO/IEC 15444-2 Annex E) is decoded from a raw codestream by the general path alone"
             }
             Self::ArbitraryDecomposition => {
                 "a Part 2 arbitrary decomposition style (ISO/IEC 15444-2 Annex F) is decoded from a raw codestream by the general path alone"
@@ -198,10 +203,10 @@ impl Part2Extension {
                 "a Part 2 arbitrarily shaped region of interest (ISO/IEC 15444-2 Annex L) is not implemented"
             }
             Self::PrecinctDependentQuantisation => {
-                "Part 2 precinct-dependent quantisation (ISO/IEC 15444-2 A.3.11 and A.3.12) is not implemented"
+                "Part 2 precinct-dependent quantisation (ISO/IEC 15444-2 A.3.11 and A.3.12) is decoded from a raw codestream by the general path alone"
             }
             Self::BlockCoderExtensions => {
-                "Part 2 block coder extensions (ISO/IEC 15444-2 Annex P) are not implemented"
+                "Part 2 block coder extensions (ISO/IEC 15444-2 Annex P) are decoded from a raw codestream by the general path alone"
             }
             Self::PrclProgression => {
                 "the Part 2 position-resolution level-component-layer progression (ISO/IEC 15444-2 Table A.7bis) is not implemented"
@@ -433,6 +438,7 @@ fn undecoded_use(uses: &[Part2Use]) -> Option<&Part2Use> {
                 | Part2Extension::PrecinctLengths
                 | Part2Extension::PrecinctDependentQuantisation
                 | Part2Extension::BlockCoderExtensions
+                | Part2Extension::VisualMasking
         )
     })
 }
@@ -450,9 +456,9 @@ fn use_refusal(used: &Part2Use) -> CodestreamError {
 /// component transformation, the non-linear point transformation, variable DC
 /// offsets, variable scalar quantisation, trellis coded quantisation,
 /// arbitrary decomposition, whole-sample symmetric kernels, precinct lengths,
-/// precinct-dependent quantisation and the block coder extensions, for the
-/// path that decodes them, or `None` when the headers use no extension. Any
-/// other extension is refused by name.
+/// precinct-dependent quantisation, the block coder extensions and visual
+/// masking, for the path that decodes them, or `None` when the headers use no
+/// extension. Any other extension is refused by name.
 pub(crate) fn admit_decoded(
     source: &dyn CodestreamSource,
     limits: Option<Part1SourceIndexLimits>,
@@ -477,6 +483,7 @@ pub(crate) fn is_decoded_segment(marker: Marker) -> bool {
             | segments::RLT
             | segments::QPD
             | segments::QPC
+            | segments::VMS
     ) || component_transform::is_segment(marker)
 }
 

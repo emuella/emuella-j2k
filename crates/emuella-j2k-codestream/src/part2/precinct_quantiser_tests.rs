@@ -637,3 +637,79 @@ fn altered_codestreams_do_not_panic() {
     }
     assert!(decoded > 0);
 }
+
+/// TLM counts the longer SOT in each tile-part.
+#[test]
+fn tile_part_lengths_cover_the_extended_sot() {
+    let (spec, components) = image((70, 60), 8, |spec| {
+        spec.tile_size = Some((32, 32));
+        spec.tile_parts = 2;
+        spec.tlm = true;
+        spec.precincts = Some(vec![(3, 3), (4, 4), (4, 4)]);
+        spec.precinct_quantisers = vec![quantiser(0, 0, 3), quantiser(1, 0, 2)];
+    });
+    let input = encode(&spec, &components);
+    assert_eq!(input[position(&input, 0xff90) + 3], 12);
+    assert_decodes(&spec, &components, "TLM");
+    let table = position(&input, 0xff55);
+    let source = crate::source::SliceSource::new(&input);
+    let scan = crate::scan_part1_source_headers_with_limits(&source, None, None, true).unwrap();
+    let entries = scan.codestream.tile_part_lengths.unwrap().entries;
+    assert_eq!(entries.len(), 12);
+    // The last byte of the first Ptlm, after Ltlm, Ztlm, Stlm and Ttlm.
+    let mut wrong = input.clone();
+    wrong[table + 11] ^= 2;
+    assert!(failure(&wrong).contains("disagrees"));
+}
+
+/// An extended SOT is itself a use of the capability, so the routes other than
+/// the general one refuse it by name, also the source route that takes only
+/// exact headers at origins other than zero.
+#[test]
+fn the_extended_sot_reaches_no_other_route() {
+    let narrow = crate::encode_grayscale_u8_two_decomp_multitile_test_fixture(
+        crate::GrayscaleU8Encode {
+            width: 131,
+            height: 99,
+            samples: &[7; 131 * 99],
+            stride_bytes: 131,
+        },
+        crate::NativeMultitileTestGeometry {
+            image_origin_x: 8,
+            image_origin_y: 12,
+            tile_origin_x: 4,
+            tile_origin_y: 4,
+            tile_width: 64,
+            tile_height: 48,
+        },
+    )
+    .unwrap();
+    let wide = with_precincts(&narrow, &[], &[]);
+    let region = crate::TileRegionRequest {
+        x: 70,
+        y: 60,
+        width: 3,
+        height: 2,
+    };
+    let scan = |input: &[u8]| {
+        let source = crate::source::SliceSource::new(input);
+        crate::scan_part1_source_headers_with_limits(&source, Some(region), None, false)
+    };
+    assert_eq!(scan(&narrow).unwrap().payload_spans.len(), 1);
+    for error in [scan(&wide).err(), crate::parse(&wide).err()] {
+        let error = alloc::format!("{:?}", error.unwrap());
+        assert!(
+            error.contains("precinct-dependent") && error.contains("Unsupported"),
+            "{error}"
+        );
+    }
+    assert!(open(&wide).is_ok());
+    // No route tells such a codestream that its SOT holds eight bytes.
+    let mut long = wide.clone();
+    long[position(&wide, 0xff90) + 3] = 13;
+    for error in [open(&long).err(), crate::parse(&long).err()] {
+        let error = alloc::format!("{:?}", error.unwrap());
+        assert!(error.contains("InvalidMarker"), "{error}");
+        assert!(!error.contains("eight"), "{error}");
+    }
+}

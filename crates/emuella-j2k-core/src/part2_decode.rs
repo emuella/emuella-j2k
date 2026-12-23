@@ -4,7 +4,8 @@
 //! arbitrary decomposition styles, whole-sample symmetric wavelet kernels,
 //! multiple component transformations and non-linear point transformations of
 //! Annexes B, C, D, F, G, J and K, precinct lengths, precinct-dependent
-//! quantisation and the block coder extension of Annex P.
+//! quantisation, the block coder extension of Annex P and the visual masking of
+//! Annex E.
 //!
 //! The Part 1 parse that the other routes start with refuses every Part 2
 //! extension by name, so each entry point asks [`open`] first and hands such
@@ -13,7 +14,8 @@
 //! `docs/part2-trellis-quantisation.md`,
 //! `docs/part2-arbitrary-decomposition.md`, `docs/part2-symmetric-kernels.md`,
 //! `docs/part2-block-coder.md`, `docs/part2-precinct-quantisation.md`,
-//! `docs/part2-component-transforms.md` and `docs/part2-point-transforms.md`.
+//! `docs/part2-visual-masking.md`, `docs/part2-component-transforms.md` and
+//! `docs/part2-point-transforms.md`.
 
 use super::*;
 use crate::codestream::part2::{self, Part2Extension};
@@ -63,6 +65,7 @@ pub(super) fn open_signalled<'a>(
                 | Part2Extension::PrecinctLengths
                 | Part2Extension::PrecinctDependentQuantisation
                 | Part2Extension::BlockCoderExtensions
+                | Part2Extension::VisualMasking
         )
     };
     if signalling.uses.is_empty() || !signalling.uses.iter().all(decoded) {

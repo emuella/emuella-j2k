@@ -17,7 +17,7 @@ use super::layers::Detail;
 use super::packet::FIRST_INDICATOR;
 use super::{
     CodeBlockDistortionScratch, CodeBlockEncodeCut, CodeBlockEncodeSpec, CodedBlock, CodedEnds,
-    CodedTile, Demand, Encoder, GeneralEncodeError, GeneralEncodeMarkers,
+    CodedTile, Demand, Encoder, Execution, GeneralEncodeError, GeneralEncodeMarkers,
     GeneralEncodePacketHeaders, Layers, MAX_DECOMPOSITION_LEVELS, Orientation, Packet, Part,
     PrecinctHeaders, Result, Segment, Store, Tier1Workspace, Tile, TileCoder,
     encode_baseline_code_block_cuts_with_strided_scratch, for_each_precinct, reserve, share,
@@ -26,12 +26,14 @@ use super::{
 use crate::tier1::{code_block_pass_squared_errors, end_code_block_after_cut};
 
 /// The [`Segment::layer`] of a pass that no layer has.
-const NO_LAYER: u16 = u16::MAX;
+pub(super) const NO_LAYER: u16 = u16::MAX;
 
 /// What errors in the sub-bands of one tile-component are worth.
 #[derive(Clone, Copy)]
 pub(super) struct Weights {
     reversible: bool,
+    /// The square of the range of the component's samples.
+    range: f64,
     /// By resolution level and orientation.
     bands: [[f64; 4]; MAX_DECOMPOSITION_LEVELS as usize + 1],
 }
@@ -40,8 +42,18 @@ pub(super) struct Weights {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Weight {
     reversible: bool,
-    /// For a quarter of a squared step.
+    /// For a quarter of a squared step, in fractions of the range.
     error: f64,
+    /// The square of the range.
+    range: f64,
+}
+
+impl Weight {
+    /// What a quarter of a squared step is worth in squared units of the
+    /// component's samples.
+    pub(super) fn in_samples(&self) -> f64 {
+        self.error * self.range
+    }
 }
 
 impl Weights {
@@ -53,7 +65,8 @@ impl Weights {
         // component of many bits does not outweigh one of few. Every power of
         // two here is exact.
         let range = (1_u64 << part.component.bits_per_sample) as f64;
-        let mut component = 0.25 / (range * range);
+        let range = range * range;
+        let mut component = 0.25 / range;
         if part.transformed {
             component *= component_weight(reversible, part.index.into())?;
         }
@@ -70,13 +83,18 @@ impl Weights {
                     component * energies.band_weight(resolution, orientation, step);
             }
         }
-        Ok(Self { reversible, bands })
+        Ok(Self {
+            reversible,
+            range,
+            bands,
+        })
     }
 
     pub(super) fn band(&self, resolution: u8, orientation: Orientation) -> Weight {
         Weight {
             reversible: self.reversible,
             error: self.bands[usize::from(resolution)][orientation as usize],
+            range: self.range,
         }
     }
 }
@@ -88,7 +106,7 @@ pub(super) struct RatedPass {
     /// How much error the pass takes away a byte: the logarithm to base 2, in
     /// steps of a 256th or finer, from an arbitrary zero. It never rises from
     /// pass to pass of a block, and is zero where no error is taken away.
-    slope: u16,
+    pub(super) slope: u16,
     /// The error before and after it, weighted.
     #[cfg(test)]
     errors: [f64; 2],
@@ -148,6 +166,12 @@ pub(super) fn code(
         &mut workspace.hull,
         &mut workspace.slopes,
     );
+    if coded.detail == Detail::CutsAndErrors {
+        let weight = weight.in_samples();
+        coded.errors.room(workspace.errors.len())?;
+        let errors = workspace.errors.iter().map(|error| *error as f64 * weight);
+        coded.errors.extend(errors);
+    }
     let first_segment = coded.segments.len();
     coded.cuts.room(cuts.len())?;
     #[cfg_attr(not(test), allow(unused_variables))]
@@ -510,21 +534,22 @@ pub(super) fn code_tiles<'e>(encoder: Encoder<'e>, demand: &Demand) -> Result<Ve
     let count = to_usize(encoder.grid.count())?;
     let mut tiles = Vec::new();
     reserve(&mut tiles, count)?;
-    tiles.resize_with(count, || CodedTile::new(execution, Detail::Cuts));
+    tiles.resize_with(count, || CodedTile::new(execution, encoder.layers.detail()));
     let (threads, run) = encoder.tile_threads(demand, count);
     let code = |coder: &mut TileCoder<'e>, tile| {
         coder.code(image, options, grid, tile)?;
-        let mut own = CodedTile::new(execution, Detail::Cuts);
+        let mut own = CodedTile::new(execution, encoder.layers.detail());
         if count == 1 {
             core::mem::swap(&mut own, &mut coder.coded);
             return Ok(own);
         }
         // In storage of its own size.
         own.append(&coder.coded, CodedEnds::default(), coder.coded.ends())?;
+        own.components.append(&coder.coded.components)?;
         Ok::<_, GeneralEncodeError>(own)
     };
     if threads == 1 {
-        let mut coder = TileCoder::new(execution, encoder.threads, Detail::Cuts);
+        let mut coder = TileCoder::new(execution, encoder.threads, encoder.layers.detail());
         for (place, tile) in tiles.iter_mut().zip(grid.tiles()) {
             execution.check()?;
             *place = code(&mut coder, tile)?;
@@ -537,7 +562,7 @@ pub(super) fn code_tiles<'e>(encoder: Encoder<'e>, demand: &Demand) -> Result<Ve
         // The encode itself holds what one thread needs.
         let working = if number == 0 { 0 } else { demand.working };
         workers.push((
-            TileCoder::new(execution, 1, Detail::Cuts),
+            TileCoder::new(execution, 1, encoder.layers.detail()),
             Store::new(execution),
             execution.hold(working)?,
         ));
@@ -572,22 +597,22 @@ pub(super) fn code_tiles<'e>(encoder: Encoder<'e>, demand: &Demand) -> Result<Ve
 /// Passes worth more than a slope, and in the first `blocks` code-blocks of
 /// the image also those worth just that.
 #[derive(Debug, Clone, Copy)]
-struct Choice {
-    slope: u16,
-    blocks: u64,
+pub(super) struct Choice {
+    pub(super) slope: u16,
+    pub(super) blocks: u64,
 }
 
 impl Choice {
-    const ALL: Self = Self {
+    pub(super) const ALL: Self = Self {
         slope: 0,
         blocks: u64::MAX,
     };
-    const NONE: Self = Self {
+    pub(super) const NONE: Self = Self {
         slope: u16::MAX,
         blocks: 0,
     };
 
-    fn has(&self, slope: u16, block: u64) -> bool {
+    pub(super) fn has(&self, slope: u16, block: u64) -> bool {
         slope > self.slope || slope == self.slope && block < self.blocks
     }
 }
@@ -853,36 +878,12 @@ impl<'s, 'e> Search<'s, 'e> {
                 .size(search.encoder.layers.count() - 1, &totals))
         })?;
         self.choose(0, choice)?;
-        let mut cuts = Vec::new();
-        reserve(&mut cuts, u8::MAX.into())?;
         let mut uncut = self.uncut.iter_mut();
-        for tile in &mut *self.tiles {
-            for (block, uncut) in tile.blocks.iter_mut().zip(&mut uncut) {
-                self.encoder.execution.check()?;
-                let own = own_passes(block);
-                let kept = tile.segments[own.clone()].partition_point(|pass| pass.layer == 0);
-                let own = own.start..own.start + kept;
-                block.segments = kept as u8;
-                block.passes = kept as u8;
-                cuts.clear();
-                cuts.extend(tile.cuts[own.clone()].iter().map(|pass| pass.cut));
-                block.length = cuts.last().map_or(0, |cut| cut.ended_len() as u32);
-                uncut.keep(block, &tile.data);
-                let mut length = 0;
-                let mut segments = tile.segments[own].iter_mut();
-                end_code_block_after_cut(&mut tile.data[block.offset..], &cuts, |pass| {
-                    if let Some(segment) = segments.next() {
-                        // Lengths fall nowhere: a pass needs no fewer bytes
-                        // than the one before.
-                        segment.length = (pass.byte_len - length) as u32;
-                        segment.terminated = pass.terminated;
-                        segment.layer = NO_LAYER;
-                        length = pass.byte_len;
-                    }
-                })?;
-                debug_assert_eq!(block.length as usize, length);
+        end_code_blocks(self.encoder.execution, self.tiles, |block, data| {
+            if let Some(uncut) = uncut.next() {
+                uncut.keep(block, data);
             }
-        }
+        })?;
         Ok(size)
     }
 
@@ -1004,7 +1005,7 @@ impl<'s, 'e> Search<'s, 'e> {
                 (own_told, told) = core::mem::take(&mut told).split_at_mut(1);
                 let own;
                 (own, indicators) = core::mem::take(&mut indicators).split_at_mut(blocks);
-                // B.10.3 (PDF page 91).
+                // B.10.3 (PDF page 92).
                 let mut header = 1;
                 if !empty {
                     self.headers.clear();
@@ -1036,10 +1037,49 @@ impl<'s, 'e> Search<'s, 'e> {
     }
 }
 
+/// End every code-block after its last pass that has a layer, and find the
+/// lengths that its passes then have. `before` sees each block, at its new
+/// length, and the data of its tile before that changes them.
+pub(super) fn end_code_blocks(
+    execution: &Execution<'_>,
+    tiles: &mut [CodedTile<'_>],
+    mut before: impl FnMut(&CodedBlock, &[u8]),
+) -> Result<()> {
+    let mut cuts = Vec::new();
+    reserve(&mut cuts, u8::MAX.into())?;
+    for tile in tiles {
+        for block in tile.blocks.iter_mut() {
+            execution.check()?;
+            let own = own_passes(block);
+            let kept = tile.segments[own.clone()].partition_point(|pass| pass.layer != NO_LAYER);
+            let own = own.start..own.start + kept;
+            block.segments = kept as u8;
+            block.passes = kept as u8;
+            cuts.clear();
+            cuts.extend(tile.cuts[own.clone()].iter().map(|pass| pass.cut));
+            block.length = cuts.last().map_or(0, |cut| cut.ended_len() as u32);
+            before(block, &tile.data);
+            let mut length = 0;
+            let mut segments = tile.segments[own].iter_mut();
+            end_code_block_after_cut(&mut tile.data[block.offset..], &cuts, |pass| {
+                if let Some(segment) = segments.next() {
+                    // Lengths fall nowhere: a pass needs no fewer bytes than
+                    // the one before.
+                    segment.length = (pass.byte_len - length) as u32;
+                    segment.terminated = pass.terminated;
+                    length = pass.byte_len;
+                }
+            })?;
+            debug_assert_eq!(block.length as usize, length);
+        }
+    }
+    Ok(())
+}
+
 /// Where the passes of a code-block are among the segments and the cuts.
-fn own_passes(block: &CodedBlock) -> Range<usize> {
+pub(super) fn own_passes(block: &CodedBlock) -> Range<usize> {
     block.first_segment..block.first_segment + usize::from(block.segments)
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

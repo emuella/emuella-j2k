@@ -17,7 +17,7 @@ use super::{
 };
 
 pub(super) const DCO: Marker = Marker::Unknown(0xff70);
-pub(super) const VMS: Marker = Marker::Unknown(0xff71);
+pub(crate) const VMS: Marker = Marker::Unknown(0xff71);
 pub(super) const DFS: Marker = Marker::Unknown(0xff72);
 pub(super) const ADS: Marker = Marker::Unknown(0xff73);
 pub(super) const MCT: Marker = Marker::Unknown(0xff74);
