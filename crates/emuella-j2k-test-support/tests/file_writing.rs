@@ -11,6 +11,9 @@ use emuella_j2k::{
     wrap_codestream, wrap_codestream_into,
 };
 
+#[path = "file_writing/channels.rs"]
+mod channels;
+
 /// The boxes of a JP2 file up to its JP2 header: the signature box, then a
 /// file type box of brand `jp2 `, minor version 0 and that brand alone.
 const JP2_START: &[u8] = b"\0\0\0\x0cjP  \r\n\x87\n\0\0\0\x14ftypjp2 \0\0\0\0jp2 ";
@@ -140,6 +143,7 @@ fn boxed(kind: &[u8; 4], contents: &[u8]) -> Vec<u8> {
 
 /// Write `picture` both ways and require `start`, a JP2 header box of
 /// `header`, and the codestream alone in the last box.
+#[track_caller]
 fn writes(
     picture: &Picture,
     options: &GeneralEncodeOptions,
@@ -537,10 +541,6 @@ fn refuses(
     for error in errors {
         let (parameter, text) = match &error {
             J2kError::InvalidParameter { parameter, message } => (*parameter, *message),
-            J2kError::Unsupported {
-                feature: UnsupportedFeature::ContainerBox,
-                detail,
-            } => ("box", detail.as_str()),
             error => panic!("{error:?}"),
         };
         assert_eq!(parameter, expected.0, "{text}");
@@ -650,14 +650,19 @@ fn a_colour_that_contradicts_the_codestream_is_refused() {
             &four,
             &classic(),
             &jp2(color),
-            ("box", "channel definition"),
+            ("channels", "channel definition"),
         );
     }
     for color in [
         FileColor::Grayscale,
         FileColor::RestrictedIccProfile(&grey_profile),
     ] {
-        refuses(&rgb, &classic(), &jp2(color), ("box", "channel definition"));
+        refuses(
+            &rgb,
+            &classic(),
+            &jp2(color),
+            ("channels", "channel definition"),
+        );
     }
     // A component transform is for red, green and blue.
     refuses(

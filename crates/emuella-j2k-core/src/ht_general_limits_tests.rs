@@ -521,6 +521,75 @@ fn a_contradiction_beyond_the_inspection_bound_is_refused_by_the_decode_of_its_t
     assert_eq!(planes_of(&first), [vec![128; 32 * 32]]);
 }
 
+/// Inspection does not read the packets of an HTJ2K codestream with a DFS or
+/// ADS marker segment. A decode of the contradictory tile finds it.
+#[test]
+fn a_contradiction_beside_an_arbitrary_decomposition_is_refused_by_the_decode() {
+    // Two levels, the first split across. A tile's ADS then splits the high
+    // part both ways, for eight sub-bands in place of five.
+    let input = |contradictory: bool, ads: bool| {
+        let mut input = declared((32, 32), (32, 32), 2, 2, |_| {
+            if contradictory {
+                two_set_packets(2, 2)
+            } else {
+                empty_packets(2, 2)
+            }
+        });
+        let at = |input: &[u8], code: u8| {
+            input
+                .windows(2)
+                .position(|marker| marker == [0xff, code])
+                .unwrap()
+        };
+        input[6..8].copy_from_slice(&0xc020_u16.to_be_bytes());
+        let cod = at(&input, 0x52);
+        let sot = at(&input, 0x90);
+        input[cod + 9] = 0x81;
+        if ads {
+            // Ccap^15 declares tile headers that differ from the main one.
+            let cap = at(&input, 0x50);
+            input[cap + 8] |= 0x08;
+            let mut tile = vec![0xff, 0x73, 0, 7, 2, 2, 0x90, 1, 0x40];
+            tile.extend_from_slice(&input[cod..cod + 14]);
+            tile[9 + 9] = 0x82;
+            let length = u32::from_be_bytes(input[sot + 6..sot + 10].try_into().unwrap());
+            let length = length + tile.len() as u32;
+            input[sot + 6..sot + 10].copy_from_slice(&length.to_be_bytes());
+            input.splice(sot + 12..sot + 12, tile);
+        }
+        let qcd = at(&input, 0x5c);
+        let steps = if ads { 8 } else { 5 };
+        let mut main = vec![0xff, 0x5c, 0, 3 + 2 * steps, 0x42];
+        main.extend_from_slice(&[12 << 3, 0].repeat(usize::from(steps)));
+        main.extend_from_slice(&[0xff, 0x72, 0, 5, 1, 2, 0x90]);
+        input.splice(qcd..qcd + 7, main);
+        input
+    };
+    let partial = partial_request(ComponentSelection::All);
+    for ads in [false, true] {
+        let plain = decode(&input(false, ads), &component_request()).unwrap();
+        assert_eq!(planes_of(&plain), [vec![128; 32 * 32], vec![128; 32 * 32]]);
+        let input = input(true, ads);
+        let metadata = inspect(&input, &InspectOptions::default()).unwrap();
+        assert_eq!(metadata.support, SupportStatus::Supported);
+        assert_contradiction("whole", decode(&input, &component_request()));
+        assert_contradiction("partial", decode_partial(&input, &partial));
+        assert_contradiction(
+            "source",
+            SourceDecoder::open(SliceSource::new(&input))
+                .and_then(|decoder| decoder.decode(&partial)),
+        );
+    }
+    // The segment means nothing to a codestream of Part 1.
+    let mut input = declared((32, 32), (32, 32), 2, 2, |_| two_set_packets(2, 2));
+    let sot = input
+        .windows(2)
+        .position(|marker| marker == [0xff, 0x90])
+        .unwrap();
+    input.splice(sot..sot, [0xff, 0x72, 0, 5, 1, 2, 0x90]);
+    assert_contradiction("unused", inspect(&input, &InspectOptions::default()));
+}
+
 /// Headers of a few kilobytes that declare gigabytes of packet state. Every
 /// packet is present and empty, so nothing but the bounds stops them.
 #[test]

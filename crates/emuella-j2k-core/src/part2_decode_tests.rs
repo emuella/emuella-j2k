@@ -3,13 +3,14 @@
 use super::*;
 use codestream::ProgressionOrder;
 use codestream::general_part1_fixture::{
-    SyntheticComponent, SyntheticPacketLengths, SyntheticSpec, encode, synthetic_component,
+    SyntheticComponent, SyntheticPacketLengths, SyntheticSpec, SyntheticTileOverride, encode,
+    synthetic_component,
 };
 use codestream::part2::Part2Extension;
 use codestream::part2_fixture::{
-    CBD, COD, Collection, DECORRELATION, DEPENDENCY, Elements, MCC, MCO, MCT, NonLinearity, OFFSET,
-    Offsets, Segment, cbd, component_transform, dco, mcc, mco, mct, nlt, with_component_transforms,
-    with_dc_offsets, with_point_transforms, with_precinct_lengths,
+    ADS, CBD, COD, Collection, DECORRELATION, DEPENDENCY, DFS, Elements, MCC, MCO, MCT,
+    NonLinearity, OFFSET, Offsets, Segment, cbd, component_transform, dco, mcc, mco, mct, nlt,
+    with_component_transforms, with_dc_offsets, with_point_transforms, with_precinct_lengths,
     with_selected_component_transforms,
 };
 
@@ -911,6 +912,105 @@ fn every_entry_point_decodes_trellis_coded_indices() {
         assert_eq!(image.info.color_model, ColorModel::Rgb);
         assert_eq!(planes(&image), decoded);
     }
+}
+
+/// A tile split across, then down and across below that, and then both ways,
+/// through DFS and ADS. The transform is reversible.
+#[test]
+fn every_entry_point_decodes_an_arbitrary_decomposition() {
+    use codestream::general_part1_fixture::SyntheticBand::{Across, Coded, Down, Joint};
+    for ht in [false, true] {
+        let mut spec = SyntheticSpec::new(WIDTH, HEIGHT);
+        spec.code_block_style = if ht { 0x40 } else { 0 };
+        // Two levels: d_R is 2 and 1.
+        spec.decomposition_segments = vec![(DFS, vec![1, 2, 0x90])];
+        spec.decompose(0x81, vec![Across(vec![Coded]), Joint(vec![Coded; 3])]);
+        let mut coding = spec.clone();
+        // Three sub-levels, then one: d_S is 3, 2 and 0 for HX, its XH and
+        // its XL. The parts of XH are as deep as they can be.
+        coding.decomposition_segments = vec![(ADS, vec![2, 2, 0xd0, 3, 0xe0])];
+        coding.decompose(
+            0x82,
+            vec![
+                Across(vec![Down(vec![Coded, Across(vec![Coded, Coded])])]),
+                Joint(vec![Coded; 3]),
+            ],
+        );
+        let mut tile = SyntheticTileOverride::new(0, coding);
+        tile.cod = true;
+        tile.qcd = true;
+        spec.tile_overrides = vec![tile];
+        let components = (0..3)
+            .map(|index| synthetic_component(8, false, WIDTH, HEIGHT, 7 + index))
+            .collect::<Vec<_>>();
+        let input = encode(&spec, &components);
+        let decoded = entry_points_agree(&input, ht, &[Part2Extension::ArbitraryDecomposition]);
+        for (component, decoded) in components.iter().zip(&decoded) {
+            let decoded = decoded.iter().map(|sample| i64::from(*sample));
+            assert_eq!(component.samples, decoded.collect::<Vec<_>>());
+        }
+        let image = decode(&input, &DecodeOptions::default()).unwrap();
+        assert_eq!(planes(&image), decoded);
+    }
+}
+
+/// HT code-blocks with the trellis take any number of components and sides
+/// that the limits on HT decoding once left out.
+#[test]
+fn ht_trellis_images_of_any_shape_decode() {
+    for (count, width, height) in [
+        (2, WIDTH, HEIGHT),
+        (4, WIDTH, HEIGHT),
+        (5, 9, 40),
+        (1, 3, 40),
+        (3, 40, 2),
+        (1, 8200, 5),
+        (3, 3, 8193),
+    ] {
+        let mut spec = SyntheticSpec::new(width, height);
+        spec.irreversible = true;
+        spec.trellis = true;
+        spec.code_block_style = 0x40;
+        let components = (0..count)
+            .map(|index| synthetic_component(8, false, width, height, 7 + index))
+            .collect::<Vec<_>>();
+        let input = encode(&spec, &components);
+        let decoded = entry_points_agree(&input, true, &[Part2Extension::TrellisCodedQuantisation]);
+        assert_eq!(decoded.len(), components.len());
+        for (component, decoded) in components.iter().zip(&decoded) {
+            for (sample, decoded) in component.samples.iter().zip(decoded) {
+                assert!((sample - i64::from(*decoded)).abs() <= 1);
+            }
+        }
+    }
+}
+
+/// An HTJ2K codestream that declares the trellis and does not use it keeps
+/// the native routes, each with the refusal of its own limits. The source
+/// route names the extension.
+#[test]
+fn a_declared_extension_leaves_an_ht_codestream_to_its_route() {
+    let mut spec = SyntheticSpec::new(WIDTH, HEIGHT);
+    spec.irreversible = true;
+    spec.code_block_style = 0x40;
+    let components = [synthetic_component(8, false, WIDTH, HEIGHT, 7)];
+    let mut input = encode(&spec, &components);
+    let extension = Part2Extension::TrellisCodedQuantisation;
+    input[6..8].copy_from_slice(&0xc004_u16.to_be_bytes());
+    let part2 = inspect(&input, &InspectOptions::default())
+        .unwrap()
+        .codestream
+        .and_then(|info| info.part2)
+        .unwrap();
+    assert_eq!((part2.declared, part2.used), (vec![extension], Vec::new()));
+    match decode(&input, &DecodeOptions::default()) {
+        Err(J2kError::Unsupported { detail, .. }) => {
+            assert!(detail.starts_with("native HTJ2K decode"), "{detail}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let opened = SourceDecoder::open(SliceSource::new(&input)).map(drop);
+    assert!(refusal(opened).contains(extension.name()));
 }
 
 /// Adjusted deadzones, whose fine steps bring every sample back within one.

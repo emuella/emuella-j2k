@@ -40,6 +40,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 mod component_stages;
 mod offset_stage;
+mod one_direction;
 mod point_stage;
 mod reuse;
 mod threads;
@@ -49,9 +50,12 @@ use crate::part2::component_transform::{
     TransformPlan,
 };
 use crate::part2::dc_offset::DcOffsets;
+use crate::part2::decomposition::{Decomposition, Split, TileDecompositions};
 use crate::part2::point_transform::PointTransforms;
 use crate::part2::quantiser::{Quantiser, Quantisers};
-use crate::part2::{Part2Signalling, is_decoded_segment, precinct_length, trellis};
+use crate::part2::{
+    Part2Signalling, is_decoded_segment, is_decomposition_segment, precinct_length, trellis,
+};
 
 pub(crate) use reuse::SourceReuse;
 pub use reuse::{GENERAL_PART1_RETAINED_PLAN_BYTES, GENERAL_PART1_RETAINED_WORKSPACE_BYTES};
@@ -87,6 +91,14 @@ std::thread_local! {
     /// Reconstruct realigned region-of-interest coefficients with r = 0 in
     /// place of r = 1/2, so a test can show what that choice alone changes.
     static ROI_RECONSTRUCTION_AT_ZERO: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// The HT and the classic code-blocks that this thread decoded since the last
+/// call.
+#[cfg(test)]
+pub(crate) fn decoded_code_blocks() -> (usize, usize) {
+    let ht = DECODED_HT_CODE_BLOCKS.take();
+    (ht, DECODED_CODE_BLOCKS.take() - ht)
 }
 
 /// Largest tile count times component count the general Part 1 path admits.
@@ -684,12 +696,7 @@ impl GeneralPart1Work {
     /// Count one tile-component synthesised whole: `levels` as
     /// [`ComponentGeometry::levels`] lists them, to a retained resolution
     /// of `retained` samples.
-    fn whole(
-        &mut self,
-        levels: &[(usize, usize, bool, bool)],
-        retained: u64,
-        transform: WaveletTransform,
-    ) {
+    fn whole(&mut self, levels: &[SynthesisLevel], retained: u64, transform: WaveletTransform) {
         let steps = match transform {
             WaveletTransform::Reversible53 => 2_u64,
             WaveletTransform::Irreversible97 => 4,
@@ -699,15 +706,25 @@ impl GeneralPart1Work {
             output_samples: retained,
             ..transform::WindowSynthesisWork::default()
         };
-        for (width, height, _, _) in levels {
-            let values = u64::try_from(*width)
+        for level in levels {
+            let values = u64::try_from(level.width)
                 .unwrap_or(u64::MAX)
-                .saturating_mul(u64::try_from(*height).unwrap_or(u64::MAX));
-            work.horizontal_values = work.horizontal_values.saturating_add(values);
-            work.vertical_values = work.vertical_values.saturating_add(values);
-            work.lifting_updates = work
-                .lifting_updates
-                .saturating_add(values.saturating_mul(steps));
+                .saturating_mul(u64::try_from(level.height).unwrap_or(u64::MAX));
+            if level.split.horizontal() {
+                work.horizontal_values = work.horizontal_values.saturating_add(values);
+            }
+            if level.split.vertical() {
+                work.vertical_values = work.vertical_values.saturating_add(values);
+            }
+            // Both directions together update each value once in each step.
+            let updates = values.saturating_mul(steps);
+            work.lifting_updates =
+                work.lifting_updates
+                    .saturating_add(if level.split == Split::Joint {
+                        updates
+                    } else {
+                        updates / 2
+                    });
         }
         self.add_synthesis(&work);
         self.dwt_samples = self.dwt_samples.saturating_add(retained);
@@ -1107,7 +1124,15 @@ pub fn general_part1_decomposition_levels(
             let style = styles
                 .get(usize::from(index))
                 .ok_or(CodestreamError::SizeOverflow)?;
-            tile_fewest = tile_fewest.min(style.decomposition_levels);
+            let levels = headers
+                .state
+                .decompositions
+                .as_ref()
+                .and_then(|decompositions| decompositions.structure(tile.rect.tile_index, index))
+                .map_or(style.decomposition_levels, |structure| {
+                    structure.reducible_levels()
+                });
+            tile_fewest = tile_fewest.min(levels);
         }
         fewest = fewest.min(tile_fewest);
         if let Some((outputs, windows)) = &projections
@@ -1362,8 +1387,20 @@ fn admit_with_part2(
         // A tile-component may hold no samples (B-12); it then has no
         // precincts and no packets (B-16, B.6). The topology still validates
         // its geometry here so that admission and decode agree.
+        let mut decompositions = TileDecompositions::new(
+            resolved
+                .as_ref()
+                .and_then(|(headers, _)| headers.state.decompositions.as_ref()),
+            rect.tile_index,
+        );
         for (index, style) in (0..siz.component_count()).zip(styles) {
-            Part1PrecinctTopology::new(siz, rect, index, *style)?;
+            Part1PrecinctTopology::with_decomposition(
+                siz,
+                rect,
+                index,
+                *style,
+                decompositions.get(index)?,
+            )?;
         }
         let first = styles.first().ok_or(CodestreamError::SizeOverflow)?;
         let array_transform = match &mut transforms {
@@ -1859,6 +1896,13 @@ pub(crate) fn tile_component_styles(
             *style = coc.coding_style;
         }
     }
+    if let Some(decompositions) = &state.decompositions {
+        for (component, style) in (0..component_count).zip(&mut styles) {
+            if let Some(structure) = decompositions.structure(tile_index, component) {
+                style.decomposition_levels = structure.level_count();
+            }
+        }
+    }
     Ok(styles)
 }
 
@@ -1908,14 +1952,25 @@ pub(crate) fn tile_component_quantization(
         .try_reserve_exact(styles.len())
         .map_err(|_| CodestreamError::SizeOverflow)?;
     let declarations = tile_quantization_declarations(state, styles.len(), tile_index)?;
-    for (declaration, style) in declarations.into_iter().zip(styles) {
+    let mut decompositions = TileDecompositions::new(state.decompositions.as_ref(), tile_index);
+    for ((component, declaration), style) in (0..).zip(declarations).zip(styles) {
         validate_quantization_transform_compatibility(
             declaration.quantization.style,
             style.transform,
             declaration.marker,
             declaration.marker_offset,
         )?;
-        let expected = coding_style_subband_count(*style)?;
+        let decomposition = decompositions.get(component)?;
+        if let Some(decomposition) = &decomposition
+            && declaration.quantization.style == transform::QuantizationStyle::ScalarDerived
+        {
+            quantization.push(derived_quantization(declaration, decomposition)?);
+            continue;
+        }
+        let expected = match &decomposition {
+            Some(decomposition) => decomposition.bands().len(),
+            None => coding_style_subband_count(*style)?,
+        };
         if declaration.quantization.steps.len() < expected {
             return Err(invalid(
                 Some(declaration.marker_offset),
@@ -1929,6 +1984,47 @@ pub(crate) fn tile_component_quantization(
             resolved.available_bitplanes(subband, EntropyCoder::ClassicTier1)?;
         }
         quantization.push(resolved);
+    }
+    Ok(quantization)
+}
+
+/// The steps that a scalar-derived declaration gives the sub-bands of an
+/// arbitrary decomposition, by Equation E-5 of ISO/IEC 15444-1 with the level
+/// counts n_b of ISO/IEC 15444-2, Annex F.
+fn derived_quantization(
+    declaration: &QuantizationDeclaration,
+    decomposition: &Decomposition,
+) -> Result<ComponentQuantization> {
+    let base = *declaration
+        .quantization
+        .steps
+        .first()
+        .ok_or(CodestreamError::SizeOverflow)?;
+    let refusal = |message| {
+        unsupported(
+            Some(declaration.marker_offset),
+            Some(declaration.marker),
+            UnsupportedConstruct::Part2Capabilities,
+            message,
+        )
+    };
+    let steps = decomposition
+        .derived_exponents(base.exponent)
+        .ok_or_else(|| {
+            refusal(
+                "derived quantisation is not defined where a decomposition level splits one direction",
+            )
+        })?
+        .into_iter()
+        .map(|exponent| transform::IrreversibleQuantizationStep::new(exponent, base.mantissa))
+        .collect::<core::result::Result<Vec<_>, _>>()
+        .map_err(|_| refusal("derived quantisation gives a sub-band an exponent above 31"))?;
+    let quantization = ComponentQuantization {
+        steps,
+        ..declaration.quantization
+    };
+    for subband in 0..quantization.steps.len() {
+        quantization.available_bitplanes(subband, EntropyCoder::ClassicTier1)?;
     }
     Ok(quantization)
 }
@@ -1985,6 +2081,10 @@ fn reject_unadmitted_markers(
                 "capability and profile declarations are outside the general Part 1 path",
             )),
             Marker::Unknown(code) if Marker::Unknown(code).is_reserved_parameterless() => None,
+            marker if is_decomposition_segment(marker) && !tile_headers_readable => Some((
+                UnsupportedConstruct::Part2Capabilities,
+                "an arbitrary decomposition needs the codestream bytes for general Part 1 admission",
+            )),
             marker if part2_extensions && is_decoded_segment(marker) => None,
             Marker::Unknown(_) => Some((
                 UnsupportedConstruct::MarkerSegment,
@@ -3094,11 +3194,11 @@ impl TileDecode<'_> {
                 // A decode told to stop counts no further, and stops at its
                 // first tile.
                 self.stop.check()?;
-                tile_component_styles(
-                    &scope.effective_headers()?.state,
-                    siz.component_count(),
-                    tile.tile_index,
-                )
+                let state = &scope.effective_headers()?.state;
+                Ok((
+                    tile_component_styles(state, siz.component_count(), tile.tile_index)?,
+                    TileDecompositions::new(state.decompositions.as_ref(), tile.tile_index),
+                ))
             },
         )))
     }
@@ -3429,6 +3529,13 @@ fn decode_tile(
             .try_reserve_exact(decode_set.len())
             .map_err(|_| CodestreamError::SizeOverflow)?;
     }
+    let mut decompositions = TileDecompositions::new(
+        match &header {
+            Some((_, scope)) => scope.effective_headers()?.state.decompositions.as_ref(),
+            None => None,
+        },
+        tile.rect.tile_index,
+    );
     for (slot, index) in decode_set.iter().enumerate() {
         let style = *match (&kept, &header) {
             (Some(plan), _) => plan.styles.get(slot),
@@ -3449,8 +3556,25 @@ fn decode_tile(
                 .topologies
                 .get(slot)
                 .ok_or(CodestreamError::SizeOverflow)?,
-            None => built.insert(Part1PrecinctTopology::new(siz, tile.rect, *index, style)?),
+            None => built.insert(Part1PrecinctTopology::with_decomposition(
+                siz,
+                tile.rect,
+                *index,
+                style,
+                decompositions.get(*index)?,
+            )?),
         };
+        if topology
+            .decomposition
+            .as_ref()
+            .is_some_and(|decomposition| decomposition.reducible_levels() < request.discard_levels)
+        {
+            return Err(general_unsupported(
+                Some(Marker::Cod),
+                UnsupportedConstruct::Transform,
+                "a reduction past a decomposition level that splits one direction scales the two directions unequally",
+            ));
+        }
         windows.push(SlotWindow::new(
             topology,
             style.transform,
@@ -3464,9 +3588,11 @@ fn decode_tile(
             // Reversible components above 16 bits keep every code-block:
             // their synthesis is checked against `i32`, and coefficients
             // left at zero must not raise an overflow a complete decode
-            // would not.
-            !(style.transform == WaveletTransform::Reversible53
-                && component.bits_per_sample > MAX_NARROW_PRECISION),
+            // would not. So does an arbitrary decomposition, whose bands these
+            // intervals do not describe.
+            topology.decomposition.is_none()
+                && !(style.transform == WaveletTransform::Reversible53
+                    && component.bits_per_sample > MAX_NARROW_PRECISION),
         )?);
         if let Some(topology) = built {
             topologies.push(topology);
@@ -4483,6 +4609,27 @@ impl SlotWindow {
 }
 
 impl ComponentGeometry<'_> {
+    /// The arbitrary decomposition of `slot`, if it has one.
+    fn decomposition(&self, slot: usize) -> Option<&Decomposition> {
+        self.topologies.get(slot)?.decomposition.as_deref()
+    }
+
+    /// The base two logarithm of the gain of the sub-band that a contribution
+    /// to `slot` lies in (ISO/IEC 15444-1 Table E.1).
+    fn log2_gain(&self, slot: usize, contribution: &PacketCodeBlockContribution) -> u8 {
+        if let Some(decomposition) = self.decomposition(slot) {
+            let (_, bands) = decomposition.bands_of(contribution.resolution);
+            return bands
+                .get(usize::from(contribution.subband_index))
+                .map_or(0, |band| band.log2_gain());
+        }
+        match contribution.subband {
+            PacketSubbandKind::LowLow => 0,
+            PacketSubbandKind::HighLow | PacketSubbandKind::LowHigh => 1,
+            PacketSubbandKind::HighHigh => 2,
+        }
+    }
+
     /// The quantiser of a contribution to `slot`.
     fn quantiser(&self, slot: usize, contribution: &PacketCodeBlockContribution) -> Quantiser {
         let (Some((quantisers, tile)), Some(component)) =
@@ -4490,6 +4637,11 @@ impl ComponentGeometry<'_> {
         else {
             return Quantiser::Scalar(0);
         };
+        if let Some(decomposition) = self.decomposition(slot) {
+            let (first, _) = decomposition.bands_of(contribution.resolution);
+            let band = first + usize::from(contribution.subband_index);
+            return quantisers.get(tile, *component, band);
+        }
         // The sub-bands in the order of QCD: LL, then HL, LH and HH of each
         // resolution (ISO/IEC 15444-1 A.6.4).
         let orientation = match contribution.subband {
@@ -4929,7 +5081,8 @@ impl ComponentGeometry<'_> {
             let scale = match self.style(slot)?.transform {
                 WaveletTransform::Reversible53 => 1.0,
                 WaveletTransform::Irreversible97 => {
-                    band_step_size::<f32>(siz, contribution).map_or(f64::INFINITY, f64::from)
+                    band_step_size::<f32>(siz, contribution, self.log2_gain(slot, contribution))
+                        .map_or(f64::INFINITY, f64::from)
                 }
             };
             record_peak(&mut peaks[slot], contribution, largest, scale);
@@ -5103,7 +5256,8 @@ impl ComponentGeometry<'_> {
     /// origin is a multiple of two to the power of its level, since each
     /// lower resolution's origin is the next one's halved with ceiling. Any
     /// other slot synthesises whole, as do slots that return every sample,
-    /// none, or only the unsynthesised lowest resolution.
+    /// none, or only the unsynthesised lowest resolution, and slots with an
+    /// arbitrary decomposition, whose bands the plan does not know.
     fn window_plan(
         &self,
         slot: usize,
@@ -5111,7 +5265,7 @@ impl ComponentGeometry<'_> {
     ) -> Option<transform::WindowSynthesisPlan> {
         let output = self.windows.get(slot)?.output?;
         let retained = self.retained_resolution(slot).ok()?;
-        if retained == 0 {
+        if retained == 0 || self.decomposition(slot).is_some() {
             return None;
         }
         let bounds = self
@@ -5154,29 +5308,70 @@ impl ComponentGeometry<'_> {
         Some(plan)
     }
 
-    /// Each decomposed resolution as (width, height, odd x0, odd y0), lowest
-    /// first, in tile-component coordinates.
-    fn levels(&self, slot: usize) -> Result<Vec<(usize, usize, bool, bool)>> {
+    /// The bands that whole synthesis builds, each after its parts: the
+    /// decomposed resolutions, lowest first, and before each of them the parts
+    /// of it that an arbitrary decomposition splits again.
+    fn levels(&self, slot: usize) -> Result<Vec<SynthesisLevel>> {
         let topology = self
             .topologies
             .get(slot)
             .ok_or(CodestreamError::SizeOverflow)?;
-        let retained = usize::from(self.retained_resolution(slot)?);
+        let retained = self.retained_resolution(slot)?;
+        if let Some(decomposition) = &topology.decomposition {
+            return decomposition
+                .nodes(retained)
+                .map(|node| {
+                    let resolution = topology.resolution(node.resolution)?;
+                    let (bounds, x, y) = node.path.project(resolution.bounds);
+                    SynthesisLevel::new(bounds, (x, y), node.split)
+                })
+                .collect();
+        }
         topology
             .resolutions
             .iter()
             .skip(1)
-            .take(retained)
-            .map(|resolution| {
-                let bounds = resolution.bounds;
-                Ok((
-                    usize::try_from(bounds.width()).map_err(|_| CodestreamError::SizeOverflow)?,
-                    usize::try_from(bounds.height()).map_err(|_| CodestreamError::SizeOverflow)?,
-                    bounds.x0 % 2 == 1,
-                    bounds.y0 % 2 == 1,
-                ))
-            })
+            .take(usize::from(retained))
+            .map(|resolution| SynthesisLevel::new(resolution.bounds, (0, 0), Split::Joint))
             .collect()
+    }
+}
+
+/// A band that one step of whole synthesis builds in place.
+struct SynthesisLevel {
+    /// Where the band starts in its slot's plane.
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    /// Whether the band starts at an odd column, and at an odd row.
+    odd_x: bool,
+    odd_y: bool,
+    split: Split,
+}
+
+impl SynthesisLevel {
+    fn new(bounds: Part1GridRect, (x, y): (u64, u64), split: Split) -> Result<Self> {
+        let narrow = |value: u64| usize::try_from(value).map_err(|_| CodestreamError::SizeOverflow);
+        Ok(Self {
+            x: narrow(x)?,
+            y: narrow(y)?,
+            width: narrow(bounds.width())?,
+            height: narrow(bounds.height())?,
+            odd_x: bounds.x0 % 2 == 1,
+            odd_y: bounds.y0 % 2 == 1,
+            split,
+        })
+    }
+
+    /// The part of `plane`, whose rows have `stride` samples, from the band's
+    /// first sample on. The band is not empty.
+    fn part<'a, T>(&self, plane: &'a mut [T], stride: usize) -> Result<&'a mut [T]> {
+        self.y
+            .checked_mul(stride)
+            .and_then(|row| row.checked_add(self.x))
+            .and_then(|start| plane.get_mut(start..))
+            .ok_or(CodestreamError::SizeOverflow)
     }
 }
 
@@ -5489,13 +5684,18 @@ fn reconstruct_reversible(
             .ok_or(CodestreamError::SizeOverflow)
     };
     // Every slot records its bands' magnitudes: they also choose the form of
-    // its whole synthesis.
+    // its whole synthesis. One with an arbitrary decomposition records none,
+    // so its synthesis is checked.
     let mut peaks = band_peaks(geometry.decode_set.len(), |slot| {
-        Ok(if geometry.style(slot)?.transform == transform {
-            usize::from(geometry.retained_resolution(slot)?) + 1
-        } else {
-            0
-        })
+        Ok(
+            if geometry.style(slot)?.transform == transform
+                && geometry.decomposition(slot).is_none()
+            {
+                usize::from(geometry.retained_resolution(slot)?) + 1
+            } else {
+                0
+            },
+        )
     })?;
     geometry.for_each_pass(layout, contributions, transform, |pass| {
         geometry.allocate(
@@ -5653,14 +5853,23 @@ fn reconstruct_reversible(
                         transform::inverse_reversible_5_3_line,
                     )
                 };
-            for &(width, height, odd_x, odd_y) in &levels {
+            for band in &levels {
+                let &SynthesisLevel {
+                    width,
+                    height,
+                    odd_x,
+                    odd_y,
+                    split,
+                    ..
+                } = band;
                 if width == 0 || height == 0 {
                     continue;
                 }
+                let plane = band.part(plane, stride)?;
                 // F.3.6: a length-one signal at an odd coordinate is a lone
                 // high-pass sample, reconstructed as half its coefficient. The
                 // horizontal pass runs first, so its halving precedes the call.
-                if width == 1 && odd_x {
+                if width == 1 && odd_x && split == Split::Joint {
                     for row in 0..height {
                         plane[row * stride] >>= 1;
                     }
@@ -5690,26 +5899,38 @@ fn reconstruct_reversible(
                         config.edges.vertical_first,
                     ),
                 };
-                threads
-                    .synthesise_level(plane, level, synthesise_line, None)
-                    .unwrap_or_else(|| {
-                        let scratch = &mut storage.transform_scratch;
-                        scratch.clear();
-                        scratch.resize(config.scratch_len(), 0);
-                        synthesise_plane(plane, config, scratch)
-                    })
-                    .map_err(|_| {
-                        if wide {
-                            wide_reconstruction_unsupported()
-                        } else {
-                            invalid(
-                                None,
-                                Some(Marker::Cod),
-                                "inverse reversible 5-3 synthesis overflowed",
-                            )
-                        }
-                    })?;
-                if height == 1 && odd_y {
+                let synthesised = if split == Split::Joint {
+                    threads
+                        .synthesise_level(plane, level, synthesise_line, None)
+                        .unwrap_or_else(|| {
+                            let scratch = &mut storage.transform_scratch;
+                            scratch.clear();
+                            scratch.resize(config.scratch_len(), 0);
+                            synthesise_plane(plane, config, scratch)
+                        })
+                } else {
+                    one_direction::synthesise(
+                        plane,
+                        level,
+                        split,
+                        synthesise_line,
+                        |sample| sample >> 1,
+                        None,
+                        &mut storage.transform_scratch,
+                    )
+                };
+                synthesised.map_err(|_| {
+                    if wide {
+                        wide_reconstruction_unsupported()
+                    } else {
+                        invalid(
+                            None,
+                            Some(Marker::Cod),
+                            "inverse reversible 5-3 synthesis overflowed",
+                        )
+                    }
+                })?;
+                if height == 1 && odd_y && split == Split::Joint {
                     for sample in &mut plane[..width] {
                         *sample >>= 1;
                     }
@@ -5779,7 +6000,8 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                 if !geometry.retains(slot, contribution)? {
                     return Ok(());
                 }
-                let delta = band_step_size::<T>(siz, contribution)?;
+                let gain = geometry.log2_gain(slot, contribution);
+                let delta = band_step_size::<T>(siz, contribution, gain)?;
                 geometry.stop.check()?;
                 geometry.check_decided(index)?;
                 let shift = geometry.shift(slot)?;
@@ -5889,12 +6111,21 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                 continue;
             }
             let levels = geometry.levels(slot)?;
-            for &(width, height, odd_x, odd_y) in &levels {
+            for band in &levels {
+                let &SynthesisLevel {
+                    width,
+                    height,
+                    odd_x,
+                    odd_y,
+                    split,
+                    ..
+                } = band;
                 if width == 0 || height == 0 {
                     continue;
                 }
+                let plane = band.part(plane, stride)?;
                 // F.3.6, as for the reversible transform.
-                if width == 1 && odd_x {
+                if width == 1 && odd_x && split == Split::Joint {
                     for row in 0..height {
                         plane[row * stride] *= T::HALF;
                     }
@@ -5923,23 +6154,35 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                         config.edges.vertical_first,
                     ),
                 };
-                threads
-                    .synthesise_level(plane, level, T::synthesise_line, Some(T::is_finite))
-                    .unwrap_or_else(|| {
-                        // `f64` has no line scratch in the kept workspace.
-                        let scratch = T::line_scratch(storage).unwrap_or(&mut scratch);
-                        scratch.clear();
-                        scratch.resize(config.scratch_len(), T::ZERO);
-                        T::synthesise(plane, config, scratch)
-                    })
-                    .map_err(|_| {
-                        invalid(
-                            None,
-                            Some(Marker::Cod),
-                            "inverse irreversible 9-7 synthesis produced a non-finite sample",
-                        )
-                    })?;
-                if height == 1 && odd_y {
+                // `f64` has no line scratch in the kept workspace.
+                let scratch = T::line_scratch(storage).unwrap_or(&mut scratch);
+                let synthesised = if split == Split::Joint {
+                    threads
+                        .synthesise_level(plane, level, T::synthesise_line, Some(T::is_finite))
+                        .unwrap_or_else(|| {
+                            scratch.clear();
+                            scratch.resize(config.scratch_len(), T::ZERO);
+                            T::synthesise(plane, config, scratch)
+                        })
+                } else {
+                    one_direction::synthesise(
+                        plane,
+                        level,
+                        split,
+                        T::synthesise_line,
+                        |sample| sample * T::HALF,
+                        Some(T::is_finite),
+                        scratch,
+                    )
+                };
+                synthesised.map_err(|_| {
+                    invalid(
+                        None,
+                        Some(Marker::Cod),
+                        "inverse irreversible 9-7 synthesis produced a non-finite sample",
+                    )
+                })?;
+                if height == 1 && odd_y && split == Split::Joint {
                     for sample in &mut plane[..width] {
                         *sample *= T::HALF;
                     }
@@ -5959,10 +6202,12 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
     Ok(planes)
 }
 
-/// The E-3 step size of the irreversible sub-band `contribution` lies in.
+/// The E-3 step size of the irreversible sub-band `contribution` lies in,
+/// whose gain has the base two logarithm `gain`.
 fn band_step_size<T: IrreversibleSample>(
     siz: &SizMarker,
     contribution: &PacketCodeBlockContribution,
+    gain: u8,
 ) -> Result<T> {
     let component = siz
         .components
@@ -5976,12 +6221,14 @@ fn band_step_size<T: IrreversibleSample>(
                      for every sub-band",
         )
     })?;
-    let gain = match contribution.subband {
-        PacketSubbandKind::LowLow => 0,
-        PacketSubbandKind::HighLow | PacketSubbandKind::LowHigh => 1,
-        PacketSubbandKind::HighHigh => 2,
-    };
-    T::delta(step, component.bits_per_sample, gain)
+    // Part 1 has no gain above that of HH. The splits of an arbitrary
+    // decomposition multiply theirs, by a power of two that is exact.
+    let part1 = gain.min(2);
+    T::delta(step, component.bits_per_sample, part1)
+        .map(|step| match gain - part1 {
+            0 => step,
+            above => T::scaled(1 << above, step),
+        })
         .map_err(|_| invalid(None, Some(Marker::Qcd), "quantisation step is out of range"))
 }
 
@@ -10732,11 +10979,15 @@ mod tests {
         request: GeneralPart1Request<'_>,
         threads: usize,
     ) -> usize {
-        let parsed = parse(bytes).unwrap();
-        let admission = plan_general_part1_codestream(bytes, &parsed).unwrap();
+        let source = crate::GeneralPart1Source::open(
+            crate::source::SliceSource::new(bytes),
+            crate::Part1SourceIndexLimits::default(),
+        )
+        .unwrap();
+        let (bytes, parsed) = (source.header_bytes(), source.codestream());
         TileDecode {
             input: bytes,
-            codestream: &parsed,
+            codestream: parsed,
             payloads: TilePayloads::Input,
             transforms: None,
             points: None,
@@ -10750,9 +11001,9 @@ mod tests {
             reuse: TileReuse::default(),
         }
         .worker_limit(
-            &CodestreamPacketScope::new(bytes, &parsed, None),
+            &CodestreamPacketScope::new(bytes, parsed, None),
             &Threads::new(threads),
-            &admission.tiles,
+            &source.admission().tiles,
         )
         .unwrap()
     }
@@ -10777,6 +11028,12 @@ mod tests {
             );
             // One thread decodes one tile at a time without a limit.
             assert_eq!(worker_limit(&bytes, &[0], request, 1), 4);
+        }
+        // With the sub-bands of Part 1 the last tiles would take a sixteenth,
+        // and decode at once.
+        for (components, expected) in [(100, 4), (2000, 2), (4000, 1)] {
+            let bytes = crate::part2::decomposition::tests::empty_tiles(4, components, false);
+            assert_eq!(worker_limit(&bytes, &[0], request, 4), expected);
         }
     }
 

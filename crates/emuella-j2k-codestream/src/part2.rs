@@ -8,8 +8,8 @@
 //! Part 1 parse of such a codestream passes; it names an extension in use. The
 //! general source path passes `admit_decoded` instead, which lets through a
 //! codestream whose only extensions are those that the private
-//! `component_transform`, `point_transform`, `dc_offset` and `quantiser`
-//! modules resolve, and precinct lengths, which `precinct_length` checks.
+//! `component_transform`, `point_transform`, `dc_offset`, `quantiser` and
+//! `decomposition` modules resolve, and precinct lengths, which `precinct_length` checks.
 //!
 //! A codestream whose Rsiz does not signal Part 2 is never walked. The
 //! readings chosen where Annex A misprints a field are recorded in
@@ -29,6 +29,7 @@ use super::{
 
 pub(crate) mod component_transform;
 pub(crate) mod dc_offset;
+pub(crate) mod decomposition;
 mod describe;
 pub(crate) mod point_transform;
 pub(crate) mod precinct_length;
@@ -54,6 +55,8 @@ pub use segments::{
 pub(crate) const PART2_RSIZ_BIT: u16 = 0x8000;
 /// Rsiz bit 8: the codestream may use multiple component transforms.
 const COMPONENT_TRANSFORM_RSIZ_BIT: u16 = 0x0100;
+/// Rsiz bit 5: the codestream may use arbitrary decomposition styles.
+const ARBITRARY_DECOMPOSITION_RSIZ_BIT: u16 = 0x0020;
 /// Rsiz bits 13 and 12, which Table A.2 requires to be zero.
 const RESERVED_RSIZ_BITS: u16 = 0x3000;
 /// Ccap^2 bits 15 and 14 (Table A.49, PDF page 51).
@@ -169,7 +172,7 @@ impl Part2Extension {
                 "Part 2 visual masking (ISO/IEC 15444-2 Annex E) is not implemented"
             }
             Self::ArbitraryDecomposition => {
-                "a Part 2 arbitrary decomposition style (ISO/IEC 15444-2 Annex F) is not implemented"
+                "a Part 2 arbitrary decomposition style (ISO/IEC 15444-2 Annex F) is decoded from a raw codestream by the general path alone"
             }
             Self::WholeSampleSymmetricKernel => {
                 "a Part 2 whole-sample symmetric transformation kernel (ISO/IEC 15444-2 Annex G) is not implemented"
@@ -417,6 +420,7 @@ fn undecoded_use(uses: &[Part2Use]) -> Option<&Part2Use> {
                 | Part2Extension::VariableDcOffset
                 | Part2Extension::VariableScalarQuantisation
                 | Part2Extension::TrellisCodedQuantisation
+                | Part2Extension::ArbitraryDecomposition
                 | Part2Extension::PrecinctLengths
         )
     })
@@ -433,9 +437,10 @@ fn use_refusal(used: &Part2Use) -> CodestreamError {
 
 /// The signalling of a codestream whose only extensions are the multiple
 /// component transformation, the non-linear point transformation, variable DC
-/// offsets, variable scalar quantisation, trellis coded quantisation and
-/// precinct lengths, for the path that decodes them, or `None` when the
-/// headers use no extension. Any other extension is refused by name.
+/// offsets, variable scalar quantisation, trellis coded quantisation,
+/// arbitrary decomposition and precinct lengths, for the path that decodes
+/// them, or `None` when the headers use no extension. Any other extension is
+/// refused by name.
 pub(crate) fn admit_decoded(
     source: &dyn CodestreamSource,
     limits: Option<Part1SourceIndexLimits>,
@@ -450,8 +455,26 @@ pub(crate) fn admit_decoded(
 /// Whether `marker` starts a segment of an extension that
 /// [`admit_decoded`] lets through.
 pub(crate) fn is_decoded_segment(marker: Marker) -> bool {
-    matches!(marker, segments::NLT | segments::DCO | segments::RLT)
-        || component_transform::is_segment(marker)
+    matches!(
+        marker,
+        segments::NLT | segments::DCO | segments::DFS | segments::ADS | segments::RLT
+    ) || component_transform::is_segment(marker)
+}
+
+/// Whether `marker` starts a DFS or ADS marker segment.
+pub(crate) fn is_decomposition_segment(marker: Marker) -> bool {
+    matches!(marker, segments::DFS | segments::ADS)
+}
+
+/// Whether `codestream` signals Part 2 and holds a DFS or ADS marker segment,
+/// so that its sub-bands may differ from those of Part 1. Only the path that
+/// decodes such a codestream knows its packets.
+pub(crate) fn may_use_decompositions(codestream: &crate::Codestream) -> bool {
+    codestream.siz.capabilities & PART2_RSIZ_BIT != 0
+        && codestream
+            .markers
+            .iter()
+            .any(|segment| is_decomposition_segment(segment.marker))
 }
 
 /// Whether COD may select the component transforms of Table A.8, which it can

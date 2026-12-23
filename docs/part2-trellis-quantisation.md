@@ -41,16 +41,13 @@ limit.
 | Case | Reason |
 |---|---|
 | Another Part 2 extension that is not decoded | Not implemented; the refusal names the other extension |
+| A trellis style with the 5-3 transform | Annex D quantises the coefficients of irreversible transforms |
 | A CAP marker segment, unless it declares HTJ2K | The general path admits no other capability declaration |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
 | `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |
 
-These are invalid input:
-
-- a trellis style with the 5-3 transform, since Annex D quantises the
-  coefficients of irreversible transforms;
-- a trellis style that Rsiz does not signal, or whose steps do not fit the
-  marker segment or the decomposition levels.
+A trellis style that Rsiz does not signal, or whose steps do not fit the
+marker segment or the decomposition levels, is invalid input.
 
 ## Readings of the text
 

@@ -5,10 +5,12 @@ are multiple component transforms
 ([Part 2 component transforms](part2-component-transforms.md)), non-linear
 point transforms ([Part 2 point transforms](part2-point-transforms.md)),
 variable DC offsets, variable scalar quantisation and precinct lengths
-([Part 2 offsets and deadzones](part2-offsets-and-deadzones.md)), and trellis
+([Part 2 offsets and deadzones](part2-offsets-and-deadzones.md)), trellis
 coded quantisation
-([Part 2 trellis coded quantisation](part2-trellis-quantisation.md)) are decoded;
-every other extension is refused.
+([Part 2 trellis coded quantisation](part2-trellis-quantisation.md)), and
+arbitrary decomposition styles
+([Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md)) are
+decoded; every other extension is refused.
 
 A codestream that uses ISO/IEC 15444-2 sets bit 15 of Rsiz. The parser in
 `crates/emuella-j2k-codestream/src/part2.rs` then reads every header of the
@@ -30,14 +32,16 @@ and depths come from CBD and the main-header NLT when they apply
 components differ in depth or signedness.
 
 Decoding, partial decoding, source indexing and prepared requests refuse a
-codestream that uses any extension but these five, with
+codestream that uses any other extension, with
 `J2kError::Unsupported` and `UnsupportedFeature::MarkerSegment`. The detail names
 the first such extension in the order of `Part2Extension`. The refusal precedes any packet work and leaves caller storage unwritten.
 
 A codestream can declare an extension and not use it. Such a codestream keeps
-the route that it had: it decodes when it otherwise has the structure of an
-algorithmic baseline profile, and is refused by the declared extension's name
-when it does not.
+the route that it had. A Part 1 codestream decodes when it otherwise has the
+structure of an algorithmic baseline profile, and is refused by the declared
+extension's name when it does not. An HTJ2K codestream decodes within the limits
+of the native HTJ2K routes, and is refused by the limit that it passes and not
+by the extension's name. Source indexing refuses it by that name.
 
 JP2 and JPH files that hold a codestream using an extension are refused by the
 same name at inspection. JPX files are not parsed.
@@ -66,8 +70,9 @@ tables and depths of Annex K to the
 [point transforms](part2-point-transforms.md#refused-by-name), the values of
 DC offsets and the sum of precinct lengths to
 [offsets and deadzones](part2-offsets-and-deadzones.md#refused-by-name), and the
-precinct count of an arbitrary decomposition to a later one. So do these,
-which the parser does not check: the total byte count that an RLT index
+precinct count and the structure strings to the
+[arbitrary decomposition](part2-arbitrary-decomposition.md#refused-by-name).
+Later decoders own these, which the parser does not check: the total byte count that an RLT index
 declares, the filter category of an ATK against the kernel that Rsiz declares,
 the consistency of RGN styles between main and tile-part headers (A.2.5), and
 equal non-zero TNsot values across the tile-parts of a tile.
@@ -117,8 +122,9 @@ It proves that their headers parse, and nothing about their pixels. The
 evidence for decoding is with
 [Part 2 component transforms](part2-component-transforms.md#evidence),
 [Part 2 point transforms](part2-point-transforms.md#evidence),
-[Part 2 offsets and deadzones](part2-offsets-and-deadzones.md#evidence) and
-[Part 2 trellis coded quantisation](part2-trellis-quantisation.md#evidence).
+[Part 2 offsets and deadzones](part2-offsets-and-deadzones.md#evidence),
+[Part 2 trellis coded quantisation](part2-trellis-quantisation.md#evidence) and
+[Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md#evidence).
 
 ## References
 
