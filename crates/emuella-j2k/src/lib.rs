@@ -18,6 +18,7 @@
 //! | Encode lossless HTJ2K raw/JPH | [`encode_htj2k`], [`encode_htj2k_jph`] | [`Htj2kEncodeOptions`] |
 //! | Encode target-rate HTJ2K raw/JPH | [`encode_htj2k_lossy`], [`encode_htj2k_lossy_jph`] | [`Htj2kLossyEncodeOptions`] |
 //! | Choose the structure of a raw Part 1 or HTJ2K codestream | [`encode_general`], [`encode_general_with`], [`encode_general_into`], [`general_encode_components`], [`general_encode_requirements`] | [`GeneralEncodeImage`], [`GeneralEncodeOptions`], [`GeneralEncodeMarkers`], [`GeneralEncodeControl`] |
+//! | Write a JP2 or JPH file, with enumerated or ICC colour, round a codestream or an image | [`wrap_codestream`], [`wrap_codestream_into`], [`encode_general_file`], [`encode_general_file_into`] | [`FileWriteOptions`], [`FileFormat`], [`FileColor`], [`FileImageHeader`] |
 //!
 //! [`DecodeMode::Components`] preserves native sample meaning; rendered output
 //! has separate colour, mapping and alpha admission. Inspection success and
@@ -124,6 +125,12 @@ pub use emuella_j2k_core::{
     GeneralEncodeTileProgression, GeneralEncodeVolume, IrreversibleQuantizationStep,
     TransformError, encode_general, encode_general_into, encode_general_with,
     general_encode_components, general_encode_requirements,
+};
+
+// JP2 and JPH files.
+pub use emuella_j2k_core::{
+    FileColor, FileFormat, FileImageHeader, FileWriteOptions, encode_general_file,
+    encode_general_file_into, wrap_codestream, wrap_codestream_into,
 };
 
 // Resource-bounded lossless encode.

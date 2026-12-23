@@ -26,6 +26,7 @@ use core::sync::atomic::AtomicBool;
 
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_container as container;
+mod file_writer;
 mod general_encode;
 mod general_presentation;
 #[cfg(feature = "std")]
@@ -40,6 +41,10 @@ mod restricted_icc;
 
 pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_icc::RenderingIntent as IccRenderingIntent;
+pub use file_writer::{
+    FileColor, FileFormat, FileImageHeader, FileWriteOptions, encode_general_file,
+    encode_general_file_into, wrap_codestream, wrap_codestream_into,
+};
 pub use general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
@@ -16286,6 +16291,27 @@ fn metadata_from_container(
     ))
 }
 
+/// Where the parsed codestream ends, just after its EOC marker, or `None` if
+/// it stops before one. A last tile-part with `Psot` zero runs to that marker
+/// (ISO/IEC 15444-1:2024 A.4.2, PDF page 39), which the parser finds without
+/// listing.
+fn codestream_end(parsed: &codestream::Codestream) -> Option<usize> {
+    if let Some(eoc) = parsed
+        .markers
+        .last()
+        .filter(|segment| segment.marker == codestream::Marker::Eoc)
+    {
+        return eoc.offset.checked_add(2);
+    }
+    let last = parsed.tiles.last()?;
+    if last.tile_part_length.is_some() {
+        return None;
+    }
+    last.payload_offset?
+        .checked_add(last.payload_len?)?
+        .checked_add(2)
+}
+
 fn validate_jph_codestreams(
     input: &[u8],
     container: &container::Container,
@@ -16315,12 +16341,9 @@ fn validate_jph_codestreams(
                 ),
             });
         }
-        let terminal_eoc = parsed
-            .markers
-            .last()
-            .filter(|segment| segment.marker == codestream::Marker::Eoc);
-        if terminal_eoc.is_none_or(|segment| segment.offset.checked_add(2) != Some(bytes.len())) {
-            let relative = terminal_eoc.map_or(bytes.len(), |segment| segment.offset);
+        let end = codestream_end(&parsed);
+        if end != Some(bytes.len()) {
+            let relative = end.map_or(bytes.len(), |end| end - 2);
             return Err(J2kError::InvalidInput {
                 offset: Some(record.data_offset.saturating_add(relative) as u64),
                 message: alloc::format!(
