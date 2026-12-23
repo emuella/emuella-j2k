@@ -7,6 +7,7 @@ emuella-j2k-capi
   └── emuella-j2k
         └── emuella-j2k-core
               ├── emuella-j2k-container
+              ├── emuella-j2k-icc
               └── emuella-j2k-codestream
                     ├── emuella-j2k-tier1
                     ├── emuella-j2k-ht
@@ -50,9 +51,11 @@ translation.
 The dependency-free [`emuella-j2k-icc`](../crates/emuella-j2k-icc/README.md)
 crate parses ICC profiles within stated bounds and converts device values
 through their grey, matrix or lookup-table transforms to sRGB, linear sRGB or
-D50 XYZ, under each rendering intent. No other package depends on it yet, so it
-is absent from the tree above: the core crate's private `restricted_icc` module
-still renders the profiles that JP2 allows.
+D50 XYZ, under each rendering intent. The core crate uses it for the profiles
+that Part 1 does not admit, when a caller asks for
+[any ICC profile](jp2-presentation.md#any-icc-profile). Core's private
+`restricted_icc` module still renders the profiles that JP2 allows, with the
+same power and sRGB encoding functions.
 
 Classic block coding in `emuella-j2k-tier1` uses a project-authored Annex C MQ
 coder and Annex D coefficient-context model. Its standards basis, design

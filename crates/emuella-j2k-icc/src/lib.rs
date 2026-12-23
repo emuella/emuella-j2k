@@ -1,12 +1,13 @@
 //! Bounded ICC profile parsing and evaluation, from device values through the
 //! profile connection space (PCS) to XYZ, linear sRGB or sRGB.
 //!
-//! The authority is ICC.1:2010 (profile version 4.3). [`Profile::parse`]
-//! validates the header and tag table of a version 4 profile without
-//! allocating. [`Profile::transform`] then chooses the profile's model for a
-//! [`RenderingIntent`], and the [`Transform`] evaluates device values to a
-//! [`PcsColour`], which converts to D50 XYZ, linear sRGB or sRGB. The parts
-//! are also available alone: [`Profile::grey_model`] and
+//! The authority is ICC.1:2010 (profile version 4.3), and ICC.1:2022 for
+//! parametric function type 4 and negative matrix columns only.
+//! [`Profile::parse`] validates the header and tag table of a version 4
+//! profile without allocating. [`Profile::transform`] then chooses the
+//! profile's model for a [`RenderingIntent`], and the [`Transform`] evaluates
+//! device values to a [`PcsColour`], which converts to D50 XYZ, linear sRGB or
+//! sRGB. The parts are also available alone: [`Profile::grey_model`] and
 //! [`Profile::matrix_model`] build the computational models of Annex F, and
 //! [`Lut::parse`] reads one lookup-table element, which gives encoded PCS
 //! values. The package README states the design, the checks and what is
@@ -32,7 +33,8 @@ mod element;
 mod error;
 mod header;
 mod lut;
-mod math;
+#[doc(hidden)]
+pub mod math;
 mod model;
 mod output;
 mod profile;
