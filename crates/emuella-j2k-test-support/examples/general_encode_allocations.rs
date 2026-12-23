@@ -18,8 +18,8 @@ use emuella_j2k::{
     GeneralEncodeBlockCoder as Coder, GeneralEncodeCodeBlockStyle as Style, GeneralEncodeComponent,
     GeneralEncodeControl, GeneralEncodeHtPasses as Passes, GeneralEncodeImage, GeneralEncodeLayers,
     GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, J2kError,
-    encode_general_into, encode_general_with, general_encode_requirements,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts,
+    J2kError, encode_general_into, encode_general_with, general_encode_requirements,
 };
 
 /// Words of an xorshift generator, cut to samples of `bits` in `bytes` each.
@@ -127,7 +127,7 @@ fn run() -> Result<u64, J2kError> {
     let good = none.with_quality_layers(GeneralEncodeLayers::PsnrMillidecibels(&qualities));
     let mut spare = u64::MAX;
     println!("case,side,components,bits,required,counted,held,spare");
-    for (name, side, count, bits, quantization, options, markers) in [
+    let cases = [
         (
             "one block",
             64,
@@ -293,11 +293,51 @@ fn run() -> Result<u64, J2kError> {
                 .with_tile_parts(GeneralEncodeTileParts::ByResolution),
             pointers,
         ),
-    ] {
+    ];
+    let of_region = [
+        ("region", 384, 1, 8, reversible, base, none),
+        (
+            "regions of colour and target sizes",
+            256,
+            3,
+            8,
+            derived,
+            colour,
+            sized,
+        ),
+        (
+            "regions of least blocks of both kinds",
+            128,
+            1,
+            8,
+            reversible,
+            mixed.with_code_block_exponents(2, 2),
+            sized,
+        ),
+        (
+            "regions and tiles",
+            256,
+            3,
+            8,
+            reversible,
+            colour.with_tile_size(48, 80),
+            pointers,
+        ),
+    ];
+    let cases = cases.map(|case| (case, false)).into_iter();
+    for (case, has_region) in cases.chain(of_region.map(|case| (case, true))) {
+        let (name, side, count, bits, quantization, options, markers) = case;
         let bytes = usize::from(bits).div_ceil(8);
         let samples = noise(side * side, bits, bytes);
-        let component = GeneralEncodeComponent::new(bits, false, &samples, bytes * side)
+        let mut component = GeneralEncodeComponent::new(bits, false, &samples, bytes * side)
             .with_quantization(quantization);
+        let mask: Vec<u8> = (0..side * side).map(|at| u8::from(at % 7 == 0)).collect();
+        if has_region {
+            component = component.with_region(GeneralEncodeRegion::Mask {
+                samples: &mask,
+                stride_bytes: side,
+            });
+        }
         let components = vec![component; count];
         let image = GeneralEncodeImage::new(side as u32, side as u32, &components);
         let Measured {

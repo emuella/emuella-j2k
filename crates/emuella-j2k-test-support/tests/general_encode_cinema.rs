@@ -10,7 +10,7 @@ use emuella_j2k_codestream::general_encode::{
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError,
     GeneralEncodeFrameRate, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers,
     GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
-    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts,
     GeneralEncodeTileProgression, GeneralEncodeVolume, MAXIMUM_PRECINCTS, encode_with_control,
     encode_with_markers, requirements,
 };
@@ -284,6 +284,7 @@ struct Plane {
     separation: (u8, u8),
     quantization: GeneralEncodeQuantization<'static>,
     coding: Option<GeneralEncodeCoding>,
+    region: Option<GeneralEncodeRegion<'static>>,
     samples: Option<Vec<u8>>,
 }
 
@@ -324,6 +325,7 @@ impl Frame {
             separation: (1, 1),
             quantization: GeneralEncodeQuantization::Reversible,
             coding: None,
+            region: None,
             samples: None,
         };
         Self {
@@ -383,9 +385,11 @@ impl Frame {
                 let width = self.size.0.div_ceil(plane.separation.0.into()) as usize;
                 let row = width * usize::from(plane.bits.div_ceil(8));
                 let (x, y) = plane.separation;
-                let component = GeneralEncodeComponent::new(plane.bits, plane.signed, samples, row)
-                    .with_separation(x, y)
-                    .with_quantization(plane.quantization);
+                let mut component =
+                    GeneralEncodeComponent::new(plane.bits, plane.signed, samples, row)
+                        .with_separation(x, y)
+                        .with_quantization(plane.quantization);
+                component.region = plane.region;
                 match &plane.coding {
                     Some(coding) => component.with_coding(coding),
                     None => component,
@@ -532,6 +536,31 @@ fn a_broken_constraint_is_refused_by_its_name() {
                 Some(1),
                 None,
                 plane(1, |plane| plane.signed = true),
+            ),
+            (
+                "region",
+                Some(1),
+                Some("region of interest"),
+                plane(1, |plane| {
+                    plane.region = Some(GeneralEncodeRegion::Rectangle {
+                        x: 0,
+                        y: 0,
+                        width: 1,
+                        height: 1,
+                    });
+                }),
+            ),
+            // Even one that has no samples, as RGN is written for it.
+            (
+                "region",
+                Some(2),
+                Some("region of interest"),
+                plane(2, |plane| {
+                    plane.region = Some(GeneralEncodeRegion::Mask {
+                        samples: &[0; 128 * 128],
+                        stride_bytes: 128,
+                    });
+                }),
             ),
             (
                 "decomposition_levels",

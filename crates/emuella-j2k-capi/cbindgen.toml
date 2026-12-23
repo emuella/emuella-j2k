@@ -15,7 +15,11 @@ header = """
  * bytes, length and context identity must remain unchanged, and read_at must be
  * safe for concurrent invocation, fill the requested range completely, retain
  * no destination pointer, avoid related-handle re-entry and return without
- * unwinding. See the complete contract at
+ * unwinding.
+ *
+ * Encoding borrows every input for its one synchronous call and retains none.
+ * All of them, the samples included, must stay initialised and unwritten until
+ * the call returns. See the complete contract at
  * https://github.com/emuella/emuella-j2k/blob/main/docs/c-abi-safety-contract.md.
  */
 """
