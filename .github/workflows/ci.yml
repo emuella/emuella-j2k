@@ -52,6 +52,23 @@ jobs:
           rust-version: 1.99.0
           command: check
           arguments: --locked --config ci-verification/source/crates/emuella-j2k-codestream/fuzz/deny.toml
+      - name: Provide the Python of the binding's tests
+        id: binding_python
+        if: steps.prepare.outputs.route == 'full'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          # Every other check keeps the runner's own python3.
+          update-environment: false
+      - name: Install pinned numpy for the binding's tests
+        if: steps.prepare.outputs.route == 'full'
+        env:
+          BINDING_PYTHON: ${{ steps.binding_python.outputs.python-path }}
+        run: |
+          "$BINDING_PYTHON" -m venv "$RUNNER_TEMP/binding-python"
+          "$RUNNER_TEMP/binding-python/bin/python" -m pip install \
+            --disable-pip-version-check --no-deps --only-binary :all: \
+            --require-hashes -r ci-verification/source/crates/emuella-j2k-python/tests/requirements.txt
       - name: Restore Rust build cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -68,6 +85,8 @@ jobs:
         id: selected
         env:
           EMUELLA_BINDING_SHA256: ${{ steps.prepare.outputs.binding_sha256 }}
+          # Read by scripts/check-python-binding.sh alone.
+          PYTHON: ${{ runner.temp }}/binding-python/bin/python
         run: python3 checkout/scripts/check-committed-tree.py --ci-run --binding-sha256 "$EMUELLA_BINDING_SHA256"
       - name: Check selected results, source integrity and cleanup
         if: always()

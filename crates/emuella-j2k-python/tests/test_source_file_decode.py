@@ -2,18 +2,17 @@
 
 The manifest that `test_general_decode.py` describes has, as `source`, the
 answers of the facade's `SourceFileDecoder` to each request of a JP2 or JPH
-file. `test_source_decode.py` tests what every source may do wrong. Arrays need
-numpy; the reads and refusals do not.
+file. `test_source_decode.py` tests what every source may do wrong.
 """
 
 import io
 import unittest
 
+import numpy
+
 import emuella_j2k
 import test_general_decode as general
 import test_source_decode as source
-
-numpy = general.numpy
 
 
 def tiled(**options):
@@ -110,7 +109,6 @@ class Reads(unittest.TestCase):
         decoder.describe(tile=(1, 1))
         self.assertEqual(file.reads, [])
 
-    @unittest.skipIf(numpy is None, "numpy is not installed")
     def test_a_tile_reads_its_own_packets(self):
         file = source.File(self.data)
         decoder = emuella_j2k.SourceFileDecoder(file)
