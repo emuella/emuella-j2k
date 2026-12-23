@@ -36,8 +36,9 @@ are decoded, from raw codestreams; see
 
 `read_jpx` describes the structure of a [JPX file](jpx.md), and
 `read_jpx_codestream` gives any one of its codestreams, which decodes as a raw
-one does. The file's compositing layers are not rendered, and `inspect` and
-`decode` refuse a file that is JPX only.
+one does. `decode_jpx_layer` renders any one of its [compositing
+layers](jpx.md#rendering-a-compositing-layer). Layers are not composed, and
+`inspect` and `decode` refuse a file that is JPX only.
 
 ## I want to decode pixels
 

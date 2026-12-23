@@ -764,6 +764,21 @@ fn joins_fragments_within_the_limits() {
             maximum: whole.len() as u64 - 1
         }
     );
+    // The limit is for all the codestreams that are read together.
+    let twice = JpxLimits::default().with_max_bytes(2 * whole.len() as u64);
+    let found = read_jpx(&input, &twice).unwrap();
+    assert_eq!(
+        read_codestreams(&found, &[0, 0]).unwrap().concat(),
+        [&whole[..], &whole].concat()
+    );
+    assert!(matches!(
+        read_codestreams(&found, &[0, 0, 0]),
+        Err(JpxError::LimitExceeded {
+            limit: "max_bytes",
+            ..
+        })
+    ));
+    assert!(refusal(read_codestreams(&found, &[0, 1])).contains("no codestream 1"));
 
     // Overlapping fragments make no more than the limit either.
     let input = build(&|_, _| vec![(12, 60, 0); 60_000]);

@@ -78,3 +78,17 @@ path = "fuzz_targets/file_write_round_trip.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mj2_read"
+path = "fuzz_targets/mj2_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mj2_write_round_trip"
+path = "fuzz_targets/mj2_write_round_trip.rs"
+test = false
+doc = false
+bench = false
