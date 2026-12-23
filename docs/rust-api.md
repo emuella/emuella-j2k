@@ -22,6 +22,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Budget the selected raw D2 lossless encoder | `lossless_encode_requirements`, `encode_with_limits`, `LosslessEncodeLimits`, `LosslessEncodeRequirements` | [Scalable lossless resource contract](scalable-lossless.md), [eight positional bands](native-eight-components.md) |
 | Encode lossless HTJ2K raw or JPH | `encode_htj2k`, `encode_htj2k_jph`, `Htj2kEncodeOptions` | [Zero/one-level reversible HT profile](architecture.md#bounded-reversible-htj2k-encode-and-jph-output) |
 | Encode target-rate HTJ2K raw or JPH | `encode_htj2k_lossy`, `encode_htj2k_lossy_jph`, `Htj2kLossyEncodeOptions` | [Two-level irreversible HT profile](ht-lossy-public-api.md); invalid and unattainable rates fail |
+| Encode by codestream structure: any tile grid, sampling, component count, precision to 27 bits, quantiser steps, progression, markers and classic or HT code-blocks, to a raw codestream | `encode_general`, `encode_general_with`, `encode_general_into`, `general_encode_requirements`, `general_encode_components`, `GeneralEncodeImage`, `GeneralEncodeComponent`, `GeneralEncodeOptions`, `GeneralEncodeMarkers`, `GeneralEncodeControl` | [General encoding](general-encode.md), [choices below](#general-encoding) |
 
 Native `DecodeMode::Components` preserves codestream component meaning.
 Rendered mode applies only admitted colour/palette/channel/alpha projections.
@@ -172,6 +173,35 @@ two-level, no-MCT irreversible profile. Its checked budget and finite search
 can return an unattainable-rate result. Neither HT type is a way to request
 arbitrary Part 1 `EncodeOptions` combinations.
 
+## General encoding
+
+`encode_general` takes a `GeneralEncodeImage`, which is an area of the
+reference grid and a slice of `GeneralEncodeComponent`, and
+`GeneralEncodeOptions`. `GeneralEncodeOptions::default()` chooses one tile,
+LRCP, no component transform and classic code-blocks, and
+`GeneralEncodeComponent::new` the reversible 5/3 transform, so the image decodes
+to the samples given. `general_encode_components` describes an `ImageView`.
+`GeneralEncodeQuantization` chooses the 9/7 transform with quantiser steps,
+`GeneralEncodeBlockCoder` classic or HT code-blocks or the shorter of the two,
+and `GeneralEncodeCoding` how one component differs from the rest. No option
+sets a rate: choose the steps, or one of the target-rate encoders.
+
+`encode_general_with` adds `GeneralEncodeMarkers`, which holds progression order
+changes and the optional marker segments, and `GeneralEncodeControl`:
+
+| Field | Meaning |
+|---|---|
+| `max_threads` | The most threads, counting the calling one, at most `GeneralEncodeControl::MAX_THREADS`. Unset, it is the size of rayon's current pool with the `parallel` feature and one without. Their number never changes the codestream. |
+| `max_working_bytes` | The most working storage at once. `general_encode_requirements` tells the least of it before the samples exist; coded data adds to that. |
+| `max_output_bytes` | The longest codestream to return. |
+| `stop` | An `AtomicBool` that ends the encode with `J2kError::Cancelled` once set. |
+
+A limit that an image exceeds is `J2kError::LimitExceeded` with the field's
+name. Both limits default to unlimited. `encode_general_into` appends to a
+`Vec<u8>`, which keeps what it held if the encode fails. The
+[general encoding guide](general-encode.md) has each parameter's range, the use
+of storage and threads, and what has been checked independently.
+
 ## Features, layers and local API reference
 
 The facade defaults to `std`; these application examples use that configuration
@@ -214,7 +244,7 @@ serves it on the general Part 1 path
 ([HTJ2K decoding](decoding-profiles.md#htj2k-decoding-and-support-admission)).
 
 The facade does not export the `codestream` or `container` modules, the
-entropy-coding and transform crates or their types, profiling diagnostics,
+entropy-coding and transform crates or their other types, profiling diagnostics,
 stage timings, execution-tuning policies or test fixtures. Prepared execution
 uses the default policy and reports only `Part1DecodeWork` counters.
 `emuella-j2k-core`, `emuella-j2k-codestream` and the other lower-layer crates
@@ -239,6 +269,9 @@ Types expected to grow are `#[non_exhaustive]`:
   `Part1ExecutionOptions`, `LosslessEncodeLimits` and `Part1SourceIndexLimits`:
   start from `Default::default()` or `Htj2kLossyEncodeOptions::new`, then use
   the `with_<field>` setters or assign the public fields;
+- the `GeneralEncode` types: start from `new` or `Default::default()` in the
+  same way, and give a `match` on one of the enums a wildcard arm.
+  `GeneralEncodeRequirements` is only returned;
 - `SourceError`: source implementations construct it with `SourceError::new`;
 - returned records `Metadata`, `CodestreamInfo`, `Part2Info`,
   `Part2MarkerSegment`, `ContainerInfo`,
