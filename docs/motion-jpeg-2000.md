@@ -515,7 +515,7 @@ the order of the fields and the tables of samples stayed as FFmpeg wrote them:
   with one tile or several. For greyscale with opacity, which its header box
   calls sYCC, the script also put the colour right.
 - It was also asked for SOP markers. On one thread, every file had them wrong
-  from the second frame on. On its usual number of threads, few files did. Such
+  from the second frame on. On its usual number of threads, a few files did. Such
   a file is an error here, and OpenJPEG 2.5.4 complains of the same frames and
   not of the first. The 84 files have no SOP markers.
 - 7 files with durations and edits of its own gave the same time for each
