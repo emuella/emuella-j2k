@@ -49,6 +49,7 @@ cargo check \
   -p emuella-j2k-codestream \
   -p emuella-j2k-container \
   -p emuella-j2k-ht \
+  -p emuella-j2k-icc \
   -p emuella-j2k-tier1 \
   -p emuella-j2k-transform \
   --no-default-features
