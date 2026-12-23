@@ -38,6 +38,10 @@ requests remain bounded while the project prepares its first release.
   same for the splits that DFS and ADS marker segments describe.
 - [Part 2 symmetric kernels](part2-symmetric-kernels.md) does the same for the
   wavelet kernels that ATK marker segments describe.
+- [Part 2 precinct-dependent quantisation](part2-precinct-quantisation.md) does
+  the same for QPD and QPC marker segments and the wide SOT.
+- [Part 2 bypass start](part2-block-coder.md) does the same for the bit-plane at
+  which the arithmetic coding bypass starts.
 - [General encoding](general-encode.md) records the design, public API, limits
   and staging of the construct-based encoder.
 - [Writing JP2 and JPH files](file-writing.md) describes the boxes written round

@@ -22,11 +22,12 @@ use alloc::vec::Vec;
 use super::source::{CodestreamSource, SliceSource};
 use super::{
     CapabilityMarker, CodestreamError, CodestreamKind, Marker, MarkerSegment,
-    Part1SourceIndexLimits, Result, SizMarker, UnsupportedConstruct, invalid, parse_cap,
-    parse_corresponding_profile, parse_profile_words, parse_siz, set_once, unsupported,
-    validate_main_header_signalling, validate_siz,
+    Part1SourceIndexLimits, Result, SizMarker, TilePartState, UnsupportedConstruct, checked_slice,
+    invalid, parse_cap, parse_corresponding_profile, parse_profile_words, parse_siz, parse_sot,
+    set_once, unsupported, validate_main_header_signalling, validate_siz,
 };
 
+pub(crate) mod block_coder;
 pub(crate) mod component_transform;
 pub(crate) mod dc_offset;
 pub(crate) mod decomposition;
@@ -34,6 +35,7 @@ mod describe;
 pub(crate) mod kernel;
 pub(crate) mod point_transform;
 pub(crate) mod precinct_length;
+pub(crate) mod precinct_quantiser;
 pub(crate) mod quantiser;
 #[cfg(test)]
 mod sample_tests;
@@ -429,6 +431,8 @@ fn undecoded_use(uses: &[Part2Use]) -> Option<&Part2Use> {
                 | Part2Extension::ArbitraryDecomposition
                 | Part2Extension::WholeSampleSymmetricKernel
                 | Part2Extension::PrecinctLengths
+                | Part2Extension::PrecinctDependentQuantisation
+                | Part2Extension::BlockCoderExtensions
         )
     })
 }
@@ -445,9 +449,10 @@ fn use_refusal(used: &Part2Use) -> CodestreamError {
 /// The signalling of a codestream whose only extensions are the multiple
 /// component transformation, the non-linear point transformation, variable DC
 /// offsets, variable scalar quantisation, trellis coded quantisation,
-/// arbitrary decomposition, whole-sample symmetric kernels and precinct
-/// lengths, for the path that decodes them, or `None` when the headers use no
-/// extension. Any other extension is refused by name.
+/// arbitrary decomposition, whole-sample symmetric kernels, precinct lengths,
+/// precinct-dependent quantisation and the block coder extensions, for the
+/// path that decodes them, or `None` when the headers use no extension. Any
+/// other extension is refused by name.
 pub(crate) fn admit_decoded(
     source: &dyn CodestreamSource,
     limits: Option<Part1SourceIndexLimits>,
@@ -470,6 +475,8 @@ pub(crate) fn is_decoded_segment(marker: Marker) -> bool {
             | segments::ADS
             | segments::ATK
             | segments::RLT
+            | segments::QPD
+            | segments::QPC
     ) || component_transform::is_segment(marker)
 }
 
@@ -481,6 +488,40 @@ pub(crate) fn is_decomposition_segment(marker: Marker) -> bool {
 /// Whether `marker` starts an ATK marker segment.
 pub(crate) fn is_kernel_segment(marker: Marker) -> bool {
     marker == segments::ATK
+}
+
+/// Whether `marker` starts a QPD or QPC marker segment.
+pub(crate) fn is_precinct_quantisation_segment(marker: Marker) -> bool {
+    matches!(marker, segments::QPD | segments::QPC)
+}
+
+/// Whether `capability` is present and declares no part but Part 2.
+pub(crate) fn declares_only_part2(capability: Option<&CapabilityMarker>) -> bool {
+    capability.is_some_and(|capability| capability.parameters.iter().all(|item| item.index == 2))
+}
+
+/// The marker segments of each header that `markers` of `input` hold: those of
+/// the main header, with `None`, and then those of each tile-part, with its
+/// SOT.
+fn headers<'a>(
+    input: &'a [u8],
+    markers: &'a [MarkerSegment],
+) -> impl Iterator<Item = Result<(Option<TilePartState>, &'a [MarkerSegment])>> {
+    let starts = markers
+        .iter()
+        .filter(|segment| segment.marker == Marker::Sot);
+    core::iter::once(None)
+        .chain(starts.map(Some))
+        .zip(markers.split(|segment| segment.marker == Marker::Sot))
+        .map(|(sot, segments)| {
+            let tile_part = sot
+                .map(|sot| {
+                    let payload = checked_slice(input, sot.data_offset, sot.data_len)?;
+                    parse_sot(payload, sot.offset)
+                })
+                .transpose()?;
+            Ok((tile_part, segments))
+        })
 }
 
 /// Whether `codestream` signals Part 2 and holds a DFS or ADS marker segment,
@@ -655,6 +696,8 @@ fn array_key(index: u8, kind: Part2ArrayKind) -> u16 {
 #[derive(Default)]
 struct TileState {
     observed: u32,
+    /// The non-zero TNsot of the tile-parts so far.
+    total: Option<u16>,
     /// The progressions that the tile's own headers set last.
     progressions: Progressions,
     /// Where the tile first holds an RLT marker segment.
@@ -777,6 +820,15 @@ impl<'a> HeaderBuilder<'a> {
                 Some(run.next),
                 Some(segments::RLT),
                 "a tile-part header omits an RLT marker segment that its first one describes",
+            ));
+        }
+        if let Some(run) = &self.lengths
+            && !run.total_agrees()
+        {
+            return Err(invalid(
+                Some(run.next),
+                Some(segments::RLT),
+                "the RLT marker segments of a tile-part header differ from the total size that its first one gives",
             ));
         }
         Ok(self.header)
@@ -1042,11 +1094,13 @@ fn walk_tile_parts(
             return sot_error("SOT tile parts require dense TPsot values per tile");
         }
         tile.observed += 1;
-        if sot
-            .total
-            .is_some_and(|total| tile.observed > u32::from(total))
-        {
-            return sot_error("SOT TPsot is not below TNsot");
+        if let Some(total) = sot.total {
+            if tile.observed > u32::from(total) {
+                return sot_error("SOT TPsot is not below TNsot");
+            }
+            if *tile.total.get_or_insert(total) != total {
+                return sot_error("SOT TNsot must be consistent for every tile part");
+            }
         }
 
         offset = start_marker.next;

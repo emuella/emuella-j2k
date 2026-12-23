@@ -9,10 +9,14 @@ variable DC offsets, variable scalar quantisation and precinct lengths
 coded quantisation
 ([Part 2 trellis coded quantisation](part2-trellis-quantisation.md)),
 arbitrary decomposition styles
-([Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md)), and
+([Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md)),
 whole-sample symmetric kernels
-([Part 2 symmetric kernels](part2-symmetric-kernels.md)) are decoded; every
-other extension is refused.
+([Part 2 symmetric kernels](part2-symmetric-kernels.md)), precinct-dependent
+quantisation
+([Part 2 precinct-dependent quantisation](part2-precinct-quantisation.md)), and
+the block coder extensions
+([Part 2 bypass start](part2-block-coder.md)) are decoded; every other
+extension is refused.
 
 A codestream that uses ISO/IEC 15444-2 sets bit 15 of Rsiz. The parser in
 `crates/emuella-j2k-codestream/src/part2.rs` then reads every header of the
@@ -62,6 +66,9 @@ anchors of Annex I.
 - Lengths, reserved values, repeated or misplaced segments, incomplete series
   and references to absent arrays, collections, kernels or decomposition
   styles are invalid input.
+- Non-zero TNsot values that differ between the tile-parts of a tile are invalid
+  input, as in Part 1. So is an RLT index whose total differs from the size of
+  the marker segments that it describes.
 - Allocation is bounded by the bytes present in each segment, and the walk by
   the source-index limits when the caller supplies a source.
 
@@ -73,13 +80,13 @@ tables and depths of Annex K to the
 DC offsets and the sum of precinct lengths to
 [offsets and deadzones](part2-offsets-and-deadzones.md#refused-by-name), the
 precinct count and the structure strings to the
-[arbitrary decomposition](part2-arbitrary-decomposition.md#refused-by-name), and
-the normalisation of a kernel to the
-[symmetric kernels](part2-symmetric-kernels.md#refused-by-name).
-Later decoders own these, which the parser does not check: the total byte count
-that an RLT index declares, the consistency of RGN styles between main and
-tile-part headers (A.2.5), and equal non-zero TNsot values across the tile-parts
-of a tile.
+[arbitrary decomposition](part2-arbitrary-decomposition.md#refused-by-name), the
+normalisation of a kernel to the
+[symmetric kernels](part2-symmetric-kernels.md#refused-by-name), and the place
+and precincts of QPD and QPC to
+[precinct-dependent quantisation](part2-precinct-quantisation.md#refused-by-name).
+Nothing checks that the RGN styles of main and tile-part headers agree (A.2.5),
+since that matters only to the regions of interest that are refused.
 
 ## Readings of the text
 
@@ -104,6 +111,7 @@ the reading in use. Page numbers are PDF pages.
 | Crgn width | 16 bits in the Part 2 table, 8 bits in Part 1 below 257 components | The segment length decides | The 16-bit form counts as Annex L use |
 | Reserved Crgn range | Starts at 16394 | Starts at 16384 | Csiz stops at 16384 |
 | RLT (pages 51–52) | Names a PPH marker segment | PPT | No PPH marker exists |
+| Total of an RLT index (Table A.51, page 52) | The number of bytes in all the later RLT marker segments of the header | Each counts with its marker | Part 1 (A.1) defines a marker segment as the marker and what follows it. The other reading, the sum of the Lrlt values, is two bytes less for each and is rejected |
 | CEpoc of zero | Defined for 8 bits | 256 for 8 bits, 16384 for 16 | Each is the count that the field cannot hold |
 | Tables A.33, A.35 and A.39 | Some bits have no meaning | They must be zero | Fails closed |
 
@@ -128,8 +136,10 @@ evidence for decoding is with
 [Part 2 point transforms](part2-point-transforms.md#evidence),
 [Part 2 offsets and deadzones](part2-offsets-and-deadzones.md#evidence),
 [Part 2 trellis coded quantisation](part2-trellis-quantisation.md#evidence),
-[Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md#evidence) and
-[Part 2 symmetric kernels](part2-symmetric-kernels.md#evidence).
+[Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md#evidence),
+[Part 2 symmetric kernels](part2-symmetric-kernels.md#evidence),
+[Part 2 precinct-dependent quantisation](part2-precinct-quantisation.md#evidence)
+and [Part 2 bypass start](part2-block-coder.md#evidence).
 
 ## References
 

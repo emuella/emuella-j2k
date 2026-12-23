@@ -44,7 +44,7 @@ pub(crate) fn ads(index: u8, depths: &[u8], splits: &[u8]) -> (u16, Vec<u8>) {
 }
 
 /// The structure of the strings d_R, d_theta and d_S.
-fn structure(splits: &[u8], strings: Option<(&[u8], &[u8])>) -> Result<Decomposition> {
+pub(crate) fn structure(splits: &[u8], strings: Option<(&[u8], &[u8])>) -> Result<Decomposition> {
     let sub_levels = strings.map(|(depths, splits)| SubLevels {
         depths: depths.to_vec(),
         splits: splits.to_vec(),
@@ -314,8 +314,7 @@ pub(crate) fn assert_decodes(
     context: &str,
 ) {
     let input = encode(spec, components);
-    assert_eq!(input[6] & 0x80, 0x80);
-    assert_ne!(input[7], 0);
+    assert_eq!(input[6] & 0x80, 0x80, "{context}");
     let decoded = decode(&input);
     let codings = spec.tile_overrides.iter().map(|tile| &tile.coding);
     let codings = codings.chain(spec.component_coding.iter().map(|(_, coding)| coding));
