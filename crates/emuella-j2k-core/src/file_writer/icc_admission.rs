@@ -4,9 +4,10 @@
 //! revision `f5cfea6325d627acd80467b4193ebdde46bf055c`), on which ISO 15076-1
 //! is based. Table I.11 of ISO/IEC 15444-1:2024 (PDF page 173) also cites the
 //! 1998 edition, whose profiles are of major version 2. What is read here is
-//! common to both versions but for `parametricCurveType` and the `D2B0` to
-//! `D2B3` tags, which version 2 does not define: see "Version 2" in the README
-//! of `emuella-j2k-icc`.
+//! common to both versions but for three things: version 2 defines neither
+//! `parametricCurveType` nor the `D2B0` to `D2B3` tags, and has the matrix of a
+//! display profile for RGB data alone. See "Version 2" in the README of
+//! `emuella-j2k-icc`.
 //!
 //! The checks are of a profile's kind and structure, not of its colour. See
 //! docs/file-writing.md for what they leave unsaid.
@@ -122,15 +123,11 @@ pub(super) fn restricted(profile: &[u8]) -> Result<Channels> {
         }
         _ => return refuse("the ICC profile's connection space is neither XYZ nor Lab"),
     }
-    let monochrome = match &profile[16..20] {
-        b"GRAY" => true,
-        b"RGB " => false,
-        _ => {
-            return refuse(
-                "the restricted method admits ICC profiles of GRAY and RGB data only: Monochrome and Three-Component Matrix-Based",
-            );
-        }
-    };
+    if !matches!(data_channels(profile)?.count, 1 | 3) {
+        return refuse(
+            "the restricted method admits ICC profiles of one or three channels only: Monochrome and Three-Component Matrix-Based",
+        );
+    }
     require(&tags, &COMMON_TAGS)?;
     // Such a tag, where present, is the profile's transform, so the profile
     // does not limit that to curves and a matrix as I.3.2 asks.
@@ -142,37 +139,7 @@ pub(super) fn restricted(profile: &[u8]) -> Result<Channels> {
             "the restricted method admits no ICC profile with a transform tag (`A2B0` to `A2B2`, or `D2B0` to `D2B3` in version 4), which overrides its curves and matrix",
         );
     }
-    let curves: &[_] = if monochrome { &GREY_CURVE } else { &RGB_CURVES };
-    for (signature, missing) in curves {
-        let data = find(&tags, signature, missing)?;
-        if version_2 && data.starts_with(b"para") {
-            return refuse(
-                "an ICC profile of major version 2 has no parametricCurveType, and this one has it for a tone reproduction curve",
-            );
-        }
-        if !is_curve(data) {
-            return refuse(
-                "a tone reproduction curve tag of the ICC profile is neither a whole curveType nor a whole parametricCurveType",
-            );
-        }
-    }
-    if monochrome {
-        return Ok(Channels {
-            count: 1,
-            rgb: false,
-        });
-    }
-    for (signature, missing) in &RGB_COLUMNS {
-        // An XYZType holding one XYZNumber (10.29, PDF page 94).
-        let data = find(&tags, signature, missing)?;
-        if data.len() < 20 || !data.starts_with(b"XYZ ") {
-            return refuse("a colourant tag of the ICC profile is not a whole XYZType");
-        }
-    }
-    Ok(Channels {
-        count: 3,
-        rgb: true,
-    })
+    curves_and_matrix(profile, &tags)
 }
 
 /// The channels of any input profile, regardless of its class (ISO/IEC
@@ -192,40 +159,69 @@ pub(super) fn any(profile: &[u8]) -> Result<Channels> {
     if !matches!(&profile[20..24], b"XYZ " | b"Lab ") {
         return refuse("the ICC profile's connection space is neither XYZ nor Lab");
     }
-    let space = &profile[16..20];
-    let Some(count) = data_channels(space) else {
-        return refuse(
-            "the ICC profile's data colour space is not one that ICC.1:2010 7.2.6 lists",
-        );
-    };
+    let channels = data_channels(profile)?;
     require(&tags, &COMMON_TAGS)?;
-    let has_all = |tag_names: &[(&[u8; 4], &str)]| {
-        tag_names
-            .iter()
-            .all(|(signature, _)| tags.contains(signature))
-    };
-    // The curves are the transform of a Monochrome profile of any of three
-    // classes, and with the matrix that of an input or display one (8.3 to
-    // 8.5, PDF pages 42 to 45). Every other kind has the table (8.3.2, 8.4.2,
-    // 8.5.2 and 8.7).
-    let transforms = tags.contains(b"A2B0")
-        || match (&profile[12..16], space) {
-            (b"scnr" | b"mntr" | b"prtr", b"GRAY") => has_all(&GREY_CURVE),
-            // The matrix gives XYZ and never Lab (8.3.3 and 8.4.3).
-            (b"scnr" | b"mntr", b"RGB ") => {
-                &profile[20..24] == b"XYZ " && has_all(&RGB_CURVES) && has_all(&RGB_COLUMNS)
-            }
-            _ => false,
-        };
-    if !transforms {
+    // Every kind but Monochrome and Three-Component Matrix-Based has the table
+    // (8.3.2, 8.4.2, 8.5.2 and 8.7, PDF pages 42 to 46).
+    if tags.contains(b"A2B0") {
+        Ok(channels)
+    } else {
+        curves_and_matrix(profile, &tags)
+    }
+}
+
+/// The channels of a profile whose transform is the curve of a Monochrome
+/// profile, or the curves and matrix of a Three-Component Matrix-Based one,
+/// with the tags for it.
+///
+/// A Monochrome profile is of the input, display or output class (8.3.4, 8.4.4
+/// and 8.5.3, PDF pages 43 to 45). A matrix profile is of the first two, for
+/// any three-component data, and gives XYZ and never Lab (8.3.3 and 8.4.3, PDF
+/// pages 42 to 44).
+fn curves_and_matrix(profile: &[u8], tags: &Tags<'_>) -> Result<Channels> {
+    let channels = data_channels(profile)?;
+    let version_2 = profile[8] == 2;
+    let (class, connection) = (&profile[12..16], &profile[20..24]);
+    let monochrome = &profile[16..20] == b"GRAY";
+    if monochrome {
+        if class == b"spac" {
+            return refuse(
+                "an ICC profile of the ColorSpace class has no transform without an `A2B0` tag",
+            );
+        }
+    } else if channels.count != 3 || connection != b"XYZ " || !matches!(class, b"scnr" | b"mntr") {
         return refuse(
-            "the ICC profile has neither an `A2B0` tag nor the curves, and for RGB the matrix, that its class, data colour space and connection space allow instead",
+            "the ICC profile has no `A2B0` tag, and is not of a kind that may do without: Monochrome, or Three-Component Matrix-Based of the input or display class with the XYZ connection space",
+        );
+    } else if version_2 && class == b"mntr" && !channels.rgb {
+        return refuse(
+            "an ICC profile of major version 2 and the display class has a matrix for RGB data only",
         );
     }
-    Ok(Channels {
-        count,
-        rgb: space == b"RGB ",
-    })
+    let curves: &[_] = if monochrome { &GREY_CURVE } else { &RGB_CURVES };
+    for (signature, missing) in curves {
+        let data = find(tags, signature, missing)?;
+        if version_2 && data.starts_with(b"para") {
+            return refuse(
+                "an ICC profile of major version 2 has no parametricCurveType, and this one has it for a tone reproduction curve",
+            );
+        }
+        if !is_curve(data) {
+            return refuse(
+                "a tone reproduction curve tag of the ICC profile is neither a whole curveType nor a whole parametricCurveType",
+            );
+        }
+    }
+    if !monochrome {
+        for (signature, missing) in &RGB_COLUMNS {
+            // An XYZType holding one XYZNumber (10.29, PDF page 94).
+            let data = find(tags, signature, missing)?;
+            if data.len() < 20 || !data.starts_with(b"XYZ ") {
+                return refuse("a colourant tag of the ICC profile is not a whole XYZType");
+            }
+        }
+    }
+    Ok(channels)
 }
 
 /// The tags of a profile whose size, signature, version and tag table are
@@ -273,16 +269,25 @@ fn is_curve(data: &[u8]) -> bool {
     needed.is_some_and(|needed| needed <= data.len() as u64)
 }
 
-/// The channels of a data colour space of Table 19 (PDF page 37).
-fn data_channels(signature: &[u8]) -> Option<usize> {
-    match signature {
-        b"GRAY" => Some(1),
+/// The channels of a profile's data colour space (Table 19, PDF page 37).
+fn data_channels(profile: &[u8]) -> Result<Channels> {
+    let space = &profile[16..20];
+    let count = match space {
+        b"GRAY" => 1,
         b"XYZ " | b"Lab " | b"Luv " | b"YCbr" | b"Yxy " | b"RGB " | b"HSV " | b"HLS " | b"CMY " => {
-            Some(3)
+            3
         }
-        b"CMYK" => Some(4),
-        [digit @ b'2'..=b'9', b'C', b'L', b'R'] => Some(usize::from(digit - b'0')),
-        [digit @ b'A'..=b'F', b'C', b'L', b'R'] => Some(usize::from(digit - b'A') + 10),
-        _ => None,
-    }
+        b"CMYK" => 4,
+        [digit @ b'2'..=b'9', b'C', b'L', b'R'] => usize::from(digit - b'0'),
+        [digit @ b'A'..=b'F', b'C', b'L', b'R'] => usize::from(digit - b'A') + 10,
+        _ => {
+            return refuse(
+                "the ICC profile's data colour space is not one that ICC.1:2010 7.2.6 lists",
+            );
+        }
+    };
+    Ok(Channels {
+        count,
+        rgb: space == b"RGB ",
+    })
 }

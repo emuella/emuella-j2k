@@ -60,7 +60,8 @@ JPH file, and refuses anything else with an error that names it:
 
 - the output, DeviceLink, ColorSpace, Abstract and NamedColor classes;
 - a connection space of Lab;
-- data other than `GRAY` and `RGB `;
+- data of other than one or three channels, or, in a display profile of major
+  version 2 with a matrix, other than `RGB `;
 - a missing or repeated `desc`, `cprt` or `wtpt` tag (ICC 8.2, PDF page 41),
   `kTRC` tag of a Monochrome profile, or `rXYZ`, `gXYZ`, `bXYZ`, `rTRC`, `gTRC`
   or `bTRC` tag of a matrix profile (ICC 8.3 and 8.4, PDF pages 42 to 44);
@@ -69,6 +70,10 @@ JPH file, and refuses anything else with an error that names it:
 - a transform tag, `A2B0` to `A2B2` or, in version 4, `D2B0` to `D2B3`; and
 - a size field that is not the profile's length, a missing `acsp` signature, a
   major version other than 2 and 4, or a tag outside the profile.
+
+The matrix profiles are not of RGB data alone: ICC offers them to any device of
+three components that the model suits (ICC 8.3.3 and 8.4.3, PDF pages 42 to
+44), and I.3.1 (PDF page 162) counts on spaces besides greyscale and RGB.
 
 Two of these are readings of the text. ICC lets a matrix profile hold
 transform tags too, and says that they take precedence over its curves and
@@ -89,7 +94,8 @@ its class. `AnyIccProfile` takes the input, display, output and ColorSpace
 classes with a connection space of XYZ or Lab and any data colour space of ICC
 Table 19 (PDF page 37). The profile must have the tags that every profile has,
 and a way from code values to the connection space: an `A2B0` tag, or the
-curves, and matrix, of a class that may do without one. DeviceLink, Abstract
+curves, and matrix, of a Monochrome or Three-Component Matrix-Based profile,
+which are then checked as for the restricted method. DeviceLink, Abstract
 and NamedColor profiles have no such transform and are refused.
 
 ### What is not checked
@@ -101,7 +107,8 @@ the `chad` tag that ICC 8.2 asks of some, or whether the profile suits the
 image. A profile that it takes may therefore still be one that a reader
 declines to render. This project's own reader, for one, renders `METH` 3 only
 [on request](jp2-presentation.md#any-icc-profile), and of `METH` 2 profiles
-[refuses](jp2-presentation.md#restricted-icc) some for their values, such as a
+[refuses](jp2-presentation.md#restricted-icc) without that request those of
+three components other than RGB, and some for their values, such as a
 `parametricCurveType` of function 4.
 
 ## What is refused

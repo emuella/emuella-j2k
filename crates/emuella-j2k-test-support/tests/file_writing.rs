@@ -723,6 +723,49 @@ fn unsound_profiles() -> Vec<Spoiled> {
     cases
 }
 
+/// The matrix model serves any three components, but for a display profile of
+/// major version 2. The reader renders such data when any profile may be used.
+#[test]
+fn matrix_profiles_need_not_be_of_rgb_data() {
+    let mut picture = Picture::new(2, 1, &[8, 8, 8]);
+    for channel in &mut picture.channels {
+        channel.samples = vec![0, 255];
+    }
+    let intent = IccRenderingIntent::MediaRelativeColorimetric;
+    let options = DecodeOptions::default().with_any_icc_profile(Some(intent));
+    for (class, version) in [(b"scnr", 2), (b"scnr", 4), (b"mntr", 4)] {
+        for space in [b"YCbr", b"CMY ", b"HSV ", b"3CLR"] {
+            let profile = with(profile(class, space, &rgb_tags()), 8, &[version]);
+            let restricted = FileColor::RestrictedIccProfile(&profile);
+            for (encoding, format, color) in [
+                (classic(), FileFormat::Jp2, restricted),
+                (high_throughput(), FileFormat::Jph, restricted),
+                (
+                    high_throughput(),
+                    FileFormat::Jph,
+                    FileColor::AnyIccProfile(&profile),
+                ),
+            ] {
+                let encoding = encoding.with_component_transform(false);
+                let file = FileWriteOptions::new(format, color);
+                let written = picture.file(&encoding, &file).unwrap();
+                // The ends of the identity curves are black and white.
+                assert_eq!(
+                    rendered(&written, &options),
+                    (ColorModel::Rgb, picture.samples())
+                );
+                // Only red, green and blue take a component transform.
+                refuses(
+                    &picture,
+                    &encoding.with_component_transform(true),
+                    &file,
+                    ("color", "component transform"),
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn the_restricted_method_refuses_other_profiles_by_name() {
     let picture = Picture::new(5, 3, &[8, 8, 8]);
@@ -738,9 +781,12 @@ fn the_restricted_method_refuses_other_profiles_by_name() {
     }
     let good = profile(b"mntr", b"RGB ", &rgb_tags());
     cases.push((with(good.clone(), 20, b"Lab "), "must be XYZ"));
-    for space in [b"CMYK", b"YCbr", b"Lab ", b"3CLR", b"rgb "] {
-        cases.push((with(good.clone(), 16, space), "GRAY and RGB data only"));
+    for space in [b"CMYK", b"2CLR", b"FCLR"] {
+        cases.push((with(good.clone(), 16, space), "one or three channels"));
     }
+    cases.push((with(good.clone(), 16, b"rgb "), "data colour space"));
+    let version_2 = with(good.clone(), 8, &[2]);
+    cases.push((with(version_2, 16, b"YCbr"), "for RGB data only"));
     for (index, name) in ["`rXYZ`", "`gXYZ`", "`bXYZ`", "`rTRC`", "`gTRC`", "`bTRC`"]
         .into_iter()
         .enumerate()
@@ -856,15 +902,29 @@ fn the_any_method_refuses_what_is_not_an_input_profile() {
     for index in 3..9 {
         let mut tags = rgb_tags();
         tags.remove(index);
-        cases.push((profile(b"mntr", b"RGB ", &tags), "neither an `A2B0`"));
+        cases.push((profile(b"mntr", b"RGB ", &tags), "lacks or repeats"));
     }
-    // The curves and matrix are a transform of RGB data in input and display
-    // profiles only, and to XYZ.
-    cases.push((with(good.clone(), 20, b"Lab "), "neither an `A2B0`"));
-    cases.push((with(good.clone(), 12, b"prtr"), "neither an `A2B0`"));
-    cases.push((with(good.clone(), 12, b"spac"), "neither an `A2B0`"));
-    cases.push((with(good.clone(), 16, b"YCbr"), "neither an `A2B0`"));
-    cases.push((with(good, 16, b"CMYK"), "neither an `A2B0`"));
+    // The curves and matrix are a transform of three components in input and
+    // display profiles only, and to XYZ.
+    cases.push((with(good.clone(), 20, b"Lab "), "no `A2B0`"));
+    cases.push((with(good.clone(), 12, b"prtr"), "no `A2B0`"));
+    cases.push((with(good.clone(), 12, b"spac"), "no `A2B0`"));
+    cases.push((with(good.clone(), 16, b"CMYK"), "no `A2B0`"));
+    let grey = profile(b"spac", b"GRAY", &grey_tags());
+    cases.push((grey, "without an `A2B0`"));
+    // In version 2, that of a display is for RGB, and no curve is parametric.
+    let version_2 = with(good, 8, &[2]);
+    cases.push((with(version_2, 16, b"YCbr"), "for RGB data only"));
+    let mut tags = rgb_tags();
+    tags[8].1 = element(b"para", &[0, 0, 0, 0, 0, 1, 0, 0]);
+    let parametric = profile(b"mntr", b"RGB ", &tags);
+    cases.push((
+        with(parametric, 8, &[2]),
+        "major version 2 has no parametric",
+    ));
+    let mut tags = rgb_tags();
+    tags[7].1 = element(b"curv", &[0, 0, 0, 3]);
+    cases.push((profile(b"mntr", b"RGB ", &tags), "tone reproduction curve"));
     for (profile, name) in cases {
         refuses(
             &picture,
