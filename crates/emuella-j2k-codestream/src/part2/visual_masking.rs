@@ -145,7 +145,7 @@ impl Part2VisualMasking {
 /// Equations E-4 and E-6 for the coefficients of one component.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Expansion {
-    /// The coefficient a of Equation E-3.
+    /// The normalisation constant a of clause E.3.
     strength: f64,
     /// 1/alpha.
     outer: f64,

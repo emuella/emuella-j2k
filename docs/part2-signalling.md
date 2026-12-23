@@ -1,22 +1,8 @@
 # Part 2 signalling
 
-Status: headers are parsed and inspected. Raw codestreams whose only extensions
-are multiple component transforms
-([Part 2 component transforms](part2-component-transforms.md)), non-linear
-point transforms ([Part 2 point transforms](part2-point-transforms.md)),
-variable DC offsets, variable scalar quantisation and precinct lengths
-([Part 2 offsets and deadzones](part2-offsets-and-deadzones.md)), trellis
-coded quantisation
-([Part 2 trellis coded quantisation](part2-trellis-quantisation.md)),
-arbitrary decomposition styles
-([Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md)),
-whole-sample symmetric kernels
-([Part 2 symmetric kernels](part2-symmetric-kernels.md)), precinct-dependent
-quantisation
-([Part 2 precinct-dependent quantisation](part2-precinct-quantisation.md)), and
-the block coder extensions
-([Part 2 bypass start](part2-block-coder.md)) are decoded; every other
-extension is refused.
+Status: the headers of every extension are parsed and inspected. Raw codestreams
+decode when they use only the extensions of [Decoded](#decoded). Those of
+[Not decoded](#not-decoded) are refused by name.
 
 A codestream that uses ISO/IEC 15444-2 sets bit 15 of Rsiz. The parser in
 `crates/emuella-j2k-codestream/src/part2.rs` then reads every header of the
@@ -26,35 +12,78 @@ and RLT, and the values that Part 2 adds to SOT, COD, COC, QCD, QCC, RGN and
 POC. A codestream whose Rsiz leaves bit 15 clear takes no new work beyond that
 check, and a Part 2 marker in it stays an unknown marker.
 
+## Decoded
+
+These extensions of ISO/IEC 15444-2:2021 decode from raw J2K and HTJ2K
+codestreams, alone and together. Annex H of ISO/IEC 15444-4 has four
+codestreams that use the first two; the others are self-checked. Each document
+lists the cases of its extension that are refused by name, the readings
+of the text, and the evidence.
+
+| Extension | Text | Signalled by | Document |
+|---|---|---|---|
+| Multiple component transforms: array-based, dependency and wavelet-based | Annex J | Rsiz bit 8; CBD, MCT, MCC and MCO | [Component transforms](part2-component-transforms.md#refused-by-name) |
+| Non-linear point transforms: gamma, lookup table and binary complement | Annex K | Rsiz bit 9; NLT | [Point transforms](part2-point-transforms.md#refused-by-name) |
+| Variable DC offset | Annex B | Rsiz bit 0; DCO | [Offsets and deadzones](part2-offsets-and-deadzones.md#refused-by-name) |
+| Variable scalar quantisation | Annex C | Rsiz bit 1; styles of QCD and QCC | [Offsets and deadzones](part2-offsets-and-deadzones.md#refused-by-name) |
+| Precinct lengths | A.3.14 | RLT alone | [Offsets and deadzones](part2-offsets-and-deadzones.md#refused-by-name) |
+| Trellis coded quantisation | Annex D | Rsiz bit 2; styles of QCD and QCC | [Trellis coded quantisation](part2-trellis-quantisation.md#refused-by-name) |
+| Visual masking | Annex E | Rsiz bit 3; VMS | [Visual masking](part2-visual-masking.md#refused-by-name) |
+| Arbitrary decomposition | Annex F | Rsiz bit 5; DFS, ADS and the levels of COD and COC | [Arbitrary decomposition](part2-arbitrary-decomposition.md#refused-by-name) |
+| Whole-sample symmetric kernels | Annex G | Rsiz bit 7; ATK and the transform of COD and COC | [Symmetric kernels](part2-symmetric-kernels.md#refused-by-name) |
+| Precinct-dependent quantisation, with 16-bit tile-part numbers in SOT | A.2.2, A.3.11 and A.3.12 | Rsiz bit 11; QPD, QPC and SOT | [Precinct-dependent quantisation](part2-precinct-quantisation.md#refused-by-name) |
+| Block coder extensions: the start of the arithmetic coding bypass | Annex P | `Ccap^2` bit 15; SXcod of COD | [Bypass start](part2-block-coder.md#refused-by-name) |
+
+## Not decoded
+
+Each of these is parsed, described by `inspect` and refused by its name on
+every decode route.
+
+| Extension | Text | Signalled by | What decoding it would take |
+|---|---|---|---|
+| Arbitrary transformation kernels | Annex H | Rsiz bit 6; ATK | [Refused by design](#refused-by-design) |
+| Single sample overlap, between blocks and between tiles | I.3 | Rsiz bit 4; the overlap field of COD | [Refused by design](#refused-by-design) |
+| Code-block anchor points | I.2 | Scod of COD | [Refused by design](#refused-by-design) |
+| Regions of interest of a signalled shape | Annex L | Rsiz bit 10; RGN | [Refused by design](#refused-by-design) |
+| Position-resolution level-component-layer progression | Table A.7bis (page 29) and I.2.6 (page 120) | `Ccap^2` bit 14; progression order 5 of COD and POC | A sixth packet order with position outermost and the resolution level before the component, in the packet sequence, in POC volumes and in their bounds. The text requires XRsiz and YRsiz to be powers of two for it, as for the other two orders that Part 1 so limits. No planned work owns it |
+| Reserved capabilities | Table A.2 (page 27) | Rsiz bits 12 and 13 | Nothing: the text gives them no meaning |
+
+Two limits hold for every extension. JP2 and JPH files that hold a codestream
+using one are refused, since they declare Part 1 or Part 15 codestreams, and JPX
+files are not parsed. The encoder writes no Part 2 codestream.
+
 ## What callers see
 
 `inspect` accepts a raw J2K or HTJ2K codestream that uses extensions. It
 reports `SupportStatus::Unsupported` unless the codestream can be decoded, names
-every extension in use, and fills `CodestreamInfo::part2`: the extensions that Rsiz declares, those that the
-headers use, and a description of up to 1,024 marker segments with their
-true count. `Metadata::image` describes the decoded image. Its component count
+every extension in use, and fills `CodestreamInfo::part2`: the extensions that
+Rsiz declares, those that the headers use, and a description of up to 1,024
+marker segments with their true count. `Metadata::image` describes the decoded image. Its component count
 and depths come from CBD and the main-header NLT when they apply
 (J.2.1, PDF pages 131–132, and K.1.2, pages 146–147), and it is absent when the
 components differ in depth or signedness.
 
 Decoding, partial decoding, source indexing and prepared requests refuse a
-codestream that uses any other extension, with
+codestream that uses an extension of [Not decoded](#not-decoded), with
 `J2kError::Unsupported` and `UnsupportedFeature::MarkerSegment`. The detail names
-the first such extension in the order of `Part2Extension`. The refusal precedes any packet work and leaves caller storage unwritten.
+the first such extension in the order of `Part2Extension`. The refusal precedes
+any packet work and leaves caller storage unwritten.
 
 A codestream can declare an extension and not use it. Such a codestream keeps
 the route that it had. A Part 1 codestream decodes when it otherwise has the
 structure of an algorithmic baseline profile, and is refused by the declared
 extension's name when it does not. An HTJ2K codestream decodes within the limits
 of the native HTJ2K routes, and is refused by the limit that it passes and not
-by the extension's name. Source indexing refuses it by that name.
+by the extension's name. Source indexing refuses it by that name. The refusal has
+the detail of an extension in use, although the headers use none, and it also
+meets extensions that decode where they are used.
 
 JP2 and JPH files that hold a codestream using an extension are refused by the
-same name at inspection. JPX files are not parsed.
+extension's name at inspection.
 
 ## Refused by design
 
-Four extensions have no planned decoder: regions of interest of a signalled
+Four extensions have no decoder by decision: regions of interest of a signalled
 shape (Annex L), arbitrary transformation kernels that are not whole-sample
 symmetric (Annex H), and the single sample overlap transform and code-block
 anchors of Annex I.
@@ -85,6 +114,8 @@ normalisation of a kernel to the
 [symmetric kernels](part2-symmetric-kernels.md#refused-by-name), and the place
 and precincts of QPD and QPC to
 [precinct-dependent quantisation](part2-precinct-quantisation.md#refused-by-name).
+The exponents of VMS belong to
+[visual masking](part2-visual-masking.md#refused-by-name).
 Nothing checks that the RGN styles of main and tile-part headers agree (A.2.5),
 since that matters only to the regions of interest that are refused.
 
@@ -138,8 +169,9 @@ evidence for decoding is with
 [Part 2 trellis coded quantisation](part2-trellis-quantisation.md#evidence),
 [Part 2 arbitrary decomposition](part2-arbitrary-decomposition.md#evidence),
 [Part 2 symmetric kernels](part2-symmetric-kernels.md#evidence),
-[Part 2 precinct-dependent quantisation](part2-precinct-quantisation.md#evidence)
-and [Part 2 bypass start](part2-block-coder.md#evidence).
+[Part 2 precinct-dependent quantisation](part2-precinct-quantisation.md#evidence),
+[Part 2 bypass start](part2-block-coder.md#evidence) and
+[Part 2 visual masking](part2-visual-masking.md#evidence).
 
 ## References
 

@@ -457,8 +457,8 @@ fn use_refusal(used: &Part2Use) -> CodestreamError {
 /// offsets, variable scalar quantisation, trellis coded quantisation,
 /// arbitrary decomposition, whole-sample symmetric kernels, precinct lengths,
 /// precinct-dependent quantisation, the block coder extensions and visual
-/// masking, for the path that decodes them, or `None` when the headers use no extension. Any
-/// other extension is refused by name.
+/// masking, for the path that decodes them, or `None` when the headers use no
+/// extension. Any other extension is refused by name.
 pub(crate) fn admit_decoded(
     source: &dyn CodestreamSource,
     limits: Option<Part1SourceIndexLimits>,

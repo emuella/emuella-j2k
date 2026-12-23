@@ -50,7 +50,7 @@ about quantisation. `CodestreamInfo::part2` describes the ATK marker segments.
 | Case | Reason |
 |---|---|
 | A kernel that is not whole-sample symmetric (Annex H) | [Refused by design](part2-signalling.md#refused-by-design) |
-| Another Part 2 extension that is not decoded | Not implemented; the refusal names the other extension |
+| Another Part 2 extension that is [not decoded](part2-signalling.md#not-decoded) | Not implemented; the refusal names the other extension |
 | A kernel in use with more than 64 lifting steps and coefficients together | A bound of this decoder, since each one costs work for each sample |
 | A reversible kernel in use whose numbers, as integers over one power of two, need more than 30 bits for the coefficients of a step or 61 for its rounding residue | The sums of a step would not be certain to fit 64 bits |
 | A kernel in use with a finite 128-bit number that is too large for 64-bit floating point | Its arithmetic is in 64 bits |

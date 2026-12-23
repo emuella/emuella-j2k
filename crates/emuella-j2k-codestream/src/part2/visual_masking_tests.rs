@@ -41,7 +41,7 @@ fn masked(input: &[u8], masking: SyntheticMasking) -> Vec<u8> {
     with_visual_masking(input, &[masking.segment()], &[])
 }
 
-/// Equations E-3 to E-6 by hand for a depth of 16 bits: with beta one, a is
+/// Clause E.3 by hand for a depth of 16 bits: with beta one, a is
 /// 1000 / 2^15. The indices 2, -1 and 1 over 1 and 0 stand for 80, -48, 48,
 /// 48 and 0, of which E-5 keeps 64, 32, 32, 32 and 0
 ///
