@@ -1,0 +1,211 @@
+//! Allocation-only diagnostic: the bytes that a general encode holds beside
+//! those that its `max_working_bytes` counts.
+//!
+//! ```sh
+//! cargo run --release -p emuella-j2k-test-support --example general_encode_allocations
+//! ```
+//!
+//! For each image it finds the least `max_working_bytes` with which an encode
+//! on one thread succeeds, and the most bytes that such an encode holds, into
+//! output storage reserved beforehand. The first must not be less than the
+//! second. Nor may an encode on four threads hold more than any of several
+//! larger limits, which let it have two, three and then all of them.
+#![allow(unsafe_code)]
+#[path = "support/allocation_meter.rs"]
+mod allocation_meter;
+
+use emuella_j2k::{
+    GeneralEncodeBlockCoder as Coder, GeneralEncodeCodeBlockStyle as Style, GeneralEncodeComponent,
+    GeneralEncodeControl, GeneralEncodeHtPasses as Passes, GeneralEncodeImage,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodeQuantization, GeneralEncodeTileParts, IrreversibleQuantizationStep, J2kError,
+    encode_general_into, encode_general_with, general_encode_requirements,
+};
+
+/// Words of an xorshift generator, cut to samples of `bits` in `bytes` each.
+fn noise(samples: usize, bits: u8, bytes: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_u32;
+    (0..samples)
+        .flat_map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> (32 - bits)).to_le_bytes().into_iter().take(bytes)
+        })
+        .collect()
+}
+
+struct Measured {
+    /// The encoder's own count of what an image needs before its coded data.
+    required: u64,
+    /// The least `max_working_bytes` that encodes the image on one thread.
+    counted: u64,
+    /// The most bytes held under that limit.
+    held: u64,
+}
+
+fn measure(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
+) -> Result<Measured, J2kError> {
+    let codestream = encode_general_with(image, options, markers, &Default::default())?;
+    // Pointers and packet headers move the rest of the codestream up.
+    let mut output = Vec::with_capacity(2 * codestream.len());
+    let mut encode = |threads, max_working_bytes| {
+        output.clear();
+        let control = GeneralEncodeControl::default()
+            .with_max_threads(threads)
+            .with_max_working_bytes(max_working_bytes);
+        let baseline = allocation_meter::reset();
+        let result = encode_general_into(image, &mut output, options, markers, &control);
+        let held = allocation_meter::peak_since(baseline) as u64;
+        match result {
+            Ok(()) => {
+                assert_eq!(output, codestream, "a limit changed the codestream");
+                Ok(Some(held))
+            }
+            Err(J2kError::LimitExceeded { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    };
+    let required = general_encode_requirements(image, options, markers)?.working_bytes;
+    let (mut short, mut counted) = (required - 1, 2 * required);
+    while encode(1, counted)?.is_none() {
+        (short, counted) = (counted, 2 * counted);
+    }
+    while counted - short > 256 {
+        let middle = short + (counted - short) / 2;
+        if encode(1, middle)?.is_some() {
+            counted = middle;
+        } else {
+            short = middle;
+        }
+    }
+    let held = encode(1, counted)?.expect("the limit found admits the image");
+    for quarters in 4..=16 {
+        let limit = counted * quarters / 4;
+        let held = encode(4, limit)?.expect("threads leave the image its limit");
+        assert!(held <= limit, "four threads held {held} bytes of {limit}");
+    }
+    Ok(Measured {
+        required,
+        counted,
+        held,
+    })
+}
+
+/// Measure every case, print it, and return the fewest bytes to spare.
+fn run() -> Result<u64, J2kError> {
+    let every = Style::BYPASS
+        .with(Style::RESET_CONTEXTS)
+        .with(Style::TERMINATE_EACH_PASS)
+        .with(Style::VERTICALLY_CAUSAL)
+        .with(Style::PREDICTABLE_TERMINATION)
+        .with(Style::SEGMENTATION_SYMBOLS);
+    let base = GeneralEncodeOptions::default().with_decomposition_levels(2);
+    let colour = base.with_component_transform(true);
+    let refinement = base.with_block_coder(Coder::HighThroughput(Passes::Refinement));
+    let mixed = base.with_block_coder(Coder::Mixed(Passes::Refinement));
+    let step = IrreversibleQuantizationStep::new(14, 0).expect("the step is in range");
+    let reversible = GeneralEncodeQuantization::Reversible;
+    let derived = GeneralEncodeQuantization::ScalarDerived(step);
+    let none = GeneralEncodeMarkers::default();
+    let pointers = none
+        .with_tile_part_lengths(true)
+        .with_packet_lengths(true)
+        .with_packet_headers(GeneralEncodePacketHeaders::MainHeader);
+    let mut spare = u64::MAX;
+    println!("case,side,components,bits,required,counted,held,spare");
+    for (name, side, count, bits, quantization, options, markers) in [
+        (
+            "one block",
+            64,
+            1,
+            27,
+            reversible,
+            base.with_decomposition_levels(0),
+            none,
+        ),
+        (
+            "one block of both kinds",
+            64,
+            1,
+            27,
+            reversible,
+            mixed.with_decomposition_levels(0),
+            none,
+        ),
+        ("classic", 256, 1, 16, reversible, base, none),
+        (
+            "every style",
+            256,
+            1,
+            16,
+            reversible,
+            base.with_code_block_style(every),
+            none,
+        ),
+        (
+            "least blocks",
+            128,
+            1,
+            16,
+            reversible,
+            base.with_code_block_exponents(2, 2),
+            pointers,
+        ),
+        (
+            "wide blocks",
+            256,
+            1,
+            16,
+            reversible,
+            base.with_code_block_exponents(10, 2),
+            none,
+        ),
+        ("high-throughput", 384, 1, 16, reversible, refinement, none),
+        ("both kinds", 384, 1, 16, reversible, mixed, none),
+        ("quantised colour", 256, 3, 16, derived, colour, none),
+        (
+            "tiles",
+            256,
+            3,
+            16,
+            reversible,
+            colour
+                .with_tile_size(48, 80)
+                .with_tile_parts(GeneralEncodeTileParts::ByResolution),
+            pointers,
+        ),
+    ] {
+        let bytes = usize::from(bits).div_ceil(8);
+        let samples = noise(side * side, bits, bytes);
+        let component = GeneralEncodeComponent::new(bits, false, &samples, bytes * side)
+            .with_quantization(quantization);
+        let components = vec![component; count];
+        let image = GeneralEncodeImage::new(side as u32, side as u32, &components);
+        let Measured {
+            required,
+            counted,
+            held,
+        } = measure(&image, &options, &markers)?;
+        assert!(held <= counted, "{name} held {held} bytes of {counted}");
+        println!(
+            "{name},{side},{count},{bits},{required},{counted},{held},{}",
+            counted - held
+        );
+        spare = spare.min(counted - held);
+    }
+    Ok(spare)
+}
+
+fn main() -> Result<(), J2kError> {
+    println!("least spare: {}", run()?);
+    Ok(())
+}
+
+#[test]
+fn an_encode_holds_no_more_than_it_counts() {
+    run().expect("every case encodes");
+}

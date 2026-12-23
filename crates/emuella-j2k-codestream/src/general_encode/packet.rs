@@ -3,6 +3,7 @@
 //! bit-planes, coding passes and lengths.
 
 use alloc::vec::Vec;
+use core::mem::size_of;
 
 use super::{GeneralEncodeError, Result, reserve};
 
@@ -193,6 +194,12 @@ struct TagNode {
     floor: u32,
     /// The reader knows the value itself.
     settled: bool,
+}
+
+/// The most bytes that a packet header's tag trees hold for sub-bands of up
+/// to `blocks` code-blocks, two trees at a time.
+pub(super) fn tag_tree_bytes(blocks: u64) -> u64 {
+    2 * (2 * blocks + 64) * size_of::<TagNode>() as u64
 }
 
 /// A tag tree (B.10.2, PDF pages 91 and 92) over a raster of leaf values.

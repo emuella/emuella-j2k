@@ -1,18 +1,19 @@
 # General encoding
 
-`emuella_j2k_codestream::general_encode` writes raw JPEG 2000 codestreams by
-construct: the caller describes the image and how to code it, and the encoder
-writes that structure or refuses it with a typed error. It is the encoding
-counterpart of the [general Part 1 decode path](general-part1-decode.md).
+`encode_general` and its companions in the `emuella-j2k` facade write raw
+JPEG 2000 codestreams by construct: the caller describes the image and how to
+code it, and the encoder writes that structure or refuses it with a typed
+error. It is the encoding counterpart of the
+[general Part 1 decode path](general-part1-decode.md), and lives in
+`emuella_j2k_codestream::general_encode`.
 
-It is staged. This document records the design for the whole encoder and what
-each stage admits. The first seven stages are implemented: any image area and
-tile grid, one quality layer, the reversible 5-3 and irreversible 9-7
-transforms, precincts, tile-parts, progression order changes, the optional
-marker segments, classic code-blocks of every style, high-throughput (HT)
+This document records its design and what it admits: any image area and tile
+grid, one quality layer, the reversible 5-3 and irreversible 9-7 transforms,
+precincts, tile-parts, progression order changes, the optional marker
+segments, classic code-blocks of every style, high-throughput (HT)
 code-blocks, both kinds in one component, and components that differ in how
-they are coded. The module is a lower-level API of the codestream crate; the
-`emuella-j2k` facade does not offer it yet.
+they are coded. It was built in [stages](#stages), of which the last, hardening
+and measurement, is still to come.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
 revision `34e5d1639b9f121807e620c001893ca9d2c8f977`. Those that name Part 15
@@ -21,7 +22,7 @@ are those of ISO/IEC 15444-15:2019, retrieval revision
 
 ## Place beside the existing encoders
 
-The [encoders the facade offers](supported-profiles.md#i-want-to-encode-an-image)
+The facade's [other encoders](supported-profiles.md#i-want-to-encode-an-image)
 are separate bounded profiles, some with their own admission, limits and
 performance evidence. They keep their code, their output bytes and their
 place: no request is rerouted to the general encoder, and the general encoder
@@ -40,6 +41,7 @@ both use; other decoders [check it](#testing).
 | `general_encode/markers.rs` | Progression order volumes, comments, and the pointer and packed-header series |
 | `general_encode/geometry.rs` | Annex B tiles, rectangles, precincts and code-blocks on absolute coordinates |
 | `general_encode/packet.rs` | Packet headers: bit stuffing, tag trees and codes |
+| `general_encode/execution.rs` | Threads, limits on storage and the stop flag |
 
 The transforms come from `emuella-j2k-transform`, the reversible ones in their
 checked form and the irreversible ones in `f64`, the classic code-block encoder
@@ -53,10 +55,12 @@ the text.
 An image is an area of the reference grid and a list of components
 (`GeneralEncodeImage`, `GeneralEncodeComponent`). Each component has its own
 precision, signedness, sampling separations, quantisation and guard bits, and a
-plane of its own samples: little-endian, `ceil(precision / 8)` bytes each,
-sign-extended when signed, with a row stride. That is the form in which the
-decoder returns native planes, so what is decoded can be encoded again without
-conversion.
+plane of its own samples: `ceil(precision / 8)` bytes each, sign-extended when
+signed, with a row stride. They are little-endian and adjacent unless the
+component says otherwise. That is the form in which the decoder returns native
+planes, so what is decoded can be encoded again without conversion. A component
+may also be big-endian, or one of several interleaved in the same bytes, which
+it borrows as they are.
 
 `GeneralEncodeOptions` says how to code the image. Its fields are codestream
 parameters, not presets: decomposition levels, code-block and precinct
@@ -236,9 +240,10 @@ its middle byte where their bits agree (Part 15 F.4, page 77, which is
 informative). Every segment ends below 0xFF and holds no pair of bytes above
 0xFF8F (Part 15 7.1.1, page 12).
 
-With a component in the image that may have HT code-blocks, `Rsiz` says that CAP follows, and CAP has the
-one entry of Part 15 (A.5.2, page 44). Its fields (Part 15 A.3, pages 35 to
-37) say what the description settles before any coding:
+With a component in the image that may have HT code-blocks, `Rsiz` says that
+CAP follows, and CAP has the one entry of Part 15 (A.5.2, page 44). Its fields
+(Part 15 A.3, pages 35 to 37) say what the description settles before any
+coding:
 
 | Field of Ccap15 | Value |
 |---|---|
@@ -394,11 +399,17 @@ about 15 bits. No step size recovers it.
 | Error | Cause |
 |---|---|
 | `InvalidParameter` | A value or combination outside the table above, or a plane shorter than its component; names the parameter and component |
-| `LimitExceeded` | More than 65535 tiles, 2^22 tile-components, 2^22 packets or 255 tile-parts in a tile, or 2^20 code-blocks in a sub-band of a tile; more volumes than a POC marker segment holds, 256 marker segments in a TLM, PLT, PPM or PPT series, or a packet header too long for one PPM or PPT segment |
+| `LimitExceeded` | More than 65535 tiles, 2^22 tile-components, 2^22 packets or 255 tile-parts in a tile, or 2^20 code-blocks in a sub-band of a tile; more volumes than a POC marker segment holds, 256 marker segments in a TLM, PLT, PPM or PPT series, or a packet header too long for one PPM or PPT segment; or more working or output bytes than [the caller allows](#limits-and-storage) |
+| `Cancelled` | The caller's stop flag was set |
 | `SampleOutOfRange` | A sample that its declared precision cannot hold; names its place in the component's plane |
 | `MagnitudeOverflow` | Coefficients that the guard bits do not hold, as above |
 | `AllocationFailed`, `SizeOverflow` | Storage that cannot be had, or a tile-part over 2^32 - 1 bytes |
 | `Internal` | A failed invariant; no input is meant to reach it |
+
+The facade reports the first four rows as the `J2kError` of the same name, of
+which `InvalidParameter` does not carry the component. `MagnitudeOverflow`
+becomes an `InvalidParameter` that names `guard_bits`, storage that cannot be
+had `InvalidInput`, and `Internal` `InternalInvariant`.
 
 The room that TLM, PPM and PPT need depends on the coded data, so those refusals
 come after coding. A packed header of under 64 KiB is about 1600 code-blocks at
@@ -416,53 +427,86 @@ into tile-parts. The counted limits are the codestream's or the decoder's own,
 so whatever the encoder writes the decoder admits, at least region by region: a
 whole-image decode has its own [sample limits](general-part1-decode.md#limits).
 
-Tiles are coded and written one at a time, in storage that each uses again. For
-each sample of the tile-component being coded, or of three together under the
-component transform:
+A thread codes and writes tiles one at a time, in storage that each uses again.
+For each sample of the tile-component being coded, or of three together under
+the component transform:
 
 | | Bytes a sample |
 |---|---|
 | 5-3 | 4 |
 | 9-7 | 8, and 4 more in one component at a time |
 
-To that add a record for each code-block, codeword segment and packet of the
-tile, and its coded data besides the output. A code-block coded both ways holds
-both results there until the longer is dropped. The packet headers of a tile-part
-are held apart until it is written, those for PPM until the end, and TLM takes
-eight bytes a tile-part; PPM and TLM segments are then inserted after the main
-header, in the output's own storage. The coded data and the output grow by
-doubling, so either may hold up to about twice its content, and three times
-while it moves to a larger buffer. Coefficients, tables and output are reserved
-fallibly.
+To that add 128 KiB for the state of the block coder, and a record for each
+code-block, codeword segment and packet of the tile, and its coded data besides
+the output. A code-block coded both ways holds both results there until the
+longer is dropped. The packet headers of a tile-part are held apart until it is
+written, those for PPM until the end, and TLM takes eight bytes a tile-part; PPM
+and TLM segments are then inserted after the main header, in the output's own
+storage. The coded data and the output grow by doubling, so either may hold up
+to about twice its content, and three times while it moves to a larger buffer.
+Coefficients, tables and output are reserved fallibly.
 
-The public stage adds caller-set limits on working and output bytes, checked
-from the image description before allocation, in the manner of
-`LosslessEncodeLimits`.
+`GeneralEncodeControl` limits both kinds of storage, and by default neither: an
+image is no larger than the samples its caller already holds, and the counts
+above bound the rest.
+
+- `max_working_bytes` is the most working storage held at once, whatever the
+  number of threads. `general_encode_requirements` tells what an image needs
+  before its coded data, from the description alone and before its samples
+  exist. An encode checks that much before it allocates any. The coded data of
+  a tile depends on the samples, so it is counted as it grows, before each
+  growth.
+- `max_output_bytes` is the longest codestream to return. Storage for it never
+  grows past that, and the old storage counts as working bytes while a larger
+  one takes its place. Storage that the caller's own vector already has is used
+  first.
+
+Storage that would double grows by what is needed instead where a limit leaves
+no room to double. The count excludes the image, the output, and records that
+are few and small beside the 128 KiB: a program that meters every allocation
+holds the encoder to it.
 
 ## Threading
 
-The encoder runs on the calling thread. The design fixes the output
-independently of threads: code-blocks are coded alone, from coefficients that
-are complete before coding starts, and are stored in component, resolution,
-precinct, sub-band and raster order whatever the progression. Workers can
-therefore code ranges of them into their own buffers, joined in that order.
-The thread budget and a stop flag, as the decoder has them, come with the
-public stage. A thread count never changes the output.
+The number of threads never changes the output, nor whether there is one.
+Where an image has as many tiles as there are threads, each thread codes and
+writes tiles of its own into its own buffers, a few at a time, and these are
+joined in tile order. Otherwise tiles follow one another and the threads share
+the code-blocks of each tile-component. Code-blocks are coded alone, from
+coefficients that are complete before coding starts, and are stored in
+component, resolution, precinct, sub-band and raster order whatever the
+progression. The transforms of a tile run on one thread.
 
-## Intended public API
+`GeneralEncodeControl::max_threads` sets the most threads, the calling one
+among them. Left unset, it is the size of rayon's current pool in a build with
+the `parallel` feature and one in any other, as for a decode, and 64 is the
+most either way. The threads are scoped ones of the encode's own. An image or
+tile-component of fewer than 65536 samples for each thread uses fewer, and so
+does one whose further threads would exceed `max_working_bytes`, or that the
+operating system gives no more. Several threads hold more coded data than one,
+so an encode that fails on several runs again on one, whose result stands. What
+one thread encodes within a limit any number therefore does, and an image with
+two faults has one error. The converse can fail near the limit: several threads
+grow storage in other steps than one, and may just fit where it does not.
 
-The facade will offer the encoder as additional types and functions; no
-existing item changes. The shape intended, subject to what the stages before
-it teach:
+`GeneralEncodeControl::stop` is a flag that any thread may set. The encode reads
+it before each code-block, each level of a wavelet transform and each tile, and
+then returns `Cancelled` and no codestream.
 
-- an image view over caller-owned planes with per-component sampling and
-  `SampleFormat`, accepting either byte order, and interleaved input;
-- `non_exhaustive` options that hold the codestream parameters above;
-- an owned-output function, one that writes into caller storage, and a
-  requirements query that needs no samples;
-- execution options for threads, limits and cancellation;
-- errors mapped to `J2kError` by kind: a parameter to `InvalidParameter`, a
-  limit or a sample to their own structured kinds.
+## Public API
+
+| Function of `emuella-j2k` | Use |
+|---|---|
+| `encode_general` | An image and its options to a codestream |
+| `encode_general_with` | The same, with `GeneralEncodeMarkers` and `GeneralEncodeControl` |
+| `encode_general_into` | The same, appended to the caller's vector, which keeps what it held if the encode fails |
+| `general_encode_requirements` | Samples, code-blocks and working bytes of an image, without its samples |
+| `general_encode_components` | The components of an `ImageView`, planar or interleaved, in either byte order |
+
+The types are those above, re-exported, so that a component with its own
+sampling is described directly and no second model of the parameters exists.
+`general_encode_components` serves the images that the other encoders take:
+planes of one size. Its components can be changed before they are encoded.
 
 Containers stay outside: a raw codestream is what the encoder returns, and
 wrapping it is the container crate's work.
@@ -545,6 +589,23 @@ either is right, so the encoder is checked in layers.
   components. Steps fine enough to leave no error must decode exactly,
   including steps unlike in every sub-band, which a step used in another's
   place would not.
+- **Threads, limits and cancellation.** The codestream of every kind of coding
+  is compared over numbers of threads, by tiles and by code-blocks. Each limit
+  is tested at the least value that one thread needs, which must serve any
+  number of them, and the output's length and the storage that the description
+  settles also at one byte less. A flag set at the start and one set while
+  other threads work both stop the encode. In all of these the caller's vector
+  must keep what it held. `general_encode_facade.rs` in the same directory
+  repeats that through the facade, with its errors and image views.
+- **Allocations.** The `general_encode_allocations` example of the same crate
+  meters every allocation of an encode. The bytes held at once must be within
+  the limit given, on one thread and on four, over tiles, precincts, component
+  counts, transforms and coders.
+- **Fuzzing.** `general_encode_round_trip` in the codestream crate's fuzz
+  workspace takes an image, its coding, markers and threads from its input. An
+  encode may refuse them as invalid, but not fail otherwise; what it writes must
+  be the same on one thread and on several, and decode, to the input samples
+  where nothing is quantised.
 - **Extremes.** Images built from the signs of the filters' responses reach
   the worst-case coefficients at 25 to 27 bits. They round trip, or are
   refused as described above.
@@ -646,7 +707,7 @@ packets, and a hand-written codestream covers that reading.
 | 5 | COC, so that components may differ in transform, levels, code-blocks and precincts; every classic code-block style, with its terminations (implemented) |
 | 6 | HT code-blocks with cleanup and refinement passes, CAP and Rsiz (implemented) |
 | 7 | Classic and HT code-blocks in one component (implemented) |
-| 8 | The facade API, limits, cancellation, threads and a round-trip fuzz target |
+| 8 | The facade API, limits, cancellation, threads and a round-trip fuzz target (implemented) |
 | 9 | Hardening, a wider black-box matrix, and time and memory beside the bounded profiles |
 
 Quality layers, rate and distortion targets, region of interest and cinema

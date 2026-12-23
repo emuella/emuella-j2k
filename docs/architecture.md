@@ -70,6 +70,15 @@ test-support crate creates deterministic inputs through project-owned
 algorithms. External reference codecs and corpora are never runtime
 dependencies.
 
+The [general encoder](general-encode.md), `general_encode` in
+`emuella-j2k-codestream`, writes raw codestreams of any structure that it
+documents, from a description of the image and its coding. It counts the
+working storage it reserves against a limit of the caller's, and its scoped
+threads never change its output. Core maps its errors and builds its components
+from an `ImageView`; its types are the codestream crate's, re-exported. The
+bounded encoders keep their own code and output, and share with it only the
+transform and code-block crates.
+
 The [independent U8 native-plane contract](native-planes.md) selects a bounded
 subset of existing Part 1 component decode for atomic full-image publication.
 Core uses a crate-private predicate to keep those caller requests on the owned
