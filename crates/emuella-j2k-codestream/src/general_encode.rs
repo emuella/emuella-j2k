@@ -41,6 +41,7 @@
 //! # Ok::<(), emuella_j2k_codestream::general_encode::GeneralEncodeError>(())
 //! ```
 
+mod cinema;
 mod distortion;
 mod execution;
 mod geometry;
@@ -81,6 +82,7 @@ use markers::{Schedule, Schedules, Series, put_comments, put_progression_changes
 use packet::{CodedBlock, PrecinctBand, PrecinctHeaders, Segment};
 use rate::{RatedPass, Sizes};
 
+pub use cinema::{GeneralEncodeFrameRate, GeneralEncodeProfile};
 pub use execution::GeneralEncodeControl;
 pub use layers::GeneralEncodeLayers;
 pub use markers::{
@@ -624,12 +626,15 @@ pub struct GeneralEncodeOptions {
     pub precinct_exponents: [(u8, u8); 33],
     /// How each tile divides into tile-parts.
     pub tile_parts: GeneralEncodeTileParts,
+    /// The profile that the codestream is to declare and keep, whose
+    /// constraints limit every other parameter here and elsewhere.
+    pub profile: GeneralEncodeProfile,
 }
 
 impl Default for GeneralEncodeOptions {
     /// Five decompositions, 64 by 64 classic code-blocks without a style, layer-
     /// resolution-component-position order, no component transform, one tile
-    /// in one tile-part and precincts of the maximum size.
+    /// in one tile-part, precincts of the maximum size and no profile.
     fn default() -> Self {
         Self {
             decomposition_levels: 5,
@@ -642,6 +647,7 @@ impl Default for GeneralEncodeOptions {
             tile_origin: (0, 0),
             precinct_exponents: MAXIMUM_PRECINCTS,
             tile_parts: GeneralEncodeTileParts::Single,
+            profile: GeneralEncodeProfile::Unrestricted,
         }
     }
 }
@@ -717,6 +723,13 @@ impl GeneralEncodeOptions {
         self
     }
 
+    /// Returns these options with `profile` replaced.
+    #[must_use]
+    pub const fn with_profile(mut self, profile: GeneralEncodeProfile) -> Self {
+        self.profile = profile;
+        self
+    }
+
     /// The coding of the components without one of their own, from which to
     /// derive one that differs in part.
     #[must_use]
@@ -759,7 +772,9 @@ pub enum GeneralEncodeError {
     /// the count in the first tile, sub-band, tile-part, header or marker
     /// segment over the limit. Of the "working bytes" and "output bytes" that
     /// a [`GeneralEncodeControl`] limits, it is as many as were asked for when
-    /// the limit was met; the whole encode may need more.
+    /// the limit was met; the whole encode may need more. Of the "cinema frame
+    /// bytes" and "cinema component bytes" that a [`GeneralEncodeProfile`]
+    /// limits, it is what the finished codestream has.
     LimitExceeded {
         resource: &'static str,
         requested: u64,
@@ -767,7 +782,8 @@ pub enum GeneralEncodeError {
     },
     /// The first `layer` + 1 quality layers cannot be as few bytes as their
     /// target asks: without a single coding pass they need `needed`, which
-    /// the headers and markers take.
+    /// the headers and markers take. `target` is the frame limit of a cinema
+    /// [`GeneralEncodeProfile`] where that is less than was asked for.
     LayerTargetTooSmall {
         layer: u16,
         needed: u64,
@@ -1061,6 +1077,7 @@ fn check_image(
     let grid = check_grid(image, options)?;
     markers.check(image.components.len(), grid.count())?;
     check_components(image, options, markers, &grid)?;
+    cinema::check(image, options, markers, &grid)?;
     Ok(grid)
 }
 
@@ -2955,7 +2972,8 @@ impl<'e> Encoder<'e> {
         if let Some(sizes) = &mut sizes {
             let progressions = markers::tile_progression_bytes(markers, image.components.len());
             let fixed = header.len() + progressions + EOC.to_be_bytes().len();
-            sizes.set_targets(layers, demand.samples, fixed)?;
+            let limit = options.profile.max_frame_bytes();
+            sizes.set_targets(layers, demand.samples, fixed, limit)?;
         }
         Ok((schedules, header, sizes))
     }
@@ -2994,6 +3012,7 @@ impl<'e> Encoder<'e> {
         let Self {
             markers, execution, ..
         } = self;
+        let start = output.len();
         output.append(header)?;
         let main_header_end = output.len();
         let mut index = PacketIndex::new(execution);
@@ -3004,7 +3023,9 @@ impl<'e> Encoder<'e> {
         }
         index.main_headers.put_main_packet_headers(&mut pointers)?;
         insert(output, main_header_end, &pointers)?;
-        output.append(&EOC.to_be_bytes())
+        output.append(&EOC.to_be_bytes())?;
+        let bytes = output.len() - start;
+        cinema::check_written(self.options.profile, bytes, &index.tile_parts)
     }
 
     /// Code and write every tile: several at once where there are as many as
@@ -3565,9 +3586,10 @@ fn write_main_header(
     put_u16(output, SIZ);
     put_u16(output, 38 + 3 * count);
     let capability = high_throughput_capability(image, options, markers);
-    // Rsiz: no capability beyond Part 1, or those that CAP names (Table A.10,
-    // PDF page 43).
-    put_u16(output, if capability.is_some() { 0x4000 } else { 0 });
+    // Rsiz: no capability beyond Part 1, or that of a profile, or those that
+    // CAP names, which no profile allows (Table A.10, PDF page 43).
+    let profile = options.profile.capability();
+    put_u16(output, capability.map_or(profile, |_| 0x4000));
     let area = grid.image;
     for (x, y) in [
         (area.x1, area.y1),
