@@ -18,7 +18,7 @@ use emuella_j2k::{
     GeneralEncodeBlockCoder as Coder, GeneralEncodeCodeBlockStyle as Style, GeneralEncodeComponent,
     GeneralEncodeControl, GeneralEncodeHtPasses as Passes, GeneralEncodeImage, GeneralEncodeLayers,
     GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeTileParts, IrreversibleQuantizationStep, J2kError,
+    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, J2kError,
     encode_general_into, encode_general_with, general_encode_requirements,
 };
 
@@ -107,7 +107,7 @@ fn run() -> Result<u64, J2kError> {
     let colour = base.with_component_transform(true);
     let refinement = base.with_block_coder(Coder::HighThroughput(Passes::Refinement));
     let mixed = base.with_block_coder(Coder::Mixed(Passes::Refinement));
-    let step = IrreversibleQuantizationStep::new(14, 0).expect("the step is in range");
+    let step = GeneralEncodeStep::new(14, 0).expect("the step is in range");
     let reversible = GeneralEncodeQuantization::Reversible;
     let derived = GeneralEncodeQuantization::ScalarDerived(step);
     let none = GeneralEncodeMarkers::default();
