@@ -175,9 +175,62 @@ Run structural inspection as the independent command shown above. It proves
 only that the codec can parse and report the selected structures; it neither
 decodes nor compares pixels and is not decoded-pixel qualification evidence.
 The Annex H cohort holds codestreams that use Part 2 extensions: inspection
-accepts them ([Part 2 signalling](part2-signalling.md)). Decoding admits only the
-array-based component transform, and no suite compares its samples with that
-cohort yet ([Part 2 component transforms](part2-component-transforms.md)).
+accepts them ([Part 2 signalling](part2-signalling.md)). Decoding admits the
+multiple component transforms
+([Part 2 component transforms](part2-component-transforms.md)).
+
+### Annex H measurements
+
+The suite's `extended_codestream_comparison` table binds the Annex H
+codestreams to one PGX reference for each output component. Annex H is
+informative and states no error bounds, so the runner measures and gives no
+verdict:
+
+```sh
+cargo build -p emuella-j2k-cli
+python3 scripts/run-layer2-extended-codestreams.py \
+  --testdata /path/to/emuella-testdata \
+  --case annex-h/extended/mct1
+```
+
+Repeat `--case` for more cases, or leave it out for all of them. The runner
+makes the checks of the inspection runner above, and refuses a table that sets
+a limit or is not marked as measured only. The codec's `measure-pgx` command
+then decodes a case once, with every component, and compares component `i` with
+reference `i`, which must agree in size, precision and signedness; the runner
+holds both to the values that the case declares. The report
+gives the peak absolute and the mean-squared error of each component. A case
+that the codec refuses as unsupported is reported as `refused`; only a failed
+decode or comparison fails the run. An error measured this way must not become
+a limit: a limit needs a derivation of its own, fixed before any result is
+consulted.
+
+At codec revision `b20ad25` (pull request #285) and catalogue revision `86f6c98` the runner measured
+the component-transform cases as follows. No result is a pass.
+
+| Case | Components | Peak absolute error | Mean-squared error |
+|---|---|---|---|
+| `mct1` | 60 | 1 for component 0; 111 to 255 for the others | 0.468 for component 0; 62.7 to 9,976 for the others |
+| `mct2` | 180 | 1 for components 0 to 2; 107 to 255 for the others | 0.412 to 0.460 for components 0 to 2; 37.2 to 11,212 for the others |
+| `mct3o` | 3 | 1 | 0.066 to 0.158 |
+
+The large errors come from the pairing. The catalogue pairs component `i` with
+the reference that has `i` in its name, but the numbers of the `mct1` and `mct2`
+references are not component numbers. Measured against every reference, each
+component of `mct1` is closest to a different one, with a mean-squared error below
+0.49, and those are the references in the order of their file names: 0, 10 to 19, 1, 20 to 29, 2, and so on. In `mct2` the
+same order holds for the 60 groups of three consecutive components. With the
+references given to `measure-pgx` in that order, every component has a peak error
+of 1:
+
+| Case | Mean-squared error in file-name order |
+|---|---|
+| `mct1` | 0.456 to 0.483 |
+| `mct2` | 0.409 to 0.484 |
+
+This order was inferred from the samples of `mct1` and then tried on `mct2`;
+Annex H does not state it. The correction belongs to the catalogue, so the
+runner keeps the pairing that the catalogue declares.
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must
@@ -292,8 +345,8 @@ the repository.
 
 #### Bounded DS0 result
 
-The locked `layer2/conformance-jpeg-2000` suite revision 25 (first qualified
-at revision 20) and `jpeg-2000/conformance@15444-4-2024-ed4` pack qualify all
+The `layer2/conformance-jpeg-2000` suite at revision 25 (first qualified at
+revision 20) and `jpeg-2000/conformance@15444-4-2024-ed4` pack qualify all
 sixteen selected Profile-0/Class-0 HTONLY points and, since P5 increment 4b,
 its two HTMIX points, so the default run qualifies 18 of 18. The declared
 `M_MAGB=27` and HTIRV `M_MAGB=26` select the same `B_MAGB` variants as the
@@ -889,6 +942,12 @@ codec revision, are in that increment's pull request. After the HTJ2K
 request-level fallback of P5 increment 4b, every record above, the three
 HTJ2K Class 1HF records and the rendered `jp2/file3` contract still pass with
 the same counts.
+
+P7 increment 4 repinned the lock to suite revision 26 (catalogue
+`86f6c983d4383d108e8abf6544f9668789771c3a`; the pack is unchanged). That
+revision only adds the [Annex H table](#annex-h-measurements). The inspection
+run, all four derived sets, the records above for both decoder families and the
+rendered comparisons give the counts of revision 25.
 
 ### Mapped JP2 presentation
 
