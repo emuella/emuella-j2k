@@ -591,12 +591,29 @@ fn a_jph_file_may_repeat_colours() {
         Definition::new(4, Kind::ApplicationDefined, Association::Image),
     ];
     for channels in [&channels[..], &channels[..4]] {
-        let mut picture = Picture::new(5, 3, &[8; 5][..channels.len()]);
-        picture.fill(0);
-        let encoding = high_throughput().with_component_transform(true);
-        picture
-            .file(&encoding, &jph(FileColor::Srgb).with_channels(channels))
-            .unwrap();
+        let picture = Picture::new(5, 3, &[8; 5][..channels.len()]);
+        let count = channels.len() as u8;
+        // N, then Cn, Typ and Asoc of each: two channels are green, and the
+        // last of five is of type 3 with association 0.
+        let mut cdef = vec![0, count];
+        for entry in [[0, 0, 1], [1, 0, 2], [2, 0, 3], [3, 0, 2], [4, 3, 0]] {
+            cdef.extend(entry.into_iter().flat_map(u16::to_be_bytes));
+        }
+        cdef.truncate(2 + 6 * channels.len());
+        // Reads the components back too, which is what the reader does with
+        // such a file: it has no one green to render.
+        let file = writes(
+            &picture,
+            &high_throughput().with_component_transform(true),
+            &jph(FileColor::Srgb).with_channels(channels),
+            JPH_START,
+            &[ihdr(5, 3, count, 0), colr(16), boxed(b"cdef", &cdef)].concat(),
+        );
+        assert!(inspect(&file, &InspectOptions::default()).is_ok());
+        assert!(matches!(
+            decode(&file, &DecodeOptions::default()),
+            Err(J2kError::Unsupported { .. })
+        ));
     }
     refuses(
         &picture,
@@ -879,33 +896,53 @@ fn a_palette_that_its_box_cannot_hold_is_refused() {
     );
 }
 
-/// Every choice of up to three definitions of two channels, for three kinds of
-/// file, in one order since no rule is of their order. The reader derives its own
-/// rules from the same clauses, and agrees but where docs/file-writing.md says
-/// that the writer is stricter.
-#[test]
-fn the_reader_takes_the_definitions_that_the_writer_does() {
+/// Definitions, each with the `Cn`, `Typ` and `Asoc` that code it.
+type Coded = (Definition, [u16; 3]);
+
+fn coded(
+    channels: &[u16],
+    kinds: &[(Kind, u16)],
+    associations: &[(Association, u16)],
+) -> Vec<Coded> {
     let mut definitions = Vec::new();
-    for channel in [0, 1] {
-        for (kind, typ) in [
-            (Kind::Color, 0_u16),
-            (Kind::Opacity, 1),
-            (Kind::PremultipliedOpacity, 2),
-            (Kind::ApplicationDefined, 3),
-            (Kind::Unspecified, 65_535),
-        ] {
-            for (association, asoc) in [
-                (Association::Image, 0_u16),
-                (Association::Color(1), 1),
-                (Association::None, 65_535),
-            ] {
-                let entry = [channel, typ, asoc].map(u16::to_be_bytes).concat();
-                definitions.push((Definition::new(channel, kind, association), entry));
+    for &channel in channels {
+        for &(kind, typ) in kinds {
+            for &(association, asoc) in associations {
+                definitions.push((
+                    Definition::new(channel, kind, association),
+                    [channel, typ, asoc],
+                ));
             }
         }
     }
+    definitions
+}
+
+/// Every choice of up to three of `definitions` after those of `always`, in
+/// one order since no rule is of their order. The writer and the reader derive
+/// their rules from the same clauses in separate code, and agree on each file
+/// but where docs/file-writing.md says that the writer is stricter. Returns
+/// how many the writer takes.
+fn compare_with_the_reader(
+    options: FileWriteOptions<'_>,
+    components: u8,
+    always: &[Coded],
+    definitions: &[Coded],
+) -> usize {
+    let (start, encoding) = match options.format {
+        FileFormat::Jph => (JPH_START, high_throughput()),
+        _ => (JP2_START, classic()),
+    };
+    let (colours, unknown, colr) = match options.color {
+        FileColor::Srgb => (3, 0, colr(16)),
+        FileColor::Grayscale => (1, 0, colr(17)),
+        _ => (0, 1, Vec::new()),
+    };
+    let header = [ihdr(1, 1, components, unknown), colr].concat();
+    let codestream = Picture::new(1, 1, &vec![8; usize::from(components)]).codestream(&encoding);
+
     let count = definitions.len();
-    let mut lists = Vec::new();
+    let mut lists = vec![vec![]];
     for first in 0..count {
         lists.push(vec![first]);
         for second in first..count {
@@ -913,64 +950,168 @@ fn the_reader_takes_the_definitions_that_the_writer_does() {
             lists.extend((second..count).map(|third| vec![first, second, third]));
         }
     }
-
-    let picture = Picture::new(1, 1, &[8, 8]);
-    for (options, encoding, start, header) in [
-        (
-            jp2(FileColor::Grayscale),
-            classic(),
-            JP2_START,
-            [ihdr(1, 1, 2, 0), colr(17)].concat(),
-        ),
-        (
-            jph(FileColor::Grayscale),
-            high_throughput(),
-            JPH_START,
-            [ihdr(1, 1, 2, 0), colr(17)].concat(),
-        ),
-        (
-            jph(FileColor::Unspecified),
-            high_throughput(),
-            JPH_START,
-            ihdr(1, 1, 2, 1),
-        ),
-    ] {
-        let codestream = picture.codestream(&encoding);
-        let mut taken = 0;
-        for list in &lists {
-            let channels: Vec<_> = list.iter().map(|&index| definitions[index].0).collect();
-            let mut cdef = (list.len() as u16).to_be_bytes().to_vec();
-            for &index in list {
-                cdef.extend(&definitions[index].1);
+    let mut taken = 0;
+    for list in &lists {
+        let list: Vec<Coded> = always
+            .iter()
+            .copied()
+            .chain(list.iter().map(|&index| definitions[index]))
+            .collect();
+        if list.is_empty() {
+            continue;
+        }
+        let channels: Vec<_> = list.iter().map(|each| each.0).collect();
+        let mut cdef = (list.len() as u16).to_be_bytes().to_vec();
+        cdef.extend(
+            list.iter()
+                .flat_map(|each| each.1)
+                .flat_map(u16::to_be_bytes),
+        );
+        let header = [&header[..], &boxed(b"cdef", &cdef)].concat();
+        let file = [
+            start,
+            &boxed(b"jp2h", &header),
+            &boxed(b"jp2c", &codestream),
+        ]
+        .concat();
+        let read = inspect(&file, &InspectOptions::default()).is_ok();
+        match wrap_codestream(&codestream, &options.with_channels(&channels)) {
+            Ok(written) => {
+                assert_eq!(written, file, "{channels:?}");
+                assert!(read, "{channels:?}");
+                taken += 1;
             }
-            let header = [&header[..], &boxed(b"cdef", &cdef)].concat();
-            let file = [
-                start,
-                &boxed(b"jp2h", &header),
-                &boxed(b"jp2c", &codestream),
-            ]
-            .concat();
-            let read = inspect(&file, &InspectOptions::default()).is_ok();
-            match wrap_codestream(&codestream, &options.with_channels(&channels)) {
-                Ok(written) => {
-                    assert_eq!(written, file, "{channels:?}");
-                    assert!(read, "{channels:?}");
-                    taken += 1;
-                }
-                Err(error) => {
-                    let repeated = (1..list.len()).any(|at| list[..at].contains(&list[at]));
-                    let colour_of_none = options.color == FileColor::Unspecified
-                        && channels.iter().any(|definition| {
-                            definition.kind == Kind::Unspecified
-                                && definition.association == Association::Color(1)
-                        });
-                    assert!(
-                        !read || repeated || colour_of_none,
-                        "{channels:?}: {error:?}"
-                    );
-                }
+            Err(error) => {
+                let repeated = (1..channels.len()).any(|at| channels[..at].contains(&channels[at]));
+                let absent_colour = channels.iter().any(|definition| {
+                    definition.kind == Kind::Unspecified
+                        && matches!(definition.association, Association::Color(colour) if colour > colours)
+                });
+                assert!(
+                    !read || repeated || absent_colour,
+                    "{channels:?}: {error:?}"
+                );
             }
         }
-        assert!(taken > 0);
     }
+    taken
+}
+
+#[test]
+fn the_reader_takes_the_definitions_that_the_writer_does() {
+    let definitions = coded(
+        &[0, 1],
+        &[
+            (Kind::Color, 0),
+            (Kind::Opacity, 1),
+            (Kind::PremultipliedOpacity, 2),
+            (Kind::ApplicationDefined, 3),
+            (Kind::Unspecified, 65_535),
+        ],
+        &[
+            (Association::Image, 0),
+            (Association::Color(1), 1),
+            (Association::None, 65_535),
+        ],
+    );
+    for options in [
+        jp2(FileColor::Grayscale),
+        jph(FileColor::Grayscale),
+        jph(FileColor::Unspecified),
+    ] {
+        assert!(compare_with_the_reader(options, 2, &[], &definitions) > 0);
+    }
+}
+
+/// Three colours in their order, and every choice of up to three definitions
+/// of the two channels after them, with opacity of the whole image and of each
+/// colour.
+#[test]
+fn the_reader_takes_the_opacity_of_three_colours_that_the_writer_does() {
+    let colours = [1, 2, 3].map(|colour| {
+        (
+            Definition::color(colour - 1, colour),
+            [colour - 1, 0, colour],
+        )
+    });
+    let associations = [
+        (Association::Image, 0),
+        (Association::Color(1), 1),
+        (Association::Color(2), 2),
+        (Association::Color(3), 3),
+        (Association::Color(4), 4),
+        (Association::None, 65_535),
+    ];
+    let mut definitions = coded(
+        &[3, 4],
+        &[(Kind::Opacity, 1), (Kind::PremultipliedOpacity, 2)],
+        &associations,
+    );
+    definitions.extend(coded(
+        &[4],
+        &[(Kind::Unspecified, 65_535)],
+        &associations[4..],
+    ));
+    // Worked by hand from the two rules of a JP2 file. A colour has opacity of
+    // one channel and kind, and opacity of the image is that of each colour.
+    // Two channels may not share a kind and an association, but for the pair
+    // 65535, 65535. Channel 4 may have that pair, which is U below.
+    //
+    // Two definitions, one a channel: U and any of the 2 x 5 for channel 3
+    // make 10. Two opacities make 24 of two colours, 32 where one is of
+    // neither and 2, by kind, where both are: 58.
+    // Three with U: two of channel 3 make 35, which is the 45 pairs of 10 less
+    // 4 of two kinds for one thing and 6 of two kinds for the image and a
+    // colour, and one of each channel makes 58.
+    // Three opacities, two of them of one channel. Those two are of nothing in
+    // both kinds, and then 8 for the other channel; of nothing and the image,
+    // 4 x 1; of nothing and a colour, 12 x 5; of the image and a colour, 6 x 2;
+    // or of two colours, 12 x 4. That is 132, for either channel.
+    let taken = compare_with_the_reader(jp2(FileColor::Srgb), 5, &colours, &definitions);
+    assert_eq!(taken, 10 + 58 + 35 + 58 + 2 * 132);
+    // A JPH file has one definition of opacity, and it is of the whole image:
+    // of either kind for channel 3, and then U.
+    let taken = compare_with_the_reader(jph(FileColor::Srgb), 5, &colours, &definitions);
+    assert_eq!(taken, 2);
+}
+
+/// The writer takes opacity to need an unsigned index as well as an unsigned
+/// column, and the reader only the column.
+#[test]
+fn opacity_from_a_signed_index_is_refused() {
+    let mut picture = Picture::new(2, 1, &[8, 2]);
+    picture.channels[1].signed = true;
+    picture.channels[1].samples = vec![0, 1];
+    let columns = [format(8, false)];
+    let mapping = [
+        Source::Component(0),
+        Source::Palette {
+            component: 1,
+            column: 0,
+        },
+    ];
+    let channels = [Definition::color(0, 1), Definition::opacity(1)];
+    let options = jp2(FileColor::Grayscale)
+        .with_palette(FilePalette::new(&columns, &[9, 200], &mapping))
+        .with_channels(&channels);
+    refuses(&picture, &classic(), &options, ("channels", "unsigned"));
+
+    let mut ihdr = ihdr(2, 1, 2, 0);
+    ihdr[18] = 255;
+    let header = [
+        ihdr,
+        boxed(b"bpcc", &[7, 0x81]),
+        colr(17),
+        boxed(b"pclr", &[0, 2, 1, 7, 9, 200]),
+        boxed(b"cmap", &[0, 0, 0, 0, 0, 1, 1, 0]),
+        boxed(b"cdef", &[0, 2, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0]),
+    ]
+    .concat();
+    let file = [
+        JP2_START,
+        &boxed(b"jp2h", &header),
+        &boxed(b"jp2c", &picture.codestream(&classic())),
+    ]
+    .concat();
+    assert!(inspect(&file, &InspectOptions::default()).is_ok());
 }

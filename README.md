@@ -35,7 +35,7 @@ when deciding whether a particular input and output request is covered.
   [their coding parameters](https://github.com/emuella/emuella-j2k/blob/main/docs/general-encode.md).
 - Put a complete codestream, or the general encoder's, in a JP2 or JPH file
   with greyscale, sRGB, sYCC or ICC colour, and
-  [palettes, opacity and resolution](https://github.com/emuella/emuella-j2k/blob/main/docs/file-writing.md).
+  [palettes, opacity, resolution and metadata](https://github.com/emuella/emuella-j2k/blob/main/docs/file-writing.md).
 - Request component, reduced-resolution or regional output for selected
   profiles. These routes have distinct input, geometry and output limits; see
   the [decoder contracts](https://github.com/emuella/emuella-j2k/blob/main/docs/decoding-profiles.md).

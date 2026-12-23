@@ -8,10 +8,12 @@
 
 mod channels;
 mod icc_admission;
+mod metadata;
 
 pub use channels::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FilePalette,
 };
+pub use metadata::read_file_metadata;
 
 use crate::*;
 use alloc::vec::Vec;
@@ -128,6 +130,8 @@ pub struct FileWriteOptions<'a> {
     pub channels: &'a [FileChannelDefinition],
     /// The grid resolutions of the image, or `None`.
     pub resolution: Option<ResolutionInfo>,
+    /// Boxes of metadata, in the order that the file has them.
+    pub metadata: &'a [FileMetadata<'a>],
 }
 
 impl<'a> FileWriteOptions<'a> {
@@ -141,6 +145,7 @@ impl<'a> FileWriteOptions<'a> {
             palette: None,
             channels: &[],
             resolution: None,
+            metadata: &[],
         }
     }
 
@@ -172,14 +177,21 @@ impl<'a> FileWriteOptions<'a> {
         self.resolution = Some(resolution);
         self
     }
+
+    /// Returns these options with boxes of metadata.
+    #[must_use]
+    pub const fn with_metadata(mut self, metadata: &'a [FileMetadata<'a>]) -> Self {
+        self.metadata = metadata;
+        self
+    }
 }
 
 /// Wrap a complete codestream in a JP2 or JPH file, or refuse it.
 ///
-/// The file holds the signature, file type, JP2 header and contiguous
-/// codestream boxes in that order, and the codestream's bytes unchanged. The
-/// image header comes from the codestream's SIZ marker segment. No sample is
-/// decoded or converted.
+/// The file holds the signature, file type and JP2 header boxes, those of
+/// [`FileWriteOptions::metadata`] and the contiguous codestream box in that
+/// order, and the codestream's bytes unchanged. The image header comes from the
+/// codestream's SIZ marker segment. No sample is decoded or converted.
 ///
 /// ```
 /// use emuella_j2k_core::{
@@ -200,8 +212,10 @@ impl<'a> FileWriteOptions<'a> {
 /// # Errors
 /// The error of parsing the marker segments of a codestream that is malformed
 /// or incomplete, or whose packets contradict its ISO/IEC 15444-15 signalling,
-/// which builds without `std` do not check, and [`J2kError::InvalidInput`]
-/// when bytes follow it. Packet and code-block data is not decoded.
+/// and [`J2kError::InvalidInput`] when bytes follow it. Packet and code-block
+/// data is not decoded. The check of that signalling stops at a budget that
+/// grows with the codestream's length, so a contradiction in a later tile may
+/// go unreported, and builds without `std` do not make it.
 /// [`J2kError::InvalidParameter`] when the codestream or another option
 /// contradicts an option, which `parameter` names:
 ///
@@ -212,8 +226,10 @@ impl<'a> FileWriteOptions<'a> {
 ///   not admit;
 /// - a `palette` that is not whole, or whose mapping names what is not there;
 /// - `channels` that leave out a channel or a colour, that give two channels
-///   one meaning, or that the format does not admit; and
-/// - a `resolution` that gives none, or has a zero in a fraction.
+///   one meaning, or that the format does not admit;
+/// - a `resolution` that gives none, or has a zero in a fraction; and
+/// - `metadata` of more than 65536 boxes or 256 MiB, or with a UUID Info box
+///   that cannot hold its UUIDs or URL.
 ///
 /// [`J2kError::Unsupported`] for a codestream that uses ISO/IEC 15444-2.
 pub fn wrap_codestream(codestream: &[u8], options: &FileWriteOptions<'_>) -> Result<Vec<u8>> {
@@ -435,9 +451,18 @@ impl Description {
     /// `options`, or what they contradict.
     fn boxes_before_codestream(&self, options: &FileWriteOptions<'_>) -> Result<Vec<u8>> {
         self.check(options)?;
+        let metadata_bytes =
+            container::file_metadata_size(options.metadata).map_err(|message| {
+                J2kError::InvalidParameter {
+                    parameter: "metadata",
+                    message,
+                }
+            })?;
         let mut output = Vec::new();
         self.write_boxes(&mut output, options)
             .map_err(map_container_error)?;
+        reserve(&mut output, metadata_bytes)?;
+        container::write_file_metadata(&mut output, options.metadata);
         Ok(output)
     }
 
@@ -532,7 +557,11 @@ impl Description {
                 },
                 compression_type: 7,
                 unknown_color_space: options.color == FileColor::Unspecified,
-                intellectual_property: false,
+                // I.5.3.1 (PDF page 169): whether the file has such a box.
+                intellectual_property: options
+                    .metadata
+                    .iter()
+                    .any(|each| matches!(each, FileMetadata::IntellectualProperty(_))),
             },
         )?;
         if !uniform {
