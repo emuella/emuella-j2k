@@ -5,17 +5,16 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::parse_part2_signalling;
-use super::point_transform::tests::{
-    NEGATIVE, decode, decode_request, open, refused, rejected, row,
-};
+use super::point_transform::tests::{NEGATIVE, decode, decode_request, refused, rejected, row};
 use super::quantiser::{Quantiser, Quantisers};
 use super::sample_tests::{indexed, indices};
+use crate::general_part1::decoded_code_blocks;
 use crate::general_part1_fixture::{
     SyntheticComponent, SyntheticQuantisation, SyntheticRoi, SyntheticSpec, SyntheticTileOverride,
     encode, synthetic_component,
 };
 use crate::part2_fixture::*;
-use crate::{GeneralPart1Request, ReferenceGridRect};
+use crate::{GeneralPart1Request, ReferenceGridRect, UnsupportedConstruct};
 
 /// The derived and the expounded style.
 const DERIVED: u8 = 9;
@@ -111,12 +110,25 @@ fn indices_reconstruct_to_values_worked_by_hand() {
 /// indices.
 #[test]
 fn every_code_block_starts_from_the_first_state() {
-    for (style, shift) in [(0, 0), (0x40, 0), (0x08, 0), (0, 11), (0x40, 11)] {
+    for (style, shift) in [
+        (0, 0),
+        (0x40, 0),
+        (0xc0, 0),
+        (0x08, 0),
+        (0, 11),
+        (0x40, 11),
+        (0xc0, 11),
+    ] {
         let mut spec = SyntheticSpec::new(43, 31);
         spec.image_origin = (5, 3);
         spec.tile_size = Some((32, 32));
         spec.code_block_exponents = (4, 3);
         spec.code_block_style = style;
+        if style == 0xc0 {
+            // Every other code-block is classic.
+            spec.part15_population = 0xc000;
+            spec.mixed_classic_blocks = true;
+        }
         if shift > 0 {
             spec.rois.push(SyntheticRoi {
                 tile: None,
@@ -128,8 +140,13 @@ fn every_code_block_starts_from_the_first_state() {
         let input = trellis(&spec, &indices, 0);
         let samples = expected(&spec, &indices, (4, 3));
         for threads in [1, 3] {
+            decoded_code_blocks();
             let decoded = decode_request(&input, GeneralPart1Request::default(), threads);
             assert_eq!(decoded.unwrap(), [&samples[..]], "{style} {shift}");
+            if threads == 1 {
+                let (ht, classic) = decoded_code_blocks();
+                assert_eq!((ht > 0, classic > 0), (style >= 0x40, style != 0x40));
+            }
         }
         // A region that cuts code-blocks returns the samples of the image.
         let request = GeneralPart1Request {
@@ -378,7 +395,12 @@ fn misplaced_styles_are_rejected() {
         &[0x49, 0x48, 0][..],
         &[0x4a, 0x48, 0, 0x48, 0, 0x48, 0, 0x48, 0],
     ] {
-        assert!(open(&with_quantisation(&reversible, payload)).is_err());
+        let (construct, message) = refused(&with_quantisation(&reversible, payload));
+        assert_eq!(construct, UnsupportedConstruct::PacketDecode);
+        assert_eq!(
+            message,
+            "reversible 5/3 packet planning requires no-quantization QCD/QCC"
+        );
     }
     let spec = SyntheticSpec::new(8, 8);
     let input = trellis(&spec, &indices(64), 0);

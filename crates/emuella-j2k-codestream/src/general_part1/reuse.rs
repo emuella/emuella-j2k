@@ -72,12 +72,19 @@ impl TilePlan {
                     .saturating_add(sets)
             },
         );
-        let topologies = self
-            .topologies
-            .iter()
-            .fold(capacity_bytes(&self.topologies), |bytes, topology| {
-                bytes.saturating_add(capacity_bytes(&topology.resolutions))
-            });
+        let topologies =
+            self.topologies
+                .iter()
+                .fold(capacity_bytes(&self.topologies), |bytes, topology| {
+                    bytes
+                        .saturating_add(capacity_bytes(&topology.resolutions))
+                        .saturating_add(topology.decomposition.as_ref().map_or(
+                            0,
+                            |decomposition| {
+                                u64::try_from(decomposition.retained_bytes()).unwrap_or(u64::MAX)
+                            },
+                        ))
+                });
         u64::try_from(size_of::<Self>())
             .unwrap_or(u64::MAX)
             .saturating_add(capacity_bytes(&key.decode_set))
