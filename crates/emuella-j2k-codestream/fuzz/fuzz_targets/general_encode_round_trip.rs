@@ -4,8 +4,9 @@ use emuella_j2k_codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError,
     GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeStep,
-    GeneralEncodeTileParts, GeneralEncodeVolume, encode_with_control, requirements,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeQuantization,
+    GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
+    encode_with_control, requirements,
 };
 use emuella_j2k_codestream::{ProgressionOrder, decode_general_part1};
 use libfuzzer_sys::fuzz_target;
@@ -86,6 +87,8 @@ struct Described {
     step: Option<GeneralEncodeStep>,
     coding: Option<GeneralEncodeCoding>,
     big_endian: bool,
+    /// Where a rectangle starts and its size, before they are fitted.
+    region: Option<[u32; 4]>,
     samples: Vec<u8>,
 }
 
@@ -194,6 +197,9 @@ fuzz_target!(|data: &[u8]| {
                 .flatten(),
             coding: choices.flag().then(|| choices.coding()),
             big_endian: choices.flag(),
+            region: choices
+                .flag()
+                .then(|| [(); 4].map(|()| u32::from(choices.byte()))),
             samples: Vec::new(),
         })
         .collect();
@@ -261,6 +267,25 @@ fuzz_target!(|data: &[u8]| {
                     component.with_quantization(GeneralEncodeQuantization::ScalarDerived(step));
             }
             component.coding = from.coding.as_ref();
+            // A rectangle in the component, or a mask of its rows.
+            if let Some([x, y, width, height]) = from.region {
+                let columns = *stride as u32 / u32::from(from.bits.div_ceil(8));
+                let rows = from.samples.len().checked_div(*stride).unwrap_or(0) as u32;
+                component = component.with_region(if width % 4 == 0 {
+                    GeneralEncodeRegion::Mask {
+                        samples: &from.samples,
+                        stride_bytes: *stride,
+                    }
+                } else {
+                    let (x, y) = (x % columns.max(1), y % rows.max(1));
+                    GeneralEncodeRegion::Rectangle {
+                        x,
+                        y,
+                        width: 1 + width % (columns - x).max(1),
+                        height: 1 + height % (rows - y).max(1),
+                    }
+                });
+            }
             component
         })
         .collect();

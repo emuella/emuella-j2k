@@ -391,6 +391,72 @@ fn distortion_follows_the_reconstruction_points() {
     assert_eq!(coefficient_squared_error(5, 40, true), 100);
 }
 
+/// The error of a coefficient of the region, scaled up by three bit-planes, is
+/// that of its own size at three bit-planes less, and that of any other is as
+/// ever.
+#[test]
+fn a_regions_errors_are_those_before_its_scaling() {
+    for reversible in [true, false] {
+        for plane in 0..8 {
+            for index in 1..8 {
+                let scaled =
+                    coefficient_squared_error_with_region(index << 3, plane, reversible, 3);
+                let own = coefficient_squared_error(index, plane.saturating_sub(3), reversible);
+                assert_eq!(scaled, own, "{index} {plane} {reversible}");
+                let other = coefficient_squared_error_with_region(index, plane, reversible, 3);
+                let own = coefficient_squared_error(index, plane, reversible);
+                assert_eq!(other, own, "{index} {plane} {reversible}");
+            }
+        }
+    }
+
+    // Every pass of a block of both kinds leaves the sum of what one of each
+    // kind leaves, once both have the same passes.
+    let spec = |bitplanes| CodeBlockEncodeSpec {
+        dimensions: CodeBlockDimensions::new(5, 5).unwrap(),
+        subband: Subband::LowHigh,
+        available_bitplanes: bitplanes,
+        code_block_style: 0,
+    };
+    let errors = |coefficients: &[i32], shift, reversible| {
+        let mut errors = Vec::new();
+        code_block_pass_squared_errors_with_region(
+            coefficients,
+            5,
+            spec(9),
+            reversible,
+            shift,
+            &mut errors,
+            &mut CodeBlockDistortionScratch::new(),
+        )
+        .unwrap();
+        errors
+    };
+    // Coefficients below 16, of which every third is of the region.
+    let plain: Vec<i32> = (0..25).map(|at| (at * 7 % 31) - 15).collect();
+    let is_region = |at: &usize| at.is_multiple_of(3);
+    let region: Vec<i32> = (0..25)
+        .map(|at| if is_region(&at) { plain[at] } else { 0 })
+        .collect();
+    let mixed: Vec<i32> = (0..25)
+        .map(|at| plain[at] << if is_region(&at) { 4 } else { 0 })
+        .collect();
+    let background: u128 = (0..25)
+        .filter(|at| !is_region(at))
+        .map(|at| coefficient_squared_error(plain[at].unsigned_abs(), 31, true))
+        .sum();
+    let alone = errors(&region, 0, true);
+    let both = errors(&mixed, 4, true);
+    // Four bit-planes of the region and then four of the background.
+    assert_eq!((alone.len(), both.len()), (1 + 10, 1 + 22));
+    for (passes, error) in alone.iter().enumerate() {
+        assert_eq!(both[passes], error + background, "{passes}");
+    }
+    assert_eq!(both.last(), Some(&0));
+    // Without the shift the same numbers are far larger errors.
+    assert!(errors(&mixed, 0, true)[0] > both[0]);
+}
+
 #[test]
 fn an_empty_block_has_no_passes_and_no_error() {
     let spec = CodeBlockEncodeSpec {
