@@ -7,6 +7,7 @@ use std::path::PathBuf;
 include!("../tests/native/general_fixtures.rs");
 include!("../tests/native/container_fixtures.rs");
 include!("../tests/native/encode_fixtures.rs");
+include!("../tests/native/file_fixtures.rs");
 
 fn main() {
     let destination = PathBuf::from(std::env::args_os().nth(1).expect("fixture directory"));
@@ -93,4 +94,12 @@ fn main() {
         )
         .unwrap();
     }
+
+    let described = described_file();
+    let rendered = emuella_j2k::decode(&described, &described_options()).unwrap();
+    let emuella_j2k::ImageData::Planes(planes) = rendered.data else {
+        panic!("described: facade output is not planar");
+    };
+    std::fs::write(destination.join("described.jph"), &described).unwrap();
+    std::fs::write(destination.join("described.planes"), planes.concat()).unwrap();
 }

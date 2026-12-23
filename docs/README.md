@@ -6,6 +6,8 @@ requests remain bounded while the project prepares its first release.
 
 ## Choose an operation
 
+- [Command line](command-line.md) describes the program that prints what a file
+  holds, as text or JSON, and decodes it to PNM, PGX or PNG files.
 - [Rust application API](rust-api.md) maps entry points, options, outputs,
   features and specialised layers, and gives local Rustdoc instructions.
 - [Getting started with the Rust facade](getting-started.md) demonstrates
@@ -66,8 +68,9 @@ requests remain bounded while the project prepares its first release.
   [lossy HTJ2K](ht-lossy-public-api.md) contain encoder limits and evidence.
 - [C ABI safety contract](c-abi-safety-contract.md) covers the experimental
   native interface, for decoding and encoding.
-- [Python binding](python-binding.md) covers the experimental in-memory
-  inspection, decode to numpy arrays and encode from arrays, and its typed
+- [Python binding](python-binding.md) covers the experimental
+  inspection, decode to numpy arrays from memory or as needed from a path or
+  file object, metadata reading and encode from arrays, and its typed
   exceptions.
 
 ## Integrate or contribute

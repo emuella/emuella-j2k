@@ -76,7 +76,9 @@ through a separate general decoder handle over the facade's `SourceDecoder`,
 whole-image and partial decode of the Part 1 and HTJ2K codestreams that the
 general Part 1 path admits. A container decoder handle reads a JP2 or JPH file
 into memory within a size ceiling and calls the facade's in-memory inspection,
-component-mode and rendered decode operations on it. For
+component-mode and rendered decode operations on it, or keeps the source and
+reads the file on demand through the facade's `SourceFileDecoder`. Another handle
+holds a file's metadata boxes, and one more asks a decode or an encode to stop. For
 [encoding](c-abi-safety-contract.md#encoding) it borrows the caller's planes and
 descriptions for the length of a call, gives them to the general encoder or the
 file writer, and keeps the bytes for the caller to copy or have written. The
@@ -100,9 +102,10 @@ boundary, and qualification record are documented in
 
 The CLI and Python crates are adapters; they must not become alternate codec
 implementations. The [Python binding](python-binding.md) calls the facade's
-in-memory inspection, component-mode and rendered decode, general encode and
-file writing operations and owns only request translation, array conversion and
-typed exceptions. The
+inspection, component-mode and rendered decode, positioned-source decode,
+metadata reading, general encode and file writing operations and owns only
+request translation, reads from Python file objects, array conversion and typed
+exceptions. The
 test-support crate creates deterministic inputs through project-owned
 algorithms. External reference codecs and corpora are never runtime
 dependencies.

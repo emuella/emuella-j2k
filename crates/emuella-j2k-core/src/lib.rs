@@ -26,6 +26,7 @@ use core::sync::atomic::AtomicBool;
 
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_container as container;
+mod coding_info;
 mod file_writer;
 mod general_encode;
 mod general_presentation;
@@ -40,7 +41,11 @@ mod part1_component_zero;
 mod part2_decode;
 mod part2_inspection;
 mod restricted_icc;
+mod source_file;
 
+pub use coding_info::{
+    CodingInfo, ComponentCodingInfo, FileColorInfo, inspect_coding, inspect_file_color,
+};
 pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_container::jpx::write::{
     JpxCodestreamGroup, JpxCodestreamItem, JpxCodestreamSource, JpxContents, JpxVendorFeature,
@@ -88,6 +93,9 @@ pub use mj2::{
     Mj2OriginalFormat, Mj2PcmDescription, Mj2Picture, Mj2PixelAspectRatio, Mj2Presented, Mj2Sample,
     Mj2Samples, Mj2Subsampling, Mj2Track, Mj2TrackOptions, Mj2VideoDescription, Mj2VideoOptions,
     Mj2WriteOptions, Mj2Writer,
+};
+pub use source_file::{
+    SourceFileDecoder, SourceFileLimits, SourceFileMetadata, read_source_file_metadata,
 };
 
 #[cfg(test)]
@@ -5092,10 +5100,12 @@ mod jp2_header_validation_tests {
         let limits = DecodeLimits::default();
         let narrow_plan = prepare_bounded_jp2_sycc_partial(&jp2, &narrow_options).unwrap();
         let (_, narrow_work) =
-            execute_bounded_sycc_partial(&narrow_plan, ComponentLayout::Planar, &limits).unwrap();
+            execute_bounded_sycc_partial(&narrow_plan, ComponentLayout::Planar, &limits, None)
+                .unwrap();
         let full_plan = prepare_bounded_jp2_sycc_partial(&jp2, &full_options).unwrap();
         let (_, full_work) =
-            execute_bounded_sycc_partial(&full_plan, ComponentLayout::Planar, &limits).unwrap();
+            execute_bounded_sycc_partial(&full_plan, ComponentLayout::Planar, &limits, None)
+                .unwrap();
         assert!(narrow_work.code_blocks_decoded < full_work.code_blocks_decoded);
         assert!(narrow_work.synthesis_output_samples < full_work.synthesis_output_samples);
     }
@@ -8579,21 +8589,35 @@ pub use native_diagnostics::{
 /// unsupported input/request combinations or reconstruction failures. A prior
 /// inspection or successful [`decode_shape`] does not prove sample decode.
 pub fn decode(input: &[u8], options: &DecodeOptions) -> Result<Image> {
-    decode_routed(input, options).map(|(image, _)| image)
+    decode_routed(input, options, None).map(|(image, _)| image)
+}
+
+/// [`decode`] that stops with [`J2kError::Cancelled`] once `stop` is found
+/// set. The flag is checked before each tile and each code-block, and once
+/// more before a rendered request converts its colours.
+///
+/// # Errors
+/// [`J2kError::Cancelled`], and otherwise the errors of [`decode`].
+pub fn decode_with_stop(input: &[u8], options: &DecodeOptions, stop: &AtomicBool) -> Result<Image> {
+    decode_routed(input, options, Some(stop)).map(|(image, _)| image)
 }
 
 /// Full decode that also names the route that produced the image: the
 /// domain adapter where a kept admission predicate sends the request there,
 /// and otherwise the general Part 1 path. Admission and output are those of
 /// [`decode`]; the name is only reported.
-fn decode_routed(input: &[u8], options: &DecodeOptions) -> Result<(Image, DecodeRoute)> {
+fn decode_routed(
+    input: &[u8],
+    options: &DecodeOptions,
+    stop: Option<&AtomicBool>,
+) -> Result<(Image, DecodeRoute)> {
     if let Some(part2) = part2_decode::open(input)? {
         return part2
-            .decode(input, options)
+            .decode(input, options, stop)
             .map(|image| (image, DecodeRoute::GeneralPart1));
     }
     let (metadata, general, layer_limit) = inspect_full_decode(input, options)?;
-    decode_inspected_routed(input, &metadata, options, general, layer_limit)
+    decode_inspected_routed(input, &metadata, options, general, layer_limit, stop)
 }
 
 /// [`decode_routed`] for an input that [`inspect_with_general_part1`]
@@ -8610,7 +8634,7 @@ fn decode_routed_after_inspection(
     validate_full_decode_options(input, options)?;
     let (general, layer_limit) =
         validate_inspected_full_decode(input, metadata, options, general, true)?;
-    decode_inspected_routed(input, metadata, options, general, layer_limit)
+    decode_inspected_routed(input, metadata, options, general, layer_limit, None)
 }
 
 /// The routes of [`decode_routed`] for an inspected request.
@@ -8620,9 +8644,10 @@ fn decode_inspected_routed(
     options: &DecodeOptions,
     mut general: GeneralPart1Inspection,
     layer_limit: bool,
+    stop: Option<&AtomicBool>,
 ) -> Result<(Image, DecodeRoute)> {
     if layer_limit {
-        return decode_general_part1(input, metadata, options, &mut general)?
+        return decode_general_part1(input, metadata, options, &mut general, stop)?
             .map(|image| (image, DecodeRoute::GeneralPart1))
             .ok_or_else(|| J2kError::InternalInvariant {
                 message: "the general Part 1 path refused an admitted quality-layer request".into(),
@@ -8631,14 +8656,14 @@ fn decode_inspected_routed(
     // Whether classification kept a raw HTJ2K codestream on the native
     // routes, before those routes run.
     let native_htj2k = htj2k_kept_on_native_routes(metadata, &general);
-    match decode_established_routes(input, metadata, options, &mut general) {
+    match decode_established_routes(input, metadata, options, &mut general, stop) {
         // Only rendered requests that the kept admissions refuse as
         // unsupported reach the general presentation, so a request that one
         // of them serves keeps its route and output.
         Err(refusal) if general_presentation_fallback(&refusal, options) => {
             match general_presentation::for_request(input, metadata, options, general)? {
                 Some(plan) => plan
-                    .decode(options)
+                    .decode(options, stop)
                     .map(|image| (image, DecodeRoute::GeneralPart1)),
                 None => Err(refusal),
             }
@@ -8646,9 +8671,11 @@ fn decode_inspected_routed(
         // A component request that a native HTJ2K route refused.
         Err(refusal) if native_htj2k => {
             match htj2k_component_request_fallback(input, metadata, options, &general, &refusal)? {
-                Some(mut general) => decode_general_part1(input, metadata, options, &mut general)?
-                    .map(|image| (image, DecodeRoute::GeneralPart1))
-                    .ok_or(refusal),
+                Some(mut general) => {
+                    decode_general_part1(input, metadata, options, &mut general, stop)?
+                        .map(|image| (image, DecodeRoute::GeneralPart1))
+                        .ok_or(refusal)
+                }
                 None => Err(refusal),
             }
         }
@@ -8795,10 +8822,11 @@ fn decode_established_routes(
     metadata: &Metadata,
     options: &DecodeOptions,
     general: &mut GeneralPart1Inspection,
+    stop: Option<&AtomicBool>,
 ) -> Result<(Image, DecodeRoute)> {
-    match decode_profile_routes(input, metadata, options, general)? {
+    match decode_profile_routes(input, metadata, options, general, stop)? {
         Some(routed) => Ok(routed),
-        None => decode_general_route(input, metadata, options, general),
+        None => decode_general_route(input, metadata, options, general, stop),
     }
 }
 
@@ -8812,16 +8840,19 @@ fn decode_profile_routes(
     metadata: &Metadata,
     options: &DecodeOptions,
     general: &GeneralPart1Inspection,
+    stop: Option<&AtomicBool>,
 ) -> Result<Option<(Image, DecodeRoute)>> {
     jp2_presentation::hand_off_to_general_presentation(input, metadata, options)?;
     reject_unsupported_rendered_projection(input, metadata, options)?;
     reject_unsupported_part1_rendered_sampling(input, metadata, options)?;
     #[cfg(feature = "std")]
-    if let Some(routed) = decode_algorithmic_htj2k(input, metadata, options, general)? {
+    if let Some(routed) = decode_algorithmic_htj2k(input, metadata, options, general, stop)? {
         return Ok(Some(routed));
     }
-    Ok(part1_component_zero::decode(input, metadata, options)?
-        .map(|image| (image, DecodeRoute::GeneralPart1DomainAdapter)))
+    Ok(
+        part1_component_zero::decode(input, metadata, options, stop)?
+            .map(|image| (image, DecodeRoute::GeneralPart1DomainAdapter)),
+    )
 }
 
 /// The general Part 1 component path of a full decode, or the refusal that
@@ -8831,8 +8862,9 @@ fn decode_general_route(
     metadata: &Metadata,
     options: &DecodeOptions,
     general: &mut GeneralPart1Inspection,
+    stop: Option<&AtomicBool>,
 ) -> Result<(Image, DecodeRoute)> {
-    if let Some(image) = decode_general_part1(input, metadata, options, general)? {
+    if let Some(image) = decode_general_part1(input, metadata, options, general, stop)? {
         return Ok((image, DecodeRoute::GeneralPart1));
     }
     general_route_refusal(metadata, options)
@@ -8857,11 +8889,12 @@ fn decode_general_part1(
     metadata: &Metadata,
     options: &DecodeOptions,
     general: &mut GeneralPart1Inspection,
+    stop: Option<&AtomicBool>,
 ) -> Result<Option<Image>> {
     let Some(full) = GeneralPart1Full::resolve(input, metadata, options, general)? else {
         return Ok(None);
     };
-    full.decode(options).map(Some)
+    full.decode(options, stop).map(Some)
 }
 
 /// [`decode_general_part1`] into a caller-owned `target` that the caller has
@@ -8984,7 +9017,7 @@ impl<'a> GeneralPart1Full<'a> {
         {
             return Ok(true);
         }
-        let decoded = self.decode(options)?;
+        let decoded = self.decode(options, None)?;
         if matches!(target, ImageViewMut::Planar { .. }) {
             copy_native_component_image_into_target(&decoded, target)?;
         } else {
@@ -8994,13 +9027,13 @@ impl<'a> GeneralPart1Full<'a> {
     }
 
     /// The owned image of the request.
-    fn decode(&self, options: &DecodeOptions) -> Result<Image> {
+    fn decode(&self, options: &DecodeOptions, stop: Option<&AtomicBool>) -> Result<Image> {
         let decoded = codestream::decode_general_part1_controlled(
             self.codestream_bytes,
             &self.parsed,
             &self.admission,
             self.request(options),
-            general_part1_control(&options.limits, None),
+            general_part1_control(&options.limits, stop),
         )
         .map_err(map_codestream_error)?
         .ok_or(J2kError::Cancelled)?;
@@ -9447,7 +9480,7 @@ pub fn decode_htj2k_with_workspace(
     if let Some(part2) = part2_decode::open(input)? {
         return part2
             .is_htj2k()
-            .then(|| part2.decode(input, options))
+            .then(|| part2.decode(input, options, None))
             .transpose();
     }
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
@@ -9517,7 +9550,7 @@ fn decode_native_htj2k_with_workspace(
 ) -> Result<WorkspaceHtj2kRoute> {
     let native_component_grid =
         validate_htj2k_native_component_grid_request(input, metadata, options)?;
-    if let Some(image) = ht_high_component::decode(input, options)? {
+    if let Some(image) = ht_high_component::decode(input, options, None)? {
         return Ok(WorkspaceHtj2kRoute::Served(image));
     }
     if native_component_grid.is_none()
@@ -9531,7 +9564,7 @@ fn decode_native_htj2k_with_workspace(
     validate_max_quality_layers(options.mode, options.max_quality_layers)?;
     validate_max_quality_layer_profile(input, metadata, options)?;
     reject_unsupported_htj2k_entry_rendered_projection(input, metadata, options)?;
-    if let Some((image, _)) = decode_algorithmic_htj2k(input, metadata, options, general)? {
+    if let Some((image, _)) = decode_algorithmic_htj2k(input, metadata, options, general, None)? {
         return Ok(WorkspaceHtj2kRoute::Served(image));
     }
     // The retired lossless and irreversible HT routes' admission predicates
@@ -10030,9 +10063,34 @@ fn prepare_bounded_jp2_sycc_partial<'a>(
             )
         })?;
     let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    if !is_bounded_jp2_sycc_420_profile(&container, codestream_bytes, &parsed)
-        || !bounded_sycc_partial_metadata_is_direct(&container)
-        || !codestream_bytes.ends_with(&codestream::Marker::Eoc.code().to_be_bytes())
+    require_bounded_sycc_partial_profile(
+        &container,
+        codestream_bytes,
+        &parsed,
+        codestream_bytes.ends_with(&codestream::Marker::Eoc.code().to_be_bytes()),
+    )?;
+    let admission = codestream::plan_general_part1_codestream(codestream_bytes, &parsed)
+        .map_err(map_codestream_error)?;
+    Ok(BoundedSyccPartialPlan {
+        requested_region: region,
+        codestream: codestream_bytes,
+        parsed,
+        admission,
+    })
+}
+
+/// Refuse a file outside the profile that [`decode_rendered_partial`]
+/// serves. `codestream_bytes` holds what the marker offsets of `parsed`
+/// index, and `ends_at_eoc` says whether the codestream box ends with EOC.
+fn require_bounded_sycc_partial_profile(
+    container: &container::Container,
+    codestream_bytes: &[u8],
+    parsed: &codestream::Codestream,
+    ends_at_eoc: bool,
+) -> Result<()> {
+    if !is_bounded_jp2_sycc_420_profile(container, codestream_bytes, parsed)
+        || !bounded_sycc_partial_metadata_is_direct(container)
+        || !ends_at_eoc
     {
         return Err(unsupported(
             UnsupportedFeature::ColorModel,
@@ -10051,14 +10109,7 @@ fn prepare_bounded_jp2_sycc_partial<'a>(
             "rendered partial decode requires reversible 5/3 coding",
         ));
     }
-    let admission = codestream::plan_general_part1_codestream(codestream_bytes, &parsed)
-        .map_err(map_codestream_error)?;
-    Ok(BoundedSyccPartialPlan {
-        requested_region: region,
-        codestream: codestream_bytes,
-        parsed,
-        admission,
-    })
+    Ok(())
 }
 
 /// Serve R4's window from the general Part 1 path and the general
@@ -10068,18 +10119,43 @@ fn execute_bounded_sycc_partial(
     plan: &BoundedSyccPartialPlan<'_>,
     layout: ComponentLayout,
     limits: &DecodeLimits,
+    stop: Option<&AtomicBool>,
 ) -> Result<(Image, codestream::GeneralPart1Work)> {
-    let (planes, work) = general_presentation::render_sycc_window(
-        plan.codestream,
+    render_bounded_sycc_window(
         &plan.parsed,
-        &plan.admission,
         plan.requested_region,
-        general_part1_control(limits, None),
-    )?
-    .ok_or(J2kError::Cancelled)?;
+        layout,
+        limits,
+        |request| {
+            codestream::decode_general_part1_controlled_with_work(
+                plan.codestream,
+                &plan.parsed,
+                &plan.admission,
+                request,
+                general_part1_control(limits, stop),
+            )
+        },
+    )
+}
+
+/// The rendered image of the bounded sYCC window `region`, whose components
+/// `decode` reconstructs.
+fn render_bounded_sycc_window(
+    parsed: &codestream::Codestream,
+    region: Region,
+    layout: ComponentLayout,
+    limits: &DecodeLimits,
+    decode: impl FnOnce(
+        codestream::GeneralPart1Request<'_>,
+    ) -> codestream::Result<
+        Option<(codestream::DecodedImage, codestream::GeneralPart1Work)>,
+    >,
+) -> Result<(Image, codestream::GeneralPart1Work)> {
+    let (planes, work) = general_presentation::render_sycc_window(parsed, region, decode)?
+        .ok_or(J2kError::Cancelled)?;
     let decoded = codestream::DecodedImage {
-        width: plan.requested_region.width,
-        height: plan.requested_region.height,
+        width: region.width,
+        height: region.height,
         bits_per_sample: 8,
         signed: false,
         components: planes
@@ -10095,7 +10171,7 @@ fn execute_bounded_sycc_partial(
     let image = decoded_image_on_threads(
         decoded,
         &options,
-        Some(bounded_sycc_output_components(plan.requested_region)),
+        Some(bounded_sycc_output_components(region)),
         limits.decode_threads(),
     )?;
     Ok((image, work))
@@ -10116,10 +10192,33 @@ fn refuse_rendered_codestream_domain(options: &PartialDecodeOptions) -> Result<(
 /// Decode a non-empty full-resolution image-relative rectangle from the
 /// bounded direct JP2 sYCC 4:2:0 profile into owned rendered RGB buffers.
 pub fn decode_rendered_partial(input: &[u8], options: &PartialDecodeOptions) -> Result<Image> {
+    decode_rendered_partial_controlled(input, options, None)
+}
+
+/// [`decode_rendered_partial`] that stops with [`J2kError::Cancelled`] once
+/// `stop` is found set. The flag is checked before each tile and each
+/// code-block.
+///
+/// # Errors
+/// [`J2kError::Cancelled`], and otherwise the errors of
+/// [`decode_rendered_partial`].
+pub fn decode_rendered_partial_with_stop(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+    stop: &AtomicBool,
+) -> Result<Image> {
+    decode_rendered_partial_controlled(input, options, Some(stop))
+}
+
+fn decode_rendered_partial_controlled(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+    stop: Option<&AtomicBool>,
+) -> Result<Image> {
     refuse_rendered_codestream_domain(options)?;
     enforce_partial_decode_limits(input, options, DecodeMode::Rendered)?;
     let plan = prepare_bounded_jp2_sycc_partial(input, options)?;
-    execute_bounded_sycc_partial(&plan, options.target_layout, &options.limits)
+    execute_bounded_sycc_partial(&plan, options.target_layout, &options.limits, stop)
         .map(|(image, _)| image)
 }
 
@@ -11205,7 +11304,7 @@ fn decode_into_with_storage(
                 &plan.shape(owned_options.target_layout).image_info()?,
                 target,
             )?;
-            let decoded = plan.decode(&owned_options)?;
+            let decoded = plan.decode(&owned_options, None)?;
             return copy_image_into_target(&decoded, target);
         }
         Err(refusal) => match htj2k_component_request_fallback(
@@ -11281,7 +11380,7 @@ fn decode_into_with_storage(
         }
     }
     let native_htj2k = htj2k_kept_on_native_routes(&metadata, &general);
-    let routed = match decode_profile_routes(input, &metadata, &owned_options, &general) {
+    let routed = match decode_profile_routes(input, &metadata, &owned_options, &general, None) {
         Ok(Some(routed)) => Ok(routed),
         // The general Part 1 path writes straight into the target where the
         // request reaches it: a planar target that it was predicted to
@@ -11305,7 +11404,7 @@ fn decode_into_with_storage(
                 general_route_refusal(&metadata, &owned_options)
             };
         }
-        Ok(None) => decode_general_route(input, &metadata, &owned_options, &mut general),
+        Ok(None) => decode_general_route(input, &metadata, &owned_options, &mut general, None),
         Err(refusal) => Err(refusal),
     };
     let (decoded, route) = match routed {
@@ -11442,6 +11541,19 @@ fn direct_component_request_takes_general_path(
 /// [`decode_rendered_partial`].
 pub fn decode_partial(input: &[u8], options: &PartialDecodeOptions) -> Result<Image> {
     decode_partial_routed(input, options).map(|(image, _)| image)
+}
+
+/// [`decode_partial`] that stops with [`J2kError::Cancelled`] once `stop` is
+/// found set. The flag is checked before each tile and each code-block.
+///
+/// # Errors
+/// [`J2kError::Cancelled`], and otherwise the errors of [`decode_partial`].
+pub fn decode_partial_with_stop(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+    stop: &AtomicBool,
+) -> Result<Image> {
+    decode_partial_routed_with_stop(input, options, Some(stop)).map(|(image, _)| image)
 }
 
 /// Whether the general Part 1 path serves a partial request, checking that
@@ -11738,9 +11850,18 @@ fn decode_partial_routed(
     input: &[u8],
     options: &PartialDecodeOptions,
 ) -> Result<(Image, DecodeRoute)> {
+    decode_partial_routed_with_stop(input, options, None)
+}
+
+/// [`decode_partial_routed`], stopped by `stop` when given.
+fn decode_partial_routed_with_stop(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+    stop: Option<&AtomicBool>,
+) -> Result<(Image, DecodeRoute)> {
     if let Some(part2) = part2_decode::open(input)? {
         return part2
-            .decode_partial(options)
+            .decode_partial(options, stop)
             .map(|image| (image, DecodeRoute::GeneralPart1));
     }
     if input.is_empty() {
@@ -11759,12 +11880,15 @@ fn decode_partial_routed(
     enforce_partial_decode_limits(input, options, DecodeMode::Components)?;
 
     #[cfg(feature = "std")]
-    let ht_refusal =
-        match ht_partial_route(input, options, decode_partial_ht_routes(input, options))? {
-            HtPartialRoute::Served(routed) => return Ok(routed),
-            HtPartialRoute::Declined => None,
-            HtPartialRoute::Refused(refusal) => Some(refusal),
-        };
+    let ht_refusal = match ht_partial_route(
+        input,
+        options,
+        decode_partial_ht_routes(input, options, stop),
+    )? {
+        HtPartialRoute::Served(routed) => return Ok(routed),
+        HtPartialRoute::Declined => None,
+        HtPartialRoute::Refused(refusal) => Some(refusal),
+    };
     #[cfg(not(feature = "std"))]
     let ht_refusal = None;
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
@@ -11778,7 +11902,7 @@ fn decode_partial_routed(
     let ht_refused = ht_refusal.is_some();
     let established = match ht_refusal {
         Some(refusal) => Err(refusal),
-        None => decode_partial_profile_scoped(input, &metadata, options),
+        None => decode_partial_profile_scoped(input, &metadata, options, stop),
     };
     match established {
         Err(refusal)
@@ -11787,7 +11911,7 @@ fn decode_partial_routed(
                     || !part1_reduced_mct_adapter_answers(input, &metadata, options)) =>
         {
             let general = general_part1_partial_after_refusal(input, &metadata, general)?;
-            decode_general_part1_partial(input, &metadata, options, general)?
+            decode_general_part1_partial(input, &metadata, options, general, stop)?
                 .map(|image| (image, DecodeRoute::GeneralPart1))
                 .ok_or(refusal)
         }
@@ -11850,11 +11974,12 @@ fn is_raw_htj2k_codestream(input: &[u8]) -> bool {
 fn decode_partial_ht_routes(
     input: &[u8],
     options: &PartialDecodeOptions,
+    stop: Option<&AtomicBool>,
 ) -> Result<Option<(Image, DecodeRoute)>> {
-    if let Some(image) = decode_owned_htj2k_reduced_component(input, options)? {
+    if let Some(image) = decode_owned_htj2k_reduced_component(input, options, stop)? {
         return Ok(Some((image, DecodeRoute::GeneralPart1DomainAdapter)));
     }
-    if let Some(image) = decode_owned_htj2k_codestream_component_zero(input, options)? {
+    if let Some(image) = decode_owned_htj2k_codestream_component_zero(input, options, stop)? {
         return Ok(Some((image, DecodeRoute::GeneralPart1DomainAdapter)));
     }
     Ok(None)
@@ -11869,11 +11994,12 @@ fn decode_partial_profile_scoped(
     input: &[u8],
     metadata: &Metadata,
     options: &PartialDecodeOptions,
+    stop: Option<&AtomicBool>,
 ) -> Result<(Image, DecodeRoute)> {
     validate_partial_quality_layer_profile(input, metadata, options)?;
     if part1_reduced_mct_adapter_admits(input, metadata, options)? {
         let (options, general) = part1_reduced_mct_adapter(input, metadata, options)?;
-        return decode_domain_adapter_plan(input, &options, general)
+        return decode_domain_adapter_plan(input, &options, general, stop)
             .map(|image| (image, DecodeRoute::GeneralPart1DomainAdapter));
     }
     // The domain adapter above returns component zero before the inverse
@@ -12280,11 +12406,12 @@ fn decode_general_part1_partial(
     metadata: &Metadata,
     options: &PartialDecodeOptions,
     general: GeneralPart1Inspection,
+    stop: Option<&AtomicBool>,
 ) -> Result<Option<Image>> {
     let Some(plan) = plan_general_part1_partial(input, metadata, options, general)? else {
         return Ok(None);
     };
-    decode_general_part1_plan(input, metadata, plan, options).map(Some)
+    decode_general_part1_plan(input, metadata, plan, options, stop).map(Some)
 }
 
 /// The codestream of `metadata`'s input that a general Part 1 partial plan
@@ -12303,13 +12430,14 @@ fn decode_general_part1_plan(
     metadata: &Metadata,
     plan: GeneralPart1Partial<'_>,
     options: &PartialDecodeOptions,
+    stop: Option<&AtomicBool>,
 ) -> Result<Image> {
     let decoded = codestream::decode_general_part1_controlled(
         planned_general_part1_codestream(input, metadata)?,
         &plan.codestream,
         &plan.admission,
         plan.request(),
-        general_part1_control(&options.limits, None),
+        general_part1_control(&options.limits, stop),
     )
     .map_err(map_codestream_error)?
     .ok_or(J2kError::Cancelled)?;
@@ -12661,11 +12789,12 @@ fn prepare_htj2k_reduced_component_target(
 fn decode_owned_htj2k_reduced_component(
     input: &[u8],
     options: &PartialDecodeOptions,
+    stop: Option<&AtomicBool>,
 ) -> Result<Option<Image>> {
     let Some((options, general)) = prepare_htj2k_reduced_component_target(input, options)? else {
         return Ok(None);
     };
-    decode_domain_adapter_plan(input, &options, general).map(Some)
+    decode_domain_adapter_plan(input, &options, general, stop).map(Some)
 }
 
 /// Whether a partial request asks for codestream component zero of the
@@ -12791,12 +12920,13 @@ fn prepare_htj2k_codestream_component_zero_target(
 fn decode_owned_htj2k_codestream_component_zero(
     input: &[u8],
     options: &PartialDecodeOptions,
+    stop: Option<&AtomicBool>,
 ) -> Result<Option<Image>> {
     let Some((options, general)) = prepare_htj2k_codestream_component_zero_target(input, options)?
     else {
         return Ok(None);
     };
-    decode_domain_adapter_plan(input, &options, general).map(Some)
+    decode_domain_adapter_plan(input, &options, general, stop).map(Some)
 }
 
 /// Component zero before the inverse component transformation, from the
@@ -12805,6 +12935,7 @@ fn decode_owned_htj2k_codestream_component_zero(
 fn decode_component_zero_through_domain_adapter(
     input: &[u8],
     options: &DecodeOptions,
+    stop: Option<&AtomicBool>,
 ) -> Result<Image> {
     let request = PartialDecodeOptions {
         components: options.requested_components.clone(),
@@ -12814,7 +12945,7 @@ fn decode_component_zero_through_domain_adapter(
         ..PartialDecodeOptions::default()
     };
     let (request, general) = general_part1_domain_adapter(input, &request)?;
-    decode_domain_adapter_plan(input, &request, general)
+    decode_domain_adapter_plan(input, &request, general, stop)
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -12829,6 +12960,7 @@ fn decode_domain_adapter_plan(
     input: &[u8],
     options: &PartialDecodeOptions,
     general: Box<GeneralPartialTarget>,
+    stop: Option<&AtomicBool>,
 ) -> Result<Image> {
     #[cfg(all(test, feature = "std"))]
     if DOMAIN_ADAPTER_DECODE_REFUSES.with(core::cell::Cell::get) {
@@ -12838,7 +12970,7 @@ fn decode_domain_adapter_plan(
         ));
     }
     let GeneralPartialTarget { plan, metadata } = *general;
-    decode_general_part1_plan(input, &metadata, plan, options)
+    decode_general_part1_plan(input, &metadata, plan, options, stop)
 }
 
 /// The work plan of the route that [`decode_partial`] takes for `options`.
@@ -14036,7 +14168,8 @@ pub fn decode_partial_into_with_workspace(
     // grids.
     #[cfg(feature = "std")]
     if htj2k_codestream_component_zero
-        && let Some(decoded) = decode_owned_htj2k_codestream_component_zero(input, &owned_options)?
+        && let Some(decoded) =
+            decode_owned_htj2k_codestream_component_zero(input, &owned_options, None)?
     {
         return copy_native_component_image_into_target(&decoded, target);
     }
@@ -14141,12 +14274,16 @@ fn decode_partial_established_route(
     options: &PartialDecodeOptions,
 ) -> Result<Option<Image>> {
     #[cfg(feature = "std")]
-    match ht_partial_route(input, options, decode_partial_ht_routes(input, options))? {
+    match ht_partial_route(
+        input,
+        options,
+        decode_partial_ht_routes(input, options, None),
+    )? {
         HtPartialRoute::Served((image, _)) => return Ok(Some(image)),
         HtPartialRoute::Declined => {}
         HtPartialRoute::Refused(_) => return Ok(None),
     }
-    match decode_partial_profile_scoped(input, metadata, options) {
+    match decode_partial_profile_scoped(input, metadata, options, None) {
         Ok((image, _)) => Ok(Some(image)),
         Err(refusal)
             if general_part1_fallback(&refusal)
@@ -16349,15 +16486,7 @@ fn metadata_from_container(
             support = SupportStatus::Supported;
         }
     }
-    let resolution = container
-        .resolution(input)
-        .map_err(map_container_error)?
-        .map(|resolution| ResolutionInfo {
-            capture: resolution.capture.map(GridResolution::from_container),
-            default_display: resolution
-                .default_display
-                .map(GridResolution::from_container),
-        });
+    let info = container_info(&container, input)?;
     let records = if options.preserve_raw_metadata {
         container
             .metadata
@@ -16383,22 +16512,36 @@ fn metadata_from_container(
             codestream: parsed_codestream.as_ref().map(|codestream| {
                 codestream_info_from_codestream(codestream, primary_codestream.unwrap_or_default())
             }),
-            container: Some(ContainerInfo {
-                brand: Some(container.file_type.brand.as_ascii_lossy()),
-                compatible_brands: container
-                    .file_type
-                    .compatible_brands
-                    .iter()
-                    .map(|brand| brand.as_ascii_lossy())
-                    .collect(),
-                codestream_count: container.codestreams.len() as u32,
-                resolution,
-            }),
+            container: Some(info),
             support,
             records,
         },
         general,
     ))
+}
+
+/// What a file's boxes say of it. `input` is what `container` was parsed from.
+fn container_info(container: &container::Container, input: &[u8]) -> Result<ContainerInfo> {
+    let resolution = container
+        .resolution(input)
+        .map_err(map_container_error)?
+        .map(|resolution| ResolutionInfo {
+            capture: resolution.capture.map(GridResolution::from_container),
+            default_display: resolution
+                .default_display
+                .map(GridResolution::from_container),
+        });
+    Ok(ContainerInfo {
+        brand: Some(container.file_type.brand.as_ascii_lossy()),
+        compatible_brands: container
+            .file_type
+            .compatible_brands
+            .iter()
+            .map(|brand| brand.as_ascii_lossy())
+            .collect(),
+        codestream_count: container.codestreams.len() as u32,
+        resolution,
+    })
 }
 
 /// Where the parsed codestream ends, just after its EOC marker, or `None` if
@@ -16959,8 +17102,9 @@ fn decode_algorithmic_htj2k(
     metadata: &Metadata,
     options: &DecodeOptions,
     general: &GeneralPart1Inspection,
+    stop: Option<&AtomicBool>,
 ) -> Result<Option<(Image, DecodeRoute)>> {
-    if let Some(image) = ht_high_component::decode(input, options)? {
+    if let Some(image) = ht_high_component::decode(input, options, stop)? {
         return Ok(Some((image, DecodeRoute::GeneralPart1DomainAdapter)));
     }
     if !matches!(metadata.support, SupportStatus::Supported)
@@ -16979,14 +17123,14 @@ fn decode_algorithmic_htj2k(
         // Three grid components are transformed ones: the domain adapter
         // returns component zero before the inverse RCT.
         if prepared.requires_component_zero_selection() {
-            return decode_component_zero_through_domain_adapter(input, options)
+            return decode_component_zero_through_domain_adapter(input, options, stop)
                 .map(|image| Some((image, DecodeRoute::GeneralPart1DomainAdapter)));
         }
         // One component has no component transformation, so its codestream
         // and image domains coincide and the general path decodes it.
         let mut general =
             general_part1_after_refusal(input, metadata, GeneralPart1Inspection::NotAttempted)?;
-        return decode_general_part1(input, metadata, options, &mut general)?
+        return decode_general_part1(input, metadata, options, &mut general, stop)?
             .map(|image| Some((image, DecodeRoute::GeneralPart1)))
             .ok_or_else(|| J2kError::InternalInvariant {
                 message: "the general Part 1 path declined a request that the native component-grid admission admits".into(),
@@ -22927,6 +23071,8 @@ mod part2_inspection_tests;
 mod prepared_family_parity_tests;
 #[cfg(all(test, feature = "std"))]
 mod route_parity_tests;
+#[cfg(all(test, feature = "std"))]
+mod source_file_tests;
 
 #[cfg(test)]
 mod general_part1_tests {
@@ -24311,7 +24457,7 @@ mod general_part1_tests {
             detail: "multi-tile region".into(),
         };
         for request in [options.clone(), options.with_max_quality_layers(Some(1))] {
-            let decoded = decode_partial_profile_scoped(&input, &metadata, &request)
+            let decoded = decode_partial_profile_scoped(&input, &metadata, &request, None)
                 .map(|(image, _)| image.info);
             let described = profile_scoped_target_info(&input, &metadata, &request);
             assert_eq!(
