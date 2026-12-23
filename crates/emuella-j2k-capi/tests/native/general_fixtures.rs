@@ -245,6 +245,30 @@ pub fn offset_and_deadzone_fixture() -> GeneralFixture {
     }
 }
 
+/// A Part 2 codestream with trellis coded quantisation. It serves the cases
+/// that [`component_transform_fixture`] does, whose quality-layer limits leave
+/// approximate reconstructions.
+#[allow(dead_code)]
+pub fn trellis_fixture() -> GeneralFixture {
+    use emuella_j2k_codestream::general_part1_fixture::{
+        SyntheticSpec, encode, synthetic_component,
+    };
+    let mut spec = SyntheticSpec::new(37, 29);
+    spec.tile_size = Some((16, 12));
+    spec.layers = 2;
+    spec.irreversible = true;
+    spec.trellis = true;
+    let components = [(8, false), (12, true), (9, true)]
+        .into_iter()
+        .zip(71..)
+        .map(|((bits, signed), seed)| synthetic_component(bits, signed, 37, 29, seed))
+        .collect::<Vec<_>>();
+    GeneralFixture {
+        name: "trellis",
+        bytes: encode(&spec, &components),
+    }
+}
+
 pub fn general_fixtures() -> [GeneralFixture; 2] {
     [general_part1_fixture(), general_ht_fixture()]
 }

@@ -96,6 +96,7 @@ fn every_extension_is_parsed_and_refused_by_name() {
             Part2Extension::NonLinearPointTransform
                 | Part2Extension::VariableDcOffset
                 | Part2Extension::VariableScalarQuantisation
+                | Part2Extension::TrellisCodedQuantisation
                 | Part2Extension::PrecinctLengths
         ) {
             assert_eq!(opened(), None);

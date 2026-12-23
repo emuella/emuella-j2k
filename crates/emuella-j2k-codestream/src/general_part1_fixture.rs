@@ -202,6 +202,9 @@ pub struct SyntheticSpec {
     /// of the irreversible transform, in parts of 2^15 of a step: none for a
     /// Part 1 quantiser, one for every sub-band, or one for each.
     pub deadzones: Vec<i16>,
+    /// Quantise the irreversible transform with the trellis of ISO/IEC
+    /// 15444-2 Annex D, without deadzone adjustments.
+    pub trellis: bool,
     /// Apply the component transform that matches the wavelet: the
     /// reversible transform with 5-3 and the irreversible one with 9-7.
     pub component_transform: bool,
@@ -285,6 +288,7 @@ impl SyntheticSpec {
             irreversible: false,
             quantisation: SyntheticQuantisation::Expounded,
             deadzones: Vec::new(),
+            trellis: false,
             component_transform: false,
             component_qcc: false,
             redundant_coc: false,
@@ -314,6 +318,17 @@ impl SyntheticSpec {
             .map_or((15, 15), |list| list[usize::from(resolution)])
     }
 
+    /// The code-block exponents in the sub-bands of `resolution`, which its
+    /// precincts limit (B-17 and B-18).
+    fn block_exponents(&self, resolution: u8) -> (u8, u8) {
+        let (ppx, ppy) = self.precinct_exponents(resolution);
+        let halved = u8::from(resolution > 0);
+        (
+            self.code_block_exponents.0.min(ppx - halved),
+            self.code_block_exponents.1.min(ppy - halved),
+        )
+    }
+
     /// Apply the COC-level fields of `coding`, with the quantisation style
     /// and guard bits its QCC carries.
     fn apply_component_coding(&mut self, coding: &SyntheticSpec) {
@@ -324,6 +339,7 @@ impl SyntheticSpec {
         self.precincts = coding.precincts.clone();
         self.quantisation = coding.quantisation;
         self.deadzones = coding.deadzones.clone();
+        self.trellis = coding.trellis;
         self.guard_bits = coding.guard_bits;
     }
 
@@ -571,6 +587,7 @@ fn tile_plans(spec: &SyntheticSpec, component_count: usize) -> Vec<TilePlan> {
                 if entry.qcd || entry.qcc {
                     tile.quantisation = coding.quantisation;
                     tile.deadzones = coding.deadzones.clone();
+                    tile.trellis = coding.trellis;
                     tile.guard_bits = coding.guard_bits;
                 }
                 if !entry.poc_segments.is_empty() {
@@ -752,6 +769,7 @@ pub fn encode(spec: &SyntheticSpec, components: &[SyntheticComponent]) -> Vec<u8
             marker_spec,
             precision,
             pairs,
+            &plans,
             &bands,
             components,
             &mut quantised,
@@ -1230,6 +1248,8 @@ struct Quantisation {
     steps: Vec<(u8, u16)>,
     /// num_nz of ISO/IEC 15444-2 Annex C: none, one, or one per sub-band.
     deadzones: Vec<i16>,
+    /// The indices are trellis coded (ISO/IEC 15444-2 Annex D).
+    trellis: bool,
 }
 
 impl Quantisation {
@@ -1257,6 +1277,7 @@ impl Quantisation {
             style: self.style,
             steps,
             deadzones: self.deadzones.clone(),
+            trellis: self.trellis,
         }
     }
 }
@@ -1306,6 +1327,7 @@ fn irreversible_steps(spec: &SyntheticSpec, count: usize, precision: u8) -> Vec<
                 style: 1,
                 steps: vec![(base, 0x2a5)],
                 deadzones: Vec::new(),
+                trellis: false,
             }
             .effective(count)
             .steps
@@ -1319,6 +1341,7 @@ fn resolve_marker(
     marker_spec: &SyntheticSpec,
     precision: u8,
     pairs: &[(usize, usize)],
+    plans: &[TilePlan],
     bands: &[Vec<TileComponentBands>],
     components: &[SyntheticComponent],
     quantised: &mut [Vec<Option<(Vec<Band<i32>>, Quantisation)>>],
@@ -1348,6 +1371,7 @@ fn resolve_marker(
                 .map(|bits| ((bits + 1 - guard).max(2 - guard).max(0) as u8, 0))
                 .collect(),
             deadzones: Vec::new(),
+            trellis: false,
         };
         for (plan, component) in pairs {
             let TileComponentBands::Reversible(list) = &bands[*plan][*component] else {
@@ -1367,6 +1391,7 @@ fn resolve_marker(
         style,
         steps: irreversible_steps(marker_spec, count, precision),
         deadzones: marker_spec.deadzones.clone(),
+        trellis: marker_spec.trellis,
     };
     let mut results = Vec::new();
     for (plan, component) in pairs {
@@ -1389,14 +1414,20 @@ fn resolve_marker(
             let delta = 2_f64.powi(power) * (1.0 + f64::from(*mantissa) / 2048.0);
             // E-2: sign-magnitude quantisation towards zero, which C-4 of
             // Part 2 moves by the deadzone adjustment.
-            let data: Vec<i32> = band
-                .data
-                .iter()
-                .map(|value| {
-                    let magnitude = (value.abs() / delta + deadzone).floor().max(0.0) as i32;
-                    if *value < 0.0 { -magnitude } else { magnitude }
-                })
-                .collect();
+            let data: Vec<i32> = if effective.trellis {
+                assert!(effective.deadzones.is_empty(), "one extension per marker");
+                let coding = &plans[*plan].components[*component];
+                let resolution = if index == 0 { 0 } else { (index - 1) / 3 + 1 };
+                trellis_quantised(band, delta, coding.block_exponents(resolution as u8))
+            } else {
+                band.data
+                    .iter()
+                    .map(|value| {
+                        let magnitude = (value.abs() / delta + deadzone).floor().max(0.0) as i32;
+                        if *value < 0.0 { -magnitude } else { magnitude }
+                    })
+                    .collect()
+            };
             let magnitude = data.iter().map(|value| value.unsigned_abs()).max();
             let bits = 32 - magnitude.unwrap_or(0).leading_zeros() as i32;
             marker.guard_bits = marker
@@ -1419,6 +1450,100 @@ fn resolve_marker(
         quantised[plan][component] = Some((component_bands, effective));
     }
     marker
+}
+
+/// The trellis coded indices of a sub-band whose signalled step is `step`,
+/// each code-block by itself (ISO/IEC 15444-2 D.2). The precincts bound no
+/// code-block that the exponents of [`SyntheticSpec::block_exponents`] do not.
+fn trellis_quantised(band: &Band<f64>, step: f64, (block_x, block_y): (u8, u8)) -> Vec<i32> {
+    let rect = band.rect;
+    let mut indices = vec![0; band.data.len()];
+    if rect.is_empty() {
+        return indices;
+    }
+    for block_row in rect.y0 >> block_y..rect.y1.div_ceil(1 << block_y) {
+        for block_column in rect.x0 >> block_x..rect.x1.div_ceil(1 << block_x) {
+            let block = rect.intersect(Rect {
+                x0: block_column << block_x,
+                y0: block_row << block_y,
+                x1: (block_column + 1) << block_x,
+                y1: (block_row + 1) << block_y,
+            });
+            // Stripes of four rows from the top of the code-block, each
+            // column by column.
+            let mut scan = Vec::new();
+            for stripe in (block.y0..block.y1).step_by(4) {
+                for x in block.x0..block.x1 {
+                    for y in stripe..block.y1.min(stripe + 4) {
+                        scan.push(((y - rect.y0) * rect.width() + (x - rect.x0)) as usize);
+                    }
+                }
+            }
+            // The union quantisers divide the signalled step in two.
+            let values: Vec<f64> = scan
+                .iter()
+                .map(|at| band.data[*at] / (step / 2.0))
+                .collect();
+            for (at, index) in scan.into_iter().zip(trellis_indices(&values)) {
+                indices[at] = index;
+            }
+        }
+    }
+    indices
+}
+
+/// The value, in steps of the union quantisers, that `index` stands for in the
+/// first or second of them, before the quantiser swaps the signs of 1 and -1
+/// in the second.
+fn union_value(second: bool, index: i32) -> i32 {
+    match (index.signum(), second) {
+        (1, false) => 2 * index - 1,
+        (-1, true) => 2 * index + 1,
+        _ => 2 * index,
+    }
+}
+
+/// The indices along the path through the trellis whose squared error is
+/// least, by the Viterbi algorithm (D.3). A state is the parities it depends
+/// on, latest first, so that the state's number has the first as its highest
+/// bit.
+pub(crate) fn trellis_indices(values: &[f64]) -> Vec<i32> {
+    let mut costs = [f64::INFINITY; 8];
+    costs[0] = 0.0;
+    let mut decisions = Vec::with_capacity(values.len());
+    for value in values {
+        let mut next = [f64::INFINITY; 8];
+        let mut chosen = [(0_usize, 0_i32); 8];
+        for (state, cost) in costs.iter().enumerate() {
+            let bits = [state >> 2 & 1, state >> 1 & 1, state & 1];
+            let second = bits[1] == 1;
+            let nearest = (value / 2.0).round() as i32;
+            for index in nearest - 2..=nearest + 2 {
+                let error = value - f64::from(union_value(second, index));
+                let cost = cost + error * error;
+                let parity = index.unsigned_abs() as usize % 2;
+                let target = (bits[0] + bits[2] + parity) % 2 * 4 + bits[0] * 2 + bits[1];
+                if cost < next[target] {
+                    next[target] = cost;
+                    let swapped = second && index.abs() == 1;
+                    chosen[target] = (state, if swapped { -index } else { index });
+                }
+            }
+        }
+        costs = next;
+        decisions.push(chosen);
+    }
+    let mut state = (0..8)
+        .min_by(|left, right| costs[*left].total_cmp(&costs[*right]))
+        .unwrap_or(0);
+    let mut indices = Vec::with_capacity(values.len());
+    for chosen in decisions.iter().rev() {
+        let (previous, index) = chosen[state];
+        indices.push(index);
+        state = previous;
+    }
+    indices.reverse();
+    indices
 }
 
 #[derive(Debug, Clone)]
@@ -1700,8 +1825,7 @@ fn build_resolution(
         let first = 1 + 3 * usize::from(resolution - 1);
         (ppx - 1, ppy - 1, vec![first, first + 1, first + 2])
     };
-    let block_x = spec.code_block_exponents.0.min(band_ppx);
-    let block_y = spec.code_block_exponents.1.min(band_ppy);
+    let (block_x, block_y) = spec.block_exponents(resolution);
     let mut precincts = Vec::new();
     let mut scratch = tier1::CodeBlockEncodeScratch::default();
     for row in 0..rows {
@@ -2430,7 +2554,9 @@ fn quantisation_payload(quantisation: &Quantisation) -> Vec<u8> {
     if !quantisation.deadzones.is_empty() {
         return extended_quantisation_payload(quantisation);
     }
-    let mut payload = vec![(quantisation.guard_bits << 5) | quantisation.style];
+    // Styles 9 and 10 of ISO/IEC 15444-2 Table A.12 hold what 1 and 2 do.
+    let style = quantisation.style + if quantisation.trellis { 8 } else { 0 };
+    let mut payload = vec![(quantisation.guard_bits << 5) | style];
     match quantisation.style {
         0 => payload.extend(quantisation.steps.iter().map(|(exponent, _)| exponent << 3)),
         1 => {
@@ -2638,7 +2764,11 @@ fn assemble(
     let ht = coding_specs(spec).any(|coding| coding.code_block_style & HT_CODE_BLOCKS != 0);
     let mut siz = Vec::new();
     let deadzones = coding_specs(spec).any(|coding| !coding.deadzones.is_empty());
-    let part2 = if deadzones { 0x8002 } else { 0 };
+    let trellis = coding_specs(spec).any(|coding| coding.trellis);
+    let part2 = match (deadzones, trellis) {
+        (false, false) => 0,
+        _ => 0x8000 | u16::from(deadzones) << 1 | u16::from(trellis) << 2,
+    };
     siz.extend_from_slice(&(u16::from(ht) << 14 | part2).to_be_bytes());
     for value in [
         image.x1 as u32,
