@@ -18701,7 +18701,7 @@ fn parse_default_precinct_packets_in_scope(
             "packet count exceeds the bounded tile parser state",
         ));
     }
-    packet_state::check_tile(&component_topologies, &component_styles)?;
+    packet_state::check_tile(&codestream.siz, tile_rect, &component_styles)?;
     let max_resolution_end = component_styles
         .iter()
         .map(|style| style.decomposition_levels)
@@ -25922,7 +25922,10 @@ impl TagTree {
         if width == 0 || height == 0 {
             return Err(CodestreamError::SizeOverflow);
         }
-        let mut levels = Vec::new();
+        // One level more than halvings of the longer side take to reach one,
+        // allocated exactly: a tile may hold millions of trees.
+        let count = 1 + u16::BITS - (width.max(height) - 1).leading_zeros();
+        let mut levels = Vec::with_capacity(count as usize);
         let mut level_width = width;
         let mut level_height = height;
         loop {
@@ -29794,6 +29797,8 @@ fn classify_htj2k_lossless_profile(
     }
     let single_tile = tile_rects.len() == 1;
 
+    let styles = alloc::vec![coding_style; codestream.siz.components.len()];
+    let mut budget = packet_state::SignallingBudget::new(input.len());
     let scope = CodestreamPacketScope::new(input, codestream, None);
     for tile_rect in tile_rects {
         let payload = scope.tile_payload_spans(tile_rect).map_err(|_| {
@@ -29802,6 +29807,13 @@ fn classify_htj2k_lossless_profile(
                 "native HTJ2K lossless decode requires retained payload state for every tile",
             )
         })?;
+        // Where the state cannot be counted the parser refuses the tile.
+        if matches!(budget.take(&codestream.siz, tile_rect, &styles), Ok(false)) {
+            return Err(Htj2kLosslessProfileDiagnostic::new(
+                UnsupportedConstruct::PacketDecode,
+                "native HTJ2K lossless decode requires packet state in proportion to the codestream",
+            ));
+        }
         let contributions = parse_default_precinct_packets_in_scope(
             &scope,
             tile_rect,
@@ -29893,6 +29905,39 @@ mod htj2k_lossless_profile_classifier_tests {
         parsed: &Codestream,
     ) -> Option<(UnsupportedConstruct, String)> {
         htj2k_lossless_profile_unsupported_construct(codestream, parsed)
+    }
+
+    /// `tiles` tiles of `side` by `side` samples, whose packets are empty.
+    fn empty_tiles(tiles: u32, side: u32) -> Vec<u8> {
+        let mut codestream = fixture();
+        let siz = find_marker(&codestream, 0, Marker::Siz).unwrap();
+        for (at, value) in [(6, tiles * side), (10, side), (22, side), (26, side)] {
+            codestream[siz + at..siz + at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        let cod = find_marker(&codestream, 0, Marker::Cod).unwrap();
+        codestream[cod + 10..cod + 12].fill(4);
+        let sot = find_marker(&codestream, 0, Marker::Sot).unwrap();
+        let mut tile_part = codestream[sot..sot + 14].to_vec();
+        tile_part[6..10].copy_from_slice(&15_u32.to_be_bytes());
+        tile_part.push(0);
+        codestream.truncate(sot);
+        for tile in 0..tiles {
+            tile_part[4..6].copy_from_slice(&u16::try_from(tile).unwrap().to_be_bytes());
+            codestream.extend_from_slice(&tile_part);
+        }
+        codestream.extend_from_slice(&[0xff, 0xd9]);
+        codestream
+    }
+
+    /// The walk over the tiles ends where their packet state outgrows the
+    /// codestream, whose profile is then not established.
+    #[test]
+    fn classification_is_bounded_by_the_length_of_the_codestream() {
+        assert_eq!(diagnostic(&empty_tiles(4, 1 << 15)), None);
+        assert_eq!(diagnostic(&empty_tiles(256, 1 << 8)), None);
+        let (construct, detail) = diagnostic(&empty_tiles(40, 1 << 15)).unwrap();
+        assert_eq!(construct, UnsupportedConstruct::PacketDecode);
+        assert!(detail.contains("in proportion to the codestream"));
     }
 
     #[test]
@@ -32622,6 +32667,10 @@ mod htj2k_reduced_component_tests {
 /// This is a support classifier, not a codestream-validity result. Call
 /// [`validate_part15_packet_signalling`] first when validity and support must
 /// remain distinct.
+///
+/// The codestream's length bounds the packet state that this sets up. A
+/// codestream beyond that bound, which only a header that declares far more
+/// code-blocks than its codestream has bytes reaches, is outside the profile.
 #[cfg(feature = "std")]
 pub fn is_htj2k_lossless_profile(input: &[u8], codestream: &Codestream) -> bool {
     classify_htj2k_lossless_profile(input, codestream).is_ok()

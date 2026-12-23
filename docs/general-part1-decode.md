@@ -443,18 +443,33 @@ naming `plane.sample_format` when a selected component differs.
   millions of samples long.
 - The packets of a tile are parsed whole, whatever the window, with state for
   each code-block of every component, as the retired prepared engine did. A
-  sub-band is bounded to 1 Mi code-blocks and a tile to 4 Mi packets. A tile
-  is bounded besides to 64 Mi code-blocks, precincts and sub-bands in all of
-  its components, whose state takes about 3 GiB. They are counted from the
-  headers, and a tile above the bound is refused before any state is
-  allocated.
+  sub-band is bounded to 1 Mi code-blocks and a tile to 4 Mi packets. The
+  packet state of a tile, over all of its components, is bounded besides to
+  2 GiB. Its bytes, those of every sub-band, precinct, tag tree and
+  code-block and of the packet schedule, are worked out from the headers with
+  the allocator's own overhead, and a tile above the bound is refused before
+  any state is allocated. A tile of 256 Mi samples takes about 3 MiB of it in
+  64 by 64 code-blocks, about 0.7 GiB in 4 by 4 code-blocks, and at most
+  1.9 GiB in square code-blocks of any size where its precincts are at least
+  16 samples a side in every resolution.
+- The tiles decoded at once hold no more packet state together than the 2 GiB
+  of one tile, on any number of threads. Fewer tiles decode at once where
+  their number times the packet state of the largest would exceed it. Beside
+  the coefficient planes and the packet state, a decode holds its output, the
+  scratch described here and what grows with the codestream, such as its
+  parsed headers and the code-block contributions that its packets hold.
 - `inspect`, and a decode before it reads its request, walk the packets of an
   HTJ2K codestream to refuse one that contradicts its Ccap^15. That walk sets
-  up state for at most 4 Mi code-blocks, precincts and sub-bands, and one more
-  for each byte of the codestream, over all tiles. It ends before the tile
-  that would exceed this, which takes headers that declare far more
-  code-blocks than the codestream has bytes. The decode of a tile checks that
-  tile's own packets for the same contradiction.
+  up at most 192 MiB of packet state, and 64 bytes more for each byte of the
+  codestream, over all tiles. It ends before the tile that would exceed this,
+  which takes headers that declare far more code-blocks than the codestream
+  has bytes. The decode of a tile checks that tile's own packets for the same
+  contradiction. The walk that classifies a codestream as one of the HTJ2K
+  lossless profile has the same budget of its own. A codestream that exceeds
+  it is outside that profile, which decides only whether one tile above
+  64 Mi samples in a component decodes whole, whether
+  `decode_htj2k_with_workspace` declines the input, and the detail of a
+  refusal.
 - Admission is bounded to 4 Mi tile-components, counting those with no
   samples, which the sample bounds do not reach. Where a codestream uses the
   component transforms of ISO/IEC 15444-2, the components that its CBD marker
@@ -575,14 +590,16 @@ naming `plane.sample_format` when a selected component differs.
   holds one needed tile's working set at a time and no two hold the same
   tile, so the working sets held at once never exceed the sum over the
   needed tiles that the aggregate bound above already limits for every
-  request. Threads add only each tile worker's packet scope, code-block
+  request. The state of their packets is held to the bound of one tile, as
+  above. A decode of tiles below these bounds holds more on more threads: the
+  planes and packet state of each tile decoded at once. Beyond them threads
+  add only each tile worker's packet scope, code-block
   scratch and the storage of at most one windowed synthesis, bounded as
   above. A thread sharing a tile's code-blocks adds one code-block's decode
   workspace, the scratch one code-block already needs on one thread. A
   thread sharing a synthesis level adds two lines of scratch, and the level
   holds one reference per row for each column group, at least 64 samples
-  wide, so at most one sixteenth of the level's bytes. No separate threaded
-  memory bound is needed.
+  wide, so at most one sixteenth of the level's bytes.
 - A packet may include coding passes whose bytes all arrive in later packets
   (ISO/IEC 15444-1:2024 B.10.7, PDF page 93), so a quality-layer limit can
   leave a classic code-block with included passes but no codeword bytes. Such

@@ -6897,10 +6897,11 @@ pub struct DecodeLimits {
     /// does, should set a budget. A thread the operating
     /// system refuses lowers the parallelism rather than failing the decode.
     /// Threaded output equals serial output bit for bit, and a failing
-    /// threaded decode reports the error the serial decode reports. Threads
-    /// do not raise the decode's memory bound: concurrent workers hold the
-    /// working sets of distinct needed tiles, whose sum the general path
-    /// bounds for every request before decoding, and a thread sharing a
+    /// threaded decode reports the error the serial decode reports. Tiles
+    /// decoded at once each hold their working set, so more threads may hold
+    /// more memory, but no number of them raises the bounds on it: only as
+    /// many tiles decode at once as keep their coefficient planes and their
+    /// packet state within the general path's bounds, and a thread sharing a
     /// tile's work adds only one code-block's scratch or two synthesis lines.
     /// A column pass shared among threads adds references to its level's
     /// rows, at most a sixteenth of that level's bytes. Builds without the

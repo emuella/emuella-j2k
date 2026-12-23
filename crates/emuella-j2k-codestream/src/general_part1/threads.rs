@@ -151,6 +151,12 @@ impl Threads {
         }
     }
 
+    /// Whether [`Self::acquire`] may find a thread.
+    #[cfg(feature = "std")]
+    pub(super) fn any_spare(&self) -> bool {
+        self.spare.load(Ordering::SeqCst) > 0
+    }
+
     /// Take up to `wanted` spare threads, returning how many were taken.
     #[cfg(feature = "std")]
     pub(super) fn acquire(&self, wanted: usize) -> usize {
