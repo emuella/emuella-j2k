@@ -409,27 +409,22 @@ fn selected_transform(codestream: &Codestream) -> bool {
         })
 }
 
-// The generic SINGLEHT validator may walk packets before native classification.
-// Put the new shape's resource boundary in front of that walk as well.
-pub(super) fn preflight_packet_resources(input: &[u8], codestream: &Codestream) -> Result<()> {
-    if selected_transform(codestream) {
-        dimensions(
-            codestream.image_width(),
-            codestream.image_height(),
-            usize::from(codestream.siz.component_count()),
-        )?;
-        if input.len() > MAX_CODESTREAM_BYTES {
-            return Err(resource_error());
-        }
-    }
-    Ok(())
-}
-
 fn envelope(input: &[u8], parsed: &Codestream) -> Result<bool> {
     if !selected_transform(parsed) {
         return Ok(false);
     }
-    preflight_packet_resources(input, parsed)?;
+    // The encoder's limits bound its profile alone: the general Part 1 path,
+    // which has limits of its own, serves a codestream outside them.
+    if dimensions(
+        parsed.image_width(),
+        parsed.image_height(),
+        usize::from(parsed.siz.component_count()),
+    )
+    .is_err()
+        || input.len() > MAX_CODESTREAM_BYTES
+    {
+        return Ok(false);
+    }
     let siz = &parsed.siz;
     let style = parsed.coding_style.ok_or(CodestreamError::SizeOverflow)?;
     let Some(first) = siz.components.first() else {
@@ -900,7 +895,7 @@ mod tests {
         }
         let mut oversized = raw.clone();
         oversized.resize(MAX_CODESTREAM_BYTES + 1, 0);
-        assert!(preflight_packet_resources(&oversized, &parsed).is_err());
+        assert!(!envelope(&oversized, &parsed).unwrap());
         assert!(!is_profile(&oversized, &parsed));
     }
 

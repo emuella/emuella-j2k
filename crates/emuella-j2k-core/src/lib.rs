@@ -9565,7 +9565,7 @@ pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Ve
         };
     }
     if let Some(component_info) =
-        validate_htj2k_native_component_grid_request(input, &metadata, options)?
+        native_component_grid_request(input, &metadata, options, &general)?
     {
         return Ok(component_info);
     }
@@ -9685,8 +9685,7 @@ fn established_decode_shape(
         return Ok(shape);
     }
 
-    let _native_component_grid =
-        validate_htj2k_native_component_grid_request(input, &metadata, options)?;
+    native_component_grid_request(input, &metadata, options, general)?;
 
     require_native_full_decode_coverage(input, &metadata, options, general)?;
 
@@ -10086,6 +10085,24 @@ fn primary_htj2k_codestream_bytes<'a>(
         }
         _ => Ok(None),
     }
+}
+
+/// [`validate_htj2k_native_component_grid_request`] for a codestream that
+/// support classification left to the native component grid. The grid's
+/// limits and shape bind no other: [`decode_algorithmic_htj2k`] leaves a
+/// codestream handed to the general Part 1 path to that path.
+fn native_component_grid_request(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: &GeneralPart1Inspection,
+) -> Result<Option<Vec<ComponentInfo>>> {
+    if general_part1_admitted_htj2k(metadata, general)
+        || general_part1_classified_wrapped_htj2k(metadata, general)
+    {
+        return Ok(None);
+    }
+    validate_htj2k_native_component_grid_request(input, metadata, options)
 }
 
 fn validate_htj2k_native_component_grid_request(
@@ -11123,7 +11140,7 @@ fn decode_into_with_storage(
         None
     } else {
         refuse_mixed_format_caller_output(input, &metadata, &owned_options, false)?;
-        validate_htj2k_native_component_grid_request(input, &metadata, &owned_options)?
+        native_component_grid_request(input, &metadata, &owned_options, &general)?
     };
     if let Some(component_info) = &native_component_info {
         validate_decode_target_components(&expected_info, component_info, target)?;
@@ -22717,6 +22734,8 @@ mod many_tile_tests {
 mod decode_limit_tests;
 #[cfg(all(test, feature = "std"))]
 mod ht_cleanup_identity_tests;
+#[cfg(all(test, feature = "std"))]
+mod ht_general_limits_tests;
 #[cfg(all(test, feature = "std"))]
 mod ht_lossy_public_tests;
 #[cfg(all(test, feature = "std"))]
