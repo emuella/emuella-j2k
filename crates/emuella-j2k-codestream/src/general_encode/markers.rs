@@ -382,6 +382,7 @@ pub(super) struct Schedules<'a> {
     layers: u16,
     image: Option<Schedule<'a>>,
     tile: Option<Schedule<'a>>,
+    execution: &'a Execution<'a>,
 }
 
 /// The most resolution levels that a tile-component of the image has.
@@ -417,6 +418,7 @@ impl<'a> Schedules<'a> {
         image: &GeneralEncodeImage<'_>,
         options: &GeneralEncodeOptions,
         layers: u16,
+        execution: &'a Execution<'a>,
     ) -> Result<Self> {
         let volumes = markers.progression_volumes;
         let components = image.components.len();
@@ -427,10 +429,15 @@ impl<'a> Schedules<'a> {
             resolutions,
             layers,
             image: (!volumes.is_empty())
-                .then(|| Schedule::new(volumes, components, resolutions, layers))
+                .then(|| Schedule::new(volumes, components, resolutions, layers, execution))
                 .transpose()?,
             tile: None,
+            execution,
         })
+    }
+
+    pub(super) fn execution(&self) -> &'a Execution<'a> {
+        self.execution
     }
 
     /// The schedule of a tile, unless its packets keep the progression of the
@@ -439,7 +446,15 @@ impl<'a> Schedules<'a> {
         self.tile = self
             .markers
             .tile_volumes(tile)
-            .map(|volumes| Schedule::new(volumes, self.components, self.resolutions, self.layers))
+            .map(|volumes| {
+                Schedule::new(
+                    volumes,
+                    self.components,
+                    self.resolutions,
+                    self.layers,
+                    self.execution,
+                )
+            })
             .transpose()?;
         Ok(self.tile.as_ref().or(self.image.as_ref()))
     }
@@ -452,6 +467,7 @@ impl<'a> Schedule<'a> {
         components: usize,
         resolutions: usize,
         layers: u16,
+        execution: &Execution<'_>,
     ) -> Result<Self> {
         let mut schedule = Self {
             volumes,
@@ -469,6 +485,7 @@ impl<'a> Schedule<'a> {
             next.clear();
             next.extend(0..=components);
             for (volume, number) in volumes.iter().zip(0_u16..) {
+                execution.check()?;
                 let levels = volume.first_resolution.into()..volume.end_resolution.into();
                 if !levels.contains(&resolution) {
                     continue;
@@ -584,6 +601,17 @@ pub(super) fn put_comments(
         output.extend_from_slice(bytes);
     }
     Ok(())
+}
+
+/// The bytes of all POC marker segments in tile-part headers.
+pub(super) fn tile_progression_bytes(
+    markers: &GeneralEncodeMarkers<'_>,
+    components: usize,
+) -> usize {
+    let tiles = markers.tile_progressions.iter();
+    tiles
+        .map(|tile| 4 + tile.volumes.len() * volume_bytes(components))
+        .sum()
 }
 
 fn segment_length(length: usize) -> Result<u16> {

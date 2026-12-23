@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::{
-    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent,
+    Execution, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent,
     GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeMarkers,
     GeneralEncodeOptions, GeneralEncodeTileParts, GeneralEncodeVolume, MAX_PACKETS, Schedules,
     check_grid, encode, encode_layers_into, encode_with_markers, plan_packets, requirements,
@@ -96,9 +96,11 @@ fn planned(
     let image = GeneralEncodeImage::new(8, 8, &components);
     let layers = markers.quality_layers.checked().unwrap();
     let tile = check_grid(&image, options).unwrap().tiles().next().unwrap();
-    let mut schedules = Schedules::new(markers, &image, options, layers.count()).unwrap();
+    let execution = Execution::unlimited();
+    let mut schedules =
+        Schedules::new(markers, &image, options, layers.count(), &execution).unwrap();
     let schedule = schedules.tile(0).unwrap();
-    plan_packets(&image, options, &layers, schedule, tile)
+    plan_packets(&image, options, &layers, schedule, tile, &execution)
         .unwrap()
         .iter()
         .map(|packet| (packet.layer, packet.resolution, packet.component))

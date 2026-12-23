@@ -1,0 +1,906 @@
+//! Quality layers of a target size, by rate-distortion optimisation in the
+//! sense of ISO/IEC 15444-1:2024 J.13 (PDF pages 213 to 215, informative).
+//!
+//! Every tile is coded in full and kept, with where each coding pass could end
+//! its code-block and what it is worth. A layer then takes every pass that
+//! lowers the error by at least some amount a byte. That amount is searched
+//! for, and each trial measured with the packet headers as they would be, so
+//! that what is chosen has been seen to fit. `docs/general-encode.md` gives
+//! the order of the work.
+
+use alloc::vec::Vec;
+use core::mem::size_of;
+use core::ops::Range;
+
+use super::distortion::{Energies, component_weight};
+use super::layers::Detail;
+use super::packet::FIRST_INDICATOR;
+use super::{
+    CodeBlockDistortionScratch, CodeBlockEncodeCut, CodeBlockEncodeSpec, CodedBlock, CodedEnds,
+    CodedTile, Demand, Encoder, GeneralEncodeError, GeneralEncodeMarkers,
+    GeneralEncodePacketHeaders, Layers, MAX_DECOMPOSITION_LEVELS, Orientation, Packet, Part,
+    PrecinctHeaders, Result, Segment, Store, Tier1Workspace, Tile, TileCoder,
+    encode_baseline_code_block_cuts_with_strided_scratch, for_each_precinct, reserve, share,
+    to_usize,
+};
+use crate::tier1::{code_block_pass_squared_errors, end_code_block_after_cut};
+
+/// The [`Segment::layer`] of a pass that no layer has.
+const NO_LAYER: u16 = u16::MAX;
+
+/// What errors in the sub-bands of one tile-component are worth.
+#[derive(Clone, Copy)]
+pub(super) struct Weights {
+    reversible: bool,
+    /// By resolution level and orientation.
+    bands: [[f64; 4]; MAX_DECOMPOSITION_LEVELS as usize + 1],
+}
+
+/// What errors in one sub-band are worth.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Weight {
+    reversible: bool,
+    /// For a quarter of a squared step.
+    error: f64,
+}
+
+impl Weights {
+    pub(super) fn new(part: &Part<'_>) -> Result<Self> {
+        let reversible = part.component.quantization.is_reversible();
+        let geometry = &part.geometry;
+        let energies = Energies::new(reversible, geometry.levels)?;
+        // Errors count in fractions of the component's range, so that a
+        // component of many bits does not outweigh one of few. Every power of
+        // two here is exact.
+        let range = (1_u64 << part.component.bits_per_sample) as f64;
+        let mut component = 0.25 / (range * range);
+        if part.transformed {
+            component *= component_weight(reversible, part.index.into())?;
+        }
+        let mut bands = [[0.0; 4]; MAX_DECOMPOSITION_LEVELS as usize + 1];
+        for (resolution, bands) in (0..=geometry.levels).zip(&mut bands) {
+            for band in geometry.bands(resolution) {
+                let orientation = band.orientation;
+                let step = if reversible {
+                    1.0
+                } else {
+                    part.step_size(resolution, orientation)?
+                };
+                bands[orientation as usize] =
+                    component * energies.band_weight(resolution, orientation, step);
+            }
+        }
+        Ok(Self { reversible, bands })
+    }
+
+    pub(super) fn band(&self, resolution: u8, orientation: Orientation) -> Weight {
+        Weight {
+            reversible: self.reversible,
+            error: self.bands[usize::from(resolution)][orientation as usize],
+        }
+    }
+}
+
+/// One coding pass of a code-block that was coded in full.
+#[derive(Clone, Copy)]
+pub(super) struct RatedPass {
+    cut: CodeBlockEncodeCut,
+    /// How much error the pass takes away a byte: the logarithm to base 2, in
+    /// steps of a 256th or finer, from an arbitrary zero. It never rises from
+    /// pass to pass of a block, and is zero where no error is taken away.
+    slope: u16,
+}
+
+/// Storage used again from code-block to code-block.
+#[derive(Default)]
+pub(super) struct Workspace {
+    cuts: Vec<CodeBlockEncodeCut>,
+    errors: Vec<u128>,
+    scratch: CodeBlockDistortionScratch,
+    slopes: Vec<u16>,
+    hull: Vec<Vertex>,
+}
+
+/// Code a block in full and append it to `coded`, whose storage has room.
+pub(super) fn code(
+    coefficients: &[i32],
+    stride: usize,
+    spec: CodeBlockEncodeSpec,
+    weight: Weight,
+    tier1: &mut Tier1Workspace,
+    coded: &mut CodedTile<'_>,
+) -> Result<()> {
+    let workspace = &mut tier1.rated;
+    let offset = coded.data.len();
+    let block = encode_baseline_code_block_cuts_with_strided_scratch(
+        coefficients,
+        stride,
+        spec,
+        &mut coded.data,
+        &mut workspace.cuts,
+        &mut tier1.scratch,
+    )?;
+    // For another end than the last.
+    coded.data.extend([0; CodeBlockEncodeCut::MAX_TAIL_BYTES]);
+    code_block_pass_squared_errors(
+        coefficients,
+        stride,
+        spec,
+        weight.reversible,
+        &mut workspace.errors,
+        &mut workspace.scratch,
+    )?;
+    let cuts = &workspace.cuts;
+    if workspace.errors.len() != cuts.len() + 1 {
+        return Err(GeneralEncodeError::Internal {
+            message: "Tier-1 coded other passes than it measured",
+        });
+    }
+    let ends = [0]
+        .into_iter()
+        .chain(cuts.iter().map(|cut| cut.ended_len()));
+    find_slopes(
+        ends.zip(workspace.errors.iter().copied()),
+        weight.error,
+        &mut workspace.hull,
+        &mut workspace.slopes,
+    );
+    let first_segment = coded.segments.len();
+    coded.cuts.room(cuts.len())?;
+    for (&cut, &slope) in cuts.iter().zip(&workspace.slopes) {
+        coded.cuts.push(RatedPass { cut, slope });
+        coded.segments.push(Segment {
+            length: 0,
+            passes: 1,
+            terminated: false,
+            layer: NO_LAYER,
+        });
+    }
+    coded.blocks.push(CodedBlock {
+        offset,
+        length: u32::try_from(block.byte_len).map_err(|_| GeneralEncodeError::SizeOverflow)?,
+        first_segment,
+        // At most three passes a bit-plane.
+        segments: cuts.len() as u8,
+        passes: cuts.len() as u8,
+        zero_planes: block.missing_bitplanes,
+        told_apart: false,
+    });
+    Ok(())
+}
+
+/// A number of passes that lies on the convex hull of length and error.
+#[derive(Clone, Copy)]
+struct Vertex {
+    passes: usize,
+    length: usize,
+    error: u128,
+    /// Error taken away a byte since the vertex before.
+    slope: f64,
+}
+
+/// Give each pass the slope of the convex hull's edge that it is under, given
+/// the length and the error after every number of passes from none.
+fn find_slopes(
+    points: impl Iterator<Item = (usize, u128)>,
+    weight: f64,
+    hull: &mut Vec<Vertex>,
+    slopes: &mut Vec<u16>,
+) {
+    hull.clear();
+    slopes.clear();
+    for (passes, (length, error)) in points.enumerate() {
+        if passes > 0 {
+            slopes.push(0);
+        }
+        let slope = loop {
+            let Some(last) = hull.last() else {
+                break f64::INFINITY;
+            };
+            if error >= last.error {
+                break 0.0;
+            }
+            let slope = match length.checked_sub(last.length) {
+                None | Some(0) => f64::INFINITY,
+                Some(bytes) => (last.error - error) as f64 / bytes as f64,
+            };
+            // The first vertex, of no passes, stays.
+            if hull.len() == 1 || slope < last.slope {
+                break slope;
+            }
+            hull.pop();
+        };
+        if slope > 0.0 {
+            hull.push(Vertex {
+                passes,
+                length,
+                error,
+                slope,
+            });
+        }
+    }
+    for edge in hull.windows(2) {
+        slopes[edge[0].passes..edge[1].passes].fill(slope_level(edge[1].slope * weight));
+    }
+}
+
+/// The exponent and the first eight bits of a positive slope, in `f32` form:
+/// close to a logarithm, in the same order as the slopes, and never zero.
+fn slope_level(slope: f64) -> u16 {
+    (((slope as f32).to_bits() >> 15) as u16).max(1)
+}
+
+/// The sizes of a codestream's quality layers, as far as geometry and markers
+/// decide, and what targets leave.
+pub(super) struct Sizes {
+    /// What there is of any layers: the main header without TLM and PPM, the
+    /// tiles' own progressions and EOC.
+    fixed: u64,
+    tiles: u64,
+    precincts: u64,
+    most_precincts: u64,
+    /// Tile-parts with a packet of each layer or one before it.
+    tile_parts: Vec<u64>,
+    /// The most bytes up to each layer that leave every later one room for its
+    /// headers, and so its target for the last.
+    most: Vec<u64>,
+    in_bit_stream: bool,
+    start_of_packet: bool,
+    end_of_packet_header: bool,
+    packet_lengths: bool,
+    tile_part_lengths: bool,
+    main_header: bool,
+}
+
+/// Bytes of the packets of some layers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Totals {
+    /// What the bit stream holds.
+    stream: u64,
+    /// Packet headers held elsewhere, and the longest.
+    headers: u64,
+    longest_header: u64,
+    /// Packet lengths for PLT.
+    lengths: u64,
+    /// The most of all these in any tile.
+    most_in_tile: u64,
+}
+
+/// Bytes of SOT and SOD in a tile-part.
+const TILE_PART_BYTES: u64 = 14;
+/// The most bytes of the items of a PLT, PPT or PPM marker segment, and those
+/// of the rest of it.
+const SERIES_BYTES: u64 = u16::MAX as u64 - 3;
+const SERIES_OVERHEAD: u64 = 5;
+
+/// The most marker segments that `series` series of so many `bytes` take in
+/// all, none of whose items is above `longest`. Every segment but the last of
+/// a series is too full for one more item.
+fn most_segments(series: u64, bytes: u64, longest: u64) -> u64 {
+    let filled = (SERIES_BYTES + 1).saturating_sub(longest).max(1);
+    series + bytes / filled
+}
+
+impl Sizes {
+    /// Start on the sizes, if the layers have targets.
+    pub(super) fn new(encoder: Encoder<'_>, demand: &Demand) -> Result<Option<Self>> {
+        let &Layers::Rated { count, .. } = encoder.layers else {
+            return Ok(None);
+        };
+        let GeneralEncodeMarkers {
+            start_of_packet,
+            end_of_packet_header,
+            tile_part_lengths,
+            packet_lengths,
+            packet_headers,
+            ..
+        } = *encoder.markers;
+        let zeros = || {
+            let mut zeros = Vec::new();
+            reserve(&mut zeros, count.into())?;
+            zeros.resize(usize::from(count), 0);
+            Ok::<_, GeneralEncodeError>(zeros)
+        };
+        Ok(Some(Self {
+            fixed: 0,
+            tiles: encoder.grid.count(),
+            precincts: demand.precincts,
+            most_precincts: demand.most_precincts,
+            tile_parts: zeros()?,
+            most: zeros()?,
+            in_bit_stream: packet_headers == GeneralEncodePacketHeaders::BitStream,
+            start_of_packet,
+            end_of_packet_header,
+            packet_lengths,
+            tile_part_lengths,
+            main_header: packet_headers == GeneralEncodePacketHeaders::MainHeader,
+        }))
+    }
+
+    /// Count a tile-part of these packets, or of all of a tile if there are
+    /// none.
+    pub(super) fn add_tile_part(&mut self, packets: &[Packet]) {
+        let first = packets.iter().map(|packet| packet.layer).min();
+        self.tile_parts[usize::from(first.unwrap_or(0))] += 1;
+    }
+
+    /// Set the targets, once every tile-part is counted.
+    ///
+    /// # Errors
+    /// [`GeneralEncodeError::LayerTargetTooSmall`] for the first layer whose
+    /// target has no room for the headers.
+    pub(super) fn set_targets(
+        &mut self,
+        layers: &Layers<'_>,
+        samples: u64,
+        fixed: usize,
+    ) -> Result<()> {
+        let &Layers::Rated { targets, .. } = layers else {
+            return Ok(());
+        };
+        self.fixed = fixed as u64;
+        let mut sum = 0;
+        for count in &mut self.tile_parts {
+            sum += *count;
+            *count = sum;
+        }
+        for layer in 0..layers.count() {
+            let needed = self.without_passes(layer);
+            let target = targets.bytes(layer, samples);
+            self.most[usize::from(layer)] =
+                target
+                    .checked_sub(needed)
+                    .ok_or(GeneralEncodeError::LayerTargetTooSmall {
+                        layer,
+                        needed,
+                        target,
+                    })?;
+        }
+        // The least that any target from a layer on has to spare.
+        let mut spare = u64::MAX;
+        for layer in (0..layers.count()).rev() {
+            let needed = self.without_passes(layer);
+            let most = &mut self.most[usize::from(layer)];
+            spare = spare.min(*most);
+            *most = needed + spare;
+        }
+        Ok(())
+    }
+
+    /// The codestream's bytes up to `layer` when no packet holds a pass.
+    fn without_passes(&self, layer: u16) -> u64 {
+        let layers = u64::from(layer) + 1;
+        let mut totals = Totals::default();
+        self.add_empty_layers(layers, &mut totals);
+        self.size(layer, &totals)
+    }
+
+    /// Add so many layers of packets that hold no pass, which are a zero bit
+    /// each.
+    fn add_empty_layers(&self, layers: u64, totals: &mut Totals) {
+        let mut in_tile = totals.most_in_tile;
+        let most = self.most_precincts.saturating_mul(layers);
+        self.add_packets(most, 1, 0, &mut Totals::default(), &mut in_tile);
+        let packets = self.precincts.saturating_mul(layers);
+        self.add_packets(packets, 1, 0, totals, &mut 0);
+        totals.most_in_tile = in_tile;
+    }
+
+    /// Add so many packets, each of a header and a body of so many bytes, to
+    /// the totals and to the bytes of their tile.
+    fn add_packets(
+        &self,
+        packets: u64,
+        header: u64,
+        body: u64,
+        totals: &mut Totals,
+        tile: &mut u64,
+    ) {
+        let header = header + 2 * u64::from(self.end_of_packet_header);
+        let mut stream = body + 6 * u64::from(self.start_of_packet);
+        let mut length = 0;
+        if self.in_bit_stream {
+            stream += header;
+        } else {
+            totals.headers = totals
+                .headers
+                .saturating_add(packets.saturating_mul(header));
+            totals.longest_header = totals.longest_header.max(header);
+        }
+        if self.packet_lengths {
+            length = u64::from((u64::BITS - stream.leading_zeros()).div_ceil(7).max(1));
+        }
+        totals.stream = totals.stream.saturating_add(packets.saturating_mul(stream));
+        totals.lengths += packets.saturating_mul(length);
+        *tile = tile.saturating_add(packets.saturating_mul(header + stream + length));
+    }
+
+    /// The codestream's bytes up to `layer`, whose packets take `totals`. It
+    /// is exact unless a tile-part, or all of them for PPM, needs several
+    /// marker segments in one series, or TLM could need its wide fields; then
+    /// it is as few bytes too many as is simple to tell.
+    fn size(&self, layer: u16, totals: &Totals) -> u64 {
+        let tile_parts = self.tile_parts[usize::from(layer)];
+        let mut markers = tile_parts * TILE_PART_BYTES;
+        if self.packet_lengths {
+            // A length has at most five bytes: the bit stream is in a
+            // tile-part of under 2^32.
+            markers +=
+                totals.lengths + SERIES_OVERHEAD * most_segments(tile_parts, totals.lengths, 5);
+        }
+        if self.main_header {
+            // Nppm is four bytes a tile-part, and goes with a header.
+            let bytes = totals.headers.saturating_add(4 * tile_parts);
+            let longest = totals.longest_header + 4;
+            markers = markers
+                .saturating_add(bytes)
+                .saturating_add(SERIES_OVERHEAD * most_segments(1, bytes, longest));
+        } else if !self.in_bit_stream {
+            let segments = most_segments(tile_parts, totals.headers, totals.longest_header);
+            markers = markers
+                .saturating_add(totals.headers)
+                .saturating_add(SERIES_OVERHEAD * segments);
+        }
+        if self.tile_part_lengths {
+            let tile_field = match self.tiles {
+                tiles if tiles == tile_parts => 0,
+                ..=255 => 1,
+                _ => 2,
+            };
+            // A tile-part's header adds its own markers, of which one POC may
+            // be long.
+            let wide = totals.most_in_tile.saturating_add(self.fixed) > 65_000;
+            let field = tile_field + if wide { 4 } else { 2 };
+            let segments = tile_parts.div_ceil((SERIES_BYTES - 1) / field);
+            markers += field * tile_parts + 6 * segments;
+        }
+        self.fixed
+            .saturating_add(totals.stream)
+            .saturating_add(markers)
+    }
+
+    /// Check a finished codestream against the last target, which the search
+    /// has seen it to keep.
+    pub(super) fn check_written(&self, bytes: usize) -> Result<()> {
+        if self.most.last().is_some_and(|most| bytes as u64 > *most) {
+            return Err(GeneralEncodeError::Internal {
+                message: "the codestream is larger than its quality layers were measured",
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Working bytes that the search holds for the whole image, less those that
+/// grow with the coded data: the sizes and targets by layer, the state of the
+/// packet headers by precinct and code-block, and the table of the tiles.
+pub(super) fn search_bytes(demand: &Demand, layers: u16, tiles: u64) -> Result<usize> {
+    [
+        (u64::from(layers), 2 * size_of::<u64>()),
+        (demand.precincts, size_of::<u16>()),
+        (demand.code_blocks, size_of::<u8>()),
+        (tiles, size_of::<CodedTile<'_>>() + size_of::<u64>()),
+    ]
+    .into_iter()
+    .try_fold(0_u64, |sum, (items, bytes)| {
+        sum.checked_add(items.checked_mul(bytes as u64)?)
+    })
+    .ok_or(GeneralEncodeError::SizeOverflow)
+    .and_then(to_usize)
+}
+
+/// Code every tile and keep it, on as many threads as writing takes.
+pub(super) fn code_tiles<'e>(encoder: Encoder<'e>, demand: &Demand) -> Result<Vec<CodedTile<'e>>> {
+    let Encoder {
+        image,
+        options,
+        grid,
+        execution,
+        ..
+    } = encoder;
+    let count = to_usize(encoder.grid.count())?;
+    let mut tiles = Vec::new();
+    reserve(&mut tiles, count)?;
+    tiles.resize_with(count, || CodedTile::new(execution, Detail::Cuts));
+    let (threads, run) = encoder.tile_threads(demand, count);
+    let code = |coder: &mut TileCoder<'e>, tile| {
+        coder.code(image, options, grid, tile)?;
+        // In storage of its own size.
+        let mut own = CodedTile::new(execution, Detail::Cuts);
+        own.append(&coder.coded, CodedEnds::default(), coder.coded.ends())?;
+        Ok::<_, GeneralEncodeError>(own)
+    };
+    if threads == 1 {
+        let mut coder = TileCoder::new(execution, encoder.threads, Detail::Cuts);
+        for (place, tile) in tiles.iter_mut().zip(grid.tiles()) {
+            execution.check()?;
+            *place = code(&mut coder, tile)?;
+        }
+        return Ok(tiles);
+    }
+    let mut workers = Vec::new();
+    reserve(&mut workers, threads)?;
+    for number in 0..threads {
+        // The encode itself holds what one thread needs.
+        let working = if number == 0 { 0 } else { demand.working };
+        workers.push((
+            TileCoder::new(execution, 1, Detail::Cuts),
+            Store::new(execution),
+            execution.hold(working)?,
+        ));
+    }
+    share(
+        &mut workers,
+        count.div_ceil(run),
+        |(coder, done, _), queue| {
+            let mut rest = grid.tiles();
+            let mut next = 0;
+            while let Some(number) = queue.take() {
+                let start = number * run;
+                for (tile, place) in rest.by_ref().skip(start - next).take(run).zip(start..) {
+                    execution.check()?;
+                    let coded = code(coder, tile)?;
+                    done.room(1)?;
+                    done.push((place, coded));
+                }
+                next = start + run;
+            }
+            Ok(())
+        },
+    )?;
+    for (_, done, _) in &mut workers {
+        for (place, tile) in done.drain(..) {
+            tiles[place] = tile;
+        }
+    }
+    Ok(tiles)
+}
+
+/// Passes worth more than a slope, and in the first `blocks` code-blocks of
+/// the image also those worth just that.
+#[derive(Debug, Clone, Copy)]
+struct Choice {
+    slope: u16,
+    blocks: u64,
+}
+
+impl Choice {
+    const ALL: Self = Self {
+        slope: 0,
+        blocks: u64::MAX,
+    };
+    const NONE: Self = Self {
+        slope: u16::MAX,
+        blocks: 0,
+    };
+
+    fn has(&self, slope: u16, block: u64) -> bool {
+        slope > self.slope || slope == self.slope && block < self.blocks
+    }
+}
+
+/// Assign the coding passes of all tiles to the layers that `sizes` allow.
+///
+/// Where a code-block ends has a say in the bytes before its end, so the ends
+/// are chosen first, for the last layer, as if it were the only one with
+/// passes. The other layers then take what fits them in order, and the last
+/// one the rest. If that is too much, because several layers need longer
+/// headers than one, the blocks are ended again for fewer bytes.
+pub(super) fn choose_layers<'e>(
+    encoder: Encoder<'e>,
+    sizes: &Sizes,
+    tiles: &mut [CodedTile<'e>],
+) -> Result<()> {
+    let mut search = Search::new(encoder, sizes, tiles)?;
+    let last = encoder.layers.count() - 1;
+    let target = sizes.most[usize::from(last)];
+    // The bytes that block ends are chosen for, and those that every layer is
+    // to leave free.
+    let (mut most, mut left) = (target, 0);
+    for attempt in 0_u32.. {
+        search.restart();
+        let ended = search.end_blocks(most)?;
+        let mut excess = 0;
+        for layer in 0..last {
+            let most = sizes.most[usize::from(layer)];
+            let size = search.fill_layer(layer, most.saturating_sub(left))?;
+            excess = size.saturating_sub(most);
+            if excess > 0 {
+                break;
+            }
+        }
+        // Doubling what is taken away ends in a try at no pass at all, which
+        // `Sizes::set_targets` has seen to fit.
+        let more = |excess: u64| excess.saturating_mul(1 << attempt.min(63));
+        if excess > 0 {
+            left = left.saturating_add(more(excess));
+        } else {
+            search.choose(last, Choice::ALL);
+            let size = sizes.size(last, &search.measure(last, true)?);
+            excess = size.saturating_sub(target);
+        }
+        if excess == 0 {
+            break;
+        }
+        most = ended.saturating_sub(more(excess));
+    }
+    Ok(())
+}
+
+/// The state of a search: which layers are chosen is in the segments of the
+/// tiles.
+struct Search<'s, 'e> {
+    encoder: Encoder<'e>,
+    sizes: &'s Sizes,
+    tiles: &'s mut [CodedTile<'e>],
+    blocks: u64,
+    /// Of the layers chosen so far: their bytes, by tile and together, and
+    /// where they leave the packet headers of each precinct (its tag trees
+    /// have told of so many layers) and code-block (its length indicator).
+    totals: Totals,
+    in_tiles: Vec<u64>,
+    told: Vec<u16>,
+    indicators: Vec<u8>,
+    /// Room to write packet headers in.
+    headers: Store<'e, u8>,
+}
+
+impl<'s, 'e> Search<'s, 'e> {
+    fn new(encoder: Encoder<'e>, sizes: &'s Sizes, tiles: &'s mut [CodedTile<'e>]) -> Result<Self> {
+        let blocks = tiles.iter().map(|tile| tile.blocks.len()).sum();
+        let (mut in_tiles, mut told, mut indicators) = (Vec::new(), Vec::new(), Vec::new());
+        reserve(&mut in_tiles, tiles.len())?;
+        in_tiles.resize(tiles.len(), 0);
+        let precincts = to_usize(sizes.precincts)?;
+        reserve(&mut told, precincts)?;
+        told.resize(precincts, 0);
+        reserve(&mut indicators, blocks)?;
+        indicators.resize(blocks, FIRST_INDICATOR);
+        Ok(Self {
+            encoder,
+            sizes,
+            tiles,
+            blocks: blocks as u64,
+            totals: Totals::default(),
+            in_tiles,
+            told,
+            indicators,
+            headers: Store::new(encoder.execution),
+        })
+    }
+
+    /// Take every pass from its layer again.
+    fn restart(&mut self) {
+        self.totals = Totals::default();
+        self.in_tiles.fill(0);
+        self.told.fill(0);
+        self.indicators.fill(FIRST_INDICATOR);
+        for tile in &mut *self.tiles {
+            for segment in tile.segments.iter_mut() {
+                segment.layer = NO_LAYER;
+            }
+        }
+    }
+
+    /// Give `layer` those passes of `choice` that no earlier one has.
+    fn choose(&mut self, layer: u16, choice: Choice) {
+        let mut number = 0;
+        for tile in &mut *self.tiles {
+            for block in tile.blocks.iter() {
+                let own = own_passes(block);
+                let passes = tile.segments[own.clone()].iter_mut();
+                for (segment, pass) in passes.zip(&tile.cuts[own]) {
+                    if segment.layer >= layer {
+                        segment.layer = if choice.has(pass.slope, number) {
+                            layer
+                        } else {
+                            NO_LAYER
+                        };
+                    }
+                }
+                number += 1;
+            }
+        }
+    }
+
+    /// End every code-block where one layer of at most `most` bytes ends it,
+    /// if the packets of the layers after it were empty, and find the lengths
+    /// that its passes then have. Returns the bytes of that one layer and the
+    /// empty packets.
+    fn end_blocks(&mut self, most: u64) -> Result<u64> {
+        let later = u64::from(self.encoder.layers.count() - 1);
+        let (choice, size) = self.best_choice(most, |search, choice| {
+            search.choose(0, choice);
+            search.set_whole_lengths();
+            let mut totals = search.measure(0, false)?;
+            search.sizes.add_empty_layers(later, &mut totals);
+            Ok(search
+                .sizes
+                .size(search.encoder.layers.count() - 1, &totals))
+        })?;
+        self.choose(0, choice);
+        let mut cuts = Vec::new();
+        reserve(&mut cuts, u8::MAX.into())?;
+        for tile in &mut *self.tiles {
+            self.encoder.execution.check()?;
+            for block in tile.blocks.iter_mut() {
+                let own = own_passes(block);
+                let kept = tile.segments[own.clone()].partition_point(|pass| pass.layer == 0);
+                let own = own.start..own.start + kept;
+                block.segments = kept as u8;
+                block.passes = kept as u8;
+                cuts.clear();
+                cuts.extend(tile.cuts[own.clone()].iter().map(|pass| pass.cut));
+                let mut length = 0;
+                let mut segments = tile.segments[own].iter_mut();
+                end_code_block_after_cut(&mut tile.data[block.offset..], &cuts, |pass| {
+                    if let Some(segment) = segments.next() {
+                        // Lengths fall nowhere: a pass needs no fewer bytes
+                        // than the one before.
+                        segment.length = (pass.byte_len - length) as u32;
+                        segment.terminated = pass.terminated;
+                        segment.layer = NO_LAYER;
+                        length = pass.byte_len;
+                    }
+                })?;
+                block.length = length as u32;
+            }
+        }
+        Ok(size)
+    }
+
+    /// Give the chosen passes of the first layer the lengths that they have
+    /// together, if their code-block ends with them.
+    fn set_whole_lengths(&mut self) {
+        for tile in &mut *self.tiles {
+            for block in tile.blocks.iter() {
+                let own = own_passes(block);
+                let segments = &mut tile.segments[own.clone()];
+                let kept = segments.partition_point(|pass| pass.layer == 0);
+                let mut length = 0;
+                for (number, (segment, pass)) in (1..).zip(segments.iter_mut().zip(&tile.cuts[own]))
+                {
+                    if number > kept {
+                        break;
+                    }
+                    segment.terminated = number == kept || pass.cut.is_terminated();
+                    segment.length = 0;
+                    if segment.terminated {
+                        segment.length = (pass.cut.ended_len() - length) as u32;
+                        length = pass.cut.ended_len();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fill a layer with the passes that are worth most, up to `most` bytes of
+    /// the codestream, and go on from there. Returns its size.
+    fn fill_layer(&mut self, layer: u16, most: u64) -> Result<u64> {
+        let (choice, _) = self.best_choice(most, |search, choice| {
+            search.choose(layer, choice);
+            Ok(search.sizes.size(layer, &search.measure(layer, false)?))
+        })?;
+        self.choose(layer, choice);
+        let totals = self.measure(layer, true)?;
+        Ok(self.sizes.size(layer, &totals))
+    }
+
+    /// The choice of the lowest slope whose `size` is at most `most`, and its
+    /// size, or no pass at all if none is. Sizes all but ascend with falling
+    /// slopes, and no choice is made whose own size was not seen to fit.
+    fn best_choice(
+        &mut self,
+        most: u64,
+        size: impl Fn(&mut Self, Choice) -> Result<u64>,
+    ) -> Result<(Choice, u64)> {
+        let blocks = self.blocks;
+        let mut fits = |choice| {
+            size(self, choice).map(|size| Some((choice, size)).filter(|(_, size)| *size <= most))
+        };
+        if let Some(all) = fits(Choice::ALL)? {
+            return Ok(all);
+        }
+        let mut best = (Choice::NONE, most);
+        let mut below = 0;
+        while below < best.0.slope {
+            let slope = below.midpoint(best.0.slope);
+            if let Some(found) = fits(Choice { slope, blocks: 0 })? {
+                best = found;
+            } else {
+                below = slope + 1;
+            }
+        }
+        // Passes of no worth stay out, now that not all fit.
+        let mut beyond = if best.0.slope > 0 { blocks } else { 0 };
+        while best.0.blocks + 1 < beyond {
+            let blocks = best.0.blocks.midpoint(beyond);
+            if let Some(found) = fits(Choice { blocks, ..best.0 })? {
+                best = found;
+            } else {
+                beyond = blocks;
+            }
+        }
+        Ok(best)
+    }
+
+    /// The bytes of all packets up to those of `layer`, whose passes are
+    /// chosen. `keep` goes on from there.
+    fn measure(&mut self, layer: u16, keep: bool) -> Result<Totals> {
+        let Encoder {
+            image,
+            options,
+            markers,
+            layers,
+            grid,
+            execution,
+            ..
+        } = self.encoder;
+        let mut totals = self.totals;
+        let (mut told, mut indicators) = (&mut self.told[..], &mut self.indicators[..]);
+        let tiles = grid.tiles().zip(&*self.tiles).zip(0_u16..);
+        for (((tile, coded), number), before) in tiles.zip(&mut self.in_tiles) {
+            let mut in_tile = *before;
+            let tile = Tile {
+                image,
+                options,
+                markers,
+                layers,
+                tile,
+                number,
+                coded,
+                execution,
+            };
+            for_each_precinct(image, options, tile.tile, |packet| {
+                execution.check()?;
+                let bands = tile.bands(&packet)?;
+                let (mut body, mut blocks, mut empty) = (0, 0, true);
+                for contribution in tile.contributions(&bands, layer) {
+                    let contribution = contribution?;
+                    body += contribution.length as u64;
+                    empty &= contribution.segments.is_empty();
+                    blocks += 1;
+                }
+                let own_told;
+                (own_told, told) = core::mem::take(&mut told).split_at_mut(1);
+                let own;
+                (own, indicators) = core::mem::take(&mut indicators).split_at_mut(blocks);
+                // B.10.3 (PDF page 91).
+                let mut header = 1;
+                if !empty {
+                    self.headers.clear();
+                    let mut precinct = PrecinctHeaders::new(&bands, &coded.segments, layers)?
+                        .resumed(own_told[0], own);
+                    precinct.write(layer, &mut self.headers)?;
+                    header = self.headers.len() as u64;
+                    if keep {
+                        let left = precinct.left();
+                        own_told[0] = left.0;
+                        own.iter_mut()
+                            .zip(left.1)
+                            .for_each(|(own, left)| *own = left);
+                    }
+                }
+                self.sizes
+                    .add_packets(1, header, body, &mut totals, &mut in_tile);
+                Ok(())
+            })?;
+            totals.most_in_tile = totals.most_in_tile.max(in_tile);
+            if keep {
+                *before = in_tile;
+            }
+        }
+        if keep {
+            self.totals = totals;
+        }
+        Ok(totals)
+    }
+}
+
+/// Where the passes of a code-block are among the segments and the cuts.
+fn own_passes(block: &CodedBlock) -> Range<usize> {
+    block.first_segment..block.first_segment + usize::from(block.segments)
+}
+
+#[cfg(test)]
+mod tests;

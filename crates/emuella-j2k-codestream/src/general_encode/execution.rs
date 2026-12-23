@@ -116,6 +116,9 @@ pub(super) struct Execution<'a> {
     max_output: usize,
     /// Working bytes held at present.
     working: AtomicUsize,
+    /// How many checks to pass before one that finds the encode stopped.
+    #[cfg(test)]
+    pub(super) checks: AtomicUsize,
 }
 
 impl<'a> Execution<'a> {
@@ -137,6 +140,8 @@ impl<'a> Execution<'a> {
             max_working: addressable(control.max_working_bytes),
             max_output: addressable(control.max_output_bytes),
             working: AtomicUsize::new(0),
+            #[cfg(test)]
+            checks: AtomicUsize::new(usize::MAX),
         })
     }
 
@@ -149,6 +154,10 @@ impl<'a> Execution<'a> {
     /// Refuse to go on once the caller has set the stop flag.
     pub(super) fn check(&self) -> Result<()> {
         if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return Err(GeneralEncodeError::Cancelled);
+        }
+        #[cfg(test)]
+        if self.checks.fetch_sub(1, Ordering::Relaxed) == 0 {
             return Err(GeneralEncodeError::Cancelled);
         }
         Ok(())
