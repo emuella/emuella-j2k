@@ -180,8 +180,9 @@ accepts them ([Part 2 signalling](part2-signalling.md)). Decoding admits the
 [point transforms](part2-point-transforms.md),
 [variable DC offsets, variable scalar quantisation and precinct
 lengths](part2-offsets-and-deadzones.md),
-[trellis coded quantisation](part2-trellis-quantisation.md), and
-[arbitrary decomposition](part2-arbitrary-decomposition.md).
+[trellis coded quantisation](part2-trellis-quantisation.md),
+[arbitrary decomposition](part2-arbitrary-decomposition.md), and
+[symmetric kernels](part2-symmetric-kernels.md).
 
 ### Annex H measurements
 
@@ -235,8 +236,9 @@ that the components are in the right order. They show that each component is clo
 `nlt1` exercises a gamma curve after the Part 1 component transform. The other
 curves of [Part 2 point transforms](part2-point-transforms.md), the extensions
 of [Part 2 offsets and deadzones](part2-offsets-and-deadzones.md),
-[trellis coded quantisation](part2-trellis-quantisation.md), and
-[arbitrary decomposition](part2-arbitrary-decomposition.md) have no case in
+[trellis coded quantisation](part2-trellis-quantisation.md),
+[arbitrary decomposition](part2-arbitrary-decomposition.md), and
+[symmetric kernels](part2-symmetric-kernels.md) have no case in
 Annex H.
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,
@@ -1800,6 +1802,10 @@ coefficients and refusals unchanged:
   several, and decodes the result. `general_encode_allocations`, an example of
   `emuella-j2k-test-support` that the workspace tests run, meters the encoder's
   allocations against its limits.
+- The `file_write_round_trip` fuzz target of the codestream fuzz workspace
+  writes JP2 and JPH files with every box that the
+  [file writer](file-writing.md#evidence) offers, compares them with a second
+  account of the boxes and reads them back.
 - The `ht_set_decode` fuzz target of the codestream fuzz workspace decodes
   arbitrary segments as HT sets of every code-block shape up to 64 by 64,
   every `S_blk` below 32, including the values of 18 or more where the set

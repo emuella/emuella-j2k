@@ -189,11 +189,11 @@ transform. The current envelope is:
 
 | Construct | Admitted now |
 |---|---|
-| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36), with any code-block population and the classic, HT or mixed styles it permits ([HTMIX decoding](htmix-decoding.md)); a codestream whose only Part 2 extensions are the [component transforms](part2-component-transforms.md), the [point transforms](part2-point-transforms.md), [variable DC offsets, variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md), [trellis coded quantisation](part2-trellis-quantisation.md), and [arbitrary decomposition](part2-arbitrary-decomposition.md); one that uses another Part 2 extension refused by the extension's name ([Part 2 signalling](part2-signalling.md)); one that only declares Part 2 capabilities in SIZ refused likewise, unless it otherwise matches an algorithmic baseline profile |
+| Codestream | Classic Part 1, or HTJ2K whose CAP marker declares only Part 15 capabilities (ISO/IEC 15444-15 8.2 and A.3.2, PDF pages 31 and 36), with any code-block population and the classic, HT or mixed styles it permits ([HTMIX decoding](htmix-decoding.md)); a codestream whose only Part 2 extensions are the [component transforms](part2-component-transforms.md), the [point transforms](part2-point-transforms.md), [variable DC offsets, variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md), [trellis coded quantisation](part2-trellis-quantisation.md), [arbitrary decomposition](part2-arbitrary-decomposition.md), and [symmetric kernels](part2-symmetric-kernels.md); one that uses another Part 2 extension refused by the extension's name ([Part 2 signalling](part2-signalling.md)); one that only declares Part 2 capabilities in SIZ refused likewise, unless it otherwise matches an algorithmic baseline profile |
 | Tiling | Any tile grid at any image and tile origin; any number of tile-parts per tile in TPsot order, interleaved between tiles, with TNsot exact or zero (A.4.2, pages 39–40) |
 | Components | Any count, any sampling separation, signed or unsigned, 1 to 32 bits (SIZ allows up to 38, A.5.1, page 47), with precision and signedness that may differ between components; a tile-component may hold no samples (equation B-12, page 82), so a tile may carry no packets at all |
-| Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count |
-| Component transform | None, or the transform that matches the wavelet (RCT with 5-3, ICT with 9-7) on components 0 to 2, which must then share one wavelet; a transform that a classic codestream flags for its one component is ignored |
+| Transform | Reversible 5-3 or irreversible 9-7 at any decomposition count, or the [kernels](part2-symmetric-kernels.md) of a Part 2 codestream |
+| Component transform | None, or the transform that matches the wavelet (RCT with 5-3 or a reversible kernel, ICT with 9-7 or an irreversible one) on components 0 to 2, which must then share one wavelet; a transform that a classic codestream flags for its one component is ignored |
 | Coding style | Main- and tile-header COD and COC with the A.6 precedence; tiles and the components of one tile may differ in decomposition levels, code-block size and style, wavelet transform and precincts |
 | Quantisation | Main- and tile-header QCD and QCC with the A.6 precedence; none with 5-3, scalar derived or expounded with 9-7, checked per tile-component |
 | Region of interest | Maxshift RGN (Srgn 0) in the main header and the first tile-part header of a tile, at most one per component in each header; a tile RGN overrides the main one for its component (A.6.3, pages 51–52) |
@@ -451,7 +451,9 @@ naming `plane.sample_format` when a selected component differs.
   2 GiB. Its bytes, those of every sub-band, precinct, tag tree and
   code-block and of the packet schedule, are worked out from the headers with
   the allocator's own overhead, and a tile above the bound is refused before
-  any state is allocated. A tile of 256 Mi samples, in components of at least
+  any state of its precincts and code-blocks is allocated. The sub-bands of an
+  [arbitrary decomposition](part2-arbitrary-decomposition.md#bounds) are listed
+  first, within the bound of 32 Mi on those that the headers count. A tile of 256 Mi samples, in components of at least
   4096 samples a side with five decomposition levels, takes about 3 MiB of it
   in 64 by 64 code-blocks, about 0.7 GiB in 4 by 4 code-blocks, and at most
   1.9 GiB in square code-blocks of any size where its precincts are at least

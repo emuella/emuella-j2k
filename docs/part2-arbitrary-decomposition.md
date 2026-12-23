@@ -19,7 +19,8 @@ packets, dequantises and synthesises from that list.
   header and of first tile-part headers.
 - One to 32 levels, each with one to three sub-levels, in any structure that
   the strings can describe.
-- The 5-3 and 9-7 transforms, classic, HT and mixed code-blocks, every
+- The 5-3 and 9-7 transforms and [symmetric
+  kernels](part2-symmetric-kernels.md), classic, HT and mixed code-blocks, every
   progression, precincts, and every quantisation style. Derived steps need the
   structures described below.
 - Any combination with regions of interest, quality layers, the other decoded
@@ -86,6 +87,7 @@ Page numbers are PDF pages of ISO/IEC 15444-2:2021.
 | Order of sub-bands (F.2.4 and Figures F.4 to F.7, pages 75–77) | An order for the list of sub-bands, with packets and quantisation left to refer to it | One order for packets, quantisation steps and synthesis: the lowest band, then the bands of each resolution level, each split's parts from low to high and depth first | For the decomposition of Part 1 this is HL, LH, HH |
 | Contexts of zero coding (Table F.1, page 74) | By the orientation of the first sub-level | HL and HX use the contexts of HL, HH those of HH, and every other sub-band those of LL and LH | HT code-blocks do not use the orientation |
 | Precincts of a sub-band | Part 1 halves the precinct once in each direction | The precinct is halved once for each split of that direction in the resolution level | The precincts of a resolution level then cover the same samples in each of its sub-bands |
+| Least precinct size of a resolution level (F.2.4, page 75) | At least the number of sub-levels of level N_L − r, for each resolution level r but the lowest | At least that of level N_L − r + 1 | F.2.5 numbers the levels from 1 (Figure F.9, page 79), and Part 1 makes resolution level r from the high parts of level N_L − r + 1. The printed index names a level zero for the highest resolution, and it would bound each other precinct by the depth of a level whose sub-bands it does not divide |
 | Bound of a precinct on a code-block (Equations B-17 and B-18 of Part 1) | Part 1 halves the precinct before it bounds the code-block | Halved once for each split of that direction | In a direction that a level leaves whole, the literal equations would still halve it. The two differ only when a code-block is at least as large as the precinct, which is refused by name |
 | Use of ADS for the decomposition of Part 1 (A.3.4, page 37) | Barred | Accepted | It has one meaning, and refusing it would serve nobody |
 
@@ -113,7 +115,9 @@ tile-component, checks 5-3 arithmetic for overflow, and handles levels that
 split one direction on one thread.
 
 Release builds on one host gave these figures. They are from single local runs
-and are not a performance contract.
+and are not a performance contract. They hold for components that share one
+structure. Components with different structures take more time and memory,
+within the same bounds.
 
 | Codestream | Result |
 |---|---|

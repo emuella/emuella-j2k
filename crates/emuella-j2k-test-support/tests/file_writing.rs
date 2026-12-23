@@ -13,6 +13,8 @@ use emuella_j2k::{
 
 #[path = "file_writing/channels.rs"]
 mod channels;
+#[path = "file_writing/metadata.rs"]
+mod metadata;
 
 /// The boxes of a JP2 file up to its JP2 header: the signature box, then a
 /// file type box of brand `jp2 `, minor version 0 and that brand alone.

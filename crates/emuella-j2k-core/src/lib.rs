@@ -40,11 +40,14 @@ mod part2_inspection;
 mod restricted_icc;
 
 pub use emuella_j2k_codestream::ProgressionOrder;
+pub use emuella_j2k_container::{
+    FileMetadata, FileMetadataBox, FileMetadataLimits, FileMetadataPlace,
+};
 pub use emuella_j2k_icc::RenderingIntent as IccRenderingIntent;
 pub use file_writer::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
     FileFormat, FileImageHeader, FilePalette, FileWriteOptions, encode_general_file,
-    encode_general_file_into, wrap_codestream, wrap_codestream_into,
+    encode_general_file_into, read_file_metadata, wrap_codestream, wrap_codestream_into,
 };
 pub use general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
@@ -16030,9 +16033,10 @@ pub enum J2kError {
     },
     /// The request exceeds a caller-selected budget: of [`DecodeLimits`],
     /// reported before decode work or output allocation begins, or of
-    /// [`GeneralEncodeControl`]. The general encoder also reports the counts
-    /// above its own bounds, such as those of tiles, in this way, and a target
-    /// size of [`GeneralEncodeLayers`] that the headers alone exceed.
+    /// [`GeneralEncodeControl`] or [`FileMetadataLimits`]. The general encoder
+    /// also reports the counts above its own bounds, such as those of tiles,
+    /// in this way, and a target size of [`GeneralEncodeLayers`] that the
+    /// headers alone exceed.
     LimitExceeded {
         /// Name of the exceeded field, or of what the encoder counts.
         limit: &'static str,

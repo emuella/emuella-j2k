@@ -271,6 +271,7 @@ fn main() {
         capi::offset_and_deadzone_fixture(),
         capi::trellis_fixture(),
         capi::decomposition_fixture(),
+        capi::kernel_fixture(),
     ]) {
         let file = format!("{}.j2k", general.name);
         std::fs::write(destination.join(&file), &general.bytes).unwrap();

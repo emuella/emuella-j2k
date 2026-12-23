@@ -238,7 +238,9 @@ fn tile_bytes(
 }
 
 /// Refuse a tile whose packet state would take more than
-/// [`MAX_PACKET_STATE_BYTES`], before any of it is allocated.
+/// [`MAX_PACKET_STATE_BYTES`], before any state of its precincts and
+/// code-blocks is allocated. The sub-bands of its arbitrary decompositions are
+/// listed first, within the bound on those that a codestream's headers count.
 pub(super) fn check_tile(
     siz: &SizMarker,
     tile: TileRect,
@@ -262,7 +264,7 @@ pub(super) fn check_tile(
 ///
 /// `structure` gives the coding styles and the decompositions of a tile's
 /// components. A tile that [`check_tile`] refuses, or whose structure does
-/// not resolve, allocates none, and is left for its decode to refuse.
+/// not resolve, holds no packet state, and is left for its decode to refuse.
 #[cfg(feature = "std")]
 pub(super) fn tile_workers<'a>(
     siz: &SizMarker,
