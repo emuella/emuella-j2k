@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import dataclasses
 import importlib.util
 import io
 from pathlib import Path
@@ -36,6 +37,10 @@ def case_record(name: str, references: int) -> dict[str, object]:
         "input": f"files/{name}.j2k",
         "codestream_components": 2,
         "references": [f"files/{name}-{index}.pgx" for index in range(references)],
+        "width": 4,
+        "height": 2,
+        "bits_per_sample": 8,
+        "signed": False,
     }
 
 
@@ -125,8 +130,13 @@ class PlanTests(unittest.TestCase):
             ({"id": "Has Space"}, "not a plain name"),
             ({"id": SECOND}, "repeats a case ID"),
             ({"coding_extension": "other"}, "unknown coding extension"),
-            ({"codestream_components": 0}, "component count"),
-            ({"codestream_components": True}, "component count"),
+            ({"codestream_components": 0}, "codestream_components is not an integer"),
+            ({"codestream_components": True}, "codestream_components is not an integer"),
+            ({"width": 0}, "width is not an integer"),
+            ({"height": 2**32}, "height is not an integer"),
+            ({"bits_per_sample": 33}, "bits_per_sample is not an integer"),
+            ({"bits_per_sample": 8.0}, "bits_per_sample is not an integer"),
+            ({"signed": 0}, "signed is not a boolean"),
             ({"references": []}, "list of references"),
             ({"references": ["files/first-0.pgx"] * 2}, "binds a file twice"),
             ({"references": ["files/second-0.pgx"]}, "binds a file twice"),
@@ -137,6 +147,13 @@ class PlanTests(unittest.TestCase):
             suite = copy.deepcopy(self.suite)
             suite["extended_codestream_comparison"]["cases"][0].update(changes)
             with self.subTest(changes), self.assertRaisesRegex(runner.RunnerError, message):
+                runner.load_extended_cases(suite, self.inventory, LOCK)
+        for field in case_record("first", 2):
+            suite = copy.deepcopy(self.suite)
+            del suite["extended_codestream_comparison"]["cases"][0][field]
+            with self.subTest(field), self.assertRaisesRegex(
+                runner.RunnerError, "case is not a table"
+            ):
                 runner.load_extended_cases(suite, self.inventory, LOCK)
         for path in ["../first.j2k", "/files/first.j2k"]:
             suite = copy.deepcopy(self.suite)
@@ -231,7 +248,6 @@ class WorkerTests(unittest.TestCase):
             [record(0), record(1) + " route=other"],
             [record(0), record(1, samples=9)],
             [record(0), record(1, width=0, samples=0)],
-            [record(0), record(1, bits_per_sample=33)],
             [record(0), record(1, signed="no")],
             [record(0), record(1, peak_error=256, mean_squared_error="9000.0")],
             [record(0), record(1, peak_error=-1)],
@@ -240,8 +256,40 @@ class WorkerTests(unittest.TestCase):
             [record(0), record(1, mean_squared_error="4.1")],
             [record(0), record(1, mean_squared_error="0.4")],
         ]:
-            with self.subTest(lines), self.assertRaises(runner.RunnerError):
-                self.measure(f"print({chr(10).join(lines)!r}) if {bool(lines)} else None")
+            with self.subTest(lines):
+                outcome = self.measure(
+                    f"print({chr(10).join(lines)!r}) if {bool(lines)} else None"
+                )
+                self.assertEqual((outcome.outcome, outcome.components), ("failed", ()))
+                self.assertIn("codec worker", outcome.diagnostic)
+
+    def test_rejects_components_other_than_the_case_declares(self) -> None:
+        for field, changes in {
+            "width": {"width": 8, "height": 1},
+            "height": {"height": 3, "samples": 12},
+            "bits_per_sample": {"bits_per_sample": 9},
+            "signed": {"signed": "true"},
+        }.items():
+            lines = [record(0), record(1, **changes)]
+            outcome = self.measure(f"print({chr(10).join(lines)!r})")
+            self.assertEqual((outcome.outcome, outcome.components), ("failed", ()))
+            self.assertIn(f"component 1 has {field} ", outcome.diagnostic)
+
+    def test_accepts_one_small_error_among_many_samples(self) -> None:
+        case = dataclasses.replace(
+            self.cases[0], width=1_000_003, height=300, references=("files/first-0.pgx",)
+        )
+        samples = case.width * case.height
+        line = record(
+            0,
+            width=case.width,
+            height=case.height,
+            samples=samples,
+            peak_error=1,
+            mean_squared_error=1 / samples,
+        )
+        outcome = runner.measure_case(self.worker(f"print({line!r})"), self.root, case, 30.0)
+        self.assertEqual(outcome.outcome, "measured")
 
 
 class ExecuteTests(unittest.TestCase):

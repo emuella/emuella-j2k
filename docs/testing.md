@@ -197,7 +197,8 @@ Repeat `--case` for more cases, or leave it out for all of them. The runner
 makes the checks of the inspection runner above, and refuses a table that sets
 a limit or is not marked as measured only. The codec's `measure-pgx` command
 then decodes a case once, with every component, and compares component `i` with
-reference `i`, which must agree in size, precision and signedness. The report
+reference `i`, which must agree in size, precision and signedness; the runner
+holds both to the values that the case declares. The report
 gives the peak absolute and the mean-squared error of each component. A case
 that the codec refuses as unsupported is reported as `refused`; only a failed
 decode or comparison fails the run. An error measured this way must not become

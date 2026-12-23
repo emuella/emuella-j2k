@@ -53,7 +53,17 @@ MEASURED_ONLY = {
     "stated_error_bounds": "none",
     "acceptance": "measured-only",
 }
-CASE_KEYS = {"id", "coding_extension", "input", "codestream_components", "references"}
+CASE_KEYS = {
+    "id",
+    "coding_extension",
+    "input",
+    "codestream_components",
+    "references",
+    "width",
+    "height",
+    "bits_per_sample",
+    "signed",
+}
 CODING_EXTENSIONS = frozenset(
     {"multiple-component-transformation", "non-linear-transformation"}
 )
@@ -69,6 +79,9 @@ RESULT_KEYS = {
     "mean_squared_error",
 }
 MAX_COMPONENTS = 16_384
+MAX_EXTENT = 2**32 - 1
+# The largest precision of the worker's PGX reader.
+MAX_BITS_PER_SAMPLE = 32
 REFUSAL = re.compile(r"refused=unsupported feature=([A-Za-z0-9]+)")
 NAME = re.compile(r"[a-z0-9][a-z0-9/._-]*")
 
@@ -84,6 +97,11 @@ class ExtendedCase:
     input: str
     codestream_components: int
     references: tuple[str, ...]
+    # What every output component and its reference must have.
+    width: int
+    height: int
+    bits_per_sample: int
+    signed: bool
 
 
 @dataclasses.dataclass(frozen=True)
@@ -169,6 +187,12 @@ def inventory_file(value: object, suffix: str, paths: set[str], label: str) -> s
     return path
 
 
+def bounded_int(value: object, maximum: int, label: str) -> int:
+    if type(value) is not int or not 1 <= value <= maximum:
+        raise RunnerError(f"{label} is not an integer from 1 to {maximum}")
+    return value
+
+
 def load_extended_cases(
     suite: dict[str, Any], inventory: dict[str, Any], lock: common.Lock
 ) -> tuple[ExtendedCase, ...]:
@@ -194,21 +218,30 @@ def load_extended_cases(
         extension = record["coding_extension"]
         if extension not in CODING_EXTENSIONS:
             raise RunnerError(f"{case_id} exercises an unknown coding extension")
-        components = record["codestream_components"]
         references = record["references"]
-        if type(components) is not int or not 1 <= components <= MAX_COMPONENTS:
-            raise RunnerError(f"{case_id} has no usable codestream component count")
+        if type(record["signed"]) is not bool:
+            raise RunnerError(f"{case_id} signed is not a boolean")
         if not isinstance(references, list) or not 1 <= len(references) <= MAX_COMPONENTS:
             raise RunnerError(f"{case_id} has no usable list of references")
         case = ExtendedCase(
             case_id,
             extension,
             inventory_file(record["input"], ".j2k", paths, f"{case_id} input"),
-            components,
+            bounded_int(
+                record["codestream_components"],
+                MAX_COMPONENTS,
+                f"{case_id} codestream_components",
+            ),
             tuple(
                 inventory_file(reference, ".pgx", paths, f"{case_id} reference")
                 for reference in references
             ),
+            bounded_int(record["width"], MAX_EXTENT, f"{case_id} width"),
+            bounded_int(record["height"], MAX_EXTENT, f"{case_id} height"),
+            bounded_int(
+                record["bits_per_sample"], MAX_BITS_PER_SAMPLE, f"{case_id} bits_per_sample"
+            ),
+            record["signed"],
         )
         files = {case.input, *case.references}
         if len(files) != 1 + len(case.references) or files & bound:
@@ -231,7 +264,7 @@ def select_cases(
     return tuple(case for case in cases if case.id in identities)
 
 
-def component_errors(line: str, component: int) -> ComponentErrors:
+def component_errors(line: str, component: int, case: ExtendedCase) -> ComponentErrors:
     pairs = [token.partition("=")[::2] for token in line.split()]
     fields = dict(pairs)
     if len(fields) != len(pairs) or set(fields) != RESULT_KEYS:
@@ -254,8 +287,7 @@ def component_errors(line: str, component: int) -> ComponentErrors:
     square = errors.peak_error**2
     if (
         errors.component != component
-        or min(errors.width, errors.height) < 1
-        or not 1 <= errors.bits_per_sample <= 32
+        or errors.samples < 1
         or errors.samples != errors.width * errors.height
         or not 0 <= errors.peak_error < 1 << errors.bits_per_sample
         or not math.isfinite(errors.mean_squared_error)
@@ -264,6 +296,12 @@ def component_errors(line: str, component: int) -> ComponentErrors:
         <= square * (1 + 1e-12)
     ):
         raise RunnerError("codec worker returned an inconsistent measurement")
+    for field in ("width", "height", "bits_per_sample", "signed"):
+        measured, declared = getattr(errors, field), getattr(case, field)
+        if measured != declared:
+            raise RunnerError(
+                f"component {component} has {field} {measured}, but the case declares {declared}"
+            )
     return errors
 
 
@@ -302,22 +340,23 @@ def measure_case(
         )
         return CaseOutcome(case, "failed", f"{status}: {diagnostic}")
     lines = completed.stdout.splitlines()
-    if len(lines) != len(case.references):
-        raise RunnerError("codec worker did not measure one component for each reference")
-    return CaseOutcome(
-        case,
-        "measured",
-        components=tuple(
-            component_errors(line, component) for component, line in enumerate(lines)
-        ),
-    )
+    try:
+        if len(lines) != len(case.references):
+            raise RunnerError("codec worker did not measure one component for each reference")
+        components = tuple(
+            component_errors(line, component, case) for component, line in enumerate(lines)
+        )
+    except RunnerError as error:
+        # The cases already measured keep their results.
+        return CaseOutcome(case, "failed", str(error))
+    return CaseOutcome(case, "measured", components=components)
 
 
 def print_outcome(outcome: CaseOutcome) -> None:
     case = outcome.case
     print(
         f"case={case.id} coding_extension={case.coding_extension} input={case.input} "
-        f"codestream_components={case.codestream_components} "
+        f"declared_codestream_components={case.codestream_components} "
         f"output_components={len(case.references)} outcome={outcome.outcome}"
         + (
             f" diagnostic={json.dumps(outcome.diagnostic, ensure_ascii=True)}"

@@ -166,7 +166,7 @@ pub(super) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     };
     for (index, component) in components.iter().enumerate() {
         println!(
-            "component={index} route={} width={} height={} bits_per_sample={} signed={} samples={} peak_error={} mean_squared_error={:.17}",
+            "component={index} route={} width={} height={} bits_per_sample={} signed={} samples={} peak_error={} mean_squared_error={:e}",
             component.route,
             component.width,
             component.height,
