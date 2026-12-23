@@ -443,7 +443,18 @@ naming `plane.sample_format` when a selected component differs.
   millions of samples long.
 - The packets of a tile are parsed whole, whatever the window, with state for
   each code-block of every component, as the retired prepared engine did. A
-  sub-band is bounded to 1 Mi code-blocks and a tile to 4 Mi packets.
+  sub-band is bounded to 1 Mi code-blocks and a tile to 4 Mi packets. A tile
+  is bounded besides to 64 Mi code-blocks, precincts and sub-bands in all of
+  its components, whose state takes about 3 GiB. They are counted from the
+  headers, and a tile above the bound is refused before any state is
+  allocated.
+- `inspect`, and a decode before it reads its request, walk the packets of an
+  HTJ2K codestream to refuse one that contradicts its Ccap^15. That walk sets
+  up state for at most 4 Mi code-blocks, precincts and sub-bands, and one more
+  for each byte of the codestream, over all tiles. It ends before the tile
+  that would exceed this, which takes headers that declare far more
+  code-blocks than the codestream has bytes. The decode of a tile checks that
+  tile's own packets for the same contradiction.
 - Admission is bounded to 4 Mi tile-components, counting those with no
   samples, which the sample bounds do not reach. Where a codestream uses the
   component transforms of ISO/IEC 15444-2, the components that its CBD marker
