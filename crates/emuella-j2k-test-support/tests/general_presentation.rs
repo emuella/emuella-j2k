@@ -13,7 +13,7 @@
 //! authored palette, independently of the decoder.
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_part1_fixture::{
-    SyntheticComponent, SyntheticSpec, encode, synthetic_component,
+    SyntheticComponent, SyntheticPacketLengths, SyntheticSpec, encode, synthetic_component,
     synthetic_component_around_centre,
 };
 use emuella_j2k_core::*;
@@ -2860,4 +2860,71 @@ fn resolution_boxes_surface_as_stored() {
     let short = jp2_box(*b"resc", &fields([1, 1, 1, 1], [0, 0])[..9]);
     let input = jp2(&codestream, &[&grey], 17, &[jp2_box(*b"res ", &short)]);
     assert!(inspect(&input, &InspectOptions::default()).is_err());
+}
+
+/// A JP2 or JPH file whose codestream uses a Part 2 extension is refused
+/// with the name of the extension, in the main header or a tile's, for each
+/// colour specification, and whether or not any ICC profile may render.
+#[test]
+fn files_with_part_2_codestreams_are_refused_by_name() {
+    use emuella_j2k_codestream::part2_fixture::{
+        NonLinearity, Offsets, Segment, dco, nlt, with_dc_offsets, with_point_transforms,
+        with_precinct_lengths,
+    };
+    let table = NonLinearity::LookUpTable(0, u32::MAX, 8, &[255, 0]);
+    let curves: Vec<Segment> = vec![nlt(None, (8, false), table)];
+    let offsets: Vec<Segment> = vec![dco(Offsets::I16(&[100, 128, 130]))];
+    let profile = icc_profile(
+        b"scnr",
+        b"RGB ",
+        &matrix_tags([curv(&[461]), curv(&[461]), curv(&[461])]),
+    );
+    let mut enumerated = vec![1, 0, 0];
+    enumerated.extend(16_u32.to_be_bytes());
+    let rgb = [1, 2, 3].map(|seed| component(8, false, seed));
+    let refs = [&rgb[0], &rgb[1], &rgb[2]];
+    for ht in [false, true] {
+        let mut spec = SyntheticSpec::new(W, H);
+        spec.progression = ProgressionOrder::Rpcl;
+        spec.code_block_style = if ht { 0x40 } else { 0 };
+        spec.packet_lengths = SyntheticPacketLengths::Plt;
+        let plain = encode(&spec, &rgb);
+        spec.irreversible = true;
+        spec.deadzones = vec![1 << 14];
+        for (name, codestream) in [
+            ("Annex K", with_point_transforms(&plain, &curves, &[])),
+            (
+                "Annex K",
+                with_point_transforms(&plain, &[], &[(0, curves.clone())]),
+            ),
+            ("Annex B", with_dc_offsets(&plain, &offsets, &[])),
+            (
+                "Annex B",
+                with_dc_offsets(&plain, &[], &[(0, offsets.clone())]),
+            ),
+            ("Annex C", encode(&spec, &rgb)),
+            ("A.3.14", with_precinct_lengths(&plain, 1, true)),
+        ] {
+            // The codestream by itself decodes.
+            decode(&codestream, &DecodeOptions::default()).unwrap();
+            for colr in [&enumerated, &restricted_icc(&profile)] {
+                let brand = if ht { *b"jph " } else { *b"jp2 " };
+                let input = file(brand, &codestream, &refs, Some(colr), &[]);
+                for intent in [None, Some(IccRenderingIntent::MediaRelativeColorimetric)] {
+                    for mode in [DecodeMode::Rendered, DecodeMode::Components] {
+                        let options = DecodeOptions::default()
+                            .with_mode(mode)
+                            .with_any_icc_profile(intent);
+                        let outcome = decode(&input, &options);
+                        let Err(J2kError::Unsupported { detail, .. }) = &outcome else {
+                            panic!("{name} {ht} {mode:?} {intent:?}: {outcome:?}");
+                        };
+                        assert!(detail.contains(name), "{name}: {detail}");
+                    }
+                }
+                let partial = decode_partial(&input, &PartialDecodeOptions::default());
+                assert!(matches!(partial, Err(J2kError::Unsupported { .. })));
+            }
+        }
+    }
 }

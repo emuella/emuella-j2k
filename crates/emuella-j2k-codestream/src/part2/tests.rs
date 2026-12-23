@@ -91,7 +91,13 @@ fn every_extension_is_parsed_and_refused_by_name() {
             covered.push(extension);
             continue;
         }
-        if extension == Part2Extension::NonLinearPointTransform {
+        if matches!(
+            extension,
+            Part2Extension::NonLinearPointTransform
+                | Part2Extension::VariableDcOffset
+                | Part2Extension::VariableScalarQuantisation
+                | Part2Extension::PrecinctLengths
+        ) {
             assert_eq!(opened(), None);
             covered.push(extension);
             continue;
