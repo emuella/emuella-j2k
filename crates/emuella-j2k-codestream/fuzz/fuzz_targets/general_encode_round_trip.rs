@@ -136,13 +136,10 @@ fuzz_target!(|data: &[u8]| {
             .with_end_layer(1 + u16::from(choices.below(6))),
         GeneralEncodeVolume::new(choices.progression()),
     ];
-    // Up to five layers, only a few of which refuse the block coder.
+    // Up to five layers.
     let mut passes = [(); 5].map(|()| choices.byte());
     passes.sort_unstable();
     let layers = &passes[..usize::from(choices.below(6))];
-    if !layers.is_empty() && choices.below(8) != 0 {
-        options.block_coder = GeneralEncodeBlockCoder::Classic;
-    }
     // Or as many of target sizes, any of which may be too small, or qualities,
     // too high.
     let mut targets = [(); 5].map(|()| u64::from(choices.byte()) << choices.below(12));

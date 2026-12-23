@@ -1417,6 +1417,22 @@ fn high_throughput_capabilities_follow_what_is_written() {
         let expected = u16::from(heterogeneous) << 11 | 4;
         assert_eq!(capability(&[base], 1, &markers), expected, "{markers:?}");
     }
+
+    // Several layers with targets may give a code-block several HT sets.
+    // Those of coding passes share out one set, and a single layer has one.
+    let layers = |layers| none.with_quality_layers(layers);
+    for (markers, multiple) in [
+        (layers(GeneralEncodeLayers::Passes(&[1, 3])), false),
+        (layers(GeneralEncodeLayers::Bytes(&[999])), false),
+        (layers(GeneralEncodeLayers::Bytes(&[999; 2])), true),
+        (
+            layers(GeneralEncodeLayers::PsnrMillidecibels(&[1, 2])),
+            true,
+        ),
+    ] {
+        let expected = u16::from(multiple) << 13 | 4;
+        assert_eq!(capability(&[base], 1, &markers), expected, "{markers:?}");
+    }
 }
 
 /// Part 15 leaves an HT code-block one style.

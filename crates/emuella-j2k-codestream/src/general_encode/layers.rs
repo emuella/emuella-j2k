@@ -19,8 +19,9 @@ pub enum GeneralEncodeLayers<'a> {
     /// Passes past the last number are left out of the codestream, and the
     /// last one kept ends its codeword as the code-block style says.
     ///
-    /// Every component must use
-    /// [`GeneralEncodeBlockCoder::Classic`](super::GeneralEncodeBlockCoder::Classic).
+    /// The passes of a high-throughput code-block are its cleanup,
+    /// significance propagation and magnitude refinement passes: one or all
+    /// three, as [`One`](Self::One) gives it.
     Passes(&'a [u8]),
     /// One layer for each number, 1 to 65535 of them. The number is the most
     /// bytes that the codestream may have if it holds that layer and those
@@ -34,8 +35,12 @@ pub enum GeneralEncodeLayers<'a> {
     /// [`GeneralEncodeError::LayerTargetTooSmall`] refuses a number that the
     /// headers alone exceed.
     ///
-    /// Every component must use
-    /// [`GeneralEncodeBlockCoder::Classic`](super::GeneralEncodeBlockCoder::Classic).
+    /// High-throughput code-blocks do not build on their coding passes as
+    /// classic ones do. To refine one, a layer codes it anew and more finely,
+    /// and what earlier layers hold of it is of no more use, so several layers
+    /// take more bytes for the same quality than one. A decoder must take
+    /// several HT sets in a code-block to read them, which not all do; with one
+    /// layer there is only one set.
     Bytes(&'a [u64]),
     /// As [`Bytes`](Self::Bytes), with each size given in thousandths of a bit
     /// for each sample of every component, rounded down to a whole byte.
@@ -53,8 +58,9 @@ pub enum GeneralEncodeLayers<'a> {
     /// a fraction of the largest value of its component's precision. The
     /// encoder does not decode the image. It works the error out from the
     /// coefficients, for a decoder that reconstructs each to the middle of its
-    /// interval, so what a decoder gives differs somewhat;
-    /// `docs/general-encode.md` says by how much.
+    /// interval, so what a decoder gives may be several decibels below the
+    /// number, most of all in very smooth images. No bound is proved;
+    /// `docs/general-encode.md` has the shortfalls measured.
     ///
     /// The encoder reaches each number with the passes that lower the error
     /// most for their bytes.
@@ -62,8 +68,8 @@ pub enum GeneralEncodeLayers<'a> {
     /// pass together does not reach, as quantisation allows. That depends on
     /// the samples, so [`requirements`](super::requirements) does not tell.
     ///
-    /// Every component must use
-    /// [`GeneralEncodeBlockCoder::Classic`](super::GeneralEncodeBlockCoder::Classic).
+    /// High-throughput code-blocks take several HT sets, as under
+    /// [`Bytes`](Self::Bytes).
     PsnrMillidecibels(&'a [u32]),
 }
 
