@@ -1180,7 +1180,9 @@ either is right, so the encoder is checked in layers.
   checker, decode, and be what is written without the profile but for `Rsiz`.
   Noise above the limits at the highest frame rate, of the frame and of a
   component at 2K and 4K, must be refused whole and come within 200 bytes of the
-  limit in a layer of a target size.
+  limit in a layer of a target size. The first three tile-parts of a 4K frame,
+  with empty packets for the rest, must decode as that frame does at half the
+  size.
 - **Allocations.** The `general_encode_allocations` example of the same crate
   meters every allocation of an encode. The bytes held at once must be within
   the limit given, on one thread and on four, over tiles, precincts, component

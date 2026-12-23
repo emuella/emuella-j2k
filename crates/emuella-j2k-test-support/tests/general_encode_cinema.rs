@@ -249,7 +249,7 @@ fn broken(codestream: &[u8], is_4k: bool, (frames, seconds): (u64, u64)) -> Vec<
         }
     }
 
-    // Table A.33: indices of no, one or two bytes, and lengths of two or four.
+    // Table A.34 (PDF page 57): indices of no, one or two bytes, and lengths of two or four.
     let mut listed = Vec::new();
     for (_, segment) in find(TLM) {
         let mut segment = &segment[1..];
