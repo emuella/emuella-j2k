@@ -75,7 +75,7 @@ code-block. Packet headers of the needed tiles are still parsed whole.
 |---|---|
 | Wavelet-based transforms with a kernel that ATK defines | Not implemented |
 | A CAP marker segment beside component transforms, unless it declares HTJ2K | The general path admits no other capability declaration |
-| Another Part 2 extension beside the component transform, except the [non-linear point transforms](part2-point-transforms.md), [variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md) | Not implemented; the refusal names the other extension |
+| Another Part 2 extension beside the component transform, except the [non-linear point transforms](part2-point-transforms.md), [variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md), and [trellis coded quantisation](part2-trellis-quantisation.md) | Not implemented; the refusal names the other extension |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
 | Requests for codestream components (`ComponentDomain::Codestream`) | The samples before the stages have no public description |
 | `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |

@@ -46,8 +46,8 @@ fn nearest(value: f64) -> Option<i64> {
 }
 
 /// An even integer and a rest of magnitude below two that add up to `value`.
-/// Rounding the rest with another one keeps every fraction bit, which adding
-/// a large integer first would not.
+/// Rounding the sum of two rests keeps fraction bits that adding a large
+/// integer first would lose.
 fn split(value: f64) -> (i64, f64) {
     let whole = value as i64;
     let even = whole - whole % 2;
