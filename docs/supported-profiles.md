@@ -63,18 +63,20 @@ relying on region, caller-buffer or workspace behaviour.
 | Greyscale/RGB to target-rate Part 1 J2K or JP2 | Bounded irreversible profile; rate and distortion evidence are scoped | [Rate control](encoder-rate-control-calibration.md) |
 | U8/U16_LE greyscale or RGB to lossless HTJ2K raw or JPH | Zero or one reversible decomposition in the selected profile | [Architecture contract](architecture.md#bounded-reversible-htj2k-encode-and-jph-output) |
 | U8/U16_LE greyscale or RGB to lossy HTJ2K raw or JPH | Exactly two irreversible levels, checked rate and resource envelope; unattainable rates fail | [Lossy HT public API](ht-lossy-public-api.md) |
-| Any image to a raw Part 1 or HTJ2K codestream described by its parameters | One quality layer, precision to 27 bits, no rate target and no container | [General encoding](general-encode.md) |
+| Any image to a raw Part 1 or HTJ2K codestream described by its parameters | One quality layer, precision to 27 bits and no rate target | [General encoding](general-encode.md) |
+| The same, or an existing complete Part 1 or HTJ2K codestream, to JP2 or JPH | Unsigned greyscale, sRGB or sYCC, or an ICC profile that the format admits; no channel definition, palette, resolution or metadata | [Writing JP2 and JPH files](file-writing.md) |
 
 These rows are independent profiles. Container availability for one encoder
 does not make it available for another. Input layout, precision, dimensions,
 rate and output-capacity restrictions belong to the linked contracts.
 
-The last row is the [general encoder](general-encode.md), called as
-`encode_general` and described by codestream parameters rather than by profile.
-It takes any tile grid, component count and sampling, writes classic or HT
-code-blocks, lossless or quantised with step sizes that the caller sets, and
-offers progression order changes and the optional marker segments. The other
-encoders keep their own routes and output.
+The last two rows are the [general encoder](general-encode.md), called as
+`encode_general` or `encode_general_file` and described by codestream
+parameters rather than by profile, and the file writer that it shares with
+`wrap_codestream`. The encoder takes any tile grid, component count and
+sampling, writes classic or HT code-blocks, lossless or quantised with step
+sizes that the caller sets, and offers progression order changes and the
+optional marker segments. The other encoders keep their own routes and output.
 
 ## Where is the evidence?
 

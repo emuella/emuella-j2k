@@ -23,6 +23,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Encode lossless HTJ2K raw or JPH | `encode_htj2k`, `encode_htj2k_jph`, `Htj2kEncodeOptions` | [Zero/one-level reversible HT profile](architecture.md#bounded-reversible-htj2k-encode-and-jph-output) |
 | Encode target-rate HTJ2K raw or JPH | `encode_htj2k_lossy`, `encode_htj2k_lossy_jph`, `Htj2kLossyEncodeOptions` | [Two-level irreversible HT profile](ht-lossy-public-api.md); invalid and unattainable rates fail |
 | Encode by codestream structure: any tile grid, sampling, component count, precision to 27 bits, quantiser steps, progression, markers and classic or HT code-blocks, to a raw codestream | `encode_general`, `encode_general_with`, `encode_general_into`, `general_encode_requirements`, `general_encode_components`, `GeneralEncodeImage`, `GeneralEncodeComponent`, `GeneralEncodeOptions`, `GeneralEncodeMarkers`, `GeneralEncodeControl` | [General encoding](general-encode.md), [choices below](#general-encoding) |
+| Write a JP2 or JPH file with enumerated or ICC colour, round a codestream or an image | `wrap_codestream`, `wrap_codestream_into`, `encode_general_file`, `encode_general_file_into`, `FileWriteOptions`, `FileFormat`, `FileColor`, `FileImageHeader` | [Writing JP2 and JPH files](file-writing.md) |
 
 Native `DecodeMode::Components` preserves codestream component meaning.
 Rendered mode applies only admitted colour/palette/channel/alpha projections.
@@ -199,6 +200,8 @@ name. Both limits default to unlimited. `encode_general_into` appends to a
 `Vec<u8>`, which keeps what it held if the encode fails. The
 [general encoding guide](general-encode.md) has each parameter's range, the use
 of storage and threads, and what has been checked independently.
+`encode_general_file` puts the same codestream in a
+[JP2 or JPH file](file-writing.md).
 
 ## Features, layers and local API reference
 

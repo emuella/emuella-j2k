@@ -7,6 +7,9 @@ error. It is the encoding counterpart of the
 [general Part 1 decode path](general-part1-decode.md), and lives in
 `emuella_j2k_codestream::general_encode`.
 
+`encode_general_file` puts the codestream in a
+[JP2 or JPH file](file-writing.md).
+
 This document records its design and what it admits: any image area and tile
 grid, one quality layer, the reversible 5-3 and irreversible 9-7 transforms,
 precincts, tile-parts, progression order changes, the optional marker
@@ -508,8 +511,8 @@ sampling is described directly and no second model of the parameters exists.
 `general_encode_components` serves the images that the other encoders take:
 planes of one size. Its components can be changed before they are encoded.
 
-Containers stay outside: a raw codestream is what the encoder returns, and
-wrapping it is the container crate's work.
+Containers stay outside: a raw codestream is what the encoder returns, and the
+core crate's [file writer](file-writing.md) wraps it.
 
 ## Testing
 

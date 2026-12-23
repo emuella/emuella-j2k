@@ -255,6 +255,68 @@ impl core::marker::Sync for emuella_j2k::EntropyCoder
 impl core::marker::Unpin for emuella_j2k::EntropyCoder
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::EntropyCoder
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::EntropyCoder
+#[non_exhaustive] pub enum emuella_j2k::FileColor<'a>
+emuella_j2k::FileColor::Grayscale
+emuella_j2k::FileColor::Srgb
+emuella_j2k::FileColor::Sycc
+emuella_j2k::FileColor::RestrictedIccProfile
+pub emuella_j2k::FileColor::RestrictedIccProfile::0: &'a [u8]
+emuella_j2k::FileColor::AnyIccProfile
+pub emuella_j2k::FileColor::AnyIccProfile::0: &'a [u8]
+impl<'a> core::clone::Clone for emuella_j2k::FileColor<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::FileColor<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::FileColor<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::FileColor<'a>
+impl<'a> core::marker::Copy for emuella_j2k::FileColor<'a>
+impl<'a> core::marker::Send for emuella_j2k::FileColor<'a>
+impl<'a> core::marker::Sync for emuella_j2k::FileColor<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::FileColor<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileColor<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileColor<'a>
+#[non_exhaustive] pub enum emuella_j2k::FileFormat
+emuella_j2k::FileFormat::Jp2
+emuella_j2k::FileFormat::Jph
+impl core::clone::Clone for emuella_j2k::FileFormat
+impl core::cmp::Eq for emuella_j2k::FileFormat
+impl core::cmp::PartialEq for emuella_j2k::FileFormat
+impl core::fmt::Debug for emuella_j2k::FileFormat
+impl core::marker::Copy for emuella_j2k::FileFormat
+impl core::marker::Send for emuella_j2k::FileFormat
+impl core::marker::Sync for emuella_j2k::FileFormat
+impl core::marker::Unpin for emuella_j2k::FileFormat
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileFormat
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileFormat
+#[non_exhaustive] pub struct emuella_j2k::FileImageHeader<'a>
+pub emuella_j2k::FileImageHeader::width: u32
+pub emuella_j2k::FileImageHeader::height: u32
+pub emuella_j2k::FileImageHeader::components: &'a [emuella_j2k::SampleFormat]
+impl<'a> core::clone::Clone for emuella_j2k::FileImageHeader<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::FileImageHeader<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::FileImageHeader<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::FileImageHeader<'a>
+impl<'a> core::marker::Copy for emuella_j2k::FileImageHeader<'a>
+impl<'a> core::marker::Send for emuella_j2k::FileImageHeader<'a>
+impl<'a> core::marker::Sync for emuella_j2k::FileImageHeader<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::FileImageHeader<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileImageHeader<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileImageHeader<'a>
+impl<'a> pub const fn emuella_j2k::FileImageHeader<'a>::new(width: u32, height: u32, components: &'a [emuella_j2k::SampleFormat]) -> Self
+#[non_exhaustive] pub struct emuella_j2k::FileWriteOptions<'a>
+pub emuella_j2k::FileWriteOptions::format: emuella_j2k::FileFormat
+pub emuella_j2k::FileWriteOptions::color: emuella_j2k::FileColor<'a>
+pub emuella_j2k::FileWriteOptions::header: core::option::Option<emuella_j2k::FileImageHeader<'a>>
+impl<'a> core::clone::Clone for emuella_j2k::FileWriteOptions<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::FileWriteOptions<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::FileWriteOptions<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::FileWriteOptions<'a>
+impl<'a> core::marker::Copy for emuella_j2k::FileWriteOptions<'a>
+impl<'a> core::marker::Send for emuella_j2k::FileWriteOptions<'a>
+impl<'a> core::marker::Sync for emuella_j2k::FileWriteOptions<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::FileWriteOptions<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileWriteOptions<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileWriteOptions<'a>
+impl<'a> pub const fn emuella_j2k::FileWriteOptions<'a>::new(format: emuella_j2k::FileFormat, color: emuella_j2k::FileColor<'a>) -> Self
+impl<'a> pub const fn emuella_j2k::FileWriteOptions<'a>::with_header(self, header: emuella_j2k::FileImageHeader<'a>) -> Self
 #[non_exhaustive] pub enum emuella_j2k::GeneralEncodeBlockCoder
 emuella_j2k::GeneralEncodeBlockCoder::Classic
 emuella_j2k::GeneralEncodeBlockCoder::HighThroughput
@@ -1480,6 +1542,8 @@ pub fn emuella_j2k::decode_rendered_partial_into(input: &[u8], target: &mut emue
 pub fn emuella_j2k::decode_shape(input: &[u8], options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::DecodeShape>
 pub fn emuella_j2k::encode(image: emuella_j2k::ImageView<'_>, options: &emuella_j2k::EncodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
 pub fn emuella_j2k::encode_general(image: &emuella_j2k::GeneralEncodeImage<'_>, options: &emuella_j2k::GeneralEncodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
+pub fn emuella_j2k::encode_general_file(image: &emuella_j2k::GeneralEncodeImage<'_>, options: &emuella_j2k::GeneralEncodeOptions, markers: &emuella_j2k::GeneralEncodeMarkers<'_>, control: &emuella_j2k::GeneralEncodeControl<'_>, file: &emuella_j2k::FileWriteOptions<'_>) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
+pub fn emuella_j2k::encode_general_file_into(image: &emuella_j2k::GeneralEncodeImage<'_>, output: &mut alloc::vec::Vec<u8>, options: &emuella_j2k::GeneralEncodeOptions, markers: &emuella_j2k::GeneralEncodeMarkers<'_>, control: &emuella_j2k::GeneralEncodeControl<'_>, file: &emuella_j2k::FileWriteOptions<'_>) -> emuella_j2k::Result<()>
 pub fn emuella_j2k::encode_general_into(image: &emuella_j2k::GeneralEncodeImage<'_>, output: &mut alloc::vec::Vec<u8>, options: &emuella_j2k::GeneralEncodeOptions, markers: &emuella_j2k::GeneralEncodeMarkers<'_>, control: &emuella_j2k::GeneralEncodeControl<'_>) -> emuella_j2k::Result<()>
 pub fn emuella_j2k::encode_general_with(image: &emuella_j2k::GeneralEncodeImage<'_>, options: &emuella_j2k::GeneralEncodeOptions, markers: &emuella_j2k::GeneralEncodeMarkers<'_>, control: &emuella_j2k::GeneralEncodeControl<'_>) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
 pub fn emuella_j2k::encode_htj2k(image: emuella_j2k::ImageView<'_>, options: &emuella_j2k::Htj2kEncodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
@@ -1498,4 +1562,6 @@ pub fn emuella_j2k::lossless_bypass_encode_requirements(info: &emuella_j2k::Imag
 pub fn emuella_j2k::lossless_encode_requirements(info: &emuella_j2k::ImageInfo, options: &emuella_j2k::EncodeOptions, limits: &emuella_j2k::LosslessEncodeLimits) -> emuella_j2k::Result<emuella_j2k::LosslessEncodeRequirements>
 pub fn emuella_j2k::prepare_part1_decode<'a>(input: &'a [u8], options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::PreparedPart1Decode<'a>>
 pub fn emuella_j2k::prepare_part1_decode_from_source<'a>(source: &'a dyn emuella_j2k::CodestreamSource, request: emuella_j2k::Part1ComponentDecodeRequest<'_>) -> emuella_j2k::Result<emuella_j2k::PreparedPart1Decode<'a>>
+pub fn emuella_j2k::wrap_codestream(codestream: &[u8], options: &emuella_j2k::FileWriteOptions<'_>) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
+pub fn emuella_j2k::wrap_codestream_into(codestream: &[u8], output: &mut alloc::vec::Vec<u8>, options: &emuella_j2k::FileWriteOptions<'_>) -> emuella_j2k::Result<()>
 impl<T: emuella_j2k::CodestreamSource + ?core::marker::Sized> emuella_j2k::CodestreamSource for &T
