@@ -420,3 +420,60 @@ fn an_empty_block_has_no_passes_and_no_error() {
         ));
     }
 }
+
+/// Ending a block after coding must give, for every number of passes, the
+/// bytes and lengths of coding that stops there, also when it was ended after
+/// more passes before.
+#[test]
+fn a_block_ended_after_coding_is_one_that_stopped_there() {
+    let mut scratch = CodeBlockEncodeScratch::new();
+    let mut cut_inside = 0;
+    for block in blocks() {
+        for style in 0..64 {
+            let (spec, _) = spec(&block, style, Subband::LowHigh);
+            let stride = usize::from(block.width);
+            // Bytes before the block's own have no say.
+            let mut whole = vec![0xff; usize::from(style) % 3];
+            let before = whole.len();
+            let mut cuts = Vec::new();
+            let summary = encode_baseline_code_block_cuts_with_strided_scratch(
+                &block.coefficients,
+                stride,
+                spec,
+                &mut whole,
+                &mut cuts,
+                &mut scratch,
+            )
+            .unwrap();
+            let mut code = whole.split_off(before);
+            assert_eq!(cuts.len(), usize::from(summary.pass_count));
+            assert_eq!(code.len(), summary.byte_len);
+            code.extend([0xaa; CodeBlockEncodeCut::MAX_TAIL_BYTES]);
+            for most in (0..=cuts.len()).rev() {
+                let name = format!("{} style {style} pass {most}", block.name);
+                let (mut bytes, mut passes) = (Vec::new(), Vec::new());
+                encode_baseline_code_block_passes_with_strided_scratch(
+                    &block.coefficients,
+                    stride,
+                    spec,
+                    most as u16,
+                    &mut bytes,
+                    &mut passes,
+                    &mut scratch,
+                )
+                .unwrap();
+                let mut ended = Vec::new();
+                end_code_block_after_cut(&mut code, &cuts[..most], |pass| ended.push(pass))
+                    .unwrap();
+                assert_eq!(ended, passes, "{name}");
+                assert_eq!(code[..bytes.len()], bytes, "{name}");
+                if let Some(last) = most.checked_sub(1).map(|last| cuts[last]) {
+                    assert_eq!(last.ended_len(), bytes.len(), "{name}");
+                    cut_inside += usize::from(!last.is_terminated());
+                }
+            }
+            assert!(cuts.is_empty() || end_code_block_after_cut(&mut [], &cuts, |_| ()).is_err());
+        }
+    }
+    assert!(cut_inside > 1000, "{cut_inside}");
+}

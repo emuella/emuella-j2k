@@ -27,7 +27,7 @@ mod pass_lengths;
 mod pass_tests;
 
 pub use distortion::{CodeBlockDistortionScratch, code_block_pass_squared_errors};
-pub use pass_lengths::CodeBlockEncodePass;
+pub use pass_lengths::{CodeBlockEncodeCut, CodeBlockEncodePass, end_code_block_after_cut};
 use pass_lengths::{Marks, PassLengths};
 
 use mq::{
@@ -1597,6 +1597,26 @@ pub fn encode_baseline_code_block_passes_with_strided_scratch(
 ) -> Result<CodeBlockEncode> {
     let mut marks = Marks::default();
     let lengths = PassLengths::passes(passes, &mut marks, most_passes);
+    encode_strided(coefficients, row_stride, spec, output, lengths, scratch)
+}
+
+/// Encode every coding pass of a strided block and collect in `cuts` what
+/// ending it after each one takes, for [`end_code_block_after_cut`].
+///
+/// The bytes are those of the ordinary strided encoder. The reusable collector
+/// is cleared before validation, and an all-zero block leaves it empty. On
+/// error, callers must discard the invocation's output and collector contents.
+pub fn encode_baseline_code_block_cuts_with_strided_scratch(
+    coefficients: &[i32],
+    row_stride: usize,
+    spec: CodeBlockEncodeSpec,
+    output: &mut Vec<u8>,
+    cuts: &mut Vec<CodeBlockEncodeCut>,
+    scratch: &mut CodeBlockEncodeScratch,
+) -> Result<CodeBlockEncode> {
+    let predictable =
+        CodeBlockStyle::from_bits(spec.code_block_style).has_predictable_termination();
+    let lengths = PassLengths::cuts(cuts, output.len(), predictable);
     encode_strided(coefficients, row_stride, spec, output, lengths, scratch)
 }
 

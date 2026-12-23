@@ -110,6 +110,10 @@ impl<'a> Encoder<'a> {
         self.inner.mark(raw)
     }
 
+    pub(super) fn ending(&self, raw: bool, predictable: bool, tail: &mut Vec<u8>) {
+        self.inner.ending(raw, predictable, tail);
+    }
+
     pub(super) fn finish(&mut self) {
         self.inner.finish();
         self.record(Event::Finish {

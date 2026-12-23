@@ -438,6 +438,28 @@ impl<'a> Encoder<'a> {
         }
     }
 
+    /// Finish a copy of the open segment, and leave in `tail` what that adds
+    /// to the bytes the segment has already.
+    pub(super) fn ending(&self, raw: bool, predictable: bool, tail: &mut Vec<u8>) {
+        tail.clear();
+        // Raw coding looks back at one byte.
+        tail.extend(self.current_segment().last());
+        let kept = tail.len();
+        let mut copy = Encoder {
+            bytes: tail,
+            segment_start: 0,
+            ..*self
+        };
+        if raw {
+            copy.finish_raw(predictable);
+        } else if predictable {
+            copy.finish_predictable();
+        } else {
+            copy.finish();
+        }
+        tail.drain(..kept);
+    }
+
     pub(super) fn restart_segment(&mut self) {
         debug_assert!(self.pending_byte.is_none());
         self.segment_start = self.bytes.len();

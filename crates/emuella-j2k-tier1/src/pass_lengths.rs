@@ -21,9 +21,11 @@
 //! Such a cut serves only a contribution that a later one continues. D.4.2 and
 //! D.6 say how a segment ends under predictable termination, and a cut segment
 //! does not end so. A caller that wants no more than some passes of a block has
-//! coding stop there, which ends the segment as its style says.
+//! coding stop there, which ends the segment as its style says. One that finds
+//! only after coding how many it wants keeps a [`CodeBlockEncodeCut`] for each
+//! pass and has [`end_code_block_after_cut`] end the block there.
 
-use super::{ArithmeticEncoder, Vec, mq};
+use super::{ArithmeticEncoder, Result, Tier1Error, Vec, mq};
 
 /// The most coding passes of a code-block: one for the first magnitude
 /// bit-plane and three for each of the other 31 that `i32` allows.
@@ -41,6 +43,108 @@ pub struct CodeBlockEncodePass {
     pub terminated: bool,
 }
 
+/// One coding pass of an encoded code-block, with what ending the block there
+/// takes: the bytes that termination adds, and the coder's state that settles
+/// how much of a longer segment the pass needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeBlockEncodeCut {
+    /// Bytes of the block's code that neither a carry nor termination changes.
+    settled: u32,
+    /// C + A for an arithmetic pass; see [`mq::PassMark`].
+    top: u32,
+    pending: Option<u8>,
+    /// CT for an arithmetic pass. For a raw one, 1 if the byte after the
+    /// settled ones holds a bit of it, and 0 otherwise.
+    countdown: u8,
+    raw: bool,
+    terminated: bool,
+    /// The bytes that follow the settled ones if the code ends here.
+    tail: [u8; MOST_TAIL],
+    tail_len: u8,
+}
+
+/// The most bytes that termination adds to settled ones: the pending one, and
+/// two from a register of 28 bits.
+const MOST_TAIL: usize = 3;
+
+impl CodeBlockEncodeCut {
+    /// The most bytes past the end of a block's whole code that ending it
+    /// after one of its passes may write.
+    pub const MAX_TAIL_BYTES: usize = MOST_TAIL;
+
+    /// The length of the block's code when it ends with this pass, its last
+    /// segment terminated as the code-block style says.
+    pub fn ended_len(&self) -> usize {
+        self.settled as usize + usize::from(self.tail_len)
+    }
+
+    /// Whether the pass ends a codeword segment however many follow it.
+    pub fn is_terminated(&self) -> bool {
+        self.terminated
+    }
+
+    /// The state after the pass, whose segment starts at `start`.
+    fn mark(&self, start: usize) -> mq::PassMark {
+        let settled = self.settled as usize - start;
+        if self.raw {
+            mq::PassMark::Raw(settled + usize::from(self.countdown))
+        } else {
+            mq::PassMark::Arithmetic {
+                settled,
+                pending: self.pending,
+                top: self.top,
+                countdown: self.countdown.into(),
+            }
+        }
+    }
+}
+
+/// End a code-block's code after the last of `cuts`, which are its first
+/// passes in order, and give each of them to `pass` as it then is.
+///
+/// `code` starts with the bytes that encoding the whole block gave and has
+/// room for [`CodeBlockEncodeCut::MAX_TAIL_BYTES`] more. Afterwards it starts
+/// with the bytes that encoding no more than these passes gives, whose length
+/// is [`CodeBlockEncodeCut::ended_len`] of the last. The same block can be
+/// ended again after fewer passes, but not after more.
+///
+/// # Errors
+/// [`Tier1Error::MalformedBitstream`] if `code` is too short for the cuts.
+pub fn end_code_block_after_cut(
+    code: &mut [u8],
+    cuts: &[CodeBlockEncodeCut],
+    mut pass: impl FnMut(CodeBlockEncodePass),
+) -> Result<()> {
+    let Some(last) = cuts.last() else {
+        return Ok(());
+    };
+    let tail = &last.tail[..usize::from(last.tail_len)];
+    code.get_mut(last.settled as usize..last.ended_len())
+        .ok_or(Tier1Error::MalformedBitstream {
+            reason: "a code-block's code is shorter than its passes",
+        })?
+        .copy_from_slice(tail);
+    let mut start = 0;
+    for segment in cuts.chunk_by(|cut, _| !cut.terminated) {
+        let end = segment.last().map_or(start, CodeBlockEncodeCut::ended_len);
+        let bytes = code.get(start..end).ok_or(Tier1Error::MalformedBitstream {
+            reason: "a code-block's passes are out of order",
+        })?;
+        for (cut, left) in segment.iter().zip((0..segment.len()).rev()) {
+            pass(CodeBlockEncodePass {
+                byte_len: if left == 0 {
+                    end
+                } else {
+                    start + cut.mark(start).sufficient_len(bytes)
+                },
+                terminated: left == 0,
+            });
+        }
+        start = end;
+    }
+    Ok(())
+}
+
 /// What to record of the lengths while a code-block is coded.
 pub(super) enum PassLengths<'a> {
     None,
@@ -49,6 +153,17 @@ pub(super) enum PassLengths<'a> {
     /// Every pass up to the most to code, with the coder's state after each in
     /// the open segment.
     Passes(&'a mut Vec<CodeBlockEncodePass>, &'a mut Marks, u16),
+    /// Every pass, as somewhere to end the block.
+    Cuts(Cuts<'a>),
+}
+
+/// Collects cuts while a code-block is coded.
+pub(super) struct Cuts<'a> {
+    cuts: &'a mut Vec<CodeBlockEncodeCut>,
+    /// Bytes of the output before the block's.
+    start: usize,
+    predictable: bool,
+    tail: Vec<u8>,
 }
 
 /// The passes of the open segment. Their lengths are settled when the segment
@@ -80,19 +195,38 @@ impl<'a> PassLengths<'a> {
         Self::Passes(passes, marks, most)
     }
 
+    /// Collect the cuts of a block that `output` bytes come before.
+    pub(super) fn cuts(
+        cuts: &'a mut Vec<CodeBlockEncodeCut>,
+        output: usize,
+        predictable: bool,
+    ) -> Self {
+        cuts.clear();
+        Self::Cuts(Cuts {
+            cuts,
+            start: output,
+            predictable,
+            tail: Vec::with_capacity(1 + MOST_TAIL),
+        })
+    }
+
     /// How many to code of the `all` passes of a block.
     pub(super) fn passes_to_code(&self, all: u16) -> u16 {
         match self {
             Self::Passes(_, _, most) => all.min(*most),
-            Self::None | Self::Segments(_) => all,
+            Self::None | Self::Segments(_) | Self::Cuts(_) => all,
         }
     }
 
     /// Record the end of a pass, before any termination.
     pub(super) fn pass_ends(&mut self, encoder: &ArithmeticEncoder<'_>, raw: bool) {
-        if let Self::Passes(_, open, _) = self {
-            open.marks[open.len] = encoder.mark(raw);
-            open.len += 1;
+        match self {
+            Self::None | Self::Segments(_) => {}
+            Self::Passes(_, open, _) => {
+                open.marks[open.len] = encoder.mark(raw);
+                open.len += 1;
+            }
+            Self::Cuts(cuts) => cuts.push(encoder, raw),
         }
     }
 
@@ -117,6 +251,42 @@ impl<'a> PassLengths<'a> {
                     terminated: true,
                 });
             }
+            Self::Cuts(cuts) => {
+                if let Some(last) = cuts.cuts.last_mut() {
+                    last.terminated = true;
+                    debug_assert_eq!(last.ended_len(), encoder.len() - cuts.start);
+                }
+            }
         }
+    }
+}
+
+impl Cuts<'_> {
+    fn push(&mut self, encoder: &ArithmeticEncoder<'_>, raw: bool) {
+        // A block has at most 4096 coefficients, so its code has far fewer
+        // than 2^32 bytes.
+        let settled = encoder.len() - self.start;
+        let (top, pending, countdown) = match encoder.mark(raw) {
+            mq::PassMark::Arithmetic {
+                pending,
+                top,
+                countdown,
+                ..
+            } => (top, pending, countdown as u8),
+            mq::PassMark::Raw(length) => (0, None, (length - encoder.current_segment_len()) as u8),
+        };
+        encoder.ending(raw, self.predictable, &mut self.tail);
+        let mut tail = [0; MOST_TAIL];
+        tail[..self.tail.len()].copy_from_slice(&self.tail);
+        self.cuts.push(CodeBlockEncodeCut {
+            settled: settled as u32,
+            top,
+            pending,
+            countdown,
+            raw,
+            terminated: false,
+            tail,
+            tail_len: self.tail.len() as u8,
+        });
     }
 }
