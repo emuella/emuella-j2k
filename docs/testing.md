@@ -1804,9 +1804,9 @@ coefficients and refusals unchanged:
 - The `general_encode_round_trip` fuzz target of the codestream fuzz workspace
   encodes an image, coding, markers, thread count and limits of its input's
   choosing with the [general encoder](general-encode.md#testing), on one thread
-  and on several, and decodes the result. `general_encode_allocations`, an example of
-  `emuella-j2k-test-support` that the workspace tests run, meters the encoder's
-  allocations against its limits.
+  and on several, and decodes the result. `general_encode_allocations`, an
+  example of `emuella-j2k-test-support` that the workspace tests run, meters the
+  encoder's allocations against its limits.
 - The `file_write_round_trip` fuzz target of the codestream fuzz workspace
   writes JP2 and JPH files with every box that the
   [file writer](file-writing.md#evidence) offers, compares them with a second
