@@ -166,6 +166,49 @@ impl SyntheticTileOverride {
     }
 }
 
+/// A band of an arbitrary decomposition (ISO/IEC 15444-2 Annex F): one that is
+/// coded, or one that is split, with its parts by ascending index. The first
+/// split of a decomposition level leaves out the part with index zero, which
+/// the next level splits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyntheticBand {
+    Coded,
+    /// Into LL, HL, LH and HH.
+    Joint(Vec<SyntheticBand>),
+    /// Into LX and HX.
+    Across(Vec<SyntheticBand>),
+    /// Into XL and XH.
+    Down(Vec<SyntheticBand>),
+}
+
+impl SyntheticBand {
+    /// The splits across and down.
+    fn directions(&self) -> (bool, bool) {
+        (
+            matches!(self, Self::Joint(_) | Self::Across(_)),
+            matches!(self, Self::Joint(_) | Self::Down(_)),
+        )
+    }
+
+    fn parts(&self) -> &[Self] {
+        match self {
+            Self::Coded => &[],
+            Self::Joint(parts) | Self::Across(parts) | Self::Down(parts) => parts,
+        }
+    }
+}
+
+/// An arbitrary decomposition, written out in full, and how it is signalled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntheticDecomposition {
+    /// What stands in COD and COC in place of the number of levels.
+    pub field: u8,
+    /// The first split of each level, from the highest resolution level.
+    pub levels: Vec<SyntheticBand>,
+    /// Components for which the same field stands for other levels.
+    pub components: Vec<(usize, Vec<SyntheticBand>)>,
+}
+
 /// Coding parameters for one synthetic codestream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntheticSpec {
@@ -182,6 +225,12 @@ pub struct SyntheticSpec {
     /// Per-component (XRsiz, YRsiz); empty means unit sampling everywhere.
     pub sampling: Vec<(u8, u8)>,
     pub decomposition_levels: u8,
+    /// The decomposition in place of that of Part 1. `decomposition_levels`
+    /// holds its number of levels: see [`Self::decompose`].
+    pub decomposition: Option<SyntheticDecomposition>,
+    /// Main-header DFS and ADS marker segments that decompositions name, by
+    /// marker code.
+    pub decomposition_segments: Vec<(u16, Vec<u8>)>,
     /// Log2 nominal code-block width and height, each 2 to 10.
     pub code_block_exponents: (u8, u8),
     /// Explicit (PPx, PPy) per resolution, lowest first; `None` selects the
@@ -277,6 +326,8 @@ impl SyntheticSpec {
             tile_size: None,
             sampling: Vec::new(),
             decomposition_levels: 2,
+            decomposition: None,
+            decomposition_segments: Vec::new(),
             code_block_exponents: (4, 4),
             precincts: None,
             layers: 1,
@@ -318,21 +369,57 @@ impl SyntheticSpec {
             .map_or((15, 15), |list| list[usize::from(resolution)])
     }
 
-    /// The code-block exponents in the sub-bands of `resolution`, which its
-    /// precincts limit (B-17 and B-18).
-    fn block_exponents(&self, resolution: u8) -> (u8, u8) {
+    /// Select an arbitrary decomposition with these `levels`, for which
+    /// `field` stands in the coding style.
+    pub fn decompose(&mut self, field: u8, levels: Vec<SyntheticBand>) {
+        self.decomposition_levels = levels.len() as u8;
+        self.decomposition = Some(SyntheticDecomposition {
+            field,
+            levels,
+            components: Vec::new(),
+        });
+    }
+
+    /// The precinct exponents in a sub-band of `resolution` that `depths`
+    /// splits across and down separate from it.
+    fn band_precinct_exponents(&self, resolution: u8, depths: (u8, u8)) -> (u8, u8) {
         let (ppx, ppy) = self.precinct_exponents(resolution);
-        let halved = u8::from(resolution > 0);
+        (ppx - depths.0, ppy - depths.1)
+    }
+
+    /// The code-block exponents in such a sub-band, which its precincts limit
+    /// (B-17 and B-18).
+    fn block_exponents(&self, resolution: u8, depths: (u8, u8)) -> (u8, u8) {
+        let (ppx, ppy) = self.band_precinct_exponents(resolution, depths);
         (
-            self.code_block_exponents.0.min(ppx - halved),
-            self.code_block_exponents.1.min(ppy - halved),
+            self.code_block_exponents.0.min(ppx),
+            self.code_block_exponents.1.min(ppy),
         )
+    }
+
+    /// The splits across and down between the tile-component and
+    /// `resolution`.
+    fn reduction(&self, resolution: u8) -> (u32, u32) {
+        let levels = self.decomposition_levels - resolution;
+        let Some(decomposition) = &self.decomposition else {
+            return (levels.into(), levels.into());
+        };
+        let splits = &decomposition.levels[..usize::from(levels)];
+        let count = |across: bool| {
+            splits
+                .iter()
+                .map(SyntheticBand::directions)
+                .filter(|(x, y)| if across { *x } else { *y })
+                .count() as u32
+        };
+        (count(true), count(false))
     }
 
     /// Apply the COC-level fields of `coding`, with the quantisation style
     /// and guard bits its QCC carries.
     fn apply_component_coding(&mut self, coding: &SyntheticSpec) {
         self.decomposition_levels = coding.decomposition_levels;
+        self.decomposition = coding.decomposition.clone();
         self.code_block_exponents = coding.code_block_exponents;
         self.code_block_style = coding.code_block_style;
         self.irreversible = coding.irreversible;
@@ -405,13 +492,13 @@ impl SyntheticSpec {
     }
 
     fn resolution_rect(&self, component: usize, resolution: u8) -> Rect {
-        let scale = 1_u64 << (self.decomposition_levels - resolution);
+        let (across, down) = self.reduction(resolution);
         let rect = self.component_rect(component);
         Rect {
-            x0: rect.x0.div_ceil(scale),
-            y0: rect.y0.div_ceil(scale),
-            x1: rect.x1.div_ceil(scale),
-            y1: rect.y1.div_ceil(scale),
+            x0: rect.x0.div_ceil(1 << across),
+            y0: rect.y0.div_ceil(1 << down),
+            x1: rect.x1.div_ceil(1 << across),
+            y1: rect.y1.div_ceil(1 << down),
         }
     }
 
@@ -572,6 +659,7 @@ fn tile_plans(spec: &SyntheticSpec, component_count: usize) -> Vec<TilePlan> {
                 let coding = &entry.coding;
                 if entry.cod || entry.coc {
                     tile.decomposition_levels = coding.decomposition_levels;
+                    tile.decomposition = coding.decomposition.clone();
                     tile.code_block_exponents = coding.code_block_exponents;
                     tile.code_block_style = coding.code_block_style;
                     tile.irreversible = coding.irreversible;
@@ -617,6 +705,15 @@ fn tile_plans(spec: &SyntheticSpec, component_count: usize) -> Vec<TilePlan> {
                         && let Some(component_coding) = find(&spec.component_coding)
                     {
                         coding.apply_component_coding(&component_coding);
+                    }
+                    if let Some(decomposition) = &mut coding.decomposition
+                        && let Some((_, levels)) = decomposition
+                            .components
+                            .iter()
+                            .find(|(index, _)| *index == component)
+                    {
+                        decomposition.levels = levels.clone();
+                        coding.decomposition_levels = decomposition.levels.len() as u8;
                     }
                     coding
                 })
@@ -672,10 +769,11 @@ enum TileComponentBands {
 }
 
 impl TileComponentBands {
-    fn count(&self) -> usize {
+    /// The gain of each sub-band.
+    fn gains(&self) -> Vec<u8> {
         match self {
-            Self::Reversible(bands) => bands.len(),
-            Self::Irreversible(bands) => bands.len(),
+            Self::Reversible(bands) => bands.iter().map(|band| band.gain).collect(),
+            Self::Irreversible(bands) => bands.iter().map(|band| band.gain).collect(),
         }
     }
 }
@@ -1080,11 +1178,7 @@ pub fn reduced_reference(
             } else {
                 let band =
                     forward_dwt(&planes[component], rect, discard_levels, analyse_5_3).remove(0);
-                Band {
-                    kind: band.kind,
-                    rect: band.rect,
-                    data: band.data.iter().map(|value| f64::from(*value)).collect(),
-                }
+                band.map(|value| f64::from(*value))
             };
             assert_eq!(low.rect, reduce(rect));
             let plane_rect = reduce(image_rects[component]);
@@ -1151,11 +1245,10 @@ fn tile_bands(
         .zip(&rects)
         .zip(&plan.components)
         .map(|(((plane, real), rect), coding)| {
-            let levels = coding.decomposition_levels;
             if coding.irreversible {
-                TileComponentBands::Irreversible(forward_dwt(real, *rect, levels, analyse_9_7))
+                TileComponentBands::Irreversible(coding.forward(real, *rect, analyse_9_7))
             } else {
-                let mut bands = forward_dwt(plane, *rect, levels, analyse_5_3);
+                let mut bands = coding.forward(plane, *rect, analyse_5_3);
                 if let Some(value) = tile.oversized_band_corners {
                     for band in &mut bands {
                         let (width, height) = (band.rect.width(), band.rect.height());
@@ -1255,15 +1348,15 @@ struct Quantisation {
 impl Quantisation {
     /// The steps that apply to a tile-component with `count` sub-bands. A
     /// derived declaration expands by equation E-5 relative to its LL step,
-    /// so its exponent falls by one for each resolution above the lowest.
-    fn effective(&self, count: usize) -> Self {
+    /// so its exponent falls by one for each level fewer between a sub-band
+    /// and the tile-component: `levels` lists those of each sub-band.
+    fn effective(&self, levels: &[u8]) -> Self {
+        let count = levels.len();
         let steps = if self.style == 1 {
             let (exponent, mantissa) = self.steps[0];
-            (0..count)
-                .map(|index| {
-                    let drop = if index == 0 { 0 } else { (index - 1) / 3 };
-                    (exponent - drop as u8, mantissa)
-                })
+            levels
+                .iter()
+                .map(|level| (exponent + level - levels[0], mantissa))
                 .collect()
         } else {
             assert!(
@@ -1293,28 +1386,20 @@ fn subband_gain(kind: u8) -> u8 {
     }
 }
 
-/// Sub-band kind of the sub-band at `index` in QCD order.
-fn subband_kind(index: usize) -> u8 {
-    if index == 0 {
-        0
-    } else {
-        ((index - 1) % 3 + 1) as u8
-    }
-}
-
 /// Steps for `count` sub-bands of one QCD or QCC whose components have at
 /// most `precision` bits. Equation E-3 then gives each step as at most
 /// 2^-2 (1 + mantissa / 2^11) in coefficient units, so the largest step is
-/// just under 0.5.
-fn irreversible_steps(spec: &SyntheticSpec, count: usize, precision: u8) -> Vec<(u8, u16)> {
+/// just under 0.5. The sub-bands have the gains `gains`.
+fn irreversible_steps(spec: &SyntheticSpec, gains: &[u8], precision: u8) -> Vec<(u8, u16)> {
     let levels = spec.decomposition_levels;
     match spec.quantisation {
-        SyntheticQuantisation::Expounded => (0..count)
-            .map(|index| {
+        SyntheticQuantisation::Expounded => gains
+            .iter()
+            .enumerate()
+            .map(|(index, gain)| {
                 // The five-bit exponent caps how fine a wide component's
                 // steps can be.
-                let exponent =
-                    (precision + subband_gain(subband_kind(index)) + FINE_STEP_BITS).min(31);
+                let exponent = (precision + gain + FINE_STEP_BITS).min(31);
                 (exponent, ((index * 397 + 211) % 2048) as u16)
             })
             .collect(),
@@ -1322,15 +1407,7 @@ fn irreversible_steps(spec: &SyntheticSpec, count: usize, precision: u8) -> Vec<
             // E-5: exponent_b = exponent_0 - NL + n_b. The finest level has
             // n_b = 1 and the largest gain, two.
             let base = (precision + levels + 1 + FINE_STEP_BITS).min(31);
-            Quantisation {
-                guard_bits: 0,
-                style: 1,
-                steps: vec![(base, 0x2a5)],
-                deadzones: Vec::new(),
-                trellis: false,
-            }
-            .effective(count)
-            .steps
+            vec![(base, 0x2a5); gains.len()]
         }
     }
 }
@@ -1346,14 +1423,19 @@ fn resolve_marker(
     components: &[SyntheticComponent],
     quantised: &mut [Vec<Option<(Vec<Band<i32>>, Quantisation)>>],
 ) -> Quantisation {
-    let count = pairs
+    let gains = pairs
         .iter()
-        .map(|(plan, component)| bands[*plan][*component].count())
-        .max()
-        .unwrap_or(1 + 3 * usize::from(marker_spec.decomposition_levels));
+        .map(|(plan, component)| bands[*plan][*component].gains())
+        .max_by_key(Vec::len)
+        .unwrap_or_else(|| {
+            let levels = usize::from(marker_spec.decomposition_levels);
+            let mut gains = vec![0];
+            gains.extend([1, 1, 2].repeat(levels));
+            gains
+        });
     if !marker_spec.irreversible {
         let guard = i32::from(marker_spec.guard_bits);
-        let mut needed = vec![0_i32; count];
+        let mut needed = vec![0_i32; gains.len()];
         for (plan, component) in pairs {
             let TileComponentBands::Reversible(list) = &bands[*plan][*component] else {
                 panic!("a reversible quantisation marker serves a 9-7 tile-component");
@@ -1377,7 +1459,8 @@ fn resolve_marker(
             let TileComponentBands::Reversible(list) = &bands[*plan][*component] else {
                 unreachable!("checked above");
             };
-            quantised[*plan][*component] = Some((list.clone(), marker.effective(list.len())));
+            let effective = marker.effective(&band_levels(list));
+            quantised[*plan][*component] = Some((list.clone(), effective));
         }
         return marker;
     }
@@ -1389,7 +1472,7 @@ fn resolve_marker(
     let mut marker = Quantisation {
         guard_bits: marker_spec.guard_bits,
         style,
-        steps: irreversible_steps(marker_spec, count, precision),
+        steps: irreversible_steps(marker_spec, &gains, precision),
         deadzones: marker_spec.deadzones.clone(),
         trellis: marker_spec.trellis,
     };
@@ -1399,7 +1482,7 @@ fn resolve_marker(
             panic!("an irreversible quantisation marker serves a 5-3 tile-component");
         };
         let bits_per_sample = components[*component].bits_per_sample;
-        let effective = marker.effective(list.len());
+        let effective = marker.effective(&band_levels(list));
         let mut component_bands = Vec::new();
         for (index, (band, (exponent, mantissa))) in list.iter().zip(&effective.steps).enumerate() {
             let deadzone = match effective.deadzones[..] {
@@ -1409,16 +1492,15 @@ fn resolve_marker(
             };
             assert!(*exponent <= 31, "synthetic quantisation exponent");
             // E-3: the step from the nominal range R_I + gain_b.
-            let power = i32::from(bits_per_sample) + i32::from(subband_gain(band.kind))
-                - i32::from(*exponent);
+            let power = i32::from(bits_per_sample) + i32::from(band.gain) - i32::from(*exponent);
             let delta = 2_f64.powi(power) * (1.0 + f64::from(*mantissa) / 2048.0);
             // E-2: sign-magnitude quantisation towards zero, which C-4 of
             // Part 2 moves by the deadzone adjustment.
             let data: Vec<i32> = if effective.trellis {
                 assert!(effective.deadzones.is_empty(), "one extension per marker");
                 let coding = &plans[*plan].components[*component];
-                let resolution = if index == 0 { 0 } else { (index - 1) / 3 + 1 };
-                trellis_quantised(band, delta, coding.block_exponents(resolution as u8))
+                let blocks = coding.block_exponents(band.resolution, band.depths);
+                trellis_quantised(band, delta, blocks)
             } else {
                 band.data
                     .iter()
@@ -1433,11 +1515,7 @@ fn resolve_marker(
             marker.guard_bits = marker
                 .guard_bits
                 .max((bits + 1 - i32::from(*exponent)).max(0) as u8);
-            component_bands.push(Band {
-                kind: band.kind,
-                rect: band.rect,
-                data,
-            });
+            component_bands.push(band.with(data));
         }
         results.push((*plan, *component, component_bands));
     }
@@ -1446,7 +1524,7 @@ fn resolve_marker(
         "synthetic quantisation needs too many guard bits"
     );
     for (plan, component, component_bands) in results {
-        let effective = marker.effective(component_bands.len());
+        let effective = marker.effective(&band_levels(&component_bands));
         quantised[plan][component] = Some((component_bands, effective));
     }
     marker
@@ -1548,8 +1626,17 @@ pub(crate) fn trellis_indices(values: &[f64]) -> Vec<i32> {
 
 #[derive(Debug, Clone)]
 struct Band<T> {
-    /// 0 for LL, 1 for HL, 2 for LH and 3 for HH.
+    /// 0 for LL, 1 for HL, 2 for LH and 3 for HH: the orientation whose zero
+    /// coding contexts the band uses.
     kind: u8,
+    /// The base two logarithm of the band's gain (E.1.1.1).
+    gain: u8,
+    resolution: u8,
+    /// The splits across and down from the band's resolution level.
+    depths: (u8, u8),
+    /// n_b: the levels between the band and the tile-component, a split in
+    /// one direction being half a level.
+    half_levels: u8,
     /// Absolute sub-band bounds (B-15).
     rect: Rect,
     data: Vec<T>,
@@ -1558,6 +1645,152 @@ struct Band<T> {
 /// One-dimensional analysis of a signal whose first sample sits at absolute
 /// coordinate `i0`. Returns the low-pass then the high-pass samples.
 type Analysis<T> = fn(&[T], i64) -> (Vec<T>, Vec<T>);
+
+impl<T> Band<T> {
+    /// The band with other samples.
+    fn with<U>(&self, data: Vec<U>) -> Band<U> {
+        Band {
+            kind: self.kind,
+            gain: self.gain,
+            resolution: self.resolution,
+            depths: self.depths,
+            half_levels: self.half_levels,
+            rect: self.rect,
+            data,
+        }
+    }
+
+    fn map<U>(&self, value: impl FnMut(&T) -> U) -> Band<U> {
+        self.with(self.data.iter().map(value).collect())
+    }
+
+    /// The parts of the band by ascending index, split across and down or
+    /// one of the two. Each has the gain and depths of its place, and the
+    /// kind of the first split.
+    fn split(&self, (across, down): (bool, bool), analyse: Analysis<T>) -> Vec<Self>
+    where
+        T: Copy + Default,
+    {
+        let bounds = |start: u64, end: u64, divided: bool| match divided {
+            true => vec![(start.div_ceil(2), end.div_ceil(2)), (start / 2, end / 2)],
+            false => vec![(start, end)],
+        };
+        let (width, height) = (self.rect.width() as usize, self.rect.height() as usize);
+        let lines = |line: Vec<T>, start: u64, divided: bool| match divided {
+            true => {
+                let (low, high) = analyse(&line, start as i64);
+                vec![low, high]
+            }
+            false => vec![line],
+        };
+        // By row part, then by column: the samples of each column.
+        let mut columns = vec![Vec::new(); 1 + usize::from(down)];
+        for x in 0..width {
+            let column = (0..height).map(|y| self.data[y * width + x]).collect();
+            for (part, samples) in lines(column, self.rect.y0, down).into_iter().enumerate() {
+                columns[part].push(samples);
+            }
+        }
+        let mut parts = Vec::new();
+        for (row_part, (y0, y1)) in bounds(self.rect.y0, self.rect.y1, down)
+            .into_iter()
+            .enumerate()
+        {
+            let mut data = vec![Vec::new(); 1 + usize::from(across)];
+            for y in 0..(y1 - y0) as usize {
+                let row = columns[row_part].iter().map(|column| column[y]).collect();
+                for (part, samples) in lines(row, self.rect.x0, across).into_iter().enumerate() {
+                    data[part].extend(samples);
+                }
+            }
+            for ((column_part, (x0, x1)), data) in bounds(self.rect.x0, self.rect.x1, across)
+                .into_iter()
+                .enumerate()
+                .zip(data)
+            {
+                parts.push(Self {
+                    kind: match self.depths {
+                        (0, 0) => (column_part + 2 * row_part) as u8,
+                        _ => self.kind,
+                    },
+                    gain: self.gain + (column_part + row_part) as u8,
+                    resolution: self.resolution,
+                    depths: (
+                        self.depths.0 + u8::from(across),
+                        self.depths.1 + u8::from(down),
+                    ),
+                    half_levels: self.half_levels + u8::from(across) + u8::from(down),
+                    rect: Rect { x0, y0, x1, y1 },
+                    data,
+                });
+            }
+        }
+        parts
+    }
+}
+
+/// The levels n_b of `bands`, which are whole where they matter.
+fn band_levels<T>(bands: &[Band<T>]) -> Vec<u8> {
+    bands.iter().map(|band| band.half_levels / 2).collect()
+}
+
+/// Append the coded bands that `structure` makes of `band`, by ascending
+/// index.
+fn push_bands<T: Copy + Default>(
+    band: Band<T>,
+    structure: &SyntheticBand,
+    analyse: Analysis<T>,
+    bands: &mut Vec<Band<T>>,
+) {
+    if *structure == SyntheticBand::Coded {
+        bands.push(band);
+        return;
+    }
+    let parts = band.split(structure.directions(), analyse);
+    assert_eq!(parts.len(), structure.parts().len(), "every part is given");
+    for (part, structure) in parts.into_iter().zip(structure.parts()) {
+        push_bands(part, structure, analyse, bands);
+    }
+}
+
+impl SyntheticSpec {
+    /// The sub-bands of a tile-component in QCD order.
+    fn forward<T: Copy + Default>(
+        &self,
+        plane: &[T],
+        rect: Rect,
+        analyse: Analysis<T>,
+    ) -> Vec<Band<T>> {
+        let Some(decomposition) = &self.decomposition else {
+            return forward_dwt(plane, rect, self.decomposition_levels, analyse);
+        };
+        let whole = |resolution, half_levels, rect, data| Band {
+            kind: 0,
+            gain: 0,
+            resolution,
+            depths: (0, 0),
+            half_levels,
+            rect,
+            data,
+        };
+        let mut low = whole(self.decomposition_levels, 0, rect, plane.to_vec());
+        let mut levels = Vec::new();
+        for structure in &decomposition.levels {
+            let mut parts = low.split(structure.directions(), analyse).into_iter();
+            let next = parts.next().expect("a level splits its band");
+            assert_eq!(parts.len(), structure.parts().len(), "every part is given");
+            let mut bands = Vec::new();
+            for (part, structure) in parts.zip(structure.parts()) {
+                push_bands(part, structure, analyse, &mut bands);
+            }
+            levels.push(bands);
+            low = whole(low.resolution - 1, next.half_levels, next.rect, next.data);
+        }
+        let mut bands = vec![low];
+        bands.extend(levels.into_iter().rev().flatten());
+        bands
+    }
+}
 
 /// Forward 2D analysis on absolute coordinates (F.4.2): each level runs the
 /// vertical then the horizontal 1D analysis. Returns bands in QCD order: the
@@ -1613,7 +1846,17 @@ fn forward_dwt<T: Copy + Default>(
             quadrants[high_target].extend_from_slice(&high);
         }
         let [low_low, high_low, low_high, high_high] = quadrants;
-        let band = |kind: u8, rect: Rect, data: Vec<T>| Band { kind, rect, data };
+        let resolution = levels - details.len() as u8;
+        let half_levels = 2 * (details.len() as u8 + 1);
+        let band = |kind: u8, rect: Rect, data: Vec<T>| Band {
+            kind,
+            gain: subband_gain(kind),
+            resolution,
+            depths: (1, 1),
+            half_levels,
+            rect,
+            data,
+        };
         details.push([
             band(
                 1,
@@ -1642,6 +1885,10 @@ fn forward_dwt<T: Copy + Default>(
     }
     let mut bands = vec![Band {
         kind: 0,
+        gain: 0,
+        resolution: 0,
+        depths: (0, 0),
+        half_levels: 2 * levels,
         rect: current_rect,
         data: current,
     }];
@@ -1819,13 +2066,9 @@ fn build_resolution(
             rect.y1.div_ceil(1 << ppy) - first_y,
         )
     };
-    let (band_ppx, band_ppy, band_indices) = if resolution == 0 {
-        (ppx, ppy, vec![0_usize])
-    } else {
-        let first = 1 + 3 * usize::from(resolution - 1);
-        (ppx - 1, ppy - 1, vec![first, first + 1, first + 2])
-    };
-    let (block_x, block_y) = spec.block_exponents(resolution);
+    let band_indices: Vec<usize> = (0..bands.len())
+        .filter(|index| bands[*index].resolution == resolution)
+        .collect();
     let mut precincts = Vec::new();
     let mut scratch = tier1::CodeBlockEncodeScratch::default();
     for row in 0..rows {
@@ -1833,6 +2076,8 @@ fn build_resolution(
             let mut precinct_bands = Vec::new();
             for &band_index in &band_indices {
                 let band = &bands[band_index];
+                let (band_ppx, band_ppy) = spec.band_precinct_exponents(resolution, band.depths);
+                let (block_x, block_y) = spec.block_exponents(resolution, band.depths);
                 let band_width = band.rect.width() as usize;
                 // The precinct in sub-band coordinates, clipped to the band.
                 let region = band.rect.intersect(Rect {
@@ -2417,23 +2662,28 @@ fn packet_order(
         let (separation_x, separation_y) = coding.separation(component);
         let rect = coding.resolution_rect(component, resolution);
         let image = coding.reference_rect();
-        let reduction = u32::from(coding.decomposition_levels - resolution);
-        let starts = |position: u64, origin: u64, separation: u64, exponent: u8, low: u64| {
+        let (across, down) = coding.reduction(resolution);
+        let starts = |position: u64,
+                      origin: u64,
+                      separation: u64,
+                      exponent: u8,
+                      reduction: u32,
+                      low: u64| {
             let scale = 1_u64 << (u32::from(exponent) + reduction);
             position.is_multiple_of(separation * scale)
                 || (position == origin && !low.is_multiple_of(1 << exponent))
         };
-        if !starts(x, image.x0, separation_x, ppx, rect.x0)
-            || !starts(y, image.y0, separation_y, ppy, rect.y0)
+        if !starts(x, image.x0, separation_x, ppx, across, rect.x0)
+            || !starts(y, image.y0, separation_y, ppy, down, rect.y0)
         {
             return None;
         }
-        let index = |position: u64, separation: u64, exponent: u8, low: u64| {
+        let index = |position: u64, separation: u64, exponent: u8, reduction: u32, low: u64| {
             (position.div_ceil(separation << reduction) >> exponent) - (low >> exponent)
         };
         let (columns, rows) = grid[component][usize::from(resolution)];
-        let column = index(x, separation_x, ppx, rect.x0);
-        let row = index(y, separation_y, ppy, rect.y0);
+        let column = index(x, separation_x, ppx, across, rect.x0);
+        let row = index(y, separation_y, ppy, down, rect.y0);
         (column < columns && row < rows).then(|| (row * columns + column) as usize)
     };
     let image = spec.reference_rect();
@@ -2538,7 +2788,11 @@ fn push_component_index(payload: &mut Vec<u8>, component_count: usize, index: us
 
 fn coding_parameters(spec: &SyntheticSpec) -> Vec<u8> {
     let mut payload = vec![
-        spec.decomposition_levels,
+        spec.decomposition
+            .as_ref()
+            .map_or(spec.decomposition_levels, |decomposition| {
+                decomposition.field
+            }),
         spec.code_block_exponents.0 - 2,
         spec.code_block_exponents.1 - 2,
         spec.code_block_style,
@@ -2765,9 +3019,15 @@ fn assemble(
     let mut siz = Vec::new();
     let deadzones = coding_specs(spec).any(|coding| !coding.deadzones.is_empty());
     let trellis = coding_specs(spec).any(|coding| coding.trellis);
-    let part2 = match (deadzones, trellis) {
-        (false, false) => 0,
-        _ => 0x8000 | u16::from(deadzones) << 1 | u16::from(trellis) << 2,
+    let decomposed = coding_specs(spec).any(|coding| coding.decomposition.is_some());
+    let part2 = match (deadzones, trellis, decomposed) {
+        (false, false, false) => 0,
+        _ => {
+            0x8000
+                | u16::from(deadzones) << 1
+                | u16::from(trellis) << 2
+                | u16::from(decomposed) << 5
+        }
     };
     siz.extend_from_slice(&(u16::from(ht) << 14 | part2).to_be_bytes());
     for value in [
@@ -2791,6 +3051,9 @@ fn assemble(
     push_segment(&mut out, 0xff51, &siz);
     if ht {
         push_segment(&mut out, 0xff50, &ht_capability_payload(spec));
+    }
+    for (marker, payload) in &spec.decomposition_segments {
+        push_segment(&mut out, *marker, payload);
     }
     push_segment(&mut out, 0xff52, &coding_style_payload(spec));
     if spec.redundant_coc {
@@ -2854,6 +3117,9 @@ fn assemble(
         let entry = plan.tile_override.map(|entry| &spec.tile_overrides[entry]);
         let mut header = Vec::new();
         if let Some(entry) = entry.filter(|_| part.index == 0) {
+            for (marker, payload) in &entry.coding.decomposition_segments {
+                push_segment(&mut header, *marker, payload);
+            }
             if entry.cod {
                 push_segment(&mut header, 0xff52, &coding_style_payload(tile));
             }

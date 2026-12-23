@@ -54,6 +54,7 @@ pub(super) fn open_signalled<'a>(
                 | Part2Extension::VariableDcOffset
                 | Part2Extension::VariableScalarQuantisation
                 | Part2Extension::TrellisCodedQuantisation
+                | Part2Extension::ArbitraryDecomposition
                 | Part2Extension::PrecinctLengths
         )
     };

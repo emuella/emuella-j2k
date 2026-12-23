@@ -42,7 +42,10 @@ fn component_entries(
     topology: &Part1PrecinctTopology,
     coding_style: CodingStyleMarker,
 ) -> Result<u64> {
-    let mut entries = 1 + 3 * u64::from(coding_style.decomposition_levels);
+    let mut entries = match &topology.decomposition {
+        Some(decomposition) => decomposition.bands().len() as u64,
+        None => 1 + 3 * u64::from(coding_style.decomposition_levels),
+    };
     for resolution in 0..=coding_style.decomposition_levels {
         let precincts = u64::from(topology.resolution(resolution)?.precinct_count);
         for subband in topology.subbands(resolution)? {
