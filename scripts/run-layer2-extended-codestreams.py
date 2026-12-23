@@ -343,7 +343,8 @@ def run_worker(
     command: list[str], pack_root: Path, timeout_seconds: float
 ) -> tuple[str, str, list[str]]:
     """Whether the codec worker measured, refused or failed, a diagnostic, and
-    the records that it printed other than of a refusal."""
+    the records that it printed other than of a refusal. A failed worker's may
+    be anything."""
     try:
         completed = subprocess.run(
             command, capture_output=True, text=True, timeout=timeout_seconds
@@ -363,7 +364,7 @@ def run_worker(
             if completed.returncode < 0
             else f"exit {completed.returncode}"
         )
-        return "failed", f"{status}: {diagnostic}", []
+        return "failed", f"{status}: {diagnostic}", lines
     return "measured", "", lines
 
 
@@ -383,6 +384,8 @@ def measure_case(
         *(str(pack_root / reference) for reference in case.references),
     ]
     outcome, diagnostic, lines = run_worker(command, pack_root, timeout_seconds)
+    if outcome == "failed":
+        return CaseOutcome(case, outcome, diagnostic, ())
     try:
         if len(lines) != (len(case.references) if outcome == "measured" else 0):
             raise RunnerError("codec worker did not measure one component for each reference")

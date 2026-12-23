@@ -274,6 +274,8 @@ the pictures and the references to what the case declares.
   be opaque everywhere, and is not compared. An ICC profile is reported and not
   applied.
 - A picture without a reference is only rendered.
+- A layer must have one colour specification, and the half floats must be its
+  colours in order. Otherwise the case fails.
 
 Annex H does not say which picture a reference shows, and each reference records
 how the catalogue settled it. When a file has several references of one shape,

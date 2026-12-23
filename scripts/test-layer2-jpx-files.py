@@ -333,8 +333,14 @@ class WorkerTests(unittest.TestCase):
         report = self.report(refused)
         self.assertIn(BROKEN, report)
         self.assertNotIn("mapping_test", report)
-        for lines in [[], [BROKEN], [refusal, BROKEN], pair_lines(self.pair)]:
+        for lines, broken in [
+            ([], "unknown"),
+            ([BROKEN], "1"),
+            ([refusal, BROKEN], "unknown"),
+            (pair_lines(self.pair), "unknown"),
+        ]:
             failed = self.measure(lines, end=fails)
+            self.assertIn(f"broken_rules={broken} outcome=failed", self.report(failed))
             self.assertEqual((failed.outcome, failed.errors), ("failed", ()))
             self.assertEqual(failed.diagnostic, "exit 2: emuella-j2k: detail")
         # Neither a refusal nor a record may come with the other.

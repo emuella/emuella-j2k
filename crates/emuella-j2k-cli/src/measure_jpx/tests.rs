@@ -1,9 +1,9 @@
 use super::tiff::tests::{fields, tiff};
 use super::*;
 use emuella_j2k_core::{
-    GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeOptions, JpxCodestreamHeader,
-    JpxCodestreamSource, JpxColorSpecification, JpxContents, JpxImageHeader, JpxLayerHeader,
-    JpxPixelFormat, JpxRule, JpxSampleFormat, encode_general, write_jpx,
+    GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeOptions, JpxChannelSource,
+    JpxCodestreamHeader, JpxCodestreamSource, JpxColorSpecification, JpxContents, JpxImageHeader,
+    JpxLayerHeader, JpxPixelFormat, JpxRule, JpxSampleFormat, encode_general, write_jpx,
 };
 
 const SIZE: (u32, u32) = (3, 2);
@@ -56,6 +56,17 @@ fn reference(picture: u8, change: impl Fn(usize, u8) -> u8) -> Option<Vec<u8>> {
     Some(tiff(true, &fields, &[opaque]))
 }
 
+#[track_caller]
+fn measured(file: &[u8], references: &[Option<Vec<u8>>]) -> (Vec<JpxDeparture>, Outcome) {
+    let (departures, outcome) = measure(file, references, None);
+    (departures, outcome.unwrap())
+}
+
+#[track_caller]
+fn failed(file: &[u8], references: &[Option<Vec<u8>>]) -> String {
+    measure(file, references, None).1.unwrap_err()
+}
+
 fn errors_of(outcome: &Outcome) -> Vec<(usize, usize, usize, u64, f64, f64)> {
     let Outcome::Measured { errors, .. } = outcome else {
         panic!("{outcome:?}");
@@ -89,7 +100,7 @@ fn measures_each_layer_against_every_like_reference() {
         reference(1, |_, sample| sample),
         None,
     ];
-    let (departures, outcome) = measure(&file, &references, None).unwrap();
+    let (departures, outcome) = measured(&file, &references);
     assert!(departures.is_empty());
     // The samples of the two layers are 60 apart, but for the two that were
     // changed, which are 57 and 65 apart.
@@ -111,7 +122,7 @@ fn measures_each_layer_against_every_like_reference() {
             (1, 1, 2, 6, 0.0, 0.0),
         ]
     );
-    let lines = records(&departures, &outcome);
+    let lines = records(&outcome);
     assert_eq!(
         [&lines[2], &lines[3], &lines[5], &lines[6]],
         [
@@ -121,6 +132,20 @@ fn measures_each_layer_against_every_like_reference() {
             "errors_of=0 against=0 channel=1 samples=6 peak_error=5e0 mean_squared_error=5.666666666666667e0",
         ]
     );
+}
+
+/// Three half-float components with the default layer header that `change`
+/// leaves.
+fn half_floats(planes: [Vec<u8>; 3], change: impl Fn(&mut JpxLayerHeader<'static>)) -> Vec<u8> {
+    let mut contents = JpxContents::new(
+        vec![codestream(16, true, &planes)],
+        JpxColorSpecification::enumerated(16),
+    );
+    let format = JpxChannelFormat::FloatingPoint { mantissa_bits: 10 };
+    let formats = (0..3).map(|channel| JpxPixelFormat::new(channel, format));
+    contents.default_layer_header.pixel_formats = Some(formats.collect());
+    change(&mut contents.default_layer_header);
+    write_jpx(&contents).unwrap()
 }
 
 /// Half floats are measured as numbers, above the nominal range and below it.
@@ -133,17 +158,7 @@ fn widens_half_floats_and_clips_none() {
     assert!(half(0x7c00).is_err() && half(0xfe00).is_err());
 
     let plane: Vec<u8> = bits.iter().flat_map(|bits| bits.to_le_bytes()).collect();
-    let mut contents = JpxContents::new(
-        vec![codestream(16, true, &[plane.clone(), plane.clone(), plane])],
-        JpxColorSpecification::enumerated(16),
-    );
-    let format = JpxChannelFormat::FloatingPoint { mantissa_bits: 10 };
-    contents.default_layer_header.pixel_formats = Some(
-        (0..3)
-            .map(|channel| JpxPixelFormat::new(channel, format))
-            .collect(),
-    );
-    let file = write_jpx(&contents).unwrap();
+    let file = half_floats([plane.clone(), plane.clone(), plane], |_| {});
     let expected = |off: f32| {
         let samples = numbers.iter().flat_map(|number| [number + 0.0; 3]);
         let bytes = samples.enumerate().flat_map(|(at, number)| {
@@ -156,7 +171,7 @@ fn widens_half_floats_and_clips_none() {
             &[bytes.collect()],
         ))
     };
-    let (departures, outcome) = measure(&file, &[expected(0.25)], None).unwrap();
+    let (departures, outcome) = measured(&file, &[expected(0.25)]);
     assert!(departures.is_empty());
     assert_eq!(
         errors_of(&outcome),
@@ -166,13 +181,70 @@ fn widens_half_floats_and_clips_none() {
             (0, 0, 2, 6, 0.25, 0.0625 / 6.0),
         ]
     );
-    let lines = records(&departures, &outcome);
+    let lines = records(&outcome);
     assert!(lines[0].ends_with(
         "signed=true pixel_format=half-float colour_space=srgb source=codestream-samples"
     ));
     // A reference of integers is of another kind.
-    let error = measure(&file, &[reference(0, |_, sample| sample)], None).unwrap_err();
+    let error = failed(&file, &[reference(0, |_, sample| sample)]);
     assert!(error.contains("kind of sample"), "{error}");
+}
+
+/// What would make the samples other than the colours in order, or rendered
+/// from a specification that is not the one reported, is an error.
+#[test]
+fn refuses_what_would_be_measured_as_another_thing() {
+    // 1, 2 and 4, each in one component, and a reference in that order.
+    let planes = [0x3c00_u16, 0x4000, 0x4400].map(|bits| bits.to_le_bytes().repeat(6));
+    let numbers = [1_f32, 2.0, 4.0].map(f32::to_le_bytes).concat().repeat(6);
+    let expected = [Some(tiff(false, &fields(SIZE, 2, 3, (32, 3)), &[numbers]))];
+    let defined = |colours: [u16; 3]| {
+        half_floats(planes.clone(), |header| {
+            let definitions = [0, 1, 2].map(|channel| {
+                JpxChannelDefinition::new(channel, 0, colours[usize::from(channel)])
+            });
+            header.channel_definitions = Some(definitions.to_vec());
+        })
+    };
+    let (_, outcome) = measured(&defined([1, 2, 3]), &expected);
+    let exact = [0, 1, 2].map(|channel| (0, 0, channel, 6, 0.0, 0.0));
+    assert_eq!(errors_of(&outcome), exact);
+    let error = failed(&defined([3, 2, 1]), &expected);
+    assert!(error.contains("not its colours in order"), "{error}");
+
+    let mixed = half_floats(planes.clone(), |header| {
+        header.pixel_formats.as_mut().unwrap()[1].format = JpxChannelFormat::Integer;
+    });
+    assert!(failed(&mixed, &expected).contains("half floats alone"));
+
+    // A second specification, which has the higher precedence or not.
+    for precedence in [-1, 1] {
+        let error = failed(
+            &half_floats(planes.clone(), |header| {
+                let mut other = JpxColorSpecification::new(JpxColorMethod::Parameterized {
+                    primaries: 1,
+                    transfer: 8,
+                    matrix: 0,
+                    full_range: true,
+                });
+                other.precedence = precedence;
+                header.color_specifications =
+                    Some(vec![JpxColorSpecification::enumerated(16), other]);
+            }),
+            &expected,
+        );
+        assert!(error.contains("one colour specification"), "{error}");
+    }
+
+    let colours = [0, 1, 2].map(|channel| colour(0, channel));
+    let mut contents = JpxContents::new(
+        vec![codestream(8, false, &colours)],
+        JpxColorSpecification::enumerated(16),
+    );
+    let components = [2, 1, 0].map(JpxChannelSource::Component);
+    contents.default_codestream_header.component_mapping = Some(components.to_vec());
+    let error = failed(&write_jpx(&contents).unwrap(), &[None]);
+    assert!(error.contains("not its colours"), "{error}");
 }
 
 #[test]
@@ -180,29 +252,30 @@ fn says_which_rules_a_file_breaks() {
     let mut file = three_layers();
     // The minor version, after the boxes' headers and the brand.
     file[12 + 8 + 7] = 0;
-    let (departures, outcome) = measure(&file, &[None, None, None], None).unwrap();
+    let (departures, outcome) = measured(&file, &[None, None, None]);
     assert_eq!(departures[0].rule, JpxRule::MinorVersion);
-    let lines = records(&departures, &outcome);
-    assert_eq!(lines.len(), 4);
-    assert_eq!(
-        lines[0],
-        "departure=MinorVersion clause=M.8 offset=12 leaves_doubt=false"
-    );
+    let broken = ["departure=MinorVersion clause=M.8 offset=12 leaves_doubt=false"];
+    assert_eq!(broken_rules(&departures), broken);
+    assert_eq!(records(&outcome).len(), 3);
+    // An error after the file is read keeps them.
+    let (departures, outcome) = measure(&file, &[None], None);
+    assert_eq!(broken_rules(&departures), broken);
+    assert!(outcome.is_err());
 }
 
 #[test]
 fn tells_a_refusal_from_a_failure() {
     let file = three_layers();
     for count in [1, 2, 4] {
-        let error = measure(&file, &vec![None; count], None).unwrap_err();
+        let error = failed(&file, &vec![None; count]);
         assert!(error.contains("3 compositing layers"), "{error}");
     }
-    assert!(measure(&file[..file.len() - 1], &[None, None, None], None).is_err());
+    failed(&file[..file.len() - 1], &[None, None, None]);
     let tall = tiff(false, &fields((2, 3), 3, 3, (8, 1)), &[vec![0; 18]]);
-    let error = measure(&file, &[Some(tall.clone()), None, None], None).unwrap_err();
+    let error = failed(&file, &[Some(tall.clone()), None, None]);
     assert!(error.contains("picture 0 and its reference"), "{error}");
     // The other picture has its reference, and this one has none like it.
-    let grey = measure(&file, &[None, None, Some(tall)], None).unwrap_err();
+    let grey = failed(&file, &[None, None, Some(tall)]);
     assert!(grey.contains("picture 2 and its reference"), "{grey}");
 
     // PhotoYCC is read and not rendered, but is no colour of these files.
@@ -218,13 +291,13 @@ fn tells_a_refusal_from_a_failure() {
         contents.codestream_headers = vec![header];
         write_jpx(&contents).unwrap()
     };
-    measure(&of(16), &[None], None).unwrap();
-    assert!(measure(&of(9), &[None], None).unwrap_err().contains("sRGB"));
+    measured(&of(16), &[None]);
+    assert!(failed(&of(9), &[None]).contains("sRGB"));
     // A raw codestream is refused by the codec.
-    let (departures, outcome) = measure(&[0xff, 0x4f, 0xff, 0x51], &[None], None).unwrap();
+    let (departures, outcome) = measured(&[0xff, 0x4f, 0xff, 0x51], &[None]);
     assert!(departures.is_empty());
     assert!(matches!(outcome, Outcome::Refused(..)), "{outcome:?}");
-    assert!(records(&departures, &outcome).is_empty());
+    assert!(records(&outcome).is_empty());
 }
 
 #[test]

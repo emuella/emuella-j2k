@@ -11,8 +11,8 @@ use super::{
 };
 use emuella_j2k_core::{
     ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions, Image, ImageData, J2kError,
-    JpxChannelFormat, JpxColorMethod, JpxDeparture, JpxFile, JpxLimits, UnsupportedFeature, decode,
-    decode_jpx_layer, read_jpx, read_jpx_codestream,
+    JpxChannelDefinition, JpxChannelFormat, JpxColorMethod, JpxDeparture, JpxFile, JpxLimits,
+    UnsupportedFeature, decode, decode_jpx_layer, read_jpx, read_jpx_codestream,
 };
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -182,10 +182,13 @@ fn picture(file: &JpxFile<'_>, layer: usize, options: &DecodeOptions) -> Result<
         .component_format(codestream, 0)
         .ok_or("no format of the first component")?;
     let form = (format.bits_per_sample, format.signed);
-    let method = file.color_specifications(layer).first();
-    let (colour_space, count) = match method.map(|one| &one.method) {
-        Some(JpxColorMethod::Enumerated { space: 16, .. }) => ("srgb", 3),
-        Some(JpxColorMethod::Enumerated { space: 17, .. }) => ("greyscale", 1),
+    // With another specification, the layer might be rendered from that one.
+    let [specification] = file.color_specifications(layer) else {
+        return Err("a picture does not have one colour specification".into());
+    };
+    let (colour_space, count) = match &specification.method {
+        JpxColorMethod::Enumerated { space: 16, .. } => ("srgb", 3),
+        JpxColorMethod::Enumerated { space: 17, .. } => ("greyscale", 1),
         _ => return Err("a picture is neither in sRGB nor greyscale by number".into()),
     };
     if usize::from(header.components) != count || file.component_mapping(codestream).is_some() {
@@ -201,6 +204,16 @@ fn picture(file: &JpxFile<'_>, layer: usize, options: &DecodeOptions) -> Result<
                 .any(|one| one.format != JpxChannelFormat::Integer)
     {
         return Err("a picture has neither integers nor half floats alone".into());
+    }
+    // Rendering puts the colours in order. The samples of a codestream are taken
+    // as they are, so their order must be that.
+    let in_order = file.channel_definitions(layer).is_none_or(|definitions| {
+        let colour = |channel| JpxChannelDefinition::new(channel, 0, channel + 1);
+        definitions.len() == count
+            && (0..count as u16).all(|channel| definitions.contains(&colour(channel)))
+    });
+    if floating && (file.opacity(layer).is_some() || !in_order) {
+        return Err("the half floats of a picture are not its colours in order".into());
     }
 
     let rendered = decode_jpx_layer(file, layer, options)?;
@@ -345,13 +358,13 @@ fn pictures(
     })
 }
 
-/// The rules that a file breaks, and what came of its pictures. A file that is
-/// refused as it is read breaks none that are known.
+/// The rules that a file breaks, and what came of its pictures. None are known
+/// of a file that is not read to its end.
 fn measure(
     input: &[u8],
     references: &[Option<Vec<u8>>],
     max_threads: Option<usize>,
-) -> Result<(Vec<JpxDeparture>, Outcome), String> {
+) -> (Vec<JpxDeparture>, Result<Outcome, String>) {
     let mut departures = Vec::new();
     let outcome = read_jpx(input, &JpxLimits::default())
         .map_err(Failure::from)
@@ -359,18 +372,19 @@ fn measure(
             departures = file.departures().to_vec();
             pictures(&file, references, max_threads)
         });
-    match outcome {
-        Ok(outcome) => Ok((departures, outcome)),
+    let outcome = match outcome {
+        Ok(outcome) => Ok(outcome),
         Err(Failure::Codec(J2kError::Unsupported { feature, detail })) => {
-            Ok((departures, Outcome::Refused(feature, detail)))
+            Ok(Outcome::Refused(feature, detail))
         }
         Err(Failure::Codec(error)) => Err(format!("decode failed: {error}")),
         Err(Failure::Other(error)) => Err(error),
-    }
+    };
+    (departures, outcome)
 }
 
-fn records(departures: &[JpxDeparture], outcome: &Outcome) -> Vec<String> {
-    let mut lines: Vec<_> = departures
+fn broken_rules(departures: &[JpxDeparture]) -> Vec<String> {
+    departures
         .iter()
         .map(|departure| {
             format!(
@@ -381,7 +395,11 @@ fn records(departures: &[JpxDeparture], outcome: &Outcome) -> Vec<String> {
                 departure.doubt.is_some()
             )
         })
-        .collect();
+        .collect()
+}
+
+fn records(outcome: &Outcome) -> Vec<String> {
+    let mut lines = Vec::new();
     let Outcome::Measured {
         pictures,
         references,
@@ -435,8 +453,8 @@ fn records(departures: &[JpxDeparture], outcome: &Outcome) -> Vec<String> {
     lines
 }
 
-/// Print a record for each broken rule, picture, reference and comparison, or
-/// the broken rules and the codec's refusal.
+/// Print a record for each broken rule. After them comes one for each picture,
+/// reference and comparison, or the codec's refusal, or nothing on an error.
 pub(super) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     let arguments = parse_arguments(arguments)?;
     let input = read_bounded_scrubbed(&arguments.input, MAX_INPUT_BYTES, "input")?;
@@ -449,8 +467,12 @@ pub(super) fn run(arguments: Vec<OsString>) -> Result<(), String> {
                 .transpose()
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let (departures, outcome) = measure(&input, &references, arguments.max_threads)?;
-    for line in records(&departures, &outcome) {
+    let (departures, outcome) = measure(&input, &references, arguments.max_threads);
+    for line in broken_rules(&departures) {
+        println!("{line}");
+    }
+    let outcome = outcome?;
+    for line in records(&outcome) {
         println!("{line}");
     }
     match outcome {

@@ -418,6 +418,8 @@ def measure_case(
         check_departures(tuple(lines))
     except RunnerError as error:
         # The cases already measured keep their results.
+        if outcome == "failed":
+            return CaseOutcome(case, outcome, diagnostic)
         return CaseOutcome(case, "failed", str(error))
     return CaseOutcome(case, outcome, diagnostic, tuple(lines))
 
@@ -440,9 +442,12 @@ def mapping_test(outcome: CaseOutcome, index: int) -> str:
 
 def print_outcome(outcome: CaseOutcome) -> None:
     case = outcome.case
+    # The worker lists none when it could not read the file to its end.
+    known = outcome.departures or outcome.outcome == "measured"
+    broken = len(outcome.departures) if known else "unknown"
     print(
         f"case={case.id} input={case.input} features={','.join(case.features)} "
-        f"pictures={len(case.pictures)} broken_rules={len(outcome.departures)} "
+        f"pictures={len(case.pictures)} broken_rules={broken} "
         f"outcome={outcome.outcome}"
         + (
             f" diagnostic={json.dumps(outcome.diagnostic, ensure_ascii=True)}"
