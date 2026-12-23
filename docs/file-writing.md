@@ -137,13 +137,12 @@ image header that says the colour is unknown are not offered either. Neither is
 a codestream whose Rsiz or CAP asks for more than Parts 1 and 15.
 
 `wrap_codestream` parses the codestream's marker segments, as inspection does,
-and refuses a malformed one, or one that this project's reader does not support.
-`encode_general_file` does not ask the second of its own output. The codestream
-must be complete, to its EOC marker, and nothing may follow that. A last
-tile-part whose `Psot` is zero is complete if the codestream ends with the
-marker (A.4.2, PDF page 39). Packet and code-block data is not decoded, so
-damage there passes into the file. `encode_general_file` checks the options
-against the image before it encodes, and checks the header against the
+and refuses one that is malformed or that contradicts its own Part 15
+signalling. The codestream must be complete, to its EOC marker, and nothing may
+follow that. A last tile-part whose `Psot` is zero is complete if the codestream
+ends with the marker (A.4.2, PDF page 39). Packet and code-block data is not
+decoded, so damage there passes into the file. `encode_general_file` checks the
+options against the image before it encodes, and checks the header against the
 codestream it wrote. `max_output_bytes` counts the codestream alone.
 
 ## Evidence
