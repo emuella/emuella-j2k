@@ -47,6 +47,13 @@ the frame went, and the [movie box comes
 last](motion-jpeg-2000.md#where-the-movie-box-goes). The JP2 file writer makes
 and checks the JP2 Header box.
 
+The container crate's `jpx` module reads the structure of [JPX files](jpx.md):
+their codestreams, headers, defaults, reader requirements and metadata. The core
+crate maps its errors, and the facade offers it as `read_jpx` and
+`read_jpx_codestream`. The entry points for raw codestreams decode what these
+give. One function in the module refuses the codestreams of files that break a
+rule of the text.
+
 The experimental [`emuella-j2k-capi`](c-abi-safety-contract.md) adapter sits
 above the safe public facade in a separate crate. It contains the
 foreign-language unsafe boundary. Over positioned raw codestreams it offers
