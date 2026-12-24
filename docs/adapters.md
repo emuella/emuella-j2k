@@ -7,7 +7,9 @@ of its operations has in the [C interface](c-abi-safety-contract.md), the
 [Python binding](python-binding.md), the [command line](command-line.md) and the
 [WebAssembly package](wasm.md), and what each leaves out.
 
-A dash is what an adapter leaves out, for the reason that follows the table.
+A name in *italics* is settled and not built yet: calling it is not possible.
+Everything else is there now. A dash is what an adapter leaves out, for the
+reason that follows the table.
 
 All four call the facade and add no codec behaviour. A default, a limit and a
 refusal is that of the facade, whichever way it is asked for.
