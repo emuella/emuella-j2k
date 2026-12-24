@@ -1383,17 +1383,13 @@ fn admit_with_part2(
     let main_styles = match resolved {
         Some(_) => Vec::new(),
         None => {
-            let styles = (0..siz.component_count())
-                .map(|component| {
-                    codestream.effective_coding_style(component).ok_or_else(|| {
-                        invalid(
-                            None,
-                            Some(Marker::Cod),
-                            "COD is required in the main header",
-                        )
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let styles = codestream.effective_coding_styles().ok_or_else(|| {
+                invalid(
+                    None,
+                    Some(Marker::Cod),
+                    "COD is required in the main header",
+                )
+            })?;
             validate_tile_component_styles(siz, &styles, part15_mode)?;
             validate_header_only_progression(codestream, &styles)?;
             styles

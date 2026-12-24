@@ -261,7 +261,8 @@ pub struct SourceFileLimits {
     /// brands of the File Type box, all together. Each takes up to 240 bytes
     /// of memory besides its contents while the file is open, and up to 400
     /// while it is being opened. The contents that are read take up to twice
-    /// their length.
+    /// their length, and four bytes more for each component that the Image
+    /// Header box states, of which there are at most 16,384.
     pub boxes: FileMetadataLimits,
     /// The most header bytes, markers and tile-parts of a codestream.
     pub codestream: Part1SourceIndexLimits,

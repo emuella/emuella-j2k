@@ -100,11 +100,13 @@ DFS and ADS fields whose widths the text gives in two ways are in
 A few bytes can describe 1,537 sub-bands and give them to each of many
 tile-components. The headers are therefore resolved without listing them: the
 strings are kept once, and a bound of 32 Mi applies to the sub-bands that the
-headers of one codestream count. The sub-bands are listed when a tile is
-decoded, once for each structure among its components. Every sub-band counts
-towards the 2 GiB that bound the packet state of a tile, and of the tiles
-decoded at once ([general decoding limits](general-part1-decode.md#limits)),
-and towards the storage of resolved plans.
+headers of one codestream count. Each tile counts those of its components that
+have such a decomposition there, whether its own header names them or not. The
+sub-bands are listed when a tile is decoded, once for each structure among its
+components. Every sub-band counts towards the 2 GiB that bound the packet state
+of a tile, and of the tiles decoded at once ([general decoding
+limits](general-part1-decode.md#limits)), and towards the storage of resolved
+plans.
 
 `inspect` does not check the packets of an HTJ2K codestream that holds a DFS or
 ADS marker segment against its Ccap^15, so it can report such a codestream as

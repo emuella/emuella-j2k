@@ -795,14 +795,11 @@ fn parse_jp2_header(kind: ContainerKind, input: &[u8], record: &BoxRecord) -> Re
     let children = parse_box_range(input, record.data_offset, record.end_offset()?)?;
     validate_jp2_header_structure(&children, record)?;
     let mut image_header = None;
-    let mut bits_per_component = None;
     let mut color_specification = None;
     for child in &children {
         match child.box_type {
             boxes::IMAGE_HEADER => image_header = Some(parse_image_header(input, child, true)?),
-            boxes::BITS_PER_COMPONENT => {
-                bits_per_component = Some(parse_bits_per_component(input, child, true)?);
-            }
+            boxes::BITS_PER_COMPONENT => check_bits_per_component(input, child)?,
             boxes::COLOR_SPECIFICATION => {
                 let parsed = parse_color_specification(input, child)?;
                 if color_specification.is_none() {
@@ -812,11 +809,10 @@ fn parse_jp2_header(kind: ContainerKind, input: &[u8], record: &BoxRecord) -> Re
             _ => {}
         }
     }
-    let image_header = validate_jp2_header_fields(
+    let (image_header, bits_per_component) = validate_jp2_header_fields(
         kind,
         input,
         image_header,
-        bits_per_component.as_ref(),
         color_specification,
         &children,
         record,
@@ -930,19 +926,23 @@ fn parse_image_header(
     })
 }
 
-fn parse_bits_per_component(
-    input: &[u8],
-    record: &BoxRecord,
-    strict_jp2: bool,
-) -> Result<BitsPerComponentBox> {
+fn check_bits_per_component(input: &[u8], record: &BoxRecord) -> Result<()> {
     let bytes = checked_slice(input, record.data_offset, record.data_len)?;
-    if strict_jp2 && let Some(index) = bytes.iter().position(|byte| (*byte & 0x7f) > 37) {
+    if let Some(index) = bytes.iter().position(|byte| (*byte & 0x7f) > 37) {
         return Err(invalid(
             Some(record.data_offset + index),
             Some(record.box_type),
             "bits-per-component precision is reserved",
         ));
     }
+    Ok(())
+}
+
+/// The formats of a box that [`check_bits_per_component`] has passed. Each
+/// takes more memory than its byte in the file, so compare the length of the
+/// box with a number of components first.
+fn parse_bits_per_component(input: &[u8], record: &BoxRecord) -> Result<BitsPerComponentBox> {
+    let bytes = checked_slice(input, record.data_offset, record.data_len)?;
     Ok(BitsPerComponentBox {
         components: bytes
             .iter()
@@ -1286,11 +1286,10 @@ fn validate_jp2_header_fields(
     kind: ContainerKind,
     input: &[u8],
     image_header: Option<ImageHeaderBox>,
-    bits_per_component: Option<&BitsPerComponentBox>,
     color_specification: Option<ColorSpecificationBox>,
     children: &[BoxRecord],
     header_record: &BoxRecord,
-) -> Result<ImageHeaderBox> {
+) -> Result<(ImageHeaderBox, Option<BitsPerComponentBox>)> {
     let image_header = image_header.ok_or_else(|| {
         invalid(
             None,
@@ -1302,7 +1301,7 @@ fn validate_jp2_header_fields(
         .iter()
         .find(|record| record.box_type == boxes::BITS_PER_COMPONENT);
 
-    match (image_header.bits_per_component == 255, bits_per_component) {
+    match (image_header.bits_per_component == 255, bits_record) {
         (true, None) => {
             return Err(invalid(
                 Some(header_record.header_offset),
@@ -1310,25 +1309,28 @@ fn validate_jp2_header_fields(
                 "varying component precision requires a bits-per-component box",
             ));
         }
-        (false, Some(_)) => {
+        (false, Some(record)) => {
             return Err(invalid(
-                bits_record.map(|record| record.header_offset),
-                Some(boxes::BITS_PER_COMPONENT),
+                Some(record.header_offset),
+                Some(record.box_type),
                 "uniform component precision forbids a bits-per-component box",
             ));
         }
         _ => {}
     }
 
-    if let Some(bits_per_component) = bits_per_component
-        && bits_per_component.components.len() != usize::from(image_header.components)
+    if let Some(record) = bits_record
+        && record.data_len != usize::from(image_header.components)
     {
         return Err(invalid(
-            bits_record.map(|record| record.header_offset),
-            Some(boxes::BITS_PER_COMPONENT),
+            Some(record.header_offset),
+            Some(record.box_type),
             "bits-per-component entry count must match image header component count",
         ));
     }
+    let bits_per_component = bits_record
+        .map(|record| parse_bits_per_component(input, record))
+        .transpose()?;
 
     let colour_count = children
         .iter()
@@ -1366,7 +1368,7 @@ fn validate_jp2_header_fields(
         ));
     }
 
-    let direct_formats = if let Some(bits_per_component) = bits_per_component {
+    let direct_formats = if let Some(bits_per_component) = &bits_per_component {
         bits_per_component.components.clone()
     } else {
         alloc::vec![
@@ -1439,7 +1441,7 @@ fn validate_jp2_header_fields(
     {
         validate_resolution(input, record)?;
     }
-    Ok(image_header)
+    Ok((image_header, bits_per_component))
 }
 
 fn required_colour_count(color_specification: Option<ColorSpecificationBox>) -> Option<usize> {
