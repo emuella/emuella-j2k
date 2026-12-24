@@ -1,9 +1,9 @@
 //! How Python describes the JP2 and JPH files round a codestream.
 
 use emuella_j2k_core::{
-    FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
-    FileFormat, FileImageHeader, FileMetadata, FilePalette, FileWriteOptions, GridResolution,
-    ResolutionInfo, SampleFormat,
+    ColorCodePoints, FileChannelAssociation, FileChannelDefinition, FileChannelKind,
+    FileChannelSource, FileColor, FileFormat, FileImageHeader, FileMetadata, FilePalette,
+    FileWriteOptions, GridResolution, ResolutionInfo, SampleFormat,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -13,12 +13,14 @@ use pyo3::types::{PyBytes, PyDict, PyTuple};
 use super::parameters::choice;
 use crate::general::{codec_error, invalid};
 
-/// `"grayscale"` or another name, or a way to use an ICC profile and the
-/// profile.
+/// `"grayscale"` or another name, a way to use an ICC profile and the profile,
+/// or `"parameterized"` and those of Rec. ITU-T H.273: ColourPrimaries,
+/// TransferCharacteristics, MatrixCoefficients and VideoFullRangeFlag.
 #[derive(FromPyObject)]
 enum ColorArgument {
     Name(String),
     Profile(String, PyBackedBytes),
+    CodePoints(String, (u16, u16, u16, bool)),
 }
 
 enum Color {
@@ -48,6 +50,15 @@ impl Color {
                 } else {
                     Self::Any(profile)
                 })
+            }
+            ColorArgument::CodePoints(method, (primaries, transfer, matrix, full_range)) => {
+                let points = ColorCodePoints::new(primaries, transfer, matrix, full_range);
+                choice(
+                    "color",
+                    &method,
+                    &[("parameterized", FileColor::CodePoints(points))],
+                )
+                .map(Self::Enumerated)
             }
         }
     }

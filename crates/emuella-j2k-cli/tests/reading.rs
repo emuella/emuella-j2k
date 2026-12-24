@@ -850,10 +850,13 @@ fn a_part_2_codestream_is_described_by_the_extensions_it_uses() {
             .unwrap()
             .ends_with(&planes()[1])
     );
-    // It is rendered whole or not at all, and its components are served in
-    // part.
-    let refused = fail(&folder, "decode in.j2k b.ppm --region 0,0,8,8");
-    assert!(refused.contains("--components all decodes"), "{refused}");
+    // A part of it is rendered too, and has the samples of the whole.
+    succeed(&folder, "decode in.j2k b.ppm --region 3,2,8,5");
+    let whole = pixmap(&folder.join("a.ppm"), "P6", WIDTH as u32, HEIGHT as u32);
+    assert_eq!(
+        pixmap(&folder.join("b.ppm"), "P6", 8, 5),
+        part_of(&whole, 3, 2, 8, 5)
+    );
     succeed(
         &folder,
         "decode in.j2k b.pgx --region 0,0,8,8 --components all",

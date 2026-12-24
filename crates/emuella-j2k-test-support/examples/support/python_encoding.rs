@@ -215,7 +215,7 @@ impl Cases {
     }
 }
 
-fn refusal(error: &J2kError) -> Value {
+pub fn refusal(error: &J2kError) -> Value {
     let mut refusal = super::refusal(error);
     refusal["error"]["message"] = error.to_string().into();
     refusal["error"]["attributes"] = match error {

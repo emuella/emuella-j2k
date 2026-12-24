@@ -472,8 +472,8 @@ to the whole image, like the whole-image request, is still bounded by every
 tile.
 
 `decode_rendered_partial` and its siblings serve every input that `decode`
-renders whole through the general presentation, except raw codestreams that need
-ISO/IEC 15444-2 (#268). R4 bounded them to a region, at full resolution and
+renders whole through the general presentation, raw codestreams that need
+ISO/IEC 15444-2 included. R4 bounded them to a region, at full resolution and
 from every quality layer, of an unmarked Profile-0 JP2 file in one tile with
 8-bit 4:2:0 sYCC colour and reversible coding. What they serve now beyond that
 is additive success: other colours, palettes, channel definitions, precisions

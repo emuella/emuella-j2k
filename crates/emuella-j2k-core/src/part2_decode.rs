@@ -109,9 +109,57 @@ impl Part2Decoder<'_> {
         self.decode_plan_into(plan, &options, target, storage)
     }
 
-    /// Plan a full decode. A rendered request takes one component as
-    /// greyscale and three as RGB, on the image grid, as other raw
-    /// codestreams render.
+    /// Describe a rendered request, which takes one component as greyscale and
+    /// three as RGB, on the image grid, as other raw codestreams render.
+    fn rendered<'p>(&self, mut plan: GeneralPart1Partial<'p>) -> Result<GeneralPart1Partial<'p>> {
+        general_presentation::refuse_raw_count(plan.info.components)?;
+        for component in &mut plan.component_info {
+            general_presentation::refuse_subsampling(
+                component.horizontal_separation,
+                component.vertical_separation,
+            )?;
+            component.source_component = None;
+        }
+        general_presentation::refuse_registration(self.0.header_bytes(), self.0.codestream())?;
+        Ok(plan)
+    }
+
+    /// Plan a rendered part: every component of the part on the image grid.
+    fn plan_rendered_partial(
+        &self,
+        options: &PartialDecodeOptions,
+    ) -> Result<GeneralPart1Partial<'_>> {
+        refuse_rendered_codestream_domain(options)?;
+        refuse_rendered_partial_selection(options)?;
+        self.rendered(self.plan_partial(options)?)
+    }
+
+    pub(super) fn rendered_partial_info(
+        &self,
+        options: &PartialDecodeOptions,
+    ) -> Result<ImageInfo> {
+        self.plan_rendered_partial(options).map(|plan| plan.info)
+    }
+
+    pub(super) fn decode_rendered_partial(
+        &self,
+        options: &PartialDecodeOptions,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Image> {
+        self.decode_plan(self.plan_rendered_partial(options)?, options, stop)
+    }
+
+    pub(super) fn decode_rendered_partial_into(
+        &self,
+        options: &PartialDecodeOptions,
+        target: &mut ImageViewMut<'_>,
+    ) -> Result<()> {
+        let plan = self.plan_rendered_partial(options)?;
+        refuse_mixed_formats(&plan)?;
+        self.decode_plan_into(plan, options, target, None)
+    }
+
+    /// Plan a full decode.
     fn plan(
         &self,
         input: &[u8],
@@ -125,15 +173,7 @@ impl Part2Decoder<'_> {
             .with_limits(options.limits);
         let mut plan = self.plan_partial(&partial)?;
         if options.mode == DecodeMode::Rendered {
-            general_presentation::refuse_raw_count(plan.info.components)?;
-            for component in &mut plan.component_info {
-                general_presentation::refuse_subsampling(
-                    component.horizontal_separation,
-                    component.vertical_separation,
-                )?;
-                component.source_component = None;
-            }
-            general_presentation::refuse_registration(self.0.header_bytes(), self.0.codestream())?;
+            plan = self.rendered(plan)?;
         }
         Ok((plan, partial))
     }
@@ -157,16 +197,8 @@ impl Part2Decoder<'_> {
     ) -> Result<()> {
         let options = options.clone().with_target_layout(layout(target));
         let (plan, partial) = self.plan(input, &options)?;
-        if options.mode == DecodeMode::Rendered
-            && plan
-                .component_info
-                .iter()
-                .any(|component| component.sample_format != plan.info.sample_format)
-        {
-            return Err(unsupported(
-                UnsupportedFeature::ComponentLayout,
-                "caller-owned output requires one sample format across the rendered channels",
-            ));
+        if options.mode == DecodeMode::Rendered {
+            refuse_mixed_formats(&plan)?;
         }
         self.decode_plan_into(plan, &partial, target, storage)
     }
@@ -225,6 +257,21 @@ impl Part2Decoder<'_> {
         }
         decode_general_source_plan_into(&self.0, plan, options, target, None, storage).map(drop)
     }
+}
+
+/// One target description gives one sample format to every rendered channel.
+fn refuse_mixed_formats(plan: &GeneralPart1Partial<'_>) -> Result<()> {
+    let mixed = plan
+        .component_info
+        .iter()
+        .any(|component| component.sample_format != plan.info.sample_format);
+    if mixed {
+        return Err(unsupported(
+            UnsupportedFeature::ComponentLayout,
+            "caller-owned output requires one sample format across the rendered channels",
+        ));
+    }
+    Ok(())
 }
 
 fn layout(target: &ImageViewMut<'_>) -> ComponentLayout {
