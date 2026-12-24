@@ -1,10 +1,20 @@
 //! The files that `decode`, `encode` and `fetch` write.
 
-use crate::signals;
+use crate::{say, signals};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, ErrorKind, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+use std::time::Duration;
+
+/// How long a program that a signal asks to stop may take to do so by itself.
+const GRACE: Duration = Duration::from_secs(2);
+/// How long it may take to say why it stops.
+const LAST_WORDS: Duration = Duration::from_secs(1);
+/// How often it looks for a signal.
+const PAUSE: Duration = Duration::from_millis(50);
 
 /// The lower-case extension of `path`.
 pub(crate) fn extension(path: &Path) -> Option<String> {
@@ -27,7 +37,7 @@ struct Interruptible(File);
 impl Write for Interruptible {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         match signals::caught() {
-            Some(signal) => Err(io::Error::other(format!("{signal} came"))),
+            Some(signal) => Err(io::Error::other(came(signal))),
             None => self.0.write(bytes),
         }
     }
@@ -55,7 +65,8 @@ pub(crate) fn check(path: &Path, inputs: &[&Path], force: bool) -> Result<(), St
 pub(crate) struct Files<'a> {
     inputs: &'a [&'a Path],
     force: bool,
-    targets: Vec<Target>,
+    /// They are locked while they are given their names or removed.
+    targets: Arc<Mutex<Vec<Target>>>,
     /// The numbers of temporary files that have not been tried.
     temporary_names: Range<u32>,
 }
@@ -66,9 +77,43 @@ impl<'a> Files<'a> {
         Self {
             inputs,
             force,
-            targets: Vec::new(),
+            targets: Arc::default(),
             temporary_names: 0..1 << 20,
         }
+    }
+
+    /// Only note signals from now on, however many come. The first ends the
+    /// writing, so that this removes what it made. A pipe without a reader can
+    /// hold that up, and then another thread removes it and ends the program.
+    pub(crate) fn stop_at_a_signal(&self) -> Result<(), String> {
+        let targets = Arc::clone(&self.targets);
+        let watch = move || {
+            let signal = loop {
+                match signals::caught() {
+                    Some(signal) => break signal,
+                    None => thread::sleep(PAUSE),
+                }
+            };
+            thread::sleep(GRACE);
+            // Locked to the end, so that no file is given its name any more.
+            let mut targets = lock(&targets);
+            remove(&mut targets);
+            // Standard error may be what holds the program up.
+            let (said, wait) = mpsc::channel();
+            let words = thread::Builder::new().spawn(move || {
+                say(&came(signal));
+                let _ = said.send(());
+            });
+            if words.is_ok() {
+                let _ = wait.recv_timeout(LAST_WORDS);
+            }
+            std::process::exit(2)
+        };
+        thread::Builder::new()
+            .spawn(watch)
+            .map_err(|error| format!("cannot watch for signals: {error}"))?;
+        signals::note(u32::MAX);
+        Ok(())
     }
 
     /// Write one file. `write` puts the contents in it.
@@ -78,8 +123,11 @@ impl<'a> Files<'a> {
         write: impl FnOnce(&mut dyn Write) -> Result<(), String>,
     ) -> Result<(), String> {
         check(path, self.inputs, self.force)?;
+        if let Some(signal) = signals::caught() {
+            return Err(cannot_write(path, came(signal)));
+        }
         let (file, target) = open(path, self.force, &mut self.temporary_names)?;
-        self.targets.push(target);
+        lock(&self.targets).push(target);
         let mut out = BufWriter::new(Interruptible(file));
         write(&mut out).map_err(|error| cannot_write(path, error))?;
         out.flush().map_err(|error| cannot_write(path, error))
@@ -87,8 +135,9 @@ impl<'a> Files<'a> {
 
     /// Give every file its name. They are replaced one by one, so a failure
     /// leaves those before it replaced.
-    pub(crate) fn finish(mut self) -> Result<(), String> {
-        for target in &mut self.targets {
+    pub(crate) fn finish(self) -> Result<(), String> {
+        let mut targets = lock(&self.targets);
+        for target in targets.iter_mut() {
             if let Some(temporary) = &target.temporary {
                 // Renaming replaces the name. What another name of the old
                 // file holds, or a link led to, stays as it is.
@@ -98,18 +147,31 @@ impl<'a> Files<'a> {
                 target.made = false;
             }
         }
-        self.targets.clear();
+        targets.clear();
         Ok(())
     }
 }
 
 impl Drop for Files<'_> {
     fn drop(&mut self) {
-        for target in self.targets.iter().filter(|target| target.made) {
-            // The error that brought this about is the one to report.
-            let _ = fs::remove_file(target.temporary.as_deref().unwrap_or(&target.path));
-        }
+        remove(&mut lock(&self.targets));
     }
+}
+
+fn lock(targets: &Mutex<Vec<Target>>) -> MutexGuard<'_, Vec<Target>> {
+    targets.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Remove the files that this program made.
+fn remove(targets: &mut Vec<Target>) {
+    for target in targets.drain(..).filter(|target| target.made) {
+        // The error that brought this about is the one to report.
+        let _ = fs::remove_file(target.temporary.as_deref().unwrap_or(&target.path));
+    }
+}
+
+fn came(signal: &str) -> String {
+    format!("{signal} came")
 }
 
 /// Write every file, or none, as [`Files`] does. When one cannot be written for

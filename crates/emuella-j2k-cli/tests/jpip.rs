@@ -826,34 +826,32 @@ fn a_fetch_that_is_interrupted_twice_writes_nothing() {
     }
 }
 
-/// A time limit must end a fetch that a pipe holds up.
+/// A time limit must end a fetch that a pipe holds up, and what it has written
+/// by then goes.
 #[cfg(unix)]
 #[test]
-fn a_fetch_that_waits_for_a_reader_ends_at_the_second_signal() {
+fn a_fetch_that_waits_for_a_reader_ends_at_a_signal() {
     let folder = folder("jpip-no-reader");
     image(&folder);
     let made = Command::new("mkfifo").arg(folder.join("pipe")).status();
     assert!(made.unwrap().success());
     let server = Served::start(&folder, "image.jp2");
     let before = names(&folder);
-    let line = format!(
-        "fetch {} pipe --format pnm --save new.jp2 --force",
-        server.url()
-    );
+    let line = format!("fetch {} new.png --save pipe --force", server.url());
     let mut program = Command::new(env!("CARGO_BIN_EXE_emuella-j2k"))
         .args(line.split_whitespace())
         .current_dir(&folder)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut errors = BufReader::new(program.stderr.take().unwrap());
-    let mut told = String::new();
-    while !told.contains("everything that the window needs has come") {
-        assert_ne!(errors.read_line(&mut told).unwrap(), 0, "{told}");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while names(&folder).len() == before.len() {
+        assert!(program.try_wait().unwrap().is_none());
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
     }
     // It has some time to get to the pipe.
     thread::sleep(Duration::from_millis(500));
-    signal("TERM", &program);
     signal("TERM", &program);
     let deadline = Instant::now() + Duration::from_secs(60);
     while program.try_wait().unwrap().is_none() {
@@ -863,6 +861,10 @@ fn a_fetch_that_waits_for_a_reader_ends_at_the_second_signal() {
         }
         thread::sleep(Duration::from_millis(5));
     }
+    let output = program.wait_with_output().unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{errors}");
+    assert!(errors.contains("SIGTERM came"), "{errors}");
     assert_eq!(names(&folder), before);
 }
 
