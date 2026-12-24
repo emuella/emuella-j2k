@@ -133,7 +133,7 @@ fn differ(save: &Path, picture: &Path) -> Result<(), String> {
     let place = |path: &Path| {
         let name = path.file_name().map(|name| match cfg!(windows) {
             // There it does not depend on case.
-            true => name.to_ascii_lowercase(),
+            true => name.to_string_lossy().to_lowercase().into(),
             false => name.to_owned(),
         });
         (folder(path).canonicalize().ok(), name)

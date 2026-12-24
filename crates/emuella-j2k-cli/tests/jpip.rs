@@ -782,8 +782,10 @@ fn fetch_refuses_before_it_asks_a_server() {
         assert_eq!(names(&folder), before, "{line}");
     }
     if cfg!(windows) {
-        let errors = fail(&folder, &format!("fetch {url} a.png --save A.PNG"));
-        assert!(errors.contains("cannot be the picture"), "{errors}");
+        for names in ["a.png --save A.PNG", "\u{e9}.png --save \u{c9}.png"] {
+            let errors = fail(&folder, &format!("fetch {url} {names}"));
+            assert!(errors.contains("cannot be the picture"), "{errors}");
+        }
     }
     assert_eq!(fs::read(folder.join("old.png")).unwrap(), b"old");
     assert!(succeed(&folder, "fetch --help").starts_with("usage: "));
