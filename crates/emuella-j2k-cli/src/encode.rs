@@ -1,0 +1,644 @@
+//! `encode`: write a codestream or file from picture files.
+
+mod coding;
+mod file;
+mod region;
+mod stream;
+mod values;
+
+use crate::arguments::{Argument, Arguments, set};
+use crate::source::{self, ReadOptions, Source};
+use crate::{output, parse_max_threads, print_text, read_input};
+use coding::CodingOptions;
+use emuella_j2k_core::{
+    DecodeLimits, FileFormat, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeImage,
+    GeneralEncodeOptions, J2kError, encode_general_file, encode_general_with,
+};
+use file::FileOptions;
+use region::Masks;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use stream::StreamOptions;
+use values::{choice, list, pair};
+
+pub(crate) const HELP: &str = "\
+usage: emuella-j2k encode [options] INPUT... OUTPUT
+
+Encode a PGM, PPM, PBM, PGX or PNG picture as JPEG 2000 or HTJ2K, without loss
+unless an option asks for it. A PGX file holds one component, so several may be
+given, in the order of the components.
+
+OUTPUT's name gives the format: .j2k, .j2c or .jpc for a raw codestream and
+.jhc for one of high throughput, or .jp2 and .jph for a file of either kind.
+
+files:
+  --format FORMAT              j2k, jhc, jp2 or jph, whatever OUTPUT's name
+  --force                      replace a file that exists, keeping its mode
+  --max-input-samples N        refuse a picture of more samples
+  --significant-bits           take only the bits that a PNG's sBIT chunk gives
+  --palette expand|keep        turn a PNG's palette into colours, or keep it
+
+quality layers, with one value each and the last for the whole; at most one of
+  --rate BITS,...              at most so many bits for each sample
+  --bytes N|all,...            at most so many bytes
+  --psnr DB|all,...            aim at such a peak signal-to-noise ratio, by the
+                               encoder's estimate and without a promise
+  --passes N|all,...           so many coding passes of each code-block
+
+coding, of every component, or after --component of that one alone:
+  --component N                give component N, from 0, coding of its own
+  --reversible                 without loss, by the 5-3 wavelet; the default
+  --step SIZE                  the 9-7 wavelet, with steps from SIZE at the
+                               finest level, in sample values
+  --derived-step E:M           ... with the exponent and mantissa to write
+  --steps E:M,...              ... with those of each sub-band
+  --levels N                   wavelet decompositions; 5
+  --code-block WxH             code-block size; 64x64
+  --coder CODER                classic, high-throughput or mixed
+  --ht-passes PASSES           cleanup or refinement, of high throughput
+  --style STYLE,...            bypass, reset, terminate, causal, predictable or
+                               segmentation
+  --precincts WxH,...          one size, or one for each resolution from the
+                               lowest
+  --guard-bits N               guard bits, 0 to 7
+  --roi X,Y,WIDTH,HEIGHT       code this part of the component first; or none
+  --roi-mask FILE              ... the samples that are not 0 in this picture
+
+image and tiles:
+  --image-size WxH             size on the reference grid
+  --origin X,Y                 its place on the reference grid
+  --separation HxV,...         grid points between samples, for each component
+  --tile-size WxH              size of the tiles
+  --tile-origin X,Y            place of the first tile
+  --tile-parts BY              divide tiles by resolution or component
+  --component-transform on|off  turn red, green and blue into luminance and
+                               chrominance; on for RGB pictures
+  --progression ORDER          lrcp, rlcp, rpcl, pcrl or cprl
+  --volume ORDER[,resolutions=A-B][,components=A-B][,layers=N]
+                               one progression volume; may be repeated
+  --tile-volume TILE:VOLUME    one of a single tile; may be repeated
+  --profile PROFILE            keep to cinema2k or cinema4k
+  --frame-rate N[/M]           frames a second of a profile
+
+markers:
+  --sop, --eph                 mark the packets, and the ends of their headers
+  --tlm, --plt                 list the lengths of tile-parts, and of packets
+  --packet-headers WHERE       gather them in the main or tile-parts header
+  --comment TEXT               add a comment; may be repeated
+  --comment-file FILE          add a binary comment; may be repeated
+
+JP2 and JPH files:
+  --color COLOR                grayscale, srgb, sycc, icc, or in a JPH file
+                               any-icc or unspecified
+  --icc-profile FILE           the profile of icc and any-icc
+  --channels N=KIND[:OF],...   what each channel is: color:1, opacity,
+                               premultiplied-opacity, application, unspecified
+  --capture-resolution R       N[/D][eEXP] samples a metre or Ndpi, or two of
+  --display-resolution R       them for HORIZONTAL,VERTICAL
+  --xml FILE                   add XML; may be repeated, as may the others
+  --uuid UUID=FILE             add data of a UUID
+  --uuid-info UUID,...=URL     tell where UUIDs are explained
+  --intellectual-property FILE  add a statement of rights
+
+limits:
+  --max-threads N              use at most N threads
+  --max-working-bytes N        use at most N bytes of working storage
+  --max-output-bytes N         refuse a larger codestream
+  --help                       show this help
+";
+
+/// The kinds of output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    /// A raw codestream, whose coder is usually of high throughput or not.
+    Raw {
+        high_throughput: bool,
+    },
+    File(FileFormat),
+}
+
+impl Format {
+    fn high_throughput(self) -> bool {
+        matches!(
+            self,
+            Self::Raw {
+                high_throughput: true
+            } | Self::File(FileFormat::Jph)
+        )
+    }
+
+    fn file(self) -> Option<FileFormat> {
+        match self {
+            Self::Raw { .. } => None,
+            Self::File(format) => Some(format),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Request {
+    inputs: Vec<PathBuf>,
+    output: PathBuf,
+    format: Format,
+    force: bool,
+    read: ReadOptions,
+    grid: Grid,
+    coding: CodingOptions,
+    /// Coding options of single components.
+    components: BTreeMap<usize, CodingOptions>,
+    component_transform: Option<bool>,
+    stream: StreamOptions,
+    file: FileOptions,
+    max_threads: Option<usize>,
+    max_working_bytes: Option<u64>,
+    max_output_bytes: Option<u64>,
+}
+
+/// Where the image and its samples are on the reference grid.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Grid {
+    size: Option<(u32, u32)>,
+    origin: Option<(u32, u32)>,
+    separations: Option<Vec<(u8, u8)>>,
+}
+
+impl Request {
+    /// The coding options of a component.
+    fn coding_of(&self, index: usize) -> CodingOptions {
+        match self.components.get(&index) {
+            Some(own) => own.over(&self.coding),
+            None => self.coding.clone(),
+        }
+    }
+
+    /// The files that masks are read from.
+    fn masks(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(&self.coding)
+            .chain(self.components.values())
+            .filter_map(|coding| coding.region.as_ref()?.file())
+    }
+}
+
+pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
+    let Some(request) = parse(arguments)? else {
+        return print_text(HELP);
+    };
+    let inputs = request
+        .inputs
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(request.stream.files())
+        .chain(request.file.files())
+        .chain(request.masks())
+        .collect::<Vec<_>>();
+    // Before the work of an encode that could not be written.
+    output::check(&request.output, &inputs, request.force)?;
+    let sources = read_sources(&request.inputs, &request.read)?;
+    let encoded = encode(&request, &sources)
+        .map_err(|error| format!("cannot encode {}: {error}", request.output.display()))?;
+    output::write(
+        &[(request.output.clone(), encoded)],
+        &inputs,
+        request.force,
+        |encoded, out| out.write_all(encoded).map_err(|error| error.to_string()),
+    )
+}
+
+/// The request, or `None` for `--help`.
+fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
+    let mut arguments = Arguments::new(arguments);
+    let mut paths = Vec::new();
+    let mut format = None;
+    let mut force = None;
+    let mut max_samples = None;
+    let mut significant_bits = None;
+    let mut keep_palette = None;
+    let mut grid = Grid::default();
+    let mut coding = CodingOptions::default();
+    let mut components = BTreeMap::new();
+    let mut component = None;
+    let mut component_transform = None;
+    let mut stream = StreamOptions::default();
+    let mut file = FileOptions::default();
+    let mut max_threads = None;
+    let mut max_working_bytes = None;
+    let mut max_output_bytes = None;
+    while let Some(argument) = arguments.next()? {
+        let name = match argument {
+            Argument::Option(name) => name,
+            Argument::Positional(path) => {
+                paths.push(path);
+                continue;
+            }
+        };
+        let scope = match component {
+            None => &mut coding,
+            Some(component) => components.entry(component).or_default(),
+        };
+        if scope.take(&name, &mut arguments)?
+            || stream.take(&name, &mut arguments)?
+            || file.take(&name, &mut arguments)?
+        {
+            continue;
+        }
+        match name.as_str() {
+            "--help" => return Ok(None),
+            "--force" => set(&mut force, &name, ())?,
+            "--format" => {
+                let raw = |high_throughput| Format::Raw { high_throughput };
+                let choices = [
+                    ("j2k", raw(false)),
+                    ("jhc", raw(true)),
+                    ("jp2", Format::File(FileFormat::Jp2)),
+                    ("jph", Format::File(FileFormat::Jph)),
+                ];
+                let value = choice(&arguments.value(&name)?, &name, &choices)?;
+                set(&mut format, &name, value)?;
+            }
+            "--max-input-samples" => {
+                let value = arguments.number(&name)?;
+                set(&mut max_samples, &name, value)?;
+            }
+            "--significant-bits" => set(&mut significant_bits, &name, ())?,
+            "--palette" => {
+                let choices = [("expand", false), ("keep", true)];
+                let value = choice(&arguments.value(&name)?, &name, &choices)?;
+                set(&mut keep_palette, &name, value)?;
+            }
+            "--component" => {
+                let value = arguments.number::<usize>(&name)?;
+                if components.insert(value, CodingOptions::default()).is_some() {
+                    return Err(format!("{name} {value} is given twice"));
+                }
+                component = Some(value);
+            }
+            "--image-size" => {
+                let value = pair(&arguments.value(&name)?, &name)?;
+                set(&mut grid.size, &name, value)?;
+            }
+            "--origin" => {
+                let [x, y] = arguments.numbers(&name)?;
+                set(&mut grid.origin, &name, (x, y))?;
+            }
+            "--separation" => {
+                let value = list(&arguments.value(&name)?, |item| pair(item, &name))?;
+                set(&mut grid.separations, &name, value)?;
+            }
+            "--component-transform" => {
+                let choices = [("on", true), ("off", false)];
+                let value = choice(&arguments.value(&name)?, &name, &choices)?;
+                set(&mut component_transform, &name, value)?;
+            }
+            "--max-threads" => {
+                let value = parse_max_threads(&arguments.value(&name)?)?;
+                set(&mut max_threads, &name, value)?;
+            }
+            "--max-working-bytes" => {
+                let value = arguments.number(&name)?;
+                set(&mut max_working_bytes, &name, value)?;
+            }
+            "--max-output-bytes" => {
+                let value = arguments.number(&name)?;
+                set(&mut max_output_bytes, &name, value)?;
+            }
+            _ => return Err(format!("encode has no option {name:?}\n{HELP}")),
+        }
+    }
+    let output = paths.pop().filter(|_| !paths.is_empty());
+    let output =
+        output.ok_or_else(|| format!("encode takes one INPUT or more, and an OUTPUT\n{HELP}"))?;
+    let format = match format {
+        Some(format) => format,
+        None => format_of(&output)?,
+    };
+    stream.check()?;
+    file.check(format.file())?;
+    let keep_palette = keep_palette.unwrap_or(false);
+    if keep_palette && format.file().is_none() {
+        return Err(
+            "--palette keep is for JP2 and JPH files, and OUTPUT is a raw codestream".to_owned(),
+        );
+    }
+    Ok(Some(Request {
+        inputs: paths,
+        output,
+        format,
+        force: force.is_some(),
+        read: ReadOptions {
+            max_samples: max_samples.unwrap_or(DecodeLimits::BUILT_IN_MAX_OUTPUT_SAMPLES),
+            significant_bits: significant_bits.is_some(),
+            keep_palette,
+        },
+        grid,
+        coding,
+        components,
+        component_transform,
+        stream,
+        file,
+        max_threads,
+        max_working_bytes,
+        max_output_bytes,
+    }))
+}
+
+fn format_of(output: &Path) -> Result<Format, String> {
+    match output::extension(output).as_deref() {
+        Some("j2k" | "j2c" | "jpc") => Ok(Format::Raw {
+            high_throughput: false,
+        }),
+        Some("jhc") => Ok(Format::Raw {
+            high_throughput: true,
+        }),
+        Some("jp2") => Ok(Format::File(FileFormat::Jp2)),
+        Some("jph") => Ok(Format::File(FileFormat::Jph)),
+        _ => Err(format!(
+            "the name of {} does not end in .j2k, .j2c, .jpc, .jhc, .jp2 or .jph; choose a --format",
+            output.display()
+        )),
+    }
+}
+
+/// Read every input, which are one picture, or PGX files of a component each.
+/// `options` limits the samples of all together.
+fn read_sources(paths: &[PathBuf], options: &ReadOptions) -> Result<Vec<Source>, String> {
+    let mut options = *options;
+    let mut sources = Vec::new();
+    for path in paths {
+        let name = path.display();
+        let source = source::read(read_input(path)?, &options)
+            .map_err(|error| format!("cannot read {name}: {error}"))?;
+        if paths.len() > 1 && source.kind != source::Kind::Component {
+            return Err(format!(
+                "{name} is not a PGX file, and only those are read several at once"
+            ));
+        }
+        let samples = u64::from(source.width) * u64::from(source.height);
+        options.max_samples = options
+            .max_samples
+            .saturating_sub(samples.saturating_mul(source.planes.len() as u64));
+        sources.push(source);
+    }
+    Ok(sources)
+}
+
+/// The codestream or file of a request.
+fn encode(request: &Request, sources: &[Source]) -> Result<Vec<u8>, String> {
+    let first = sources.first().ok_or("there is no picture")?;
+    let planes = sources
+        .iter()
+        .flat_map(|source| source.planes.iter().map(move |plane| (source, plane)))
+        .collect::<Vec<_>>();
+    if let Some(component) = request.components.keys().find(|key| **key >= planes.len()) {
+        return Err(format!(
+            "--component {component}: the picture has components 0 to {}",
+            planes.len() - 1
+        ));
+    }
+
+    let high_throughput = request.format.high_throughput();
+    let image_coding = request
+        .coding
+        .resolve(first.planes[0].bits, high_throughput)?;
+    request.coding.check(&image_coding.coding)?;
+    let mut codings = Vec::new();
+    let mut regions = Vec::new();
+    let mut masks = Masks::default();
+    for (index, (source, plane)) in planes.iter().enumerate() {
+        let options = request.coding_of(index);
+        let coding = options.resolve(plane.bits, high_throughput)?;
+        if let Some(own) = request.components.get(&index) {
+            own.check(&coding.coding)?;
+        }
+        codings.push(coding);
+        if let Some(region) = &options.region {
+            let size = (source.width, source.height);
+            masks.read(region, size, request.read.max_samples)?;
+        }
+        regions.push(options.region);
+    }
+
+    let (size, separations) = grid(&request.grid, &planes)?;
+    let components = planes
+        .iter()
+        .zip(&codings)
+        .zip(&regions)
+        .zip(&separations)
+        .map(|((((source, plane), coding), region), separation)| {
+            let component = GeneralEncodeComponent::new(
+                plane.bits,
+                plane.signed,
+                source.samples(plane),
+                plane.stride,
+            )
+            .with_step_bytes(plane.step)
+            .with_big_endian(plane.big_endian)
+            .with_separation(separation.0, separation.1)
+            .with_quantization(coding.quantization());
+            let component = match coding.guard_bits {
+                Some(guard_bits) => component.with_guard_bits(guard_bits),
+                None => component,
+            };
+            let region = region.as_ref().and_then(|region| region.borrowed(&masks));
+            let component = match region {
+                Some(region) => component.with_region(region),
+                None => component,
+            };
+            if coding.coding == image_coding.coding {
+                component
+            } else {
+                component.with_coding(&coding.coding)
+            }
+        })
+        .collect::<Vec<_>>();
+    let (x, y) = request.grid.origin.unwrap_or((0, 0));
+    let image = GeneralEncodeImage::new(size.0, size.1, &components).with_origin(x, y);
+
+    // The transform takes three components alike.
+    let alike = planes.len() >= 3
+        && first.palette.is_none()
+        && request.file.rgb(first.kind)
+        && (1..3).all(|index| {
+            planes[index].1.bits == planes[0].1.bits
+                && separations[index] == separations[0]
+                && codings[index].reversible() == codings[0].reversible()
+        });
+    let coding = image_coding.coding;
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(coding.decomposition_levels)
+        .with_code_block_exponents(coding.code_block_exponents.0, coding.code_block_exponents.1)
+        .with_code_block_style(coding.code_block_style)
+        .with_block_coder(coding.block_coder)
+        .with_precinct_exponents(coding.precinct_exponents)
+        .with_component_transform(request.component_transform.unwrap_or(alike));
+    let options = request.stream.apply(options);
+
+    let comments = request.stream.read_files()?;
+    let borrowed = request.stream.borrowed(&comments);
+    let markers = request.stream.markers(&borrowed);
+    let mut control = GeneralEncodeControl::default();
+    if let Some(threads) = request.max_threads {
+        control = control.with_max_threads(threads);
+    }
+    if let Some(bytes) = request.max_working_bytes {
+        control = control.with_max_working_bytes(bytes);
+    }
+    if let Some(bytes) = request.max_output_bytes {
+        control = control.with_max_output_bytes(bytes);
+    }
+
+    let Some(format) = request.format.file() else {
+        return encode_general_with(&image, &options, &markers, &control)
+            .map_err(|error| error.to_string());
+    };
+    let files = request.file.read_files()?;
+    let description = request.file.describe(format, first, &files)?;
+    encode_general_file(&image, &options, &markers, &control, &description.options()).map_err(
+        |error| match error {
+            J2kError::InvalidParameter {
+                parameter: "color", ..
+            } if request.file.embedded(first) => format!(
+                "{error}; this is the profile of the PNG file, for which --color srgb, --color grayscale or, in a JPH file, --color any-icc may serve"
+            ),
+            _ => error.to_string(),
+        },
+    )
+}
+
+/// A width and a height.
+type Size = (u32, u32);
+
+/// The size of the image on the reference grid, and the separation of each
+/// component's samples, which its plane must agree with.
+fn grid(
+    grid: &Grid,
+    planes: &[(&Source, &source::Plane)],
+) -> Result<(Size, Vec<(u8, u8)>), String> {
+    let separations = match &grid.separations {
+        None => vec![(1, 1); planes.len()],
+        Some(separations) if separations.len() == planes.len() => separations.clone(),
+        Some(separations) => {
+            return Err(format!(
+                "--separation has {} values for {} components",
+                separations.len(),
+                planes.len()
+            ));
+        }
+    };
+    if separations.iter().any(|(h, v)| *h == 0 || *v == 0) {
+        return Err("--separation is of 1 to 255 grid points".to_owned());
+    }
+    let size = grid.size.or_else(|| {
+        // A component of every grid point is the size of the image.
+        let full = separations.iter().position(|each| *each == (1, 1))?;
+        Some((planes[full].0.width, planes[full].0.height))
+    });
+    let size = size.ok_or("no component has a separation of 1x1, so --image-size is needed")?;
+    let origin = grid.origin.unwrap_or((0, 0));
+    let samples = |start: u32, length: u32, separation: u8| {
+        let separation = u64::from(separation);
+        let end = u64::from(start) + u64::from(length);
+        end.div_ceil(separation) - u64::from(start).div_ceil(separation)
+    };
+    for (index, ((source, _), (h, v))) in planes.iter().zip(&separations).enumerate() {
+        let width = samples(origin.0, size.0, *h);
+        let height = samples(origin.1, size.1, *v);
+        if (width, height) != (source.width.into(), source.height.into()) {
+            return Err(format!(
+                "component {index} has {}x{} samples, but an image of {}x{} at {},{} has {width}x{height} with a separation of {h}x{v}",
+                source.width, source.height, size.0, size.1, origin.0, origin.1
+            ));
+        }
+    }
+    Ok((size, separations))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(line: &[&str]) -> Result<Request, String> {
+        parse(line.iter().map(OsString::from).collect())
+            .map(|request| request.expect("not a request for help"))
+    }
+
+    #[test]
+    fn a_name_or_an_option_gives_the_format() {
+        for (name, high_throughput, file) in [
+            ("a.j2k", false, None),
+            ("a.J2C", false, None),
+            ("a.jpc", false, None),
+            ("a.jhc", true, None),
+            ("a.jp2", false, Some(FileFormat::Jp2)),
+            ("a.jph", true, Some(FileFormat::Jph)),
+        ] {
+            let format = request(&["in", name]).unwrap().format;
+            assert_eq!(format.high_throughput(), high_throughput, "{name}");
+            assert_eq!(format.file(), file, "{name}");
+        }
+        let format = request(&["in", "a.jp2", "--format=jhc"]).unwrap().format;
+        assert_eq!(
+            format,
+            Format::Raw {
+                high_throughput: true
+            }
+        );
+        for name in ["a", "a.jpx", "a.png", ".jp2"] {
+            let error = request(&["in", name]).unwrap_err();
+            assert!(error.contains("choose a --format"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_last_path_is_the_output() {
+        let request = request(&["a", "--force", "b", "c.j2k"]).unwrap();
+        assert_eq!(request.inputs, [Path::new("a"), Path::new("b")]);
+        assert_eq!(request.output, Path::new("c.j2k"));
+        assert!(request.force);
+        for line in [&[][..], &["a.j2k"]] {
+            let error = super::tests::request(line).unwrap_err();
+            assert!(error.contains("one INPUT or more"), "{error}");
+        }
+    }
+
+    #[test]
+    fn coding_options_belong_to_the_component_before_them() {
+        let request = request(&[
+            "a",
+            "b.j2k",
+            "--levels=3",
+            "--component=2",
+            "--levels=1",
+            "--sop",
+            "--component=0",
+            "--step=1",
+        ])
+        .unwrap();
+        let options = |line: &[&str]| super::tests::request(line).unwrap().coding;
+        assert_eq!(request.coding, options(&["a", "b.j2k", "--levels=3"]));
+        assert_eq!(
+            request.components,
+            BTreeMap::from([
+                (0, options(&["a", "b.j2k", "--step=1"])),
+                (2, options(&["a", "b.j2k", "--levels=1"])),
+            ])
+        );
+    }
+
+    #[test]
+    fn contradictions_are_refused() {
+        for (line, message) in [
+            (&["--quality=5"][..], "encode has no option"),
+            (&["--force", "--force"], "given twice"),
+            (&["--component=1", "--component=1"], "given twice"),
+            (&["--palette=keep"], "raw codestream"),
+            (&["--color=srgb"], "raw codestream"),
+            (&["--frame-rate=24"], "--profile"),
+            (&["--max-threads=0"], "thread"),
+        ] {
+            let line = [&["a", "b.j2k"], line].concat();
+            let error = request(&line).unwrap_err();
+            assert!(error.contains(message), "{line:?}: {error}");
+        }
+    }
+}

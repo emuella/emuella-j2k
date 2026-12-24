@@ -6,9 +6,11 @@ use alloc::borrow::Cow;
 
 mod composition;
 mod layer;
+mod write;
 
 pub use composition::{JpxFrame, JpxFrameLimits, JpxFrames, compose_jpx, compose_jpx_thread};
 pub use layer::decode_jpx_layer;
+pub use write::{write_jpx, write_jpx_into};
 
 /// Read what a JPX file has: its codestreams, the headers that describe them
 /// and the compositing layers, its reader requirements and its metadata.
@@ -58,8 +60,12 @@ pub use layer::decode_jpx_layer;
 /// box does not list `jpx `, and for a Cross-Reference box to another file.
 /// [`J2kError::TruncatedInput`] or [`J2kError::InvalidInput`] for a malformed
 /// file. [`J2kError::LimitExceeded`], naming the field of [`JpxLimits`], before
-/// more is read than that admits. A file that only breaks a rule of
-/// [`JpxRule`] is read, and [`JpxFile::departures`] lists what it breaks.
+/// more is read than that admits.
+///
+/// A file that only breaks a rule of [`JpxRule`] is read. Look at
+/// [`JpxFile::departures`] before the samples: it lists every rule that the file
+/// breaks. Samples are given when all of them leave every picture certain, and
+/// no function that gives them says again that a rule is broken.
 pub fn read_jpx<'a>(input: &'a [u8], limits: &JpxLimits) -> Result<JpxFile<'a>> {
     if input.starts_with(&[0xff, 0x4f]) {
         return Err(unsupported(
@@ -79,7 +85,9 @@ pub fn read_jpx<'a>(input: &'a [u8], limits: &JpxLimits) -> Result<JpxFile<'a>> 
 ///
 /// # Errors
 /// [`J2kError::Unsupported`], naming the rule, for a file that breaks one of
-/// [`JpxRule`]. The same for a codestream with a fragment in another file, and
+/// [`JpxRule`] in a way that leaves a picture in doubt
+/// ([`JpxDeparture::doubt`]). [`JpxFile::departures`] lists every rule that the
+/// file breaks. The same for a codestream with a fragment in another file, and
 /// for one of another compression type than JPEG 2000.
 /// [`J2kError::InvalidParameter`] when the file has no codestream `index`.
 /// [`J2kError::InvalidInput`] when it is not a codestream of the size and

@@ -171,13 +171,27 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Record that the file breaks `rule`, once for each rule.
+    /// Record that the file breaks `rule`, once for each rule. `docs/jpx.md`
+    /// has why every picture is certain in spite of it. Where one is not, use
+    /// [`Self::doubt`].
     pub(super) fn depart(&mut self, rule: JpxRule, offset: usize) {
-        if !self.departures.iter().any(|known| known.rule == rule) {
-            self.departures.push(JpxDeparture {
+        self.record(rule, offset, None);
+    }
+
+    /// Record that the file breaks `rule` in a way that leaves a picture in
+    /// doubt.
+    pub(super) fn doubt(&mut self, rule: JpxRule, offset: usize) {
+        self.record(rule, offset, Some(offset as u64));
+    }
+
+    fn record(&mut self, rule: JpxRule, offset: usize, doubt: Option<u64>) {
+        match self.departures.iter_mut().find(|known| known.rule == rule) {
+            Some(known) => known.doubt = known.doubt.or(doubt),
+            None => self.departures.push(JpxDeparture {
                 rule,
                 offset: offset as u64,
-            });
+                doubt,
+            }),
         }
     }
 
@@ -249,7 +263,14 @@ impl<'a> Reader<'a> {
         }
         let referenced = self.reference(item)?;
         let owned = matches!(referenced.data, Cow::Owned(_));
-        visit(self, &referenced).map_err(|error| match error {
+        let before = self.departures.len();
+        let visited = visit(self, &referenced);
+        if owned {
+            for departure in &mut self.departures[before..] {
+                departure.offset = item.record.header_offset as u64;
+            }
+        }
+        visited.map_err(|error| match error {
             // Positions are in the joined bytes, which are nowhere in the file.
             JpxError::Container(error) if owned => {
                 JpxError::Container(placed(error, item.record.header_offset))

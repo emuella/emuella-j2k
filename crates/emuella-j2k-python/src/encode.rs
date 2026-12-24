@@ -27,7 +27,7 @@ use crate::general::codec_error;
 use file::FileOptions;
 use parameters::{
     Coding, Comment, Layers, ProgressionVolume, Quantization, QuantizationArgument, packet_headers,
-    progression, tile_parts,
+    profile, progression, tile_parts,
 };
 use samples::{Component, Defaults, Picture};
 
@@ -44,11 +44,12 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// A flag that another thread sets to stop encodes that were given it.
+/// A flag that another thread sets to stop encodes and decodes that were given
+/// it.
 #[pyclass(frozen, module = "emuella_j2k")]
 #[derive(Default)]
-struct CancelFlag {
-    stop: Arc<AtomicBool>,
+pub(crate) struct CancelFlag {
+    pub(crate) stop: Arc<AtomicBool>,
 }
 
 #[pymethods]
@@ -58,8 +59,8 @@ impl CancelFlag {
         Self::default()
     }
 
-    /// Stop the encodes that have this flag, now and from now on. Each raises
-    /// `CancelledError` soon after.
+    /// Stop the encodes and decodes that have this flag, now and from now on.
+    /// Each raises `CancelledError` soon after.
     fn cancel(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
@@ -196,8 +197,8 @@ impl Encoder {
         component_transform=false, tile_size=None, tile_origin=(0, 0), tile_parts="single",
         progression_volumes=Vec::new(), tile_progressions=Vec::new(), start_of_packet=false,
         end_of_packet_header=false, tile_part_lengths=false, packet_lengths=false,
-        packet_headers="bit_stream", comments=Vec::new(), layers=None, max_threads=None,
-        max_working_bytes=None, max_output_bytes=None))]
+        packet_headers="bit_stream", comments=Vec::new(), layers=None, profile=None,
+        max_threads=None, max_working_bytes=None, max_output_bytes=None))]
     fn new(
         coding: Option<Coding>,
         quantization: Option<QuantizationArgument>,
@@ -216,6 +217,7 @@ impl Encoder {
         packet_headers: &str,
         comments: Vec<Bound<'_, PyAny>>,
         layers: Option<(String, Vec<Option<u64>>)>,
+        profile: Option<(String, (u32, u32))>,
         max_threads: Option<usize>,
         max_working_bytes: Option<u64>,
         max_output_bytes: Option<u64>,
@@ -234,6 +236,9 @@ impl Encoder {
             .with_tile_parts(self::tile_parts(tile_parts)?);
         if let Some((width, height)) = tile_size {
             options = options.with_tile_size(width, height);
+        }
+        if let Some(profile) = profile {
+            options = options.with_profile(self::profile(profile)?);
         }
         let markers = GeneralEncodeMarkers::default()
             .with_start_of_packet(start_of_packet)
@@ -268,6 +273,20 @@ impl Encoder {
             layers: Layers::new(layers)?,
             limits,
         })
+    }
+
+    /// The most bytes that the profile lets the codestream of an image have,
+    /// or `None` without a limit.
+    #[getter]
+    fn max_frame_bytes(&self) -> Option<u64> {
+        self.options.profile.max_frame_bytes()
+    }
+
+    /// The most bytes that the profile lets one component have, for 4K at up
+    /// to 2K, or `None` without a limit.
+    #[getter]
+    fn max_component_bytes(&self) -> Option<u64> {
+        self.options.profile.max_component_bytes()
     }
 
     /// Encode an image as a raw codestream.

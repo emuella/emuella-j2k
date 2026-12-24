@@ -81,7 +81,7 @@ code-block. Packet headers of the needed tiles are still parsed whole.
 | Another Part 2 extension beside the component transform, except the [non-linear point transforms](part2-point-transforms.md), [variable scalar quantisation and precinct lengths](part2-offsets-and-deadzones.md), [trellis coded quantisation](part2-trellis-quantisation.md), [arbitrary decomposition](part2-arbitrary-decomposition.md), [symmetric kernels](part2-symmetric-kernels.md), [precinct-dependent quantisation](part2-precinct-quantisation.md), the [early bypass](part2-block-coder.md), and [visual masking](part2-visual-masking.md) | Not implemented; the refusal names the other extension |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
 | Requests for codestream components (`ComponentDomain::Codestream`) | The samples before the stages have no public description |
-| `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |
+| `decode_rendered_partial` and `decode_rendered_partial_into` | Not implemented for a codestream that needs Part 2; `decode` renders the whole image |
 | Image components above 32 bits | The limit of the general path |
 | More than 4 Mi tile-components, counting the components that CBD declares where they outnumber those of the codestream | Fails when the codestream is opened; see [Bounds](#bounds) |
 | A request above 2^38 multiply-adds and sample moves | Fails before any packet is decoded |

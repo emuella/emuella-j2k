@@ -12,7 +12,7 @@ use emuella_j2k_icc::{PcsColour, Transform};
 /// it (M.11.7.2, page 194). The refusal is that of the first choice.
 pub(super) fn choose<'a, T>(
     specifications: &'a [JpxColorSpecification<'_>],
-    render: impl Fn(&'a JpxColorSpecification<'_>) -> Result<T>,
+    mut render: impl FnMut(&'a JpxColorSpecification<'_>) -> Result<T>,
 ) -> Result<T> {
     let mut ordered = specifications.iter().collect::<Vec<_>>();
     ordered.sort_by_key(|one| core::cmp::Reverse(one.precedence));
@@ -41,6 +41,7 @@ pub(super) enum Colour<'a> {
     Lab(Lab),
     RestrictedIcc(Box<restricted_icc::Profile>),
     AnyIcc(Box<Transform<'a>>),
+    CodePoints(Box<h273::Colour>),
 }
 
 /// The range and the offset of L*, a* and b* (Equation M-18, page 199).
@@ -78,9 +79,15 @@ impl<'a> Colour<'a> {
             JpxColorMethod::Vendor { .. } => Err(refused(
                 "a colour specification of the vendor method has no meaning that the file states",
             )),
-            JpxColorMethod::Parameterized { .. } => Err(refused(
-                "a parameterised colourspace, of Rec. ITU-T H.273, is not implemented",
-            )),
+            JpxColorMethod::Parameterized {
+                primaries,
+                transfer,
+                matrix,
+                full_range,
+            } => {
+                let points = ColorCodePoints::new(*primaries, *transfer, *matrix, *full_range);
+                Ok(Self::CodePoints(Box::new(h273::Colour::new(points)?)))
+            }
             _ => Err(refused("a colour specification method is not known")),
         }
     }
@@ -89,7 +96,7 @@ impl<'a> Colour<'a> {
     pub(super) fn channels(&self) -> usize {
         match self {
             Self::Greyscale | Self::BiLevel(_) => 1,
-            Self::SRgb | Self::SYcc | Self::Lab(_) => 3,
+            Self::SRgb | Self::SYcc | Self::Lab(_) | Self::CodePoints(_) => 3,
             Self::Cmyk => 4,
             Self::RestrictedIcc(profile) => profile.colours(),
             Self::AnyIcc(transform) => transform.inputs(),
@@ -135,6 +142,19 @@ impl<'a> Colour<'a> {
                 let format = channel_format(precision.max(8), false)?;
                 return Ok((Conversion::Lab(lab), Some(format)));
             }
+            Self::CodePoints(colour) => {
+                let [first, second, third] = colours else {
+                    return Err(super::disagreement());
+                };
+                let channel = |number: &Number| h273::Channel {
+                    bits: number.bits(),
+                    signed: number.signed(),
+                    integer: number.is_integer(),
+                    maximum: number.maximum,
+                };
+                let channels = [first, second, third].map(channel);
+                Conversion::CodePoints(Box::new(colour.conversion(channels)?))
+            }
             Self::RestrictedIcc(_) | Self::AnyIcc(_) if colours.iter().any(Number::signed) => {
                 return Err(refused(
                     "the ICC maps unsigned channel values only, so a signed one has no colour",
@@ -163,6 +183,7 @@ pub(super) enum Conversion<'a> {
     Lab(Lab),
     RestrictedIcc(Box<restricted_icc::Profile>),
     AnyIcc(Box<Transform<'a>>),
+    CodePoints(Box<h273::Conversion>),
 }
 
 impl Conversion<'_> {
@@ -210,6 +231,10 @@ impl Conversion<'_> {
                     *value = lab.value(index, device[index], &numbers[index]);
                 }
                 PcsColour::Lab(value).to_srgb().map(|value| value * steps)
+            }
+            Self::CodePoints(conversion) => {
+                let samples = *device.first_chunk::<3>()?;
+                conversion.convert(samples).map(|value| value * steps)
             }
             Self::RestrictedIcc(profile) => icc_colour(device, numbers, |device| {
                 profile

@@ -90,8 +90,12 @@ impl Part2Decoder<'_> {
         plan_general_source_request(&self.0, options)
     }
 
-    pub(super) fn decode_partial(&self, options: &PartialDecodeOptions) -> Result<Image> {
-        self.decode_plan(self.plan_partial(options)?, options)
+    pub(super) fn decode_partial(
+        &self,
+        options: &PartialDecodeOptions,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Image> {
+        self.decode_plan(self.plan_partial(options)?, options, stop)
     }
 
     pub(super) fn decode_partial_into(
@@ -134,9 +138,14 @@ impl Part2Decoder<'_> {
         Ok((plan, partial))
     }
 
-    pub(super) fn decode(&self, input: &[u8], options: &DecodeOptions) -> Result<Image> {
+    pub(super) fn decode(
+        &self,
+        input: &[u8],
+        options: &DecodeOptions,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Image> {
         let (plan, partial) = self.plan(input, options)?;
-        self.decode_plan(plan, &partial)
+        self.decode_plan(plan, &partial, stop)
     }
 
     pub(super) fn decode_into(
@@ -192,10 +201,11 @@ impl Part2Decoder<'_> {
         &self,
         plan: GeneralPart1Partial<'_>,
         options: &PartialDecodeOptions,
+        stop: Option<&AtomicBool>,
     ) -> Result<Image> {
         let (decoded, _) = self
             .0
-            .decode_with_work(plan.request(), general_part1_control(&options.limits, None))
+            .decode_with_work(plan.request(), general_part1_control(&options.limits, stop))
             .map_err(map_codestream_error)?
             .ok_or(J2kError::Cancelled)?;
         general_part1_plan_image(decoded, plan, options)

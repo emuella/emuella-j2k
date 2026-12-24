@@ -51,11 +51,16 @@ fn file(ht: bool, minor_version: u8) -> Vec<u8> {
 
 #[test]
 fn every_codestream_decodes_as_it_does_alone() {
-    for ht in [false, true] {
+    // M.8 (page 175): a minor version of 0 breaks a rule, and is reported.
+    for (ht, minor_version) in [(false, 1), (true, 1), (false, 0)] {
         let (whole, whole_planes) = stream(ht, &[(8, false); 3]);
         let (split, split_planes) = point_stream(ht);
-        let input = file(ht, 1);
+        let input = file(ht, minor_version);
         let jpx = read_jpx(&input, &JpxLimits::default()).unwrap();
+        let rules = jpx.departures().iter().map(|one| one.rule);
+        let broken = [JpxRule::MinorVersion];
+        let expected = &broken[usize::from(minor_version)..];
+        assert_eq!(rules.collect::<Vec<_>>(), expected);
         assert_eq!((jpx.codestreams.len(), jpx.top_level_codestreams), (3, 2));
         for (index, alone, expected) in [
             (0, &whole, &whole_planes),
@@ -109,13 +114,6 @@ fn what_is_not_read_is_refused_by_name() {
     }
     let raw = stream(false, &[(8, false); 3]).0;
     assert!(detail(read_jpx(&raw, &limits).unwrap_err()).contains("raw codestream"));
-
-    let input = file(false, 0);
-    let jpx = read_jpx(&input, &limits).unwrap();
-    assert_eq!(jpx.departures()[0].rule, JpxRule::MinorVersion);
-    for index in 0..3 {
-        assert!(detail(read_jpx_codestream(&jpx, index).unwrap_err()).contains("M.8"));
-    }
 
     let few = limits.with_max_boxes(4);
     assert!(matches!(

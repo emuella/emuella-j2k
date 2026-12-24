@@ -1,0 +1,170 @@
+/** The kinds of error that this package throws, as `error.name`. */
+export type J2kErrorName =
+  | "InvalidArgumentError"
+  | "InvalidInputError"
+  | "UnsupportedError"
+  | "ResourceLimitError"
+  | "InternalError";
+
+/** What an `UnsupportedError` says is not supported, as `error.feature`. */
+export type UnsupportedFeature =
+  | "input_format"
+  | "output_format"
+  | "container_box"
+  | "marker_segment"
+  | "progression_order"
+  | "wavelet_transform"
+  | "entropy_coder"
+  | "color_model"
+  | "component_layout"
+  | "partial_decode_mode"
+  | "incremental_input"
+  | "other";
+
+/** An error that this package throws. */
+export interface J2kError extends Error {
+  name: J2kErrorName;
+  /** Present on an `UnsupportedError`. */
+  feature?: UnsupportedFeature;
+}
+
+export type ColorModel =
+  | "grayscale"
+  | "rgb"
+  | "rgba"
+  | "rgba_premultiplied"
+  | "ycbcr"
+  | "cmyk"
+  | "unknown";
+
+/** Pixels per metre as a fraction times a power of ten, on each axis. */
+export interface GridResolution {
+  verticalNumerator: number;
+  verticalDenominator: number;
+  horizontalNumerator: number;
+  horizontalDenominator: number;
+  verticalExponent: number;
+  horizontalExponent: number;
+}
+
+export interface ImageMetadata {
+  format: "jp2" | "j2k" | "jph" | "htj2k" | "unknown";
+  /** Whether the whole image can be rendered. */
+  support: "supported" | "unsupported" | "unknown";
+  unsupportedFeature: UnsupportedFeature | null;
+  supportDetail: string | null;
+  image: {
+    width: number;
+    height: number;
+    components: number;
+    precision: number;
+    signed: boolean;
+    colorModel: ColorModel;
+  } | null;
+  codestream: "j2k" | "htj2k" | "unknown" | null;
+  container: {
+    brand: string | null;
+    compatibleBrands: string[];
+    codestreamCount: number;
+    captureResolution: GridResolution | null;
+    displayResolution: GridResolution | null;
+  } | null;
+}
+
+export interface RenderedShape {
+  width: number;
+  height: number;
+  codestreamComponents: number;
+  colourChannels: number;
+  outputComponents: number;
+  precision: number;
+  signed: boolean;
+  colorModel: ColorModel;
+}
+
+export interface IccOptions {
+  /** Render through any ICC profile, with this intent. */
+  anyIccProfile?:
+    | "perceptual"
+    | "media_relative_colorimetric"
+    | "saturation"
+    | "icc_absolute_colorimetric"
+    | null;
+  /** Map the profile's black to that of the output. The default is false. */
+  iccBlackPointCompensation?: boolean | null;
+}
+
+export interface RenderOptions extends IccOptions {
+  /** A window on the full-resolution grid, from the image's origin. */
+  region?: {
+    x: number | bigint;
+    y: number | bigint;
+    width: number | bigint;
+    height: number | bigint;
+  } | null;
+  /** One tile. */
+  tile?: { tileX: number | bigint; tileY: number | bigint } | null;
+  /** The resolution levels to discard. The default is 0. */
+  reduce?: number | bigint | null;
+  /** Source component indices, in output order. The default is all. */
+  components?: (number | bigint)[] | null;
+  /** The most leading quality layers to decode. The default is all. */
+  maxQualityLayers?: number | bigint | null;
+  /** The default is "image". */
+  componentDomain?: "image" | "codestream" | null;
+  /** The most output samples to decode. The default is 134217728. */
+  maxOutputSamples?: number | bigint | null;
+}
+
+export interface DecodeOptions extends RenderOptions {
+  /** Native components, or the rendered image. The default is "components". */
+  mode?: "components" | "rendered" | null;
+}
+
+export type SampleArray =
+  | Uint8Array<ArrayBuffer>
+  | Int8Array<ArrayBuffer>
+  | Uint16Array<ArrayBuffer>
+  | Int16Array<ArrayBuffer>
+  | Uint32Array<ArrayBuffer>
+  | Int32Array<ArrayBuffer>;
+
+export interface ComponentDescription {
+  /** The codestream component, or null for a rendered channel. */
+  sourceComponent: number | null;
+  width: number;
+  height: number;
+  xOrigin: number;
+  yOrigin: number;
+  horizontalSeparation: number;
+  verticalSeparation: number;
+  precision: number;
+  signed: boolean;
+  /** The kind of array in `planes`. */
+  arrayType:
+    | "Uint8Array"
+    | "Int8Array"
+    | "Uint16Array"
+    | "Int16Array"
+    | "Uint32Array"
+    | "Int32Array";
+}
+
+export interface RequestDescription {
+  width: number;
+  height: number;
+  colorModel: ColorModel;
+  components: ComponentDescription[];
+}
+
+export interface DecodedImage extends RequestDescription {
+  /** For each component, `height` rows of `width` samples without padding. */
+  planes: SampleArray[];
+}
+
+/** 8-bit red, green, blue and straight opacity, for `new ImageData(...)`. */
+export interface RgbaImage {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray<ArrayBuffer>;
+}

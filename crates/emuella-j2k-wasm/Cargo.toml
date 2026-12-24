@@ -1,0 +1,26 @@
+[package]
+name = "emuella-j2k-wasm"
+description = "Experimental WebAssembly package for emuella-j2k."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# The module embeds the OpenJPH-derived HT/accel modules through the facade.
+license = "Apache-2.0 AND BSD-2-Clause"
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = []
+# Exports functions that fail on purpose, for the package's own tests only.
+fault-injection = []
+
+[dependencies]
+emuella-j2k = { workspace = true, features = ["std"] }
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true

@@ -212,10 +212,27 @@ class RoutingTests(unittest.TestCase):
         self.assertIn("env -u CARGO_TARGET_DIR -u CARGO_BUILD_BUILD_DIR sh scripts/check-c-api.sh", full)
         self.assertIn("python3 scripts/test-layer2-rendered-pixel.py", full)
         self.assertIn("python3 scripts/test-layer2-extended-codestreams.py", full)
+        self.assertIn("python3 scripts/test-layer2-jpx-files.py", full)
         # Every core feature together, so that the core work comparisons also
         # run with parallel decoding (#243).
         self.assertIn("python3 scripts/run-nextest.py core-all-features -p emuella-j2k-core --all-features --lib", full)
         self.assertIn("python3 scripts/run-nextest.py example-bypass-batch -p emuella-j2k-test-support --example lossless_bypass_batch", full)
+
+    def test_binding_check_fails_without_numpy(self):
+        tools = self.parent / "binding-tools"
+        tools.mkdir()
+        python = tools / "python"
+        python.write_text("#!/bin/sh\nexit 1\n")
+        python.chmod(0o755)
+        cargo = tools / "cargo"
+        cargo.write_text('#!/bin/sh\ntouch "$0.ran"\n')
+        cargo.chmod(0o755)
+        env = os.environ | {"PATH": str(tools) + os.pathsep + os.environ["PATH"], "PYTHON": str(python)}
+        result = subprocess.run(["sh", str(ROOT / "scripts/check-python-binding.sh")],
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot import numpy", result.stderr)
+        self.assertFalse((tools / "cargo.ran").exists())
 
     def test_failed_selected_command_cannot_complete(self):
         (self.root / "scripts/documentation_checks.py").write_text("raise SystemExit(7)\n")
