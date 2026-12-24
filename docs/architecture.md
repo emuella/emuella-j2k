@@ -601,8 +601,8 @@ a codestream reconstruction input and does not acquire JP2 presentation
 semantics. JPH and HTJ2K admission are unchanged.
 
 Public native component output remains unchanged. Unequal-grid rendered decode
-is limited to sYCC, whose subsampled channels the general presentation holds on
-the image grid, for a whole image and for a part. Resolution reductions of
+is limited to sYCC and [colour code points](colour-code-points.md) with chroma,
+whose subsampled channels the general presentation holds on the image grid, for a whole image and for a part. Resolution reductions of
 `decode_partial` continue to describe native component reconstruction, and
 [rendered partial decoding](#rendered-partial-decoding) presents a reduced image;
 common-grid and JP2 default-image planning select neither.

@@ -56,6 +56,11 @@ pub enum FileColor<'a> {
     /// Any input ICC profile (`METH` 3, ISO/IEC 15444-15 D.4.2), in a JPH file
     /// only.
     AnyIccProfile(&'a [u8]),
+    /// Code points of Rec. ITU-T H.273 | ISO/IEC 23091-2 (`METH` 5, ISO/IEC
+    /// 15444-15 D.4.3), in a JPH file only. The channels are red, green and
+    /// blue where the matrix is 0, and otherwise the luma and the two
+    /// differences.
+    CodePoints(ColorCodePoints),
     /// No colour specification, and an image header that says that the colour
     /// is unknown (`UnkC` 1, ISO/IEC 15444-15 D.2), in a JPH file only. No
     /// channel is then a colour.
@@ -622,6 +627,15 @@ impl Description {
                 container::ColorSpecificationMethod::AnyIccProfile,
                 profile,
             ),
+            FileColor::CodePoints(points) => {
+                let mut contents = vec![general_presentation::PARAMETERISED, 0, 0];
+                contents.extend_from_slice(&points.fields());
+                container::write_box(
+                    &mut header,
+                    container::boxes::COLOR_SPECIFICATION,
+                    &contents,
+                )
+            }
             FileColor::Unspecified => Ok(()),
         }?;
         if let Some(palette) = &options.palette {
@@ -730,6 +744,29 @@ impl Channels {
                     });
                 }
                 icc_admission::any(profile)
+            }
+            FileColor::CodePoints(points) => {
+                let refuse = |message| {
+                    Err(J2kError::InvalidParameter {
+                        parameter: "color",
+                        message,
+                    })
+                };
+                if format != FileFormat::Jph {
+                    // Table I.9 (PDF page 172).
+                    return refuse(
+                        "a JP2 file does not specify colour by code points (ISO/IEC 15444-1 I.5.3.3), and only a JPH file may",
+                    );
+                }
+                if !points.are_defined() {
+                    return refuse(
+                        "a colour code point is one that Rec. ITU-T H.273 (07/2024) reserves",
+                    );
+                }
+                Ok(Self {
+                    count: 3,
+                    rgb: points.matrix == 0,
+                })
             }
             FileColor::Unspecified => {
                 if format != FileFormat::Jph {

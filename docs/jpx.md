@@ -29,7 +29,7 @@ Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 | `jplh` | M.11.7, pages 191 and 192 | A header for each compositing layer, in order | |
 | `ihdr`, `bpcc` | M.11.5.1 and M.11.5.2, pages 188 to 190; Part 1 I.5.3.2 | Size, components, depths and compression type | Whether the depths are those of the codestream |
 | `pclr`, `cmap` | Part 1 I.5.3.4 and I.5.3.5 | The palette, and what each channel is made from | |
-| `cgrp`, `colr` | M.11.7.1 to M.11.7.3, pages 192 to 199 | Every specification, by any of the five methods | What an ICC profile, a vendor's method or an enumerated colourspace holds. Whether Rec. ITU-T H.273 lists the code points of a parameterised one. Whether a `cgrp` box has a `colr` box of a method that is read |
+| `cgrp`, `colr` | M.11.7.1 to M.11.7.3, pages 192 to 199 | Every specification, by any of the five methods | What an ICC profile, a vendor's method or an enumerated colourspace holds. Whether Rec. ITU-T H.273 lists the code points of a parameterised one, until the layer is rendered. Whether a `cgrp` box has a `colr` box of a method that is read |
 | `cdef` | M.11.7.5, pages 202 and 203 | The kind and association of each channel | Whether the channels exist, until the layer is rendered |
 | `opct` | M.11.7.6, pages 203 and 204 | The kind of opacity, and the key colour | Whether the key fits the channels, until the layer is rendered |
 | `creg` | M.11.7.7, pages 204 to 206 | The codestreams of a layer, and where each lies on the layer's grid | |
@@ -147,6 +147,7 @@ time and no other layer: [the composition](#composing-the-layers) has those.
 | CIELab (14) with its parameters, for illuminant D50 | `Rgb`, by Equation M-18 (page 199), then as [ICC colour of D50](jp2-presentation.md#any-icc-profile) is converted to sRGB |
 | A restricted ICC profile | `Grayscale` or `Rgb`, as in JP2 files |
 | Any other ICC profile, when `DecodeOptions::any_icc_profile` is set | `Rgb`, as in JP2 files |
+| [Code points](#parameterised-colour) of Rec. ITU-T H.273 | `Rgb`, converted to sRGB |
 
 With an opacity, the result is `Rgba` or `RgbaPremultiplied`, and grey is
 repeated into red, green and blue.
@@ -165,25 +166,14 @@ specification gives alike.
 
 A `colr` box of the parameterised method has four code points of Rec. ITU-T H.273 |
 ISO/IEC 23091-2 (M.11.7.3.4, pages 198 and 199). `JpxColorMethod::Parameterized`
-gives them as the file has them. No layer is rendered by them, since their
-meaning is in that text, which is not at hand:
+gives them as the file has them. A layer is rendered by them as `Rgb`, with the
+colours in sRGB, or refused by the value that cannot be. [Colour code
+points](colour-code-points.md) lists every value, the conversion and the readings.
 
-- **ColourPrimaries and TransferCharacteristics.** ISO/IEC 18181-1:2024, Tables
-  E.5 and E.6 (page 31, retrieval revision
-  `58533a1f796911abd208df7cc5283a73e4d7160f`), names some values, and its notes
-  say that these are a selection of those of ISO/IEC 23091-2. It has the white
-  point apart from the primaries, in Table E.4 on the same page, and leaves most
-  transfer functions to further texts.
-- **MatrixCoefficients and VideoFullRangeFlag.** No text at hand gives the
-  meaning of any value.
-
-Without the last two, not even red, green and blue samples can be told from
-luminance and chrominance. To render them, the definitions of all four, with
-their tables and equations, are needed from Rec. ITU-T H.273 | ISO/IEC 23091-2.
-ISO/IEC 15444-2 cites it without a date, so the edition in force applies (clause
-2, pages 19 and 20). The refusal names the four values. A layer that also
-has a specification that can be rendered is rendered by that one, and
-`read_jpx_codestream` gives the codestreams without their colour.
+Such a specification takes its place among the others of the layer by its
+precedence. A file that has one of higher precedence beside, say, an enumerated
+colourspace is therefore rendered by the code points when they can be, and by the
+other when they cannot.
 
 ## Composing the layers
 
@@ -532,7 +522,7 @@ These are `J2kError::Unsupported`:
 | CMY (11) | No conversion to another colourspace is stated, and there is no label for it |
 | CIELab without parameters, or for another illuminant than D50 | No default illuminant is stated here, and the white points of the others are not |
 | The vendor method | It has no meaning that the file states |
-| The parameterised method | Rec. ITU-T H.273 defines it. [Parameterised colour](#parameterised-colour) says what is known |
+| Some values of the parameterised method | [Colour code points](colour-code-points.md#code-points) has the reason for each. Texts that are not at hand would be needed for PQ and HLG only |
 | A signed channel of CMYK or for an ICC profile | The value of 0 is not stated for the first, and the ICC does not define the second (page 193) |
 | CMYK with an opacity | There is no colour model for the two together |
 | Premultiplied opacity with colour that is converted, or with bi-level samples where 0 is white | The conversion is not of the premultiplied values |
@@ -622,7 +612,8 @@ codestreams, and compare each layer with samples worked by hand from the clauses
 registration with scales, offsets and cut areas, palettes and definitions across
 codestreams, each kind of opacity, each pixel format, and each colourspace of the
 table above. The expected CIELab colours come from a separate calculation from
-the published primaries and white points. Files that JP2 readers open too are
+the published primaries and white points. Those of code points have [tests of their
+own](colour-code-points.md#evidence). Files that JP2 readers open too are
 compared with `decode`, which covers sYCC with and without subsampling, ICC
 profiles and opacity at 8 and 12 bits. A layer with two codestreams, a palette, definitions, pixel formats and
 registration is cut at every byte, and has each byte changed.

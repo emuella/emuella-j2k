@@ -53,6 +53,7 @@ pub enum FileColorInfo {
     /// Any ICC profile.
     AnyIccProfile,
     /// Another colour specification method, by its number.
+    /// [`inspect_color_code_points`] gives what method 5 holds.
     OtherMethod(u8),
 }
 
@@ -191,6 +192,51 @@ pub fn inspect_file_color(input: &[u8]) -> Result<Option<FileColorInfo>> {
             Method::AnyIccProfile => Some(FileColorInfo::AnyIccProfile),
             Method::Vendor(number) => Some(FileColorInfo::OtherMethod(number)),
         }))
+}
+
+/// The code points of the first colour specification box of a JP2 or JPH file,
+/// when its method is the parameterised one that [`FileColorInfo::OtherMethod`]
+/// describes as 5, or `None` for any other and for a raw codestream.
+///
+/// ```
+/// use emuella_j2k_core::{
+///     ColorCodePoints, FileColor, FileFormat, FileWriteOptions, GeneralEncodeBlockCoder,
+///     GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage,
+///     GeneralEncodeMarkers, GeneralEncodeOptions, encode_general_file, inspect_color_code_points,
+/// };
+///
+/// // BT.709 colour in luma and chroma of the narrow range.
+/// let points = ColorCodePoints::new(1, 1, 1, false);
+/// let samples = [128_u8; 64];
+/// let components = [GeneralEncodeComponent::new(8, false, &samples, 8); 3];
+/// let file = encode_general_file(
+///     &GeneralEncodeImage::new(8, 8, &components),
+///     &GeneralEncodeOptions::default().with_block_coder(
+///         GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::default()),
+///     ),
+///     &GeneralEncodeMarkers::default(),
+///     &GeneralEncodeControl::default(),
+///     &FileWriteOptions::new(FileFormat::Jph, FileColor::CodePoints(points)),
+/// )?;
+/// assert_eq!(inspect_color_code_points(&file)?, Some(points));
+/// # Ok::<(), emuella_j2k_core::J2kError>(())
+/// ```
+///
+/// # Errors
+/// Those of [`inspect`] for the input's boxes, and
+/// [`J2kError::InvalidInput`] for a box of that method without its seven bytes.
+pub fn inspect_color_code_points(input: &[u8]) -> Result<Option<ColorCodePoints>> {
+    use container::ColorSpecificationMethod::Vendor;
+    if input.starts_with(&[0xff, 0x4f]) {
+        return Ok(None);
+    }
+    let container = container::parse(input).map_err(map_container_error)?;
+    let method = container.color_specification.map(|color| color.method);
+    if method != Some(Vendor(general_presentation::PARAMETERISED)) {
+        return Ok(None);
+    }
+    let fields = general_presentation::color_contents(input, &container)?;
+    ColorCodePoints::read(fields).map(Some)
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
 //! `info` and `decode` as a user runs them, on files that the codec writes.
 
 use emuella_j2k_core::{
-    ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions, FileColor, FileFormat,
-    FileMetadata, FileWriteOptions, GeneralEncodeBlockCoder, GeneralEncodeComponent,
+    ColorCodePoints, ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions, FileColor,
+    FileFormat, FileMetadata, FileWriteOptions, GeneralEncodeBlockCoder, GeneralEncodeComponent,
     GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers,
     GeneralEncodeMarkers, GeneralEncodeOptions, GridResolution, IccRenderingIntent, Image,
     ImageData, PartialDecodeOptions, ProgressionOrder, Region, ResolutionInfo, ResolutionLevel,
@@ -157,6 +157,31 @@ fn png_samples(path: &Path) -> (png::ColorType, png::BitDepth, bool, Vec<u8>) {
         info.srgb.is_some(),
         samples,
     )
+}
+
+/// Code points of a JPH file are rendered as sRGB, which the PNG file says.
+#[test]
+fn colour_code_points_are_rendered_as_srgb() {
+    let folder = folder("code-points");
+    let write = |name: &str, points| {
+        let options = FileWriteOptions::new(FileFormat::Jph, FileColor::CodePoints(points));
+        fs::write(folder.join(name), file(&planes(), &options)).unwrap();
+    };
+    write("in.jph", ColorCodePoints::new(1, 13, 0, true));
+    assert_eq!(succeed(&folder, "decode in.jph a.png"), "");
+    assert_eq!(
+        png_samples(&folder.join("a.png")),
+        (
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            true,
+            interleaved(&planes())
+        )
+    );
+    write("pq.jph", ColorCodePoints::new(9, 16, 9, false));
+    let error = fail(&folder, "decode pq.jph b.png");
+    assert!(error.contains("TransferCharacteristics 16"), "{error}");
+    assert!(error.contains("--components all"), "{error}");
 }
 
 #[test]

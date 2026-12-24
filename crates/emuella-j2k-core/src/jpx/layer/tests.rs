@@ -1058,9 +1058,23 @@ fn the_colour_specification_of_highest_precedence_that_is_rendered_is_used() {
     let enumerated = |number, precedence| of(1, precedence, &[0, 0, 0, number]);
     let vendor = |precedence| of(4, precedence, &[7; 16]);
     let icc = |precedence| of(2, precedence, &part2::icc_profile());
-    let h273 = |precedence| of(5, precedence, &[0, 1, 0, 13, 0, 1, 0]);
+    let h273 = |precedence| of(5, precedence, &[0, 9, 0, 16, 0, 0, 0x80]);
+    let linear = |precedence| of(5, precedence, &[0, 1, 0, 8, 0, 0, 0x80]);
     let file = |boxes: &[Vec<u8>]| several(&[5], &[(&stream, vec![])], &[colours(boxes)]);
     let rgb: [&[i64]; 3] = [&[10], &[20], &[30]];
+    for boxes in [
+        [linear(1), enumerated(16, 0), h273(2)],
+        [linear(0), enumerated(16, 0), vendor(1)],
+    ] {
+        shows(
+            &file(&boxes),
+            ColorModel::Rgb,
+            (1, 1),
+            &[&[56], &[79], &[96]],
+        );
+    }
+    let boxes = [linear(0), enumerated(16, 1)];
+    shows(&file(&boxes), ColorModel::Rgb, (1, 1), &rgb);
     // The vendor's cannot be, and sRGB is before the profile by its precedence
     // or its place.
     for boxes in [
@@ -1080,7 +1094,7 @@ fn the_colour_specification_of_highest_precedence_that_is_rendered_is_used() {
     // What is refused is the first choice.
     for (boxes, message) in [
         ([h273(0), enumerated(11, 1), vendor(1)], "space 11"),
-        ([h273(0), vendor(-1), enumerated(11, 0)], "H.273"),
+        ([h273(0), vendor(-1), enumerated(11, 0)], "(PQ)"),
     ] {
         unsupported_by(render(&file(&boxes)), message);
     }
@@ -1146,31 +1160,109 @@ fn icc_profiles_convert_channels_of_every_pixel_format() {
     unsupported_by(render(&coloured(vendor, &planes, &[])), "vendor method");
 }
 
-/// No value of the four fields is taken to mean a colourspace, and the refusal
-/// says which the file has. The low bits of the last byte are reserved.
+/// The specification of colour by the four fields of `values`.
+fn points([primaries, transfer, matrix]: [u16; 3], range: u8) -> Vec<u8> {
+    let values = [primaries, transfer, matrix].map(u16::to_be_bytes).concat();
+    boxed(b"colr", &[&[5, 0, 1][..], &values, &[range]].concat())
+}
+
+/// Red, green and blue were worked from Rec. ITU-T H.273 with decimal
+/// arithmetic outside this crate. The low bits of the last byte are reserved.
 #[test]
-fn parameterised_colour_is_refused_by_its_code_points() {
-    let planes = [plane(8, &[1]), plane(8, &[2]), plane(8, &[3])];
-    for (fields, [primaries, transfer, matrix, full_range]) in [
-        ([0, 0, 0, 0, 0, 0, 0], [0; 4]),
-        ([0, 1, 0, 13, 0, 0, 0x80], [1, 13, 0, 1]),
-        ([0, 1, 0, 13, 0, 1, 0x7f], [1, 13, 1, 0]),
-        ([1, 2, 3, 4, 5, 6, 0xff], [258, 772, 1286, 1]),
-        ([0xff; 7], [65535, 65535, 65535, 1]),
+fn parameterised_colour_is_converted_by_its_code_points() {
+    let samples = [120, 90, 170].map(|value| [value]);
+    let samples = samples.each_ref().map(|value| plane(8, value));
+    let expected: [&[i64]; 3] = [&[202], &[120], &[57]];
+    for range in [0, 0x7f] {
+        let file = coloured(points([1, 1, 1], range), &samples, &[]);
+        shows(&file, ColorModel::Rgb, (1, 1), &expected);
+        // The colours are where the definitions say, and opacity is kept.
+        let moved = [samples[2], plane(8, &[7]), samples[0], samples[1]];
+        let defined = [definitions(&[[0, 0, 3], [1, 1, 0], [2, 0, 1], [3, 0, 2]])];
+        let file = coloured(points([1, 1, 1], range), &moved, &defined);
+        let expected = [expected[0], expected[1], expected[2], &[7]];
+        shows(&file, ColorModel::Rgba, (1, 1), &expected);
+    }
+    // Signed differences are about 0.
+    let signed = [samples[0], signed(8, &[90 - 128]), signed(8, &[170 - 128])];
+    let file = coloured(points([1, 1, 1], 0), &signed, &[]);
+    shows(&file, ColorModel::Rgb, (1, 1), &expected);
+    // Each channel has its precision, and the result the finest of them: 16 is
+    // black, 235 white and 128 no colour, in parts of 256.
+    let mixed = [
+        plane(10, &[16 << 2, 235 << 2]),
+        plane(8, &[128, 128]),
+        plane(9, &[128 << 1, 128 << 1]),
+    ];
+    let file = coloured(points([1, 1, 1], 0), &mixed, &[]);
+    shows(&file, ColorModel::Rgb, (2, 1), &[&[0, 1023][..]; 3]);
+}
+
+/// ColourPrimaries 1, TransferCharacteristics 13, MatrixCoefficients 0 and the
+/// full range are sRGB.
+#[test]
+fn parameterised_srgb_is_enumerated_srgb_for_every_pixel_format() {
+    let whole = [[0, 77, 255], [3, 128, 254], [1, 200, 90]];
+    let planes = whole.each_ref().map(|value| plane(8, value));
+    let below = whole.map(|values| values.map(|value| value / 2 - 10));
+    let below = below.each_ref().map(|value| signed(8, value));
+    let fine = whole.each_ref().map(|value| plane(12, value));
+    let fixed = [formats(&[[0, 0x3006], [1, 0x3006], [2, 0x3006]])];
+    let halves = [
+        [0x3c00, 0x3800, 0],
+        [0x3555, 0x3a00, 1],
+        [0x4000, 0xbc00, 0x7c00],
+    ];
+    let halves = halves.each_ref().map(|value| plane(16, value));
+    let floating = [formats(&[[0, 0x400a], [1, 0x400a], [2, 0x400a]])];
+    for (planes, more) in [
+        (planes, &[][..]),
+        (below, &[]),
+        (fine, &[]),
+        (planes, &fixed),
+        (halves, &floating),
     ] {
-        let named = format!(
-            "ColourPrimaries {primaries}, TransferCharacteristics {transfer}, \
-             MatrixCoefficients {matrix} and VideoFullRangeFlag {full_range} is not \
-             implemented: it is defined by Rec. ITU-T H.273"
-        );
-        let colr = |precedence| boxed(b"colr", &[&[5, precedence, 1][..], &fields].concat());
-        unsupported_by(render(&coloured(colr(0), &planes, &[])), &named);
+        let expected = render(&coloured(space(16), &planes, more)).unwrap();
+        let file = coloured(points([1, 13, 0], 0x80), &planes, more);
+        assert_eq!(render(&file).unwrap(), expected);
+    }
+    // A difference is of integers only.
+    let file = coloured(points([1, 13, 1], 0x80), &planes, &fixed);
+    unsupported_by(render(&file), "bit depth of integers");
+}
+
+/// A value that has no picture is refused by its name, and the components are
+/// there for the caller.
+#[test]
+fn parameterised_colour_without_a_picture_is_refused_by_name() {
+    let planes = [plane(8, &[1]), plane(8, &[2]), plane(8, &[3])];
+    let stream = Stream::new((1, 1), &planes);
+    for (values, named) in [
+        ([0, 0, 0], "ColourPrimaries 0 is reserved"),
+        ([2, 13, 0], "ColourPrimaries 2 is unspecified"),
+        ([1, 2, 0], "TransferCharacteristics 2 is unspecified"),
+        ([9, 16, 0], "TransferCharacteristics 16 (PQ)"),
+        ([9, 18, 9], "TransferCharacteristics 18 (HLG)"),
+        ([1, 1, 2], "MatrixCoefficients 2 is unspecified"),
+        ([10, 17, 11], "MatrixCoefficients 11 (Y'D'ZD'X)"),
+        ([1, 1, 15], "MatrixCoefficients 15 (IPT-C2)"),
+        ([1, 1, 258], "MatrixCoefficients 258 is reserved"),
+        ([65535; 3], "ColourPrimaries 65535 is reserved"),
+    ] {
+        unsupported_by(render(&coloured(points(values, 0x80), &planes, &[])), named);
         // Another specification of the same colourspace is rendered instead.
-        let stream = Stream::new((1, 1), &planes);
-        let both = colours(&[colr(1), space(16)]);
+        let both = colours(&[points(values, 0x80), space(16)]);
         let file = several(&[5], &[(&stream, vec![])], &[both]);
         shows(&file, ColorModel::Rgb, (1, 1), &[&[1], &[2], &[3]]);
     }
+    let few = coloured(points([1, 1, 1], 0), &[plane(8, &[1])], &[]);
+    invalid_by(render(&few), "no channel for a colour");
+    let defined = [definitions(&[[0, 0, 1], [1, 0, 2], [2, 0, 3], [3, 2, 0]])];
+    let four = [plane(8, &[1]); 4];
+    unsupported_by(
+        render(&coloured(points([1, 1, 1], 0), &four, &defined)),
+        "premultiplied",
+    );
 }
 
 #[test]

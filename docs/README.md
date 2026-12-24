@@ -59,6 +59,9 @@ requests remain bounded while the project prepares its first release.
   caller takes one codestream to decode, renders one compositing layer or plays
   the pictures that the layers make together, how such files are written, the
   rules that a file may break and still be described, and what is refused.
+- [Colour code points](colour-code-points.md) lists every value of Rec. ITU-T H.273
+  that a JPX or JPH file can give its colour by, whether it is rendered, and how
+  it becomes sRGB.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.

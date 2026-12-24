@@ -7,7 +7,8 @@
 //! component count. A raw codestream carries no channel metadata, so one
 //! component renders as greyscale and three as RGB, as on the
 //! profile-scoped routes. Enumerated sYCC is converted to sRGB, and so are
-//! channels that a restricted ICC profile describes (I.5.3.3). See
+//! channels that a restricted ICC profile describes (I.5.3.3) or that a JPH file
+//! gives code points of Rec. ITU-T H.273. See
 //! docs/jp2-presentation.md for the contract. A caller can opt in to any ICC
 //! profile that `emuella-j2k-icc` converts.
 
@@ -28,6 +29,10 @@ struct Output {
     format: SampleFormat,
 }
 
+/// `METH` of a colour specification by code points (ISO/IEC 15444-15:2019 Table
+/// D.2).
+pub(crate) const PARAMETERISED: u8 = 5;
+
 /// A colour conversion of the leading rendered channels.
 enum Conversion<'a> {
     /// Enumerated sYCC: Y, Cb and Cr to R, G and B.
@@ -36,6 +41,8 @@ enum Conversion<'a> {
     RestrictedIcc(Box<restricted_icc::Profile>),
     /// Any ICC profile's channels to R, G and B.
     AnyIcc(Box<emuella_j2k_icc::Transform<'a>>),
+    /// Three channels by the code points of Rec. ITU-T H.273 to R, G and B.
+    CodePoints(Box<h273::Conversion>),
 }
 
 /// A conversion of the first `channels` outputs to `rendered` channels of
@@ -49,13 +56,11 @@ struct Converted<'a> {
 
 /// Whether a conversion upsamples subsampled components to the image grid.
 fn upsamples(converted: Option<&Converted<'_>>) -> bool {
-    matches!(
-        converted,
-        Some(Converted {
-            conversion: Conversion::SYcc,
-            ..
-        })
-    )
+    match converted.map(|converted| &converted.conversion) {
+        Some(Conversion::SYcc) => true,
+        Some(Conversion::CodePoints(conversion)) => conversion.has_chroma(),
+        _ => false,
+    }
 }
 
 /// A resolved rendered request over a codestream the general path admits.
@@ -66,7 +71,7 @@ pub(crate) struct Plan<'a> {
     /// The channels before any colour conversion.
     outputs: Vec<Output>,
     color_model: ColorModel,
-    /// The colour conversion of enumerated sYCC or an ICC profile, if any.
+    /// The colour conversion of enumerated sYCC, an ICC profile or code points, if any.
     converted: Option<Converted<'a>>,
 }
 
@@ -158,14 +163,19 @@ fn resolve<'a>(
                 GeneralPart1Inspection::Refused => None,
                 // Inspection found no rendering for the file. Where its
                 // channels resolve but lie off the image grid, planning
-                // names that refusal; otherwise the established refusal
-                // stands, unless the caller asked for any ICC profile, which
+                // names that refusal, and so it does for colour code points,
+                // which the refusal must name; otherwise the established
+                // refusal stands, unless the caller asked for any ICC profile, which
                 // inspection does not consider.
                 GeneralPart1Inspection::Unpresentable(admitted) => {
                     if any_icc.is_none()
-                        && resolve_jp2(input, &container, &admitted.0, None).is_err()
+                        && let Err(error) = resolve_jp2(input, &container, &admitted.0, None)
                     {
-                        return Ok(None);
+                        return if has_code_points(&container) {
+                            Err(error)
+                        } else {
+                            Ok(None)
+                        };
                     }
                     Some(*admitted)
                 }
@@ -220,6 +230,30 @@ pub(crate) fn classify_jp2(
         // presentation again and fails closed there.
         Err(_) => GeneralPart1Inspection::NotAttempted,
     }
+}
+
+/// Why inspection finds no rendering for a file whose colour is given by code
+/// points, which the refusal names, or `None` for another file.
+pub(crate) fn code_point_refusal(
+    input: &[u8],
+    container: &container::Container,
+    parsed: &codestream::Codestream,
+) -> Option<(UnsupportedFeature, String)> {
+    if !has_code_points(container) {
+        return None;
+    }
+    match resolve_jp2(input, container, parsed, None) {
+        Err(J2kError::Unsupported { feature, detail }) => Some((feature, detail)),
+        _ => None,
+    }
+}
+
+/// Whether code points give the colour of a file. A JP2 file has no such
+/// method (ISO/IEC 15444-1 I.5.3.3).
+fn has_code_points(container: &container::Container) -> bool {
+    let method = container.color_specification.map(|color| color.method);
+    container.kind == container::ContainerKind::Jph
+        && method == Some(container::ColorSpecificationMethod::Vendor(PARAMETERISED))
 }
 
 /// Resolve a rendered request for a JP2 or JPH file whose boxes are `file` and
@@ -321,21 +355,57 @@ struct Channel {
     column: Option<usize>,
 }
 
-/// The enumerated colourspaces of Part 1 (I.5.3.3, Table I.10), and ICC
-/// profiles.
+/// The enumerated colourspaces of Part 1 (I.5.3.3, Table I.10), ICC profiles,
+/// and the code points of a JPH file.
 enum Colourspace<'a> {
     Greyscale,
     SRgb,
     SYcc,
     RestrictedIcc(Box<restricted_icc::Profile>),
     AnyIcc(Box<emuella_j2k_icc::Transform<'a>>),
+    CodePoints(Box<h273::Colour>),
+}
+
+/// The box of `box_type` that is first in the JP2 Header box of a file.
+fn header_child(
+    container: &container::Container,
+    box_type: container::FourCc,
+) -> Result<Option<&container::BoxRecord>> {
+    let header = container
+        .boxes
+        .iter()
+        .find(|record| record.box_type == container::boxes::JP2_HEADER)
+        .ok_or_else(sample_size_overflow)?;
+    let end = header
+        .data_offset
+        .checked_add(header.data_len)
+        .ok_or_else(sample_size_overflow)?;
+    Ok(container.boxes.iter().find(|record| {
+        record.box_type == box_type
+            && record.header_offset >= header.data_offset
+            && record.header_offset < end
+    }))
+}
+
+/// The profile or code points of the governing specification of a file, which is
+/// the first colour specification box of its header: they follow the METH, PREC
+/// and APPROX fields.
+pub(crate) fn color_contents<'a>(
+    input: &'a [u8],
+    container: &container::Container,
+) -> Result<&'a [u8]> {
+    let record = header_child(container, container::boxes::COLOR_SPECIFICATION)?
+        .ok_or_else(sample_size_overflow)?;
+    let payload = jp2_presentation::payload(input, record)?;
+    payload.get(3..).ok_or_else(sample_size_overflow)
 }
 
 /// Resolve the rendered outputs, colour model and any colour conversion of
 /// a JP2 or JPH file. The container parser has already validated the boxes'
 /// structure, their dependencies and the channel rules of I.5.3.6 and, for
 /// JPH, of ISO/IEC 15444-15:2019 D.6, so this only selects, except for the
-/// colours of an ICC profile, which the container does not count.
+/// colours of an ICC profile or of code points, which the container does not
+/// count.
 ///
 /// `any_icc` opts in to a profile that Part 1 does not admit in a restricted
 /// ICC colour specification, and to an any-ICC one, with that rendering intent.
@@ -350,30 +420,8 @@ fn resolve_jp2<'a>(
             "general JP2 and JPH presentation requires exactly one codestream",
         ));
     }
-    let header = container
-        .boxes
-        .iter()
-        .find(|record| record.box_type == container::boxes::JP2_HEADER)
-        .ok_or_else(sample_size_overflow)?;
-    let end = header
-        .data_offset
-        .checked_add(header.data_len)
-        .ok_or_else(sample_size_overflow)?;
-    let child = |box_type| {
-        container.boxes.iter().find(|record| {
-            record.box_type == box_type
-                && record.header_offset >= header.data_offset
-                && record.header_offset < end
-        })
-    };
-    // The governing specification is the first colour specification box of
-    // the header, whose profile follows its METH, PREC and APPROX fields.
-    let profile = || {
-        let record =
-            child(container::boxes::COLOR_SPECIFICATION).ok_or_else(sample_size_overflow)?;
-        let payload = jp2_presentation::payload(input, record)?;
-        payload.get(3..).ok_or_else(sample_size_overflow)
-    };
+    let child = |box_type| header_child(container, box_type);
+    let contents = || color_contents(input, container);
     // The first colour specification governs (I.5.3.3); later ones are
     // ignored by a JP2 reader.
     let colourspace = match container.color_specification {
@@ -412,13 +460,13 @@ fn resolve_jp2<'a>(
                     "an any-ICC colour specification is rendered only when the any_icc_profile decode option is set; set it, or request component mode",
                 ));
             };
-            Colourspace::AnyIcc(Box::new(icc::transform(profile()?, request)?))
+            Colourspace::AnyIcc(Box::new(icc::transform(contents()?, request)?))
         }
         Some(container::ColorSpecificationBox {
             method: container::ColorSpecificationMethod::RestrictedIccProfile,
             ..
         }) => {
-            let profile = profile()?;
+            let profile = contents()?;
             match (restricted_icc::parse(profile), any_icc) {
                 // A profile that Part 1 admits renders alike with and without
                 // the option.
@@ -429,26 +477,31 @@ fn resolve_jp2<'a>(
                 }
             }
         }
+        Some(_) if has_code_points(container) => {
+            let points = ColorCodePoints::read(contents()?)?;
+            Colourspace::CodePoints(Box::new(h273::Colour::new(points)?))
+        }
         _ => {
             return Err(unsupported(
                 UnsupportedFeature::ColorModel,
-                "general presentation renders enumerated greyscale, sRGB or sYCC; other colour specifications, including a parameterised colourspace, are not implemented; request component mode",
+                "general presentation renders enumerated greyscale, sRGB or sYCC; other colour specifications, including a parameterised colourspace in a JP2 file, are not implemented; request component mode",
             ));
         }
     };
     let colour_count = match &colourspace {
         Colourspace::Greyscale => 1,
-        Colourspace::SRgb | Colourspace::SYcc => 3,
+        Colourspace::SRgb | Colourspace::SYcc | Colourspace::CodePoints(_) => 3,
         Colourspace::RestrictedIcc(profile) => profile.colours(),
         Colourspace::AnyIcc(transform) => transform.inputs(),
     };
     let any_icc = matches!(colourspace, Colourspace::AnyIcc(_));
+    let code_points = matches!(colourspace, Colourspace::CodePoints(_));
     let icc = any_icc || matches!(colourspace, Colourspace::RestrictedIcc(_));
 
-    let palette = child(container::boxes::PALETTE)
+    let palette = child(container::boxes::PALETTE)?
         .map(|record| jp2_presentation::payload(input, record))
         .transpose()?;
-    let channels = match child(container::boxes::COMPONENT_MAPPING) {
+    let channels = match child(container::boxes::COMPONENT_MAPPING)? {
         Some(record) => jp2_presentation::payload(input, record)?
             .as_chunks::<4>()
             .0
@@ -473,7 +526,7 @@ fn resolve_jp2<'a>(
     let mut colour_opacity = vec![None; colour_count];
     // Whether a JPH channel has an application-defined colour.
     let mut application_colour = false;
-    if let Some(record) = child(container::boxes::CHANNEL_DEFINITION) {
+    if let Some(record) = child(container::boxes::CHANNEL_DEFINITION)? {
         for entry in jp2_presentation::payload(input, record)?[2..]
             .as_chunks::<6>()
             .0
@@ -482,11 +535,16 @@ fn resolve_jp2<'a>(
             let kind = u16::from_be_bytes([entry[2], entry[3]]);
             let association = usize::from(u16::from_be_bytes([entry[4], entry[5]]));
             // The container bounds the associations of an enumerated
-            // colourspace; an ICC profile's colours are counted here.
+            // colourspace; those of an ICC profile or code points are counted
+            // here.
             if kind <= 2 && (1..0xffff).contains(&association) && association > colour_count {
                 return Err(unsupported(
                     UnsupportedFeature::ColorModel,
-                    "a channel is associated with a colour that the ICC profile does not describe; request component mode",
+                    if code_points {
+                        "a channel is associated with a colour that is not one of the three of the file's colour code points; request component mode"
+                    } else {
+                        "a channel is associated with a colour that the ICC profile does not describe; request component mode"
+                    },
                 ));
             }
             match (kind, association) {
@@ -518,12 +576,16 @@ fn resolve_jp2<'a>(
         }
     } else {
         // Without a definition box every channel is a colour, in order, so an
-        // ICC profile must describe each of them. The container counts those
-        // of an enumerated colourspace.
-        if icc && channels.len() > colour_count {
+        // ICC profile or the code points must describe each of them. The
+        // container counts those of an enumerated colourspace.
+        if (icc || code_points) && channels.len() > colour_count {
             return Err(unsupported(
                 UnsupportedFeature::ColorModel,
-                "the file has more channels than the ICC profile has colours, and no channel definition box; request component mode",
+                if code_points {
+                    "the file has more channels than the three of its colour code points, and no channel definition box; request component mode"
+                } else {
+                    "the file has more channels than the ICC profile has colours, and no channel definition box; request component mode"
+                },
             ));
         }
         for (index, colour) in colours.iter_mut().enumerate() {
@@ -564,7 +626,11 @@ fn resolve_jp2<'a>(
     if colours.iter().any(|channel| *channel >= channels.len()) {
         return Err(unsupported(
             UnsupportedFeature::ColorModel,
-            "the ICC profile describes more colours than the file has channels; request component mode",
+            if code_points {
+                "colour code points have three colours, and the file has fewer channels; request component mode"
+            } else {
+                "the ICC profile describes more colours than the file has channels; request component mode"
+            },
         ));
     }
     let mut order = colours;
@@ -602,6 +668,8 @@ fn resolve_jp2<'a>(
                 // maximum (ICC.1:2010 10.16); a signed one has no defined
                 // input.
                 "ICC rendering maps unsigned channel values only; request component mode for signed components"
+            } else if code_points {
+                "colour code points in a JPH file render unsigned channel values only; request component mode for signed components"
             } else {
                 "enumerated greyscale, sRGB and sYCC render unsigned channel values only; request component mode for signed components"
             },
@@ -611,6 +679,19 @@ fn resolve_jp2<'a>(
         Colourspace::SYcc => Conversion::SYcc,
         Colourspace::RestrictedIcc(profile) => Conversion::RestrictedIcc(profile),
         Colourspace::AnyIcc(transform) => Conversion::AnyIcc(transform),
+        Colourspace::CodePoints(colour) => {
+            let format = |index: usize| {
+                let bits = outputs[index].format.bits_per_sample;
+                h273::Channel {
+                    bits,
+                    signed: false,
+                    integer: true,
+                    maximum: maximum(bits),
+                }
+            };
+            let conversion = colour.conversion([format(0), format(1), format(2)])?;
+            Conversion::CodePoints(Box::new(conversion))
+        }
         Colourspace::Greyscale | Colourspace::SRgb => {
             return Ok((outputs, color_model, None));
         }
@@ -620,6 +701,8 @@ fn resolve_jp2<'a>(
         // premultiplied sRGB.
         return Err(unsupported_presentation(if icc {
             "premultiplied opacity with ICC colour is not implemented"
+        } else if code_points {
+            "premultiplied opacity with colour code points is not implemented"
         } else {
             "premultiplied opacity with sYCC colour is not implemented"
         }));
@@ -848,7 +931,7 @@ fn reconstructed_sources(outputs: &[Output]) -> Vec<u16> {
 }
 
 /// The format of each rendered channel: the stored format, except for the
-/// channels converted from sYCC or through an ICC profile.
+/// channels converted from sYCC, through an ICC profile or by code points.
 fn rendered_formats(outputs: &[Output], converted: Option<&Converted<'_>>) -> Vec<SampleFormat> {
     let mut formats = Vec::new();
     let mut kept = outputs;
@@ -861,10 +944,10 @@ fn rendered_formats(outputs: &[Output], converted: Option<&Converted<'_>>) -> Ve
 }
 
 /// Refuse rendered channels this presentation does not place on the image
-/// grid. Subsampled components are upsampled by sample and hold only in an
-/// sYCC rendering, whose conversion needs every component on the grid
-/// (ISO/IEC 15444-4 G.3); other renderings keep them unsupported. A
-/// component with nonzero registration is refused in every rendering.
+/// grid. Subsampled components are upsampled by sample and hold only in a
+/// rendering of sYCC, whose conversion needs every component on the grid
+/// (ISO/IEC 15444-4 G.3), or of code points with chroma; other renderings keep
+/// them unsupported. A component with nonzero registration is refused in every rendering.
 fn check_grid(
     codestream: &[u8],
     parsed: &codestream::Codestream,
@@ -919,7 +1002,7 @@ pub(crate) fn refuse_subsampling(horizontal: u8, vertical: u8) -> Result<()> {
     }
     Err(unsupported(
         UnsupportedFeature::ComponentLayout,
-        "rendered output upsamples subsampled components only for sYCC; request component mode",
+        "rendered output upsamples subsampled components only for sYCC and for colour code points with chroma; request component mode",
     ))
 }
 
@@ -1206,6 +1289,15 @@ impl<'a> Plan<'a> {
                 convert_sycc([y, cb, cr], stored, *format)?;
             }
             Some(Converted {
+                conversion: Conversion::CodePoints(conversion),
+                channels,
+                format,
+                ..
+            }) => {
+                let stored = &self.outputs[..*channels];
+                convert_code_points(conversion, &mut planes[..*channels], stored, *format)?;
+            }
+            Some(Converted {
                 conversion: Conversion::RestrictedIcc(profile),
                 channels,
                 format,
@@ -1284,16 +1376,48 @@ fn convert_sycc(
     stored: [SampleFormat; 3],
     format: SampleFormat,
 ) -> Result<()> {
+    let scale = stored.map(|format| 255.0 / maximum(format.bits_per_sample));
+    // Exactly one for eight-bit output.
+    let output_scale = maximum(format.bits_per_sample) / 255.0;
+    convert_three(planes, stored, format, |samples| {
+        sycc_to_rgb(core::array::from_fn(|index| samples[index] * scale[index]))
+            .map(|colour| colour * output_scale)
+    })
+}
+
+/// Convert the unsigned planes of three `channels` in place to R, G and B planes
+/// of `format`, by the code points of Rec. ITU-T H.273.
+fn convert_code_points(
+    conversion: &h273::Conversion,
+    planes: &mut [Vec<u8>],
+    channels: &[Output],
+    format: SampleFormat,
+) -> Result<()> {
+    let ([first, second, third], [a, b, c]) = (planes, channels) else {
+        return Err(sample_size_overflow());
+    };
+    let stored = [a.format, b.format, c.format];
+    let steps = maximum(format.bits_per_sample);
+    convert_three([first, second, third], stored, format, |samples| {
+        conversion.convert(samples).map(|colour| colour * steps)
+    })
+}
+
+/// Replace three planes of unsigned samples of the `stored` formats by those
+/// that `convert` gives, in steps of `format`, for the samples of each pixel.
+fn convert_three(
+    planes: [&mut Vec<u8>; 3],
+    stored: [SampleFormat; 3],
+    format: SampleFormat,
+    convert: impl Fn([f64; 3]) -> [f64; 3],
+) -> Result<()> {
     let bytes = stored.map(|format| format.bytes_per_sample());
     let pixels = planes[0].len() / bytes[0];
     if (0..3).any(|index| planes[index].len() != pixels * bytes[index]) {
         return Err(J2kError::InternalInvariant {
-            message: "sYCC channel planes disagree in length".into(),
+            message: "converted channel planes disagree in length".into(),
         });
     }
-    let scale = stored.map(|format| 255.0 / maximum(format.bits_per_sample));
-    // Exactly one for eight-bit output.
-    let output_scale = maximum(format.bits_per_sample) / 255.0;
     let output_bytes = format.bytes_per_sample();
     let mut rgb: [Vec<u8>; 3] = Default::default();
     for plane in &mut rgb {
@@ -1308,11 +1432,11 @@ fn convert_sycc(
     for pixel in 0..pixels {
         let value = |index: usize| {
             let sample = &planes[index][pixel * bytes[index]..(pixel + 1) * bytes[index]];
-            native_value(sample, false) as f64 * scale[index]
+            native_value(sample, false) as f64
         };
-        let colours = sycc_to_rgb([value(0), value(1), value(2)]);
+        let colours = convert([value(0), value(1), value(2)]);
         for (plane, colour) in rgb.iter_mut().zip(colours) {
-            restricted_icc::push_rounded(plane, colour * output_scale, format);
+            restricted_icc::push_rounded(plane, colour, format);
         }
     }
     for (plane, converted) in planes.into_iter().zip(rgb) {

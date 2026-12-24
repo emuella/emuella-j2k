@@ -55,7 +55,8 @@ versions, so a reader should pass over those it does not know.
 
 `color` is `grayscale`, `srgb`, `sycc`, `restricted_icc_profile`,
 `any_icc_profile`, `enumerated_N` for another enumerated colour space or
-`method_N` for another method. The coding members are `null` for a codestream
+`method_N` for another method. `method_5` is [colour code
+points](colour-code-points.md) of Rec. ITU-T H.273. The coding members are `null` for a codestream
 with ISO/IEC 15444-2 extensions. The components are then those that it decodes
 to, and none when this version does not decode it.
 

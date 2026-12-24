@@ -30,17 +30,19 @@ when deciding whether a particular input and output request is covered.
   codestreams, layers, colours, compositions and metadata.
 - Decode selected classic Part 1 and HTJ2K (HTONLY and HTMIX) profiles as
   rendered pixels or native components, according to the input and request.
-  For enumerated greyscale, sRGB and sYCC JP2 and JPH files, palettes,
+  For JP2 and JPH files of enumerated greyscale, sRGB and sYCC, and JPH files of
+  [H.273 colour code points](https://github.com/emuella/emuella-j2k/blob/main/docs/colour-code-points.md),
+  palettes,
   channel mappings and straight or premultiplied alpha produce rendered output
   at each channel's precision, up to 32 bits; subsampled components are
-  rendered only for sYCC.
+  rendered only for sYCC and code points with chroma.
 - Encode selected lossless and target-rate Part 1 or HTJ2K profiles. Available
   raw codestream and JP2/JPH outputs depend on the encoder profile. A general
   encoder writes raw codestreams of any image area, tiling, sampling and
   component count, described by
   [their coding parameters](https://github.com/emuella/emuella-j2k/blob/main/docs/general-encode.md).
 - Put a complete codestream, or the general encoder's, in a JP2 or JPH file
-  with greyscale, sRGB, sYCC or ICC colour, and
+  with greyscale, sRGB, sYCC, ICC or H.273 code point colour, and
   [palettes, opacity, resolution and metadata](https://github.com/emuella/emuella-j2k/blob/main/docs/file-writing.md).
 - Read Motion JPEG 2000 files: decode frames and fields, find the one that an
   edit list shows at a time, and take

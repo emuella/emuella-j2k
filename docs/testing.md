@@ -2375,7 +2375,8 @@ component-pair syntax as informational metadata. ISO/IEC 15444-1:2024, Annex
 A, A.9–A.9.1 and Table A.42, PDF pages 61–62, states that CRG has no effect on
 codestream decoding. The selected raw component samples therefore remain
 unchanged. Rendered registration, component placement and resampling remain
-unsupported except for sYCC, whose subsampled channels the
+unsupported except for sYCC and [colour code points](colour-code-points.md) with
+chroma, whose subsampled channels the
 [general presentation](jp2-presentation.md#subsampled-sycc) holds on the image
 grid.
 
