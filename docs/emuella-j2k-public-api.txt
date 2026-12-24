@@ -1811,6 +1811,7 @@ impl<'f, 'a> core::marker::Sync for emuella_j2k::JpxFrames<'f, 'a>
 impl<'f, 'a> core::marker::Unpin for emuella_j2k::JpxFrames<'f, 'a>
 impl<'f, 'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxFrames<'f, 'a>
 impl<'f, 'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxFrames<'f, 'a>
+pub fn emuella_j2k::JpxFrames<'_, '_>::pause(self) -> emuella_j2k::JpxPausedFrames
 pub struct emuella_j2k::JpxGridResolution
 pub emuella_j2k::JpxGridResolution::vertical_numerator: u16
 pub emuella_j2k::JpxGridResolution::vertical_denominator: u16
@@ -2045,6 +2046,15 @@ impl<'a> core::marker::Unpin for emuella_j2k::JpxPalette<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxPalette<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxPalette<'a>
 impl<'a> pub fn emuella_j2k::JpxPalette<'a>::new(entries: u16, columns: alloc::vec::Vec<emuella_j2k::JpxSampleFormat>, values: impl core::convert::Into<alloc::borrow::Cow<'a, [u8]>>) -> Self
+pub struct emuella_j2k::JpxPausedFrames
+emuella_j2k::JpxPausedFrames: private fields
+impl core::fmt::Debug for emuella_j2k::JpxPausedFrames
+impl core::marker::Send for emuella_j2k::JpxPausedFrames
+impl core::marker::Sync for emuella_j2k::JpxPausedFrames
+impl core::marker::Unpin for emuella_j2k::JpxPausedFrames
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxPausedFrames
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxPausedFrames
+pub fn emuella_j2k::JpxPausedFrames::resume<'f, 'a>(self, file: &'f emuella_j2k::JpxFile<'a>) -> emuella_j2k::Result<emuella_j2k::JpxFrames<'f, 'a>>
 #[non_exhaustive] pub struct emuella_j2k::JpxPixelFormat
 pub emuella_j2k::JpxPixelFormat::channel: u16
 pub emuella_j2k::JpxPixelFormat::format: emuella_j2k::JpxChannelFormat

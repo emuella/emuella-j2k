@@ -9,6 +9,7 @@ use crate::part2_decode_tests as part2;
 use alloc::vec;
 
 mod departures;
+mod paused;
 mod threads;
 
 /// Bits of the Ityp field (Table M.38).
@@ -80,8 +81,7 @@ fn play_with(
     options: &DecodeOptions,
     limits: &JpxFrameLimits,
 ) -> Result<Vec<JpxFrame>> {
-    let jpx = read_jpx(file, &JpxLimits::default())?;
-    compose_jpx(&jpx, options, limits)?.take(count).collect()
+    paused::played(file, 0, count, options, limits)
 }
 
 fn play(file: &[u8]) -> Result<Vec<JpxFrame>> {

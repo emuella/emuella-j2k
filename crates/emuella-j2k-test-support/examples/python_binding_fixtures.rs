@@ -12,7 +12,8 @@
 //! those of its `SourceFileDecoder`. `support/python_icc.rs` adds a file with an ICC
 //! profile and the options that render it.
 //! `encode.json` records encodes in the same way; `support/python_encoding.rs`
-//! describes it.
+//! describes it. `jpx.json` records JPX files and what the facade says of them;
+//! `support/jpx_answers.rs` describes that.
 use std::path::{Path, PathBuf};
 
 use emuella_j2k::{
@@ -26,12 +27,15 @@ use serde_json::{Value, json};
 mod capi {
     include!("../../emuella-j2k-capi/tests/native/general_fixtures.rs");
     include!("../../emuella-j2k-capi/tests/native/container_fixtures.rs");
+    include!("../../emuella-j2k-capi/tests/native/jpx_fixtures.rs");
 }
 
 #[path = "support/python_encoding.rs"]
 mod encoding;
 #[path = "support/python_icc.rs"]
 mod icc;
+#[path = "support/jpx_answers.rs"]
+mod jpx;
 
 fn feature(feature: UnsupportedFeature) -> &'static str {
     match feature {
@@ -489,6 +493,7 @@ fn main() {
     }
 
     fixtures.push(icc::fixture(&destination));
+    jpx::write(&destination);
     std::fs::write(
         destination.join("manifest.json"),
         serde_json::to_string_pretty(&json!({"fixtures": fixtures})).unwrap(),

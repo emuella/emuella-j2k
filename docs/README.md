@@ -81,8 +81,11 @@ requests remain bounded while the project prepares its first release.
   native interface, for decoding and encoding.
 - [Python binding](python-binding.md) covers the experimental
   inspection, decode to numpy arrays from memory or as needed from a path or
-  file object, metadata reading and encode from arrays, and its typed
-  exceptions.
+  file object, metadata reading, the layers and pictures of JPX files, encode
+  from arrays, and its typed exceptions.
+- [JPX and Motion JPEG 2000 in the adapters](adapters.md) names each operation
+  of the facade on such files in C, Python, the command line and WebAssembly, says
+  which are built, and what each adapter leaves out and why.
 - [WebAssembly package](wasm.md) covers the experimental package that inspects,
   decodes and encodes in a browser, a worker or Node: its options, typed arrays,
   canvas pixels, errors, memory and limits, and an example page.
