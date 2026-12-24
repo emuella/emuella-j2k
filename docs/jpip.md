@@ -504,6 +504,10 @@ quantity that the other side chooses has a limit that applies before it is used.
 | Depth of boxes in boxes of a rebuilt file | 32 | Fixed |
 | Resolutions of tile-components in the plan of one window | `WindowPlan::MAX_RUNS`: 1,048,576 | Fixed |
 
+The limit on boxes of an indexed file holds for two counts, each alone: the boxes at
+every depth, and those at the top level and directly in the JP2 Header box together
+with the compatible brands of the File Type box.
+
 Numbers are unsigned and of at most 64 bits. A larger one is refused, and is
 never cut short.
 
