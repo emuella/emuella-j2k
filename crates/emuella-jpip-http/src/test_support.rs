@@ -1,6 +1,10 @@
 //! What reads HTTP, without a connection. It may change at any time.
 use crate::{http, wire};
 
+pub mod samples;
+#[cfg(test)]
+mod tests;
+
 /// How long the head at the start of `bytes` is, when they come `step` at a
 /// time.
 pub fn head_length(bytes: &[u8], step: usize) -> Option<usize> {
