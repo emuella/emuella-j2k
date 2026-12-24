@@ -308,10 +308,8 @@ fn a_regions_bit_planes_are_limited_before_coding() {
     let options = GeneralEncodeOptions::default();
     let guard_bits = |bits, options: &GeneralEncodeOptions, index| {
         let component = component(bits, &samples).with_region(TWO);
-        {
-            let coded = Coded::unextended(component.bits_per_sample, component.signed);
-            Quantization::new(index, &component, options, &coded).guard_bits
-        }
+        let coded = Coded::unextended(component.bits_per_sample, component.signed);
+        Quantization::new(index, &component, options, &coded).guard_bits
     };
     assert_eq!(guard_bits(12, &options, 0), 2);
     assert_eq!(guard_bits(13, &options, 0), 1);

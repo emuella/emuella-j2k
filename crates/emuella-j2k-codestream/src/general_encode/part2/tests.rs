@@ -45,6 +45,7 @@ fn one_level() -> GeneralEncodeOptions {
 const NOTHING: GeneralEncodePart2Component<'static> = GeneralEncodePart2Component {
     point_transform: GeneralEncodePointTransform::None,
     deadzone: GeneralEncodeDeadzone::Standard,
+    trellis: false,
 };
 
 const SIGN_MAGNITUDE: GeneralEncodePart2Component<'static> = GeneralEncodePart2Component {
@@ -312,6 +313,127 @@ fn deadzone_styles_follow_annex_a() {
     assert!(after_siz(&codestream, 2).ends_with(&[0xff, 0x5d, 0, 8, 1, 0x43, 0, 2, 0x41, 0x55]));
 }
 
+/// Table A.12's two styles of a trellis, in QCD and in QCC, beside bit 2 of
+/// Rsiz (Table A.2). Their steps are written as Part 1's are.
+#[test]
+fn trellis_styles_follow_annex_a() {
+    let derived = GeneralEncodeQuantization::ScalarDerived(step(8, 0x155));
+    let steps = [step(8, 0), step(9, 1), step(10, 2), step(11, 0x7ff)];
+    let expounded = GeneralEncodeQuantization::ScalarExpounded(&steps);
+    let trellis = NOTHING.with_trellis(true);
+    #[rustfmt::skip]
+    let cases: [(GeneralEncodeQuantization<'_>, &[u8]); 2] = [
+        // Two guard bits and the style, then five bits of exponent and eleven
+        // of mantissa for each step.
+        (derived, &[0x49, 0x41, 0x55]),
+        (expounded, &[0x4a, 0x40, 0, 0x48, 1, 0x50, 2, 0x5f, 0xff]),
+    ];
+    for (quantization, expected) in cases {
+        let component = plane(8, false).with_quantization(quantization);
+        // One component of two has a trellis, and the other none.
+        for (components, own) in [
+            ([plane(8, false), component], [NOTHING, trellis]),
+            ([component; 2], [NOTHING, trellis]),
+        ] {
+            let part2 = GeneralEncodePart2::default().with_components(&own);
+            let codestream = encode(&components, &one_level(), part2).unwrap();
+            assert_eq!(codestream[6..8], [0x80, 4]);
+            let mut coded = vec![0xff, 0x5d, 0, expected.len() as u8 + 3, 1];
+            coded.extend(expected);
+            let segments = after_siz(&codestream, 2);
+            assert!(segments.ends_with(&coded), "{segments:02x?}");
+        }
+        for (own, rsiz) in [
+            (trellis, [0x80, 4]),
+            (
+                trellis.with_deadzone(GeneralEncodeDeadzone::Derived(0)),
+                [0x80, 4],
+            ),
+            (
+                trellis.with_point_transform(GeneralEncodePointTransform::SignMagnitude),
+                [0x82, 4],
+            ),
+        ] {
+            let own = [own];
+            let part2 = GeneralEncodePart2::default().with_components(&own);
+            let components = [component];
+            let codestream = encode(&components, &one_level(), part2).unwrap();
+            assert_eq!(codestream[6..8], rsiz);
+            let mut coded = vec![0xff, 0x5c, 0, expected.len() as u8 + 2];
+            coded.extend(expected);
+            let mut segments = after_siz(&codestream, 1);
+            if rsiz[0] & 2 != 0 {
+                // NLT of an unsigned component of eight bits ends the header.
+                segments = segments
+                    .strip_suffix(&[0xff, 0x76, 0, 6, 0xff, 0xff, 7, 3])
+                    .unwrap();
+            }
+            assert!(segments.ends_with(&coded), "{segments:02x?}");
+
+            let ht = one_level().with_block_coder(GeneralEncodeBlockCoder::HighThroughput(
+                GeneralEncodeHtPasses::Cleanup,
+            ));
+            let codestream = encode(&components, &ht, part2).unwrap();
+            assert_eq!(codestream[6..8], [rsiz[0] | 0x40, 4]);
+            assert_eq!(codestream[45..53], [0xff, 0x50, 0, 8, 0, 2, 0, 0]);
+        }
+    }
+}
+
+/// A code-block of one row that the 9-7 transform leaves alone: of the samples
+/// less 128, in half steps of 4, the values 5, 5, 4, 7, -8, 10 and -5 are those
+/// of the indices 3, 3, 2, 4, -4, 5 and -3 along states 0, 4, 2, 1, 4, 6 and 3.
+/// It decodes to the samples: the 4 alone moves, by an eighth of a half step to
+/// 143.5, which rounds back to the even 144.
+#[test]
+fn indices_are_those_of_the_trellis() {
+    let values = [5, 5, 4, 7, -8, 10, -5];
+    let samples = values.map(|value| (128 + 4 * value) as u8);
+    // 2^(8 - 5) is a step of 8.
+    let component = GeneralEncodeComponent::new(8, false, &samples, 1)
+        .with_quantization(GeneralEncodeQuantization::ScalarDerived(step(5, 0)));
+    let components = [component];
+    let image = GeneralEncodeImage::new(1, 7, &components);
+    let own = [NOTHING.with_trellis(true)];
+    let markers = GeneralEncodeMarkers::default()
+        .with_part2(GeneralEncodePart2::default().with_components(&own));
+    // States follow stripes of four rows, one column wide.
+    for coder in crate::general_encode::rate::tests::CODERS {
+        let options = GeneralEncodeOptions::default()
+            .with_decomposition_levels(0)
+            .with_block_coder(coder);
+        let codestream = encode_with_markers(&image, &options, &markers).unwrap();
+        let decoded = crate::general_encode::rate::tests::decoded(&codestream, None);
+        assert_eq!(decoded.components[0].samples, samples, "{coder:?}");
+    }
+}
+
+/// Refinement passes could only end a high-throughput code-block where a
+/// decoder cannot follow the trellis, so there are none.
+#[test]
+fn a_trellis_has_no_high_throughput_refinement_passes() {
+    let samples: Vec<u8> = (0..256_u32).map(|n| (n * n * 37 / 11) as u8).collect();
+    let component = GeneralEncodeComponent::new(8, false, &samples, 16)
+        .with_quantization(GeneralEncodeQuantization::ScalarDerived(step(7, 0)));
+    let components = [component];
+    let image = GeneralEncodeImage::new(16, 16, &components);
+    let encoded = |passes, own| {
+        let own = [own];
+        let options = one_level().with_block_coder(GeneralEncodeBlockCoder::HighThroughput(passes));
+        let markers = GeneralEncodeMarkers::default()
+            .with_part2(GeneralEncodePart2::default().with_components(&own));
+        encode_with_markers(&image, &options, &markers).unwrap()
+    };
+    let [cleanup, refinement] = [
+        GeneralEncodeHtPasses::Cleanup,
+        GeneralEncodeHtPasses::Refinement,
+    ]
+    .map(|passes| [NOTHING, NOTHING.with_trellis(true)].map(|own| encoded(passes, own)));
+    assert_ne!(cleanup[0], refinement[0]);
+    // What tells of the passes, in Ccap15, is about the scalar quantiser too.
+    assert_eq!(cleanup[1][55..], refinement[1][55..]);
+}
+
 /// What `own` makes of the samples of a component of `bits` bits.
 fn transformed(
     transform: GeneralEncodePointTransform<'_>,
@@ -329,7 +451,7 @@ fn transformed(
     }
 }
 
-/// Equation K-10: a negative sample gives up its two's complement.
+/// PDF page 150: a negative sample gives up its two's complement.
 #[test]
 fn sign_magnitude_follows_annex_k() {
     let forward = transformed(GeneralEncodePointTransform::SignMagnitude, (8, true));
@@ -716,6 +838,21 @@ fn parameters_outside_part_2_are_refused() {
             "{deadzone:?}"
         );
     }
+
+    let trellis = NOTHING.with_trellis(true);
+    for (quantization, deadzone) in [
+        (
+            GeneralEncodeQuantization::Reversible,
+            GeneralEncodeDeadzone::Standard,
+        ),
+        (derived, GeneralEncodeDeadzone::Derived(-1)),
+        (expounded, GeneralEncodeDeadzone::Derived(1)),
+        (expounded, GeneralEncodeDeadzone::Expounded(&[0, 0, 0, 1])),
+    ] {
+        let component = plane(8, false).with_quantization(quantization);
+        let own = trellis.with_deadzone(deadzone);
+        assert_eq!(refusal(component, own, &options), "trellis", "{own:?}");
+    }
 }
 
 #[test]
@@ -828,6 +965,10 @@ fn parameters_of_the_whole_image_are_refused() {
             let found = refusal(markers, &image, &one_level());
             assert_eq!(found, Some("quality_layers"));
         }
+        // The errors of a trellis are counted as it decodes.
+        let trellis = [NOTHING, NOTHING.with_trellis(true)];
+        let trellis = markers.with_part2(part2.with_components(&trellis));
+        assert_eq!(refusal(trellis, &image, &one_level()), None);
         // An offset changes no error.
         let offsets = part2.with_dc_offsets(GeneralEncodeDcOffsets::Signed16(&[1, 2]));
         let found = refusal(markers.with_part2(offsets), &image, &one_level());

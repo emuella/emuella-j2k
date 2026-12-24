@@ -674,8 +674,13 @@ fn part_2_extensions_are_declared_as_they_are_used() {
     let bent = [GeneralEncodePart2Component::default().with_point_transform(
         GeneralEncodePointTransform::Table(GeneralEncodePointTable::new(4, &[0, 9, 15], 10)),
     )];
+    let trellis = [GeneralEncodePart2Component::default().with_trellis(true)];
     let none = GeneralEncodePart2::default();
     for (part2, expected) in [
+        (
+            none.with_components(&trellis),
+            Part2Extension::TrellisCodedQuantisation,
+        ),
         (
             none.with_dc_offsets(GeneralEncodeDcOffsets::Unsigned8(&[9])),
             Part2Extension::VariableDcOffset,
