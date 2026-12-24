@@ -179,6 +179,11 @@ impl GeneralEncodeStep {
     /// that is nearest to `size`, in sample values, for a component of
     /// `bits_per_sample` and `decomposition_levels`.
     ///
+    /// `bits_per_sample` is the coded depth: that of the caller's samples, or
+    /// what a point transform makes of it, or with component stages the depth
+    /// that [`component_depths`] gives for the component.
+    /// (`general_encode_component_depths` is its name in `emuella-j2k`.)
+    ///
     /// `size` is that of the finest level before the gain of its sub-bands,
     /// which multiplies it by 2 or 4. Each coarser level has half the size of
     /// the one before (equations E-3 to E-5, PDF pages 129 and 130). An error
@@ -1038,8 +1043,10 @@ pub fn encode(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) ->
 /// # Errors
 /// As [`encode`], and refuses markers outside [`GeneralEncodeMarkers`]'s
 /// documented ranges and volumes that leave out a packet, before allocating
-/// working storage. The room in TLM, PPM and PPT marker segments depends on
-/// the coded data, so a codestream that needs more is refused as
+/// working storage, but for what these checks need: the matrices of component
+/// stages, and the sub-bands and weights of decompositions and kernels. The
+/// room in TLM, PPM and PPT marker segments depends on the coded data, so a
+/// codestream that needs more is refused as
 /// [`GeneralEncodeError::LimitExceeded`] once that is known.
 pub fn encode_with_markers(
     image: &GeneralEncodeImage<'_>,
@@ -1055,9 +1062,14 @@ pub fn encode_with_markers(
 ///
 /// # Errors
 /// As [`encode_with_markers`], and [`GeneralEncodeError::Cancelled`] when
-/// stopped. Refuses an image whose [`requirements`] exceed the working bytes
-/// before allocating any, and one whose coded data exceeds those or the
-/// output bytes once that is known, as [`GeneralEncodeError::LimitExceeded`].
+/// stopped. As [`GeneralEncodeError::LimitExceeded`], refuses an image whose
+/// [`requirements`] exceed the working bytes, before allocating any but the
+/// matrices of component stages and what decompositions and kernels come to.
+/// The requirements include those, and they are reserved within the same
+/// limit. Comments that alone exceed the output bytes are refused before any
+/// is copied. An image whose main header, without its comments, or coded data
+/// exceeds what is left of the working bytes, or whose codestream exceeds the
+/// output bytes, is refused once that is known.
 pub fn encode_with_control(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,

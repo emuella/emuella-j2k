@@ -120,9 +120,12 @@ values without a lifetime.
 Steps are the exponents and mantissas of the marker segment rather than sizes
 in sample units, so nothing is rounded unseen. A caller that has a size takes
 `GeneralEncodeStep::derived_for_size`, which gives the nearest step for scalar
-derived quantisation and refuses a size that no exponent reaches. There is no
-default step: what loss is acceptable is the caller's to say, and choosing
-steps for a rate or a quality target is separate work.
+derived quantisation and refuses a size that no exponent reaches. It takes the
+[coded depth](part2-encoding.md#the-model) of the component: that of the samples
+unless a point transform makes another, and with component stages the one that
+`general_encode_component_depths` gives. There is no default step: what loss is
+acceptable is the caller's to say, and choosing steps for a rate or a quality
+target is separate work.
 
 `GeneralEncodeLayers` is an enum of the ways to say what each layer holds: by
 coding passes, by size or by quality. A target of size or quality only chooses
@@ -1001,10 +1004,12 @@ an error in the caller's description, and would not round trip.
 ## Limits and storage
 
 All parameters, plane sizes and counts are checked before any working storage
-is reserved, apart from the packet list of one tile at a time when tiles divide
-into tile-parts. The counted limits are the codestream's or the decoder's own,
-so the decoder admits what the encoder writes, at least region by region, but
-for bounds on the storage of a tile that the encoder does not check. The
+is reserved, apart from what the checks need, which is reserved within the
+limit: the matrices of component stages, the sub-bands and weights of
+decompositions and kernels, and the packet list of one tile at a time when tiles
+divide into tile-parts. The counted limits are the codestream's or the decoder's
+own, so the decoder admits what the encoder writes, at least region by region,
+but for bounds on the storage of a tile that the encoder does not check. The
 decoder bounds the packet state of a tile in bytes, so the encoder can write a
 tile of very many small precincts that the decoder refuses, for a region too.
 Nor does the decoder hold more than 256 Mi coefficients of a tile's whole
@@ -1051,7 +1056,8 @@ above bound the rest.
   number of threads. `general_encode_requirements` tells what an image needs
   before its coded data, from the description alone and before its samples
   exist. An encode checks that much before it allocates any, but for the
-  matrices of component stages, which it needs for the check and counts first.
+  matrices of component stages and what decompositions and kernels come to,
+  which it needs for the check and counts first.
   The coded data of a tile depends on the samples, so it is counted as it grows,
   before each growth. The marker segments of the main header, less the comments,
   are counted beside both. [Tables and arrays of Part
