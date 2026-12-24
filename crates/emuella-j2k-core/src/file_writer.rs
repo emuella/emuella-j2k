@@ -283,8 +283,9 @@ pub fn wrap_codestream_into(
 /// codestream alone.
 ///
 /// # Errors
-/// Those of [`encode_general_with`] and of [`wrap_codestream`]. An image that
-/// contradicts `file` is refused before it is encoded.
+/// Those of [`encode_general_with`] and of [`wrap_codestream`]. The extensions
+/// of [`GeneralEncodePart2`] are refused. An image that contradicts `file` is
+/// refused before it is encoded.
 pub fn encode_general_file(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
@@ -295,6 +296,18 @@ pub fn encode_general_file(
     let mut output = Vec::new();
     encode_general_file_into(image, &mut output, options, markers, control, file)?;
     Ok(output)
+}
+
+/// Refuse the extensions of ISO/IEC 15444-2, which make a codestream that no
+/// file of Part 1, Part 3 or Part 15 holds.
+pub(crate) fn check_no_extension(markers: &GeneralEncodeMarkers<'_>) -> Result<()> {
+    if markers.part2.is_used() {
+        return Err(J2kError::InvalidParameter {
+            parameter: "part2",
+            message: "a JP2, JPH or Motion JPEG 2000 file cannot hold a codestream with extensions of Part 2",
+        });
+    }
+    Ok(())
 }
 
 /// Encode an image as [`encode_general_file`] does, appending the file to
@@ -310,6 +323,7 @@ pub fn encode_general_file_into(
     control: &GeneralEncodeControl<'_>,
     file: &FileWriteOptions<'_>,
 ) -> Result<()> {
+    check_no_extension(markers)?;
     let description = Description::of_image(image, options)?;
     let mut boxes = description.boxes_before_codestream(file)?;
     let codestream_box = boxes.len();

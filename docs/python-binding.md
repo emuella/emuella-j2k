@@ -189,8 +189,8 @@ within the JP2 Header box. `box` is a tuple as the `metadata` of
 `encode_general_with` and `encode_general_file`, so the
 [general encoding guide](general-encode.md) says what each parameter means,
 which combinations are refused, how layers meet their targets and how much
-storage an encode needs. Encoding reads the buffer protocol and does not import
-numpy.
+storage an encode needs. The extensions of Part 2 cannot be chosen from Python
+yet. Encoding reads the buffer protocol and does not import numpy.
 
 ```python
 import emuella_j2k

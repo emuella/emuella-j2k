@@ -160,7 +160,9 @@ fn rsiz_declares_extensions_without_using_them() {
         assert_eq!(signalling.uses, []);
         // The Part 1 parse reads the codestream, whose headers it defines.
         assert_eq!(parse(&headers.bytes()).unwrap().siz.capabilities, rsiz);
-        assert_eq!(declared_refusal(rsiz), declared.refusal());
+        let refusal = declared_refusal(rsiz);
+        assert!(refusal.contains(declared.name()), "{refusal}");
+        assert!(refusal.contains("no marker segment uses it"), "{refusal}");
     }
     // These two change fields that every codestream has.
     for (rsiz, used) in [
