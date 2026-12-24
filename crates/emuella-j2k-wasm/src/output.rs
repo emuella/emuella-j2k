@@ -1,5 +1,8 @@
 //! Decoded images and encoded bytes as arrays that JavaScript owns.
 
+use std::mem::replace;
+use std::ops::Range;
+
 use emuella_j2k::{ColorModel, ComponentInfo, Image, ImageData, ImageInfo, UnsupportedFeature};
 use js_sys::{
     Array, Int8Array, Int16Array, Int32Array, Uint8Array, Uint8ClampedArray, Uint16Array,
@@ -41,6 +44,33 @@ fn buffer(count: usize, size: usize) -> Result<(JsValue, Uint8Array), JsValue> {
 pub(crate) fn bytes(source: &[u8]) -> Result<JsValue, JsValue> {
     let (_, target) = buffer(source.len(), 1)?;
     target.copy_from(source);
+    Ok(target.into())
+}
+
+/// Copy parts of `source`, which have `length` bytes together, to one array in
+/// turn. Parts that follow one another in `source` are copied at once.
+pub(crate) fn joined(
+    source: &[u8],
+    parts: impl Iterator<Item = Range<usize>>,
+    length: usize,
+) -> Result<JsValue, JsValue> {
+    let (_, target) = buffer(length, 1)?;
+    let mut copied = 0;
+    let mut put = |run: Range<usize>| {
+        // The array has at most 2^32 - 1 bytes, and these are some of them.
+        let end = copied + run.len() as u32;
+        target.subarray(copied, end).copy_from(&source[run]);
+        copied = end;
+    };
+    let mut run = 0..0;
+    for part in parts {
+        if part.start == run.end {
+            run.end = part.end;
+        } else {
+            put(replace(&mut run, part));
+        }
+    }
+    put(run);
     Ok(target.into())
 }
 

@@ -211,8 +211,9 @@ or silences it, and by default shows a warning of the same text only once for a
 line of the program. `departures` always has the list.
 
 `Decoder` and `SourceFileDecoder` also take a JPX file that lists `jp2 `, as the
-JP2 file that it is. They give its first image and do not say which rules it
-breaks. Choose `JpxFile` to have the list and everything else in the file.
+JP2 file that it is. They give its first image, and only with `mode="components"`
+where the file has several codestreams, and do not say which rules it breaks.
+Choose `JpxFile` to have the list and everything else in the file.
 
 These describe the file, with the names of the facade as keys. A key whose box is
 absent is `None`. Bytes are `bytes`, and sizes and places are tuples.
@@ -408,14 +409,17 @@ the global interpreter lock.
 `encode_general_with` and `encode_general_file`, so the
 [general encoding guide](general-encode.md) says what each parameter means,
 which combinations are refused, how layers meet their targets and how much
-storage an encode needs. The extensions of Part 2 cannot be chosen from Python
-yet. Encoding reads the buffer protocol and does not import numpy.
+storage an encode needs. A raw codestream can also use
+[extensions of Part 2](#extensions-of-part-2). Encoding reads the buffer protocol
+and does not import numpy.
 
 ```python
 import emuella_j2k
 
 encoder = emuella_j2k.Encoder(
-    coding=emuella_j2k.Coding(decomposition_levels=4, block_coder="high_throughput"),
+    coding=emuella_j2k.Coding(
+        decomposition_levels=4, block_coder="high_throughput"
+    ),
     component_transform=True,
     tile_size=(1024, 1024),
     max_threads=4,
@@ -433,6 +437,8 @@ decodes to the samples of `image`.
 | `Encoder(...).encode(image, ...)` | `encode_general_with` | a raw codestream |
 | `Encoder(...).encode_file(image, file, ...)` | `encode_general_file` | a JP2 or JPH file |
 | `Encoder(...).requirements(image, ...)` | `general_encode_requirements` | dictionary of `component_samples`, `code_blocks` and `working_bytes`, with every check that comes before the samples |
+| `Encoder(...).component_depths(image, ...)` | `general_encode_component_depths` | a list of the depths of the [codestream's components](#component-stages) |
+| `Encoder(...).decorrelation(image, components, kept, ...)` | `general_encode_decorrelation` | dictionary of the `array` and `offsets` of a [component collection](#component-stages), and `variances` |
 | `wrap_codestream(codestream, file)` | `wrap_codestream` | a file that holds the codestream's bytes unchanged |
 
 ### Images
@@ -450,13 +456,13 @@ a `memoryview`, of integers of 8, 16, 32 or 64 bits, signed or unsigned, or
 booleans, in either byte order and with any strides. Its type tells whether the
 samples are signed.
 
-| Argument of `encode`, `encode_file` and `requirements` | Default | Meaning |
+| Argument of each member with an `image` | Default | Meaning |
 | --- | --- | --- |
 | `layout` | `"HWC"` | where the components of a three-dimensional array are |
 | `precision` | `None` | the precision of the samples, 1 to 27 bits; without it, 1 for booleans and the whole of an 8-bit or 16-bit type. Wider types need it |
 | `size` | `None` | `(width, height)` of the image area on the reference grid; without it, the size of the first component that has no subsampling |
 | `origin` | `(0, 0)` | the image area's first column and row on the reference grid |
-| `cancel` (not `requirements`) | `None` | a `CancelFlag` |
+| `cancel` (not `requirements` or `component_depths`) | `None` | a `CancelFlag` |
 
 `Component(samples, precision=None, separation=(1, 1), quantization=None,
 guard_bits=None, coding=None, region=None)` gives a component a precision, a
@@ -503,6 +509,7 @@ Every parameter of `Encoder` is a keyword argument:
 | `comments` | `[]` | a `str` for text, which ISO/IEC 8859-15 must hold, and `bytes` for binary data |
 | `layers` | `None` | one layer, or a kind and a number for each layer |
 | `profile` | `None` | `("cinema_2k", (frames, seconds))` or `("cinema_4k", (frames, seconds))`, such as `(24, 1)` or `(24000, 1001)` |
+| `part2` | `None` | a `Part2` with [extensions of Part 2](#extensions-of-part-2) |
 | `max_threads`, `max_working_bytes`, `max_output_bytes` | `None` | the facade's limits, of which the defaults set none on storage; comments that alone need more output bytes are refused before any is copied |
 
 The kinds of `layers` are `"passes"`, `"bytes"`, `"millibits_per_sample"` and
@@ -529,6 +536,117 @@ the lowest.
 `ProgressionVolume(progression, resolutions=None, components=None,
 end_layer=None)` limits a volume to ranges `(first, end)` that leave `end` out.
 
+### Extensions of Part 2
+
+`Part2` says which [extensions of ISO/IEC 15444-2](part2-encoding.md) a raw
+codestream uses. Without one, an encode is of Part 1 or Part 15, byte for byte.
+A decoder has to know of the extensions, so `encode_file` and an `Mj2Writer`
+refuse them. A [JPX file](#writing-a-jpx-file) can hold such a codestream, which
+`encode` makes first.
+
+```python
+# Splits the image along its rows alone, and rounds less of it to zero.
+rows = emuella_j2k.Decomposition(["horizontal"] * 5)
+part2 = emuella_j2k.Part2(
+    components=[emuella_j2k.Part2Component(decomposition=rows, deadzone=8192)],
+)
+# Without a split in both directions, each sub-band is given a step.
+encoder = emuella_j2k.Encoder(quantization=[(10, 0)] * 6, part2=part2)
+codestream = encoder.encode(grey)
+```
+
+Every argument is a keyword argument but those shown without one, and what is left
+out is as in Part 1.
+
+| Argument of `Part2` | Meaning |
+| --- | --- |
+| `bypass_start` | the bit-plane, 2, 3 or 4, [where](part2-encoding.md#bypass-start) the code-block style `"bypass"` starts |
+| `dc_offsets` | [typed numbers](#typed-numbers), one for each component, that [take the place](part2-encoding.md#dc-offsets) of the level shift |
+| `components` | a list of a `Part2Component` for each component of the image, in order |
+| `component_stages` | [component stages](#component-stages) |
+
+| Argument of `Part2Component` | Meaning |
+| --- | --- |
+| `point_transform` | [`"sign_magnitude"`, a `GammaTransform` or a `TableTransform`](part2-encoding.md#point-transforms) |
+| `deadzone` | an adjustment of the [deadzones](part2-encoding.md#deadzones) in units of 2^-15, or a list of one for each sub-band |
+| `trellis` | `True` for [trellis coded quantisation](part2-encoding.md#trellis-coded-quantisation) |
+| `decomposition` | a [`Decomposition`](part2-encoding.md#decompositions) |
+| `kernel` | a [`ReversibleKernel` or an `IrreversibleKernel`](part2-encoding.md#kernels) |
+
+- `GammaTransform(exponent=, toe_slope=, threshold=, continuity_a=, continuity_b=,
+  coded_bits=)` takes its first five numbers in units of 1/65535. All six are
+  required.
+- `TableTransform(precision, values, coded_bits, coded_signed=False, minimum=0,
+  maximum=2**32 - 1)` has values of `precision` bits for coded values at equal
+  distances from `minimum` to `maximum`, in units of 1/(2^32 - 1) of their range.
+- `Decomposition(splits, depths=None, structure=None)` has the first split of each
+  level, the finest first, and optionally how deep each level splits and the
+  splits below the first. A split is `"none"`, `"both"`, `"horizontal"` or
+  `"vertical"`. Its `sub_band_gains` is a list with the base-2 logarithm of the
+  gain of each sub-band, in the order of the codestream. A list of quantisation
+  steps or deadzones has as many entries.
+- `ReversibleKernel(steps, starts_odd=False)` has an `(exponent, residue,
+  coefficients)` for each lifting step, and `IrreversibleKernel(steps, scale=,
+  starts_odd=False)` a list of coefficients for each. The steps are in the order
+  of the codestream.
+
+#### Typed numbers
+
+DC offsets, and the arrays and offsets of component stages, are written in the type
+that the caller chooses. Give `(kind, values)`, such as `("signed_16", [1, -4])`,
+or an array whose items have the type of a kind, in either byte order:
+
+| Kind | Type of numpy | `dc_offsets` | `array` and `offsets` |
+| --- | --- | --- | --- |
+| `"unsigned_8"` | `uint8` | yes | no |
+| `"signed_16"` | `int16` | yes | yes |
+| `"signed_32"` | `int32` | no | yes |
+| `"float_32"` | `float32` | yes | yes |
+| `"float_64"` | `float64` | yes | yes |
+
+The nearest `float32` stands for a number given as `"float_32"`. A number too large
+for its kind, a fraction given for a whole number and an array of any other type
+are refused, and nothing is converted.
+
+#### Component stages
+
+`component_stages` has a list of `ComponentCollection` for each
+[stage](part2-encoding.md#component-stages), in the order in which a decoder
+applies them. `ComponentCollection(inputs, outputs, array=None, offsets=None)` has
+the numbers of the components that it takes and makes, a weight of each input for
+each output, and an offset for each output. An array of two dimensions has a row
+for each output; one of one dimension, or a list, has those rows one after another.
+
+`Encoder.decorrelation(image, components, kept)` derives a collection from the
+image for some of its components, of which the codestream has `kept`. It returns
+the `array`, a `memoryview` of `float32` with those dimensions, the `offsets`, and
+the variance of every component before any is left out. The steps of a
+quantisation are relative to the depths of the codestream's components, which
+`Encoder.component_depths(image)` tells:
+
+```python
+found = emuella_j2k.Encoder().decorrelation(image, [0, 1, 2], 3)
+collection = emuella_j2k.ComponentCollection(
+    [0, 1, 2], [0, 1, 2], found["array"], found["offsets"]
+)
+part2 = emuella_j2k.Part2(component_stages=[[collection]])
+depths = emuella_j2k.Encoder(part2=part2).component_depths(image)
+planes = [
+    # The exponents follow the depths, so that the steps are alike.
+    emuella_j2k.Component(image[..., i], quantization=(depth + 5, 0))
+    for i, depth in enumerate(depths)
+]
+codestream = emuella_j2k.Encoder(part2=part2).encode(planes)
+```
+
+`requirements` counts neither the coded bytes nor the marker segments and arrays of
+component stages, so give `max_working_bytes` more than its `working_bytes`.
+
+A list here is read once, when the object is made, and may be any iterable. One with
+more entries than the facade could admit is refused without reading the rest. An
+object does not change afterwards, so that several others may share it. What goes
+together is checked by the encode.
+
 ### Files
 
 `FileOptions` describes what `encode_file` and `wrap_codestream` write round a
@@ -536,7 +654,7 @@ codestream:
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `color` | required | `"grayscale"`, `"srgb"`, `"sycc"`, `"unspecified"`, `("restricted_icc", profile)` or `("any_icc", profile)` |
+| `color` | required | `"grayscale"`, `"srgb"`, `"sycc"`, `"unspecified"`, `("restricted_icc", profile)`, `("any_icc", profile)` or, in a JPH file, `("parameterized", (primaries, transfer, matrix, full_range))` with [code points](colour-code-points.md) of Rec. ITU-T H.273 |
 | `format` | `"jp2"` | `"jp2"` or `"jph"` |
 | `palette` | `None` | a `Palette` |
 | `channels` | `[]` | `(channel, kind, association)` for every channel, or nothing where the channels are the colours in order |
@@ -557,7 +675,12 @@ that the palette does not change.
 ```python
 options = emuella_j2k.FileOptions(
     "srgb",
-    channels=[(0, "color", 1), (1, "color", 2), (2, "color", 3), (3, "opacity", "image")],
+    channels=[
+        (0, "color", 1),
+        (1, "color", 2),
+        (2, "color", 3),
+        (3, "opacity", "image"),
+    ],
     metadata=[("xml", b"<title>An example</title>")],
 )
 file = encoder.encode_file(rgba, options)
@@ -569,9 +692,8 @@ A call first checks the image's description and the encoder's parameters,
 `max_working_bytes` included. It then copies the arrays while it holds the
 global interpreter lock, and encodes the copy without that lock. `encode_file`
 checks its `FileOptions` against the image after the copy, before it encodes.
-Other threads run meanwhile, may change the
-arrays and may share the encoder. The copy is as large as the arrays and is not
-counted in `max_working_bytes`.
+Other threads run meanwhile, may change the arrays and may share the encoder. The
+copy is as large as the arrays and is not counted in `max_working_bytes`.
 
 `CancelFlag().cancel()`, from another thread, stops the encodes that were given
 the flag: each soon raises `CancelledError`. Python handles signals between
@@ -609,7 +731,9 @@ with every coding pass; the other is `None`.
 
 Wrong Python types, such as a `str` input or a region of three values, raise
 `TypeError` or `ValueError` before reaching the facade, and an integer that no
-such parameter could hold raises `OverflowError`.
+such parameter could hold raises `OverflowError`. A number within a list or an
+array of [Part 2](#extensions-of-part-2) that its type cannot hold raises
+`InvalidArgumentError` with the name of the list.
 
 A write of an [`Mj2Writer`](#writing-a-motion-jpeg-2000-file) that fails raises
 the `OSError` of the system or the exception of the file object, not a `J2kError`.
@@ -674,6 +798,13 @@ parameter, and equal messages for refusals. They make those arrays with
 `memoryview` and `ctypes`, and one encodes where numpy cannot be imported. Others
 give the same arrays with other strides, made with numpy, and require the
 decoder to return what was encoded.
+
+For Part 2, the example writes in `part2_encoding.json` the encodes of the C ABI
+tests, with each extension alone and with several together, and every refusal. The
+tests require the facade's bytes, requirements, depths, refusals and JPX files,
+with numbers from lists and from arrays, and the samples that the facade's decoder
+gives. Others give numbers that no type holds, arrays of other shapes and lists
+that never end.
 
 For JPX, the example writes files of the project's own, whole and with a rule of
 the text broken in each way that the reader knows, and the facade's answers in

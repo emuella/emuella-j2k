@@ -46,7 +46,6 @@ limit.
 | A trellis style with the 5-3 transform | Annex D quantises the coefficients of irreversible transforms |
 | A CAP marker segment, unless it declares no part but 2 and 15 | The general path admits no other capability declaration |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
-| `decode_rendered_partial` and `decode_rendered_partial_into` | Not implemented for a codestream that needs Part 2; `decode` renders the whole image |
 
 A trellis style that Rsiz does not signal, or whose steps do not fit the
 marker segment or the decomposition levels, is invalid input.

@@ -25,7 +25,7 @@ use emuella_j2k::{
 };
 use serde_json::{Value, json};
 
-use super::icc;
+use super::icc_profile;
 
 /// One component's samples: a ramp with a wave of a period that differs
 /// between components.
@@ -215,7 +215,7 @@ impl Cases {
     }
 }
 
-fn refusal(error: &J2kError) -> Value {
+pub fn refusal(error: &J2kError) -> Value {
     let mut refusal = super::refusal(error);
     refusal["error"]["message"] = error.to_string().into();
     refusal["error"]["attributes"] = match error {
@@ -976,12 +976,15 @@ fn profiles(cases: &mut Cases) {
 
 /// A synthetic version 4.3 input profile of grey data with an identity curve.
 fn grey_profile() -> Vec<u8> {
-    icc::profile(
+    icc_profile::profile(
         b"scnr",
         b"GRAY",
         &[
-            (b"wtpt", icc::element(b"XYZ ", &icc::illuminant())),
-            (b"kTRC", icc::element(b"curv", &[0; 4])),
+            (
+                b"wtpt",
+                icc_profile::element(b"XYZ ", &icc_profile::illuminant()),
+            ),
+            (b"kTRC", icc_profile::element(b"curv", &[0; 4])),
         ],
     )
 }

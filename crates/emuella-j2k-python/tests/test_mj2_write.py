@@ -538,6 +538,12 @@ class Paths(Writing):
         self.assertEqual(self.names(), ["film.mj2"])
         self.refuse("incomplete", film.finish)
 
+    def test_a_device_is_written_directly(self):
+        with self.film(os.devnull) as film:
+            film.encode_frame(1, picture(), encoder(), 1)
+        self.assertTrue(os.path.exists(os.devnull))
+        self.assertFalse(os.path.isfile(os.devnull))
+
     @unittest.skipUnless(os.path.exists("/dev/full"), "a device that is full")
     def test_a_device_that_is_full(self):
         self.assertRaises(OSError, Mj2Writer, "/dev/full", 600)

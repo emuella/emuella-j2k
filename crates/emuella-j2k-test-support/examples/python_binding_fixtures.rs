@@ -33,16 +33,21 @@ mod capi {
     include!("../../emuella-j2k-capi/tests/native/jpx_answers.rs");
     include!("../../emuella-j2k-capi/tests/native/mj2_fixtures.rs");
     include!("../../emuella-j2k-capi/tests/native/mj2_answers.rs");
+    include!("../../emuella-j2k-capi/tests/native/part2_fixtures.rs");
 }
 
 #[path = "support/python_encoding.rs"]
 mod encoding;
 #[path = "support/python_icc.rs"]
 mod icc;
+#[path = "support/icc_profile.rs"]
+mod icc_profile;
 #[path = "support/jpx_answers.rs"]
 mod jpx;
 #[path = "support/mj2_answers.rs"]
 mod mj2;
+#[path = "support/part2_answers.rs"]
+mod part2;
 
 fn feature(feature: UnsupportedFeature) -> &'static str {
     match feature {
@@ -502,6 +507,7 @@ fn main() {
     fixtures.push(icc::fixture(&destination));
     jpx::write(&destination);
     mj2::write(&destination);
+    part2::write(&destination);
     std::fs::write(
         destination.join("manifest.json"),
         serde_json::to_string_pretty(&json!({"fixtures": fixtures})).unwrap(),

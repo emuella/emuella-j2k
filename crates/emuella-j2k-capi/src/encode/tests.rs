@@ -10,7 +10,7 @@ assert_impl_all!(EncodedState: Send, Sync);
 /// A failure as C sees it: the status, the feature and the diagnostic.
 pub(crate) type Refusal = (EmuellaJ2kStatus, u8, String);
 
-fn refusal(failure: AbiFailure) -> Refusal {
+pub(crate) fn refusal(failure: AbiFailure) -> Refusal {
     (failure.status, failure.feature, failure.message)
 }
 
@@ -38,7 +38,7 @@ pub(crate) fn take_error(error: *mut EmuellaJ2kError) -> Refusal {
     }
 }
 
-fn pointer<T>(value: Option<&T>) -> *const T {
+pub(crate) fn pointer<T>(value: Option<&T>) -> *const T {
     value.map_or(ptr::null(), ptr::from_ref)
 }
 
@@ -76,16 +76,16 @@ fn take(
 /// A whole request. Every array that its structures name outlives the call,
 /// because each test holds them.
 #[derive(Clone, Copy)]
-struct Request<'a> {
-    image: &'a EmuellaJ2kEncodeImageV0,
-    options: Option<&'a EmuellaJ2kEncodeOptionsV0>,
-    markers: Option<&'a EmuellaJ2kEncodeMarkersV0>,
-    control: Option<&'a EmuellaJ2kEncodeControlV0>,
-    file: Option<&'a EmuellaJ2kFileOptionsV0>,
+pub(crate) struct Request<'a> {
+    pub(crate) image: &'a EmuellaJ2kEncodeImageV0,
+    pub(crate) options: Option<&'a EmuellaJ2kEncodeOptionsV0>,
+    pub(crate) markers: Option<&'a EmuellaJ2kEncodeMarkersV0>,
+    pub(crate) control: Option<&'a EmuellaJ2kEncodeControlV0>,
+    pub(crate) file: Option<&'a EmuellaJ2kFileOptionsV0>,
 }
 
 impl<'a> Request<'a> {
-    fn new(image: &'a EmuellaJ2kEncodeImageV0) -> Self {
+    pub(crate) fn new(image: &'a EmuellaJ2kEncodeImageV0) -> Self {
         Self {
             image,
             options: None,
@@ -95,7 +95,7 @@ impl<'a> Request<'a> {
         }
     }
 
-    fn encode(self) -> Result<Vec<u8>, Refusal> {
+    pub(crate) fn encode(self) -> Result<Vec<u8>, Refusal> {
         let mut encoded = ptr::dangling_mut();
         let mut error = ptr::dangling_mut();
         // SAFETY: The structures are live, the tests hold what they name, and
@@ -114,7 +114,7 @@ impl<'a> Request<'a> {
         take(status, encoded, error)
     }
 
-    fn requirements(self) -> Result<EmuellaJ2kEncodeRequirementsV0, Refusal> {
+    pub(crate) fn requirements(self) -> Result<EmuellaJ2kEncodeRequirementsV0, Refusal> {
         let mut needs = EmuellaJ2kEncodeRequirementsV0 {
             working_bytes: 77,
             ..Default::default()
@@ -139,7 +139,7 @@ impl<'a> Request<'a> {
     }
 
     #[track_caller]
-    fn is_invalid(self, text: &str) {
+    pub(crate) fn is_invalid(self, text: &str) {
         let encoded = self.encode().map(|bytes| bytes.len());
         let (status, _, message) = encoded.expect_err(text);
         assert_eq!(status, EMUELLA_J2K_STATUS_INVALID_ARGUMENT, "{message}");
@@ -187,6 +187,7 @@ macro_rules! headered {
         }
     };
 }
+pub(crate) use headered;
 
 pub(crate) fn component(
     samples: &[u8],
@@ -257,7 +258,7 @@ pub(crate) fn options() -> EmuellaJ2kEncodeOptionsV0 {
 }
 
 /// The coding of a null pointer.
-fn coding() -> EmuellaJ2kEncodeCodingV0 {
+pub(crate) fn coding() -> EmuellaJ2kEncodeCodingV0 {
     headered!(EmuellaJ2kEncodeCodingV0 {
         decomposition_levels: 5,
         code_block_width_exponent: 6,
@@ -270,7 +271,7 @@ fn coding() -> EmuellaJ2kEncodeCodingV0 {
     })
 }
 
-fn markers() -> EmuellaJ2kEncodeMarkersV0 {
+pub(crate) fn markers() -> EmuellaJ2kEncodeMarkersV0 {
     headered!(EmuellaJ2kEncodeMarkersV0 {
         progression_volumes: ptr::null(),
         tile_progressions: ptr::null(),
@@ -287,6 +288,7 @@ fn markers() -> EmuellaJ2kEncodeMarkersV0 {
         packet_lengths: 0,
         packet_headers: 0,
         reserved_bytes: [0; 2],
+        part2: ptr::null(),
     })
 }
 
@@ -326,6 +328,11 @@ pub(crate) fn file(format: u8, color: u8) -> EmuellaJ2kFileOptionsV0 {
         reserved_word: 0,
         capture: NO_RESOLUTION,
         display: NO_RESOLUTION,
+        primaries: 0,
+        transfer: 0,
+        matrix: 0,
+        full_range: 0,
+        color_reserved_byte: 0,
     })
 }
 
@@ -985,6 +992,11 @@ fn every_box_of_a_file_reaches_the_facade() {
                 &rgb,
                 FileColor::Unspecified,
             ),
+            (
+                EMUELLA_J2K_FILE_COLOR_PARAMETERIZED,
+                &rgb,
+                FileColor::CodePoints(ColorCodePoints::new(12, 8, 1, true)),
+            ),
         ] {
             let mut raw = file(format, color);
             if color == EMUELLA_J2K_FILE_COLOR_RESTRICTED_ICC
@@ -992,6 +1004,10 @@ fn every_box_of_a_file_reaches_the_facade() {
             {
                 raw.icc_profile = profile.as_ptr();
                 raw.icc_profile_bytes = profile.len();
+            }
+            if let FileColor::CodePoints(points) = expected {
+                (raw.primaries, raw.transfer) = (points.primaries, points.transfer);
+                (raw.matrix, raw.full_range) = (points.matrix, points.full_range.into());
             }
             let expected = FileWriteOptions::new(expected_format, expected);
             if let Ok(file) = compare_file(planes, &raw, &expected) {
@@ -1004,7 +1020,7 @@ fn every_box_of_a_file_reaches_the_facade() {
         }
     }
     // JPH takes both kinds of a profile, and JP2 the restricted kind alone.
-    assert_eq!(written, 2 * (3 + 4) + 1 + 2);
+    assert_eq!(written, 2 * (3 + 4) + 1 + 2 + 2);
 
     let raw_formats = [EmuellaJ2kSampleFormatV0 {
         bits_per_sample: 8,
@@ -1525,6 +1541,12 @@ fn a_malformed_description_is_refused() {
     refused!("icc_profile is only", file, srgb, {
         icc_profile: b"p".as_ptr(), icc_profile_bytes: 1
     });
+    refused!("code points are only", file, srgb, { matrix: 1 });
+    refused!("code points are only", file, srgb, { full_range: 1 });
+    refused!("full_range must be", file, file(EMUELLA_J2K_FORMAT_JPH, EMUELLA_J2K_FILE_COLOR_PARAMETERIZED), {
+        full_range: 2
+    });
+    refused!("file reserved", file, srgb, { color_reserved_byte: 1 });
     refused!("resolution", file, srgb, { has_capture_resolution: 2 });
     refused!("resolution", file, srgb, { has_display_resolution: 2 });
     let grid = |vertical_numerator, reserved| EmuellaJ2kGridResolutionV0 {
@@ -2767,6 +2789,17 @@ fn structures_of_the_first_version_have_none_of_what_was_added() {
         first: unsafe { ptr::from_ref(&short).cast::<EncodeOptionsFirst>().read() },
         after: [u64::MAX; 6],
     };
+    let first_markers = size_of::<EncodeMarkersFirst>();
+    assert_eq!(first_markers, 72);
+    let named = EmuellaJ2kEncodeMarkersV0 {
+        struct_size: first_markers,
+        ..markers()
+    };
+    let named = Cut {
+        // SAFETY: The value is initialised, and longer than its first version.
+        first: unsafe { ptr::from_ref(&named).cast::<EncodeMarkersFirst>().read() },
+        after: [u64::MAX; 6],
+    };
     let image_of_old = EmuellaJ2kEncodeImageV0 {
         components: old.first.as_ptr().cast(),
         ..whole
@@ -2779,7 +2812,7 @@ fn structures_of_the_first_version_have_none_of_what_was_added() {
         emuella_j2k_encode(
             &image_of_old,
             ptr::from_ref(&short).cast(),
-            ptr::null(),
+            ptr::from_ref(&named).cast(),
             ptr::null(),
             ptr::null(),
             &mut encoded,
@@ -2787,7 +2820,27 @@ fn structures_of_the_first_version_have_none_of_what_was_added() {
         )
     };
     assert_eq!(take(status, encoded, error).unwrap(), expected);
-    assert_eq!((old.after, short.after), ([u64::MAX; 6], [u64::MAX; 6]));
+    for after in [old.after, short.after, named.after] {
+        assert_eq!(after, [u64::MAX; 6]);
+    }
+
+    // A file description of the first version has no code points.
+    let first_file = size_of::<FileOptionsFirst>();
+    assert_eq!(first_file, 112);
+    let srgb = file(EMUELLA_J2K_FORMAT_JP2, EMUELLA_J2K_FILE_COLOR_SRGB);
+    let expected = wrap(&expected, Some(&srgb)).unwrap();
+    let old = EmuellaJ2kFileOptionsV0 {
+        struct_size: first_file,
+        primaries: 1,
+        full_range: 9,
+        ..srgb
+    };
+    let encoded = Request {
+        options: Some(&tiled),
+        file: Some(&old),
+        ..Request::new(&whole)
+    };
+    assert_eq!(encoded.encode().unwrap(), expected);
 
     // No header declares a size between two versions, or one below the first.
     for struct_size in [first_options - 8, first_options + 8, 64 - 1] {
@@ -2800,6 +2853,17 @@ fn structures_of_the_first_version_have_none_of_what_was_added() {
             ..Request::new(&whole)
         }
         .is_invalid("options: ");
+    }
+    for struct_size in [first_markers - 8, first_markers + 4] {
+        let between = EmuellaJ2kEncodeMarkersV0 {
+            struct_size,
+            ..markers()
+        };
+        Request {
+            markers: Some(&between),
+            ..Request::new(&whole)
+        }
+        .is_invalid("markers: ");
     }
     for struct_size in [first_component - 8, first_component + 8, 120] {
         let between = [EmuellaJ2kEncodeComponentV0 {

@@ -161,9 +161,9 @@ build output stays under `facade-public-api` in the Cargo target directory.
 
 ### Hosted CI build cache
 
-The hosted `test` job restores one disposable Rust cache after the exported
-public-tree audit and before compilation, using the pinned compiler. It covers the root
-workspace's debug and release `target`
+The hosted `test` job, which runs on Linux, restores one disposable Rust cache
+after the exported public-tree audit and before compilation, using the pinned
+compiler. It covers the root workspace's debug and release `target`
 profiles, the separate codestream fuzz workspace's `target`, and their shared
 Cargo registry. The C API check keeps its own temporary target so each run
 builds and checks its generated header and native consumers from a clean target.
@@ -178,6 +178,9 @@ immutable, and Cargo still checks source freshness and runs every verification
 command. A cache miss or service warning means a normal uncached build; inspect
 the restore key, saved archive and Cargo compilation lines before treating a
 reported hit as effective reuse.
+
+The two [Windows jobs](docs/testing.md#windows) build in the checkout itself and
+restore a cache each, which only `main` saves.
 
 ## Standards and implementation provenance
 

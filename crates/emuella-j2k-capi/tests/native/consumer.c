@@ -1,5 +1,3 @@
-#define _POSIX_C_SOURCE 200809L
-
 #include "emuella_j2k.h"
 
 #include <assert.h>
@@ -8,8 +6,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <string.h>
-#include <pthread.h>
-#include <sched.h>
+#include <threads.h>
 
 #define ASSERT_LAYOUT(type, size, alignment) \
   _Static_assert(sizeof(type) == size, #type " size"); \
@@ -201,6 +198,7 @@ ASSERT_OFFSET(EmuellaJ2kDecodeWorkV0, workspace_retained_heap_bytes, 168);
 #include "general.h"
 #include "container.h"
 #include "encode.h"
+#include "encode_part2.h"
 #include "files.h"
 #include "jpx.h"
 #include "jpx_write.h"
@@ -239,7 +237,7 @@ static EmuellaJ2kStatus read_at(void *opaque, uint64_t offset,
     int ticket = atomic_fetch_add(&context->barrier_entries, 1);
     if (ticket < 2) {
       while (atomic_load(&context->barrier_entries) < 2) {
-        sched_yield();
+        thrd_yield();
       }
     }
   }
@@ -261,7 +259,7 @@ typedef struct ConcurrentDecode {
   uint8_t samples[4];
 } ConcurrentDecode;
 
-static void *decode_concurrently(void *opaque) {
+static int decode_concurrently(void *opaque) {
   ConcurrentDecode *decode = (ConcurrentDecode *)opaque;
   decode->status = emuella_j2k_decode_components_region(
       decode->decoder, decode->workspace, &decode->request, &decode->image, NULL);
@@ -269,7 +267,7 @@ static void *decode_concurrently(void *opaque) {
     decode->status = emuella_j2k_image_copy(
         decode->image, decode->samples, sizeof(decode->samples), 2, NULL);
   }
-  return NULL;
+  return 0;
 }
 
 int main(int argc, char **argv) {
@@ -279,6 +277,7 @@ int main(int argc, char **argv) {
   test_general(argv[2]);
   test_container(argv[2]);
   test_encode(argv[2]);
+  test_encode_part2(argv[2]);
   test_files(argv[2]);
   test_jpx(argv[2]);
   test_jpx_write(argv[2]);
@@ -286,10 +285,13 @@ int main(int argc, char **argv) {
   test_mj2_write(argv[2]);
   assert(emuella_j2k_abi_version() == EMUELLA_J2K_ABI_VERSION);
   assert(strcmp(emuella_j2k_package_version(), "0.1.0") == 0);
-  SourceContext source_context = {
-      CODESTREAM, sizeof(CODESTREAM), ATOMIC_VAR_INIT(false), ATOMIC_VAR_INIT(0),
-      ATOMIC_VAR_INIT(0), ATOMIC_VAR_INIT(false),
-  };
+  SourceContext source_context;
+  source_context.bytes = CODESTREAM;
+  source_context.length = sizeof(CODESTREAM);
+  atomic_init(&source_context.concurrent_mode, false);
+  atomic_init(&source_context.barrier_entries, 0);
+  atomic_init(&source_context.active_callbacks, 0);
+  atomic_init(&source_context.overlap_observed, false);
   EmuellaJ2kSourceV0 source = {
       sizeof(source), EMUELLA_J2K_ABI_VERSION, 0, sizeof(CODESTREAM),
       &source_context, read_at,
@@ -353,11 +355,11 @@ int main(int argc, char **argv) {
     decodes[index].request.collect_work = 1;
   }
   atomic_store(&source_context.concurrent_mode, true);
-  pthread_t threads[2];
-  assert(pthread_create(&threads[0], NULL, decode_concurrently, &decodes[0]) == 0);
-  assert(pthread_create(&threads[1], NULL, decode_concurrently, &decodes[1]) == 0);
+  thrd_t threads[2];
+  assert(thrd_create(&threads[0], decode_concurrently, &decodes[0]) == thrd_success);
+  assert(thrd_create(&threads[1], decode_concurrently, &decodes[1]) == thrd_success);
   for (size_t index = 0; index < 2; ++index) {
-    assert(pthread_join(threads[index], NULL) == 0);
+    assert(thrd_join(threads[index], NULL) == thrd_success);
     assert(decodes[index].status == EMUELLA_J2K_STATUS_OK);
     assert(memcmp(decodes[index].samples,
                   (const uint8_t[]){5, 6, 9, 10}, 4) == 0);

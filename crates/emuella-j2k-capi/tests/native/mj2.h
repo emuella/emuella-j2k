@@ -328,8 +328,7 @@ static void test_mj2_answers(const char *directory, const char *name) {
   /* The handle owns what it read. */
   free(bytes);
 
-  char *actual = NULL;
-  FILE *text = open_memstream(&actual, &actual_length);
+  FILE *text = tmpfile();
   assert(text != NULL);
   if (status == EMUELLA_J2K_STATUS_OK) {
     assert(movie != NULL && error == NULL);
@@ -338,7 +337,7 @@ static void test_mj2_answers(const char *directory, const char *name) {
     assert(movie == NULL);
     jpx_refused(text, status, error);
   }
-  assert(fclose(text) == 0);
+  char *actual = jpx_text(text, &actual_length);
   jpx_same_text(name, actual, actual_length, expected, expected_length);
   free(actual);
   free(expected);

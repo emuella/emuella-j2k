@@ -15,9 +15,11 @@ use emuella_j2k_core::{
     decode, decode_partial, decode_rendered_partial, encode_general, encode_general_file,
     encode_general_with,
 };
+#[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Command;
 
 fn options() -> GeneralEncodeOptions {
@@ -363,6 +365,82 @@ fn a_failed_replacement_keeps_every_file() {
     assert!(error.contains("cannot write a_2.pgx"), "{error}");
     assert_eq!(fs::read(folder.join("a_0.pgx")).unwrap(), b"mine");
     assert_eq!(names(&folder), ["a_0.pgx", "a_2.pgx", "in.jp2"]);
+}
+
+/// Names do not depend on case, a backslash divides them and `NUL` is a device.
+#[cfg(windows)]
+#[test]
+fn paths_are_those_of_windows() {
+    let folder = folder("windows-paths");
+    let input = srgb_file();
+    fs::write(folder.join("in.jp2"), &input).unwrap();
+    fs::create_dir(folder.join("sub")).unwrap();
+    for name in ["IN.JP2", r"SUB\..\In.jp2", r".\in.jp2", "in.jp2."] {
+        let line = format!("decode --format pnm in.jp2 {name}");
+        assert!(fail(&folder, &line).contains("exists"), "{name}");
+        let error = fail(&folder, &format!("{line} --force"));
+        assert!(error.contains("is the input"), "{name}: {error}");
+    }
+    assert_eq!(fs::read(folder.join("in.jp2")).unwrap(), input);
+
+    succeed(&folder, r"decode .\in.jp2 sub\a.ppm");
+    succeed(&folder, r"decode IN.JP2 Sub\b.pgx");
+    assert_eq!(
+        pixmap(&folder.join("sub/a.ppm"), "P6", WIDTH as u32, HEIGHT as u32),
+        interleaved(&planes())
+    );
+    let written = ["a.ppm", "b_0.pgx", "b_1.pgx", "b_2.pgx"];
+    assert_eq!(names(&folder.join("sub")), written);
+
+    for name in ["NUL", r"\\.\NUL"] {
+        let line = format!("decode --format pnm in.jp2 {name}");
+        assert!(fail(&folder, &line).contains("exists"), "{name}");
+        assert!(succeed(&folder, &format!("{line} --force")).is_empty());
+    }
+    assert_eq!(names(&folder), ["in.jp2", "sub"]);
+}
+
+/// Windows refuses to replace a file that is marked as read-only, or that
+/// another program keeps to itself.
+#[cfg(windows)]
+#[test]
+fn a_file_that_windows_keeps_is_not_replaced() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = folder("windows-kept");
+    fs::write(folder.join("in.jp2"), srgb_file()).unwrap();
+    for name in ["marked.ppm", "open.ppm", "shared.ppm"] {
+        fs::write(folder.join(name), "mine").unwrap();
+    }
+    let marked = folder.join("marked.ppm");
+    let mut permissions = fs::metadata(&marked).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&marked, permissions).unwrap();
+    let open = |name: &str, share: u32| {
+        let mut options = fs::OpenOptions::new();
+        let file = options.read(true).share_mode(share).open(folder.join(name));
+        file.unwrap()
+    };
+    // Others may read the one, and also write, rename and delete the other.
+    let kept = open("open.ppm", 1);
+    let shared = open("shared.ppm", 7);
+    for name in ["marked.ppm", "open.ppm"] {
+        let error = fail(&folder, &format!("decode --force in.jp2 {name}"));
+        assert!(error.contains(&format!("cannot write {name}")), "{error}");
+        assert_eq!(fs::read(folder.join(name)).unwrap(), b"mine");
+    }
+    succeed(&folder, "decode --force in.jp2 shared.ppm");
+    drop((kept, shared));
+    succeed(&folder, "decode --force in.jp2 open.ppm");
+    for name in ["open.ppm", "shared.ppm"] {
+        assert_eq!(
+            pixmap(&folder.join(name), "P6", WIDTH as u32, HEIGHT as u32),
+            interleaved(&planes())
+        );
+    }
+    assert_eq!(
+        names(&folder),
+        ["in.jp2", "marked.ppm", "open.ppm", "shared.ppm"]
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -772,10 +850,13 @@ fn a_part_2_codestream_is_described_by_the_extensions_it_uses() {
             .unwrap()
             .ends_with(&planes()[1])
     );
-    // It is rendered whole or not at all, and its components are served in
-    // part.
-    let refused = fail(&folder, "decode in.j2k b.ppm --region 0,0,8,8");
-    assert!(refused.contains("--components all decodes"), "{refused}");
+    // A part of it is rendered too, and has the samples of the whole.
+    succeed(&folder, "decode in.j2k b.ppm --region 3,2,8,5");
+    let whole = pixmap(&folder.join("a.ppm"), "P6", WIDTH as u32, HEIGHT as u32);
+    assert_eq!(
+        pixmap(&folder.join("b.ppm"), "P6", 8, 5),
+        part_of(&whole, 3, 2, 8, 5)
+    );
     succeed(
         &folder,
         "decode in.j2k b.pgx --region 0,0,8,8 --components all",

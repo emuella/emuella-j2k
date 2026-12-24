@@ -369,6 +369,175 @@ fn image_components_render_as_those_of_other_raw_codestreams() {
     assert!(decode(&unmoved, &rendered).is_ok());
 }
 
+/// The rows and columns of `region` in 8-bit planes of `width` samples.
+fn cut(planes: &[Vec<u8>], width: u32, region: Region) -> Vec<Vec<u8>> {
+    planes
+        .iter()
+        .map(|plane| {
+            plane
+                .chunks_exact(width as usize)
+                .skip(region.y as usize)
+                .take(region.height as usize)
+                .flat_map(|row| &row[region.x as usize..][..region.width as usize])
+                .copied()
+                .collect()
+        })
+        .collect()
+}
+
+/// A rendered part of a raw codestream is that part of its rendered image,
+/// for every way to ask for one.
+#[test]
+fn rendered_parts_are_parts_of_the_rendered_image() {
+    let window = Region {
+        x: 11,
+        y: 6,
+        width: 18,
+        height: 15,
+    };
+    let whole = PartialDecodeOptions::default().with_target_layout(ComponentLayout::Planar);
+    let halved = whole
+        .clone()
+        .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 });
+    let transformed = |ht| stream(ht, &[(8, false); 3]);
+    let (input, mut expected) = transformed(false);
+    let input = with_point_transforms(&input, &[nlt(None, (8, false), NEGATIVE)], &[]);
+    for sample in expected.iter_mut().flatten() {
+        *sample = 255 - *sample;
+    }
+    let inverted = (input, expected);
+    for (input, expected) in [
+        stream(false, &[(8, false)]),
+        transformed(false),
+        transformed(true),
+        inverted,
+    ] {
+        let full = decode(&input, &DecodeOptions::default()).unwrap();
+        assert_eq!(planes(&full), expected);
+        assert_eq!(decode_rendered_partial(&input, &whole).unwrap(), full);
+        let part = decode_rendered_partial(&input, &whole.clone().with_region(Some(window)));
+        assert_eq!(
+            planes(&part.unwrap()),
+            cut(&expected, full.info.width, window)
+        );
+
+        let half = decode_rendered_partial(&input, &halved).unwrap();
+        // The components at that resolution, which a rendering names no more.
+        let native = decode_partial(&input, &halved).unwrap();
+        assert_eq!(half.data, native.data);
+        assert_eq!(half.info.color_model, full.info.color_model);
+
+        let tile = whole.clone().with_tile(Some(TileSelection {
+            tile_x: 0,
+            tile_y: 0,
+        }));
+        for options in [
+            halved.clone().with_region(Some(window)),
+            tile,
+            whole.clone().with_max_quality_layers(Some(1)),
+        ] {
+            let image = decode_rendered_partial(&input, &options).unwrap();
+            assert!(
+                image
+                    .component_info
+                    .iter()
+                    .all(|component| component.source_component.is_none())
+            );
+            assert_eq!(image.data, decode_partial(&input, &options).unwrap().data);
+            assert_eq!(
+                decode_rendered_partial_info(&input, &options).unwrap(),
+                image.info
+            );
+            let written = into_planes(&image.info, &image.component_info, |target| {
+                decode_rendered_partial_into(&input, target, &options)
+            });
+            assert_eq!(written.unwrap(), planes(&image));
+            let stop = AtomicBool::new(false);
+            assert_eq!(
+                decode_rendered_partial_with_stop(&input, &options, &stop).unwrap(),
+                image
+            );
+            stop.store(true, core::sync::atomic::Ordering::Relaxed);
+            assert!(matches!(
+                decode_rendered_partial_with_stop(&input, &options, &stop),
+                Err(J2kError::Cancelled)
+            ));
+        }
+    }
+}
+
+/// What a raw codestream of Part 1 refuses of a rendered part, one of Part 2
+/// refuses as well.
+#[test]
+fn rendered_parts_have_the_refusals_of_other_raw_codestreams() {
+    let whole = PartialDecodeOptions::default().with_target_layout(ComponentLayout::Planar);
+    let refused = |input: &[u8], options: &PartialDecodeOptions, detail: &str| {
+        for refused in [
+            refusal(decode_rendered_partial(input, options)),
+            refusal(decode_rendered_partial_info(input, options)),
+        ] {
+            assert!(refused.contains(detail), "{refused}");
+        }
+    };
+    let (input, _) = stream(false, &[(8, false); 3]);
+    let selected = ComponentSelection::Indices(vec![0]);
+    let selected = whole.clone().with_components(selected);
+    refused(&input, &selected, "every rendered channel");
+    let mut domain = whole.clone();
+    domain.component_domain = ComponentDomain::Codestream;
+    refused(&input, &domain, "codestream-domain");
+    let discard_levels = 33;
+    let deep = whole
+        .clone()
+        .with_resolution(ResolutionLevel::Reduced { discard_levels });
+    refused(&input, &deep, "decomposition levels");
+    let outside = whole.clone().with_region(Some(Region {
+        x: WIDTH - 1,
+        y: 0,
+        width: 2,
+        height: 1,
+    }));
+    for (options, name) in [
+        (outside, "region"),
+        (
+            whole.clone().with_max_quality_layers(Some(0)),
+            "max_quality_layers",
+        ),
+    ] {
+        assert!(matches!(
+            decode_rendered_partial(&input, &options),
+            Err(J2kError::InvalidParameter { parameter, .. }) if parameter == name
+        ));
+    }
+    // Only the part counts towards the limit.
+    let limited = whole.clone().with_limits(DecodeLimits {
+        max_output_samples: 12,
+        ..DecodeLimits::default()
+    });
+    let small = |width| {
+        limited.clone().with_region(Some(Region {
+            x: 3,
+            y: 5,
+            width,
+            height: 2,
+        }))
+    };
+    assert!(decode_rendered_partial(&input, &small(2)).is_ok());
+    assert!(matches!(
+        decode_rendered_partial(&input, &small(3)),
+        Err(J2kError::LimitExceeded { requested: 18, .. })
+    ));
+
+    let (four, _) = stream(false, &[(8, false); 4]);
+    refused(&four, &whole, "one component or RGB from three");
+    let (mixed, _) = stream(false, &[(8, false), (8, true), (8, false)]);
+    let image = decode_rendered_partial(&mixed, &whole).unwrap();
+    let outcome = into_planes(&image.info, &image.component_info, |target| {
+        decode_rendered_partial_into(&mixed, target, &whole)
+    });
+    assert!(refusal(outcome).contains("one sample format"));
+}
+
 #[test]
 fn output_limits_count_image_components() {
     let (input, _) = stream(false, &[(8, false); 4]);

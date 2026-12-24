@@ -39,6 +39,53 @@ export function renamed(value) {
   );
 }
 
+/** Bytes of a manifest, those of a file or hexadecimal digits, or another value. */
+export function value(item) {
+  if (item?.file) {
+    return fixture(item.file);
+  }
+  return item?.bytes === undefined ? item : Uint8Array.from(Buffer.from(item.bytes, "hex"));
+}
+
+/** Arguments of the Python binding with the names that JavaScript uses. */
+export const named = (record) =>
+  Object.fromEntries(Object.entries(record).map(([name, item]) => [camel(name), item]));
+
+/** The options of a file as this package takes them. */
+export function fileOptions(given) {
+  const formats = (list) => list.map(([precision, signed]) => ({ precision, signed }));
+  const { color, palette, header, metadata, channels, ...rest } = given;
+  const options = named(rest);
+  for (const name of ["captureResolution", "displayResolution"]) {
+    options[name] &&= named(options[name]);
+  }
+  return {
+    ...options,
+    color: Array.isArray(color) ? { kind: color[0], profile: value(color[1]) } : color,
+    palette: palette && {
+      columns: formats(palette.columns),
+      entries: palette.entries,
+      mapping: palette.mapping.map((source) =>
+        Array.isArray(source)
+          ? { component: source[0], column: source[1] }
+          : { component: source },
+      ),
+    },
+    channels: channels?.map(([channel, kind, association]) => ({ channel, kind, association })),
+    metadata: metadata?.map(([kind, first, second]) => ({
+      xml: () => ({ kind, document: value(first) }),
+      uuid: () => ({ kind, id: value(first), data: value(second) }),
+      uuid_info: () => ({ kind, ids: first.map(value), url: second }),
+      intellectual_property: () => ({ kind, data: value(first) }),
+    })[kind]()),
+    header: header && {
+      width: header[0],
+      height: header[1],
+      components: formats(header[2]),
+    },
+  };
+}
+
 const arrayType = (dtype) =>
   ({
     uint8: "Uint8Array",

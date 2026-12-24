@@ -254,6 +254,23 @@ def verify(root: Path, temporary_parent: Path, base: str | None = None) -> None:
     print(f"Verification passed: commit {commit}, tree {tree}", flush=True)
 
 
+def merged_later_base(root: Path, pr: dict, recorded: str, merged: str) -> bool:
+    """Whether the base branch had moved on to `merged` from the recorded base.
+
+    An event can name an older base than the one GitHub has merged. Only commits
+    of the base branch itself that follow the recorded one are accepted."""
+    branch = pr["base"].get("ref")
+    if not isinstance(branch, str) or not branch:
+        return False
+    try:
+        tip = git(root, "show-ref", "--verify", "--hash", f"refs/remotes/origin/{branch}").decode().strip()
+        git(root, "merge-base", "--is-ancestor", recorded, merged)
+        git(root, "merge-base", "--is-ancestor", merged, tip)
+    except CheckError:
+        return False
+    return True
+
+
 def event_base(root: Path, event_name: str, event: dict, github_sha: str | None = None) -> str | None:
     """Bind recognised Actions topology; unsupported/missing history stays full."""
     candidate = identity(root)[0]
@@ -270,8 +287,12 @@ def event_base(root: Path, event_name: str, event: dict, github_sha: str | None 
             return None
         if candidate != head:
             parents = git(root, "show", "-s", "--format=%P", candidate).decode().split()
-            if parents != [base, head]:
+            if len(parents) != 2 or parents[1] != head or not (
+                    parents[0] == base or merged_later_base(root, pr, base, parents[0])):
                 raise CheckError("PR checkout is neither event head nor its recognised synthetic merge")
+            # What the pull request changes is its difference from the base that
+            # was merged.
+            return parents[0]
         return base
     if event_name == "push":
         after, before = event.get("after"), event.get("before")
