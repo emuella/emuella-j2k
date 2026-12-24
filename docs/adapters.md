@@ -7,9 +7,7 @@ of its operations has in the [C interface](c-abi-safety-contract.md), the
 [Python binding](python-binding.md), the [command line](command-line.md) and the
 [WebAssembly package](wasm.md), and what each leaves out.
 
-A name in *italics* is settled and not built yet: calling it is not possible.
-Everything else is there now. A dash is what an adapter leaves out, for the
-reason that follows the table.
+A dash is what an adapter leaves out, for the reason that follows the table.
 
 All four call the facade and add no codec behaviour. A default, a limit and a
 refusal is that of the facade, whichever way it is asked for.
@@ -134,22 +132,22 @@ refused, and an adapter gives the facade's refusal with the parameter's name.
 
 | Facade | C, `EmuellaJ2k…V0` or `emuella_j2k_` | Python | Command line | WebAssembly |
 |---|---|---|---|---|
-| `GeneralEncodeMarkers::part2`, `GeneralEncodePart2` | `part2` of `EncodeMarkers`, `EncodePart2` | `Encoder(part2=Part2(...))` | *options of `encode`, and `--part2 FILE`* | *`part2` of the options* |
-| `bypass_start` | `bypass_start`, `BYPASS_START_…` | `bypass_start=2`, `3` or `4` | *`--bypass-start 2`, `3` or `4`* | *`bypassStart: 2`, `3` or `4`* |
-| `dc_offsets` | `dc_offsets`, an `EncodeNumbers` | `dc_offsets`, a kind and numbers | *`--dc-offsets KIND:N,...`* | *`dcOffsets`, `{kind, values}`* |
-| `components`, `GeneralEncodePart2Component` | `components`, `EncodePart2Component` | `components=[Part2Component(...)]` | *options after `--component N`, and the file* | *`components: [{...}]`* |
-| `trellis` | `trellis` | `trellis=True` | *`--trellis on` or `off`* | *`trellis: true`* |
-| `deadzone`, `Derived` and `Expounded` | `deadzone`, `DEADZONE_…` | `deadzone=n` or `[n, ...]` | *`--deadzone N` or `N,...`* | *`deadzone: n` or `[n, ...]`* |
-| `point_transform`, `SignMagnitude` | `point_transform`, `POINT_TRANSFORM_…` | `point_transform="sign_magnitude"` | *`--point-transform sign-magnitude`* | *`pointTransform: "sign_magnitude"`* |
-| `GeneralEncodeGamma` | `EncodeGamma` | `GammaTransform(...)` | *`--point-transform gamma:E,S,T,A,B:BITS`* | *`pointTransform: {kind: "gamma", ...}`* |
-| `GeneralEncodePointTable` | `EncodePointTable` | `TableTransform(...)` | *the file* | *`pointTransform: {kind: "table", ...}`* |
-| `GeneralEncodeDecomposition` | `EncodeDecomposition`, `SPLIT_…` | `Decomposition(splits, depths, structure)` | *the file* | *`decomposition: {splits, depths, structure}`* |
-| `sub_band_gains` | `encode_sub_band_gains` | `Decomposition.sub_band_gains` | – | *`subBandGains(decomposition)`* |
-| `GeneralEncodeReversibleKernel` and its steps | `EncodeKernel`, `EncodeKernelStep` | `ReversibleKernel(steps, starts_odd=...)` | *the file* | *`kernel: {kind: "reversible", ...}`* |
-| `GeneralEncodeIrreversibleKernel` | the same | `IrreversibleKernel(steps, scale=..., starts_odd=...)` | *the file* | *`kernel: {kind: "irreversible", ...}`* |
-| `component_stages`, `GeneralEncodeComponentCollection` | `component_stages`, `EncodeComponentStage`, `EncodeComponentCollection` | `component_stages=[[ComponentCollection(...)]]` | *the file* | *`componentStages: [[{...}]]`* |
-| `general_encode_component_depths` | `encode_component_depths` | `Encoder.component_depths(image)` | – | *`componentDepths(image, options)`* |
-| `general_encode_decorrelation` | `encode_decorrelation` | `Encoder.decorrelation(image, components, kept)` | – | *`decorrelation(image, components, kept, options)`* |
+| `GeneralEncodeMarkers::part2`, `GeneralEncodePart2` | `part2` of `EncodeMarkers`, `EncodePart2` | `Encoder(part2=Part2(...))` | options of `encode`, and `--part2 FILE` | `part2` of the options |
+| `bypass_start` | `bypass_start`, `BYPASS_START_…` | `bypass_start=2`, `3` or `4` | `--bypass-start 2`, `3` or `4` | `bypassStart: 2`, `3` or `4` |
+| `dc_offsets` | `dc_offsets`, an `EncodeNumbers` | `dc_offsets`, a kind and numbers | `--dc-offsets KIND:N,...` | `dcOffsets`, `{kind, values}` |
+| `components`, `GeneralEncodePart2Component` | `components`, `EncodePart2Component` | `components=[Part2Component(...)]` | options after `--component N`, and the file | `components: [{...}]` |
+| `trellis` | `trellis` | `trellis=True` | `--trellis on` or `off` | `trellis: true` |
+| `deadzone`, `Derived` and `Expounded` | `deadzone`, `DEADZONE_…` | `deadzone=n` or `[n, ...]` | `--deadzone N` or `N,...` | `deadzone: n` or `[n, ...]` |
+| `point_transform`, `SignMagnitude` | `point_transform`, `POINT_TRANSFORM_…` | `point_transform="sign_magnitude"` | `--point-transform sign-magnitude` | `pointTransform: "sign_magnitude"` |
+| `GeneralEncodeGamma` | `EncodeGamma` | `GammaTransform(...)` | `--point-transform gamma:E,S,T,A,B:BITS` | `pointTransform: {kind: "gamma", ...}` |
+| `GeneralEncodePointTable` | `EncodePointTable` | `TableTransform(...)` | the file | `pointTransform: {kind: "table", ...}` |
+| `GeneralEncodeDecomposition` | `EncodeDecomposition`, `SPLIT_…` | `Decomposition(splits, depths, structure)` | the file | `decomposition: {splits, depths, structure}` |
+| `sub_band_gains` | `encode_sub_band_gains` | `Decomposition.sub_band_gains` | – | `subBandGains(decomposition)` |
+| `GeneralEncodeReversibleKernel` and its steps | `EncodeKernel`, `EncodeKernelStep` | `ReversibleKernel(steps, starts_odd=...)` | the file | `kernel: {kind: "reversible", ...}` |
+| `GeneralEncodeIrreversibleKernel` | the same | `IrreversibleKernel(steps, scale=..., starts_odd=...)` | the file | `kernel: {kind: "irreversible", ...}` |
+| `component_stages`, `GeneralEncodeComponentCollection` | `component_stages`, `EncodeComponentStage`, `EncodeComponentCollection` | `component_stages=[[ComponentCollection(...)]]` | the file | `componentStages: [[{...}]]` |
+| `general_encode_component_depths` | `encode_component_depths` | `Encoder.component_depths(image)` | – | `componentDepths(image, options)` |
+| `general_encode_decorrelation` | `encode_decorrelation` | `Encoder.decorrelation(image, components, kept)` | – | `decorrelation(image, components, kept, options)` |
 
 These hold in all four:
 

@@ -6779,8 +6779,9 @@ pub struct CodestreamInfo {
     pub progression_order: Option<ProgressionOrder>,
     pub transform: Option<WaveletTransform>,
     pub entropy_coder: Option<EntropyCoder>,
-    /// ISO/IEC 15444-2 signalling, when Rsiz declares that part. Such a
-    /// codestream is refused by decode when it uses an extension.
+    /// ISO/IEC 15444-2 signalling, when Rsiz declares that part. Decoding
+    /// applies the extensions that this library implements, and refuses a
+    /// codestream that uses another.
     pub part2: Option<Part2Info>,
 }
 

@@ -269,8 +269,10 @@ These are filled in:
 
 - the `ihdr` and `bpcc` boxes. The JP2 Header box has those of the first
   codestream unless the caller gives others, and a codestream that they do not
-  describe has its own in its `jpch` box. The flag for intellectual property says
-  whether there is a `jp2i` box for the codestream (M.11.5.1, page 189);
+  describe has its own in its `jpch` box. The depths are those of the decoded
+  components, after a point transform (M.11.5.1, pages 189 and 190). The flag for
+  intellectual property says whether there is a `jp2i` box for the codestream
+  (M.11.5.1, page 189);
 - the counts of the `jlxi` boxes, and those of the `j2ci` boxes, with the common
   length that these advise when there is one (M.11.24, pages 226 and 227); and
 - the `rreq` box.
@@ -701,6 +703,8 @@ resolutions, two layers, two registered codestreams of the same and of half the
 size, compositions with offsets and turned layers, an extension, and a codestream
 in a `j2cx` box. The two that nothing read have a codestream in pieces, in order
 and out of order: no installed program looks for an `ftbl` box.
+No JPX file that holds a codestream with extensions of Part 2 was given to another
+program.
 
 So other programs have checked the structure of the written files up to their
 codestreams, and the colour, palette and `cdef` boxes in `jp2h`. None of them

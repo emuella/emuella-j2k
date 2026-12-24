@@ -331,6 +331,103 @@ export interface CinemaProfile {
   frameRate: { frames: Integer; seconds: Integer };
 }
 
+/** How a decomposition level divides what it is given. */
+export type Split = "none" | "both" | "horizontal" | "vertical";
+
+export interface Decomposition {
+  /** One for each decomposition level, from the finest. */
+  splits: Split[];
+  /** How deep each level splits, from 1 to 3, the last for the rest. */
+  depths?: Integer[] | null;
+  /** The splits below those of the levels, or none to split every part both ways. */
+  structure?: Split[] | null;
+}
+
+/** Numbers in the type that `kind` names. A fraction is a `number`. */
+export type Numbers<Kinds extends NumberKind> = Kinds extends NumberKind
+  ? { kind: Kinds; values: Kinds extends "float_32" | "float_64" ? number[] : Integer[] }
+  : never;
+
+export type NumberKind = "unsigned_8" | "signed_16" | "signed_32" | "float_32" | "float_64";
+
+export type ArrayNumbers = Numbers<Exclude<NumberKind, "unsigned_8">>;
+
+export interface GammaTransform {
+  kind: "gamma";
+  exponent: Integer;
+  toeSlope: Integer;
+  threshold: Integer;
+  continuityA: Integer;
+  continuityB: Integer;
+  codedBits: Integer;
+}
+
+export interface TableTransform {
+  kind: "table";
+  precision: Integer;
+  values: Integer[];
+  codedBits: Integer;
+  /** The default is false. */
+  codedSigned?: boolean | null;
+  /** The default is 0. */
+  minimum?: Integer | null;
+  /** The default is 4294967295. */
+  maximum?: Integer | null;
+}
+
+export interface ReversibleKernel {
+  kind: "reversible";
+  steps: { exponent: Integer; residue: Integer; coefficients: Integer[] }[];
+  /** The default is false. */
+  startsOdd?: boolean | null;
+}
+
+export interface IrreversibleKernel {
+  kind: "irreversible";
+  /** The coefficients of each step. */
+  steps: number[][];
+  scale: number;
+  /** The default is false. */
+  startsOdd?: boolean | null;
+}
+
+export interface Part2Component {
+  pointTransform?: "sign_magnitude" | GammaTransform | TableTransform | null;
+  /** One adjustment for every sub-band, or one for each. */
+  deadzone?: Integer | Integer[] | null;
+  trellis?: boolean | null;
+  decomposition?: Decomposition | null;
+  kernel?: ReversibleKernel | IrreversibleKernel | null;
+}
+
+/** Components that are made of others together. */
+export interface ComponentCollection {
+  inputs: Integer[];
+  outputs: Integer[];
+  /** A row for each output. Without it each output is an input. */
+  array?: ArrayNumbers | null;
+  /** One for each output. */
+  offsets?: ArrayNumbers | null;
+}
+
+export interface Part2Options {
+  bypassStart?: 2 | 3 | 4 | null;
+  /** One for each component, instead of the usual level shift. */
+  dcOffsets?: Numbers<Exclude<NumberKind, "signed_32">> | null;
+  /** One for each component of the image, or none. */
+  components?: Part2Component[] | null;
+  /** The decoder applies the first one first. */
+  componentStages?: ComponentCollection[][] | null;
+}
+
+/** What `decorrelation` finds. The first two go into a collection. */
+export interface Decorrelation {
+  array: Extract<ArrayNumbers, { kind: "float_32" }>;
+  offsets: Extract<ArrayNumbers, { kind: "float_32" }>;
+  /** Of every decorrelated component, those left out too, the largest first. */
+  variances: number[];
+}
+
 export interface EncodeOptions {
   coding?: Coding | null;
   /** The default is "reversible". */
@@ -359,6 +456,8 @@ export interface EncodeOptions {
   /** The default is one layer with every coding pass. */
   layers?: Layers | null;
   profile?: CinemaProfile | null;
+  /** Extensions of ISO/IEC 15444-2, for a raw codestream. */
+  part2?: Part2Options | null;
   /** The most working storage in the module. The default is 2147483648. */
   maxWorkingBytes?: Integer | null;
   /** The longest codestream. The default is 2147483647. */
@@ -407,7 +506,15 @@ export interface FileOptions {
     | "srgb"
     | "sycc"
     | "unspecified"
-    | { kind: "restricted_icc" | "any_icc"; profile: Bytes };
+    | { kind: "restricted_icc" | "any_icc"; profile: Bytes }
+    /** Code points of ITU-T H.273, in a JPH file. */
+    | {
+      kind: "parameterized";
+      primaries: Integer;
+      transfer: Integer;
+      matrix: Integer;
+      fullRange?: boolean | null;
+    };
   palette?: Palette | null;
   channels?: ChannelDefinition[] | null;
   captureResolution?: GridResolution | null;

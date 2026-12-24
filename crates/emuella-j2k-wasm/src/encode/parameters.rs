@@ -13,6 +13,7 @@ use emuella_j2k::{
 use js_sys::JsString;
 use wasm_bindgen::prelude::*;
 
+use super::part2::Part2;
 use super::samples::{Copies, Picture};
 use crate::errors::invalid;
 use crate::fields::{Fields, OPTIONS, choose, is_list, list, narrow, reserve};
@@ -52,6 +53,7 @@ pub(super) struct Encoding {
     volumes: Vec<GeneralEncodeVolume>,
     tile_volumes: Vec<(u16, Vec<GeneralEncodeVolume>)>,
     layers: Layers,
+    part2: Part2,
     pub(super) control: GeneralEncodeControl<'static>,
 }
 
@@ -79,6 +81,7 @@ impl Encoding {
                 "comments",
                 "layers",
                 "profile",
+                "part2",
                 "maxWorkingBytes",
                 "maxOutputBytes",
             ]],
@@ -174,12 +177,14 @@ impl Encoding {
                 })?
                 .unwrap_or_default(),
             layers: Layers::read(&fields)?,
+            part2: Part2::read(&fields)?,
             control,
         })
     }
 
     /// Call `code` with the facade's description of an image and of the way to
-    /// encode it. The components have the samples of `copies`, or none.
+    /// encode it. The components have the samples of `copies`, or none. It fails
+    /// when the module has no memory for the description.
     pub(super) fn describe<T>(
         &self,
         picture: &Picture,
@@ -189,7 +194,7 @@ impl Encoding {
             &GeneralEncodeOptions,
             &GeneralEncodeMarkers<'_>,
         ) -> T,
-    ) -> T {
+    ) -> Result<T, JsValue> {
         let components = picture.components(copies, self);
         let image = GeneralEncodeImage::new(picture.size.0, picture.size.1, &components)
             .with_origin(picture.origin.0, picture.origin.1);
@@ -199,13 +204,16 @@ impl Encoding {
             .map(|(tile, volumes)| GeneralEncodeTileProgression::new(*tile, volumes))
             .collect();
         let comments: Vec<_> = self.comments.iter().map(Comment::describe).collect();
+        let lent = self.part2.lent()?;
+        let lists = self.part2.lists(&lent)?;
         let markers = self
             .markers
+            .with_part2(self.part2.describe(&lists))
             .with_progression_volumes(&self.volumes)
             .with_tile_progressions(&tile_progressions)
             .with_comments(&comments)
             .with_quality_layers(self.layers.describe());
-        code(&image, &self.options, &markers)
+        Ok(code(&image, &self.options, &markers))
     }
 }
 

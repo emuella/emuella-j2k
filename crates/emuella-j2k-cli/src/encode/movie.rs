@@ -53,7 +53,7 @@ impl Input {
     fn channels(&self, path: &Path) -> Result<usize, String> {
         let components = match self.is_picture() {
             true => self.source.planes.len(),
-            false => jpx::image(path, &self.codestream)?.components.into(),
+            false => jpx::Shape::of(path, &self.codestream)?.components.into(),
         };
         Ok(self.source.channels(components))
     }
@@ -65,6 +65,7 @@ impl Movie {
     pub(super) fn write(&self, request: &Request, inputs: &[&Path]) -> Result<(), String> {
         let failed = |error: String| format!("cannot write {}: {error}", request.output.display());
         let comments = request.stream.read_files()?;
+        let extensions = request.part2.read()?;
         let read = request.file.read_files()?;
         let described = || read.iter().map(Vec::as_slice);
         let (path, rest) = request.inputs.split_first().ok_or("there is no picture")?;
@@ -111,6 +112,7 @@ impl Movie {
                 std::slice::from_ref(&input.source),
                 request.file.rgb(input.source.kind),
                 &comments,
+                &extensions,
                 |image, options, markers, control| {
                     writer.encode_frame(made, track, image, options, markers, control, duration)
                 },

@@ -122,7 +122,8 @@ The main allocations that are not checked are:
   movie in Rust allocates;
 - a request to the allocator to make an allocation smaller;
 - copies of a caller's options, such as the metadata, colour profiles and lists
-  of a file to write, other than the arrays and lists named below;
+  of a file to write, other than the arrays and lists named below and those of
+  `part2` in JavaScript;
 - small ones, such as those of a message or a plan; and
 - some for the samples and coded data of the other encoders, `encode` among
   them.
