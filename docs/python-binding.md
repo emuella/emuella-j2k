@@ -591,7 +591,7 @@ Every refusal raises a subclass of `emuella_j2k.J2kError`, itself an
 | `UnsupportedError` | `Unsupported` |
 | `SourceError` | `Source` |
 | `ResourceLimitError` | `LimitExceeded` |
-| `AllocationFailedError`, a `ResourceLimitError` | `AllocationFailed`: [storage that could not be had](error-handling.md#storage-that-cannot-be-had), rather than a limit that the caller can raise. A copy of an encoder's arrays that Python cannot have storage for raises its own `MemoryError` |
+| `AllocationFailedError`, a `ResourceLimitError` | `AllocationFailed`: [storage that could not be had](error-handling.md#storage-that-cannot-be-had), rather than a limit that the caller can raise. A copy of an encoder's arrays that Python cannot have storage for raises its own `MemoryError`, and a file object that cannot have it for its `read` is a `SourceError` |
 | `CancelledError` | `Cancelled` |
 | `InternalError` | `InternalInvariant` and any other variant |
 

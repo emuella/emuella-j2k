@@ -108,10 +108,11 @@ is therefore no proof that the input is sound, only that the input was not the
 reason for the failure.
 
 The codec checks the allocations that hold a decoded picture: its samples and
-coefficients, the state of its precincts and code-blocks, and the coded data
-that it copies. The [general encoder](general-encode.md) checks those for its
-samples, coefficients and output, and the writers of JPX files and movies check
-those for the file. The main allocations that are not checked are:
+coefficients, the state of its precincts and code-blocks, and the coded data,
+headers and contents of boxes that it copies. The
+[general encoder](general-encode.md) checks those for its samples, coefficients
+and output, and the writers of JPX files and movies check those for the file.
+The main allocations that are not checked are:
 
 - the working storage of one code-block or of one line of a transform;
 - the lists of the markers, tiles and tile-parts of a header, which grow with
@@ -157,10 +158,13 @@ before.
 Where Python's `Mj2Movie` could not have storage for its file, it raised
 `ResourceLimitError`; `AllocationFailedError` is one, so a handler for the former
 still catches it. A few failures in JavaScript were `ResourceLimitError` already,
-and now have an `allocationFailed` of `true`. Three things ended the process, or
-in Python could raise pyo3's `PanicException`, and now fail as other storage does:
-joining the pieces of a codestream of a JPX file, in every interface; some copies
-of files, samples and results in Python; and the copy of a list of edits in C.
+and now have an `allocationFailed` of `true`. These ended the process, or in Python
+could raise pyo3's `PanicException`, and now fail as other storage does:
+
+- in every interface, joining the pieces of a codestream of a JPX file, and
+  copying the header of a source or the contents of a file's boxes;
+- some copies of files, samples and results in Python; and
+- the copy of a list of edits in C.
 
 The following requests also failed before and still fail, but now return a
 different variant. Each passes `decode_into` or `decode_into_with_workspace` a planar

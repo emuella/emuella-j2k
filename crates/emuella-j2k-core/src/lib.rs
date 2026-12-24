@@ -16279,6 +16279,7 @@ fn unsupported(feature: UnsupportedFeature, detail: impl Into<String>) -> J2kErr
 
 fn map_container_error(error: container::ContainerError) -> J2kError {
     match error {
+        error if error.is_allocation_failure() => allocation_failed(),
         container::ContainerError::TruncatedInput {
             needed, remaining, ..
         } => J2kError::TruncatedInput {
@@ -16435,7 +16436,7 @@ fn metadata_from_container(
     let records = if options.preserve_raw_metadata {
         container
             .metadata
-            .iter()
+            .into_iter()
             .map(|record| MetadataRecord {
                 kind: match record.kind {
                     container::MetadataBoxKind::Xml => MetadataKind::Xml,
@@ -16443,7 +16444,7 @@ fn metadata_from_container(
                     container::MetadataBoxKind::Unknown => MetadataKind::UnknownBox,
                 },
                 label: Some(record.box_type.as_ascii_lossy()),
-                bytes: record.data.clone(),
+                bytes: record.data,
             })
             .collect()
     } else {

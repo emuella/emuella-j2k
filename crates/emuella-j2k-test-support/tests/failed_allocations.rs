@@ -13,13 +13,14 @@ use emuella_j2k::{
     ColorModel, ComponentLayout, DecodeMode, DecodeOptions, EncodeOptions, FileChannelSource,
     FileColor, FileFormat, FilePalette, FileWriteOptions, GeneralEncodeBlockCoder,
     GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage,
-    GeneralEncodeMarkers, GeneralEncodeOptions, Image, ImageInfo, ImageView, J2kError,
-    JpxCodestreamSource, JpxColorSpecification, JpxComposition, JpxContents, JpxInstruction,
-    JpxInstructionSet, JpxLimits, JpxMetadata, JpxMetadataBox, JpxMetadataPlace, Mj2AudioEncoding,
-    Mj2AudioOptions, Mj2Edit, Mj2EditContent, Mj2FieldCoding, Mj2FieldOrder, Mj2Movie, Mj2Picture,
-    Mj2VideoOptions, Mj2WriteOptions, Mj2Writer, PartialDecodeOptions, SampleFormat, SliceSource,
-    SourceDecoder, SourceFileDecoder, decode, decode_jpx_layer, encode, encode_general_file,
-    encode_general_with, read_jpx, write_jpx,
+    GeneralEncodeMarkers, GeneralEncodeOptions, Image, ImageInfo, ImageView, InspectOptions,
+    J2kError, JpxCodestreamSource, JpxColorSpecification, JpxComposition, JpxContents,
+    JpxInstruction, JpxInstructionSet, JpxLimits, JpxMetadata, JpxMetadataBox, JpxMetadataPlace,
+    Metadata, Mj2AudioEncoding, Mj2AudioOptions, Mj2Edit, Mj2EditContent, Mj2FieldCoding,
+    Mj2FieldOrder, Mj2Movie, Mj2Picture, Mj2VideoOptions, Mj2WriteOptions, Mj2Writer,
+    PartialDecodeOptions, SampleFormat, SliceSource, SourceDecoder, SourceFileDecoder, decode,
+    decode_jpx_layer, encode, encode_general_file, encode_general_with, inspect, read_jpx,
+    write_jpx,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -135,6 +136,32 @@ fn jpx(codestream: &[u8]) -> Result<Vec<u8>, J2kError> {
     write_jpx(&contents)
 }
 
+/// `file` with an XML box at its end that is larger than its picture.
+fn with_large_box(mut file: Vec<u8>) -> Vec<u8> {
+    file.extend((1_000_008_u32).to_be_bytes());
+    file.extend(b"xml ");
+    file.resize(file.len() + 1_000_000, b' ');
+    file
+}
+
+/// What inspecting such a file copies of it, and its picture.
+fn inspected(file: &[u8]) -> Result<(Metadata, Image), J2kError> {
+    let options = InspectOptions::default().with_preserve_raw_metadata(true);
+    let metadata = inspect(file, &options)?;
+    Ok((metadata, decode(file, &DecodeOptions::default())?))
+}
+
+/// `codestream` with comments in its main header that are larger than its
+/// picture.
+fn with_comments(mut codestream: Vec<u8>) -> Vec<u8> {
+    let mut comment = [&[0xff, 0x64][..], &65_002_u16.to_be_bytes(), &[0, 0]].concat();
+    comment.resize(65_004, b' ');
+    let tile = codestream.windows(2).position(|two| two == [0xff, 0x90]);
+    let tile = tile.unwrap();
+    codestream.splice(tile..tile, comment.repeat(20));
+    codestream
+}
+
 /// The picture in pieces of such a file.
 fn layer(file: &[u8], options: &DecodeOptions) -> Result<Image, J2kError> {
     decode_jpx_layer(&read_jpx(file, &JpxLimits::default())?, 1, options)
@@ -231,6 +258,13 @@ fn storage_that_is_refused_is_told_from_damage() {
             SourceFileDecoder::open(SliceSource::new(&file))?.decode_rendered(&rendered)
         });
 
+        let large = with_large_box(file.clone());
+        refused(&format!("{name}: metadata"), || inspected(&large));
+        let large = with_comments(codestream.clone());
+        refused(&format!("{name}: comments"), || {
+            SourceDecoder::open(SliceSource::new(&large))?.decode(&whole)
+        });
+
         let pictures = refused(&format!("{name}: JPX"), || jpx(&codestream));
         refused(&format!("{name}: layer"), || layer(&pictures, &rendered));
         let film = refused(&format!("{name}: movie"), || movie(&codestream));
@@ -279,8 +313,8 @@ fn storage_that_is_refused_is_told_from_damage() {
 mod in_turn {
     use super::*;
     use emuella_j2k::{
-        ComponentLayout, ComponentSelection, GeneralEncodePacketHeaders, InspectOptions, Region,
-        ResolutionLevel, decode_component_info, decode_partial, inspect,
+        ComponentLayout, ComponentSelection, GeneralEncodePacketHeaders, Region, ResolutionLevel,
+        decode_component_info, decode_partial,
     };
     use std::process::Command;
 
@@ -288,7 +322,7 @@ mod in_turn {
     pub(super) const VARIABLE: &str = "EMUELLA_TEST_REFUSED_ALLOCATION";
     /// The calls, and the fewest bytes that are refused to each. Smaller
     /// allocations are let through, to keep the processes few.
-    const SCENARIOS: [(&str, usize); 14] = [
+    const SCENARIOS: [(&str, usize); 16] = [
         ("a window of a tile above the coefficient bound", 1 << 14),
         ("the components of a large lossless HT tile", 1 << 10),
         ("inspection of a tiled HT codestream", 1 << 8),
@@ -296,6 +330,8 @@ mod in_turn {
         ("components without coefficients", 1 << 10),
         ("rendered", 1 << 10),
         ("a source", 1 << 10),
+        ("a source with large comments", 1 << 16),
+        ("a file with a large box", 1 << 16),
         ("one reduced component with packed headers", 1 << 8),
         ("a file with packed headers", 1 << 8),
         ("writing a JPX file", 1 << 8),
@@ -443,6 +479,27 @@ mod in_turn {
                 });
             }
             // A parse reserves storage for packet headers in the main header.
+            "a source with large comments" => {
+                let codestream = with_comments(encoded(SIDE, 3, false, &base));
+                let options = window(60, 50, 150, 140);
+                report(turn, || {
+                    SourceDecoder::open(SliceSource::new(&codestream))?.decode(&options)
+                });
+            }
+            "a file with a large box" => {
+                let file = FileWriteOptions::new(FileFormat::Jp2, FileColor::Srgb);
+                with_image(SIDE, 3, false, |image, control| {
+                    let file = encode_general_file(
+                        image,
+                        &base,
+                        &GeneralEncodeMarkers::default(),
+                        control,
+                        &file,
+                    );
+                    let file = with_large_box(file.unwrap());
+                    report(turn, || inspected(&file));
+                });
+            }
             "one reduced component with packed headers" => {
                 let codestream = with_image(SIDE, 3, false, |image, control| {
                     encode_general_with(image, &ht, &packed, control).unwrap()

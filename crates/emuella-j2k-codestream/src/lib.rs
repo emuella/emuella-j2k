@@ -2114,7 +2114,7 @@ fn scan_part1_source_headers_with_limits(
     let mut marker_bytes = Vec::new();
     let mut marker_code = [0_u8; 2];
     cursor.read_exact(&mut marker_code)?;
-    marker_bytes.extend_from_slice(&marker_code);
+    append_header_bytes(&mut marker_bytes, &marker_code)?;
     if Marker::from_code(u16::from_be_bytes(marker_code)) != Marker::Soc {
         return Err(invalid(
             Some(0),
@@ -2142,7 +2142,7 @@ fn scan_part1_source_headers_with_limits(
             limits.check(marker_bytes.len().saturating_add(4), markers.len() + 1, 0)?;
         }
         let marker_offset = marker_bytes.len();
-        marker_bytes.extend_from_slice(&marker_code);
+        append_header_bytes(&mut marker_bytes, &marker_code)?;
         if !marker.has_segment() {
             markers.push(MarkerSegment {
                 marker,
@@ -2161,7 +2161,7 @@ fn scan_part1_source_headers_with_limits(
         }
         let mut length_bytes = [0_u8; 2];
         cursor.read_exact(&mut length_bytes)?;
-        marker_bytes.extend_from_slice(&length_bytes);
+        append_header_bytes(&mut marker_bytes, &length_bytes)?;
         let segment_len = usize::from(u16::from_be_bytes(length_bytes));
         if segment_len < 2 {
             return Err(invalid(
@@ -2180,12 +2180,8 @@ fn scan_part1_source_headers_with_limits(
             )?;
         }
         let old_len = marker_bytes.len();
-        marker_bytes.resize(
-            old_len
-                .checked_add(data_len)
-                .ok_or(CodestreamError::SizeOverflow)?,
-            0,
-        );
+        reserve_header_bytes(&mut marker_bytes, data_len)?;
+        marker_bytes.resize(old_len + data_len, 0);
         cursor.read_exact(&mut marker_bytes[old_len..])?;
         let segment = &marker_bytes[data_offset..data_offset + data_len];
         markers.push(MarkerSegment {
@@ -2486,7 +2482,7 @@ fn scan_part1_source_headers_with_limits(
         )?;
     }
     let eoc_offset = marker_bytes.len();
-    marker_bytes.extend_from_slice(&Marker::Eoc.code().to_be_bytes());
+    append_header_bytes(&mut marker_bytes, &Marker::Eoc.code().to_be_bytes())?;
     markers.push(MarkerSegment {
         marker: Marker::Eoc,
         offset: eoc_offset,
@@ -2592,7 +2588,7 @@ fn scan_selected_source_tile_part_header(
         )?;
     }
     let sot_offset = marker_bytes.len();
-    marker_bytes.extend_from_slice(sot);
+    append_header_bytes(marker_bytes, sot)?;
     markers.push(MarkerSegment {
         marker: Marker::Sot,
         offset: sot_offset,
@@ -2614,7 +2610,7 @@ fn scan_selected_source_tile_part_header(
         let marker_offset = marker_bytes.len();
         let mut code = [0_u8; 2];
         cursor.read_exact(&mut code)?;
-        marker_bytes.extend_from_slice(&code);
+        append_header_bytes(marker_bytes, &code)?;
         let marker = Marker::from_code(u16::from_be_bytes(code));
         if !marker.has_segment() {
             markers.push(MarkerSegment {
@@ -2659,7 +2655,7 @@ fn scan_selected_source_tile_part_header(
 
         let mut length_bytes = [0_u8; 2];
         cursor.read_exact(&mut length_bytes)?;
-        marker_bytes.extend_from_slice(&length_bytes);
+        append_header_bytes(marker_bytes, &length_bytes)?;
         let segment_len = usize::from(u16::from_be_bytes(length_bytes));
         if segment_len < 2 {
             return Err(invalid(
@@ -2688,12 +2684,8 @@ fn scan_selected_source_tile_part_header(
             )?;
         }
         let old_len = marker_bytes.len();
-        marker_bytes.resize(
-            old_len
-                .checked_add(data_len)
-                .ok_or(CodestreamError::SizeOverflow)?,
-            0,
-        );
+        reserve_header_bytes(marker_bytes, data_len)?;
+        marker_bytes.resize(old_len + data_len, 0);
         cursor.read_exact(&mut marker_bytes[old_len..])?;
         markers.push(MarkerSegment {
             marker,
@@ -16959,6 +16951,20 @@ impl PacketHeaderSource {
             Self::Packed(source) => source.kind,
         }
     }
+}
+
+/// Room for `additional` bytes of the headers of a source, which grow as they
+/// are read.
+fn reserve_header_bytes(output: &mut Vec<u8>, additional: usize) -> Result<()> {
+    output
+        .try_reserve(additional)
+        .map_err(|_| CodestreamError::allocation_failed())
+}
+
+fn append_header_bytes(output: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
+    reserve_header_bytes(output, bytes.len())?;
+    output.extend_from_slice(bytes);
+    Ok(())
 }
 
 fn append_bounded_marker_bytes(output: &mut Vec<u8>, bytes: &[u8], marker: Marker) -> Result<()> {
