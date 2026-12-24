@@ -950,6 +950,7 @@ pub fn part2_refused() -> Vec<(Part2Case, &'static str)> {
         (splits("depths-zero", &[Both; 2], &[0], &[]), "one to three times"),
         (splits("depths-four", &[Both; 2], &[4], &[]), "one to three times"),
         (splits("structure-over", &[Both, Horizontal], &[2], &[Both; 9]), "more splits than"),
+        (splits("structure-short", &[Both; 2], &[3], &[Both]), "ends inside a decomposition level"),
         (splits("structure-long", &[Both; 2], &[3], &[Whole; 256]), "at most 255 splits"),
         (kernel("kernel-quantised", true, Part2Kernel::Reversible(false, vec![(4, 7, vec![-11, 3]), (3, 3, vec![2, 1])])), "a reversible kernel goes without quantisation"),
         (kernel("kernel-reversible", false, part2_real_kernel(false, vec![vec![0.3125, -0.6875]])), "a reversible kernel goes without quantisation"),

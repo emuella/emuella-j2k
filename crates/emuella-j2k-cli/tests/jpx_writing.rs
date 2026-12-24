@@ -6,7 +6,7 @@ mod common;
 
 use common::{
     HEIGHT, HT, WIDTH, components, fail, folder, grey_profile, interleaved, names, plane, planes,
-    succeed,
+    succeed, unlike,
 };
 use emuella_j2k_core::{
     GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeDcOffsets, GeneralEncodeImage,
@@ -175,6 +175,13 @@ fn codestreams_are_kept_as_they_are() {
         let read = fs::read(folder.join(format!("{layer}.pgm"))).unwrap();
         assert!(read == pnm("P5", WIDTH, HEIGHT, &samples), "{layer}");
     }
+    let codestream = unlike();
+    fs::write(folder.join("unlike.j2k"), &codestream).unwrap();
+    check(
+        &folder,
+        "--color srgb unlike.j2k unlike.jpx",
+        &contents(vec![codestream], SRGB),
+    );
     // In a raw codestream or a file of one picture, it is not a picture.
     for name in ["b.jp2", "b.jph"] {
         let error = fail(

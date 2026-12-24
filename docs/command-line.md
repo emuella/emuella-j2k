@@ -636,9 +636,7 @@ channels. The file has these once, so a frame that differs is refused. A movie
 has no place for metadata, and is refused the options for it.
 
 Each frame is written before the next is read, so a movie may be longer than
-memory is large. No part of one can be read before its end is written: a command
-that is killed without `--force` can leave an OUTPUT that is not complete, which
-may be deleted.
+memory is large. No part of one can be read before its end is written.
 
 Sound, edits, a second track and what else such a file can tell, such as its
 date, its language or the size to show it at, are for a
@@ -713,7 +711,9 @@ emuella-j2k encode --profile cinema4k --frame-rate 24 --bytes all \
 
 `decode` and `encode` never replace a file unless `--force` is given. When any of
 their files exists, they write none. They refuse an OUTPUT that names a file that
-they read, or that is a symbolic link to one.
+they read, or that is a symbolic link to one. When a command without `--force`
+is killed, it can leave an OUTPUT that is not complete, in any format, which may
+be deleted.
 
 The contents of every file that they make are in storage, and not only accepted
 by the system, before they succeed or replace another file. That takes the
