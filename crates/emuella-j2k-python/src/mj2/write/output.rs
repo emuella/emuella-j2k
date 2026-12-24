@@ -70,15 +70,14 @@ impl Output {
     fn create(path: &Path) -> io::Result<Self> {
         let target = destination(path)?;
         let existing = fs::metadata(&target).ok();
-        if existing
-            .as_ref()
-            .is_some_and(|metadata| !metadata.is_file())
+        // The whole path of a device of Windows, such as `NUL`, has no folder.
+        if target.file_name().is_none()
+            || existing
+                .as_ref()
+                .is_some_and(|metadata| !metadata.is_file())
         {
             let file = OpenOptions::new().write(true).open(&target)?;
             return Ok(Self::Device(file));
-        }
-        if target.file_name().is_none() {
-            return Err(ErrorKind::InvalidFilename.into());
         }
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);

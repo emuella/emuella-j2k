@@ -18,7 +18,7 @@ MINIMUM = (0, 9, 146)
 
 
 def prepare(profile: str, root: Path = ROOT) -> tuple[str, Path]:
-    configuration = (root / ".config/nextest.toml").read_text()
+    configuration = (root / ".config/nextest.toml").read_text(encoding="utf-8")
     profiles = tomllib.loads(configuration)["profile"]
     if profile not in profiles or profile in {"default", "ci"}:
         raise ValueError(f"unknown test configuration: {profile}")
@@ -48,12 +48,15 @@ def run(profile: str, arguments: list[str], root: Path = ROOT) -> int:
     report = reports / profile / "junit.xml"
     # Nextest 0.9.146 resolves store.dir against the workspace, independently of
     # CARGO_TARGET_DIR. Override it explicitly without editing audited source.
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", dir=reports) as config:
-        config.write(configuration + "\n[store]\ndir = " + json.dumps(str(reports)) + "\n")
-        config.write(f"\n[profile.{profile}.junit]\nreport-name = {json.dumps(profile)}\n")
-        config.flush()
+    # Windows does not let Cargo read a file that is still open here for writing.
+    with tempfile.TemporaryDirectory(prefix="configuration-", dir=reports) as directory:
+        config = Path(directory) / "nextest.toml"
+        config.write_text(
+            configuration + "\n[store]\ndir = " + json.dumps(str(reports)) + "\n"
+            + f"\n[profile.{profile}.junit]\nreport-name = {json.dumps(profile)}\n",
+            encoding="utf-8")
         print(f"Nextest configuration: {profile}; report: {report}", flush=True)
-        result = subprocess.run(["cargo", "nextest", "run", "--config-file", config.name,
+        result = subprocess.run(["cargo", "nextest", "run", "--config-file", str(config),
                                  "--profile", profile, *arguments], cwd=root, check=False)
     if result.returncode == 0 and not report.is_file():
         raise ValueError(f"successful Nextest run did not produce {report}")

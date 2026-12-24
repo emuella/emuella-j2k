@@ -492,7 +492,7 @@ class WorkerAndAggregationTests(unittest.TestCase):
 
                 input_name = Path(sys.argv[2]).name
                 if input_name == "timeout.j2k":
-                    time.sleep(2)
+                    time.sleep(60)
                 if input_name == "unsupported.j2k":
                     print("emuella-j2k: decode failed: project-authored unsupported shape", file=sys.stderr)
                     raise SystemExit(2)
@@ -521,9 +521,9 @@ class WorkerAndAggregationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             codec = self.make_codec(root)
-            qualified = runner.run_derived_case(codec, root, self.derived_case("pass.j2k"), capability(), 0.5)
-            rejected = runner.run_derived_case(codec, root, self.derived_case("reject.j2k"), capability(), 0.5)
-            unsupported = runner.run_derived_case(codec, root, self.derived_case("unsupported.j2k"), capability(), 0.5)
+            qualified = runner.run_derived_case(codec, root, self.derived_case("pass.j2k"), capability(), 60.0)
+            rejected = runner.run_derived_case(codec, root, self.derived_case("reject.j2k"), capability(), 60.0)
+            unsupported = runner.run_derived_case(codec, root, self.derived_case("unsupported.j2k"), capability(), 60.0)
             timed = runner.run_derived_case(codec, root, self.derived_case("timeout.j2k"), capability(), 0.1)
             self.assertEqual(qualified.outcome, "qualified")
             self.assertEqual(rejected.outcome, "rejected")

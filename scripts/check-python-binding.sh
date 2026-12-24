@@ -13,7 +13,7 @@ if [ -n "${PYTHON:-}" ]; then
   export PYO3_PYTHON
 fi
 
-if ! numpy_version=$("$python" -c 'import numpy; print(numpy.__version__)'); then
+if ! numpy_version=$("$python" -c 'import numpy; print(numpy.__version__, end="")'); then
   echo "Python binding tests: $python cannot import numpy, which they need." >&2
   echo "Install it there, or set PYTHON to an interpreter that has it; see CONTRIBUTING.md." >&2
   exit 1
@@ -33,9 +33,15 @@ else
 fi
 
 cargo build --manifest-path "$repository_root/Cargo.toml" --locked -p emuella-j2k-python
-suffix=$("$python" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
+suffix=$("$python" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"), end="")')
+# What Cargo calls the library depends on the system. Git's shell is the one
+# that runs this on Windows.
+case $(uname -s) in
+  MINGW* | MSYS*) library=emuella_j2k.dll ;;
+  *) library=libemuella_j2k.so ;;
+esac
 mkdir -p "$output/module"
-cp "$CARGO_TARGET_DIR/debug/libemuella_j2k.so" "$output/module/emuella_j2k$suffix"
+cp "$CARGO_TARGET_DIR/debug/$library" "$output/module/emuella_j2k$suffix"
 
 cargo run --manifest-path "$repository_root/Cargo.toml" --locked \
   -p emuella-j2k-test-support --example python_binding_fixtures -- "$output/fixtures"
