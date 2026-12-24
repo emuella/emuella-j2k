@@ -7,7 +7,7 @@ use crate::{
     limits::{ServerLimits, ServerOptions},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fmt,
     io::{self, ErrorKind, Read},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
@@ -29,6 +29,7 @@ pub struct Server {
     address: SocketAddr,
     control: Arc<Control>,
     thread: Option<JoinHandle<()>>,
+    handle: wake::Handle,
 }
 
 impl Server {
@@ -39,6 +40,7 @@ impl Server {
     pub fn start(catalogue: Catalogue, options: ServerOptions) -> io::Result<Self> {
         let listener = TcpListener::bind(options.address)?;
         let address = listener.local_addr()?;
+        let handle = wake::of(&listener)?;
         let control = Arc::new(Control::default());
         let ours = Arc::clone(&control);
         let thread = thread::Builder::new()
@@ -48,6 +50,7 @@ impl Server {
             address,
             control,
             thread: Some(thread),
+            handle,
         })
     }
 
@@ -63,7 +66,9 @@ impl Server {
     /// [`ServerLimits::stop_time`] to end, and are cut off then. They end sooner
     /// where they need the packets of a tile that are not at hand. All threads
     /// and connections are gone when this returns. It waits longer for a thread
-    /// that is in the middle of finding the packets of a tile.
+    /// that is in the middle of finding the packets of a tile. If the address has
+    /// left this machine, some systems do not let the server stop its thread that
+    /// accepts connections. It then ends the others and leaves that one.
     pub fn stop(self) {
         drop(self);
     }
@@ -75,7 +80,9 @@ impl Drop for Server {
             return;
         };
         self.control.stopping.store(true, Ordering::SeqCst);
-        // The thread that accepts connections wakes up for one.
+        wake::wake(&self.handle);
+        // Where that does not wake the thread that accepts connections, it wakes
+        // up for one.
         let mut address = self.address;
         if address.ip().is_unspecified() {
             address.set_ip(match address.ip() {
@@ -83,13 +90,56 @@ impl Drop for Server {
                 IpAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
             });
         }
+        let deadline = Instant::now() + WAKING;
         while !self.control.closed.load(Ordering::SeqCst) && !thread.is_finished() {
-            let _ = TcpStream::connect_timeout(&address, Duration::from_millis(100));
+            if Instant::now() >= deadline {
+                self.control.shut(Shutdown::Both);
+                return;
+            }
             thread::sleep(Duration::from_millis(1));
+            let _ = TcpStream::connect_timeout(&address, Duration::from_millis(100));
         }
         // A panic has been reported where it happened.
         let _ = thread.join();
     }
+}
+
+/// How long to go on waking the thread that accepts connections.
+const WAKING: Duration = Duration::from_secs(5);
+
+/// A second handle of the socket that listens. Shutting that down ends the wait
+/// for a connection on Linux, whatever became of the address. Other systems may
+/// not let a socket that listens be shut down.
+#[cfg(unix)]
+mod wake {
+    use std::{
+        io,
+        net::{Shutdown, TcpListener, TcpStream},
+        os::fd::OwnedFd,
+    };
+
+    pub type Handle = TcpStream;
+
+    pub fn of(listener: &TcpListener) -> io::Result<Handle> {
+        Ok(OwnedFd::from(listener.try_clone()?).into())
+    }
+
+    pub fn wake(handle: &Handle) {
+        let _ = handle.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(not(unix))]
+mod wake {
+    use std::{io, net::TcpListener};
+
+    pub struct Handle;
+
+    pub fn of(_: &TcpListener) -> io::Result<Handle> {
+        Ok(Handle)
+    }
+
+    pub fn wake(_: &Handle) {}
 }
 
 impl fmt::Debug for Server {
@@ -100,12 +150,17 @@ impl fmt::Debug for Server {
     }
 }
 
+/// How many connections that were turned away are open at once.
+const TURNED_AWAY: usize = 8;
+
 #[derive(Default)]
 struct Control {
     stopping: AtomicBool,
     /// No more connections are accepted.
     closed: AtomicBool,
     connections: Mutex<BTreeMap<u64, Arc<TcpStream>>>,
+    /// The last connections that were turned away, none of which is read.
+    turned_away: Mutex<VecDeque<Arc<TcpStream>>>,
     /// A connection has ended.
     ended: Condvar,
 }
@@ -121,6 +176,36 @@ impl Control {
         for stream in self.connections().values() {
             let _ = stream.shutdown(how);
         }
+        self.turned_away().clear();
+    }
+
+    fn turned_away(&self) -> MutexGuard<'_, VecDeque<Arc<TcpStream>>> {
+        self.turned_away
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// There are too many connections. The thread that accepts them must not wait
+    /// for this one. If it were closed now, the request of the client would come
+    /// back as an error, and some systems then drop an answer that the client has
+    /// not read yet. So it stays open until others have taken its place.
+    fn turn_away(&self, stream: Arc<TcpStream>) {
+        let out = Outlet {
+            stream: &stream,
+            // A new connection has room for this, so there is no wait. A busy
+            // machine may need some time to get this far.
+            write_time: Duration::from_secs(1),
+            old: false,
+            close: true,
+        };
+        if out.empty(503, &[]).is_err() || stream.shutdown(Shutdown::Write).is_err() {
+            return;
+        }
+        let mut turned_away = self.turned_away();
+        if turned_away.len() >= TURNED_AWAY {
+            turned_away.pop_front();
+        }
+        turned_away.push_back(stream);
     }
 
     /// Wait until all connections have ended, or for `time`.
@@ -161,7 +246,7 @@ fn run(listener: &TcpListener, catalogue: &Catalogue, options: ServerOptions, co
             let mut connections = control.connections();
             if connections.len() >= limits.connections {
                 drop(connections);
-                turn_away(&stream);
+                control.turn_away(stream);
                 continue;
             }
             connections.insert(number, Arc::clone(&stream));
@@ -203,18 +288,6 @@ impl Drop for Open<'_> {
     }
 }
 
-/// There are too many connections. The thread that accepts them must not wait
-/// for this one.
-fn turn_away(stream: &TcpStream) {
-    let out = Outlet {
-        stream,
-        write_time: Duration::from_millis(1),
-        old: false,
-        close: true,
-    };
-    let _ = out.empty(503, &[]);
-}
-
 /// Why nothing more is read.
 enum End {
     /// There is nobody to answer.
@@ -223,8 +296,10 @@ enum End {
     Late,
 }
 
-/// Windows does not wake a thread that waits for a connection when another one
-/// shuts it. There a thread looks for itself this often.
+/// Windows does not wake a thread that waits to read or write when another one
+/// shuts the connection. There a thread that reads looks for itself this often. One
+/// that writes does so ten times as often, since it has to find out for itself when
+/// there is room too.
 pub(crate) const LOOK: Duration = Duration::from_millis(50);
 
 /// Read what there is, until `deadline`.
@@ -374,4 +449,25 @@ fn let_go(stream: &TcpStream) {
     let deadline = Instant::now() + TIME;
     let mut rest = Vec::new();
     while rest.len() < BYTES && read_more(stream, &mut rest, deadline).is_ok() {}
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// As when the address has left the machine.
+    #[test]
+    fn a_server_stops_though_its_address_leads_nowhere() {
+        let options = ServerOptions::default();
+        let mut server = Server::start(Catalogue::new(), options).unwrap();
+        let address = server.address;
+        let mut open = TcpStream::connect(address).unwrap();
+        // Nobody listens there.
+        server.address.set_port(1);
+        let start = Instant::now();
+        server.stop();
+        assert!(start.elapsed() < WAKING);
+        assert!(!matches!(open.read(&mut [0]), Ok(1)));
+        assert!(TcpStream::connect(address).is_err());
+    }
 }

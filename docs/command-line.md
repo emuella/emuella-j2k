@@ -1,13 +1,15 @@
 # Command line
 
 `emuella-j2k` is the command-line program of the `emuella-j2k-cli` package. It
-has three commands for a person or a script:
+has five commands for a person or a script:
 
 | Command | Does |
 |---|---|
 | [`info`](#info) | Tells what a JPEG 2000 or HTJ2K file holds, as text or JSON |
 | [`decode`](#decode) | Writes a PNM, PGX or PNG picture, or sound, from one |
 | [`encode`](#encode) | Writes a codestream, or a JP2, JPH, JPX or MJ2 file, from PNM, PGX or PNG pictures |
+| [`serve`](#serve) | Offers images to JPIP clients over HTTP |
+| [`fetch`](#fetch) | Gets an image, or a part of one, from a JPIP server |
 
 From a source checkout, run them as
 
@@ -32,9 +34,10 @@ unless its description says that it may be repeated. `--` ends the options, so
 that a name may start with a hyphen.
 
 `decode` and `encode` print nothing when they succeed, except the
-[warnings](#broken-rules) of a JPX file that breaks rules. A command that fails
-writes one message to standard error, after any warnings, writes nothing to
-standard output, and exits with status 2.
+[warnings](#broken-rules) of a JPX file that breaks rules. `serve` and `fetch`
+tell how they go on standard error, for people: a script should not depend on
+the words. A command that fails writes one message to standard error, after any
+warnings or progress, writes nothing to standard output, and exits with status 2.
 
 The other commands, `inspect`, `compare-pgx`, `measure-pgx`, `measure-jpx`,
 `compare-rendered-tiff-rgb` and `compare-component-pgm`, serve the project's own
@@ -626,11 +629,146 @@ emuella-j2k encode --profile cinema4k --frame-rate 24 --bytes all \
     --progression cprl --tile-parts component --tlm frame.ppm frame.j2c
 ```
 
+## `serve`
+
+```text
+emuella-j2k serve [options] PATH...
+```
+
+`serve` offers images to clients of [JPIP](jpip.md), which can view a part of a
+large image after only the data for that part has come. It is the
+[server](jpip.md#the-server) of `emuella-jpip-http`.
+
+A PATH is a raw codestream, a JP2 or JPH file, or a directory of them. Of a
+directory it takes the files whose names end in `.jp2`, `.jph`, `.jpx`, `.jpf`,
+`.mj2`, `.mjp2`, `.j2k`, `.j2c`, `.jpc` or `.jhc`, in either case. It passes over
+other files, hidden ones and directories in it. A link in it, or a file that
+cannot be served, is named on standard error and left out. A PATH that is itself
+a file must be one that can be served, and may be a link.
+
+A JPX or Motion JPEG 2000 file can be served only when it is a JP2 file of one
+codestream too. Clients then get that JP2 file, and not its layers, frames or
+sound. A file that `encode` writes of either kind is not a JP2 file, and is
+refused as what it is.
+
+Clients know an image by the name of its file, without its directory, so two
+files of one name are refused. No request can name anything else: what is served
+is chosen when the program starts, and a file that comes later is not. When a
+served file is written to, requests for it fail until the program is started
+again. The program sees that by the length of the file and the time of its last
+change. If both are put back as they were, it does not see it, and clients may get
+parts of two images as one. To change an image, put a new file in the place of the
+old one, and start the program again.
+
+Standard error gives the URL of each image, and then the address where the
+server listens:
+
+```console
+$ emuella-j2k serve harbour.jp2 --port 8080
+emuella-j2k: http://127.0.0.1:8080/harbour.jp2 is "harbour.jp2"
+emuella-j2k: listening on 127.0.0.1:8080 until a signal comes or standard input ends
+```
+
+- **Only programs on the same machine can reach it**, unless `--address IP`
+  gives another address to listen on, which a warning then points out. There is
+  no encryption, and it does not ask who a client is, so to serve others put a
+  reverse proxy in front of it that does both. `--host NAME`, which may be
+  repeated, is needed when clients know the machine by a name: a request for any
+  other host is refused, except for `localhost` and addresses.
+- `--port N` gives the port, which is otherwise a free one of the system's
+  choice.
+- `--max-connections N`, `--max-sessions N` and `--max-index-bytes N` change
+  three of the [limits](jpip.md#limits-of-the-server) on what clients can use.
+  The last must have room for the tile with the most packets. Each image and
+  each connection takes an open file, and the program does not start when the
+  system allows too few of them.
+
+It stops in good order, with status 0, when an interrupt, termination or hang-up
+signal comes, or when standard input ends, so that a program that starts it can
+stop it by closing a pipe. The same signal ends it at once when it comes again.
+`--ignore-input` leaves standard input alone. It is needed for a service whose
+input is empty, and for a job in the background of a terminal, which the system
+would suspend for reading. On systems other than Unix, an interrupt ends the
+program without good order.
+
+## `fetch`
+
+```text
+emuella-j2k fetch [options] URL [PICTURE]
+```
+
+`fetch` gets an image from a JPIP server, or as much of it as a window needs,
+with the [client](jpip.md#the-client) of `emuella-jpip-http`. URL is like
+`http://host:port/image.jp2`. At least one of these must be asked for:
+
+- PICTURE is the picture that `decode` writes from the file, in the same
+  [formats](#formats) and with `--region`, `--reduce`, `--layers`,
+  `--components`, `--format`, `--icc-intent`, `--black-point-compensation`,
+  `--max-output-samples` and `--max-threads` as they are there.
+- `--save FILE` is a codestream, or a JP2 or JPH file, with the data that came.
+  When everything came it has the samples of the original, though it may
+  [differ](jpip.md#what-the-codestream-has) in how they are divided and indexed.
+  Otherwise the packets that did not come are empty in it, which every decoder
+  reads as lower quality there. `--region`, `--reduce`, `--layers` and
+  `--components` say what to get. A file that was a Motion JPEG 2000 file as well
+  is no longer one, since its movie would tell of places in the original.
+
+Both are of the one image that the server offers, so the options of `decode` for
+[JPX](#jpx-files) and [Motion JPEG 2000 files](#motion-jpeg-2000-files) are
+refused. Another server may offer a JPX file that is no JP2 file. Then no PICTURE
+can be written, but `--save` alone writes the JPX file, which `decode --layer` can
+read.
+
+```sh
+emuella-j2k fetch http://127.0.0.1:8080/harbour.jp2 mole.png \
+    --region 7000,2000,900,600 --save mole.jp2
+```
+
+- `--max-bytes N` stops when about N bytes have come, headers included, and
+  makes what it can of them. The server sends the whole window first at a low
+  quality and then better, so that is a picture of lower quality and not a part
+  of one. With `--stream jpt` it sends one tile after another, so the later
+  tiles are missing instead. The headers of the image come in any case.
+- `--step N` is the number of bytes that one request asks for, of 1,024 to
+  134,217,728, and 1,048,576 without it. Standard error tells how much has come
+  after each.
+- `--stream jpt` asks for data by tiles instead of precincts. A server without
+  such data refuses it. An image of very many precincts may come whole only in
+  this way, since a server and a client keep account of only so many.
+- `--max-cache-bytes N` is the most that is held at a time, 134,217,728 without
+  it. An image or window that needs more is refused.
+- `--max-time N` gives up when everything has not come after N seconds. Without it
+  only [each request](jpip.md#safety) has a limit, so a slow server can take long.
+  The time to find the address of the host may come on top of it, and so does the
+  time to decode the picture and write the files.
+
+The headers come first. An option that the image cannot meet is refused before
+the rest is fetched, such as a region outside it or a PNM file for a number of
+components that it cannot hold. So is a file that exists already. For a few
+images the headers alone do not tell enough, and such options are then refused
+at the end.
+
+Nothing is written before all that was asked for has come and the picture is
+decoded. When the server or the connection fails for good, when the image on the
+server changes, or when an interrupt, termination or hang-up signal comes, no
+file is made or replaced. While files are written, more signals do not end the
+program sooner, but it ends within a few seconds of the first, even when a pipe
+has no reader. On systems other than Unix, an interrupt then can leave files
+that are not whole.
+
+[The client](jpip.md#safety) trusts no server, and has its limits. A server that
+sends only a few bytes for each of a thousand requests is given up. The
+connection is not encrypted.
+
+`fetch` cannot put together an image of several tiles whose packet headers are
+all in the main header, unless it has TLM marker segments, though `serve` offers
+it.
+
 ## Files that are written
 
-`decode` and `encode` never replace a file unless `--force` is given. When any of
-their files exists, they write none. They refuse an OUTPUT that names a file that
-they read, or that is a symbolic link to one.
+`decode`, `encode` and `fetch` never replace a file unless `--force` is given.
+When any of their files exists, they write none. They refuse an OUTPUT that names
+a file that they read, or that is a symbolic link to one.
 
 The contents of every file that they make are in storage, and not only accepted
 by the system, before they succeed or replace another file. That takes the

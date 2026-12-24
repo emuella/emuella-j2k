@@ -62,26 +62,26 @@ options:
 ";
 
 #[derive(Debug, PartialEq, Eq)]
-struct Request {
+pub(crate) struct Request {
     input: PathBuf,
     output: PathBuf,
-    format: Format,
+    pub(crate) format: Format,
     force: bool,
     jpx: Option<Jpx>,
     mj2: Option<Mj2>,
-    source: Source,
+    pub(crate) source: Source,
 }
 
 /// What a command line asks for.
 #[derive(Debug, PartialEq, Eq)]
-enum Command {
+pub(crate) enum Command {
     Pictures(Request),
     Sound(Sound),
 }
 
 /// The samples of a track, as they are stored.
 #[derive(Debug, PartialEq, Eq)]
-struct Sound {
+pub(crate) struct Sound {
     input: PathBuf,
     output: PathBuf,
     force: bool,
@@ -105,7 +105,7 @@ struct Jpx {
 
 /// Which decode serves a request.
 #[derive(Debug, PartialEq, Eq)]
-enum Source {
+pub(crate) enum Source {
     Components(PartialDecodeOptions),
     Rendered(DecodeOptions),
     /// A rendered part, resolution or quality.
@@ -341,7 +341,7 @@ fn write_frames(file: &JpxFile<'_>, thread: usize, request: &Request) -> Result<
 }
 
 /// The request, or `None` for `--help`.
-fn parse(arguments: Vec<OsString>) -> Result<Option<Command>, String> {
+pub(crate) fn parse(arguments: Vec<OsString>) -> Result<Option<Command>, String> {
     let mut arguments = Arguments::new(arguments);
     let mut paths = Vec::new();
     let mut format = None;
@@ -638,7 +638,7 @@ fn format_of(output: &Path) -> Result<Format, String> {
 }
 
 /// Decode a request, and tell whether its colours are those of sRGB.
-fn decode_image(bytes: &[u8], source: &Source) -> Result<(Image, bool), J2kError> {
+pub(crate) fn decode_image(bytes: &[u8], source: &Source) -> Result<(Image, bool), J2kError> {
     let image = match source {
         Source::Components(options) => {
             return decode_partial(bytes, options).map(|image| (image, false));
@@ -667,7 +667,7 @@ const INTENT_ADVICE: &str = "--icc-intent renders through the file's ICC profile
 const COMPONENTS_ADVICE: &str = "--components all decodes the components as they are stored";
 
 /// `error`, and what serves the request instead.
-fn explained(error: &J2kError, bytes: &[u8], source: &Source) -> String {
+pub(crate) fn explained(error: &J2kError, bytes: &[u8], source: &Source) -> String {
     let hint = match error {
         J2kError::Unsupported { .. } => hint(bytes, source),
         _ => None,
@@ -718,7 +718,7 @@ fn hint(bytes: &[u8], source: &Source) -> Option<&'static str> {
 }
 
 /// The picture of each file to write, for `output`.
-fn pictures<'a>(
+pub(crate) fn pictures<'a>(
     image: &'a Image,
     srgb: bool,
     request: &Request,
