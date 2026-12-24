@@ -1,6 +1,8 @@
 /** The kinds of error that this package throws, as `error.name`. */
 export type J2kErrorName =
   | "InvalidArgumentError"
+  | "SampleRangeError"
+  | "LayerTargetError"
   | "InvalidInputError"
   | "UnsupportedError"
   | "ResourceLimitError"
@@ -22,10 +24,36 @@ export type UnsupportedFeature =
   | "other";
 
 /** An error that this package throws. */
-export interface J2kError extends Error {
-  name: J2kErrorName;
-  /** Present on an `UnsupportedError`. */
-  feature?: UnsupportedFeature;
+export type J2kError = J2kOtherError | J2kUnsupportedError | SampleRangeError | LayerTargetError;
+
+export interface J2kOtherError extends Error {
+  name: "InvalidArgumentError" | "InvalidInputError" | "ResourceLimitError" | "InternalError";
+}
+
+export interface J2kUnsupportedError extends Error {
+  name: "UnsupportedError";
+  feature: UnsupportedFeature;
+}
+
+/** A sample to encode does not fit the precision of its component. */
+export interface SampleRangeError extends Error {
+  name: "SampleRangeError";
+  component: number;
+  /** The sample's column and row among those of its component. */
+  x: number;
+  y: number;
+}
+
+/** A quality layer cannot have the size or the quality asked of it. */
+export interface LayerTargetError extends Error {
+  name: "LayerTargetError";
+  layer: number;
+  /** The bytes, or the thousandths of a decibel, asked for. */
+  target: number;
+  /** The bytes that the headers alone need, where the target is a size. */
+  needed: number | null;
+  /** The ratio that all coding passes reach, where the target is one. */
+  reached: number | null;
 }
 
 export type ColorModel =
@@ -167,4 +195,232 @@ export interface RgbaImage {
   width: number;
   height: number;
   data: Uint8ClampedArray<ArrayBuffer>;
+}
+
+/** An integer: a safe integer number, or a bigint. */
+export type Integer = number | bigint;
+
+/** Any bytes. A view gives only its own. */
+export type Bytes = ArrayBufferView | ArrayBufferLike;
+
+/** Samples to encode, of any precision that the items hold. */
+export type SourceSamples =
+  | Uint8Array
+  | Uint8ClampedArray
+  | Int8Array
+  | Uint16Array
+  | Int16Array
+  | Uint32Array
+  | Int32Array;
+
+/** What every image to encode has. */
+export interface EncodeImageArea {
+  /** The size of the image area on the reference grid. */
+  width: Integer;
+  height: Integer;
+  /** Where that area starts on the grid. The default is 0, 0. */
+  origin?: { x: Integer; y: Integer } | null;
+  /**
+   * The bits of a sample. The default is those of an item, and arrays of
+   * 32-bit items need it. A sample must fit: none is masked or clamped.
+   */
+  precision?: Integer | null;
+}
+
+/** An image in one array, such as an `ImageData`. */
+export interface EncodeImageData extends EncodeImageArea {
+  /** The samples of every component, which all have the image's size. */
+  data: SourceSamples;
+  /** Component after component in each pixel, or plane after plane. */
+  layout?: "interleaved" | "planar" | null;
+  components?: null;
+}
+
+/** An image with an array for each component. */
+export interface EncodeImageComponents extends EncodeImageArea {
+  components: (SourceSamples | EncodeComponent)[];
+  data?: null;
+  layout?: null;
+}
+
+export type EncodeImage = EncodeImageData | EncodeImageComponents;
+
+/** One component, with what it does not share with the others. */
+export interface EncodeComponent {
+  /** Rows of samples without padding. */
+  samples: SourceSamples;
+  precision?: Integer | null;
+  /** The distance between samples on the reference grid. The default is 1. */
+  separation?: { horizontal: Integer; vertical: Integer } | null;
+  quantization?: Quantization | null;
+  guardBits?: Integer | null;
+  coding?: Coding | null;
+  /** The samples to code before all others. */
+  region?: RegionOfInterest | null;
+}
+
+/**
+ * Columns and rows counted from the component's first sample, or one byte for
+ * each sample, which is in the region if it is not zero.
+ */
+export type RegionOfInterest =
+  | { x: Integer; y: Integer; width: Integer; height: Integer; mask?: null }
+  | { mask: Uint8Array | Uint8ClampedArray; x?: null; y?: null; width?: null; height?: null };
+
+/** A width and a height that are powers of two. */
+export interface BlockSize {
+  width: Integer;
+  height: Integer;
+}
+
+/** How to divide samples into code-blocks and code those. */
+export interface Coding {
+  /** The default is 5. */
+  decompositionLevels?: Integer | null;
+  /** The default is 64 by 64. */
+  codeBlockSize?: BlockSize | null;
+  codeBlockStyle?:
+    | (
+        | "bypass"
+        | "reset_contexts"
+        | "terminate_each_pass"
+        | "vertically_causal"
+        | "predictable_termination"
+        | "segmentation_symbols"
+      )[]
+    | null;
+  /** The default is "classic". The others make an HTJ2K codestream. */
+  blockCoder?: "classic" | "high_throughput" | "mixed" | null;
+  /** The passes of high-throughput code-blocks. The default is "cleanup". */
+  htPasses?: "cleanup" | "refinement" | null;
+  /** One size, or one for each resolution level from the lowest. */
+  precincts?: BlockSize | BlockSize[] | null;
+}
+
+export interface QuantizationStep {
+  exponent: Integer;
+  mantissa: Integer;
+}
+
+/** No quantisation, one step for all sub-bands, or one for each. */
+export type Quantization = "reversible" | QuantizationStep | QuantizationStep[];
+
+export type Progression = "LRCP" | "RLCP" | "RPCL" | "PCRL" | "CPRL";
+
+/** Packets in an order of their own. Each range leaves its end out. */
+export interface ProgressionVolume {
+  progression: Progression;
+  resolutions?: { first: Integer; end: Integer } | null;
+  components?: { first: Integer; end: Integer } | null;
+  endLayer?: Integer | null;
+}
+
+/** One value for each quality layer, where null is every coding pass. */
+export type Layers =
+  | { kind: "passes" | "bytes" | "psnr_millidecibels"; values: (Integer | null)[] }
+  | { kind: "millibits_per_sample"; values: Integer[] };
+
+/** A profile and its frame rate, as frames in a number of seconds. */
+export interface CinemaProfile {
+  name: "cinema_2k" | "cinema_4k";
+  frameRate: { frames: Integer; seconds: Integer };
+}
+
+export interface EncodeOptions {
+  coding?: Coding | null;
+  /** The default is "reversible". */
+  quantization?: Quantization | null;
+  /** The default is chosen from the precision and the block coder. */
+  guardBits?: Integer | null;
+  /** The default is "LRCP". */
+  progression?: Progression | null;
+  /** Whether to apply the component transform, which needs three components. */
+  componentTransform?: boolean | null;
+  /** The default is one tile. */
+  tileSize?: { width: Integer; height: Integer } | null;
+  tileOrigin?: { x: Integer; y: Integer } | null;
+  /** The default is "single". */
+  tileParts?: "single" | "by_resolution" | "by_component" | null;
+  progressionVolumes?: ProgressionVolume[] | null;
+  tileProgressions?: { tile: Integer; volumes: ProgressionVolume[] }[] | null;
+  startOfPacket?: boolean | null;
+  endOfPacketHeader?: boolean | null;
+  tilePartLengths?: boolean | null;
+  packetLengths?: boolean | null;
+  /** The default is "bit_stream". */
+  packetHeaders?: "bit_stream" | "main_header" | "tile_part_headers" | null;
+  /** Text in ISO/IEC 8859-15, or bytes. */
+  comments?: (string | Bytes)[] | null;
+  /** The default is one layer with every coding pass. */
+  layers?: Layers | null;
+  profile?: CinemaProfile | null;
+  /** The most working storage in the module. The default is 2147483648. */
+  maxWorkingBytes?: Integer | null;
+  /** The longest codestream. The default is 2147483647. */
+  maxOutputBytes?: Integer | null;
+}
+
+export interface SampleFormat {
+  precision: Integer;
+  /** The default is false. */
+  signed?: boolean | null;
+}
+
+export interface Palette {
+  columns: SampleFormat[];
+  /** For each entry, one value for each column. */
+  entries: Integer[][];
+  /** For each channel, a component, or a column that a component indexes. */
+  mapping: { component: Integer; column?: Integer | null }[];
+}
+
+export interface ChannelDefinition {
+  channel: Integer;
+  kind:
+    | "color"
+    | "opacity"
+    | "premultiplied_opacity"
+    | "application_defined"
+    | "unspecified";
+  /** A colour counted from 1, the whole image, or nothing. */
+  association?: Integer | "image" | null;
+}
+
+export type FileMetadata =
+  | { kind: "xml"; document: Bytes }
+  | { kind: "uuid"; id: Bytes; data: Bytes }
+  | { kind: "uuid_info"; ids: Bytes[]; url: string }
+  | { kind: "intellectual_property"; data: Bytes };
+
+/** The JP2 or JPH file round a codestream. */
+export interface FileOptions {
+  /** The default is "jp2". An HTJ2K codestream needs "jph". */
+  format?: "jp2" | "jph" | null;
+  /** What the channels are. The samples are not converted. */
+  color:
+    | "grayscale"
+    | "srgb"
+    | "sycc"
+    | "unspecified"
+    | { kind: "restricted_icc" | "any_icc"; profile: Bytes };
+  palette?: Palette | null;
+  channels?: ChannelDefinition[] | null;
+  captureResolution?: GridResolution | null;
+  displayResolution?: GridResolution | null;
+  metadata?: FileMetadata[] | null;
+  /** What the codestream must be, or the call is refused. */
+  header?: { width: Integer; height: Integer; components: SampleFormat[] } | null;
+}
+
+export interface EncodeRequirements {
+  componentSamples: number;
+  codeBlocks: number;
+  /** The working storage before any coded data. */
+  workingBytes: number;
+}
+
+/** In bytes, or null for no limit or one above 2^53 - 1. */
+export interface ProfileLimits {
+  maxFrameBytes: number | null;
+  maxComponentBytes: number | null;
 }

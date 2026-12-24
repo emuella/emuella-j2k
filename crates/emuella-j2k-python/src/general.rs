@@ -431,7 +431,7 @@ fn image_dict<'py>(py: Python<'py>, info: &ImageInfo) -> PyResult<Bound<'py, PyD
     Ok(dict)
 }
 
-fn grid_dict<'py>(
+pub(crate) fn grid_dict<'py>(
     py: Python<'py>,
     resolution: Option<&GridResolution>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {

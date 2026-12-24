@@ -250,6 +250,34 @@ fn a_cache_takes_the_bins_of_its_form() {
     assert_eq!(jpt.model().get(&BinKey::tile(0)), Some(&Known::Complete));
 }
 
+/// A client may lend what it holds, up to the first byte that it lacks.
+#[test]
+fn a_cache_lends_the_start_of_a_bin() {
+    let mut cache = cache(StreamKind::Jpp);
+    let put = |cache: &mut Cache, id, offset, bytes: &[u8], final_bin| {
+        cache
+            .insert(DataMessage {
+                key: key(0, id),
+                offset,
+                final_bin,
+                auxiliary: None,
+                bytes,
+            })
+            .unwrap();
+    };
+    assert_eq!(cache.held(key(0, 5)), None);
+    put(&mut cache, 5, 6, &[16, 17], true);
+    assert_eq!(cache.held(key(0, 5)), Some((&[][..], false)));
+    put(&mut cache, 5, 0, &[10, 11, 12], false);
+    assert_eq!(cache.held(key(0, 5)), Some((&[10, 11, 12][..], false)));
+    put(&mut cache, 5, 3, &[13, 14, 15], false);
+    let whole = [10, 11, 12, 13, 14, 15, 16, 17];
+    assert_eq!(cache.held(key(0, 5)), Some((&whole[..], true)));
+    // A bin may be empty, which is not the same as unknown.
+    put(&mut cache, 9, 0, &[], true);
+    assert_eq!(cache.held(key(0, 9)), Some((&[][..], true)));
+}
+
 #[test]
 fn reasons_have_the_codes_of_the_text() {
     for code in 0..=255 {

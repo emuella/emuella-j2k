@@ -202,6 +202,7 @@ ASSERT_OFFSET(EmuellaJ2kDecodeWorkV0, workspace_retained_heap_bytes, 168);
 #include "container.h"
 #include "encode.h"
 #include "files.h"
+#include "jpx.h"
 
 static const uint8_t CODESTREAM[] = {
     0xff, 0x4f, 0xff, 0x51, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
@@ -276,6 +277,7 @@ int main(int argc, char **argv) {
   test_container(argv[2]);
   test_encode(argv[2]);
   test_files(argv[2]);
+  test_jpx(argv[2]);
   assert(emuella_j2k_abi_version() == EMUELLA_J2K_ABI_VERSION);
   assert(strcmp(emuella_j2k_package_version(), "0.1.0") == 0);
   SourceContext source_context = {
