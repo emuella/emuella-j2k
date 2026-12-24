@@ -130,7 +130,7 @@ pub(super) struct MetadataBins {
 }
 
 /// The boxes that hold boxes, of those that a JP2 or JPH file may have.
-fn holds_boxes(box_type: FourCc) -> bool {
+pub(super) fn holds_boxes(box_type: FourCc) -> bool {
     use container::boxes::{JP2_HEADER, RESOLUTION, UUID_INFO};
     matches!(box_type, JP2_HEADER | RESOLUTION | UUID_INFO)
         || [b"asoc", b"jpch", b"jplh", b"cgrp", b"ftbl"]

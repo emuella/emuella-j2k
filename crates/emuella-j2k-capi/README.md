@@ -2,8 +2,9 @@
 
 Experimental C ABI that decodes raw JPEG 2000 Part 1 and HTJ2K codestreams, and
 JP2 and JPH files, from positioned sources, reads the metadata of those files,
-and encodes caller-owned planes to all of them. Any thread can ask a decode or an
-encode to stop.
+and encodes caller-owned planes to all of them. Any thread can ask such a decode
+or encode to stop. It also describes [JPX files](#jpx-files), and decodes their
+layers and the pictures that they make together.
 The generated header in `include/emuella_j2k.h` is not yet an ABI-major-one
 compatibility promise. See the repository C ABI safety contract for ownership,
 threading and callback requirements.
@@ -226,6 +227,80 @@ Property boxes of a JP2 or JPH file into an `EmuellaJ2kFileMetadata`, within an
 at all. A URL is not terminated by a zero byte. The contents are the file's, and
 the library checks no XML and opens no URL. Destroy the handle with
 `emuella_j2k_file_metadata_destroy`.
+
+## JPX files
+
+`emuella_j2k_jpx_file_create_positioned` opens an `EmuellaJ2kJpxFile`. It reads
+the whole file once, and nothing uses the source afterwards.
+`EmuellaJ2kJpxFileOptionsV0` limits the bytes of the file, the number of its boxes
+and the bytes that are joined from parts of boxes. A JPX file that lists `jp2 `
+opens with the JP2 decoder above too, which gives its first image and does not
+say when the file breaks a rule of JPX.
+
+Opening a file fills in an `EmuellaJ2kJpxFileInfoV0`. **Look at its
+`departure_count`.** When it is not zero, the file breaks as many
+[rules](../../docs/jpx.md#departures), and what it gives may not be what its
+writer meant. `emuella_j2k_jpx_file_departure` says which rules, and
+`emuella_j2k_jpx_file_copy_departure_message` says it in words.
+
+Every other count is the length of a list. A list function takes the first entry
+and the number of entries that it is to write, and writes all of them or none:
+
+| Function, `emuella_j2k_jpx_file_` | What an entry is |
+|---|---|
+| `requirement` | a feature that the file says a reader needs |
+| `codestream`; `fragment`, `component_format`, `palette_column`, `component_mapping` of one | a codestream with its header; its parts, component formats, palette and mapping |
+| `layer`; `layer_codestream`, `color`, `channel_definition`, `registration`, `pixel_format` of one | a compositing layer; its codestreams, colours, channels, places and number formats |
+| `extension`; `group` of one | what a layer extension repeats |
+| `instruction_set`; `instruction` of one | how layers are put on the canvas, and for how long |
+| `metadata`; `entities` of one | a box that says something of the file or of a part of it; what an association is about |
+| `data_reference` | another file |
+
+Functions with `copy_` in their name copy bytes, whole or not at all, and the
+structure has their number. The comments of the header say what each field and
+each number means.
+
+`emuella_j2k_jpx_file_read_codestream` gives one codestream as an
+`EmuellaJ2kEncoded`, which every raw decoder here reads.
+`emuella_j2k_jpx_file_decode_layer` gives one rendered layer as an
+`EmuellaJ2kImage`. `emuella_j2k_jpx_frames_create` begins a presentation: thread
+zero is the composition alone, and the others, up to `presentation_thread_count`,
+add what the extensions repeat. `emuella_j2k_jpx_frames_next` gives its next
+picture, with its times in milliseconds, and success with a null
+image after the last. A composition can repeat for ever, so there need not be a
+last one.
+
+The images, the bytes and the presentations stay valid after the file is
+destroyed. A file may serve concurrent calls, and calls on one presentation wait
+for one another. None can be cancelled. Destroy the handles with
+`emuella_j2k_jpx_file_destroy` and `emuella_j2k_jpx_frames_destroy`.
+
+```c
+EmuellaJ2kJpxFile *file = NULL;
+EmuellaJ2kJpxFrames *frames = NULL;
+EmuellaJ2kJpxFileInfoV0 info;
+if (emuella_j2k_jpx_file_create_positioned(&source, NULL, &file, &info, &error) !=
+    EMUELLA_J2K_STATUS_OK)
+  return report(error);
+if (info.departure_count != 0)
+  warn_of_departures(file, info.departure_count);
+if (emuella_j2k_jpx_frames_create(file, 0, NULL, NULL, NULL, &frames, &error) !=
+    EMUELLA_J2K_STATUS_OK)
+  return report(error);
+for (;;) {
+  EmuellaJ2kImage *image = NULL;
+  EmuellaJ2kJpxFrameInfoV0 frame;
+  if (emuella_j2k_jpx_frames_next(frames, &image, &frame, &error) !=
+      EMUELLA_J2K_STATUS_OK)
+    return report(error);
+  if (image == NULL)
+    break;
+  show(image, frame.has_duration ? frame.duration : 0);
+  emuella_j2k_image_destroy(image);
+}
+emuella_j2k_jpx_frames_destroy(frames);
+emuella_j2k_jpx_file_destroy(file);
+```
 
 ## Cancellation
 

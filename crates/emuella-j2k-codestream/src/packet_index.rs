@@ -5,6 +5,13 @@
 //! whatever it decodes has data-bins, and whatever it refuses has none. The
 //! readings chosen are in `docs/jpip.md`.
 
+mod rebuild;
+
+pub use rebuild::{
+    CodestreamRebuild, DataBinForm, HeldDataBin, RebuildError, RebuildLimits, RebuiltCodestream,
+    rebuild_codestream,
+};
+
 use super::*;
 use core::cell::RefCell;
 use general_part1::{applies_component_transform, tile_component_styles};
@@ -885,7 +892,7 @@ impl GeneralPart1Tiles<'_> {
             None,
             PacketOrganisationConfig::GENERAL_PART1,
             HtCodingSetRetention::Complete,
-            Some(&mut |packet: WalkedPacket| {
+            Some(&mut |packet: WalkedPacket<'_>| {
                 let key = packet.key;
                 let slot = grid
                     .slot(key.component, key.resolution, key.precinct)

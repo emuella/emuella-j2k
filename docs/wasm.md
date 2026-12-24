@@ -372,7 +372,9 @@ are half as long here.
   boxes of a file.
 - Reading the [code points](colour-code-points.md) of a JPH file's colour as
   values, and writing them. Such a file is still rendered.
-- JPX and Motion JPEG 2000 files, and JPIP. Raw codestreams that use extensions
+- JPX and Motion JPEG 2000 files, whose [names here](adapters.md) are settled and
+  not built, and JPIP. A JPX file that is a JP2 file too is read as the JP2 file
+  that it is, and nothing says which rules of JPX it breaks. Raw codestreams that use extensions
   of Part 2 decode as they do natively, but this page makes no promise of them.
 
 ## Tests

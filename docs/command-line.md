@@ -21,6 +21,10 @@ cargo run --release -p emuella-j2k-cli -- decode image.jp2 image.png
 need the [profiles](supported-profiles.md) that the library decodes. No command
 reads a file of more than 4 GiB.
 
+They have no reader of JPX files yet; its [options](adapters.md) are settled. A JPX
+file that is also a JP2 file is read as that JP2 file, and nothing says which
+rules of JPX it [breaks](jpx.md#departures).
+
 `--help` lists the options of a command. An option takes its value as the next
 argument or after `=`, and may come before or after the paths. It is given once,
 unless its description says that it may be repeated. `--` ends the options, so

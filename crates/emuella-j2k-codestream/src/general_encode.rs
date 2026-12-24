@@ -53,6 +53,7 @@ mod quality;
 mod rate;
 mod region;
 mod sets;
+mod trellis;
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -1962,6 +1963,8 @@ struct Quantization<'a> {
     guard_bits: u8,
     steps: Steps<'a>,
     deadzone: GeneralEncodeDeadzone<'a>,
+    /// Whether the step sizes are those of a trellis.
+    trellis: bool,
     /// The bit-planes that a region of interest is scaled up by, which its RGN
     /// marker segment gives, or zero without one.
     region_shift: u8,
@@ -1993,6 +1996,7 @@ impl<'a> Quantization<'a> {
                 .unwrap_or(preferred.max(*allowed.start())),
             steps,
             deadzone: coded.deadzone,
+            trellis: coded.trellis,
             region_shift: 0,
         };
         if component.region.is_some() {
@@ -2066,6 +2070,7 @@ impl<'a> Quantization<'a> {
         self.guard_bits == other.guard_bits
             && self.steps == other.steps
             && self.deadzone == other.deadzone
+            && self.trellis == other.trellis
             && (self.levels == other.levels || matches!(self.steps, Steps::Derived(_)))
     }
 
@@ -2196,6 +2201,7 @@ struct Tier1Workspace {
     /// The coefficients of one code-block without their last bit-planes.
     halved: Vec<i32>,
     sets: rate::Slopes<f64>,
+    trellis: trellis::Block,
 }
 
 /// Codes tiles one after another in the same storage.
@@ -2275,6 +2281,17 @@ impl<'e> TileCoder<'e> {
         let stride = to_usize(part.geometry.rect.width())?;
         let lines = &mut self.workspace.real_lines;
         forward_irreversible_wavelet(&part.geometry, &mut plane, stride, lines, self.execution)?;
+        if part.quantization.trellis {
+            // The coefficients take twice the storage of indices, and the marks
+            // no more than those would beside them.
+            let marks = region::marks(part, self.execution)?;
+            let plane = Plane::Coefficients {
+                values: &plane,
+                marks: marks.as_deref(),
+            };
+            // The errors of its passes hold that of the quantiser.
+            return self.code_blocks(part, plane, stride, 0.0);
+        }
         let mut coefficients = quantize(part, &plane, stride)?;
         let error = match self.coded.detail {
             Detail::CutsAndErrors => quality::quantiser_error(part, &plane, &coefficients, stride)?,
@@ -2284,8 +2301,8 @@ impl<'e> TileCoder<'e> {
         self.code_coefficients(part, &mut coefficients, stride, error)
     }
 
-    /// Code the code-blocks of one tile-component's coefficients, which
-    /// quantisation left with an error of `quantiser_error`.
+    /// Code the code-blocks of one tile-component's indices, which quantisation
+    /// left with an error of `quantiser_error`.
     fn code_coefficients(
         &mut self,
         part: &Part<'_>,
@@ -2299,7 +2316,17 @@ impl<'e> TileCoder<'e> {
             });
         }
         region::scale(part, plane, self.execution)?;
-        let plane = &*plane;
+        self.code_blocks(part, Plane::Indices(plane), stride, quantiser_error)
+    }
+
+    /// Code the code-blocks of one tile-component.
+    fn code_blocks(
+        &mut self,
+        part: &Part<'_>,
+        plane: Plane<'_>,
+        stride: usize,
+        quantiser_error: f64,
+    ) -> Result<()> {
         let part = &Part {
             weights: match self.coded.detail.has_cuts() {
                 true => Some(rate::Weights::new(part)?),
@@ -2325,8 +2352,8 @@ impl<'e> TileCoder<'e> {
         self.coded.blocks.room(blocks)?;
         for block in part.blocks() {
             self.execution.check()?;
-            block.code_with(
-                part.coder,
+            block.code_from(
+                part,
                 plane,
                 stride,
                 &mut self.workspace.tier1,
@@ -2340,7 +2367,7 @@ impl<'e> TileCoder<'e> {
     fn share_blocks(
         &mut self,
         part: &Part<'_>,
-        plane: &[i32],
+        plane: Plane<'_>,
         stride: usize,
         blocks: usize,
         threads: usize,
@@ -2436,7 +2463,7 @@ impl BlockWorker<'_> {
     fn code(
         &mut self,
         part: &Part<'_>,
-        plane: &[i32],
+        plane: Plane<'_>,
         stride: usize,
         run: usize,
         queue: &Queue,
@@ -2449,13 +2476,44 @@ impl BlockWorker<'_> {
             self.coded.blocks.room(run)?;
             for block in blocks.by_ref().skip(start - next).take(run) {
                 execution.check()?;
-                block.code_with(part.coder, plane, stride, &mut self.tier1, &mut self.coded)?;
+                block.code_from(part, plane, stride, &mut self.tier1, &mut self.coded)?;
             }
             next = start + run;
             self.runs.push(number, self.coded.ends())?;
         }
         Ok(())
     }
+}
+
+/// What the code-blocks of a tile-component are coded from.
+#[derive(Clone, Copy)]
+enum Plane<'a> {
+    /// Indices, which fit their bit-planes.
+    Indices(&'a [i32]),
+    /// Coefficients, for each code-block to quantise with a trellis of its own,
+    /// and the marks of those that a region of interest is made of.
+    Coefficients {
+        values: &'a [f64],
+        marks: Option<&'a [u8]>,
+    },
+}
+
+impl Plane<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Indices(indices) => indices.len(),
+            Self::Coefficients { values, .. } => values.len(),
+        }
+    }
+}
+
+/// The indices of a code-block, from its first one on.
+#[derive(Clone, Copy)]
+struct Indices<'a> {
+    values: &'a [i32],
+    stride: usize,
+    /// What they come from, if that is a trellis.
+    trellis: Option<&'a trellis::Block>,
 }
 
 /// One component of a tile, with how it is coded.
@@ -2504,6 +2562,7 @@ impl Part<'_> {
                         .iter()
                         .map(move |rect| BlockToCode {
                             band,
+                            resolution,
                             rect,
                             bitplanes,
                             style: self.style,
@@ -2824,6 +2883,7 @@ fn band_offset(band: &Band, area: Rect, stride: usize) -> Result<usize> {
 /// One code-block of a sub-band, with how it is coded.
 struct BlockToCode {
     band: Band,
+    resolution: u8,
     rect: Rect,
     bitplanes: u8,
     style: GeneralEncodeCodeBlockStyle,
@@ -2831,26 +2891,79 @@ struct BlockToCode {
 }
 
 impl BlockToCode {
-    /// Code the block's coefficients in `plane` and append it to `coded`,
-    /// whose `blocks` have room for it.
-    fn code_with(
+    /// Code the block of `plane` and append it to `coded`, whose `blocks` have
+    /// room for it.
+    fn code_from(
         &self,
-        coder: GeneralEncodeBlockCoder,
-        plane: &[i32],
+        part: &Part<'_>,
+        plane: Plane<'_>,
         stride: usize,
         workspace: &mut Tier1Workspace,
         coded: &mut CodedTile<'_>,
     ) -> Result<()> {
+        let start = band_offset(&self.band, self.rect, stride)?;
+        let (values, marks) = match plane {
+            Plane::Indices(indices) => {
+                let indices = Indices {
+                    values: &indices[start..],
+                    stride,
+                    trellis: None,
+                };
+                return self.code_with(part.coder, indices, workspace, coded);
+            }
+            Plane::Coefficients { values, marks } => (&values[start..], marks),
+        };
+        let width = to_usize(self.rect.width())?;
+        let region_shift = part.quantization.region_shift;
+        let mut block = core::mem::take(&mut workspace.trellis);
+        let fits = block.quantise(&trellis::Coefficients {
+            values,
+            marks: marks.map(|marks| &marks[start..]),
+            stride,
+            width,
+            height: to_usize(self.rect.height())?,
+            step: part.step_size(self.resolution, self.band.orientation)?,
+            bitplanes: self.bitplanes - region_shift,
+            region_shift,
+            measured: self.weight.is_some(),
+        })?;
+        if !fits {
+            return Err(GeneralEncodeError::MagnitudeOverflow {
+                component: part.index,
+            });
+        }
+        let own = Self {
+            weight: self.weight.map(rate::Weight::of_trellis),
+            ..*self
+        };
+        let indices = Indices {
+            values: block.indices(),
+            stride: width,
+            trellis: Some(&block),
+        };
+        own.code_with(part.coder, indices, workspace, coded)?;
+        workspace.trellis = block;
+        Ok(())
+    }
+
+    /// Code the block's `indices` and append it to `coded`.
+    fn code_with(
+        &self,
+        coder: GeneralEncodeBlockCoder,
+        indices: Indices<'_>,
+        workspace: &mut Tier1Workspace,
+        coded: &mut CodedTile<'_>,
+    ) -> Result<()> {
         match coder {
-            GeneralEncodeBlockCoder::Classic => self.code(plane, stride, workspace, coded),
+            GeneralEncodeBlockCoder::Classic => self.code(indices, workspace, coded),
             GeneralEncodeBlockCoder::HighThroughput(passes) => match self.weight {
                 Some(weight) => {
-                    self.code_high_throughput_sets(passes, weight, plane, stride, workspace, coded)
+                    self.code_high_throughput_sets(passes, weight, indices, workspace, coded)
                 }
-                None => self.code_high_throughput(passes, plane, stride, workspace, coded),
+                None => self.code_high_throughput(passes, indices, workspace, coded),
             },
             GeneralEncodeBlockCoder::Mixed(passes) => {
-                self.code_smaller(passes, plane, stride, workspace, coded)
+                self.code_smaller(passes, indices, workspace, coded)
             }
         }
     }
@@ -2858,8 +2971,7 @@ impl BlockToCode {
     /// Code the block with the classic coder of Part 1.
     fn code(
         &self,
-        plane: &[i32],
-        stride: usize,
+        indices: Indices<'_>,
         workspace: &mut Tier1Workspace,
         coded: &mut CodedTile<'_>,
     ) -> Result<()> {
@@ -2876,7 +2988,6 @@ impl BlockToCode {
             .room(dimensions.coefficient_count() * 8 + 64 + 8 * MOST_PASSES)?;
         coded.segments.room(MOST_PASSES)?;
         let offset = coded.data.len();
-        let coefficients = &plane[band_offset(&self.band, self.rect, stride)?..];
         let spec = CodeBlockEncodeSpec {
             dimensions,
             subband: match self.band.orientation {
@@ -2893,13 +3004,13 @@ impl BlockToCode {
         lengths.clear();
         ends.clear();
         if let Some(weight) = self.weight.filter(|_| coded.detail.has_cuts()) {
-            return rate::code(coefficients, stride, spec, weight, workspace, coded);
+            return rate::code(indices, spec, weight, workspace, coded);
         }
         let block = if let Detail::Passes(most_passes) = coded.detail {
             reserve(ends, MOST_PASSES)?;
             encode_baseline_code_block_passes_with_strided_scratch(
-                coefficients,
-                stride,
+                indices.values,
+                indices.stride,
                 spec,
                 most_passes.into(),
                 &mut coded.data,
@@ -2909,8 +3020,8 @@ impl BlockToCode {
         } else {
             reserve(lengths, MOST_PASSES)?;
             encode_baseline_code_block_segments_with_strided_scratch(
-                coefficients,
-                stride,
+                indices.values,
+                indices.stride,
                 spec,
                 &mut coded.data,
                 lengths,
@@ -2975,15 +3086,18 @@ impl BlockToCode {
     fn code_high_throughput(
         &self,
         passes: GeneralEncodeHtPasses,
-        plane: &[i32],
-        stride: usize,
+        indices: Indices<'_>,
         workspace: &mut Tier1Workspace,
         coded: &mut CodedTile<'_>,
     ) -> Result<()> {
         let side =
             |length: u64| u16::try_from(length).map_err(|_| GeneralEncodeError::SizeOverflow);
         let (width, height) = (side(self.rect.width())?, side(self.rect.height())?);
-        let coefficients = &plane[band_offset(&self.band, self.rect, stride)?..];
+        let Indices {
+            values: coefficients,
+            stride,
+            trellis,
+        } = indices;
         // The zero bit-planes are those above the cleanup pass's last one,
         // whatever the coefficients (Part 15 B.3 and 7.6, PDF pages 41 and
         // 30). The block coder takes no fewer than two, which changes none of
@@ -2995,7 +3109,10 @@ impl BlockToCode {
         };
 
         let mut refined = None;
-        if passes == GeneralEncodeHtPasses::Refinement && self.bitplanes > 1 {
+        // A decoder can only follow a trellis whose last bit-plane a cleanup
+        // pass codes (ISO/IEC 15444-2:2021 D.4, PDF page 60).
+        let may_refine = passes == GeneralEncodeHtPasses::Refinement && trellis.is_none();
+        if may_refine && self.bitplanes > 1 {
             let refinement = encode_ht_refinement_segment(&HtRefinementEncodeRequest {
                 coefficients,
                 width,
@@ -3078,16 +3195,15 @@ impl BlockToCode {
         &self,
         passes: GeneralEncodeHtPasses,
         weight: rate::Weight,
-        plane: &[i32],
-        stride: usize,
+        indices: Indices<'_>,
         workspace: &mut Tier1Workspace,
         coded: &mut CodedTile<'_>,
     ) -> Result<()> {
         let side =
             |length: u64| u16::try_from(length).map_err(|_| GeneralEncodeError::SizeOverflow);
         let block = sets::Coefficients {
-            values: &plane[band_offset(&self.band, self.rect, stride)?..],
-            stride,
+            values: indices.values,
+            stride: indices.stride,
             width: side(self.rect.width())?,
             height: side(self.rect.height())?,
             bitplanes: self.bitplanes,
@@ -3095,6 +3211,7 @@ impl BlockToCode {
             vertically_causal: self
                 .style
                 .contains(GeneralEncodeCodeBlockStyle::VERTICALLY_CAUSAL),
+            trellis: indices.trellis,
         };
         let Tier1Workspace { halved, sets, .. } = workspace;
         sets::code(&block, weight, halved, sets, coded)
@@ -3108,8 +3225,7 @@ impl BlockToCode {
     fn code_smaller(
         &self,
         passes: GeneralEncodeHtPasses,
-        plane: &[i32],
-        stride: usize,
+        indices: Indices<'_>,
         workspace: &mut Tier1Workspace,
         coded: &mut CodedTile<'_>,
     ) -> Result<()> {
@@ -3117,10 +3233,10 @@ impl BlockToCode {
             message: "a coded code-block was not recorded",
         };
         let detail = core::mem::replace(&mut coded.detail, Detail::Segments);
-        self.code(plane, stride, workspace, coded)?;
+        self.code(indices, workspace, coded)?;
         let classic = coded.blocks.pop().ok_or(NOT_CODED)?;
         let (data, segments) = (coded.data.len(), coded.segments.len());
-        self.code_high_throughput(passes, plane, stride, workspace, coded)?;
+        self.code_high_throughput(passes, indices, workspace, coded)?;
         let block = coded.blocks.last_mut().ok_or(NOT_CODED)?;
         if block.length <= classic.length {
             coded.data.drain(classic.offset..data);
@@ -3142,10 +3258,10 @@ impl BlockToCode {
         coded.data.truncate(classic.offset);
         coded.segments.truncate(classic.first_segment);
         if !is_high_throughput {
-            return self.code(plane, stride, workspace, coded);
+            return self.code(indices, workspace, coded);
         }
         let coder = GeneralEncodeBlockCoder::HighThroughput(passes);
-        self.code_with(coder, plane, stride, workspace, coded)?;
+        self.code_with(coder, indices, workspace, coded)?;
         coded.blocks.last_mut().ok_or(NOT_CODED)?.told_apart = true;
         Ok(())
     }
@@ -4062,16 +4178,17 @@ fn progression_code(progression: ProgressionOrder) -> u8 {
 }
 
 /// Write Sqcd and SPqcd (Tables A.28 to A.30, PDF page 53), in the styles of
-/// Part 2 where a deadzone is adjusted.
+/// Part 2 where a deadzone is adjusted or a trellis quantises.
 fn put_quantization(output: &mut Vec<u8>, quantization: &Quantization<'_>) {
     let Quantization {
         levels,
         guard_bits,
         steps,
         deadzone,
+        trellis,
         ..
     } = quantization;
-    output.push(guard_bits << 5 | part2::quantization_style(steps, deadzone));
+    output.push(guard_bits << 5 | part2::quantization_style(steps, deadzone, *trellis));
     // Under Part 2 an adjustment comes before the step it goes with, or before
     // all steps.
     if let GeneralEncodeDeadzone::Derived(adjustment) = deadzone {

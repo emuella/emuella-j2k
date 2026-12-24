@@ -242,12 +242,13 @@ fn tile_bytes(
 /// [`MAX_PACKET_STATE_BYTES`], before any state of its precincts and
 /// code-blocks is allocated. The sub-bands of its arbitrary decompositions are
 /// listed first, within the bound on those that a codestream's headers count.
+/// Returns the bytes.
 pub(super) fn check_tile(
     siz: &SizMarker,
     tile: TileRect,
     styles: &[CodingStyleMarker],
     decompositions: &mut TileDecompositions<'_>,
-) -> Result<()> {
+) -> Result<u64> {
     let bytes = tile_bytes(siz, tile, styles, decompositions, MAX_PACKET_STATE_BYTES)?;
     if bytes > MAX_PACKET_STATE_BYTES {
         return Err(unsupported(
@@ -257,7 +258,7 @@ pub(super) fn check_tile(
             "a tile's packet state is bounded to 2 GiB",
         ));
     }
-    Ok(())
+    Ok(bytes)
 }
 
 /// The packet state that a decode of `tile` holds. A tile that [`check_tile`]

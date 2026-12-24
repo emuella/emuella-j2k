@@ -31,7 +31,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file, in memory or from a positioned source | `read_file_metadata`, `read_source_file_metadata`, `SourceFileMetadata`, `FileMetadataBox`, `FileMetadata`, `FileMetadataPlace`, `FileMetadataLimits` | [Reading metadata](file-writing.md#reading-metadata); payloads are borrowed and not parsed |
 | Describe a JPX file, and take any one of its codestreams to decode as a raw one | `read_jpx`, `read_jpx_codestream`, `JpxFile`, `JpxLimits`, `JpxRule`, `JpxDeparture` | [JPX files](jpx.md). `JpxFile::departures` lists [the rules that a file breaks](jpx.md#departures) |
 | Render one compositing layer of a JPX file | `decode_jpx_layer` | [Rendering a compositing layer](jpx.md#rendering-a-compositing-layer) |
-| Compose and animate the layers of a JPX file, one picture at a time | `compose_jpx`, `JpxFrames`, `JpxFrame`, `JpxFrameLimits`, `JpxComposition`, `JpxInstructionSet`, `JpxInstruction`, `JpxCrop`, `JpxRotation` | [Composing the layers](jpx.md#composing-the-layers) |
+| Compose and animate the layers of a JPX file, one picture at a time | `compose_jpx`, `JpxFrames`, `JpxPausedFrames`, `JpxFrame`, `JpxFrameLimits`, `JpxComposition`, `JpxInstructionSet`, `JpxInstruction`, `JpxCrop`, `JpxRotation` | [Composing the layers](jpx.md#composing-the-layers) |
 | Play a presentation thread that layer extensions add to a JPX file | `compose_jpx_thread`, `JpxLayerExtension`, `JpxCompositingGroup` | [Presentation threads](jpx.md#presentation-threads) |
 | Write a JPX file | `write_jpx`, `write_jpx_into`, `JpxContents`, `JpxCodestreamSource`, `JpxCodestreamGroup`, `JpxCodestreamItem`, `JpxVendorFeature` | [Writing a file](jpx.md#writing-a-file) |
 | Read a Motion JPEG 2000 file: decode its frames and fields, find the one shown at a time, and take its audio samples | `Mj2Movie::read`, `Mj2Track::sample_at`, `Mj2Track::frame`, `Mj2Track::samples_from`, `Mj2Frame::decode`, `Mj2Frame::decode_partial`, `Mj2Frame::decode_rendered_partial`, `Mj2Picture` | [Motion JPEG 2000](motion-jpeg-2000.md); audio is not decoded, and nothing that composes tracks is applied |
@@ -237,10 +237,11 @@ decoders read: see [HT code-blocks in several
 layers](general-encode.md#ht-code-blocks-in-several-layers).
 
 `GeneralEncodeMarkers::with_part2` takes a `GeneralEncodePart2`: a DC offset for
-each component, and for each a point transform and a deadzone. The codestream is
-then one of ISO/IEC 15444-2, which few decoders read and which no JP2, JPH or
-Motion JPEG 2000 file holds. [Part 2 encoding](part2-encoding.md) has the
-parameters, the errors that they cause and what may stand beside them.
+each component, and for each a point transform, a deadzone and whether a trellis
+quantises it. The codestream is then one of ISO/IEC 15444-2, which few decoders
+read and which no JP2, JPH or Motion JPEG 2000 file holds. [Part 2
+encoding](part2-encoding.md) has the parameters, the errors that they cause and
+what may stand beside them.
 
 A limit that an image exceeds is `J2kError::LimitExceeded` with the field's
 name. Both limits default to unlimited. `encode_general_into` appends to a

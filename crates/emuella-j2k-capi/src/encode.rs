@@ -597,11 +597,12 @@ pub struct EmuellaJ2kWriterV0 {
     pub max_piece_bytes: usize,
 }
 
-/// An encoded codestream or file, immutable and owned by the library.
+/// A codestream or file that was encoded, or read from a JPX file, immutable and
+/// owned by the library.
 pub enum EmuellaJ2kEncoded {}
 
-struct EncodedState {
-    bytes: Vec<u8>,
+pub(crate) struct EncodedState {
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// Plain data that a caller may lend as an array: any initialised bytes are a

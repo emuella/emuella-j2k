@@ -17,15 +17,19 @@ use super::distortion::{Energies, component_weight};
 use super::layers::Detail;
 use super::packet::FIRST_INDICATOR;
 use super::sets::{self, SetPass};
+use super::trellis;
 use super::{
     CodeBlockDistortionScratch, CodeBlockEncodeCut, CodeBlockEncodeSpec, CodedBlock, CodedEnds,
     CodedTile, Demand, Encoder, Execution, GeneralEncodeError, GeneralEncodeMarkers,
-    GeneralEncodePacketHeaders, Layers, MAX_DECOMPOSITION_LEVELS, Orientation, Packet, Part,
-    PrecinctHeaders, Result, Segment, Store, Tier1Workspace, Tile, TileCoder,
+    GeneralEncodePacketHeaders, Indices, Layers, MAX_DECOMPOSITION_LEVELS, Orientation, Packet,
+    Part, PrecinctHeaders, Result, Segment, Store, Tier1Workspace, Tile, TileCoder,
     encode_baseline_code_block_cuts_with_strided_scratch, for_each_precinct, reserve, share,
     to_usize,
 };
-use crate::tier1::{code_block_pass_squared_errors_with_region, end_code_block_after_cut};
+use crate::tier1::{
+    code_block_pass_squared_errors_by, code_block_pass_squared_errors_with_region,
+    end_code_block_after_cut,
+};
 
 /// The [`Segment::layer`] of a pass that no layer has.
 pub(super) const NO_LAYER: u16 = u16::MAX;
@@ -83,6 +87,15 @@ impl Weight {
 
     pub(super) fn is_reversible(&self) -> bool {
         self.reversible
+    }
+
+    /// What errors are worth in the unit that a trellis counts them in.
+    pub(super) fn of_trellis(self) -> Self {
+        let squares = (1_u64 << trellis::SQUARE_BITS) as f64;
+        Self {
+            error: self.error / squares,
+            ..self
+        }
     }
 }
 
@@ -201,14 +214,18 @@ impl<E> Default for Slopes<E> {
 
 /// Code a block in full and append it to `coded`, whose storage has room.
 pub(super) fn code(
-    coefficients: &[i32],
-    stride: usize,
+    indices: Indices<'_>,
     spec: CodeBlockEncodeSpec,
     weight: Weight,
     tier1: &mut Tier1Workspace,
     coded: &mut CodedTile<'_>,
 ) -> Result<()> {
     let workspace = &mut tier1.rated;
+    let Indices {
+        values: coefficients,
+        stride,
+        trellis,
+    } = indices;
     let offset = coded.data.len();
     let block = encode_baseline_code_block_cuts_with_strided_scratch(
         coefficients,
@@ -221,15 +238,25 @@ pub(super) fn code(
     // For another end than the last.
     coded.data.extend([0; CodeBlockEncodeCut::MAX_TAIL_BYTES]);
     let region_shift = weight.region_shift.unwrap_or(0);
-    code_block_pass_squared_errors_with_region(
-        coefficients,
-        stride,
-        spec,
-        weight.reversible,
-        region_shift,
-        &mut workspace.errors,
-        &mut workspace.scratch,
-    )?;
+    let (errors, scratch) = (&mut workspace.errors, &mut workspace.scratch);
+    if let Some(block) = trellis {
+        let error = |(place, _): (usize, u32), plane| block.squared_error(place, plane);
+        code_block_pass_squared_errors_by(coefficients, stride, spec, error, errors, scratch)?;
+        // The last pass settles the ways through the trellis.
+        if let Some(last) = errors.last_mut() {
+            *last = block.complete_error();
+        }
+    } else {
+        code_block_pass_squared_errors_with_region(
+            coefficients,
+            stride,
+            spec,
+            weight.reversible,
+            region_shift,
+            errors,
+            scratch,
+        )?;
+    }
     let cuts = &workspace.cuts;
     if workspace.errors.len() != cuts.len() + 1 {
         return Err(GeneralEncodeError::Internal {

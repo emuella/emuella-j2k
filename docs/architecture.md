@@ -102,6 +102,9 @@ Core's `data_bins` module finds the [data-bins](jpip.md#the-data-bins) of a
 codestream and of the file around it, and knows nothing of the protocol. The
 packets come from the codestream crate's `packet_index`, which makes the walk of
 the general decoder and keeps the place of each packet instead of its contents.
+The way back, [reconstruction](jpip.md#reconstruction), makes the same walk over
+the data-bins that a client holds and writes a codestream that the decoder reads.
+The caller joins the two packages: neither depends on the other, but for a test.
 
 Classic block coding in `emuella-j2k-tier1` uses a project-authored Annex C MQ
 coder and Annex D coefficient-context model. Its standards basis, design

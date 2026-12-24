@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use codestream::general_part1_fixture::SyntheticSpec;
 
-fn boxed(name: &[u8; 4], contents: &[u8]) -> Vec<u8> {
+pub(super) fn boxed(name: &[u8; 4], contents: &[u8]) -> Vec<u8> {
     [
         &(contents.len() as u32 + 8).to_be_bytes(),
         &name[..],
@@ -16,7 +16,7 @@ fn boxed(name: &[u8; 4], contents: &[u8]) -> Vec<u8> {
     .concat()
 }
 
-fn long_boxed(name: &[u8; 4], contents: &[u8]) -> Vec<u8> {
+pub(super) fn long_boxed(name: &[u8; 4], contents: &[u8]) -> Vec<u8> {
     let length = contents.len() as u64 + 16;
     [
         &1_u32.to_be_bytes(),
@@ -29,7 +29,7 @@ fn long_boxed(name: &[u8; 4], contents: &[u8]) -> Vec<u8> {
 
 /// The boxes before the codestream, with `extra` between those that every JP2
 /// Header box has.
-fn first_boxes(extra: &[u8]) -> Vec<Vec<u8>> {
+pub(super) fn first_boxes(extra: &[u8]) -> Vec<Vec<u8>> {
     let mut header = boxed(b"ihdr", &[0, 0, 0, 9, 0, 0, 0, 12, 0, 1, 7, 7, 0, 0]);
     header.extend_from_slice(extra);
     header.extend(boxed(b"colr", &[1, 0, 0, 0, 0, 0, 17]));
@@ -40,7 +40,7 @@ fn first_boxes(extra: &[u8]) -> Vec<Vec<u8>> {
     ]
 }
 
-fn codestream() -> Vec<u8> {
+pub(super) fn codestream() -> Vec<u8> {
     stream(&SyntheticSpec::new(12, 9), 1)
 }
 
@@ -56,7 +56,7 @@ fn metadata(steps: &[DataBinStep]) -> Vec<(u64, Option<u64>)> {
 }
 
 /// A placeholder for a box whose contents are metadata-bin `bin`.
-fn moved(bin: u8, header: &[u8]) -> Vec<u8> {
+pub(super) fn moved(bin: u8, header: &[u8]) -> Vec<u8> {
     boxed(
         b"phld",
         &[&[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, bin], header].concat(),
@@ -65,7 +65,7 @@ fn moved(bin: u8, header: &[u8]) -> Vec<u8> {
 
 /// The placeholder for the codestream of number 0: flags, no metadata-bin, the
 /// box's header, no equivalent and its empty header, and the number.
-fn streamed(header: &[u8]) -> Vec<u8> {
+pub(super) fn streamed(header: &[u8]) -> Vec<u8> {
     boxed(
         b"phld",
         &[

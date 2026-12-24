@@ -112,6 +112,8 @@ struct Plane {
     own: Option<GeneralEncodeCoding>,
     /// The deadzone adjustment of each sub-band, or none.
     deadzones: Vec<i16>,
+    /// Whether a trellis chose the indices.
+    trellis: bool,
     /// How many times half its range a DC offset puts the samples from zero.
     reach: f64,
 }
@@ -185,6 +187,7 @@ impl Plane {
             guard_bits: None,
             own: None,
             deadzones: Vec::new(),
+            trellis: false,
             reach: 1.0,
         }
     }
@@ -206,8 +209,13 @@ impl Plane {
 
     /// The most steps by which a coefficient of a sub-band can be missed: half
     /// of one, or all of the zero bin on one side (Equation C-4 of Part 2, PDF
-    /// page 55).
+    /// page 55). A trellis has values of each parity a whole step from any
+    /// coefficient at most, and small ones are decoded a sixteenth nearer to zero
+    /// (D.4.1 of Part 2, PDF page 61).
     fn missed_steps(&self, band: usize) -> f64 {
+        if self.trellis {
+            return 17.0 / 16.0;
+        }
         let adjustment = self.deadzones.get(band).copied().unwrap_or(0);
         (1.0 - f64::from(adjustment) / 32768.0).max(0.5)
     }

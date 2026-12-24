@@ -1,5 +1,5 @@
-//! DC offsets, deadzones and point transforms of ISO/IEC 15444-2, through the
-//! public decoder.
+//! DC offsets, deadzones, trellises and point transforms of ISO/IEC 15444-2,
+//! through the public decoder.
 //!
 //! The curves are written anew here, in floating point, from Equations K-2 and
 //! K-6 to K-9 (PDF pages 147 to 149). Marker segments and single values worked
@@ -418,7 +418,77 @@ const CODERS: [GeneralEncodeBlockCoder; 5] = [
     GeneralEncodeBlockCoder::Mixed(REFINED),
 ];
 
-/// All three extensions, on components unlike in depth, sign, sampling and
+/// A trellis keeps to the error of its own quantisers, a step and a sixteenth
+/// for each coefficient, at every depth, in both styles of QCD and at the
+/// extremes of the samples' range.
+#[test]
+fn trellises_stay_within_their_error() {
+    let grid = (37, 29);
+    let own = [Own::default().with_trellis(true); 3];
+    let part2 = Part2::default().with_components(&own);
+    for (turn, bits) in [1, 2, 5, 8, 12, 16, 17, 21, 26_u8].into_iter().enumerate() {
+        for signed in [false, true] {
+            for exponent in [bits + 3, bits.max(3), bits.max(5) - 2, 3] {
+                let steps: Vec<_> = (0..10).map(|band| step(exponent, 200 * band)).collect();
+                for coding in [
+                    Coding::Derived(step(exponent, 0x2a5)),
+                    Coding::Expounded(steps),
+                ] {
+                    for content in CONTENTS {
+                        let planes: Vec<_> = (0..3)
+                            .map(|seed| {
+                                let mut plane =
+                                    Plane::new(grid, bits, signed, (1, 1), content, seed)
+                                        .coded(coding.clone());
+                                plane.trellis = true;
+                                plane
+                            })
+                            .collect();
+                        let options = options(3)
+                            .with_component_transform(turn % 2 == 0)
+                            .with_block_coder(CODERS[turn % CODERS.len()])
+                            .with_code_block_exponents(4, 3);
+                        let decoded = passed(grid.into(), &planes, &options, part2);
+                        within_bounds(grid.into(), &planes, &options, &decoded);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Without decompositions the error of a sample is that of its coefficient:
+/// 12.75 at most for a step of 12, at the ends of the samples' range too. Over
+/// noise the squares are well below those of a scalar quantiser of that step.
+#[test]
+fn a_trellis_has_less_error_than_a_scalar_quantiser() {
+    let area = Area::from((256, 16));
+    let mut plane =
+        Plane::new(area, 8, false, (1, 1), Content::Noise, 5).coded(Coding::Derived(step(5, 1024)));
+    let ends = plane.samples.len() / 2;
+    for (place, sample) in plane.samples[ends..].iter_mut().enumerate() {
+        *sample = if place / 7 % 2 == 0 { 0 } else { 255 };
+    }
+    let planes = core::slice::from_ref(&plane);
+    let errors = |own| {
+        let own = [own];
+        let part2 = Part2::default().with_components(&own);
+        let decoded = passed(area, planes, &options(0), part2).remove(0);
+        let pairs = plane.samples.iter().zip(decoded);
+        let errors = pairs.map(|(one, other)| u32::from(one.abs_diff(other)));
+        errors.collect::<Vec<_>>()
+    };
+    let squares = |errors: &[u32]| errors.iter().map(|error| error * error).sum::<u32>();
+    let (scalar, trellis) = (
+        errors(Own::default()),
+        errors(Own::default().with_trellis(true)),
+    );
+    assert!(trellis.iter().all(|error| *error <= 13));
+    let (scalar, trellis) = (squares(&scalar[..ends]), squares(&trellis[..ends]));
+    assert!(trellis * 10 < scalar * 9, "{trellis} {scalar}");
+}
+
+/// Every extension, on components unlike in depth, sign, sampling and
 /// transform, with every block coder, progression, tile-part division,
 /// optional marker, layer and region of interest beside them.
 #[test]
@@ -436,8 +506,11 @@ fn extensions_go_with_the_rest_of_the_encoder() {
         Own::default().with_point_transform(table),
         Own::default().with_deadzone(Deadzone::Expounded(&deadzones)),
         Own::default(),
+        Own::default()
+            .with_point_transform(table)
+            .with_trellis(true),
     ];
-    let offsets = [-20, 900, 40, 7];
+    let offsets = [-20, 900, 40, 7, 1000];
     let part2 = Part2::default()
         .with_dc_offsets(Offsets::Signed16(&offsets))
         .with_components(&own);
@@ -447,6 +520,7 @@ fn extensions_go_with_the_rest_of_the_encoder() {
         Plane::new(area, 9, true, (1, 2), Content::Extremes, 3)
             .coded(Coding::Expounded(steps.to_vec())),
         Plane::new(area, 4, false, (2, 2), Content::Noise, 4),
+        Plane::new(area, 8, false, (1, 2), Content::Extremes, 5).coded(Coding::Derived(step(8, 7))),
     ];
     let mask = vec![1; 71 * 58];
     let mut quantised = None;
@@ -471,7 +545,8 @@ fn extensions_go_with_the_rest_of_the_encoder() {
                     assert!(found[lossless] == planes[lossless].samples, "{options:?}");
                 }
                 // Every block coder codes the same indices.
-                assert!(found[2] == *quantised.get_or_insert_with(|| found[2].clone()));
+                let found = [2, 4].map(|lossy| found[lossy].clone());
+                assert!(found == *quantised.get_or_insert_with(|| found.clone()));
 
                 // A region of interest changes no sample either.
                 let mut regional = planes.to_vec();
@@ -517,12 +592,20 @@ fn half_the_range_is_the_level_shift() {
 fn threads_do_not_change_the_codestream() {
     let area = Area::from((600, 500));
     let curve = Transform::Gamma(GeneralEncodeGamma::new(GAMMA, 12));
-    let own = [Own::default()
-        .with_point_transform(curve)
-        .with_deadzone(Deadzone::Derived(-7000)); 3];
-    let part2 = Part2::default()
-        .with_dc_offsets(Offsets::Float32(&[1000.5; 3]))
-        .with_components(&own);
+    let own = [
+        Own::default()
+            .with_point_transform(curve)
+            .with_deadzone(Deadzone::Derived(-7000)),
+        Own::default()
+            .with_point_transform(curve)
+            .with_trellis(true),
+        Own::default().with_point_transform(curve),
+    ];
+    let trellis = [Own::default().with_trellis(true); 3];
+    let offsets = Part2::default().with_dc_offsets(Offsets::Float32(&[1000.5; 3]));
+    let bent = with(offsets.with_components(&own));
+    let rated = with(offsets.with_components(&trellis))
+        .with_quality_layers(GeneralEncodeLayers::MillibitsPerSample(&[300, 2000]));
     let planes = [1, 2, 3].map(|seed| Plane::new(area, 10, false, (1, 1), Content::Noise, seed));
     let components = planes.each_ref().map(|plane| {
         GeneralEncodeComponent::new(10, false, &plane.samples, 1200)
@@ -531,13 +614,15 @@ fn threads_do_not_change_the_codestream() {
     let image = GeneralEncodeImage::new(600, 500, &components);
     for options in [options(3), options(3).with_tile_size(150, 250)] {
         let options = options.with_component_transform(true);
-        let encode = |threads| {
-            let control = GeneralEncodeControl::default().with_max_threads(threads);
-            encode_with_control(&image, &options, &with(part2), &control).unwrap()
-        };
-        let one = encode(1);
-        for threads in [2, 3, 7] {
-            assert!(encode(threads) == one, "{threads} threads");
+        for markers in [&bent, &rated] {
+            let encode = |threads| {
+                let control = GeneralEncodeControl::default().with_max_threads(threads);
+                encode_with_control(&image, &options, markers, &control).unwrap()
+            };
+            let one = encode(1);
+            for threads in [2, 3, 7] {
+                assert!(encode(threads) == one, "{threads} threads");
+            }
         }
     }
 }
