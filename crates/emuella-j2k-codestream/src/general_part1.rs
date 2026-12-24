@@ -1038,6 +1038,11 @@ impl GeneralPart1Admission {
             .unwrap_or(&self.siz)
     }
 
+    /// Whether some tile applies a component transform of ISO/IEC 15444-2.
+    pub(crate) fn applies_array_transform(&self) -> bool {
+        self.tiles.iter().any(|tile| tile.array_transform.is_some())
+    }
+
     /// True when some tile's COD selects a multiple component transform.
     pub fn component_transform(&self) -> bool {
         self.tiles
@@ -1485,7 +1490,7 @@ fn admit_with_part2(
 /// True when the component transform that COD selects applies to components 0
 /// to 2 of `siz`. The one component of a classic codestream has nothing to
 /// transform, so its COD flag has no effect; HTJ2K that flags it is refused.
-fn applies_component_transform(siz: &SizMarker, style: &CodingStyleMarker) -> bool {
+pub(crate) fn applies_component_transform(siz: &SizMarker, style: &CodingStyleMarker) -> bool {
     style.multiple_component_transform && (siz.components.len() != 1 || signals_part15(siz))
 }
 

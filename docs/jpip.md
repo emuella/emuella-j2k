@@ -19,7 +19,7 @@ JPIP program has been tried against it, and conformance to a profile of Annex J
 | Part | Where | State |
 |---|---|---|
 | Messages, requests, response headers, sessions and cache models | `emuella-jpip` | [Exists](#the-protocol-package) |
-| Data-bins: which bytes of a codestream or file are in which bin, and the ordered bins of a view window | `emuella-j2k-core`, through the facade | Planned |
+| Data-bins: which bytes of a codestream or file are in which bin, and the ordered bins of a view window | `emuella-j2k-core`, through the facade | [Exists](#the-data-bins) |
 | Reconstruction: a codestream or file from what a client has received | `emuella-j2k-core`, through the facade | Planned |
 | Server and client over HTTP | `emuella-jpip-http`, a new package on the standard library alone | Planned |
 | `serve` and `fetch` | `emuella-j2k-cli` | Planned |
@@ -205,6 +205,74 @@ that contradict what it holds.
 for one narrow form of request. They behave as before. The
 [package's README](../crates/emuella-jpip/README.md) describes them.
 
+## The data-bins
+
+`DataBinIndex` opens a raw codestream, or a JP2 or JPH file with one codestream,
+from memory or from any `CodestreamSource`. It takes whatever the general decoder
+reads: every progression order and change of it, tile-parts in any order, packet
+headers in the packets or packed in PPM or PPT marker segments, HTJ2K, and in a
+raw codestream the Part 2 extensions that the decoder has.
+
+It keeps the headers of the codestream and the places of the file's boxes, and
+no packet body. `DataBinTiles::bins` finds the packets of one tile by the walk
+that a decode makes, with the same checks. It reads the tile 4 KiB at a time and
+keeps 16 bytes for each packet, in a `TileBins` that the caller may hold for as
+long as it likes. Damage in a tile is found then, and not when the index opens.
+
+### What each data-bin has
+
+| Data-bin | Clause and page | Contents |
+|---|---|---|
+| Main header | A.3.5, 28 | Everything before the first SOT marker |
+| Tile header | A.3.3, 27 and 28 | The marker segments of the tile's tile-part headers, in order, without SOT and SOD. It exists when it is empty |
+| Tile | A.3.4, 28 | The tile's tile-parts, whole and in order |
+| Precinct | A.3.2, 26 to 28 | The precinct's packets in the order of their layers, with their headers, SOP and EPH where those are in the tile-parts |
+| Metadata | A.3.6, 28 to 34 | Boxes, as below |
+
+`DataBinIndex::read` and `read_precinct` read any part of one.
+`TileBins::layer_end` gives the end of each layer in a precinct, and
+`DataBinIndex::boundary` the ends that a message in another data-bin may stop at
+without cutting a tile-part or a box (C.7.1, pages 60 and 61).
+`TileBins::layers_complete` and `levels_missing` give the auxiliary values of
+A.2.2 (pages 25 and 26).
+
+### What a view window needs
+
+`DataBinTiles::plan` turns a `DataBinWindow` into a `WindowPlan` by the headers
+alone, without reading a tile. For a JPP-stream, `WindowPlan::precinct_steps`
+gives the main header, the header of each tile that the window touches, and then
+the precincts: all of the first layer from the lowest resolution up, then the
+second layer, and so on. A response that is cut short then holds the whole window
+at a lower quality. For a JPT-stream, the plan names the tiles, and
+`TileBins::window_end` says how much of each must be sent.
+
+The plan has each precinct that a sample of the window depends on:
+
+- An edge that falls between two samples of a component moves outwards.
+- One level of synthesis reaches two places further with the 5-3 transform, and
+  four with the 9-7 transform, on each side. The plan follows that down to the
+  lowest resolution.
+- A window that wants one of the first three components of a tile with a
+  component transform gets all three. With a component transform of Part 2, it
+  gets every component.
+- Where Part 2 gives a tile-component other sub-bands or another kernel, the plan
+  takes every precinct of the resolutions that the window needs.
+
+### Metadata
+
+Metadata-bin 0 has the boxes at the top level of the file, in order. The box of
+the codestream is replaced by a placeholder that names codestream 0. Each other
+box longer than 256 bytes, except the signature and File Type boxes, is replaced
+by a placeholder too, and its contents are a metadata-bin of their own, numbered
+from 1 in the order of the file. No box inside another is replaced. A raw
+codestream has metadata-bin 0 alone, which is empty.
+
+`DataBinIndex::window_boxes` gives what every view window needs of them (C.5.1,
+pages 54 and 55): metadata-bin 0 and the contents of the JP2 Header, Reader
+Requirements and Composition boxes. `box_steps` answers a request for boxes by
+type, depth and amount (C.5.2, pages 56 to 60), with the placeholders that lead to
+them.
+
 ## Limits
 
 A server takes every client to be hostile, and a client every server. Each
@@ -224,6 +292,9 @@ quantity that the other side chooses has a limit that applies before it is used.
 | Body of a message, number of messages, bytes and steps of a response | `ResponseLimits` | Caller |
 | Body of a message that is received | The argument of `Decoder::for_stream` | Caller |
 | Bytes, bins, runs in a bin and length of a bin in a client's cache | `CacheLimits` | Caller |
+| Headers, markers and tile-parts of an indexed codestream, and boxes of its file at every depth | `SourceFileLimits` | Caller |
+| Packets of a tile | 4,194,304, as in the decoder | Fixed |
+| Resolutions of tile-components in the plan of one window | `WindowPlan::MAX_RUNS`: 1,048,576 | Fixed |
 
 Numbers are unsigned and of at most 64 bits. A larger one is refused, and is
 never cut short.
@@ -241,7 +312,9 @@ Where the text leaves something open, or could be read in two ways:
 
 - **First `qid`.** When the request that opens a channel has no `qid`, the first
   one on the channel that has may be 1 or 2, since the opening request may or may
-  not count as the first (C.3.5, page 41). When both wait, 1 goes first.
+  not count as the first (C.3.5, page 41). When both wait, 1 goes first. When 2
+  is refused before 1 arrives, its turn has passed, and 1 is then refused as
+  already passed.
 - **`qid=0`** is the same as none.
 - **`twait`** gives the latest time at which the request should take over
   (C.7.8, page 64). It takes over at once, which is never too late.
@@ -266,6 +339,22 @@ Where the text leaves something open, or could be read in two ways:
   this server does not do.
 - **Another host in `JPIP-cnew`.** `NewChannel` gives a client what the server
   said. Whether to follow it to another host is for the client to decide.
+- **Markers that a precinct or a tile header may have.** SOD may be in a tile
+  header data-bin or not (A.3.3, pages 27 and 28), and here it is not. Marker segments
+  that describe tile-parts, such as TLM, PLM and PLT, stay as the codestream has
+  them, and are of no use to a client that has precincts.
+- **Packets without a byte.** With packed packet headers a packet may have no
+  bytes in its tile-part. It counts as complete in its precinct as soon as the
+  layer before it is, and in its tile as soon as everything before it is there.
+- **A window smaller than the lowest resolution.** A tile-component with fewer
+  decomposition levels than the window discards serves with its lowest
+  resolution, and the region is widened to whole samples of that.
+- **The JP2 Header box** is sent whole with every window, though the text lets a
+  server leave out most of a second Colour Specification box.
+- **A request for the codestream's box** is answered with its placeholder, as its
+  contents are in the other data-bins.
+- **A box that should hold boxes** and does not is one piece, in which no box is
+  found.
 
 ## Checks
 
@@ -284,3 +373,18 @@ project's own:
 - clients that drop bins and lose the ends of responses, and must still get
   every byte of what they ask for;
 - random calls to the sessions, whose limits must hold.
+
+The tests of the data-bins were written from the text too:
+
+- a codestream of two tiles written by hand, with every data-bin, auxiliary value
+  and boundary worked out from its packet headers, and files put together box by
+  box with their placeholders;
+- codestreams of every progression order, with packed and other packet headers,
+  several tile-parts, HTJ2K and Part 2 sub-bands, in which each byte must be in
+  exactly one data-bin or be one of the markers that none has;
+- lengths of packets against those that a PLT marker segment gives;
+- windows decoded again after the body of every packet that their plan leaves out
+  was overwritten, which must not change a sample;
+- damage at every byte of small codestreams, and every truncation of them.
+
+No other JPIP program has read these data-bins.

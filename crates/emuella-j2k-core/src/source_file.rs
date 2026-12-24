@@ -332,6 +332,18 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
         self.codestream.source().inner()
     }
 
+    /// The codestream that requests are served from, and the offset and length
+    /// of the contents of each contiguous codestream box.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn into_codestream(
+        self,
+    ) -> (
+        codestream::GeneralPart1Source<codestream::source::SubrangeSource<S>>,
+        Vec<(u64, u64)>,
+    ) {
+        (self.codestream, self.outline.codestreams)
+    }
+
     /// What [`inspect`] says of the file, without [`Metadata::records`] and
     /// without [`CodestreamInfo::part2`], which a codestream can have that
     /// declares Part 2 and uses none of it.
@@ -543,7 +555,7 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
 /// `error` of a codestream in the box contents of `length` bytes at `offset`
 /// of a file. The place of a source error becomes the file's, and a read past
 /// the end of the box, which the headers asked for, is the file's fault.
-fn codestream_error(error: J2kError, (offset, length): (u64, u64)) -> J2kError {
+pub(crate) fn codestream_error(error: J2kError, (offset, length): (u64, u64)) -> J2kError {
     match error {
         J2kError::Source {
             offset: at,
