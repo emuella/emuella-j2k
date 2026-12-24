@@ -1,26 +1,39 @@
 # Command line
 
-`emuella-j2k` is the command-line program of the `emuella-j2k-cli` package. This
-page describes the two commands that read a file for a person or a script. From
-a source checkout, run them as
+`emuella-j2k` is the command-line program of the `emuella-j2k-cli` package. It
+has three commands for a person or a script:
+
+| Command | Does |
+|---|---|
+| [`info`](#info) | Tells what a JPEG 2000 or HTJ2K file holds, as text or JSON |
+| [`decode`](#decode) | Writes a PNM, PGX or PNG picture from one |
+| [`encode`](#encode) | Writes a codestream, or a JP2 or JPH file, from PNM, PGX or PNG pictures |
+
+From a source checkout, run them as
 
 ```sh
+cargo run --release -p emuella-j2k-cli -- encode image.png image.jp2
 cargo run --release -p emuella-j2k-cli -- info image.jp2
 cargo run --release -p emuella-j2k-cli -- decode image.jp2 image.png
 ```
 
-Both take a raw J2K or HTJ2K codestream, or a JP2 or JPH file, of at most 4 GiB,
-and need the [profiles](supported-profiles.md) that the library decodes.
-`--help` lists the options of a command. An option takes its value as the next
-argument or after `=`, an option may be given once, and `--` ends the options,
-so that a name may start with a hyphen.
+`info` and `decode` take a raw J2K or HTJ2K codestream, or a JP2 or JPH file, and
+need the [profiles](supported-profiles.md) that the library decodes. No command
+reads a file of more than 4 GiB.
 
-A command that fails writes one message to standard error, writes nothing to
-standard output, and exits with status 2.
+`--help` lists the options of a command. An option takes its value as the next
+argument or after `=`, and may come before or after the paths. It is given once,
+unless its description says that it may be repeated. `--` ends the options, so
+that a name may start with a hyphen.
+
+`decode` and `encode` print nothing when they succeed. A command that fails
+writes one message to standard error, writes nothing to standard output, and
+exits with status 2.
 
 The other commands, `inspect`, `compare-pgx`, `measure-pgx`, `measure-jpx`,
 `compare-rendered-tiff-rgb` and `compare-component-pgm`, serve the project's own
-measurements and are described with [testing](testing.md).
+measurements and are described with [testing](testing.md). Their output may
+change, so a script should not use them.
 
 ## `info`
 
@@ -128,29 +141,228 @@ differ in size, for signed samples and for samples of more than 16 bits.
 
 A picture that a format cannot hold is refused before any file is opened.
 
+### Limits
+
+`--max-output-samples N` refuses an image of more samples before its storage is
+taken, and is worth setting for files that others supply. Without it, the limit
+is 268,435,456 samples. `--max-threads N` bounds the threads of a program that
+was built with the `parallel` feature.
+
+## `encode`
+
+```text
+emuella-j2k encode [options] INPUT... OUTPUT
+```
+
+`encode` writes one picture through the library's [general
+encoder](general-encode.md). Without options it loses nothing: `decode` gives
+back the samples of the picture. The options choose the same parameters as the
+library, whose page tells which combinations it takes. The others are refused.
+
+### Inputs
+
+The first bytes of an input tell its format, whatever its name.
+
+| Format | Is read as |
+|---|---|
+| PNM | One greyscale component (`P1`, `P2`, `P4`, `P5`) or red, green and blue (`P3`, `P6`). The largest value must be one less than a power of two, from 1 to 65535, and gives the precision. Black in a bitmap is 0 |
+| PNG | Greyscale or RGB of 1 to 16 bits, with an opacity component where the file has an alpha channel or a transparent colour. A palette is turned into the colours that it stands for |
+| PGX | One component, signed or unsigned, of 1 to 27 bits. Several files are the components of one image, in the order given |
+
+A file that is damaged, cut short or, for PNM and PGX, followed by more is
+refused. Of an animated PNG the still image is read.
+
+A PNG file has samples of 1, 2, 4, 8 or 16 bits, and may say in its `sBIT` chunk
+that fewer of them count. `--significant-bits` keeps only those, which undoes the
+scaling that `decode` does for a picture of 12 bits, say. `--palette keep` writes
+the palette of a PNG file to the JP2 or JPH file, and its indices as the only
+component. Such a component should be coded without loss, since an index that is a
+little off names another colour altogether.
+
+The size, precision and colour of a PNG file are kept. Its text, times, physical
+size and Exif data are not; [`--xml` and the like](#files) add what a file is
+to carry.
+
+### Formats
+
+The name of OUTPUT chooses the format, unless `--format j2k`, `jhc`, `jp2` or
+`jph` does.
+
+| Format | Names | Holds |
+|---|---|---|
+| `j2k` | `.j2k`, `.j2c`, `.jpc` | A raw codestream |
+| `jhc` | `.jhc` | A raw codestream, of high-throughput code-blocks unless `--coder` says otherwise |
+| `jp2` | `.jp2` | A JP2 file, which only takes classic code-blocks |
+| `jph` | `.jph` | A JPH file, which takes a codestream with high-throughput code-blocks, the default there |
+
+A raw codestream has no place for a colour space, for opacity as such or for
+metadata, so the options of [files](#files) are refused for one. The components
+are written all the same.
+
+### Quality
+
+`--reversible`, the default, uses the 5-3 wavelet, which loses nothing when all
+of it is kept. `--step SIZE` uses the 9-7 wavelet and quantises it. SIZE is the
+step of the finest level in sample values: 1 is coarse for 8 bits, and 0.0625
+fine. The steps of coarser levels follow from it. Two options give steps as the
+codestream writes them, an exponent and a mantissa: `--derived-step E:M` for the
+lowest sub-band, from which the others follow, and `--steps E:M,...` for every
+sub-band, from the lowest resolution up and in the order HL, LH, HH.
+
+One of these options makes quality layers, each of which a decoder can stop
+after. Each has one value for every layer, and a value says what the layers up
+to its own hold together, so the values never fall. The last limits the whole.
+
+- `--rate BITS,...` allows so many bits for each sample of every component, with
+  up to three decimals. One bit a sample is three bits a pixel in RGB.
+- `--bytes N,...` allows so many bytes.
+- `--psnr DB,...` aims at such a peak signal-to-noise ratio in decibels, with up
+  to three decimals. The ratio is the encoder's
+  [estimate](general-encode.md#layers-of-a-target-quality) and not a promise: a
+  decoded picture can fall short of it, very smooth ones by several decibels.
+  Where the number matters, decode the file and measure it.
+- `--passes N,...` takes so many coding passes of each code-block.
+
+`all` as the last value of any but `--rate` keeps everything that quantisation
+left. For a target to be met well, let `--step` be finer than it needs.
+
+### Coding
+
+These options hold for every component, or, after `--component N`, for component
+N alone, counted from 0. A component starts from what the others have.
+
+| Option | Without it |
+|---|---|
+| `--levels N`, 0 to 32 wavelet decompositions | 5 |
+| `--code-block WxH`, powers of two from 4 to 1024, of at most 4096 samples | `64x64` |
+| `--coder classic`, `high-throughput` or `mixed`, which takes the shorter for each code-block | As the format says |
+| `--ht-passes cleanup` or `refinement`, for the high-throughput coder | `cleanup` |
+| `--style LIST`, of `bypass`, `reset`, `terminate`, `causal`, `predictable` and `segmentation` | None |
+| `--precincts WxH,...`, powers of two: one size, or one for each resolution from the lowest | The largest |
+| `--guard-bits N`, 0 to 7 | What the samples need |
+
+The quantisation options of [quality](#quality) may differ by component too, and
+so may a [region of interest](general-encode.md#region-of-interest), a part that
+is coded before the rest: whatever cuts the codestream short, or a small quality
+layer, then leaves that part the better. `--roi X,Y,WIDTH,HEIGHT` is a rectangle
+in columns and rows of the component's own samples, and `--roi-mask FILE` marks
+those that are not 0 in a PNM, PGX or PNG picture of one component and of the
+same size. `--roi none` leaves out one component where the others have a region.
+With a component transform a region should be that of all three. It takes as many
+bit-planes again, so samples of more than 11 or 12 bits may be refused.
+
+### Image, tiles and packets
+
+| Option | Meaning |
+|---|---|
+| `--separation HxV,...` | Grid points from one sample to the next, for each component: `1x1,2x2,2x2` for 4:2:0 |
+| `--image-size WxH` | Size on the reference grid, which is otherwise that of a component with a separation of `1x1` |
+| `--origin X,Y` | Where the image starts on the reference grid |
+| `--tile-size WxH`, `--tile-origin X,Y` | Tiles, in place of one that holds the image |
+| `--tile-parts resolution` or `component` | Divide each tile where a new one starts |
+| `--component-transform on` or `off` | Turn the first three components from red, green and blue into luminance and chrominance. On when they are known to be those colours and are coded alike |
+| `--progression ORDER` | `lrcp`, the default, `rlcp`, `rpcl`, `pcrl` or `cprl` |
+| `--volume ORDER[,resolutions=A-B][,components=A-B][,layers=N]` | Part of the packets, in an order of its own; repeated until all of them are covered. Both ends of a range are in it, and `layers=N` takes the first N |
+| `--tile-volume TILE:VOLUME` | The same for one tile, counted from 0 |
+| `--profile cinema2k` or `cinema4k`, with `--frame-rate N[/M]` | Keep to a [digital cinema profile](general-encode.md#digital-cinema-profiles) and its limits for a frame. The other options must ask for what it allows |
+
+`--sop` and `--eph` mark packets and the ends of their headers, `--tlm` and
+`--plt` list the lengths of tile-parts and packets, and `--packet-headers main`
+or `tile-parts` gathers the packet headers there. `--comment TEXT` adds text of
+the characters of ISO/IEC 8859-15 and `--comment-file FILE` binary data; both may
+be repeated.
+
 ### Files
 
-`decode` never replaces a file unless `--force` is given. When any of its files
-exists, it writes none. It refuses an OUTPUT that names its own input, or that is
-a symbolic link to it.
+A JP2 or JPH file says what the components mean:
 
-`--force` writes each picture to a new file beside OUTPUT, named
-`.emuella-j2k-*.tmp`, and gives it the name of OUTPUT once every picture is
-written. The new file has the read, write and execute permissions of the one that
-it replaces, and belongs to whoever runs the command. Other names of a replaced
-file, or the file that a symbolic link led to, keep what they held. An OUTPUT
-that is a device or a pipe is written to directly, and so is one that leads to
-the file that standard output or standard error goes to, as `/dev/stdout` does
-after `> image.png`.
+- `--color` is `grayscale`, `srgb`, `sycc`, `icc` for an ICC profile of the
+  restricted kind, or in a JPH file only `any-icc` or `unspecified`. PNM and PNG
+  files have a colour without it: their ICC profile, or else greyscale or sRGB.
+  It is needed for PGX files, and for a PNG file that names a colour space other
+  than sRGB without a profile. It names the colours and never converts them.
+- `--icc-profile FILE` gives the profile of `icc`, which it chooses by itself,
+  or of `any-icc`.
+- `--channels N=KIND[:OF],...` defines channel N, counted from 0, as `color:C`
+  with C from 1, `opacity`, `premultiplied-opacity`, `application` or
+  `unspecified`. Opacity is of the whole image, or `:C` of one colour. The
+  opacity of a PNG file is defined without it.
+
+These add what the file carries. All but the resolutions may be repeated, and
+the boxes are written in the order of the options.
+
+- `--capture-resolution` and `--display-resolution` take `300dpi`, or samples a
+  metre as `N[/D][eEXPONENT]`; and two of them, for `HORIZONTAL,VERTICAL`, when
+  they differ.
+- `--xml FILE` and `--intellectual-property FILE` add their contents as they are.
+- `--uuid UUID=FILE` adds the data of a UUID, and `--uuid-info UUID,...=URL` tells
+  where UUIDs are explained.
+
+A codestream that exists already cannot be put into a file here, nor can a
+palette of other colours or an animation be made. The [library](file-writing.md)
+does more.
+
+### Limits
+
+`--max-input-samples N` refuses a picture of more samples before their storage is
+taken; without it, the limit is 268,435,456. `--max-working-bytes N` and
+`--max-output-bytes N` bound the storage and the codestream of the encoder.
+`--max-threads N` bounds the threads of a program that was built with the
+`parallel` feature, which otherwise uses as many as the machine runs at once. The
+result does not depend on it.
+
+### Examples
+
+```sh
+# Without loss, or with some, or at a quarter of a byte for each sample.
+emuella-j2k encode photo.png photo.jp2
+emuella-j2k encode --step 0.125 --psnr 42 photo.png photo.jp2
+emuella-j2k encode --step 0.0625 --rate 2 photo.png photo.jp2
+
+# High throughput.
+emuella-j2k encode --step 1 photo.png photo.jph
+
+# Layers for slow links, in tiles that a viewer can take one by one.
+emuella-j2k encode --rate 0.25,0.5,1,2 --step 0.0625 --tile-size 1024x1024 \
+    --progression rpcl --plt --tlm map.ppm map.jp2
+
+# Luminance and chrominance of 4:2:0, a file for each.
+emuella-j2k encode --color sycc --separation 1x1,2x2,2x2 y.pgx cb.pgx cr.pgx frame.jp2
+```
+
+A frame of 12-bit X'Y'Z' samples for digital cinema at 2K, and at 4K, from PPM
+files with a largest value of 4095:
+
+```sh
+emuella-j2k encode --profile cinema2k --frame-rate 24 --bytes all \
+    --step 0.0625 --code-block 32x32 \
+    --precincts 128x128,256x256,256x256,256x256,256x256,256x256 \
+    --progression cprl --tile-parts component --tlm frame.ppm frame.j2c
+
+emuella-j2k encode --profile cinema4k --frame-rate 24 --bytes all \
+    --step 0.0625 --levels 6 --code-block 32x32 \
+    --precincts 128x128,256x256,256x256,256x256,256x256,256x256,256x256 \
+    --volume cprl,resolutions=0-5 --volume cprl,resolutions=6 \
+    --progression cprl --tile-parts component --tlm frame.ppm frame.j2c
+```
+
+## Files that are written
+
+`decode` and `encode` never replace a file unless `--force` is given. When any of
+their files exists, they write none. They refuse an OUTPUT that names a file that
+they read, or that is a symbolic link to one.
+
+`--force` writes to a new file beside OUTPUT, named `.emuella-j2k-*.tmp`, and
+gives it the name of OUTPUT once everything is written. A file that replaces
+another is made for its owner's eyes alone, then takes the read, write and
+execute permissions of the other before anything is written to it. It belongs to
+whoever runs the command. Other names of a replaced file, or the file that a
+symbolic link led to, keep what they held. An OUTPUT that is a device or a pipe is
+written to directly, and so is one that leads to the file that standard output or
+standard error goes to, as `/dev/stdout` does after `> image.png`.
 
 When writing fails, the files that it made are removed and those that it was to
 replace are as they were. Two cases are different. The files of a PGX set get
 their names one after another, so if that fails for one, those before it are
 already replaced. A command that is killed can leave `.emuella-j2k-*.tmp` files
 behind, which may be deleted.
-
-### Limits
-
-`--max-output-samples N` refuses an image of more samples before its storage is
-taken, and is worth setting for files that others supply. `--max-threads N`
-bounds the threads of a program that was built with the `parallel` feature.

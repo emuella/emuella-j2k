@@ -1,8 +1,8 @@
 #!/bin/sh
 # Build the Python binding, write the facade's answers for the project-authored
 # general-path and container fixtures, and run the binding's tests against
-# them. The array comparisons need numpy; without it they are skipped and this
-# script says so.
+# them. PYTHON names the interpreter, python3 by default, which needs numpy: the
+# package requires it, and no array comparison is skipped.
 set -eu
 
 repository_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -11,6 +11,12 @@ if [ -n "${PYTHON:-}" ]; then
   # Build the extension for the interpreter that runs the tests.
   PYO3_PYTHON=$PYTHON
   export PYO3_PYTHON
+fi
+
+if ! numpy_version=$("$python" -c 'import numpy; print(numpy.__version__)'); then
+  echo "Python binding tests: $python cannot import numpy, which they need." >&2
+  echo "Install it there, or set PYTHON to an interpreter that has it; see CONTRIBUTING.md." >&2
+  exit 1
 fi
 
 cleanup_target=false
@@ -34,11 +40,7 @@ cp "$CARGO_TARGET_DIR/debug/libemuella_j2k.so" "$output/module/emuella_j2k$suffi
 cargo run --manifest-path "$repository_root/Cargo.toml" --locked \
   -p emuella-j2k-test-support --example python_binding_fixtures -- "$output/fixtures"
 
-if "$python" -c 'import numpy' 2>/dev/null; then
-  echo "Python binding tests: numpy present; array comparisons run"
-else
-  echo "Python binding tests: numpy absent; array comparisons are skipped"
-fi
+echo "Python binding tests: $("$python" --version), numpy $numpy_version"
 env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$output/module" \
   EMUELLA_PYTHON_FIXTURES="$output/fixtures" \
   "$python" -B -m unittest discover \
