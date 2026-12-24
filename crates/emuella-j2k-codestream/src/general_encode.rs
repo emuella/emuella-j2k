@@ -1095,6 +1095,9 @@ fn encode_layers_into(
     };
     let arrays = arrays.as_ref();
     let grid = check_image(image, options, markers)?;
+    // Many comments can borrow the same bytes, so what they come to is not
+    // bounded by what the caller holds.
+    execution.check_output(markers::comment_bytes(markers.comments))?;
     let layers = &layers?;
     check_samples(image, arrays, &grid)?;
     let demand = Demand::new(image, options, markers, arrays, layers, &grid, &execution)?;
@@ -3435,8 +3438,9 @@ struct Encoder<'e> {
 
 impl<'e> Encoder<'e> {
     /// Make the checks that need all tiles' packets, and those of the quality
-    /// layers' targets. Returns the main header, less what depends on the
-    /// coded data, and the sizes of layers that have target sizes.
+    /// layers' targets. Returns the main header and the sizes of layers that
+    /// have target sizes. The header lacks what depends on the coded data, and
+    /// the comments, which can be long.
     fn plan(self, demand: &Demand) -> Result<(Schedules<'e>, Store<'e, u8>, Option<Sizes>)> {
         let Self {
             image,
@@ -3460,7 +3464,10 @@ impl<'e> Encoder<'e> {
         write_main_header(&mut header, image, options, markers, arrays, count, grid)?;
         if let Some(sizes) = &mut sizes {
             let progressions = markers::tile_progression_bytes(markers, image.components.len());
-            let fixed = header.len() + progressions + EOC.to_be_bytes().len();
+            let comments = to_usize(markers::comment_bytes(markers.comments))?;
+            let fixed = (header.len() + progressions + EOC.to_be_bytes().len())
+                .checked_add(comments)
+                .ok_or(GeneralEncodeError::SizeOverflow)?;
             let limit = options.profile.max_frame_bytes();
             sizes.set_targets(layers, demand.samples, fixed, limit)?;
         }
@@ -3503,6 +3510,7 @@ impl<'e> Encoder<'e> {
         } = self;
         let start = output.len();
         output.append(header)?;
+        put_comments(output, markers.comments)?;
         let main_header_end = output.len();
         let mut index = PacketIndex::new(execution);
         self.write_tiles(demand, schedules, &mut index, output)?;
@@ -4018,8 +4026,8 @@ fn put_u32(output: &mut Vec<u8>, value: u32) {
 /// Write SOC, SIZ (A.5.1), COD (A.6.1) for component 0 and QCD (A.6.4) for the
 /// first component with as many steps as that needs, COC (A.6.2) and QCC
 /// (A.6.5) for each component that differs from them, RGN (A.6.3) for each that
-/// has a region of interest, those of Part 2, and any POC and COM. TLM and PPM
-/// follow once the tile-parts are written.
+/// has a region of interest, those of Part 2, and any POC. Any COM, TLM and PPM
+/// follow.
 fn write_main_header(
     output: &mut Store<'_, u8>,
     image: &GeneralEncodeImage<'_>,
@@ -4193,8 +4201,7 @@ fn write_main_header(
         Some(plan) => plan.put_segments(output),
         None => markers.part2.put_segments(output, image),
     }
-    put_progression_changes(output, markers.progression_volumes, components, layers)?;
-    put_comments(output, markers.comments)
+    put_progression_changes(output, markers.progression_volumes, components, layers)
 }
 
 /// Ccap15 of Part 15 A.3 (PDF pages 35 to 37) for a codestream that may have

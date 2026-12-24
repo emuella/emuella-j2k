@@ -323,7 +323,8 @@ through the positioned-read callback as requests need it, over the facade's
 headers of the file's top-level boxes, the contents of its signature, File Type
 and JP2 Header boxes, and the marker segments of its codestream's headers. A
 decode then reads the packets of the tiles that it needs. The size of the file
-has no ceiling. In its place there are two on what is kept: the number of boxes
+has no ceiling. In its place there are two on what is kept: the number of boxes,
+with those in the JP2 Header box and the compatible brands of the File Type box,
 and the bytes of their contents, and the header bytes, markers and tile-parts of
 the codestream that the general decoder already limits.
 
@@ -360,11 +361,12 @@ which would not use it.
 This amendment authorises reading a file's XML, UUID, UUID Info and Intellectual
 Property boxes through the facade's `read_source_file_metadata`.
 `emuella_j2k_file_metadata_read` returns an immutable handle that owns the
-contents of the boxes, within the same two limits on boxes and bytes. Because the
-handle copies what the facade read before that is released, the call can briefly
-hold about twice `max_bytes`, and up to 30 times the length of a JP2 Header box
-that is made of empty boxes. The handle keeps neither the source nor its
-context. The kinds are the numbers that the encoder
+contents of the boxes, within the same two limits on boxes and bytes.
+`max_boxes` counts every box at the top level of the file and directly in its JP2
+Header box, returned or not, and the compatible brands in its File Type box.
+Because the handle copies what the facade read before that is released, the call
+can briefly hold about twice `max_bytes`. The handle keeps neither the source nor
+its context. The kinds are the numbers that the encoder
 takes, so that boxes that were read can be written, and each box says whether it
 was at the top level or in the JP2 Header box. The contents cross the boundary
 by the existing bounded copy, whole or not at all. They are the file's bytes and

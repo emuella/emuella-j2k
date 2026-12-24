@@ -150,12 +150,45 @@ impl Plans {
     }
 }
 
+/// Kept coefficient planes by capacity. A tile of many components takes and
+/// returns one for each of them.
+pub(super) struct Planes<T>(BTreeMap<usize, Vec<Vec<T>>>);
+
+impl<T> Default for Planes<T> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<T> Planes<T> {
+    /// Take the smallest plane of at least `len` samples.
+    fn take(&mut self, len: usize) -> Option<Vec<T>> {
+        let mut fitting = self.0.range_mut(len..);
+        let (capacity, planes) = fitting.next()?;
+        let capacity = *capacity;
+        let plane = planes.pop();
+        if planes.is_empty() {
+            self.0.remove(&capacity);
+        }
+        plane
+    }
+
+    fn give(&mut self, plane: Vec<T>) {
+        self.0.entry(plane.capacity()).or_default().push(plane);
+    }
+
+    /// The capacity of the largest plane.
+    fn largest(&self) -> usize {
+        self.0.last_key_value().map_or(0, |(capacity, _)| *capacity)
+    }
+}
+
 /// Decode storage kept between requests.
 #[derive(Default)]
 pub(super) struct Storage {
-    reversible: Vec<Vec<i32>>,
-    irreversible: Vec<Vec<f32>>,
-    wide_irreversible: Vec<Vec<f64>>,
+    reversible: Planes<i32>,
+    irreversible: Planes<f32>,
+    wide_irreversible: Planes<f64>,
     workspaces: Vec<Part1ComponentDecodeWorkspace>,
     bytes: u64,
 }
@@ -169,7 +202,7 @@ fn workspace_bytes(workspace: &Part1ComponentDecodeWorkspace) -> u64 {
 /// A sample type of coefficient planes, with where kept storage holds its
 /// planes and where a code-block workspace holds its synthesis storage.
 pub(super) trait Pooled: Copy + Default {
-    fn planes(storage: &mut Storage) -> &mut Vec<Vec<Self>>;
+    fn planes(storage: &mut Storage) -> &mut Planes<Self>;
 
     /// The window coefficients and window synthesis storage of this type.
     fn window(
@@ -184,7 +217,7 @@ pub(super) trait Pooled: Copy + Default {
 }
 
 impl Pooled for i32 {
-    fn planes(storage: &mut Storage) -> &mut Vec<Vec<Self>> {
+    fn planes(storage: &mut Storage) -> &mut Planes<Self> {
         &mut storage.reversible
     }
 
@@ -206,7 +239,7 @@ impl Pooled for i32 {
 }
 
 impl Pooled for f32 {
-    fn planes(storage: &mut Storage) -> &mut Vec<Vec<Self>> {
+    fn planes(storage: &mut Storage) -> &mut Planes<Self> {
         &mut storage.irreversible
     }
 
@@ -228,7 +261,7 @@ impl Pooled for f32 {
 }
 
 impl Pooled for f64 {
-    fn planes(storage: &mut Storage) -> &mut Vec<Vec<Self>> {
+    fn planes(storage: &mut Storage) -> &mut Planes<Self> {
         &mut storage.wide_irreversible
     }
 
@@ -307,14 +340,7 @@ impl SourceReuse {
         #[cfg(feature = "std")]
         {
             let mut storage = lock(&self.storage);
-            let planes = T::planes(&mut storage);
-            let position = planes
-                .iter()
-                .enumerate()
-                .filter(|(_, plane)| plane.capacity() >= len)
-                .min_by_key(|(_, plane)| plane.capacity())
-                .map(|(position, _)| position)?;
-            let plane = planes.swap_remove(position);
+            let plane = T::planes(&mut storage).take(len)?;
             storage.bytes = storage.bytes.saturating_sub(capacity_bytes(&plane));
             Some(plane)
         }
@@ -336,7 +362,7 @@ impl SourceReuse {
             let mut storage = lock(&self.storage);
             if storage.bytes.saturating_add(bytes) <= GENERAL_PART1_RETAINED_WORKSPACE_BYTES {
                 storage.bytes += bytes;
-                T::planes(&mut storage).push(plane);
+                T::planes(&mut storage).give(plane);
             }
         }
         #[cfg(not(feature = "std"))]
@@ -401,13 +427,10 @@ impl SourceReuse {
         #[cfg(feature = "std")]
         {
             let storage = lock(&self.storage);
-            let largest =
-                |capacities: &mut dyn Iterator<Item = usize>| capacities.max().unwrap_or(0);
-            largest(&mut storage.reversible.iter().map(Vec::capacity))
-                .max(largest(&mut storage.irreversible.iter().map(Vec::capacity)))
-                .max(largest(
-                    &mut storage.wide_irreversible.iter().map(Vec::capacity),
-                ))
+            let irreversible = storage.irreversible.largest();
+            (storage.reversible.largest())
+                .max(irreversible)
+                .max(storage.wide_irreversible.largest())
         }
         #[cfg(not(feature = "std"))]
         0
@@ -468,5 +491,30 @@ impl Drop for Scratch<'_> {
         if let Some(reuse) = self.reuse {
             reuse.give_workspace(core::mem::take(&mut self.workspace));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_smallest_plane_that_fits_is_taken() {
+        let mut planes = Planes::<i32>::default();
+        assert_eq!((planes.largest(), planes.take(0)), (0, None));
+        let capacities = [40, 10, 30, 10, 20];
+        for capacity in capacities {
+            let plane = Vec::with_capacity(capacity);
+            assert_eq!(plane.capacity(), capacity);
+            planes.give(plane);
+        }
+        assert_eq!(planes.largest(), 40);
+        let mut take = |len| planes.take(len).map(|plane| plane.capacity());
+        assert_eq!(take(41), None);
+        for (len, capacity) in [(11, 20), (10, 10), (1, 10), (1, 30), (31, 40)] {
+            assert_eq!(take(len), Some(capacity), "{len}");
+        }
+        assert_eq!(take(0), None);
+        assert_eq!(planes.largest(), 0);
     }
 }
