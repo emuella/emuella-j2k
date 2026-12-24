@@ -1017,6 +1017,7 @@ typedef struct EmuellaJ2kIccOptionsV0 {
 
 /**
  * A positioned-read callback fills the complete requested destination range.
+ * The range has at least one byte.
  * Any non-zero return is translated to source I/O failure.
  */
 typedef EmuellaJ2kStatus (*EmuellaJ2kReadAtFn)(void *context,
