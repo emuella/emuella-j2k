@@ -235,7 +235,7 @@ pub(crate) unsafe fn icc_options(
 }
 
 /// Add the ICC options to a request that uses them.
-fn with_icc(
+pub(crate) fn with_icc(
     request: ContainerRequest,
     (intent, compensation): IccOptions,
 ) -> Result<ContainerRequest, AbiFailure> {

@@ -25,7 +25,7 @@ class UnsafeInventoryTests(unittest.TestCase):
 
     def test_new_operation_in_encoding(self):
         encode = self.files["src/encode.rs"]
-        for anchor in ("unsafe { slice::from_raw_parts(pointer, count) }", "unsafe { write_pieces(&writer, &encoded.bytes) }"):
+        for anchor in ("unsafe { slice::from_raw_parts(pointer, count) }", "unsafe { write_pieces(&writer, 0, &encoded.bytes) }"):
             with self.subTest(anchor=anchor):
                 self.assertIn(anchor, encode)
                 changed = encode.replace(anchor, anchor + "; unsafe { pointer.read_volatile() }", 1)
@@ -48,8 +48,10 @@ class UnsafeInventoryTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "not the test module"):
                 self.audit("pub unsafe fn read(p: *const u8) -> u8 { unsafe { p.read() } }", name)
         encode = self.files["src/encode.rs"]
+        module = "#[cfg(test)]\npub(crate) mod tests;"
+        self.assertIn(module, encode)
         for declared in ("mod tests;", "pub mod tests;", "#[cfg(not(test))]\nmod tests;"):
-            changed = encode.replace("#[cfg(test)]\nmod tests;", declared)
+            changed = encode.replace(module, declared)
             with self.subTest(declared=declared), self.assertRaises(ValueError):
                 self.audit(changed, "src/encode.rs")
 
