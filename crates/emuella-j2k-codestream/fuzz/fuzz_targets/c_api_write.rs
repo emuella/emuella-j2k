@@ -12,12 +12,16 @@ mod c_jpx;
 #[path = "support/c_mj2.rs"]
 #[allow(dead_code)]
 mod c_mj2;
+#[path = "support/c_part2.rs"]
+mod c_part2;
 
 use c_api::*;
 
 /// What the first bytes of the input are for; the rest are a file to write
 /// again or samples.
 const DRAWN: usize = 64;
+/// The least first byte of an input that encodes with Part 2.
+const PART_2: u8 = 192;
 
 // The encoders and file writers of the C interface, given descriptions that
 // are right, nearly right or not at all, over storage of the size that they
@@ -28,10 +32,16 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let mut choices = Choices(drawn);
-    let operation = choices.below(4);
+    let operation = choices.byte();
     let choices = &mut choices;
-    match operation {
-        0 | 1 => encode(rest, choices),
+    if operation >= PART_2 {
+        let Some((drawn, rest)) = rest.split_at_checked(c_part2::DRAWN) else {
+            return;
+        };
+        return encode(rest, choices, Some(drawn));
+    }
+    match operation % 4 {
+        0 | 1 => encode(rest, choices, None),
         2 => c_jpx::write_again(&Source::new(rest), choices),
         _ => c_mj2::write_again(&Source::new(rest), choices, |choices, with| {
             described(rest, choices, |image, options, markers, _| {
@@ -293,8 +303,9 @@ fn described(
     used(&image, &options, &markers, &Described { planes, lossless });
 }
 
-/// Encodes a picture to a codestream or a file, and decodes it.
-fn encode(noise: &[u8], choices: &mut Choices<'_>) {
+/// Encodes a picture to a codestream or a file, and decodes it. The bytes of
+/// `extensions` choose what it uses of Part 2.
+fn encode(noise: &[u8], choices: &mut Choices<'_>, extensions: Option<&[u8]>) {
     let mut control = EmuellaJ2kEncodeControlV0::stated();
     control.max_threads = choices.below(4).into();
     if choices.once_in(8) {
@@ -307,6 +318,15 @@ fn encode(noise: &[u8], choices: &mut Choices<'_>) {
     if kind == 3 {
         file.icc_profile = noise.as_ptr();
         file.icc_profile_bytes = noise.len();
+    }
+    let point = |at: usize| noise.get(at).copied().unwrap_or(1);
+    if file.color == EMUELLA_J2K_FILE_COLOR_PARAMETERIZED {
+        file.primaries = (point(0) % 24).into();
+        file.transfer = (point(1) % 20).into();
+        file.matrix = (point(2) % 16).into();
+        file.full_range = point(3) % 2;
+    } else if point(0) == u8::MAX {
+        file.primaries = 1;
     }
     file.has_display_resolution = choices.below(8) % 3;
     file.display.vertical_numerator = choices.byte().into();
@@ -362,7 +382,10 @@ fn encode(noise: &[u8], choices: &mut Choices<'_>) {
     let cancel = cancellation();
     let stopped = choices.once_in(16);
     let mode = choices.byte();
-    described(noise, choices, |image, options, markers, picture| {
+    let compare = |image: &EmuellaJ2kEncodeImageV0,
+                   options: &EmuellaJ2kEncodeOptionsV0,
+                   markers: &EmuellaJ2kEncodeMarkersV0,
+                   picture: &Described<'_>| {
         let run =
             |file: *const EmuellaJ2kFileOptionsV0, threads, cancel: *const EmuellaJ2kCancel| {
                 let mut control = control;
@@ -439,6 +462,25 @@ fn encode(noise: &[u8], choices: &mut Choices<'_>) {
             });
             assert!(outcome.is_err(), "a codestream cut to {}", short.len());
         }
+    };
+    described(noise, choices, |image, options, markers, picture| {
+        let Some(drawn) = extensions else {
+            return compare(image, options, markers, picture);
+        };
+        c_part2::extended(
+            image,
+            options,
+            &mut Choices(drawn),
+            |image, part2, exact| {
+                let mut markers = *markers;
+                markers.part2 = part2;
+                let picture = Described {
+                    planes: picture.planes,
+                    lossless: picture.lossless && exact,
+                };
+                compare(image, options, &markers, &picture);
+            },
+        );
     });
 }
 

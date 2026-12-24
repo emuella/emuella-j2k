@@ -170,7 +170,7 @@ impl Decodes {
     }
 }
 
-struct Description<'a> {
+pub(crate) struct Description<'a> {
     bytes: usize,
     metadata: Metadata,
     decodes: Decodes,
@@ -185,7 +185,7 @@ struct Description<'a> {
 }
 
 impl<'a> Description<'a> {
-    fn read(bytes: &'a [u8]) -> Result<Self, J2kError> {
+    pub(crate) fn read(bytes: &'a [u8]) -> Result<Self, J2kError> {
         let metadata = inspect(bytes, &InspectOptions::default())?;
         let coding = inspect_coding(bytes)?;
         let color = inspect_file_color(bytes)?;
@@ -214,7 +214,7 @@ impl<'a> Description<'a> {
         })
     }
 
-    fn json(&self) -> Json {
+    pub(crate) fn json(&self) -> Json {
         let (boxes, boxes_error) = match &self.boxes {
             Ok(boxes) => (Json::Array(boxes.iter().map(box_json).collect()), None),
             Err(error) => (Json::Null, Some(error.to_string())),
@@ -378,7 +378,7 @@ impl<'a> Description<'a> {
         })
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let mut text = Text::default();
         text.line(
             "Format",

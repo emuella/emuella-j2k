@@ -1,5 +1,5 @@
 #![no_main]
-// Of the program, only the readers are used here.
+// Of the program, only the readers and descriptions are used here.
 #![allow(dead_code)]
 
 use libfuzzer_sys::fuzz_target;
@@ -10,7 +10,8 @@ include!("../../../emuella-j2k-cli/src/main.rs");
 
 const MOST_SAMPLES: u64 = 1 << 20;
 
-// The readers of the pictures that the command line encodes and compares with.
+// The readers of the pictures that the command line encodes and compares with,
+// and the descriptions that it gives of a file.
 // The first byte has the options of a PNG file.
 fuzz_target!(|data: &[u8]| {
     let Some((options, file)) = data.split_first() else {
@@ -52,7 +53,33 @@ fuzz_target!(|data: &[u8]| {
     if let Ok((width, height, samples)) = parse_pgm_grey_u8(file) {
         assert_eq!(samples.len(), pixels(width, height));
     }
+    describe(file);
 });
+
+/// Describes a codestream or a file as text and as JSON.
+fn describe(file: &[u8]) {
+    let described = |text: String, json: json::Json| {
+        assert!(text.ends_with('\n') && !json.to_string().is_empty());
+    };
+    if let Ok(description) = info::Description::read(file) {
+        described(description.text(), description.json());
+    }
+    let limits = jpx::limits(Some(1 << 10));
+    let read = emuella_j2k_core::read_jpx(file, &limits);
+    if let Ok(parts) = read.as_ref()
+        && jpx::check_description(parts).is_ok()
+    {
+        described(jpx::text(parts, file.len()), jpx::json(parts, file.len()));
+    }
+    if let Ok(movie) = mj2::read(file) {
+        for track in std::iter::once(None).chain(movie.tracks.iter().map(Some)) {
+            described(
+                mj2::text(&movie, file.len(), track),
+                mj2::json(&movie, file.len(), track),
+            );
+        }
+    }
+}
 
 /// The samples of every plane are there, and those of a palette in it.
 fn check(picture: &source::Source, options: &source::ReadOptions) {
