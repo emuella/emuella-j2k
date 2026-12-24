@@ -8,7 +8,9 @@ not decoded. [`Mj2Writer`](#writing) writes such a file a frame at a time.
 
 `emuella_j2k_container::mj2` finds everything in the file, and
 `emuella-j2k-core` decodes and writes. The facade offers both under the names that start
-with `Mj2`.
+with `Mj2`. The [command line](command-line.md#motion-jpeg-2000-files) and the
+[WebAssembly package](wasm.md#motion-jpeg-2000-files) read and write such files
+through it.
 
 Clauses that name Part 3 are of ISO/IEC 15444-3:2007, retrieval revision
 `f3a61550b0f5964081650e1d1fa109da57631fb2`. Those that name Part 12 are of
