@@ -268,7 +268,6 @@ name = "emuella-j2k-cli"
 version = "0.1.0"
 dependencies = [
  "emuella-j2k-core",
- "emuella-j2k-test-support",
  "png",
 ]
 

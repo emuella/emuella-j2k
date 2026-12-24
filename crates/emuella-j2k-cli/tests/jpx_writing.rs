@@ -387,6 +387,14 @@ fn channels_beyond_the_colours_are_defined() {
         assert!(error.contains(message), "{line}: {error}");
         assert_eq!(names(&folder), before, "{line}");
     }
+    // A list may leave out a channel, which is then not shown, but no colour.
+    let line = "encode --force --color srgb --channels 0=color:1,1=color:2";
+    succeed(&folder, &format!("{line},2=color:3 four.j2k a.jpx"));
+    succeed(&folder, "decode --force --layer 0 a.jpx a.ppm");
+    let error = fail(&folder, &format!("{line},3=opacity four.j2k b.jpx"));
+    assert!(error.contains("no channel for a colour"), "{error}");
+    assert!(!folder.join("b.jpx").exists());
+
     let channels = "0=color:1,1=color:2,2=color:3,3=";
     for kind in ["opacity", "unspecified"] {
         succeed(

@@ -82,7 +82,7 @@ JPX file; those marked * also after --component of that one alone:
                                has its words
   --bypass-start N             start --style bypass N bit-planes below the first,
                                2 to 4, not 5
-  --dc-offsets TYPE:N,...      an offset for each component, or for all; TYPE is
+  --dc-offsets TYPE:N,...      an offset for each component; TYPE is
                                unsigned-8, signed-16, float-32 or float-64
   --deadzone N|N,...         * quantise to zero below 1 - N/32768 steps, with one N
                                for every sub-band or one for each

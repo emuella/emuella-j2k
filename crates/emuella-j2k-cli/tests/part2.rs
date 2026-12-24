@@ -3,13 +3,16 @@
 
 #[allow(dead_code)]
 mod common;
+/// The encodes that every adapter is asked for.
+#[path = "../../emuella-j2k-test-support/src/part2.rs"]
+mod shared;
 
 use common::{HEIGHT, WIDTH, fail, folder, grey_profile, interleaved, names, succeed};
 use emuella_j2k_core::{
     GeneralEncodeStep, Image, ImageData, JpxLimits, PartialDecodeOptions, decode_partial, read_jpx,
     read_jpx_codestream,
 };
-use emuella_j2k_test_support::part2::{Case, Picture, encoded, refused};
+use shared::{Case, Picture, encoded, refused};
 use std::fs;
 use std::path::{Path, PathBuf};
 
