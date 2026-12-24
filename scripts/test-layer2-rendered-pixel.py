@@ -374,7 +374,7 @@ class WorkerTests(unittest.TestCase):
                     assert sys.argv[2].endswith("input.jp2")
                     assert sys.argv[3].endswith("reference.tif")
                     if "--timeout-probe" in sys.argv:
-                        time.sleep(2)
+                        time.sleep(60)
                     print("components=3 route=general-part1-domain-adapter width=3 height=5 samples=45 peak=4 limit=4 passed=true")
                     """
                 ),
@@ -382,13 +382,13 @@ class WorkerTests(unittest.TestCase):
             )
             codec.chmod(0o755)
             result = runner.run_case(
-                codec, input_path, reference_path, rendered_case(), 0.5
+                codec, input_path, reference_path, rendered_case(), 60.0
             )
             self.assertTrue(result.passed)
 
             sleeper = root / "sleep-codec"
             sleeper.write_text(
-                "#!/usr/bin/env python3\nimport time\ntime.sleep(2)\n",
+                "#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n",
                 encoding="utf-8",
             )
             sleeper.chmod(0o755)
@@ -410,7 +410,7 @@ class WorkerTests(unittest.TestCase):
             codec.chmod(0o755)
             with self.assertRaises(runner.RunnerError) as caught:
                 runner.run_case(
-                    codec, input_path, reference_path, rendered_case(), 0.5
+                    codec, input_path, reference_path, rendered_case(), 60.0
                 )
             diagnostic = str(caught.exception)
             self.assertNotIn(str(input_path), diagnostic)

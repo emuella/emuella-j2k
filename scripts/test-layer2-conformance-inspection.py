@@ -31,6 +31,10 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+# For a stand-in codec that is to finish: a loaded host never takes so long.
+AMPLE_SECONDS = 60.0
+
+
 def make_candidate(path: str, expected: str = "accept", diagnostic: str | None = None):
     return runner.Candidate(path, "j2k", "annex-c/test", expected, diagnostic)
 
@@ -148,7 +152,7 @@ class ProcessIsolationTests(unittest.TestCase):
                     if name == "crash.j2k":
                         os.kill(os.getpid(), signal.SIGKILL)
                     if name == "timeout.j2k":
-                        time.sleep(2)
+                        time.sleep(60)
                     raise SystemExit(0)
                     """
                 ),
@@ -162,7 +166,18 @@ class ProcessIsolationTests(unittest.TestCase):
                 make_candidate("timeout.j2k"),
                 make_candidate("accept-after.j2k"),
             ]
-            results = runner.run_candidates(codec, root, candidates, 0.5)
+            # Only the codec that sleeps gets a short limit, so that a loaded host
+            # cannot run out the time of the others.
+            run = subprocess.run
+
+            def limited(command, **options):
+                self.assertEqual(options["timeout"], AMPLE_SECONDS)
+                if command[-1].endswith("timeout.j2k"):
+                    options["timeout"] = 0.5
+                return run(command, **options)
+
+            with mock.patch.object(runner.subprocess, "run", side_effect=limited):
+                results = runner.run_candidates(codec, root, candidates, AMPLE_SECONDS)
             self.assertEqual(
                 [result.actual for result in results],
                 ["accept", "crash", "reject", "timeout", "accept"],
@@ -302,7 +317,7 @@ class CodecIdentityTests(unittest.TestCase):
                 source.write_bytes(replacement)
                 source.write_bytes(original)
                 source.chmod(0o755)
-                results = runner.run_candidates(snapshot.path, root, [candidate], 1.0)
+                results = runner.run_candidates(snapshot.path, root, [candidate], AMPLE_SECONDS)
 
             runner.verify_codec_identity_unchanged(identity)
             self.assertEqual([result.actual for result in results], ["accept"])
@@ -320,7 +335,7 @@ class CodecIdentityTests(unittest.TestCase):
             with self.assertRaisesRegex(runner.RunnerError, "snapshot disappeared"):
                 with runner.snapshot_codec(identity) as snapshot:
                     results = runner.run_candidates(
-                        snapshot.path, root, [make_candidate("input.j2k")], 1.0
+                        snapshot.path, root, [make_candidate("input.j2k")], AMPLE_SECONDS
                     )
                     self.assertEqual([result.actual for result in results], ["accept"])
 
@@ -482,7 +497,7 @@ class IntegrityOrderTests(unittest.TestCase):
                 testdata=testdata,
                 pack_root=None,
                 codec=codec,
-                timeout_seconds=1.0,
+                timeout_seconds=AMPLE_SECONDS,
                 unbound_codec=True,
             )
             with self.assertRaisesRegex(runner.RunnerError, "size mismatch"):

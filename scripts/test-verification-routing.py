@@ -112,6 +112,38 @@ class RoutingTests(unittest.TestCase):
         with self.assertRaises(runner.CheckError):
             runner.event_base(self.root, "pull_request", pr, merged)
 
+    def test_pr_merge_with_a_later_commit_of_the_base_branch(self):
+        self.git("checkout", "-q", "-b", "base-branch", self.base)
+        (self.root / "source.rs").write_text("// Another change landed\n")
+        self.commit()
+        later = runner.identity(self.root)[0]
+        self.git("checkout", "-q", "--detach")
+        self.git("merge", "--no-ff", "--no-edit", self.head)
+        merged = runner.identity(self.root)[0]
+        pr = {"base": {"sha": self.base, "ref": "base-branch"}, "head": {"sha": self.head}}
+
+        def base():
+            return runner.event_base(self.root, "pull_request", {"pull_request": pr}, merged)
+
+        # The commit is not known to be on the base branch.
+        with self.assertRaises(runner.CheckError):
+            base()
+        self.git("update-ref", "refs/remotes/origin/base-branch", later)
+        self.assertEqual(base(), later)
+        # Only what the pull request changes is routed.
+        self.assertEqual(runner.route(self.root, merged, base())["route"], "docs")
+        self.assertEqual(runner.route(self.root, merged, self.base)["route"], "full")
+        for change in ({"ref": "elsewhere"}, {"ref": None}, {"sha": self.head}, {"sha": "f" * 40}):
+            kept = pr["base"]
+            pr["base"] = kept | change
+            with self.subTest(change=change), self.assertRaises(runner.CheckError):
+                base()
+            pr["base"] = kept
+        # The branch was rewritten and no longer has what was merged.
+        self.git("update-ref", "refs/remotes/origin/base-branch", self.base)
+        with self.assertRaises(runner.CheckError):
+            base()
+
     def test_hosted_docs_completion_cleanup_preserves_cache_and_siblings(self):
         target = self.root / "target"
         target.mkdir()
