@@ -92,7 +92,7 @@ fn refuse<T>(message: &'static str) -> Result<T> {
 /// Monochrome or Three-Component Matrix-Based, input or display classes, with
 /// their required tags and the XYZ profile connection space (ISO/IEC 15444-1
 /// I.3.2 and Table I.9, PDF pages 162, 163 and 172).
-pub(super) fn restricted(profile: &[u8]) -> Result<Channels> {
+pub(crate) fn restricted(profile: &[u8]) -> Result<Channels> {
     let tags = structure(profile)?;
     let version_2 = profile[8] == 2;
     match &profile[12..16] {
@@ -145,7 +145,7 @@ pub(super) fn restricted(profile: &[u8]) -> Result<Channels> {
 /// The channels of any input profile, regardless of its class (ISO/IEC
 /// 15444-15 D.4.2, PDF pages 62 and 63), if it says how to go from code values
 /// to the profile connection space.
-pub(super) fn any(profile: &[u8]) -> Result<Channels> {
+pub(crate) fn any(profile: &[u8]) -> Result<Channels> {
     let tags = structure(profile)?;
     match &profile[12..16] {
         b"scnr" | b"mntr" | b"prtr" | b"spac" => {}

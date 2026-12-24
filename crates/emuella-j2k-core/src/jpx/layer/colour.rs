@@ -12,7 +12,7 @@ use emuella_j2k_icc::{PcsColour, Transform};
 /// it (M.11.7.2, page 194). The refusal is that of the first choice.
 pub(super) fn choose<'a, T>(
     specifications: &'a [JpxColorSpecification<'_>],
-    render: impl Fn(&'a JpxColorSpecification<'_>) -> Result<T>,
+    mut render: impl FnMut(&'a JpxColorSpecification<'_>) -> Result<T>,
 ) -> Result<T> {
     let mut ordered = specifications.iter().collect::<Vec<_>>();
     ordered.sort_by_key(|one| core::cmp::Reverse(one.precedence));
