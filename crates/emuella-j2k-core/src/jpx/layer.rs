@@ -5,6 +5,7 @@
 //! has the contract, and each reading chosen where the text is unclear.
 
 mod channels;
+pub(super) mod check;
 mod colour;
 #[cfg(test)]
 pub(super) mod tests;
