@@ -9,12 +9,13 @@ and self-checked: no independent decoder has confirmed them yet.
 A codestream may store image components after a non-linear curve. NLT marker
 segments give the inverse curve and the depth of its results (A.3.10, PDF pages
 46–48). The decoder applies it to each sample last of all, after the Part 1
-component transform and DC level shift, or after the
-[Part 2 component transforms](part2-component-transforms.md) (Figure K.1, page
-146), or after a [variable DC offset](part2-offsets-and-deadzones.md). `crates/emuella-j2k-codestream/src/part2/point_transform.rs` resolves the
-segments and evaluates one sample, `power.rs` beside it is the power function
-of the gamma curve, and `general_part1/point_stage.rs` transforms the samples
-of a tile.
+component transform and DC level shift, or after the [Part 2 component
+transforms](part2-component-transforms.md) (Figure K.1, page 146), or after a
+[variable DC offset](part2-offsets-and-deadzones.md).
+`crates/emuella-j2k-codestream/src/part2/point_transform.rs` resolves the
+segments and evaluates one sample, `power.rs` beside it is the power function of
+the gamma curve, and `general_part1/point_stage.rs` transforms the samples of a
+tile. The encoder [writes them](part2-encoding.md#point-transforms) too.
 
 ## Supported
 

@@ -8,9 +8,11 @@ use emuella_j2k_codestream::general_encode::{self as encoder, GeneralEncodeError
 
 pub use emuella_j2k_codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
-    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeDcOffsets,
+    GeneralEncodeDeadzone, GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
+    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeProfile,
     GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements, GeneralEncodeStep,
     GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
     GeneralEncodeVolume,

@@ -156,7 +156,10 @@ classifies as JP2 or JPH open; other input, raw codestreams included, fails
 with `UNSUPPORTED` and refers callers to the general decoder. Damaged and
 truncated files fail closed at creation with the facade's typed status. A file
 whose rendering inspection refuses still opens, because its components may
-decode, and the handle reports the refusal.
+decode, and the handle reports the refusal. A JPX file that lists `jp2 ` opens as
+the JP2 file that it is, and nothing says which rules of JPX it
+[breaks](jpx.md#departures). The JPX reader that will say so has its
+[names](adapters.md) and needs an amendment of its own.
 
 The adapter calls only the facade's safe `inspect`, `decode_shape`, `decode`,
 `decode_partial`, `decode_partial_info`, `decode_partial_component_info`,

@@ -749,6 +749,9 @@ impl GeneralPart1Work {
 pub(crate) struct Stop<'a> {
     flag: Option<&'a AtomicBool>,
     observed: AtomicBool,
+    /// The checks made, which a test can count.
+    #[cfg(test)]
+    checks: core::sync::atomic::AtomicUsize,
 }
 
 impl<'a> Stop<'a> {
@@ -756,10 +759,14 @@ impl<'a> Stop<'a> {
         Self {
             flag,
             observed: AtomicBool::new(false),
+            #[cfg(test)]
+            checks: core::sync::atomic::AtomicUsize::new(0),
         }
     }
 
     pub(crate) fn check(&self) -> Result<()> {
+        #[cfg(test)]
+        self.checks.fetch_add(1, Ordering::Relaxed);
         if self.flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             self.observed.store(true, Ordering::Relaxed);
             return Err(general_unsupported(

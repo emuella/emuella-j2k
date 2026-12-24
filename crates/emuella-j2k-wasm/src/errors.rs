@@ -1,13 +1,15 @@
 //! The facade's refusals and this package's own, as JavaScript errors.
 //!
-//! Every error is an `Error` whose `name` is the kind. An `UnsupportedError`
-//! also has a `feature`.
+//! Every error is an `Error` whose `name` is the kind. Some kinds have
+//! properties besides, such as the `feature` of an `UnsupportedError`.
 
 use emuella_j2k::{J2kError, UnsupportedFeature};
 use js_sys::{JsString, Object, Reflect};
 use wasm_bindgen::prelude::*;
 
 pub(crate) const INVALID_ARGUMENT: &str = "InvalidArgumentError";
+const SAMPLE_RANGE: &str = "SampleRangeError";
+const LAYER_TARGET: &str = "LayerTargetError";
 const INVALID_INPUT: &str = "InvalidInputError";
 const UNSUPPORTED: &str = "UnsupportedError";
 const RESOURCE_LIMIT: &str = "ResourceLimitError";
@@ -65,14 +67,69 @@ pub(crate) fn internal(message: &str) -> JsValue {
 /// release adds are internal errors here.
 pub(crate) fn codec(failure: J2kError) -> JsValue {
     let message = failure.to_string();
+    let with = |name, properties: &[(&str, JsValue)]| {
+        let error = error(name, &JsValue::from_str(&message));
+        for (property, value) in properties {
+            set(&error, property, value);
+        }
+        error
+    };
     let name = match failure {
         J2kError::InvalidParameter { .. } | J2kError::BufferTooSmall { .. } => INVALID_ARGUMENT,
         J2kError::InvalidInput { .. } | J2kError::TruncatedInput { .. } => INVALID_INPUT,
         J2kError::Unsupported { feature, .. } => return unsupported(feature, &message),
         J2kError::LimitExceeded { .. } => RESOURCE_LIMIT,
+        J2kError::SampleOutOfRange { component, x, y } => {
+            return with(
+                SAMPLE_RANGE,
+                &[
+                    ("component", component.into()),
+                    ("x", x.into()),
+                    ("y", y.into()),
+                ],
+            );
+        }
+        J2kError::LayerTargetTooSmall {
+            layer,
+            needed,
+            target,
+        } => {
+            return with(
+                LAYER_TARGET,
+                &[
+                    ("layer", layer.into()),
+                    ("target", number(target)),
+                    ("needed", number(needed)),
+                    ("reached", JsValue::NULL),
+                ],
+            );
+        }
+        J2kError::LayerTargetTooHigh {
+            layer,
+            reached,
+            target,
+        } => {
+            return with(
+                LAYER_TARGET,
+                &[
+                    ("layer", layer.into()),
+                    ("target", target.into()),
+                    ("needed", JsValue::NULL),
+                    ("reached", reached.into()),
+                ],
+            );
+        }
         _ => INTERNAL,
     };
     error(name, &JsValue::from_str(&message))
+}
+
+/// A count of bytes, samples or code-blocks as a number.
+///
+/// What an encode refuses or needs is counted from arrays that JavaScript
+/// holds, so it stays far below 2^53 and the conversion is exact.
+pub(crate) fn number(count: u64) -> JsValue {
+    JsValue::from_f64(count as f64)
 }
 
 pub(crate) fn feature_name(feature: UnsupportedFeature) -> &'static str {
