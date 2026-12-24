@@ -182,6 +182,51 @@ fn a_tile_costs_what_its_own_header_holds() {
     }
 }
 
+/// What is kept of a derived declaration is the step that it signals, and each
+/// tile-component gets the steps of its own sub-bands.
+#[test]
+fn a_derived_declaration_keeps_the_step_that_it_signals() {
+    let derived = |exponent: u8| [0x41, exponent << 3, 0];
+    let qcc = |component, exponent| {
+        let mut payload = selector(3, component);
+        payload.extend(derived(exponent));
+        payload
+    };
+    // The 9-7 transform, which is what derived steps go with.
+    let cod = |levels| {
+        let mut payload = cod(levels);
+        payload[9] = 0;
+        payload
+    };
+    let mut bytes = image(0, 3, (2, 1));
+    segment(&mut bytes, COD, &cod(1));
+    segment(&mut bytes, QCD, &derived(9));
+    segment(&mut bytes, QCC, &qcc(1, 10));
+    tile_part(&mut bytes, 0, |bytes| {
+        segment(bytes, COD, &cod(5));
+        segment(bytes, QCC, &qcc(2, 11));
+    });
+    tile_part(&mut bytes, 1, |bytes| {
+        segment(bytes, QCD, &derived(12));
+    });
+    bytes.extend([0xff, 0xd9]);
+    let state = resolve(&bytes).unwrap();
+    for (tile, levels, exponents) in [(0, 5, [9, 10, 11]), (1, 1, [12; 3])] {
+        for (component, exponent) in (0..).zip(exponents) {
+            let declaration = state.quantization(tile, component);
+            let steps = &declaration.quantization.steps;
+            assert_eq!((steps.len(), steps.capacity()), (1, 1));
+            assert_eq!(steps[0].exponent, exponent);
+            // Every level above the first two lowers the exponent by one.
+            let subbands = 1 + 3 * usize::from(levels);
+            assert!(declaration.subband_count() >= subbands);
+            let all = declaration.expanded(subbands).unwrap().steps;
+            assert_eq!(all.len(), subbands);
+            assert_eq!(all[subbands - 1].exponent, exponent + 1 - levels);
+        }
+    }
+}
+
 /// Small, repeatable choices.
 struct Choices(u64);
 

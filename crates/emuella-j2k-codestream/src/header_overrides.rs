@@ -234,7 +234,7 @@ impl InheritedComponents {
             subbands,
         };
         for (component, subbands) in (0..).zip(&inherited.subbands) {
-            let steps = main.quantization(component).quantization.steps.len();
+            let steps = main.quantization(component).subband_count();
             add_one(&mut inherited.by_steps, steps);
             if counter.structure(None, Some(component)).is_some() {
                 inherited.decomposed.insert(component);
@@ -356,7 +356,7 @@ impl InheritedComponents {
             return Ok(());
         };
         if let Some(declaration) = &tile.qcd {
-            return if declaration.quantization.steps.len() < most {
+            return if declaration.subband_count() < most {
                 Err(too_few_steps(declaration))
             } else {
                 Ok(())
@@ -368,7 +368,7 @@ impl InheritedComponents {
             let mut under_qcd = self.subbands.len() - main.qcc.len();
             for component in tile.named() {
                 let declaration = main.quantization(component);
-                add_one(&mut steps, declaration.quantization.steps.len());
+                add_one(&mut steps, declaration.subband_count());
                 under_qcd -= usize::from(!main.qcc.overrides(component));
             }
             served.count(Some(subbands), tile.named());
@@ -415,7 +415,7 @@ fn check_tile_component(
     let declaration = state.quantization(tile_index, component);
     let derived = structure.is_some()
         && declaration.quantization.style == transform::QuantizationStyle::ScalarDerived;
-    if !derived && declaration.quantization.steps.len() < subbands {
+    if !derived && declaration.subband_count() < subbands {
         return Err(too_few_steps(declaration));
     }
     served.raise(declaration, subbands);

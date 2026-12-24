@@ -127,8 +127,7 @@ impl PrecinctQuantiser {
             _ if !derived => exponent,
             None => exponent.saturating_sub(level.saturating_sub(1)),
             Some(decomposition) => {
-                let (first, _) = decomposition.bands_of(level);
-                *decomposition
+                let derived = decomposition
                     .derived_exponents(exponent)
                     .map_err(|message| {
                         unsupported(
@@ -137,9 +136,9 @@ impl PrecinctQuantiser {
                             UnsupportedConstruct::Part2Capabilities,
                             message,
                         )
-                    })?
-                    .get(first + position)
-                    .ok_or(CodestreamError::SizeOverflow)?
+                    })?;
+                let (_, bands) = decomposition.bands_of(level);
+                derived(bands.get(position).ok_or(CodestreamError::SizeOverflow)?)
             }
         };
         let step = IrreversibleQuantizationStep::new(exponent, mantissa).map_err(|_| {

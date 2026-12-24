@@ -2061,8 +2061,8 @@ fn tile_quantization_declarations(
 /// tile QCC, then tile QCD, then main QCC, then main QCD. Each declaration
 /// must suit its component's transform and provide every sub-band of the
 /// tile-component, and every sub-band must have a decodable magnitude
-/// bitplane. A scalar-derived declaration is already expanded by equation
-/// E-5 relative to its LL step, so it is truncated like the others.
+/// bitplane. A scalar-derived declaration is expanded here by equation E-5
+/// from its LL step.
 pub(crate) fn tile_component_quantization(
     state: &EffectiveHeaderState,
     tile_index: u16,
@@ -2092,15 +2092,14 @@ pub(crate) fn tile_component_quantization(
             Some(decomposition) => decomposition.bands().len(),
             None => coding_style_subband_count(*style)?,
         };
-        if declaration.quantization.steps.len() < expected {
+        if declaration.subband_count() < expected {
             return Err(invalid(
                 Some(declaration.marker_offset),
                 Some(declaration.marker),
                 "quantisation does not provide every sub-band of its tile-component",
             ));
         }
-        let mut resolved = declaration.quantization.clone();
-        resolved.steps.truncate(expected);
+        let resolved = declaration.expanded(expected)?;
         for subband in 0..expected {
             resolved.available_bitplanes(subband, EntropyCoder::ClassicTier1)?;
         }
@@ -2129,11 +2128,13 @@ fn derived_quantization(
             message,
         )
     };
-    let steps = decomposition
+    let exponent = decomposition
         .derived_exponents(base.exponent)
-        .map_err(refusal)?
-        .into_iter()
-        .map(|exponent| transform::IrreversibleQuantizationStep::new(exponent, base.mantissa))
+        .map_err(refusal)?;
+    let steps = decomposition
+        .bands()
+        .iter()
+        .map(|band| transform::IrreversibleQuantizationStep::new(exponent(band), base.mantissa))
         .collect::<core::result::Result<Vec<_>, _>>()
         .map_err(|_| refusal("derived quantisation gives a sub-band an exponent above 31"))?;
     let quantization = ComponentQuantization {

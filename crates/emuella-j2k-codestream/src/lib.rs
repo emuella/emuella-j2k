@@ -706,10 +706,48 @@ struct EffectiveTilePartState {
 struct QuantizationDeclaration {
     marker: Marker,
     marker_offset: usize,
+    /// The signalled values. A scalar-derived declaration has the step of the
+    /// LL sub-band alone, from which the others follow where they are used.
     quantization: ComponentQuantization,
     /// The main header gives more steps than its own coding styles have
     /// sub-bands, for a tile whose arbitrary decomposition has as many.
     serves_tiles: bool,
+}
+
+impl QuantizationDeclaration {
+    /// The Part 1 sub-bands that it has a step for. One that is derived gives
+    /// a step to every sub-band of the most decomposition levels, so that it
+    /// also serves a tile with more of them than its own header names.
+    fn subband_count(&self) -> usize {
+        const MOST_SUBBANDS: usize = 1 + 3 * 32;
+        match self.quantization.style {
+            transform::QuantizationStyle::ScalarDerived => MOST_SUBBANDS,
+            _ => self.quantization.steps.len(),
+        }
+    }
+
+    /// The values for the first `subbands` sub-bands of Part 1.
+    fn expanded(&self, subbands: usize) -> Result<ComponentQuantization> {
+        let quantization = &self.quantization;
+        let steps = match quantization.style {
+            transform::QuantizationStyle::ScalarDerived => {
+                let base = *quantization
+                    .steps
+                    .first()
+                    .ok_or(CodestreamError::SizeOverflow)?;
+                derived_quantization_steps(base, subbands)
+            }
+            _ => quantization
+                .steps
+                .get(..subbands)
+                .ok_or(CodestreamError::SizeOverflow)?
+                .to_vec(),
+        };
+        Ok(ComponentQuantization {
+            steps,
+            ..*quantization
+        })
+    }
 }
 
 /// The sub-bands that a quantization declaration has steps for.
@@ -33803,17 +33841,14 @@ fn parse_quantization_declaration(
         segment.offset,
         false,
     )?;
-    // Scalar-derived declarations can serve a later tile COD with more
-    // resolutions. Retain their fully expanded Part 1 range after validating
-    // the declaration against its own header context. A step past that context
-    // may leave no magnitude bit-planes; it is checked where a tile uses it.
+    // A scalar-derived declaration can serve a later tile COD with more
+    // resolutions, and is validated here against its own header context. A
+    // step past that context may leave no magnitude bit-planes; it is checked
+    // where a tile uses it. Only the signalled step is kept.
     let mut quantization = validated;
-    if quantization.style == transform::QuantizationStyle::ScalarDerived {
-        let base = *quantization
-            .steps
-            .first()
-            .ok_or(CodestreamError::SizeOverflow)?;
-        quantization.steps = derived_quantization_steps(base, 97);
+    if derived {
+        quantization.steps.truncate(1);
+        quantization.steps.shrink_to_fit();
     }
     Ok(QuantizationDeclaration {
         marker: segment.marker,

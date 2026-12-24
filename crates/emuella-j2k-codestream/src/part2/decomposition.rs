@@ -196,6 +196,8 @@ pub(crate) struct Decomposition {
     /// In an order of synthesis: from the lowest resolution level, and a band
     /// after its parts.
     nodes: Vec<Node>,
+    /// Why no quantisation steps can be derived, if they cannot.
+    underivable: Option<&'static str>,
 }
 
 impl Decomposition {
@@ -249,35 +251,39 @@ impl Decomposition {
             .count() as u8
     }
 
-    /// The exponents that Equation E-5 derives from the signalled `exponent`,
-    /// or why it gives none: a band can be an odd number of half levels deep,
-    /// and the lowest band less than N_L levels deep.
-    pub(crate) fn derived_exponents(
-        &self,
-        exponent: u8,
-    ) -> core::result::Result<Vec<u8>, &'static str> {
+    /// Why Equation E-5 derives no step for a sub-band, if it does not: a band
+    /// can be an odd number of half levels deep, and the lowest band less than
+    /// N_L levels deep.
+    fn underivable(&self) -> Option<&'static str> {
         let lowest = self.levels.len() * 2;
         if self.bands.first().map(|band| usize::from(band.half_levels)) != Some(lowest) {
-            return Err(
+            return Some(
                 "derived quantisation is not defined where a decomposition level splits one direction",
             );
         }
         self.bands
             .iter()
-            .map(|band| {
-                let depth = usize::from(band.half_levels);
-                // A step past the range leaves no magnitude bit-planes, or
-                // more than any coefficient store has, as in Part 1.
-                (depth % 2 == 0)
-                    .then(|| {
-                        (usize::from(exponent) + depth / 2)
-                            .saturating_sub(self.levels.len())
-                            .try_into()
-                            .unwrap_or(u8::MAX)
-                    })
-                    .ok_or("derived quantisation is not defined for a sub-band that an odd number of sub-levels split in one direction")
-            })
-            .collect()
+            .any(|band| band.half_levels % 2 != 0)
+            .then_some("derived quantisation is not defined for a sub-band that an odd number of sub-levels split in one direction")
+    }
+
+    /// The exponent that Equation E-5 derives for a band from the signalled
+    /// `exponent`, or why it derives none. A packet asks this for each of its
+    /// sub-bands, so an answer visits no other band.
+    pub(crate) fn derived_exponents(
+        &self,
+        exponent: u8,
+    ) -> core::result::Result<impl Fn(&Band) -> u8, &'static str> {
+        let levels = self.levels.len();
+        // A step past the range leaves no magnitude bit-planes, or more than
+        // any coefficient store has, as in Part 1.
+        let derive = move |band: &Band| {
+            (usize::from(exponent) + usize::from(band.half_levels / 2))
+                .saturating_sub(levels)
+                .try_into()
+                .unwrap_or(u8::MAX)
+        };
+        self.underivable.map_or(Ok(derive), Err)
     }
 
     /// Bytes that the lists hold.
@@ -450,6 +456,7 @@ impl<'a> Structure<'a> {
             bands: Vec::new(),
             starts: Vec::new(),
             nodes: Vec::new(),
+            underivable: None,
         };
         let (mut bands, mut nodes) = (Vec::new(), Vec::new());
         self.walk(&mut |visit| match visit {
@@ -477,6 +484,7 @@ impl<'a> Structure<'a> {
         decomposition.starts.push(bands.len() as u16);
         decomposition.bands = bands;
         decomposition.nodes = nodes;
+        decomposition.underivable = decomposition.underivable();
         Ok(decomposition)
     }
 
