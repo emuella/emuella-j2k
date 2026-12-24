@@ -739,4 +739,6 @@ fixtures of the Python binding are its inputs.
 No test here runs a browser. The example was tried by hand in headless
 Chromium 151: it encoded a picture with opacity to JP2 and JPH, with and
 without loss, showed the files, reported a damaged one, and went on after a
-cancelled call. No other browser was tried.
+cancelled call. No other browser was tried. Encoding with
+`part2` was not tried in one, nor was reading or writing JPX and Motion JPEG 2000
+files.

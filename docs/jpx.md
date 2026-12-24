@@ -703,6 +703,8 @@ resolutions, two layers, two registered codestreams of the same and of half the
 size, compositions with offsets and turned layers, an extension, and a codestream
 in a `j2cx` box. The two that nothing read have a codestream in pieces, in order
 and out of order: no installed program looks for an `ftbl` box.
+No JPX file that holds a codestream with extensions of Part 2 was given to another
+program.
 
 So other programs have checked the structure of the written files up to their
 codestreams, and the colour, palette and `cdef` boxes in `jp2h`. None of them
