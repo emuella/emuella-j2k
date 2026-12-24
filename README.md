@@ -2,7 +2,8 @@
 
 `emuella-j2k` is a pure-Rust JPEG 2000 and HTJ2K library for inspecting images,
 encoding selected image profiles, and decoding pixels through an
-application-facing Rust API. It includes a small command-line inspection tool.
+application-facing Rust API. It includes a command-line program that describes
+images, decodes them to PNM, PGX and PNG files, and encodes such files.
 Use it when you need to examine a codestream or container, work with native
 component samples, or encode and decode within the documented profiles.
 Structural inspection and pixel reconstruction have different admission rules:
@@ -25,21 +26,23 @@ when deciding whether a particular input and output request is covered.
 - Describe the structure of a
   [JPX file](https://github.com/emuella/emuella-j2k/blob/main/docs/jpx.md), and
   decode any one of its codestreams, render any one of its compositing layers or
-  play the pictures that they make together.
-  Layer extensions are not composed.
+  play the pictures that they make together. Write JPX files with several
+  codestreams, layers, colours, compositions and metadata.
 - Decode selected classic Part 1 and HTJ2K (HTONLY and HTMIX) profiles as
   rendered pixels or native components, according to the input and request.
-  For enumerated greyscale, sRGB and sYCC JP2 and JPH files, palettes,
+  For JP2 and JPH files of enumerated greyscale, sRGB and sYCC, and JPH files of
+  [H.273 colour code points](https://github.com/emuella/emuella-j2k/blob/main/docs/colour-code-points.md),
+  palettes,
   channel mappings and straight or premultiplied alpha produce rendered output
   at each channel's precision, up to 32 bits; subsampled components are
-  rendered only for sYCC.
+  rendered only for sYCC and code points with chroma.
 - Encode selected lossless and target-rate Part 1 or HTJ2K profiles. Available
   raw codestream and JP2/JPH outputs depend on the encoder profile. A general
   encoder writes raw codestreams of any image area, tiling, sampling and
   component count, described by
   [their coding parameters](https://github.com/emuella/emuella-j2k/blob/main/docs/general-encode.md).
 - Put a complete codestream, or the general encoder's, in a JP2 or JPH file
-  with greyscale, sRGB, sYCC or ICC colour, and
+  with greyscale, sRGB, sYCC, ICC or H.273 code point colour, and
   [palettes, opacity, resolution and metadata](https://github.com/emuella/emuella-j2k/blob/main/docs/file-writing.md).
 - Read Motion JPEG 2000 files: decode frames and fields, find the one that an
   edit list shows at a time, and take
@@ -87,16 +90,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Run it as `cargo run -- path/to/image.jp2` in your application. The repository
-also contains the `emuella-j2k-cli` package. From a source checkout, run its
-inspection command against your own file:
+also contains the `emuella-j2k-cli` package, whose program
+[describes, decodes and encodes files](https://github.com/emuella/emuella-j2k/blob/main/docs/command-line.md).
+From a source checkout, run it against your own file:
 
 ```sh
 git clone https://github.com/emuella/emuella-j2k.git
 cd emuella-j2k
-cargo run --release -p emuella-j2k-cli -- inspect path/to/image.jp2
+cargo run --release -p emuella-j2k-cli -- info path/to/image.jp2
+cargo run --release -p emuella-j2k-cli -- decode path/to/image.jp2 image.png
+cargo run --release -p emuella-j2k-cli -- encode image.png image.jph
 ```
 
-Both examples accept a local input supplied by you; no private corpus or test
+These examples accept a local input supplied by you; no private corpus or test
 fixture is required. For pixel decoding and encoding, choose options from the
 [profile guide](https://github.com/emuella/emuella-j2k/blob/main/docs/supported-profiles.md)
 and the public Rust API before assuming an input is admitted.
@@ -116,8 +122,9 @@ and testing. In particular, see [native components](https://github.com/emuella/e
 [JP2 presentation](https://github.com/emuella/emuella-j2k/blob/main/docs/jp2-presentation.md),
 [lossless encoding](https://github.com/emuella/emuella-j2k/blob/main/docs/scalable-lossless.md),
 [lossy HTJ2K](https://github.com/emuella/emuella-j2k/blob/main/docs/ht-lossy-public-api.md)
-the [experimental C ABI](https://github.com/emuella/emuella-j2k/blob/main/docs/c-abi-safety-contract.md)
-and the [experimental Python binding](https://github.com/emuella/emuella-j2k/blob/main/docs/python-binding.md).
+the [experimental C ABI](https://github.com/emuella/emuella-j2k/blob/main/docs/c-abi-safety-contract.md),
+the [experimental Python binding](https://github.com/emuella/emuella-j2k/blob/main/docs/python-binding.md)
+and the [experimental WebAssembly package](https://github.com/emuella/emuella-j2k/blob/main/docs/wasm.md).
 Use [GitHub issues](https://github.com/emuella/emuella-j2k/issues) for a
 reproducible problem or support question, with the input profile and requested
 output mode where possible.

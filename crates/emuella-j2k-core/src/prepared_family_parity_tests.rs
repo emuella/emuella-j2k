@@ -1494,45 +1494,34 @@ fn rendered_sycc_windows_equal_windows_of_the_general_presentation() {
     assert_eq!(windows, 384);
 }
 
-/// R4's refusals beside its windows: the codestream domain, a reduced
-/// resolution and an irreversible sYCC 4:2:0 file. The general presentation
-/// renders the irreversible file's whole image, so R4's refusal of its
-/// windows becomes success when a window of the general presentation serves
-/// it (decision 10, additive success). The general presentation has no
-/// codestream-domain or reduced form to compare with.
+/// R4 refused the codestream domain, a reduced resolution and an irreversible
+/// sYCC 4:2:0 file beside its windows. The first has no rendered form. Windows
+/// of the reduced image are those of the whole reduced image, and windows of
+/// the irreversible file those of its general presentation (decision 10,
+/// additive success).
 #[test]
-fn rendered_sycc_refusals_beside_the_windows() {
+fn requests_beside_the_rendered_sycc_windows() {
     let (input, _) = jp2::rendered_partial_fixture();
-    let window = Some(Region {
-        x: 3,
-        y: 2,
-        width: 9,
-        height: 7,
-    });
-    let refused = |input: &[u8], request: &PartialDecodeOptions| {
-        let owned = decode_rendered_partial(input, request).unwrap_err();
-        let info = decode_rendered_partial_info(input, request).unwrap_err();
-        assert_eq!(detail(&owned), detail(&info));
-        detail(&owned)
-    };
+    let window = region(3, 2, 9, 7);
     let base = PartialDecodeOptions::default().with_region(window);
+    let codestream = base
+        .clone()
+        .with_component_domain(ComponentDomain::Codestream);
+    for refused in [
+        decode_rendered_partial(&input, &codestream).unwrap_err(),
+        decode_rendered_partial_info(&input, &codestream).unwrap_err(),
+    ] {
+        assert_eq!(
+            detail(&refused),
+            "rendered output has no codestream-domain form"
+        );
+    }
+    let reduced = PartialDecodeOptions::default()
+        .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 });
+    let half = decode_rendered_partial(&input, &reduced).unwrap();
     assert_eq!(
-        refused(
-            &input,
-            &base
-                .clone()
-                .with_component_domain(ComponentDomain::Codestream)
-        ),
-        "rendered output has no codestream-domain form"
-    );
-    assert_eq!(
-        refused(
-            &input,
-            &base
-                .clone()
-                .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 }),
-        ),
-        "rendered partial sYCC decode supports full resolution only"
+        decode_rendered_partial(&input, &reduced.with_region(window)).unwrap(),
+        crop(&half, region(2, 1, 4, 4).unwrap())
     );
     let mut spec = SyntheticSpec::new(33, 18);
     spec.sampling = vec![(1, 1), (2, 2), (2, 2)];
@@ -1546,16 +1535,14 @@ fn rendered_sycc_refusals_beside_the_windows() {
         .collect::<Vec<_>>();
     let mut irreversible = jp2::wrap_jp2(&encode(&spec, &components), 33, 18, 3, 7, None);
     jp2::set_first_colour(&mut irreversible, 1, Some(18));
+    let whole = decode_general_presentation(
+        &irreversible,
+        &DecodeOptions::default().with_mode(DecodeMode::Rendered),
+    )
+    .unwrap();
     assert_eq!(
-        refused(&irreversible, &base),
-        "rendered partial decode requires reversible 5/3 coding"
-    );
-    assert!(
-        decode_general_presentation(
-            &irreversible,
-            &DecodeOptions::default().with_mode(DecodeMode::Rendered)
-        )
-        .is_ok()
+        decode_rendered_partial(&irreversible, &base).unwrap(),
+        crop(&whole, window.unwrap())
     );
 }
 

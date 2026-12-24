@@ -11,7 +11,8 @@ Both refuse a codestream with extensions of [Part
 
 The other encoders that write JP2 or JPH, listed in the
 [profile guide](supported-profiles.md#i-want-to-encode-an-image), keep their
-own code and output bytes.
+own code and output bytes. So does the writer of
+[JPX files](jpx.md#writing-a-file), which admits the same ICC profiles.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
 revision `34e5d1639b9f121807e620c001893ca9d2c8f977`. Those that name Part 15
@@ -56,7 +57,16 @@ that it has already multiplied.
 | `Sycc` | `METH` 1, `EnumCS` 18 | 3 |
 | `RestrictedIccProfile` | `METH` 2 | 1 or 3 |
 | `AnyIccProfile` | `METH` 3, in a JPH file only | As many as the profile's data colour space has channels |
+| `CodePoints` | `METH` 5, in a JPH file only | 3 |
 | `Unspecified` | None, and `UnkC` 1, in a JPH file only | 0 |
+
+`CodePoints` has the [code points](colour-code-points.md) of Rec. ITU-T H.273 |
+ISO/IEC 23091-2 (Part 15 D.4.3, PDF page 63). A value that ISO/IEC 23091-2:2025
+reserves is refused. One that it calls unspecified is written, as is one that
+this project does not render. The components are red, green and blue where
+MatrixCoefficients is 0, which alone may have a component transform, and
+otherwise luma and two differences. Their bit depths are not compared with what the
+matrix needs.
 
 A JP2 file must have a colour specification (I.5.3, PDF page 168). A JPH file
 may go without if its image header says that the colour is unknown, and its
@@ -201,7 +211,8 @@ channels that the file defines.
 
 It [renders](jp2-presentation.md#general-presentation) fewer than it takes: not
 opacity that differs between colours or belongs to none, premultiplied opacity
-with sYCC or ICC colour, palette columns over 32 bits, two channels of one
+with sYCC, ICC or code point colour, some
+[code points](colour-code-points.md#code-points), palette columns over 32 bits, two channels of one
 colour or an application's colour. It returns the components of those, and
 leaves channels of unspecified kind out of what it renders.
 
@@ -246,7 +257,15 @@ as the same `FileMetadata`, borrowed from the file. `FileMetadataBox::place`
 says whether a box is at the top level or in the JP2 Header box. It finds boxes
 after the codestream too, but not in the superboxes of ISO/IEC 15444-2.
 
+`read_source_file_metadata` reads the same boxes through a positioned source,
+and passes over the contents of every other box but those of the signature, File
+Type and JP2 Header boxes. Its result owns the contents, and gives the same
+`FileMetadataBox` values. It reads each box header before it judges any box, so
+a file with two faults may be refused for the other one.
+
 `FileMetadataLimits` bounds the number of boxes and the bytes of their contents.
+Over a positioned source it also counts the boxes that are passed over, and the
+bytes of the three that are read.
 The defaults are the writer's own bounds. Past either, the reading is
 `J2kError::LimitExceeded` before more is stored.
 

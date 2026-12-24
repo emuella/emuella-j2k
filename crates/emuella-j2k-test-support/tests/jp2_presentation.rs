@@ -850,14 +850,15 @@ fn first_colour_controls_and_rendered_request_neighbours_remain_closed() {
             true,
         );
     }
-    for options in [
-        PartialDecodeOptions::default(),
-        PartialDecodeOptions::default()
-            .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 }),
-    ] {
-        assert!(decode_rendered_partial(&good, &options).is_err());
-        assert!(decode_rendered_partial_info(&good, &options).is_err());
-    }
+    let whole = PartialDecodeOptions::default();
+    assert_eq!(
+        decode_rendered_partial(&good, &whole),
+        decode(&good, &DecodeOptions::default())
+    );
+    // There is no resolution below the only one.
+    let reduced = whole.with_resolution(ResolutionLevel::Reduced { discard_levels: 1 });
+    assert!(decode_rendered_partial(&good, &reduced).is_err());
+    assert!(decode_rendered_partial_info(&good, &reduced).is_err());
 }
 
 #[test]

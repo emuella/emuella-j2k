@@ -17,11 +17,19 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 LOCK_PATH = ROOT / "Cargo.lock"
 NOTICE_PREFIXES = ("COPYING", "COPYRIGHT", "LICENSE", "NOTICE", "UNLICENSE")
+# Licences offered beside MIT and Apache-2.0, which this project takes instead,
+# by the file that holds each text.
+ALTERNATIVES_NOT_TAKEN = {"LICENSE-0BSD": "0BSD"}
+TAKEN_FILES = {"LICENSE-APACHE", "LICENSE-MIT"}
 ROLE_PRIORITY = {"dev-only": 0, "build-only": 1, "runtime": 2}
 TARGETS = {
     "python": (
         "emuella-j2k-python",
         ROOT / "crates/emuella-j2k-python",
+    ),
+    "wasm": (
+        "emuella-j2k-wasm",
+        ROOT / "crates/emuella-j2k-wasm",
     ),
     "cli": (
         "emuella-j2k-cli",
@@ -137,6 +145,26 @@ def notice_files(package: dict[str, object]) -> list[Path]:
     return sorted(result, key=lambda path: path.relative_to(package_root).as_posix())
 
 
+def split_notices(
+    notices: list[PurePosixPath], spdx: str
+) -> tuple[list[PurePosixPath], list[PurePosixPath]]:
+    """Separate the texts to bundle from those of alternatives not taken.
+
+    A text is left out only when the expression offers its licence, MIT and
+    Apache-2.0 as plain alternatives, and both of those texts are bundled.
+    """
+    offered = set(spdx.split(" OR "))
+    names = {path.name for path in notices if len(path.parts) == 1}
+    if not {"MIT", "Apache-2.0"} <= offered or not TAKEN_FILES <= names:
+        return notices, []
+    left_out = [
+        path
+        for path in notices
+        if len(path.parts) == 1 and ALTERNATIVES_NOT_TAKEN.get(path.name) in offered
+    ]
+    return [path for path in notices if path not in left_out], left_out
+
+
 def markdown(value: str) -> str:
     return value.replace("|", "\\|").replace("\n", " ")
 
@@ -193,6 +221,7 @@ def expected_outputs(
         checksum = locks[lock_key].get("checksum", "not supplied by source")
         spdx = normalized_spdx(package.get("license"), package["name"])
         bundled: list[str] = []
+        left_out: list[PurePosixPath] = []
         if role == "runtime":
             package_root = Path(package["manifest_path"]).parent
             notices = notice_files(package)
@@ -204,18 +233,24 @@ def expected_outputs(
             destination_root = PurePosixPath(
                 "THIRD_PARTY_LICENSES"
             ) / package_directory(package)
-            for source_path in notices:
-                relative = PurePosixPath(
-                    source_path.relative_to(package_root).as_posix()
-                )
+            relatives = [
+                PurePosixPath(path.relative_to(package_root).as_posix())
+                for path in notices
+            ]
+            relatives, left_out = split_notices(relatives, spdx)
+            for relative in relatives:
                 destination = destination_root / relative
-                outputs[destination] = source_path.read_bytes()
+                outputs[destination] = (package_root / relative).read_bytes()
                 bundled.append(destination.as_posix())
         notice_description = (
             "<br>".join(f"`{path}`" for path in bundled)
             if bundled
             else "Not bundled; package is not linked into the runtime binary"
         )
+        for path in left_out:
+            notice_description += (
+                f"<br>Alternative not taken, text not bundled: `{path.name}`"
+            )
         rows.append(
             "| "
             + " | ".join(

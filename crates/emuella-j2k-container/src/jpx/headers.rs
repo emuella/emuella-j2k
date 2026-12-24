@@ -19,7 +19,7 @@ pub(super) const JPEG_2000: u8 = 7;
 /// The `BPC` of components that differ (M.11.5.1, page 189).
 const DIFFERING: u8 = 255;
 impl JpxSampleFormat {
-    fn new(format: ComponentSampleFormat) -> Self {
+    fn of(format: ComponentSampleFormat) -> Self {
         Self {
             bits_per_sample: format.bits_per_sample,
             signed: format.signed,
@@ -54,7 +54,7 @@ pub(super) fn codestream_box<'a>(
                 formats
                     .components
                     .into_iter()
-                    .map(JpxSampleFormat::new)
+                    .map(JpxSampleFormat::of)
                     .collect(),
             )?;
         }
@@ -118,7 +118,7 @@ fn image_header(item: &Item<'_>) -> Result<JpxImageHeader> {
         width: fields.width,
         height: fields.height,
         components: fields.components,
-        sample_format: fields.sample_format().map(JpxSampleFormat::new),
+        sample_format: fields.sample_format().map(JpxSampleFormat::of),
         compression_type: fields.compression_type,
         unknown_color_space: fields.unknown_color_space,
         intellectual_property: fields.intellectual_property,
@@ -130,7 +130,7 @@ fn palette<'a>(item: &Item<'a>) -> Result<JpxPalette<'a>> {
     let columns: Vec<_> = validate_palette(&item.data, &item.record)?
         .columns
         .into_iter()
-        .map(JpxSampleFormat::new)
+        .map(JpxSampleFormat::of)
         .collect();
     Ok(JpxPalette {
         entries: item.u16(0)?,

@@ -300,6 +300,18 @@ def main() -> int:
         errors.append("Python distribution is not named emuella-j2k")
     if python.get("build-system", {}).get("requires") != ["maturin>=1.14.1,<2"]:
         errors.append("Python distribution does not pin the reviewed Maturin range")
+    if python.get("project", {}).get("dependencies") != ["numpy>=2.1.0"]:
+        errors.append("Python distribution does not require exactly the reviewed numpy")
+    binding_requirements = (
+        ROOT / "crates/emuella-j2k-python/tests/requirements.txt"
+    ).read_text(encoding="utf-8")
+    if not re.fullmatch(
+        r"(?:#.*\n)*numpy==2\.1\.0 \\\n    --hash=sha256:[0-9a-f]{64}\n",
+        binding_requirements,
+    ):
+        errors.append(
+            "binding test requirements are not the oldest admitted numpy with its hash"
+        )
     if python.get("project", {}).get("license") != "Apache-2.0 AND BSD-2-Clause":
         errors.append("Python distribution does not declare its combined SPDX licence")
     expected_python_license_files = [
@@ -362,6 +374,12 @@ def main() -> int:
         errors.append("canonical gate does not test the facade public API snapshot check")
     if "uses: EmbarkStudios/cargo-deny-action@v2" not in ci_workflow:
         errors.append("hosted CI does not enforce cargo-deny policy")
+    if (
+        "--require-hashes -r ci-verification/source/crates/emuella-j2k-python/tests/requirements.txt"
+        not in ci_workflow
+        or "PYTHON: ${{ runner.temp }}/binding-python/bin/python" not in ci_workflow
+    ):
+        errors.append("hosted CI does not test the Python binding with pinned numpy")
     if "python3 scripts/generate-binary-dependency-notices.py --check" not in ci_contract:
         errors.append("hosted CI does not verify binary dependency notices")
     if (

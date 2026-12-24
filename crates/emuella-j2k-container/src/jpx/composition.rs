@@ -9,11 +9,12 @@ use alloc::vec::Vec;
 
 /// Bits of the Ityp field, each for the parameters that every instruction of
 /// the box then has (Table M.38, page 210).
-const OFFSET: u16 = 1;
-const SIZE: u16 = 1 << 1;
-const TIMING: u16 = 1 << 3;
-const CROP: u16 = 1 << 5;
-const ROTATION: u16 = 1 << 6;
+pub(super) const OFFSET: u16 = 1;
+pub(super) const SIZE: u16 = 1 << 1;
+pub(super) const TIMING: u16 = 1 << 3;
+pub(super) const CROP: u16 = 1 << 5;
+pub(super) const ROTATION: u16 = 1 << 6;
+const KNOWN: u16 = OFFSET | SIZE | TIMING | CROP | ROTATION;
 /// Each group of parameters with its length in bytes, in the order of an
 /// instruction (Figure M.27, page 210).
 const PARAMETERS: [(u16, usize); 5] = [
@@ -25,7 +26,12 @@ const PARAMETERS: [(u16, usize); 5] = [
 ];
 
 /// The greatest LIFE and NEXT-USE. For LIFE it is a pause.
-const MAXIMUM: u32 = u32::MAX >> 1;
+pub(super) const MAXIMUM: u32 = u32::MAX >> 1;
+
+/// The instructions have parameters of a length that nothing says.
+const RESERVED_PARAMETERS: &str = "an inst box has instruction parameters that are reserved";
+const RESERVED_ROTATION: &str = "an instruction of an inst box has a reserved rotation, or a flip \
+                                 of an orientation that it does not specify";
 
 /// The Composition box (M.11.10, pages 208 to 212).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,9 +60,11 @@ pub struct JpxInstructionSet<'a> {
     /// instructions have no life.
     pub tick: u32,
     /// The Ityp field.
-    kind: u16,
-    /// Whole instructions.
-    data: Cow<'a, [u8]>,
+    pub(super) kind: u16,
+    /// Whole instructions, unless `reserved` says otherwise.
+    pub(super) data: Cow<'a, [u8]>,
+    /// What is reserved in the set.
+    pub(super) reserved: Option<&'static str>,
 }
 
 /// What an instruction does with one compositing layer, with the defaults of
@@ -109,9 +117,22 @@ pub struct JpxRotation {
 }
 
 impl JpxInstructionSet<'_> {
+    /// What the set has that the standard reserves, so that its instructions
+    /// cannot be executed. With parameters that are reserved, nothing says where
+    /// one instruction ends, and the set has none for the methods below. With a
+    /// rotation that is reserved, [`Self::instruction`] gives `None` for the
+    /// instruction that has it.
+    #[must_use]
+    pub const fn reserved(&self) -> Option<&'static str> {
+        self.reserved
+    }
+
     /// The number of instructions, without repetitions.
     #[must_use]
     pub fn len(&self) -> usize {
+        if self.kind & !KNOWN != 0 {
+            return 0;
+        }
         // A set of no kind has no data.
         self.data.len() / length(self.kind).max(1)
     }
@@ -119,12 +140,18 @@ impl JpxInstructionSet<'_> {
     /// Whether the set has no instructions.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.data.is_empty()
+        self.len() == 0
     }
 
     /// Instruction `index` of the set.
     #[must_use]
     pub fn instruction(&self, index: usize) -> Option<JpxInstruction> {
+        let (instruction, rotated) = self.fields(index)?;
+        rotated.then_some(instruction)
+    }
+
+    /// Instruction `index`, and whether its rotation is one that is defined.
+    fn fields(&self, index: usize) -> Option<(JpxInstruction, bool)> {
         if index >= self.len() {
             return None;
         }
@@ -146,11 +173,11 @@ impl JpxInstructionSet<'_> {
         let corner = pair(CROP);
         let area = pair(CROP);
         let rotation = match has(ROTATION) {
-            true => rotation(fields.next()?)?,
-            false => JpxRotation::default(),
+            true => rotation(fields.next()?),
+            false => Some(JpxRotation::default()),
         };
         let life = timing & MAXIMUM;
-        Some(JpxInstruction {
+        let instruction = JpxInstruction {
             offset,
             size,
             persist: timing & !MAXIMUM != 0,
@@ -162,13 +189,15 @@ impl JpxInstructionSet<'_> {
                 width,
                 height,
             }),
-            rotation,
-        })
+            rotation: rotation.unwrap_or_default(),
+        };
+        Some((instruction, rotation.is_some()))
     }
 
-    /// The instructions of the set, without repetitions.
+    /// The instructions of the set, without repetitions, up to any that
+    /// [`Self::reserved`] is about.
     pub fn instructions(&self) -> impl Iterator<Item = JpxInstruction> + '_ {
-        (0..self.len()).filter_map(|index| self.instruction(index))
+        (0..self.len()).map_while(|index| self.instruction(index))
     }
 }
 
@@ -203,10 +232,17 @@ pub(super) fn composition<'a>(
 ) -> Result<JpxComposition<'a>> {
     let mut composition = None;
     for child in reader.children(item)? {
-        if child.kind() == CROSS_REFERENCE {
-            reader.depart(JpxRule::CrossReferencePlace, child.record.header_offset);
+        let reference = (child.kind() == CROSS_REFERENCE).then_some(child.record.header_offset);
+        if let Some(offset) = reference {
+            reader.depart(JpxRule::CrossReferencePlace, offset);
         }
-        reader.resolved(&child, |_, child| {
+        reader.resolved(&child, |reader, child| {
+            // The text has a reader take a box from elsewhere for a header, and
+            // not for a composition. What is skipped anyway is no doubt.
+            if let (COMPOSITION_OPTIONS | INSTRUCTION_SET, Some(offset)) = (child.kind(), reference)
+            {
+                reader.doubt(JpxRule::CrossReferencePlace, offset);
+            }
             match (child.kind(), &mut composition) {
                 (COMPOSITION_OPTIONS, composition @ None) => *composition = Some(options(child)?),
                 (COMPOSITION_OPTIONS, _) => {
@@ -251,37 +287,37 @@ fn options<'a>(item: &Item<'_>) -> Result<JpxComposition<'a>> {
     })
 }
 
-/// M.11.10.2 (pages 209 to 212).
-fn instruction_set<'a>(item: &Item<'a>) -> Result<JpxInstructionSet<'a>> {
+/// M.11.10.2 (pages 209 to 212). A set that uses what is reserved is read, and
+/// says so.
+pub(super) fn instruction_set<'a>(item: &Item<'a>) -> Result<JpxInstructionSet<'a>> {
     let (kind, repeats, tick) = (item.u16(0)?, item.u16(2)?, item.u32(4)?);
-    let known = PARAMETERS.iter().fold(0, |known, (group, _)| known | group);
-    if kind & !known != 0 {
-        // Nothing says how long the instructions then are.
-        return Err(item.unsupported("an inst box has instruction parameters that are reserved"));
+    let mut set = JpxInstructionSet {
+        repeats: (repeats != u16::MAX).then_some(repeats),
+        tick: if kind & TIMING == 0 { 0 } else { tick },
+        kind,
+        data: item.payload(8)?,
+        reserved: None,
+    };
+    if kind & !KNOWN != 0 {
+        set.reserved = Some(RESERVED_PARAMETERS);
+        return Ok(set);
     }
-    let data = item.payload(8)?;
     let whole = match length(kind) {
-        0 => data.is_empty(),
-        length => data.len().is_multiple_of(length),
+        0 => set.data.is_empty(),
+        length => set.data.len().is_multiple_of(length),
     };
     if !whole {
         return Err(item.error("the length of an inst box does not fit its instructions"));
     }
-    let set = JpxInstructionSet {
-        repeats: (repeats != u16::MAX).then_some(repeats),
-        tick: if kind & TIMING == 0 { 0 } else { tick },
-        kind,
-        data,
-    };
     for index in 0..set.len() {
-        let Some(instruction) = set.instruction(index) else {
-            return Err(item.unsupported(
-                "an instruction of an inst box has a reserved rotation, or a flip of an \
-                 orientation that it does not specify",
-            ));
+        let Some((instruction, rotated)) = set.fields(index) else {
+            break;
         };
         if instruction.next_use > MAXIMUM {
             return Err(item.error("an instruction of an inst box has a NEXT-USE beyond its range"));
+        }
+        if !rotated {
+            set.reserved = Some(RESERVED_ROTATION);
         }
     }
     Ok(set)

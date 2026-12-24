@@ -1,9 +1,9 @@
 #![no_main]
 
 use emuella_j2k_core::{
-    DecodeMode, DecodeOptions, FileChannelAssociation, FileChannelDefinition, FileChannelKind,
-    FileChannelSource, FileColor, FileFormat, FileImageHeader, FileMetadata, FileMetadataLimits,
-    FileMetadataPlace, FilePalette, FileWriteOptions, GeneralEncodeBlockCoder,
+    ColorCodePoints, DecodeMode, DecodeOptions, FileChannelAssociation, FileChannelDefinition,
+    FileChannelKind, FileChannelSource, FileColor, FileFormat, FileImageHeader, FileMetadata,
+    FileMetadataLimits, FileMetadataPlace, FilePalette, FileWriteOptions, GeneralEncodeBlockCoder,
     GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage,
     GeneralEncodeMarkers, GeneralEncodeOptions, GridResolution, ImageData, InspectOptions,
     J2kError, ResolutionInfo, SampleFormat, decode, encode_general, encode_general_file_into,
@@ -196,6 +196,13 @@ fn expected(size: (u32, u32), formats: &[SampleFormat], options: &FileWriteOptio
         FileColor::Sycc => [&[1, 0, 0][..], &18_u32.to_be_bytes()].concat(),
         FileColor::RestrictedIccProfile(profile) => [&[2, 0, 0], profile].concat(),
         FileColor::AnyIccProfile(profile) => [&[3, 0, 0], profile].concat(),
+        FileColor::CodePoints(points) => {
+            let values = [points.primaries, points.transfer, points.matrix];
+            let mut colr = vec![5, 0, 0];
+            colr.extend(values.iter().flat_map(|value| value.to_be_bytes()));
+            colr.push(if points.full_range { 128 } else { 0 });
+            colr
+        }
         _ => Vec::new(),
     };
     if !colr.is_empty() {
@@ -295,6 +302,14 @@ fn expected(size: (u32, u32), formats: &[SampleFormat], options: &FileWriteOptio
     file
 }
 
+/// Whether ISO/IEC 23091-2:2025 keeps one of the values for later use (8.1
+/// to 8.3).
+fn reserved(points: ColorCodePoints) -> bool {
+    !matches!(points.primaries, 1 | 2 | 4..=12 | 22)
+        || !matches!(points.transfer, 1 | 2 | 4..=18)
+        || !matches!(points.matrix, 0..=2 | 4..=17)
+}
+
 // JP2 and JPH files round a small image, with every box that the writer
 // writes. The input chooses the image and the options, which are sound more
 // often than not. The writer may refuse options, but only as a contradiction,
@@ -304,7 +319,7 @@ fn expected(size: (u32, u32), formats: &[SampleFormat], options: &FileWriteOptio
 fuzz_target!(|data: &[u8]| {
     let mut choices = Choices(data);
     let format = [FileFormat::Jp2, FileFormat::Jph][usize::from(choices.below(2))];
-    let kind = choices.below(8);
+    let kind = choices.below(9);
     let colours = match kind {
         0 | 3 | 5 => 1,
         7 => 0,
@@ -318,6 +333,12 @@ fuzz_target!(|data: &[u8]| {
         2 => FileColor::Sycc,
         3 | 4 => FileColor::RestrictedIccProfile(&icc),
         5 | 6 => FileColor::AnyIccProfile(&icc),
+        8 => FileColor::CodePoints(ColorCodePoints::new(
+            choices.below(24).into(),
+            choices.below(20).into(),
+            choices.below(20).into(),
+            choices.one_in(2),
+        )),
         _ => FileColor::Unspecified,
     };
     let palette = choices.one_in(3);
@@ -479,6 +500,7 @@ fuzz_target!(|data: &[u8]| {
                 && wrong == 0
                 && high_throughput == (format == FileFormat::Jph)
                 && (format == FileFormat::Jph || !matches!(kind, 5..))
+                && !matches!(color, FileColor::CodePoints(points) if reserved(points))
                 && formats.iter().all(|format| !format.signed);
             let sound = match parameter {
                 "metadata" => url.bytes().all(|byte| (1..0x80).contains(&byte)),

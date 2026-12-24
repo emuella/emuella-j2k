@@ -653,6 +653,66 @@ fn steps_outside_their_fields_are_refused() {
 }
 
 #[test]
+fn a_derived_step_is_the_nearest_to_its_size() {
+    use GeneralEncodeStepError::SizeOutOfRange;
+    let derived = |size, bits, levels| {
+        GeneralEncodeStep::derived_for_size(size, bits, levels)
+            .map(|step| (step.exponent(), step.mantissa()))
+    };
+    // A step of 1 is that of exponent 8 at 8 bits (equation E-3), and every
+    // level after the first adds one to the exponent of LL, from which the
+    // finer sub-bands count down.
+    for (levels, exponent) in [(0, 8), (1, 8), (2, 9), (5, 12), (24, 31)] {
+        assert_eq!(derived(1.0, 8, levels), Ok((exponent, 0)), "{levels}");
+    }
+    assert_eq!(derived(1.0, 8, 25), Err(SizeOutOfRange));
+    // 4/3 of 2^-2, and 0.333... of 2^11 is 682.67.
+    assert_eq!(derived(1.0 / 3.0, 8, 1), Ok((10, 683)));
+    // Half way between two mantissas goes up, and past the last to the next
+    // power of two.
+    assert_eq!(derived(1.0 + 0.5 / 2048.0, 8, 1), Ok((8, 1)));
+    assert_eq!(derived(1.0 + 0.49 / 2048.0, 8, 1), Ok((8, 0)));
+    assert_eq!(derived(1.0 + 2047.4 / 2048.0, 8, 1), Ok((8, 2047)));
+    assert_eq!(derived(1.0 + 2047.5 / 2048.0, 8, 1), Ok((7, 0)));
+    // The ends of the exponents.
+    assert_eq!(derived(511.0, 8, 1), Ok((0, 2040)));
+    assert_eq!(derived(512.0, 8, 1), Err(SizeOutOfRange));
+    assert_eq!(derived(2.0_f64.powi(-23), 8, 1), Ok((31, 0)));
+    assert_eq!(derived(2.0_f64.powi(-24), 8, 1), Err(SizeOutOfRange));
+    for size in [
+        0.0,
+        -0.0,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+        f64::MIN_POSITIVE / 2.0,
+    ] {
+        assert_eq!(derived(size, 8, 5), Err(SizeOutOfRange), "{size}");
+    }
+    assert_eq!(derived(1.0, u8::MAX, u8::MAX), Err(SizeOutOfRange));
+    assert!(SizeOutOfRange.to_string().contains("no exponent"));
+}
+
+/// The steps that a codec derives for the sub-bands have the size asked for,
+/// halved at each coarser level.
+#[test]
+fn a_derived_step_has_its_size_at_every_level() {
+    for (size, bits, levels) in [(0.75, 8_u8, 4_u8), (3.0, 12, 1), (1.0 / 64.0, 16, 7)] {
+        let step = GeneralEncodeStep::derived_for_size(size, bits, levels).unwrap();
+        for level in 1..=levels {
+            // Equation E-5: the exponent falls by one a level towards the
+            // finest, which is level 1.
+            let own = GeneralEncodeStep::new(step.exponent() - levels + level, step.mantissa());
+            let expected = size / f64::from(1_u32 << (level - 1));
+            assert_eq!(own.unwrap().size(bits, 0).unwrap(), expected, "{level}");
+        }
+    }
+}
+
+#[test]
 fn quantisation_outside_part_1_is_refused() {
     use GeneralEncodeQuantization::{Reversible, ScalarDerived, ScalarExpounded};
 

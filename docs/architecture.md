@@ -48,7 +48,9 @@ last](motion-jpeg-2000.md#where-the-movie-box-goes). The JP2 file writer makes
 and checks the JP2 Header box.
 
 The container crate's `jpx` module reads the structure of [JPX files](jpx.md):
-their codestreams, headers, defaults, reader requirements and metadata. The core
+their codestreams, headers, defaults, reader requirements and metadata. Its
+`extensions` module reads the boxes whose headers repeat, and works out which
+repetition a codestream or a layer is of when it is asked for. The core
 crate maps its errors, and the facade offers it as `read_jpx` and
 `read_jpx_codestream`. The entry points for raw codestreams decode what these
 give. One function in the module refuses the codestreams of files that break a
@@ -59,7 +61,12 @@ what each channel is for and what number each sample stands for, and `colour`
 converts the numbers with the functions that render JP2 files. The
 `jpx::composition` module executes the instructions of a Composition box, as
 `compose_jpx`: it has each layer rendered as it is needed, draws it on the
-picture, and tells the renderer how much work the picture may still take.
+picture, and tells the renderer how much work the picture may still take. For
+`compose_jpx_thread` it goes on, stage by stage, with the instructions of layer
+extensions. `write_jpx` is the other way round: the container crate's
+`jpx::write` module writes the boxes of a description, and the core crate's
+completes the headers from the codestreams, checks each layer, finds the reader
+requirements, and has the file read again before it returns it.
 
 The experimental [`emuella-j2k-capi`](c-abi-safety-contract.md) adapter sits
 above the safe public facade in a separate crate. It contains the
@@ -69,7 +76,9 @@ through a separate general decoder handle over the facade's `SourceDecoder`,
 whole-image and partial decode of the Part 1 and HTJ2K codestreams that the
 general Part 1 path admits. A container decoder handle reads a JP2 or JPH file
 into memory within a size ceiling and calls the facade's in-memory inspection,
-component-mode and rendered decode operations on it. For
+component-mode and rendered decode operations on it, or keeps the source and
+reads the file on demand through the facade's `SourceFileDecoder`. Another handle
+holds a file's metadata boxes, and one more asks a decode or an encode to stop. For
 [encoding](c-abi-safety-contract.md#encoding) it borrows the caller's planes and
 descriptions for the length of a call, gives them to the general encoder or the
 file writer, and keeps the bytes for the caller to copy or have written. The
@@ -86,16 +95,23 @@ that Part 1 does not admit, when a caller asks for
 `restricted_icc` module still renders the profiles that JP2 allows, with the
 same power and sRGB encoding functions.
 
+The dependency-free [`emuella-jpip`](../crates/emuella-jpip/README.md) crate owns
+the protocol of [JPIP](jpip.md): messages, requests, sessions and cache models.
+It has no transport and does not read codestreams. No other crate uses it yet.
+
 Classic block coding in `emuella-j2k-tier1` uses a project-authored Annex C MQ
 coder and Annex D coefficient-context model. Its standards basis, design
 boundary, and qualification record are documented in
 [`tier1-implementation.md`](tier1-implementation.md).
 
-The CLI and Python crates are adapters; they must not become alternate codec
+The CLI, Python and WebAssembly crates are adapters; they must not become alternate codec
 implementations. The [Python binding](python-binding.md) calls the facade's
-in-memory inspection, component-mode and rendered decode, general encode and
-file writing operations and owns only request translation, array conversion and
-typed exceptions. The
+inspection, component-mode and rendered decode, positioned-source decode,
+metadata reading, general encode and file writing operations and owns only
+request translation, reads from Python file objects, array conversion and typed
+exceptions. The [WebAssembly package](wasm.md) calls its inspection and decode
+operations and owns option objects, typed arrays, canvas pixels, typed errors
+and the refusal of further calls after a trap. The
 test-support crate creates deterministic inputs through project-owned
 algorithms. External reference codecs and corpora are never runtime
 dependencies.
@@ -591,11 +607,11 @@ a codestream reconstruction input and does not acquire JP2 presentation
 semantics. JPH and HTJ2K admission are unchanged.
 
 Public native component output remains unchanged. Unequal-grid rendered decode
-is limited to sYCC, whose subsampled channels the general presentation and the
-bounded sYCC rendered partial below hold on the image grid. Existing
-resolution reductions continue to describe native component
-reconstruction; no rendered-reduction interpretation is selected by
-common-grid or JP2 default-image planning.
+is limited to sYCC and [colour code points](colour-code-points.md) with chroma,
+whose subsampled channels the general presentation holds on the image grid, for a whole image and for a part. Resolution reductions of
+`decode_partial` continue to describe native component reconstruction, and
+[rendered partial decoding](#rendered-partial-decoding) presents a reduced image;
+common-grid and JP2 default-image planning select neither.
 
 The neutral SIZ arithmetic follows the image, component, registration and
 reduced-grid navigation in ISO/IEC 15444-1:2024, Annex A, A.5.1 and A.9.1,
@@ -605,80 +621,37 @@ I.5.3.1.1. The reviewed retrieval revision was
 tests are project-authored and do not reproduce standards prose, equations or
 tables.
 
-## Bounded sYCC rendered partial projection
+## Rendered partial decoding
 
-The additive `decode_rendered_partial`, `decode_rendered_partial_info` and
-`decode_rendered_partial_into` APIs reuse `PartialDecodeOptions` without
-changing the native partial API. They render a region of one direct, unsigned
-8-bit JP2 sYCC profile. The first component is Y on a 1 × 1 SIZ grid and the
-second and third components are Cb and Cr on matching 2 × 2 grids. The input
-must contain exactly one contiguous codestream, ending with its EOC marker,
-and one enumerated sYCC colour specification, and no multiple-component
-transform. Beside the codestream, the file holds only its signature, file type
-and JP2 header boxes, and the header holds only the image header,
-bits-per-component and colour specification boxes. This excludes palettes,
-component mappings, channel definitions, alpha, ICC interpretation and
-additional colour specifications. The native codestream must satisfy the
-existing single-tile subsampled-component admission, including zero image
-and tile origins. CRG may be absent or may contain exactly one all-zero
-registration pair for each of the three components. Every nearby profile
-remains unsupported, including signed or higher-precision samples, different
-sampling, non-zero registration, multiple codestreams and indirect component
-mappings.
+`decode_rendered_partial`, `decode_rendered_partial_info` and
+`decode_rendered_partial_into` take the same `PartialDecodeOptions` as the
+native partial API and render a region, a tile, a reduction or the first quality
+layers. What they accept and return is described with
+[JP2 presentation](jp2-presentation.md#parts-of-an-image). They began as a
+bounded profile for one kind of sYCC file, which the design below replaced with
+the same output.
 
-With zero registration, chroma sample `(x / 2, y / 2)` is selected for output
-sample `(x, y)`, using integer division. This is a nearest-neighbour,
-zero-order hold over each 2 × 2 block; the last chroma sample is extended to an
-odd right or bottom edge. The selected Y, Cb and Cr values are converted using
-binary64 arithmetic and the sYCC coefficients `1.402`, `0.34413`, `0.71414`
-and `1.772`, with a chroma centre of 128. Each result is rounded to the nearest
-integer, with halfway cases away from zero, then clipped to `[0, 255]`. Output
-is three unsigned 8-bit sRGB channels, stored in the caller-selected planar or
-interleaved layout.
+The crate-private `general_presentation` module resolves a rendered request in
+one place: the colour, palette, channels and any ICC conversion, whether the
+whole image or a part is asked for. The whole-image and the partial plan then
+differ in the area that they decode and in the bounds that they check, so a part
+renders the files that the whole image renders and refuses the rest with the
+same errors. Both end in one renderer, which takes, for each component, the
+decoded samples that the output's columns and rows show.
 
-A request is a non-empty, full-resolution, image-relative rectangle wholly
-inside the image. It must select all channels, no tile and no quality-layer
-limit, and the codestream must use reversible 5/3 coding and the existing
-direct selective codestream profile; irreversible 9/7 requests fail closed.
-The APIs never select compatibility or full-image-decode-and-crop fallback.
+A reduction by `d` levels divides the reference grid by `2^d` and leaves every
+component's separations as they are (ISO/IEC 15444-1:2024 B.5). The renderer
+works on that reduced grid, so sample and hold needs no rule of its own there. A
+component sample shown at the edge of a part can lie outside it. The plan widens
+the decoded area to such samples, and the renderer leaves the surplus out. The
+decode is that of the [general Part 1 path](general-part1-decode.md), which reads
+only the tiles and code-blocks that the area needs. Nothing decodes a whole
+image to crop it, and caller-owned storage is written only after the part has
+been decoded and rendered.
 
-For a requested half-open rectangle, the general Part 1 path decodes the
-reference-grid area from the preceding even x and y coordinates to the
-requested right and bottom edges into owned native staging. This retains the
-co-sited chroma needed by odd starts. The general presentation's sample and
-hold and sYCC conversion then render the window from the absolute output
-coordinates and crop surplus luma, so that the window equals the same window
-of the general presentation of the whole image. Caller-owned publication
-occurs only after reconstruction and projection both succeed. Rendered descriptors have no
-source-component identity; their origin is the absolute requested x and y,
-their separation is one, and their dimensions are the requested dimensions.
-
-A whole-image rendered decode of such a file, reversible or irreversible, is
-served by the [general presentation](jp2-presentation.md#subsampled-sycc),
-which holds and converts the samples as this projection does. The general
-presentation also renders 9- to 16-bit greyscale at its own precision. The
-bounded whole-image sYCC 4:2:0 and direct high-precision greyscale routes that
-once served these files are retired ([retired bounded routes](decoding-profiles.md#retired-bounded-routes)).
-
-| Boundary | Supported now | Deferred |
-| --- | --- | --- |
-| Container and colour | One JP2, one Part 1 codestream, one enumerated sYCC specification, direct Y/Cb/Cr | raw rendered output, JPH/HT, indirect mapping, ICC and alpha |
-| Samples and grids | unsigned u8, Y 1×1, Cb/Cr 2×2, zero image/tile origins, absent or all-zero CRG | high-depth or direct greyscale partial, other sampling, non-zero origins or CRG |
-| Coding and selection | one tile, reversible 5/3, full resolution, all channels, no quality limit | multiple tiles, reductions, quality-layer limits and partial 9/7 |
-| Output | planar or RGB-interleaved u8, checked owned staging before caller publication | compatibility fallback and raw component presentation |
-
-Native component decode, including the existing native partial APIs, continues
-to return native component grids without colour conversion or resampling. Raw
-J2K rendered decode continues to fail closed. The project authority is
-ISO/IEC 15444-1:2024, clauses A.5.1, A.9.1, B.1–B.3, I.5.3.1.1,
-I.5.3.3 Table I.10 and J.14, reviewed at retrieval revision
-`34e5d1639b9f121807e620c001893ca9d2c8f977` in bundle
-`1a7a03799078b476bf38e91786b979059b4c533d`. The rendered comparison authority
-is ISO/IEC 15444-4:2024, Annex G, reviewed at retrieval revision
-`725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7` in bundle
-`7b3d8d60cd4d4f6c056cd108d928b7f99f492aa9`. This description, the
-nearest-neighbour hold policy and the synthetic fixtures are project-authored;
-no ISO expression is reproduced.
+The JP2 clauses and the retrieval revision are those of
+[JP2 presentation](jp2-presentation.md). The hold policy and the tests are
+project-authored; no ISO expression is reproduced.
 
 ## Baseline JP2 header admission
 

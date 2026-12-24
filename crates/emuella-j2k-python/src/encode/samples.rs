@@ -7,7 +7,7 @@
 
 use emuella_j2k_codestream::general_encode::MAX_COMPONENTS;
 use emuella_j2k_core::J2kError as CodecError;
-use emuella_j2k_core::{GeneralEncodeCoding, GeneralEncodeComponent};
+use emuella_j2k_core::{GeneralEncodeCoding, GeneralEncodeComponent, GeneralEncodeRegion};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyMemoryView, PyTuple};
 
@@ -15,7 +15,7 @@ use super::parameters::{Coding, Quantization, QuantizationArgument, choice};
 use crate::general::invalid;
 
 /// One component of an image: its samples and, where they differ from the
-/// encoder's, its sampling and coding.
+/// encoder's, its sampling and coding, and the region of it that matters most.
 #[pyclass(frozen, module = "emuella_j2k")]
 pub(super) struct Component {
     samples: Py<PyAny>,
@@ -24,15 +24,41 @@ pub(super) struct Component {
     quantization: Option<Quantization>,
     guard_bits: Option<u8>,
     coding: Option<GeneralEncodeCoding>,
+    region: Option<OwnRegion>,
+}
+
+/// A region of interest as a `Component` keeps it.
+enum OwnRegion {
+    Rectangle(GeneralEncodeRegion<'static>),
+    /// An array whose items have not been read.
+    Mask(Py<PyAny>),
+}
+
+impl OwnRegion {
+    fn new(region: Bound<'_, PyAny>) -> PyResult<Self> {
+        if !region.is_instance_of::<PyTuple>() {
+            return Ok(Self::Mask(region.unbind()));
+        }
+        let (x, y, width, height) = region.extract()?;
+        Ok(Self::Rectangle(GeneralEncodeRegion::Rectangle {
+            x,
+            y,
+            width,
+            height,
+        }))
+    }
 }
 
 #[pymethods]
 impl Component {
     /// `samples` is a two-dimensional integer array; `separation` is the
     /// horizontal and vertical distance between samples on the reference grid.
+    /// `region` is `(x, y, width, height)` in the array's own columns and rows,
+    /// or an array of booleans or 8-bit integers with its shape, whose items
+    /// that are not zero make the region.
     #[new]
     #[pyo3(signature = (samples, *, precision=None, separation=(1, 1), quantization=None,
-        guard_bits=None, coding=None))]
+        guard_bits=None, coding=None, region=None))]
     fn new(
         samples: Py<PyAny>,
         precision: Option<u8>,
@@ -40,6 +66,7 @@ impl Component {
         quantization: Option<QuantizationArgument>,
         guard_bits: Option<u8>,
         coding: Option<Coding>,
+        region: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         Ok(Self {
             samples,
@@ -48,7 +75,39 @@ impl Component {
             quantization: quantization.map(Quantization::new).transpose()?,
             guard_bits,
             coding: coding.map(|coding| coding.0),
+            region: region.map(OwnRegion::new).transpose()?,
         })
+    }
+}
+
+/// What an array is given for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    Samples,
+    Mask,
+}
+
+impl Use {
+    fn parameter(self) -> &'static str {
+        match self {
+            Self::Samples => "image",
+            Self::Mask => "region",
+        }
+    }
+
+    /// Whether it may have integers of this many bytes.
+    fn allows(self, bytes: usize) -> bool {
+        match self {
+            Self::Samples => matches!(bytes, 1 | 2 | 4 | 8),
+            Self::Mask => bytes == 1,
+        }
+    }
+
+    fn items(self) -> &'static str {
+        match self {
+            Self::Samples => "samples must be integers of 8, 16, 32 or 64 bits or booleans",
+            Self::Mask => "a mask must have booleans or 8-bit integers",
+        }
     }
 }
 
@@ -64,17 +123,18 @@ struct Item {
 
 impl Item {
     /// Read a format of the `struct` module, as the buffer protocol gives it.
-    fn new(format: &str, bytes: usize) -> PyResult<Self> {
+    fn new(array: Use, format: &str, bytes: usize) -> PyResult<Self> {
         let (order, code) = match format.split_at_checked(1) {
             Some((order @ ("@" | "=" | "<" | ">" | "!"), code)) => (order, code),
             _ => ("@", format),
         };
         let signed = matches!(code, "b" | "h" | "i" | "l" | "q" | "n");
         let unsigned = matches!(code, "?" | "B" | "H" | "I" | "L" | "Q" | "N");
-        if !(signed || unsigned) || !matches!(bytes, 1 | 2 | 4 | 8) {
+        if !(signed || unsigned) || !array.allows(bytes) {
             return Err(invalid(&format!(
-                "invalid parameter `image`: samples must be integers of 8, 16, 32 or 64 bits or \
-                 booleans, not items of format '{format}'"
+                "invalid parameter `{}`: {}, not items of format '{format}'",
+                array.parameter(),
+                array.items()
             )));
         }
         Ok(Self {
@@ -95,7 +155,7 @@ impl Item {
     }
 }
 
-/// An array whose samples have not been read.
+/// An array whose items have not been read.
 struct Array<'py> {
     view: Bound<'py, PyMemoryView>,
     shape: Vec<usize>,
@@ -103,9 +163,10 @@ struct Array<'py> {
 }
 
 impl<'py> Array<'py> {
-    fn new(samples: &Bound<'py, PyAny>) -> PyResult<Self> {
-        let view = PyMemoryView::from(samples)?;
+    fn new(array: Use, items: &Bound<'py, PyAny>) -> PyResult<Self> {
+        let view = PyMemoryView::from(items)?;
         let item = Item::new(
+            array,
             &view.getattr("format")?.extract::<String>()?,
             view.getattr("itemsize")?.extract()?,
         )?;
@@ -118,7 +179,8 @@ impl<'py> Array<'py> {
                 .is_none()
         {
             return Err(invalid(&format!(
-                "invalid parameter `image`: an array of shape {shape:?} has no samples or too many"
+                "invalid parameter `{}`: an array of shape {shape:?} has no samples or too many",
+                array.parameter()
             )));
         }
         Ok(Self { view, shape, item })
@@ -138,6 +200,13 @@ struct Place {
     stride: usize,
 }
 
+/// A region of interest, whose mask is one of the image's arrays.
+#[derive(Clone, Copy)]
+enum PlaneRegion {
+    Rectangle(GeneralEncodeRegion<'static>),
+    Mask(usize),
+}
+
 /// One component and its samples in one of the image's arrays.
 struct Plane<'py> {
     array: usize,
@@ -145,6 +214,7 @@ struct Plane<'py> {
     precision: u8,
     /// Its own parameters, if it was given as a `Component`.
     component: Option<Bound<'py, Component>>,
+    region: Option<PlaneRegion>,
 }
 
 impl Plane<'_> {
@@ -232,6 +302,7 @@ impl<'py> Picture<'py> {
     fn push(&mut self, component: &Bound<'py, PyAny>, precision: Option<u8>) -> PyResult<()> {
         let described = component.cast::<Component>().ok();
         let array = Array::new(
+            Use::Samples,
             described
                 .map(|component| component.get().samples.bind(component.py()))
                 .unwrap_or(component),
@@ -245,9 +316,28 @@ impl<'py> Picture<'py> {
         let precision = described
             .and_then(|component| component.get().precision)
             .or(precision);
+        let index = self.arrays.len();
+        let mut mask = None;
+        let region = match described.and_then(|component| component.get().region.as_ref()) {
+            None => None,
+            Some(OwnRegion::Rectangle(rectangle)) => Some(PlaneRegion::Rectangle(*rectangle)),
+            Some(OwnRegion::Mask(items)) => {
+                let items = Array::new(Use::Mask, items.bind(component.py()))?;
+                if items.shape != array.shape {
+                    return Err(invalid(&format!(
+                        "invalid parameter `region`: the mask has the shape {:?}, and its \
+                         component {:?}",
+                        items.shape, array.shape
+                    )));
+                }
+                mask = Some(items);
+                Some(PlaneRegion::Mask(index + 1))
+            }
+        };
         self.planes.push(Plane {
-            array: self.arrays.len(),
+            array: index,
             component: described.cloned(),
+            region,
             precision: sample_precision(array.item, precision)?,
             place: Place {
                 width,
@@ -258,6 +348,7 @@ impl<'py> Picture<'py> {
             },
         });
         self.arrays.push(array);
+        self.arrays.extend(mask);
         Ok(())
     }
 
@@ -268,7 +359,7 @@ impl<'py> Picture<'py> {
         channels_last: bool,
         precision: Option<u8>,
     ) -> PyResult<()> {
-        let array = Array::new(image)?;
+        let array = Array::new(Use::Samples, image)?;
         let (components, height, width) = match array.shape[..] {
             [height, width] => (1, height, width),
             [height, width, components] if channels_last => (components, height, width),
@@ -292,6 +383,7 @@ impl<'py> Picture<'py> {
             self.planes.push(Plane {
                 array: self.arrays.len(),
                 component: None,
+                region: None,
                 precision,
                 place: Place {
                     width,
@@ -333,7 +425,7 @@ impl<'py> Picture<'py> {
         Ok(())
     }
 
-    /// Copy the samples of every array, packed in row-major order.
+    /// Copy the items of every array, packed in row-major order.
     pub(super) fn copies(&self) -> PyResult<Vec<Bound<'py, PyBytes>>> {
         self.arrays
             .iter()
@@ -354,8 +446,8 @@ impl<'py> Picture<'py> {
         for (index, plane) in self.planes.iter().enumerate() {
             let item = self.arrays[plane.array].item;
             let used = usize::from(plane.precision.div_ceil(8));
-            let packed: &[u8] = copies.map_or(&[], |copies| copies[plane.array].as_bytes());
-            let samples = packed
+            let packed = |array: usize| copies.map_or(&[][..], |copies| copies[array].as_bytes());
+            let samples = packed(plane.array)
                 .get(plane.place.first * item.bytes..)
                 .unwrap_or_default();
             // The facade takes samples of the bytes their precision needs,
@@ -386,6 +478,18 @@ impl<'py> Picture<'py> {
             }
             if let Some(coding) = own.and_then(|own| own.coding.as_ref()) {
                 component = component.with_coding(coding);
+            }
+            match plane.region {
+                None => {}
+                Some(PlaneRegion::Rectangle(rectangle)) => {
+                    component = component.with_region(rectangle);
+                }
+                Some(PlaneRegion::Mask(array)) => {
+                    component = component.with_region(GeneralEncodeRegion::Mask {
+                        samples: packed(array),
+                        stride_bytes: plane.place.width,
+                    });
+                }
             }
             components.described.push(component);
             if used < item.bytes && !samples.is_empty() {

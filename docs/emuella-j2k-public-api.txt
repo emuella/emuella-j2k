@@ -38,6 +38,36 @@ fn emuella_j2k::CodestreamSource::read_exact_at(&self, offset: u64, destination:
 fn emuella_j2k::CodestreamSource::metrics(&self) -> core::option::Option<emuella_j2k::SourceMetrics> { .. }
 #[doc(hidden)] fn emuella_j2k::CodestreamSource::record_coalesced_range(&self) { .. }
 #[doc(hidden)] fn emuella_j2k::CodestreamSource::record_bytes_not_read(&self, _tile_part_bytes: u64, _packet_body_bytes: u64) { .. }
+#[non_exhaustive] pub struct emuella_j2k::CodingInfo
+pub emuella_j2k::CodingInfo::layers: u16
+pub emuella_j2k::CodingInfo::progression_order: emuella_j2k::ProgressionOrder
+pub emuella_j2k::CodingInfo::component_transform: bool
+pub emuella_j2k::CodingInfo::components: alloc::vec::Vec<emuella_j2k::ComponentCodingInfo>
+impl core::clone::Clone for emuella_j2k::CodingInfo
+impl core::cmp::Eq for emuella_j2k::CodingInfo
+impl core::cmp::PartialEq for emuella_j2k::CodingInfo
+impl core::fmt::Debug for emuella_j2k::CodingInfo
+impl core::marker::Send for emuella_j2k::CodingInfo
+impl core::marker::Sync for emuella_j2k::CodingInfo
+impl core::marker::Unpin for emuella_j2k::CodingInfo
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::CodingInfo
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::CodingInfo
+#[non_exhaustive] pub struct emuella_j2k::ColorCodePoints
+pub emuella_j2k::ColorCodePoints::primaries: u16
+pub emuella_j2k::ColorCodePoints::transfer: u16
+pub emuella_j2k::ColorCodePoints::matrix: u16
+pub emuella_j2k::ColorCodePoints::full_range: bool
+impl core::clone::Clone for emuella_j2k::ColorCodePoints
+impl core::cmp::Eq for emuella_j2k::ColorCodePoints
+impl core::cmp::PartialEq for emuella_j2k::ColorCodePoints
+impl core::fmt::Debug for emuella_j2k::ColorCodePoints
+impl core::marker::Copy for emuella_j2k::ColorCodePoints
+impl core::marker::Send for emuella_j2k::ColorCodePoints
+impl core::marker::Sync for emuella_j2k::ColorCodePoints
+impl core::marker::Unpin for emuella_j2k::ColorCodePoints
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::ColorCodePoints
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ColorCodePoints
+pub const fn emuella_j2k::ColorCodePoints::new(primaries: u16, transfer: u16, matrix: u16, full_range: bool) -> Self
 #[non_exhaustive] pub enum emuella_j2k::ColorModel
 emuella_j2k::ColorModel::Grayscale
 emuella_j2k::ColorModel::Rgb
@@ -56,6 +86,21 @@ impl core::marker::Sync for emuella_j2k::ColorModel
 impl core::marker::Unpin for emuella_j2k::ColorModel
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::ColorModel
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ColorModel
+#[non_exhaustive] pub struct emuella_j2k::ComponentCodingInfo
+pub emuella_j2k::ComponentCodingInfo::component: emuella_j2k::ComponentInfo
+pub emuella_j2k::ComponentCodingInfo::decomposition_levels: u8
+pub emuella_j2k::ComponentCodingInfo::transform: emuella_j2k::WaveletTransform
+pub emuella_j2k::ComponentCodingInfo::code_block_width: u32
+pub emuella_j2k::ComponentCodingInfo::code_block_height: u32
+impl core::clone::Clone for emuella_j2k::ComponentCodingInfo
+impl core::cmp::Eq for emuella_j2k::ComponentCodingInfo
+impl core::cmp::PartialEq for emuella_j2k::ComponentCodingInfo
+impl core::fmt::Debug for emuella_j2k::ComponentCodingInfo
+impl core::marker::Send for emuella_j2k::ComponentCodingInfo
+impl core::marker::Sync for emuella_j2k::ComponentCodingInfo
+impl core::marker::Unpin for emuella_j2k::ComponentCodingInfo
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::ComponentCodingInfo
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ComponentCodingInfo
 #[non_exhaustive] pub enum emuella_j2k::ComponentDomain
 emuella_j2k::ComponentDomain::Image
 emuella_j2k::ComponentDomain::Codestream
@@ -330,6 +375,8 @@ emuella_j2k::FileColor::RestrictedIccProfile
 pub emuella_j2k::FileColor::RestrictedIccProfile::0: &'a [u8]
 emuella_j2k::FileColor::AnyIccProfile
 pub emuella_j2k::FileColor::AnyIccProfile::0: &'a [u8]
+emuella_j2k::FileColor::CodePoints
+pub emuella_j2k::FileColor::CodePoints::0: emuella_j2k::ColorCodePoints
 emuella_j2k::FileColor::Unspecified
 impl<'a> core::clone::Clone for emuella_j2k::FileColor<'a>
 impl<'a> core::cmp::Eq for emuella_j2k::FileColor<'a>
@@ -341,6 +388,26 @@ impl<'a> core::marker::Sync for emuella_j2k::FileColor<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::FileColor<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileColor<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileColor<'a>
+#[non_exhaustive] pub enum emuella_j2k::FileColorInfo
+emuella_j2k::FileColorInfo::Grayscale
+emuella_j2k::FileColorInfo::Srgb
+emuella_j2k::FileColorInfo::Sycc
+emuella_j2k::FileColorInfo::OtherEnumerated
+pub emuella_j2k::FileColorInfo::OtherEnumerated::0: u32
+emuella_j2k::FileColorInfo::RestrictedIccProfile
+emuella_j2k::FileColorInfo::AnyIccProfile
+emuella_j2k::FileColorInfo::OtherMethod
+pub emuella_j2k::FileColorInfo::OtherMethod::0: u8
+impl core::clone::Clone for emuella_j2k::FileColorInfo
+impl core::cmp::Eq for emuella_j2k::FileColorInfo
+impl core::cmp::PartialEq for emuella_j2k::FileColorInfo
+impl core::fmt::Debug for emuella_j2k::FileColorInfo
+impl core::marker::Copy for emuella_j2k::FileColorInfo
+impl core::marker::Send for emuella_j2k::FileColorInfo
+impl core::marker::Sync for emuella_j2k::FileColorInfo
+impl core::marker::Unpin for emuella_j2k::FileColorInfo
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileColorInfo
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileColorInfo
 #[non_exhaustive] pub enum emuella_j2k::FileFormat
 emuella_j2k::FileFormat::Jp2
 emuella_j2k::FileFormat::Jph
@@ -951,6 +1018,7 @@ impl core::marker::Sync for emuella_j2k::GeneralEncodeStep
 impl core::marker::Unpin for emuella_j2k::GeneralEncodeStep
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeStep
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeStep
+pub const fn emuella_j2k::GeneralEncodeStep::derived_for_size(size: f64, bits_per_sample: u8, decomposition_levels: u8) -> core::result::Result<Self, emuella_j2k::GeneralEncodeStepError>
 pub const fn emuella_j2k::GeneralEncodeStep::exponent(self) -> u8
 pub const fn emuella_j2k::GeneralEncodeStep::mantissa(self) -> u16
 pub const fn emuella_j2k::GeneralEncodeStep::new(exponent: u8, mantissa: u16) -> core::result::Result<Self, emuella_j2k::GeneralEncodeStepError>
@@ -959,6 +1027,7 @@ emuella_j2k::GeneralEncodeStepError::ExponentOutOfRange
 pub emuella_j2k::GeneralEncodeStepError::ExponentOutOfRange::exponent: u8
 emuella_j2k::GeneralEncodeStepError::MantissaOutOfRange
 pub emuella_j2k::GeneralEncodeStepError::MantissaOutOfRange::mantissa: u16
+emuella_j2k::GeneralEncodeStepError::SizeOutOfRange
 impl core::clone::Clone for emuella_j2k::GeneralEncodeStepError
 impl core::cmp::Eq for emuella_j2k::GeneralEncodeStepError
 impl core::cmp::PartialEq for emuella_j2k::GeneralEncodeStepError
@@ -1266,6 +1335,7 @@ impl core::marker::Sync for emuella_j2k::JpxChannelDefinition
 impl core::marker::Unpin for emuella_j2k::JpxChannelDefinition
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxChannelDefinition
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxChannelDefinition
+pub const fn emuella_j2k::JpxChannelDefinition::new(channel: u16, kind: u16, association: u16) -> Self
 #[non_exhaustive] pub enum emuella_j2k::JpxChannelFormat
 emuella_j2k::JpxChannelFormat::Integer
 emuella_j2k::JpxChannelFormat::Mantissa
@@ -1315,6 +1385,19 @@ impl core::marker::Sync for emuella_j2k::JpxCodestream
 impl core::marker::Unpin for emuella_j2k::JpxCodestream
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxCodestream
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxCodestream
+#[non_exhaustive] pub struct emuella_j2k::JpxCodestreamGroup<'a>
+pub emuella_j2k::JpxCodestreamGroup::items: alloc::vec::Vec<emuella_j2k::JpxCodestreamItem<'a>>
+impl<'a> core::clone::Clone for emuella_j2k::JpxCodestreamGroup<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::JpxCodestreamGroup<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::JpxCodestreamGroup<'a>
+impl<'a> core::default::Default for emuella_j2k::JpxCodestreamGroup<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::JpxCodestreamGroup<'a>
+impl<'a> core::marker::Send for emuella_j2k::JpxCodestreamGroup<'a>
+impl<'a> core::marker::Sync for emuella_j2k::JpxCodestreamGroup<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::JpxCodestreamGroup<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxCodestreamGroup<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxCodestreamGroup<'a>
+impl<'a> pub const fn emuella_j2k::JpxCodestreamGroup<'a>::new(items: alloc::vec::Vec<emuella_j2k::JpxCodestreamItem<'a>>) -> Self
 #[non_exhaustive] pub struct emuella_j2k::JpxCodestreamHeader<'a>
 pub emuella_j2k::JpxCodestreamHeader::image: core::option::Option<emuella_j2k::JpxImageHeader>
 pub emuella_j2k::JpxCodestreamHeader::component_formats: core::option::Option<alloc::vec::Vec<emuella_j2k::JpxSampleFormat>>
@@ -1330,6 +1413,34 @@ impl<'a> core::marker::Sync for emuella_j2k::JpxCodestreamHeader<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::JpxCodestreamHeader<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxCodestreamHeader<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxCodestreamHeader<'a>
+#[non_exhaustive] pub enum emuella_j2k::JpxCodestreamItem<'a>
+emuella_j2k::JpxCodestreamItem::Codestream
+pub emuella_j2k::JpxCodestreamItem::Codestream::0: emuella_j2k::JpxCodestreamSource<'a>
+emuella_j2k::JpxCodestreamItem::Group
+pub emuella_j2k::JpxCodestreamItem::Group::0: emuella_j2k::JpxCodestreamGroup<'a>
+impl<'a> core::clone::Clone for emuella_j2k::JpxCodestreamItem<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::JpxCodestreamItem<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::JpxCodestreamItem<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::JpxCodestreamItem<'a>
+impl<'a> core::marker::Send for emuella_j2k::JpxCodestreamItem<'a>
+impl<'a> core::marker::Sync for emuella_j2k::JpxCodestreamItem<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::JpxCodestreamItem<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxCodestreamItem<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxCodestreamItem<'a>
+#[non_exhaustive] pub struct emuella_j2k::JpxCodestreamSource<'a>
+pub emuella_j2k::JpxCodestreamSource::bytes: alloc::borrow::Cow<'a, [u8]>
+pub emuella_j2k::JpxCodestreamSource::pieces: alloc::vec::Vec<u32>
+impl<'a> core::clone::Clone for emuella_j2k::JpxCodestreamSource<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::JpxCodestreamSource<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::JpxCodestreamSource<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::JpxCodestreamSource<'a>
+impl<'a> core::marker::Send for emuella_j2k::JpxCodestreamSource<'a>
+impl<'a> core::marker::Sync for emuella_j2k::JpxCodestreamSource<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::JpxCodestreamSource<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxCodestreamSource<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxCodestreamSource<'a>
+impl<'a> pub fn emuella_j2k::JpxCodestreamSource<'a>::new(bytes: impl core::convert::Into<alloc::borrow::Cow<'a, [u8]>>) -> Self
+impl<'a> pub fn emuella_j2k::JpxCodestreamSource<'a>::with_pieces(self, pieces: alloc::vec::Vec<u32>) -> Self
 #[non_exhaustive] pub enum emuella_j2k::JpxColorMethod<'a>
 emuella_j2k::JpxColorMethod::Enumerated
 pub emuella_j2k::JpxColorMethod::Enumerated::space: u32
@@ -1368,6 +1479,22 @@ impl<'a> core::marker::Sync for emuella_j2k::JpxColorSpecification<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::JpxColorSpecification<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxColorSpecification<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxColorSpecification<'a>
+impl<'a> pub const fn emuella_j2k::JpxColorSpecification<'a>::enumerated(space: u32) -> Self
+impl<'a> pub const fn emuella_j2k::JpxColorSpecification<'a>::new(method: emuella_j2k::JpxColorMethod<'a>) -> Self
+impl<'a> pub const fn emuella_j2k::JpxColorSpecification<'a>::with_approximation(self, approximation: u8) -> Self
+impl<'a> pub const fn emuella_j2k::JpxColorSpecification<'a>::with_precedence(self, precedence: i8) -> Self
+#[non_exhaustive] pub struct emuella_j2k::JpxCompositingGroup<'a>
+pub emuella_j2k::JpxCompositingGroup::layer_headers: core::ops::range::Range<usize>
+pub emuella_j2k::JpxCompositingGroup::instruction_sets: alloc::vec::Vec<emuella_j2k::JpxInstructionSet<'a>>
+impl<'a> core::clone::Clone for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::marker::Send for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::marker::Sync for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxCompositingGroup<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxCompositingGroup<'a>
 #[non_exhaustive] pub struct emuella_j2k::JpxComposition<'a>
 pub emuella_j2k::JpxComposition::width: u32
 pub emuella_j2k::JpxComposition::height: u32
@@ -1382,6 +1509,33 @@ impl<'a> core::marker::Sync for emuella_j2k::JpxComposition<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::JpxComposition<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxComposition<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxComposition<'a>
+impl<'a> pub const fn emuella_j2k::JpxComposition<'a>::new(width: u32, height: u32, instruction_sets: alloc::vec::Vec<emuella_j2k::JpxInstructionSet<'a>>) -> Self
+impl<'a> pub const fn emuella_j2k::JpxComposition<'a>::with_repeats(self, repeats: core::option::Option<u8>) -> Self
+#[non_exhaustive] pub struct emuella_j2k::JpxContents<'a>
+pub emuella_j2k::JpxContents::codestreams: alloc::vec::Vec<emuella_j2k::JpxCodestreamSource<'a>>
+pub emuella_j2k::JpxContents::codestream_groups: alloc::vec::Vec<emuella_j2k::JpxCodestreamGroup<'a>>
+pub emuella_j2k::JpxContents::piece_order: alloc::vec::Vec<(usize, usize)>
+pub emuella_j2k::JpxContents::default_codestream_header: emuella_j2k::JpxCodestreamHeader<'a>
+pub emuella_j2k::JpxContents::default_layer_header: emuella_j2k::JpxLayerHeader<'a>
+pub emuella_j2k::JpxContents::codestream_headers: alloc::vec::Vec<emuella_j2k::JpxCodestreamHeader<'a>>
+pub emuella_j2k::JpxContents::layer_headers: alloc::vec::Vec<emuella_j2k::JpxLayerHeader<'a>>
+pub emuella_j2k::JpxContents::composition: core::option::Option<emuella_j2k::JpxComposition<'a>>
+pub emuella_j2k::JpxContents::extensions: alloc::vec::Vec<emuella_j2k::JpxLayerExtension<'a>>
+pub emuella_j2k::JpxContents::metadata: alloc::vec::Vec<emuella_j2k::JpxMetadataBox<'a>>
+pub emuella_j2k::JpxContents::stated_features: alloc::vec::Vec<u16>
+pub emuella_j2k::JpxContents::vendor_features: alloc::vec::Vec<emuella_j2k::JpxVendorFeature>
+pub emuella_j2k::JpxContents::baseline: bool
+impl<'a> core::clone::Clone for emuella_j2k::JpxContents<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::JpxContents<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::JpxContents<'a>
+impl<'a> core::default::Default for emuella_j2k::JpxContents<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::JpxContents<'a>
+impl<'a> core::marker::Send for emuella_j2k::JpxContents<'a>
+impl<'a> core::marker::Sync for emuella_j2k::JpxContents<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::JpxContents<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxContents<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxContents<'a>
+impl<'a> pub fn emuella_j2k::JpxContents<'a>::new(codestreams: alloc::vec::Vec<emuella_j2k::JpxCodestreamSource<'a>>, color: emuella_j2k::JpxColorSpecification<'a>) -> Self
 #[non_exhaustive] pub struct emuella_j2k::JpxCrop
 pub emuella_j2k::JpxCrop::x: u32
 pub emuella_j2k::JpxCrop::y: u32
@@ -1397,9 +1551,11 @@ impl core::marker::Sync for emuella_j2k::JpxCrop
 impl core::marker::Unpin for emuella_j2k::JpxCrop
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxCrop
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxCrop
+pub const fn emuella_j2k::JpxCrop::new(x: u32, y: u32, width: u32, height: u32) -> Self
 #[non_exhaustive] pub struct emuella_j2k::JpxDeparture
 pub emuella_j2k::JpxDeparture::rule: emuella_j2k::JpxRule
 pub emuella_j2k::JpxDeparture::offset: u64
+pub emuella_j2k::JpxDeparture::doubt: core::option::Option<u64>
 impl core::clone::Clone for emuella_j2k::JpxDeparture
 impl core::cmp::Eq for emuella_j2k::JpxDeparture
 impl core::cmp::PartialEq for emuella_j2k::JpxDeparture
@@ -1441,6 +1597,7 @@ pub emuella_j2k::JpxFile::layers: usize
 pub emuella_j2k::JpxFile::has_composition: bool
 pub emuella_j2k::JpxFile::composition: core::option::Option<emuella_j2k::JpxComposition<'a>>
 pub emuella_j2k::JpxFile::layer_extensions: usize
+pub emuella_j2k::JpxFile::extensions: alloc::vec::Vec<emuella_j2k::JpxLayerExtension<'a>>
 pub emuella_j2k::JpxFile::data_references: alloc::vec::Vec<&'a str>
 pub emuella_j2k::JpxFile::metadata: alloc::vec::Vec<emuella_j2k::JpxMetadataBox<'a>>
 emuella_j2k::JpxFile: private fields
@@ -1456,11 +1613,14 @@ impl<'a> pub fn emuella_j2k::JpxFile<'a>::color_specifications(&self, index: usi
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::component_format(&self, index: usize, component: u16) -> core::option::Option<emuella_j2k::JpxSampleFormat>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::component_mapping(&self, index: usize) -> core::option::Option<&[emuella_j2k::JpxChannelSource]>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::departures(&self) -> &[emuella_j2k::JpxDeparture]
+impl<'a> pub fn emuella_j2k::JpxFile<'a>::entities(&self, index: usize, repetition: u32) -> core::option::Option<alloc::vec::Vec<emuella_j2k::JpxEntity>>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::image_header(&self, index: usize) -> core::option::Option<&emuella_j2k::JpxImageHeader>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::layer_codestreams(&self, index: usize) -> alloc::vec::Vec<usize>
+impl<'a> pub fn emuella_j2k::JpxFile<'a>::layer_count(&self) -> usize
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::opacity(&self, index: usize) -> core::option::Option<&emuella_j2k::JpxOpacity<'a>>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::palette(&self, index: usize) -> core::option::Option<&emuella_j2k::JpxPalette<'a>>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::pixel_formats(&self, index: usize) -> core::option::Option<&[emuella_j2k::JpxPixelFormat]>
+impl<'a> pub fn emuella_j2k::JpxFile<'a>::presentation_threads(&self) -> usize
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::registration(&self, index: usize) -> core::option::Option<&emuella_j2k::JpxRegistration>
 impl<'a> pub fn emuella_j2k::JpxFile<'a>::resolution(&self, index: usize) -> core::option::Option<&emuella_j2k::JpxResolution>
 #[non_exhaustive] pub struct emuella_j2k::JpxFragment
@@ -1480,6 +1640,7 @@ impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxFragment
 #[non_exhaustive] pub struct emuella_j2k::JpxFrame
 pub emuella_j2k::JpxFrame::image: emuella_j2k::Image
 pub emuella_j2k::JpxFrame::duration: core::option::Option<u64>
+pub emuella_j2k::JpxFrame::start: core::option::Option<u64>
 impl core::clone::Clone for emuella_j2k::JpxFrame
 impl core::cmp::Eq for emuella_j2k::JpxFrame
 impl core::cmp::PartialEq for emuella_j2k::JpxFrame
@@ -1553,6 +1714,9 @@ impl core::marker::Sync for emuella_j2k::JpxImageHeader
 impl core::marker::Unpin for emuella_j2k::JpxImageHeader
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxImageHeader
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxImageHeader
+pub const fn emuella_j2k::JpxImageHeader::new(width: u32, height: u32, components: u16, sample_format: core::option::Option<emuella_j2k::JpxSampleFormat>) -> Self
+pub const fn emuella_j2k::JpxImageHeader::with_intellectual_property(self, stated: bool) -> Self
+pub const fn emuella_j2k::JpxImageHeader::with_unknown_color_space(self, unknown: bool) -> Self
 #[non_exhaustive] pub struct emuella_j2k::JpxInstruction
 pub emuella_j2k::JpxInstruction::offset: (u32, u32)
 pub emuella_j2k::JpxInstruction::size: core::option::Option<(u32, u32)>
@@ -1564,6 +1728,7 @@ pub emuella_j2k::JpxInstruction::rotation: emuella_j2k::JpxRotation
 impl core::clone::Clone for emuella_j2k::JpxInstruction
 impl core::cmp::Eq for emuella_j2k::JpxInstruction
 impl core::cmp::PartialEq for emuella_j2k::JpxInstruction
+impl core::default::Default for emuella_j2k::JpxInstruction
 impl core::fmt::Debug for emuella_j2k::JpxInstruction
 impl core::marker::Copy for emuella_j2k::JpxInstruction
 impl core::marker::Send for emuella_j2k::JpxInstruction
@@ -1571,6 +1736,13 @@ impl core::marker::Sync for emuella_j2k::JpxInstruction
 impl core::marker::Unpin for emuella_j2k::JpxInstruction
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxInstruction
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxInstruction
+pub const fn emuella_j2k::JpxInstruction::with_crop(self, crop: emuella_j2k::JpxCrop) -> Self
+pub const fn emuella_j2k::JpxInstruction::with_life(self, life: core::option::Option<u32>) -> Self
+pub const fn emuella_j2k::JpxInstruction::with_next_use(self, next_use: u32) -> Self
+pub const fn emuella_j2k::JpxInstruction::with_offset(self, offset: (u32, u32)) -> Self
+pub const fn emuella_j2k::JpxInstruction::with_persist(self, persist: bool) -> Self
+pub const fn emuella_j2k::JpxInstruction::with_rotation(self, rotation: emuella_j2k::JpxRotation) -> Self
+pub const fn emuella_j2k::JpxInstruction::with_size(self, size: (u32, u32)) -> Self
 #[non_exhaustive] pub struct emuella_j2k::JpxInstructionSet<'a>
 pub emuella_j2k::JpxInstructionSet::repeats: core::option::Option<u16>
 pub emuella_j2k::JpxInstructionSet::tick: u32
@@ -1584,10 +1756,35 @@ impl<'a> core::marker::Sync for emuella_j2k::JpxInstructionSet<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::JpxInstructionSet<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxInstructionSet<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxInstructionSet<'a>
+pub const fn emuella_j2k::JpxInstructionSet<'_>::reserved(&self) -> core::option::Option<&'static str>
+pub const fn emuella_j2k::JpxInstructionSet<'_>::with_repeats(self, repeats: core::option::Option<u16>) -> Self
+pub const fn emuella_j2k::JpxInstructionSet<'_>::with_tick(self, tick: u32) -> Self
 pub fn emuella_j2k::JpxInstructionSet<'_>::instruction(&self, index: usize) -> core::option::Option<emuella_j2k::JpxInstruction>
 pub fn emuella_j2k::JpxInstructionSet<'_>::instructions(&self) -> impl core::iter::traits::iterator::Iterator<Item = emuella_j2k::JpxInstruction> + '_
 pub fn emuella_j2k::JpxInstructionSet<'_>::is_empty(&self) -> bool
 pub fn emuella_j2k::JpxInstructionSet<'_>::len(&self) -> usize
+pub fn emuella_j2k::JpxInstructionSet<'_>::new(instructions: &[emuella_j2k::JpxInstruction]) -> core::option::Option<Self>
+#[non_exhaustive] pub struct emuella_j2k::JpxLayerExtension<'a>
+pub emuella_j2k::JpxLayerExtension::repetitions: u32
+pub emuella_j2k::JpxLayerExtension::codestream_headers: alloc::vec::Vec<emuella_j2k::JpxCodestreamHeader<'a>>
+pub emuella_j2k::JpxLayerExtension::layer_headers: alloc::vec::Vec<emuella_j2k::JpxLayerHeader<'a>>
+pub emuella_j2k::JpxLayerExtension::groups: alloc::vec::Vec<emuella_j2k::JpxCompositingGroup<'a>>
+pub emuella_j2k::JpxLayerExtension::threads: usize
+pub emuella_j2k::JpxLayerExtension::frames: core::option::Option<u32>
+pub emuella_j2k::JpxLayerExtension::start: core::option::Option<u32>
+pub emuella_j2k::JpxLayerExtension::first_codestream: usize
+pub emuella_j2k::JpxLayerExtension::first_layer: usize
+impl<'a> core::clone::Clone for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::marker::Send for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::marker::Sync for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxLayerExtension<'a>
+impl<'a> pub const fn emuella_j2k::JpxLayerExtension<'a>::with_timing(self, start: u32, frames: core::option::Option<u32>) -> Self
+impl<'a> pub fn emuella_j2k::JpxLayerExtension<'a>::new(repetitions: u32, codestream_headers: alloc::vec::Vec<emuella_j2k::JpxCodestreamHeader<'a>>, groups: alloc::vec::Vec<(alloc::vec::Vec<emuella_j2k::JpxLayerHeader<'a>>, alloc::vec::Vec<emuella_j2k::JpxInstructionSet<'a>>)>) -> Self
 #[non_exhaustive] pub struct emuella_j2k::JpxLayerHeader<'a>
 pub emuella_j2k::JpxLayerHeader::color_specifications: core::option::Option<alloc::vec::Vec<emuella_j2k::JpxColorSpecification<'a>>>
 pub emuella_j2k::JpxLayerHeader::channel_definitions: core::option::Option<alloc::vec::Vec<emuella_j2k::JpxChannelDefinition>>
@@ -1655,6 +1852,8 @@ impl<'a> core::marker::Sync for emuella_j2k::JpxMetadataBox<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::JpxMetadataBox<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxMetadataBox<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxMetadataBox<'a>
+impl<'a> pub const fn emuella_j2k::JpxMetadataBox<'a>::new(place: emuella_j2k::JpxMetadataPlace, box_type: [u8; 4], contents: emuella_j2k::JpxMetadata<'a>) -> Self
+impl<'a> pub const fn emuella_j2k::JpxMetadataBox<'a>::with_parent(self, parent: usize) -> Self
 #[non_exhaustive] pub enum emuella_j2k::JpxMetadataPlace
 emuella_j2k::JpxMetadataPlace::File
 emuella_j2k::JpxMetadataPlace::Jp2Header
@@ -1665,9 +1864,19 @@ pub emuella_j2k::JpxMetadataPlace::LayerHeader::0: usize
 emuella_j2k::JpxMetadataPlace::FragmentTable
 pub emuella_j2k::JpxMetadataPlace::FragmentTable::0: usize
 emuella_j2k::JpxMetadataPlace::MultipleCodestreams
+emuella_j2k::JpxMetadataPlace::LayerExtension
+pub emuella_j2k::JpxMetadataPlace::LayerExtension::0: usize
+emuella_j2k::JpxMetadataPlace::ExtensionCodestreamHeader
+pub emuella_j2k::JpxMetadataPlace::ExtensionCodestreamHeader::extension: usize
+pub emuella_j2k::JpxMetadataPlace::ExtensionCodestreamHeader::header: usize
+emuella_j2k::JpxMetadataPlace::ExtensionLayerHeader
+pub emuella_j2k::JpxMetadataPlace::ExtensionLayerHeader::extension: usize
+pub emuella_j2k::JpxMetadataPlace::ExtensionLayerHeader::header: usize
 impl core::clone::Clone for emuella_j2k::JpxMetadataPlace
 impl core::cmp::Eq for emuella_j2k::JpxMetadataPlace
+impl core::cmp::Ord for emuella_j2k::JpxMetadataPlace
 impl core::cmp::PartialEq for emuella_j2k::JpxMetadataPlace
+impl core::cmp::PartialOrd for emuella_j2k::JpxMetadataPlace
 impl core::fmt::Debug for emuella_j2k::JpxMetadataPlace
 impl core::marker::Copy for emuella_j2k::JpxMetadataPlace
 impl core::marker::Send for emuella_j2k::JpxMetadataPlace
@@ -1703,6 +1912,7 @@ impl<'a> core::marker::Sync for emuella_j2k::JpxPalette<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::JpxPalette<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxPalette<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxPalette<'a>
+impl<'a> pub fn emuella_j2k::JpxPalette<'a>::new(entries: u16, columns: alloc::vec::Vec<emuella_j2k::JpxSampleFormat>, values: impl core::convert::Into<alloc::borrow::Cow<'a, [u8]>>) -> Self
 #[non_exhaustive] pub struct emuella_j2k::JpxPixelFormat
 pub emuella_j2k::JpxPixelFormat::channel: u16
 pub emuella_j2k::JpxPixelFormat::format: emuella_j2k::JpxChannelFormat
@@ -1716,6 +1926,7 @@ impl core::marker::Sync for emuella_j2k::JpxPixelFormat
 impl core::marker::Unpin for emuella_j2k::JpxPixelFormat
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxPixelFormat
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxPixelFormat
+pub const fn emuella_j2k::JpxPixelFormat::new(channel: u16, format: emuella_j2k::JpxChannelFormat) -> Self
 #[non_exhaustive] pub struct emuella_j2k::JpxRegisteredCodestream
 pub emuella_j2k::JpxRegisteredCodestream::codestream: u16
 pub emuella_j2k::JpxRegisteredCodestream::resolution: (u8, u8)
@@ -1730,6 +1941,7 @@ impl core::marker::Sync for emuella_j2k::JpxRegisteredCodestream
 impl core::marker::Unpin for emuella_j2k::JpxRegisteredCodestream
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxRegisteredCodestream
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxRegisteredCodestream
+pub const fn emuella_j2k::JpxRegisteredCodestream::new(codestream: u16, resolution: (u8, u8), offset: (u8, u8)) -> Self
 #[non_exhaustive] pub struct emuella_j2k::JpxRegistration
 pub emuella_j2k::JpxRegistration::grid: (u16, u16)
 pub emuella_j2k::JpxRegistration::codestreams: alloc::vec::Vec<emuella_j2k::JpxRegisteredCodestream>
@@ -1742,6 +1954,7 @@ impl core::marker::Sync for emuella_j2k::JpxRegistration
 impl core::marker::Unpin for emuella_j2k::JpxRegistration
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxRegistration
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxRegistration
+pub const fn emuella_j2k::JpxRegistration::new(grid: (u16, u16), codestreams: alloc::vec::Vec<emuella_j2k::JpxRegisteredCodestream>) -> Self
 #[non_exhaustive] pub struct emuella_j2k::JpxRequirement
 pub emuella_j2k::JpxRequirement::feature: u16
 pub emuella_j2k::JpxRequirement::mask: u64
@@ -1755,6 +1968,7 @@ impl core::marker::Sync for emuella_j2k::JpxRequirement
 impl core::marker::Unpin for emuella_j2k::JpxRequirement
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxRequirement
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxRequirement
+pub const fn emuella_j2k::JpxRequirement::new(feature: u16, mask: u64) -> Self
 #[non_exhaustive] pub struct emuella_j2k::JpxRequirements
 pub emuella_j2k::JpxRequirements::fully_understand: u64
 pub emuella_j2k::JpxRequirements::display: u64
@@ -1769,6 +1983,7 @@ impl core::marker::Sync for emuella_j2k::JpxRequirements
 impl core::marker::Unpin for emuella_j2k::JpxRequirements
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxRequirements
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxRequirements
+pub const fn emuella_j2k::JpxRequirements::new(fully_understand: u64, display: u64, standard: alloc::vec::Vec<emuella_j2k::JpxRequirement>, vendor: alloc::vec::Vec<emuella_j2k::JpxVendorRequirement>) -> Self
 pub struct emuella_j2k::JpxResolution
 pub emuella_j2k::JpxResolution::capture: core::option::Option<emuella_j2k::JpxGridResolution>
 pub emuella_j2k::JpxResolution::default_display: core::option::Option<emuella_j2k::JpxGridResolution>
@@ -1796,6 +2011,7 @@ impl core::marker::Sync for emuella_j2k::JpxRotation
 impl core::marker::Unpin for emuella_j2k::JpxRotation
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxRotation
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxRotation
+pub const fn emuella_j2k::JpxRotation::new(quarter_turns: u8, flipped: bool) -> Self
 #[non_exhaustive] pub enum emuella_j2k::JpxRule
 emuella_j2k::JpxRule::MinorVersion
 emuella_j2k::JpxRule::RequirementsAfterFileType
@@ -1803,6 +2019,7 @@ emuella_j2k::JpxRule::FragmentsListed
 emuella_j2k::JpxRule::BaselineFragmentOrder
 emuella_j2k::JpxRule::BaselineHeaderPosition
 emuella_j2k::JpxRule::CrossReferencePlace
+emuella_j2k::JpxRule::ExtensionMetadataPlace
 impl core::clone::Clone for emuella_j2k::JpxRule
 impl core::cmp::Eq for emuella_j2k::JpxRule
 impl core::cmp::PartialEq for emuella_j2k::JpxRule
@@ -1829,6 +2046,21 @@ impl core::marker::Sync for emuella_j2k::JpxSampleFormat
 impl core::marker::Unpin for emuella_j2k::JpxSampleFormat
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxSampleFormat
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxSampleFormat
+pub const fn emuella_j2k::JpxSampleFormat::new(bits_per_sample: u8, signed: bool) -> Self
+#[non_exhaustive] pub struct emuella_j2k::JpxVendorFeature
+pub emuella_j2k::JpxVendorFeature::id: [u8; 16]
+pub emuella_j2k::JpxVendorFeature::display: bool
+impl core::clone::Clone for emuella_j2k::JpxVendorFeature
+impl core::cmp::Eq for emuella_j2k::JpxVendorFeature
+impl core::cmp::PartialEq for emuella_j2k::JpxVendorFeature
+impl core::fmt::Debug for emuella_j2k::JpxVendorFeature
+impl core::marker::Copy for emuella_j2k::JpxVendorFeature
+impl core::marker::Send for emuella_j2k::JpxVendorFeature
+impl core::marker::Sync for emuella_j2k::JpxVendorFeature
+impl core::marker::Unpin for emuella_j2k::JpxVendorFeature
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxVendorFeature
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxVendorFeature
+pub const fn emuella_j2k::JpxVendorFeature::new(id: [u8; 16], display: bool) -> Self
 #[non_exhaustive] pub struct emuella_j2k::JpxVendorRequirement
 pub emuella_j2k::JpxVendorRequirement::id: [u8; 16]
 pub emuella_j2k::JpxVendorRequirement::mask: u64
@@ -1842,6 +2074,7 @@ impl core::marker::Sync for emuella_j2k::JpxVendorRequirement
 impl core::marker::Unpin for emuella_j2k::JpxVendorRequirement
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::JpxVendorRequirement
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::JpxVendorRequirement
+pub const fn emuella_j2k::JpxVendorRequirement::new(id: [u8; 16], mask: u64) -> Self
 #[non_exhaustive] pub struct emuella_j2k::LosslessEncodeLimits
 pub emuella_j2k::LosslessEncodeLimits::max_working_bytes: u64
 pub emuella_j2k::LosslessEncodeLimits::max_output_bytes: u64
@@ -2657,6 +2890,8 @@ pub emuella_j2k::PartialDecodeOptions::max_quality_layers: core::option::Option<
 pub emuella_j2k::PartialDecodeOptions::target_layout: emuella_j2k::ComponentLayout
 pub emuella_j2k::PartialDecodeOptions::limits: emuella_j2k::DecodeLimits
 pub emuella_j2k::PartialDecodeOptions::component_domain: emuella_j2k::ComponentDomain
+pub emuella_j2k::PartialDecodeOptions::any_icc_profile: core::option::Option<emuella_j2k::IccRenderingIntent>
+pub emuella_j2k::PartialDecodeOptions::icc_black_point_compensation: bool
 impl core::clone::Clone for emuella_j2k::PartialDecodeOptions
 impl core::cmp::Eq for emuella_j2k::PartialDecodeOptions
 impl core::cmp::PartialEq for emuella_j2k::PartialDecodeOptions
@@ -2667,8 +2902,10 @@ impl core::marker::Sync for emuella_j2k::PartialDecodeOptions
 impl core::marker::Unpin for emuella_j2k::PartialDecodeOptions
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::PartialDecodeOptions
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::PartialDecodeOptions
+pub fn emuella_j2k::PartialDecodeOptions::with_any_icc_profile(self, any_icc_profile: core::option::Option<emuella_j2k::IccRenderingIntent>) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_component_domain(self, component_domain: emuella_j2k::ComponentDomain) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_components(self, components: emuella_j2k::ComponentSelection) -> Self
+pub fn emuella_j2k::PartialDecodeOptions::with_icc_black_point_compensation(self, icc_black_point_compensation: bool) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_limits(self, limits: emuella_j2k::DecodeLimits) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_max_quality_layers(self, max_quality_layers: core::option::Option<u16>) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_region(self, region: core::option::Option<emuella_j2k::Region>) -> Self
@@ -2882,6 +3119,53 @@ impl core::marker::Sync for emuella_j2k::SourceErrorKind
 impl core::marker::Unpin for emuella_j2k::SourceErrorKind
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::SourceErrorKind
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::SourceErrorKind
+pub struct emuella_j2k::SourceFileDecoder<S>
+emuella_j2k::SourceFileDecoder: private fields
+impl<S: emuella_j2k::CodestreamSource> pub const fn emuella_j2k::SourceFileDecoder<S>::metadata(&self) -> &emuella_j2k::Metadata
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::decode_partial(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::decode_partial_with_stop(&self, options: &emuella_j2k::PartialDecodeOptions, stop: &core::sync::atomic::AtomicBool) -> emuella_j2k::Result<emuella_j2k::Image>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::decode_rendered(&self, options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::decode_rendered_partial(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::decode_rendered_partial_with_stop(&self, options: &emuella_j2k::PartialDecodeOptions, stop: &core::sync::atomic::AtomicBool) -> emuella_j2k::Result<emuella_j2k::Image>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::decode_rendered_with_stop(&self, options: &emuella_j2k::DecodeOptions, stop: &core::sync::atomic::AtomicBool) -> emuella_j2k::Result<emuella_j2k::Image>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::open(source: S) -> emuella_j2k::Result<Self>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::open_with_limits(source: S, limits: emuella_j2k::SourceFileLimits) -> emuella_j2k::Result<Self>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::partial_component_info(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::ComponentInfo>>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::partial_info(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::ImageInfo>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::release_retained(&self)
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::rendered_partial_info(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::ImageInfo>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::rendered_shape(&self, options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::DecodeShape>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::retained_bytes(&self) -> u64
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::source(&self) -> &S
+impl<S> core::marker::Send for emuella_j2k::SourceFileDecoder<S> where S: core::marker::Send
+impl<S> core::marker::Sync for emuella_j2k::SourceFileDecoder<S> where S: core::marker::Sync
+impl<S> core::marker::Unpin for emuella_j2k::SourceFileDecoder<S> where S: core::marker::Unpin
+impl<S> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::SourceFileDecoder<S> where S: core::panic::unwind_safe::RefUnwindSafe
+impl<S> core::panic::unwind_safe::UnwindSafe for emuella_j2k::SourceFileDecoder<S> where S: core::panic::unwind_safe::UnwindSafe
+#[non_exhaustive] pub struct emuella_j2k::SourceFileLimits
+pub emuella_j2k::SourceFileLimits::boxes: emuella_j2k::FileMetadataLimits
+pub emuella_j2k::SourceFileLimits::codestream: emuella_j2k::Part1SourceIndexLimits
+impl core::clone::Clone for emuella_j2k::SourceFileLimits
+impl core::cmp::Eq for emuella_j2k::SourceFileLimits
+impl core::cmp::PartialEq for emuella_j2k::SourceFileLimits
+impl core::default::Default for emuella_j2k::SourceFileLimits
+impl core::fmt::Debug for emuella_j2k::SourceFileLimits
+impl core::marker::Copy for emuella_j2k::SourceFileLimits
+impl core::marker::Send for emuella_j2k::SourceFileLimits
+impl core::marker::Sync for emuella_j2k::SourceFileLimits
+impl core::marker::Unpin for emuella_j2k::SourceFileLimits
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::SourceFileLimits
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::SourceFileLimits
+pub const fn emuella_j2k::SourceFileLimits::with_boxes(self, boxes: emuella_j2k::FileMetadataLimits) -> Self
+pub const fn emuella_j2k::SourceFileLimits::with_codestream(self, codestream: emuella_j2k::Part1SourceIndexLimits) -> Self
+pub struct emuella_j2k::SourceFileMetadata
+emuella_j2k::SourceFileMetadata: private fields
+impl core::marker::Send for emuella_j2k::SourceFileMetadata
+impl core::marker::Sync for emuella_j2k::SourceFileMetadata
+impl core::marker::Unpin for emuella_j2k::SourceFileMetadata
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::SourceFileMetadata
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::SourceFileMetadata
+pub fn emuella_j2k::SourceFileMetadata::boxes(&self) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::FileMetadataBox<'_>>>
 #[non_exhaustive] pub struct emuella_j2k::SourceMetrics
 pub emuella_j2k::SourceMetrics::source_bytes_requested: u64
 pub emuella_j2k::SourceMetrics::source_bytes_returned: u64
@@ -3017,6 +3301,7 @@ impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::WaveletTransform
 pub fn emuella_j2k::apply_icc_profile(image: &emuella_j2k::Image, profile: &[u8], intent: emuella_j2k::IccRenderingIntent) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::apply_icc_profile_with_black_point_compensation(image: &emuella_j2k::Image, profile: &[u8], intent: emuella_j2k::IccRenderingIntent) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::compose_jpx<'f, 'a>(file: &'f emuella_j2k::JpxFile<'a>, options: &emuella_j2k::DecodeOptions, limits: &emuella_j2k::JpxFrameLimits) -> emuella_j2k::Result<emuella_j2k::JpxFrames<'f, 'a>>
+pub fn emuella_j2k::compose_jpx_thread<'f, 'a>(file: &'f emuella_j2k::JpxFile<'a>, thread: usize, options: &emuella_j2k::DecodeOptions, limits: &emuella_j2k::JpxFrameLimits) -> emuella_j2k::Result<emuella_j2k::JpxFrames<'f, 'a>>
 pub fn emuella_j2k::decode(input: &[u8], options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::decode_component_info(input: &[u8], options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::ComponentInfo>>
 pub fn emuella_j2k::decode_htj2k_with_workspace(input: &[u8], options: &emuella_j2k::DecodeOptions, workspace: &mut emuella_j2k::Htj2kDecodeWorkspace) -> emuella_j2k::Result<core::option::Option<emuella_j2k::Image>>
@@ -3028,10 +3313,13 @@ pub fn emuella_j2k::decode_partial_component_info(input: &[u8], options: &emuell
 pub fn emuella_j2k::decode_partial_info(input: &[u8], options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::ImageInfo>
 pub fn emuella_j2k::decode_partial_into(input: &[u8], target: &mut emuella_j2k::ImageViewMut<'_>, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<()>
 pub fn emuella_j2k::decode_partial_into_with_workspace(input: &[u8], target: &mut emuella_j2k::ImageViewMut<'_>, options: &emuella_j2k::PartialDecodeOptions, workspace: &mut emuella_j2k::Part1DecodeWorkspace) -> emuella_j2k::Result<()>
+pub fn emuella_j2k::decode_partial_with_stop(input: &[u8], options: &emuella_j2k::PartialDecodeOptions, stop: &core::sync::atomic::AtomicBool) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::decode_rendered_partial(input: &[u8], options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::decode_rendered_partial_info(input: &[u8], options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::ImageInfo>
 pub fn emuella_j2k::decode_rendered_partial_into(input: &[u8], target: &mut emuella_j2k::ImageViewMut<'_>, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<()>
+pub fn emuella_j2k::decode_rendered_partial_with_stop(input: &[u8], options: &emuella_j2k::PartialDecodeOptions, stop: &core::sync::atomic::AtomicBool) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::decode_shape(input: &[u8], options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::DecodeShape>
+pub fn emuella_j2k::decode_with_stop(input: &[u8], options: &emuella_j2k::DecodeOptions, stop: &core::sync::atomic::AtomicBool) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::encode(image: emuella_j2k::ImageView<'_>, options: &emuella_j2k::EncodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
 pub fn emuella_j2k::encode_general(image: &emuella_j2k::GeneralEncodeImage<'_>, options: &emuella_j2k::GeneralEncodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
 pub fn emuella_j2k::encode_general_file(image: &emuella_j2k::GeneralEncodeImage<'_>, options: &emuella_j2k::GeneralEncodeOptions, markers: &emuella_j2k::GeneralEncodeMarkers<'_>, control: &emuella_j2k::GeneralEncodeControl<'_>, file: &emuella_j2k::FileWriteOptions<'_>) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
@@ -3049,6 +3337,9 @@ pub fn emuella_j2k::execute_prepared_part1_decode(prepared: &emuella_j2k::Prepar
 pub fn emuella_j2k::general_encode_components(image: emuella_j2k::ImageView<'_>) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::GeneralEncodeComponent<'_>>>
 pub fn emuella_j2k::general_encode_requirements(image: &emuella_j2k::GeneralEncodeImage<'_>, options: &emuella_j2k::GeneralEncodeOptions, markers: &emuella_j2k::GeneralEncodeMarkers<'_>) -> emuella_j2k::Result<emuella_j2k::GeneralEncodeRequirements>
 pub fn emuella_j2k::inspect(input: &[u8], options: &emuella_j2k::InspectOptions) -> emuella_j2k::Result<emuella_j2k::Metadata>
+pub fn emuella_j2k::inspect_coding(input: &[u8]) -> emuella_j2k::Result<core::option::Option<emuella_j2k::CodingInfo>>
+pub fn emuella_j2k::inspect_color_code_points(input: &[u8]) -> emuella_j2k::Result<core::option::Option<emuella_j2k::ColorCodePoints>>
+pub fn emuella_j2k::inspect_file_color(input: &[u8]) -> emuella_j2k::Result<core::option::Option<emuella_j2k::FileColorInfo>>
 pub fn emuella_j2k::inspect_part1_source(source: &dyn emuella_j2k::CodestreamSource) -> emuella_j2k::Result<emuella_j2k::Part1SourceInspection>
 pub fn emuella_j2k::lossless_bypass_encode_requirements(info: &emuella_j2k::ImageInfo, options: &emuella_j2k::EncodeOptions, limits: &emuella_j2k::LosslessEncodeLimits) -> emuella_j2k::Result<emuella_j2k::LosslessEncodeRequirements>
 pub fn emuella_j2k::lossless_encode_requirements(info: &emuella_j2k::ImageInfo, options: &emuella_j2k::EncodeOptions, limits: &emuella_j2k::LosslessEncodeLimits) -> emuella_j2k::Result<emuella_j2k::LosslessEncodeRequirements>
@@ -3057,6 +3348,9 @@ pub fn emuella_j2k::prepare_part1_decode_from_source<'a>(source: &'a dyn emuella
 pub fn emuella_j2k::read_file_metadata<'a>(input: &'a [u8], limits: &emuella_j2k::FileMetadataLimits) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::FileMetadataBox<'a>>>
 pub fn emuella_j2k::read_jpx<'a>(input: &'a [u8], limits: &emuella_j2k::JpxLimits) -> emuella_j2k::Result<emuella_j2k::JpxFile<'a>>
 pub fn emuella_j2k::read_jpx_codestream<'a>(file: &emuella_j2k::JpxFile<'a>, index: usize) -> emuella_j2k::Result<alloc::borrow::Cow<'a, [u8]>>
+pub fn emuella_j2k::read_source_file_metadata(source: &dyn emuella_j2k::CodestreamSource, limits: &emuella_j2k::FileMetadataLimits) -> emuella_j2k::Result<emuella_j2k::SourceFileMetadata>
 pub fn emuella_j2k::wrap_codestream(codestream: &[u8], options: &emuella_j2k::FileWriteOptions<'_>) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
 pub fn emuella_j2k::wrap_codestream_into(codestream: &[u8], output: &mut alloc::vec::Vec<u8>, options: &emuella_j2k::FileWriteOptions<'_>) -> emuella_j2k::Result<()>
+pub fn emuella_j2k::write_jpx(contents: &emuella_j2k::JpxContents<'_>) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
+pub fn emuella_j2k::write_jpx_into(contents: &emuella_j2k::JpxContents<'_>, output: &mut [u8]) -> emuella_j2k::Result<usize>
 impl<T: emuella_j2k::CodestreamSource + ?core::marker::Sized> emuella_j2k::CodestreamSource for &T
