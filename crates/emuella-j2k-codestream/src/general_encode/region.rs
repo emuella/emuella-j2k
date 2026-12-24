@@ -9,7 +9,8 @@
 //! (H.3.1). Its lifting steps make each sample of one parity from itself and
 //! its two neighbours of the other (F.3.8, PDF pages 142 and 143), so going
 //! back over a step marks the neighbours of every mark of that parity. That is
-//! two steps for the 5-3 transform and four for the 9-7. A neighbour beyond an
+//! two steps for the 5-3 transform and four for the 9-7, and as many as any
+//! other kernel has (`wavelet.rs`). A neighbour beyond an
 //! end of the line mirrors the one on the other side (F.3.7), which is marked
 //! already.
 
@@ -18,7 +19,7 @@ use alloc::vec::Vec;
 use super::geometry::{Rect, TileComponent};
 use super::{
     Execution, GeneralEncodeError, MAX_MAGNITUDE_BITPLANES, Part, Result, level_areas, reserve,
-    to_usize,
+    to_usize, wavelet,
 };
 
 /// The most magnitude bit-planes of a sub-band in a component with a region:
@@ -189,6 +190,10 @@ pub(super) fn marks(part: &Part<'_>, execution: &Execution<'_>) -> Result<Option
     let Some(mut marks) = region.mark(part.whole, tile)? else {
         return Ok(None);
     };
+    if let Some(shape) = part.geometry.shape {
+        wavelet::analyse(&mut marks, part.index, &part.geometry, shape, execution)?;
+        return Ok(Some(marks));
+    }
     let steps = if part.component.quantization.is_reversible() {
         2
     } else {
@@ -201,7 +206,7 @@ pub(super) fn marks(part: &Part<'_>, execution: &Execution<'_>) -> Result<Option
 /// Turn marks of samples into those of the coefficients they are made of,
 /// placed as the in-place transform places them.
 fn trace_back(
-    geometry: &TileComponent,
+    geometry: &TileComponent<'_>,
     marks: &mut [u8],
     steps: usize,
     execution: &Execution<'_>,

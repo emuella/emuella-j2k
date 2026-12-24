@@ -442,6 +442,12 @@ impl<'e> Plan<'e> {
                 if own.trellis {
                     return refuse("trellis", NO_COMPONENT);
                 }
+                if own.decomposition.is_some() {
+                    return refuse("decomposition", NO_COMPONENT);
+                }
+                if own.kernel.is_some() {
+                    return refuse("kernel", NO_COMPONENT);
+                }
             }
         }
         if count < image.components.len()

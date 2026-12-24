@@ -10,8 +10,8 @@ use core::sync::atomic::Ordering;
 use super::super::{
     GeneralEncodeControl, GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeFrameRate,
     GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeQuantization,
-    GeneralEncodeRegion, GeneralEncodeStep, encode_with_control, encode_with_markers, parts,
-    requirements,
+    GeneralEncodeRegion, GeneralEncodeStep, Settings, encode_with_control, encode_with_markers,
+    parts, requirements,
 };
 use super::*;
 use GeneralEncodeArray::{Float32, Float64, Signed16, Signed32};
@@ -256,9 +256,15 @@ fn forward(
     let (image, markers) = plan.coded(&markers);
     let grid = check_grid(&image, &options)?;
     let mut planes = Planes::new(&plan, &grid, grid.image, &execution)?;
-    let found = parts(&image, &options, markers.part2, &grid, grid.image)
-        .map(|part| Ok(planes.next(&part)?[0]))
-        .collect::<Result<_>>()?;
+    let found = parts(
+        &image,
+        &Settings::plain(&options),
+        markers.part2,
+        &grid,
+        grid.image,
+    )
+    .map(|part| Ok(planes.next(&part)?[0]))
+    .collect::<Result<_>>()?;
     planes.finish()?;
     let depths = image.components.iter().map(|own| own.bits_per_sample);
     Ok((found, depths.collect()))

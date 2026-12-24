@@ -51,7 +51,7 @@ both use; other decoders [check it](#testing).
 | `general_encode/rate.rs` | The search for layers of a target size |
 | `general_encode/quality.rs` | The search for layers of a target quality |
 | `general_encode/sets.rs` | The HT sets that layers with targets choose from |
-| `general_encode/part2.rs`, `arrays.rs`, `decorrelation.rs`, `trellis.rs` | The [extensions of Part 2](part2-encoding.md) |
+| `general_encode/part2.rs`, `arrays.rs`, `decorrelation.rs`, `trellis.rs`, `decomposition.rs`, `wavelet.rs` | The [extensions of Part 2](part2-encoding.md) |
 | `general_encode/execution.rs` | Threads, limits on storage and the stop flag |
 
 The transforms come from `emuella-j2k-transform`, the reversible ones in their
@@ -159,16 +159,17 @@ cost bit-planes.
 | Packet headers | In the bit stream, or all in PPM or all in PPT marker segments |
 | Comments | Any number of 1 to 65531 bytes, binary or ISO/IEC 8859-15, in the main header |
 | Region of interest | Maximum shift, of any samples of any component, in the main header; at most 15 magnitude bit-planes in each sub-band of that component |
-| Extensions of Part 2 | [Point transforms, component stages of arrays, DC offsets, deadzones and trellis coded quantisation](part2-encoding.md) |
+| Extensions of Part 2 | [Point transforms, component stages of arrays, DC offsets, deadzones, trellis coded quantisation, arbitrary decomposition and symmetric kernels](part2-encoding.md) |
 | Layers | 1 to 65535, each by the number of coding passes it holds, by size or by quality, over code-blocks of any kind |
 
 The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
 component whose coding or quantisation differs from what those say, with an RGN
-for each that has a region of interest, any DCO, NLT, POC, COM, TLM and PPM in
-that order, the tile-parts and EOC. A tile-part header is SOT, any POC, PLT and
-PPT, and SOD. `Rsiz` is zero without HT code-blocks, a
+for each that has a region of interest, any [marker segments of Part
+2](part2-encoding.md#signalling), POC, COM, TLM and PPM in that order, the
+tile-parts and EOC. A tile-part header is SOT, any COC that Part 2 asks for, POC,
+PLT and PPT, and SOD. `Rsiz` is zero without HT code-blocks, a
 [profile](#digital-cinema-profiles) or an [extension of Part
-2](part2-encoding.md#signalling), which alone brings DCO or NLT. A packet none
+2](part2-encoding.md#signalling), which alone brings those. A packet none
 of whose code-blocks holds a non-zero coefficient is written as an empty one.
 
 COD describes component 0. QCD describes the first component that has as many
@@ -338,7 +339,7 @@ quality](#layers-of-a-target-quality) but not to where layers of a size are cut.
 | Factor | Value |
 |---|---|
 | Step | The square of the sub-band's step, or 1 without quantisation |
-| Wavelet | The energy of the waveform that a coefficient of 1 synthesises, the product of one for the rows and one for the columns. For a level's low-pass and high-pass filters it is found level by level from the inner products of the shifted low-pass waveforms |
+| Wavelet | The energy of the waveform that a coefficient of 1 synthesises, the product of one for the rows and one for the columns. For a level's low-pass and high-pass filters it is found level by level from the inner products of the shifted low-pass waveforms. [Kernels and decompositions](part2-encoding.md#weights-and-guard-bits) of Part 2 have weights of their own, found alike |
 | Component transform | The energy that an error of 1 in the component has in the three it is made of: 3, 11/16 and 11/16 for the reversible one, the squared columns of the inverse for the other. [Component stages](part2-encoding.md#rate-control-with-stages) weigh by their arrays |
 
 The weights hold away from the edges of a tile, where the filters fold, and the
@@ -926,7 +927,7 @@ to the magnitude bound in CAP; the bytes of a cleanup pass do not depend on it.
 The profile-scoped HT encoders keep the guard bits they had.
 
 A DC offset of Part 2 can [need more](part2-encoding.md#dc-offsets), which are
-added to these.
+added to these, and so can a [kernel](part2-encoding.md#weights-and-guard-bits).
 
 The encoder settles the guard bits from the parameters, before any tile is
 coded, because the main header declares them for the whole image. Guard bits
@@ -1024,7 +1025,8 @@ the component transform:
 A [point transform](part2-encoding.md#bounds) adds a table of at most 256 KiB.
 A [trellis](part2-encoding.md#bounds) adds nothing to what is counted. [Component
 stages](part2-encoding.md#bounds) hold up to all planes of a tile at once, at 4
-bytes a sample.
+bytes a sample. [Decompositions and kernels](part2-encoding.md#bounds) add a few
+tens of KiB.
 
 To that add 128 KiB for the state of the block coder, and a record for each
 code-block, codeword segment and packet of the tile, in every layer, and its

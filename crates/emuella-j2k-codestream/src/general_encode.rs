@@ -43,6 +43,7 @@
 
 mod arrays;
 mod cinema;
+mod decomposition;
 mod decorrelation;
 mod distortion;
 mod execution;
@@ -56,6 +57,7 @@ mod rate;
 mod region;
 mod sets;
 mod trellis;
+mod wavelet;
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -80,8 +82,9 @@ use crate::transform::{
     forward_irreversible_color_transform_f64, forward_reversible_5_3,
     forward_reversible_color_transform,
 };
+use decomposition::{Shapes, SubBands};
 use execution::{Charge, Execution, Queue, Store, THREAD_GRAIN, share};
-use geometry::{Band, Orientation, Rect, TileComponent, TileGrid};
+use geometry::{Band, Orientation, Rect, SubBand, TileComponent, TileGrid};
 use layers::{Contribution, Detail, Layers};
 use markers::{Schedule, Schedules, Series, put_comments, put_progression_changes};
 use packet::{CodedBlock, PrecinctBand, PrecinctHeaders, Segment};
@@ -93,6 +96,10 @@ pub use arrays::{
     component_depths,
 };
 pub use cinema::{GeneralEncodeFrameRate, GeneralEncodeProfile};
+pub use decomposition::{
+    GeneralEncodeDecomposition, GeneralEncodeIrreversibleKernel, GeneralEncodeKernel,
+    GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep, GeneralEncodeSplit,
+};
 pub use decorrelation::{GeneralEncodeDecorrelation, decorrelation};
 pub use execution::GeneralEncodeControl;
 pub use layers::GeneralEncodeLayers;
@@ -179,7 +186,9 @@ impl GeneralEncodeStep {
     /// The step size in a sub-band of gain `log2_gain` (equation E-3).
     fn size(self, bits_per_sample: u8, log2_gain: u8) -> Result<f64> {
         let step = IrreversibleQuantizationStep::new(self.exponent, self.mantissa)?;
-        Ok(step.delta_f64(bits_per_sample, log2_gain)?)
+        // The equation has the two only as a sum. The gains of Part 2 go
+        // further than the transform crate's.
+        Ok(step.delta_f64(bits_per_sample + log2_gain, 0)?)
     }
 }
 
@@ -816,7 +825,8 @@ pub enum GeneralEncodeError {
     /// range; they encode without that transform. With quantisation, a step
     /// whose exponent is 30 or 31 can be too fine for the coefficients. A
     /// [DC offset](GeneralEncodePart2::dc_offsets) can move samples so far that
-    /// they need more than the seven guard bits that there are.
+    /// they need more than the seven guard bits that there are. So can a
+    /// [kernel](GeneralEncodePart2Component::kernel) of large coefficients.
     MagnitudeOverflow { component: u16 },
     /// The image needs more of a counted resource than this encoder admits.
     /// `requested` is the whole image's count of tiles or tile-components, or
@@ -1041,6 +1051,8 @@ fn encode_layers_into(
         None => (image, markers),
     };
     let arrays = arrays.as_ref();
+    let shapes = &Shapes::new(image, options, &markers.part2, &execution)?;
+    let options = &Settings { options, shapes };
     let grid = check_image(image, options, markers)?;
     let layers = &layers?;
     check_samples(image, arrays, &grid)?;
@@ -1112,6 +1124,8 @@ pub fn requirements(
         None => (image, markers),
     };
     let arrays = arrays.as_ref();
+    let shapes = &Shapes::new(image, options, &markers.part2, &execution)?;
+    let options = &Settings { options, shapes };
     let grid = check_image(image, options, markers)?;
     let layers = markers.quality_layers.checked()?;
     let demand = Demand::new(image, options, markers, arrays, &layers, &grid, &execution)?;
@@ -1127,9 +1141,11 @@ pub fn requirements(
         coded: None,
     };
     encoder.plan(&demand)?;
-    // What the plan of component stages takes, and then what it keeps beside
-    // the rest.
+    // What the plan of component stages takes, then that of decompositions and
+    // kernels, and then what both keep beside the rest.
     let (peak, kept) = arrays.map_or((0, 0), |plan| (plan.peak, plan.kept));
+    let peak = peak.max(kept + shapes.peak);
+    let kept = kept + shapes.kept;
     let working = kept as u64 + demand.working as u64 + demand.rate as u64;
     Ok(GeneralEncodeRequirements {
         component_samples: demand.samples,
@@ -1138,10 +1154,37 @@ pub fn requirements(
     })
 }
 
+/// How to encode an image whose decompositions and kernels are resolved.
+#[derive(Clone, Copy)]
+struct Settings<'a> {
+    options: &'a GeneralEncodeOptions,
+    shapes: &'a Shapes<'a>,
+}
+
+impl core::ops::Deref for Settings<'_> {
+    type Target = GeneralEncodeOptions;
+
+    fn deref(&self) -> &GeneralEncodeOptions {
+        self.options
+    }
+}
+
+#[cfg(test)]
+impl<'a> Settings<'a> {
+    /// Those of an image whose components are all transformed as under Part 1.
+    pub(crate) fn plain(options: &'a GeneralEncodeOptions) -> Self {
+        use alloc::boxed::Box;
+
+        let execution = Box::leak(Box::new(Execution::unlimited()));
+        let shapes = Box::leak(Box::new(Shapes::none(execution)));
+        Self { options, shapes }
+    }
+}
+
 /// Make the checks that need neither samples nor storage.
 fn check_image(
     image: &GeneralEncodeImage<'_>,
-    options: &GeneralEncodeOptions,
+    options: &Settings<'_>,
     markers: &GeneralEncodeMarkers<'_>,
 ) -> Result<TileGrid> {
     check_coding(None, &options.coding())?;
@@ -1182,7 +1225,7 @@ impl Demand {
     /// and packets.
     fn new(
         image: &GeneralEncodeImage<'_>,
-        options: &GeneralEncodeOptions,
+        options: &Settings<'_>,
         markers: &GeneralEncodeMarkers<'_>,
         arrays: Option<&arrays::Plan<'_>>,
         layers: &Layers<'_>,
@@ -1192,7 +1235,7 @@ impl Demand {
         let mut demand = Self::default();
         // Bytes at their most in any tile. Those of the planes and those of
         // the packets are not held together.
-        let (mut planes, mut lines, mut packets) = (0_u64, [0_u64; 2], 0_u64);
+        let (mut planes, mut lines, mut packets) = (0_u64, [0_u64; 3], 0_u64);
         // One for each component at a time while its samples are loaded.
         let mut table = 0_u64;
         for tile in grid.tiles() {
@@ -1204,15 +1247,17 @@ impl Demand {
             let mut most_blocks = 0;
             for (index, component) in numbered(image) {
                 execution.check()?;
-                let geometry = tile_component(tile, options, component);
+                let geometry = tile_component(tile, options, index, component);
                 let (width, height) = (geometry.rect.width(), geometry.rect.height());
+                // As many as three sub-bands of the most code-blocks.
+                let bands = geometry.sub_bands().most().div_ceil(3) as u64;
                 let samples = width * height;
                 demand.samples = demand.samples.saturating_add(samples);
                 for resolution in 0..=geometry.levels {
                     for band in geometry.bands(resolution) {
-                        let blocks = geometry.band_code_blocks(resolution, &band);
+                        let blocks = geometry.band_code_blocks(&band);
                         demand.code_blocks += blocks;
-                        most_blocks = most_blocks.max(blocks);
+                        most_blocks = most_blocks.max(blocks.saturating_mul(bands));
                     }
                 }
                 // The coefficients in 32 bits, before those the samples in 64
@@ -1237,6 +1282,9 @@ impl Demand {
                 let line = &mut lines[usize::from(reversible)];
                 let line_bytes = if reversible { 3 * 4 } else { 2 * 8 };
                 *line = width.max(height).saturating_mul(line_bytes).max(*line);
+                if geometry.shape.is_some() {
+                    lines[2] = lines[2].max(wavelet::line_bytes(width.max(height)));
+                }
             }
             if let Some(plan) = arrays {
                 planes = planes.max(plan.plane_bytes(tile));
@@ -1268,6 +1316,7 @@ impl Demand {
             planes.max(packets),
             lines[0],
             lines[1],
+            lines[2],
             table,
             schedules,
             CODER_BYTES as u64,
@@ -1448,7 +1497,7 @@ fn numbered<'a>(
 
 fn check_components(
     image: &GeneralEncodeImage<'_>,
-    options: &GeneralEncodeOptions,
+    options: &Settings<'_>,
     markers: &GeneralEncodeMarkers<'_>,
     grid: &TileGrid,
 ) -> Result<()> {
@@ -1471,15 +1520,18 @@ fn check_components(
         if let Some(coding) = component.coding {
             check_coding(Some(index), coding)?;
         }
-        let levels = component.coding(options).decomposition_levels;
+        let bands = SubBands {
+            levels: component.coding(options).decomposition_levels,
+            shape: options.shapes.of(index),
+        };
         let steps = Steps::new(index, component, options, bits);
-        if let Err(message) = steps.check(levels) {
+        if let Err(message) = steps.check(&bands) {
             return refuse("quantization", message);
         }
         if let Some(Err(message)) = component.region.map(|region| region.check(rect)) {
             return refuse("region", message);
         }
-        let allowed = steps.guard_bit_range(levels, component.most_bitplanes());
+        let allowed = steps.guard_bit_range(&bands, component.most_bitplanes());
         match component.guard_bits {
             Some(guard_bits) if guard_bits > MAX_GUARD_BITS => {
                 return refuse("guard_bits", "guard bits must be 0 to 7");
@@ -1640,15 +1692,17 @@ fn check_samples(
     Ok(())
 }
 
-fn tile_component(
+fn tile_component<'a>(
     tile: Rect,
-    options: &GeneralEncodeOptions,
+    options: &Settings<'a>,
+    index: u16,
     component: &GeneralEncodeComponent<'_>,
-) -> TileComponent {
+) -> TileComponent<'a> {
     let coding = component.coding(options);
     TileComponent {
         rect: tile.sampled(component.separation()),
         levels: coding.decomposition_levels,
+        shape: options.shapes.of(index),
         code_block: coding.code_block_exponents,
         precincts: coding.precinct_exponents,
     }
@@ -1695,7 +1749,7 @@ impl Packet {
 /// of each tile-part, or none for one that has all of its tile's.
 fn check_packets(
     image: &GeneralEncodeImage<'_>,
-    options: &GeneralEncodeOptions,
+    options: &Settings<'_>,
     layers: &Layers<'_>,
     schedules: &mut Schedules<'_>,
     grid: &TileGrid,
@@ -1724,7 +1778,7 @@ fn check_packets(
 /// packets (B.6, PDF page 86).
 fn count_packets(
     image: &GeneralEncodeImage<'_>,
-    options: &GeneralEncodeOptions,
+    options: &Settings<'_>,
     layers: &Layers<'_>,
     schedule: Option<&Schedule<'_>>,
     tile: Rect,
@@ -1734,7 +1788,7 @@ fn count_packets(
     // limit all the same.
     let mut count = 0_u64;
     for (index, component) in numbered(image) {
-        let geometry = tile_component(tile, options, component);
+        let geometry = tile_component(tile, options, index, component);
         for resolution in 0..=geometry.levels {
             // Any number of volumes may place these.
             execution.check()?;
@@ -1759,7 +1813,7 @@ fn count_packets(
             for band in geometry.bands(resolution) {
                 check_limit(
                     "code-blocks in a sub-band",
-                    geometry.band_code_blocks(resolution, &band),
+                    geometry.band_code_blocks(&band),
                     MAX_SUBBAND_CODE_BLOCKS,
                 )?;
             }
@@ -1773,7 +1827,7 @@ fn count_packets(
 /// a schedule, making the checks of [`count_packets`] first.
 fn plan_packets(
     image: &GeneralEncodeImage<'_>,
-    options: &GeneralEncodeOptions,
+    options: &Settings<'_>,
     layers: &Layers<'_>,
     schedule: Option<&Schedule<'_>>,
     tile: Rect,
@@ -1832,13 +1886,13 @@ fn sort_by_key<T, K: Ord>(
 /// [`CodedTile`].
 fn for_each_precinct(
     image: &GeneralEncodeImage<'_>,
-    options: &GeneralEncodeOptions,
+    options: &Settings<'_>,
     tile: Rect,
     mut visit: impl FnMut(Packet) -> Result<()>,
 ) -> Result<()> {
     let (mut first_block, mut number) = (0_usize, 0);
     for (index, component) in numbered(image) {
-        let geometry = tile_component(tile, options, component);
+        let geometry = tile_component(tile, options, index, component);
         for resolution in 0..=geometry.levels {
             for precinct in raster(geometry.precincts(resolution)) {
                 visit(Packet {
@@ -1859,7 +1913,7 @@ fn for_each_precinct(
                 // Fewer than the packets, whose number is limited.
                 number += 1;
                 for band in geometry.bands(resolution) {
-                    let cells = geometry.code_blocks(resolution, precinct, &band).cells;
+                    let cells = geometry.code_blocks(precinct, &band).cells;
                     first_block = to_usize(cells.width() * cells.height())?
                         .checked_add(first_block)
                         .ok_or(GeneralEncodeError::SizeOverflow)?;
@@ -1893,14 +1947,6 @@ fn raster(cells: Rect) -> impl Iterator<Item = (u64, u64)> {
     (cells.y0..cells.y1).flat_map(move |y| (cells.x0..cells.x1).map(move |x| (x, y)))
 }
 
-/// The place of a sub-band among those of its tile-component, in codestream
-/// order (F.3.1, PDF page 133).
-fn band_index(resolution: u8, orientation: Orientation) -> usize {
-    let (high_x, high_y) = orientation.high();
-    let place = usize::from(high_x) + 2 * usize::from(high_y);
-    3 * usize::from(resolution.saturating_sub(1)) + place
-}
-
 /// The step sizes that a component's quantisation marker segment carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Steps<'a> {
@@ -1932,14 +1978,24 @@ impl<'a> Steps<'a> {
         }
     }
 
-    /// Whether there is a step for each sub-band of `levels` decompositions,
-    /// or why not.
-    fn check(&self, levels: u8) -> core::result::Result<(), &'static str> {
+    /// Whether there is a step for each of the sub-bands, or why not.
+    fn check(&self, bands: &SubBands<'_>) -> core::result::Result<(), &'static str> {
+        let exponents = |step: &GeneralEncodeStep| {
+            let step = i16::from(step.exponent);
+            let mut exponents = bands.all().map(move |band| step + i16::from(band.relative));
+            // An exponent has five bits.
+            exponents.all(|exponent| (0..32).contains(&exponent))
+        };
         match self {
-            Self::Derived(step) if step.exponent < levels.saturating_sub(1) => {
+            Self::Derived(step)
+                if bands.shape.is_none() && step.exponent < bands.levels.saturating_sub(1) =>
+            {
                 Err("the derived exponent falls below zero at the finest level")
             }
-            Self::Expounded(steps) if steps.len() != 1 + 3 * usize::from(levels) => {
+            Self::Derived(step) if bands.shape.is_some() && !exponents(step) => {
+                Err("the exponent derived for a sub-band is not one of 0 to 31")
+            }
+            Self::Expounded(steps) if steps.len() != bands.count() => {
                 Err("expounded quantisation needs a step for every sub-band")
             }
             _ => Ok(()),
@@ -1948,38 +2004,33 @@ impl<'a> Steps<'a> {
 
     /// The exponent and mantissa of a sub-band. They must have passed
     /// [`check`](Self::check).
-    fn step(&self, resolution: u8, orientation: Orientation) -> GeneralEncodeStep {
-        // Decomposition levels between the sub-band and the coarsest.
-        let finer = resolution.saturating_sub(1);
+    fn step(&self, band: &SubBand) -> GeneralEncodeStep {
         match self {
             // Equation E-10 (PDF page 131).
             Self::Reversible { precision } => GeneralEncodeStep {
-                exponent: precision + orientation.log2_gain(),
+                exponent: precision + band.log2_gain,
                 mantissa: 0,
             },
             // Equation E-5 (PDF page 130).
             Self::Derived(step) => GeneralEncodeStep {
-                exponent: step.exponent - finer,
+                exponent: step.exponent.wrapping_add_signed(band.relative),
                 mantissa: step.mantissa,
             },
-            Self::Expounded(steps) => steps[band_index(resolution, orientation)],
+            Self::Expounded(steps) => steps[usize::from(band.number)],
         }
     }
 
     /// The steps of every sub-band, in codestream order (F.3.1, PDF page 133).
-    fn every(&self, levels: u8) -> impl Iterator<Item = GeneralEncodeStep> {
-        core::iter::once(self.step(0, Orientation::Ll)).chain((1..=levels).flat_map(|resolution| {
-            [Orientation::Hl, Orientation::Lh, Orientation::Hh]
-                .map(|orientation| self.step(resolution, orientation))
-        }))
+    fn every(&self, bands: &SubBands<'_>) -> impl Iterator<Item = GeneralEncodeStep> {
+        bands.all().map(|band| self.step(&band))
     }
 
     /// The guard bits that give every sub-band 1 to `most` magnitude
     /// bit-planes; empty when none do.
     /// A sub-band without coefficients is declared all the same, so it counts.
-    fn guard_bit_range(&self, levels: u8, most_bitplanes: u8) -> RangeInclusive<u8> {
+    fn guard_bit_range(&self, bands: &SubBands<'_>, most_bitplanes: u8) -> RangeInclusive<u8> {
         let (least, most) = self
-            .every(levels)
+            .every(bands)
             .fold((0, MAX_GUARD_BITS), |(least, most), step| {
                 match (most_bitplanes + 1).checked_sub(step.exponent) {
                     Some(allowed) => (
@@ -1995,9 +2046,9 @@ impl<'a> Steps<'a> {
 }
 
 /// What one component's quantisation marker segment says (A.6.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 struct Quantization<'a> {
-    levels: u8,
+    bands: SubBands<'a>,
     guard_bits: u8,
     steps: Steps<'a>,
     deadzone: GeneralEncodeDeadzone<'a>,
@@ -2014,21 +2065,29 @@ impl<'a> Quantization<'a> {
     fn new(
         index: u16,
         component: &GeneralEncodeComponent<'a>,
-        options: &GeneralEncodeOptions,
+        options: &Settings<'a>,
         coded: &Coded<'a>,
     ) -> Self {
         let steps = Steps::new(index, component, options, coded.depth.bits_per_sample);
         let coding = component.coding(options);
-        let levels = coding.decomposition_levels;
-        let allowed = steps.guard_bit_range(levels, component.most_bitplanes());
+        let bands = SubBands {
+            levels: coding.decomposition_levels,
+            shape: options.shapes.of(index),
+        };
+        let allowed = steps.guard_bit_range(&bands, component.most_bitplanes());
         let preferred = match coding.block_coder {
             GeneralEncodeBlockCoder::Classic => PREFERRED_GUARD_BITS,
             _ => PREFERRED_HT_GUARD_BITS,
         }
+        .max(
+            bands
+                .shape
+                .map_or(0, |shape| shape.guard_bits(coded.depth.bits_per_sample)),
+        )
         .saturating_add(coded.extra_guard_bits)
         .min(*allowed.end());
         let mut quantization = Self {
-            levels,
+            bands,
             guard_bits: component
                 .guard_bits
                 .unwrap_or(preferred.max(*allowed.start())),
@@ -2041,8 +2100,9 @@ impl<'a> Quantization<'a> {
             // The least that clears the background whatever its coefficients
             // (equation H-6, PDF page 157).
             quantization.region_shift = quantization
-                .sub_bands()
-                .map(|(resolution, orientation)| quantization.bitplanes(resolution, orientation))
+                .bands
+                .all()
+                .map(|band| quantization.bitplanes(&band))
                 .fold(0, u8::max);
         }
         quantization
@@ -2050,47 +2110,37 @@ impl<'a> Quantization<'a> {
 
     /// The magnitude bit-planes that a sub-band codes, with those that a region
     /// of interest adds (equation H-3, PDF page 156).
-    fn coded_bitplanes(&self, resolution: u8, orientation: Orientation) -> u8 {
-        self.bitplanes(resolution, orientation) + self.region_shift
+    fn coded_bitplanes(&self, band: &SubBand) -> u8 {
+        self.bitplanes(band) + self.region_shift
     }
 
     /// The magnitude bit-planes of a sub-band, equation E-2 (PDF page 129).
-    fn bitplanes(&self, resolution: u8, orientation: Orientation) -> u8 {
-        self.steps.step(resolution, orientation).exponent + self.guard_bits - 1
+    fn bitplanes(&self, band: &SubBand) -> u8 {
+        self.steps.step(band).exponent + self.guard_bits - 1
     }
 
     /// The least B of Part 15 8.7.3 (PDF page 32) that bounds what an HT
     /// cleanup pass can hold in these bit-planes. Under the 9-7 transform a
     /// sub-band's own bound is a power of two above B's by one less than its
-    /// decomposition level.
+    /// decomposition level, half of one counting for none.
     fn magnitude_bound(&self) -> u8 {
         let reversible = matches!(self.steps, Steps::Reversible { .. });
-        let bound = |(resolution, orientation): (u8, Orientation)| {
-            let bitplanes = self.coded_bitplanes(resolution, orientation);
+        let bound = |band: SubBand| {
+            let bitplanes = self.coded_bitplanes(&band);
             if reversible {
                 bitplanes
             } else {
-                let level = self.levels + 1 - resolution.max(1);
-                (bitplanes + 1).saturating_sub(level)
+                (bitplanes + 1).saturating_sub(band.halvings() / 2)
             }
         };
-        self.sub_bands().map(bound).fold(0, u8::max)
-    }
-
-    /// The resolution level and orientation of each sub-band.
-    fn sub_bands(&self) -> impl Iterator<Item = (u8, Orientation)> + use<> {
-        let high = |resolution| {
-            [Orientation::Hl, Orientation::Lh, Orientation::Hh]
-                .map(|orientation| (resolution, orientation))
-        };
-        core::iter::once((0, Orientation::Ll)).chain((1..=self.levels).flat_map(high))
+        self.bands.all().map(bound).fold(0, u8::max)
     }
 
     /// The bytes that [`put_quantization`] writes: Table A.28's style and
     /// guard bits, then one or two bytes a step (Tables A.29 and A.30), and two
     /// for each adjustment of a deadzone.
     fn marker_bytes(&self) -> u16 {
-        let sub_bands = 1 + 3 * u16::from(self.levels);
+        let sub_bands = self.bands.count() as u16;
         1 + match self.steps {
             Steps::Reversible { .. } => sub_bands,
             Steps::Derived(_) => 2,
@@ -2103,17 +2153,17 @@ impl<'a> Quantization<'a> {
     }
 
     /// Whether the two marker segments say the same. A derived step alone says
-    /// nothing of the decomposition levels.
+    /// nothing of the sub-bands, and an exponent alone tells their gains.
     fn is_signalled_as(&self, other: &Self) -> bool {
         self.guard_bits == other.guard_bits
             && self.steps == other.steps
             && self.deadzone == other.deadzone
             && self.trellis == other.trellis
-            && (self.levels == other.levels || matches!(self.steps, Steps::Derived(_)))
+            && (matches!(self.steps, Steps::Derived(_)) || self.bands.gain_as(&other.bands))
     }
 
     /// Whether every sub-band of `plane` fits its bit-planes.
-    fn holds(&self, geometry: &TileComponent, plane: &[i32], stride: usize) -> Result<bool> {
+    fn holds(&self, geometry: &TileComponent<'_>, plane: &[i32], stride: usize) -> Result<bool> {
         for resolution in 0..=geometry.levels {
             for band in geometry.bands(resolution) {
                 if band.rect.is_empty() {
@@ -2123,7 +2173,7 @@ impl<'a> Quantization<'a> {
                     .flatten()
                     .fold(0, |bits, coefficient| bits | coefficient.unsigned_abs());
                 let needed = u32::BITS - magnitudes.leading_zeros();
-                if needed > self.bitplanes(resolution, band.orientation).into() {
+                if needed > self.bitplanes(&band.own).into() {
                     return Ok(false);
                 }
             }
@@ -2265,7 +2315,7 @@ impl<'e> TileCoder<'e> {
     fn code(
         &mut self,
         image: &GeneralEncodeImage<'_>,
-        options: &GeneralEncodeOptions,
+        options: &Settings<'_>,
         part2: GeneralEncodePart2<'_>,
         arrays: Option<&arrays::Plan<'_>>,
         grid: &TileGrid,
@@ -2323,15 +2373,26 @@ impl<'e> TileCoder<'e> {
 
     fn code_reversible(&mut self, part: &Part<'_>, mut plane: Vec<i32>) -> Result<()> {
         let stride = to_usize(part.geometry.rect.width())?;
-        let lines = &mut self.workspace.lines;
-        forward_wavelet(&part.geometry, &mut plane, stride, lines, self.execution)?;
+        if let Some(shape) = part.geometry.shape {
+            let geometry = &part.geometry;
+            wavelet::analyse(&mut plane, part.index, geometry, shape, self.execution)?;
+        } else {
+            let lines = &mut self.workspace.lines;
+            forward_wavelet(&part.geometry, &mut plane, stride, lines, self.execution)?;
+        }
         self.code_coefficients(part, &mut plane, stride, 0.0)
     }
 
     fn code_irreversible(&mut self, part: &Part<'_>, mut plane: Vec<f64>) -> Result<()> {
         let stride = to_usize(part.geometry.rect.width())?;
-        let lines = &mut self.workspace.real_lines;
-        forward_irreversible_wavelet(&part.geometry, &mut plane, stride, lines, self.execution)?;
+        if let Some(shape) = part.geometry.shape {
+            let geometry = &part.geometry;
+            wavelet::analyse(&mut plane, part.index, geometry, shape, self.execution)?;
+        } else {
+            let lines = &mut self.workspace.real_lines;
+            let geometry = &part.geometry;
+            forward_irreversible_wavelet(geometry, &mut plane, stride, lines, self.execution)?;
+        }
         if part.quantization.trellis {
             // The coefficients take twice the storage of indices, and the marks
             // no more than those would beside them.
@@ -2573,7 +2634,7 @@ struct Part<'a> {
     component: &'a GeneralEncodeComponent<'a>,
     /// What Part 2 makes of it.
     coded: Coded<'a>,
-    geometry: TileComponent,
+    geometry: TileComponent<'a>,
     style: GeneralEncodeCodeBlockStyle,
     coder: GeneralEncodeBlockCoder,
     quantization: Quantization<'a>,
@@ -2587,7 +2648,7 @@ struct Part<'a> {
     /// of its own range.
     range: Option<f64>,
     /// What errors in each sub-band are worth, if that matters.
-    weights: Option<rate::Weights>,
+    weights: Option<rate::Weights<'a>>,
 }
 
 /// One component's samples in a tile, or in any part of the image.
@@ -2603,13 +2664,13 @@ struct Source<'a> {
 
 impl Part<'_> {
     /// The step size of a sub-band under the irreversible transform.
-    fn step_size(&self, resolution: u8, orientation: Orientation) -> Result<f64> {
+    fn step_size(&self, band: &SubBand) -> Result<f64> {
         // R_I of equation E-4 (PDF page 129) is the SIZ precision, whatever
         // the component transform.
         self.quantization
             .steps
-            .step(resolution, orientation)
-            .size(self.coded.depth.bits_per_sample, orientation.log2_gain())
+            .step(band)
+            .size(self.coded.depth.bits_per_sample, band.log2_gain)
     }
 
     /// The code-blocks in the order of [`CodedTile`].
@@ -2619,15 +2680,14 @@ impl Part<'_> {
             raster(geometry.precincts(resolution)).flat_map(move |precinct| {
                 geometry.bands(resolution).flat_map(move |band| {
                     let quantization = &self.quantization;
-                    let bitplanes = quantization.coded_bitplanes(resolution, band.orientation);
+                    let bitplanes = quantization.coded_bitplanes(&band.own);
                     let weight = self.weights.as_ref();
-                    let weight = weight.map(|weights| weights.band(resolution, band.orientation));
+                    let weight = weight.map(|weights| weights.band(&band.own));
                     geometry
-                        .code_blocks(resolution, precinct, &band)
+                        .code_blocks(precinct, &band)
                         .iter()
                         .map(move |rect| BlockToCode {
                             band,
-                            resolution,
                             rect,
                             bitplanes,
                             style: self.style,
@@ -2645,7 +2705,7 @@ impl Part<'_> {
                 .flat_map(|resolution| {
                     geometry
                         .bands(resolution)
-                        .map(move |band| geometry.band_code_blocks(resolution, &band))
+                        .map(move |band| geometry.band_code_blocks(&band))
                 })
                 .sum(),
         )
@@ -2654,7 +2714,7 @@ impl Part<'_> {
 
 fn parts<'a>(
     image: &GeneralEncodeImage<'a>,
-    options: &GeneralEncodeOptions,
+    options: &Settings<'a>,
     part2: GeneralEncodePart2<'a>,
     grid: &TileGrid,
     tile: Rect,
@@ -2667,7 +2727,7 @@ fn parts<'a>(
             index,
             component,
             coded,
-            geometry: tile_component(tile, options, component),
+            geometry: tile_component(tile, options, index, component),
             style: coding.code_block_style,
             coder: coding.block_coder,
             quantization: Quantization::new(index, component, options, &coded),
@@ -2793,9 +2853,9 @@ fn quantize(part: &Part<'_>, plane: &[f64], stride: usize) -> Result<Vec<i32>> {
     coefficients.resize(plane.len(), 0);
     for resolution in 0..=geometry.levels {
         for band in geometry.bands(resolution) {
-            let step = part.step_size(resolution, band.orientation)?;
+            let step = part.step_size(&band.own)?;
             let deadzone = part.quantization.deadzone;
-            let adjustment = deadzone.adjustment(resolution, band.orientation);
+            let adjustment = deadzone.adjustment(&band.own);
             let start = band_offset(&band, band.rect, stride)?;
             let width = to_usize(band.rect.width())?;
             for row in 0..to_usize(band.rect.height())? {
@@ -2823,7 +2883,7 @@ fn quantize(part: &Part<'_>, plane: &[f64], stride: usize) -> Result<Vec<i32>> {
 /// Apply the forward 5-3 transform in place, level by level (F.4, PDF pages
 /// 143 to 149), leaving each sub-band at its [`Band::plane_origin`].
 fn forward_wavelet(
-    geometry: &TileComponent,
+    geometry: &TileComponent<'_>,
     plane: &mut [i32],
     stride: usize,
     lines: &mut Vec<i32>,
@@ -2854,7 +2914,7 @@ fn forward_wavelet(
 /// Apply the forward 9-7 transform (F.4.8.2, PDF pages 151 and 152) as
 /// [`forward_wavelet`] does the 5-3.
 fn forward_irreversible_wavelet(
-    geometry: &TileComponent,
+    geometry: &TileComponent<'_>,
     plane: &mut [f64],
     stride: usize,
     lines: &mut Vec<f64>,
@@ -2910,7 +2970,7 @@ fn with_lone_samples_doubled<T>(
 /// Origin, width and height of what each level splits, from the finest, as
 /// long as there is anything: the low-pass band of one sample at an odd
 /// coordinate is empty.
-fn level_areas(geometry: &TileComponent) -> impl Iterator<Item = Result<[usize; 4]>> {
+fn level_areas(geometry: &TileComponent<'_>) -> impl Iterator<Item = Result<[usize; 4]>> {
     let rect = geometry.rect;
     (0..geometry.levels)
         .map(move |level| rect.reduced(level))
@@ -2960,7 +3020,6 @@ fn band_offset(band: &Band, area: Rect, stride: usize) -> Result<usize> {
 /// One code-block of a sub-band, with how it is coded.
 struct BlockToCode {
     band: Band,
-    resolution: u8,
     rect: Rect,
     bitplanes: u8,
     style: GeneralEncodeCodeBlockStyle,
@@ -2999,7 +3058,7 @@ impl BlockToCode {
             stride,
             width,
             height: to_usize(self.rect.height())?,
-            step: part.step_size(self.resolution, self.band.orientation)?,
+            step: part.step_size(&self.band.own)?,
             bitplanes: self.bitplanes - region_shift,
             region_shift,
             measured: self.weight.is_some(),
@@ -3067,7 +3126,7 @@ impl BlockToCode {
         let offset = coded.data.len();
         let spec = CodeBlockEncodeSpec {
             dimensions,
-            subband: match self.band.orientation {
+            subband: match self.band.own.orientation {
                 Orientation::Ll => Subband::LowLow,
                 Orientation::Hl => Subband::HighLow,
                 Orientation::Lh => Subband::LowHigh,
@@ -3366,7 +3425,7 @@ const EOC: u16 = 0xffd9;
 #[derive(Clone, Copy)]
 struct Encoder<'e> {
     image: &'e GeneralEncodeImage<'e>,
-    options: &'e GeneralEncodeOptions,
+    options: &'e Settings<'e>,
     markers: &'e GeneralEncodeMarkers<'e>,
     /// What makes the image's own components of those in `image`, if they are
     /// not the same.
@@ -3407,7 +3466,10 @@ impl<'e> Encoder<'e> {
         write_main_header(&mut header, image, options, markers, arrays, count, grid)?;
         if let Some(sizes) = &mut sizes {
             let progressions = markers::tile_progression_bytes(markers, image.components.len());
-            let fixed = header.len() + progressions + EOC.to_be_bytes().len();
+            let styles = tile_style_bytes(image, options)
+                .checked_mul(to_usize(grid.count())?)
+                .ok_or(GeneralEncodeError::SizeOverflow)?;
+            let fixed = header.len() + progressions + styles + EOC.to_be_bytes().len();
             let limit = options.profile.max_frame_bytes();
             sizes.set_targets(layers, demand.samples, fixed, limit)?;
         }
@@ -3739,7 +3801,7 @@ impl<'e> PacketIndex<'e> {
 /// A coded tile, with what its tile-parts are written from.
 struct Tile<'a> {
     image: &'a GeneralEncodeImage<'a>,
-    options: &'a GeneralEncodeOptions,
+    options: &'a Settings<'a>,
     markers: &'a GeneralEncodeMarkers<'a>,
     layers: &'a Layers<'a>,
     tile: Rect,
@@ -3775,6 +3837,7 @@ impl Tile<'_> {
             put_u32(output, 0); // Psot, below
             output.extend([part, count]); // TPsot and TNsot
             if part == 0 {
+                put_tile_styles(output, self.image, self.options)?;
                 let volumes = markers.tile_volumes(self.number).unwrap_or_default();
                 let components = self.image.components.len();
                 put_progression_changes(output, volumes, components, self.layers.count())?;
@@ -3909,7 +3972,7 @@ impl Tile<'_> {
     /// What the packet of `layer` holds of each code-block of its precinct.
     fn contributions(
         &self,
-        bands: &[PrecinctBand<'_>; 3],
+        bands: &[PrecinctBand<'_>],
         layer: u16,
     ) -> impl Iterator<Item = Result<Contribution<'_>>> {
         let segments = &self.coded.segments;
@@ -3920,18 +3983,13 @@ impl Tile<'_> {
     }
 
     /// The code-blocks of a packet, by sub-band.
-    fn bands(&self, packet: &Packet) -> Result<[PrecinctBand<'_>; 3]> {
+    fn bands(&self, packet: &Packet) -> Result<PacketBands<'_>> {
         let component = &self.image.components[usize::from(packet.component)];
-        let geometry = tile_component(self.tile, self.options, component);
+        let geometry = tile_component(self.tile, self.options, packet.component, component);
         let mut next = packet.first_block;
-        let mut bands = core::array::from_fn(|_| PrecinctBand {
-            columns: 0,
-            blocks: &[],
-        });
+        let mut bands = PacketBands::new(geometry.sub_bands().most())?;
         for (slot, band) in bands.iter_mut().zip(geometry.bands(packet.resolution)) {
-            let cells = geometry
-                .code_blocks(packet.resolution, packet.precinct, &band)
-                .cells;
+            let cells = geometry.code_blocks(packet.precinct, &band).cells;
             let columns = to_usize(cells.width())?;
             let end = next + columns * to_usize(cells.height())?;
             *slot =
@@ -3946,6 +4004,50 @@ impl Tile<'_> {
             next = end;
         }
         Ok(bands)
+    }
+}
+
+/// The code-blocks of a packet in each sub-band of its resolution level. Those
+/// past the last one have none.
+enum PacketBands<'a> {
+    /// As many as Part 1 has.
+    Few([PrecinctBand<'a>; 3]),
+    Many(Vec<PrecinctBand<'a>>),
+}
+
+impl PacketBands<'_> {
+    fn new(most: usize) -> Result<Self> {
+        let none = || PrecinctBand {
+            columns: 0,
+            blocks: &[],
+        };
+        if most <= 3 {
+            return Ok(Self::Few(core::array::from_fn(|_| none())));
+        }
+        let mut bands = Vec::new();
+        reserve(&mut bands, most)?;
+        bands.extend(core::iter::repeat_with(none).take(most));
+        Ok(Self::Many(bands))
+    }
+}
+
+impl<'a> core::ops::Deref for PacketBands<'a> {
+    type Target = [PrecinctBand<'a>];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Few(bands) => bands,
+            Self::Many(bands) => bands,
+        }
+    }
+}
+
+impl core::ops::DerefMut for PacketBands<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Few(bands) => bands,
+            Self::Many(bands) => bands,
+        }
     }
 }
 
@@ -3970,7 +4072,7 @@ fn put_u32(output: &mut Vec<u8>, value: u32) {
 fn write_main_header(
     output: &mut Store<'_, u8>,
     image: &GeneralEncodeImage<'_>,
-    options: &GeneralEncodeOptions,
+    options: &Settings<'_>,
     markers: &GeneralEncodeMarkers<'_>,
     arrays: Option<&arrays::Plan<'_>>,
     layers: u16,
@@ -3982,10 +4084,7 @@ fn write_main_header(
         numbered(image).map(|(index, component)| {
             (
                 index,
-                CodingFields {
-                    coding: component.coding(options),
-                    reversible: component.quantization.is_reversible(),
-                },
+                CodingFields::new(index, component, options),
                 Quantization::new(
                     index,
                     component,
@@ -3997,16 +4096,17 @@ fn write_main_header(
     };
     // QCD has a step for each sub-band of the component with the most levels,
     // even if each such component has a QCC (A.6.4, PDF page 52), or one
-    // derived step.
-    let most_levels = codings()
-        .map(|(_, _, quantization)| quantization.levels)
+    // derived step. Under Part 2 the most levels are not the most sub-bands,
+    // which are what it is to have.
+    let most_bands = codings()
+        .map(|(_, _, quantization)| quantization.bands.count())
         .max();
     let default_quantization =
         codings()
             .map(|(_, _, quantization)| quantization)
             .find(|quantization| {
                 matches!(quantization.steps, Steps::Derived(_))
-                    || Some(quantization.levels) == most_levels
+                    || Some(quantization.bands.count()) == most_bands
             });
     let (Some((_, default_coding, _)), Some(default_quantization)) =
         (codings().next(), default_quantization)
@@ -4031,7 +4131,7 @@ fn write_main_header(
     let extensions = arrays.map_or_else(
         || markers.part2.segment_bytes(image),
         arrays::Plan::segment_bytes,
-    );
+    ) + options.shapes.segment_bytes();
     output.room(128 + 16 * components + values + 8 * regions.count() + extensions)?;
 
     put_u16(output, SOC);
@@ -4095,28 +4195,16 @@ fn write_main_header(
         Some(_) => 2,
         None => options.component_transform.into(),
     });
-    default_coding.put(output);
+    default_coding.put(output, false);
 
     put_u16(output, QCD);
     put_u16(output, 2 + default_quantization.marker_bytes());
     put_quantization(output, &default_quantization);
 
     let wide_index = components >= 257;
-    let put_index = |output: &mut Vec<u8>, index: u16| {
-        if wide_index {
-            put_u16(output, index);
-        } else {
-            output.push(index as u8);
-        }
-    };
     for (index, coding, quantization) in codings() {
         if !coding.is_signalled_as(&default_coding) {
-            put_u16(output, COC);
-            put_u16(output, 4 + u16::from(wide_index) + coding.marker_bytes());
-            put_index(output, index);
-            // Whether there are SOP and EPH markers is COD's to say.
-            output.push(coding.style_bits());
-            coding.put(output);
+            coding.put_own(output, index, wide_index, false);
         }
         if !quantization.is_signalled_as(&default_quantization) {
             put_u16(output, QCC);
@@ -4124,18 +4212,19 @@ fn write_main_header(
                 output,
                 3 + u16::from(wide_index) + quantization.marker_bytes(),
             );
-            put_index(output, index);
+            put_index(output, index, wide_index);
             put_quantization(output, &quantization);
         }
         if quantization.region_shift > 0 {
             put_u16(output, RGN);
             put_u16(output, 5 + u16::from(wide_index));
-            put_index(output, index);
+            put_index(output, index, wide_index);
             // Srgn: maximum shift (Table A.25, PDF page 52).
             output.push(0);
             output.push(quantization.region_shift);
         }
     }
+    options.shapes.put_segments(output);
     match arrays {
         Some(plan) => plan.put_segments(output),
         None => markers.part2.put_segments(output, image),
@@ -4148,7 +4237,7 @@ fn write_main_header(
 /// HT code-blocks, or `None` where no component asks for any.
 fn high_throughput_capability(
     image: &GeneralEncodeImage<'_>,
-    options: &GeneralEncodeOptions,
+    options: &Settings<'_>,
     markers: &GeneralEncodeMarkers<'_>,
 ) -> Option<u16> {
     let coder = |component: &GeneralEncodeComponent<'_>| component.coding(options).block_coder;
@@ -4180,8 +4269,9 @@ fn high_throughput_capability(
     }
     if !markers.tile_progressions.is_empty()
         || markers.packet_headers == GeneralEncodePacketHeaders::TilePartHeaders
+        || options.shapes.has_tile_styles()
     {
-        // Part 15 8.5 (PDF page 31): POC in a tile-part header, or PPT.
+        // Part 15 8.5 (PDF page 31): POC or COC in a tile-part header, or PPT.
         capability |= 1 << 11;
     }
     let mut bound = 0;
@@ -4211,9 +4301,39 @@ const fn magnitude_bound_code(bound: u8) -> u16 {
 struct CodingFields {
     coding: GeneralEncodeCoding,
     reversible: bool,
+    /// The marker segments of Part 2 that it names.
+    names: decomposition::Names,
 }
 
 impl CodingFields {
+    fn new(index: u16, component: &GeneralEncodeComponent<'_>, options: &Settings<'_>) -> Self {
+        Self {
+            coding: component.coding(options),
+            reversible: component.quantization.is_reversible(),
+            names: options.shapes.names(index),
+        }
+    }
+
+    /// The fields for the decomposition levels and the transform, in the main
+    /// header or in that of a tile, which has its own for sub-levels alone.
+    fn wavelet(&self, of_tile: bool) -> (u8, u8) {
+        let levels = self.coding.decomposition_levels;
+        // 9-7 or 5-3.
+        let (main, transform) = self.names.main(levels, self.reversible.into());
+        let tile = self.names.tile().filter(|_| of_tile);
+        (tile.unwrap_or(main), transform)
+    }
+
+    /// Write COC (A.6.2) for component `index`.
+    fn put_own(&self, output: &mut Vec<u8>, index: u16, wide_index: bool, of_tile: bool) {
+        put_u16(output, COC);
+        put_u16(output, 4 + u16::from(wide_index) + self.marker_bytes());
+        put_index(output, index, wide_index);
+        // Whether there are SOP and EPH markers is COD's to say.
+        output.push(self.style_bits());
+        self.put(output, of_tile);
+    }
+
     /// Whether precinct sizes follow, as Scod and Scoc say it.
     fn style_bits(&self) -> u8 {
         u8::from(!self.coding.declared_precincts().is_empty())
@@ -4224,13 +4344,14 @@ impl CodingFields {
         5 + self.coding.declared_precincts().len() as u16
     }
 
-    fn put(&self, output: &mut Vec<u8>) {
+    fn put(&self, output: &mut Vec<u8>, of_tile: bool) {
+        let (levels, transform) = self.wavelet(of_tile);
         output.extend([
-            self.coding.decomposition_levels,
+            levels,
             self.coding.code_block_exponents.0 - 2,
             self.coding.code_block_exponents.1 - 2,
             self.block_style(),
-            u8::from(self.reversible), // 9-7 or 5-3
+            transform,
         ]);
         // Table A.21 (PDF page 49).
         let precincts = self.coding.declared_precincts();
@@ -4251,12 +4372,56 @@ impl CodingFields {
     /// Whether the two write the same, whatever precincts neither uses.
     fn is_signalled_as(&self, other: &Self) -> bool {
         let (coding, other_coding) = (&self.coding, &other.coding);
-        self.reversible == other.reversible
-            && coding.decomposition_levels == other_coding.decomposition_levels
+        self.wavelet(false) == other.wavelet(false)
             && coding.code_block_exponents == other_coding.code_block_exponents
             && self.block_style() == other.block_style()
             && coding.precincts() == other_coding.precincts()
     }
+}
+
+/// Write which component a marker segment is for, in two bytes where the image
+/// has 257 or more.
+fn put_index(output: &mut Vec<u8>, index: u16, wide_index: bool) {
+    if wide_index {
+        put_u16(output, index);
+    } else {
+        output.push(index as u8);
+    }
+}
+
+/// The components that a tile's own COC marker segments are for. Only a
+/// tile-part header can name an ADS marker segment (A.3.4 of Part 2, PDF page
+/// 37), so each tile says it again.
+fn tile_styles(
+    image: &GeneralEncodeImage<'_>,
+    options: &Settings<'_>,
+) -> impl Iterator<Item = (u16, CodingFields)> {
+    let has_any = options.shapes.has_tile_styles();
+    numbered(image)
+        .take(if has_any { usize::MAX } else { 0 })
+        .map(|(index, component)| (index, CodingFields::new(index, component, options)))
+        .filter(|(_, coding)| coding.names.tile().is_some())
+}
+
+/// The bytes that [`put_tile_styles`] writes for each tile.
+fn tile_style_bytes(image: &GeneralEncodeImage<'_>, options: &Settings<'_>) -> usize {
+    let index = if image.components.len() >= 257 { 2 } else { 1 };
+    tile_styles(image, options)
+        .map(|(_, coding)| 5 + index + usize::from(coding.marker_bytes()))
+        .sum()
+}
+
+/// Write the COC marker segments of a tile's first tile-part header.
+fn put_tile_styles(
+    output: &mut Store<'_, u8>,
+    image: &GeneralEncodeImage<'_>,
+    options: &Settings<'_>,
+) -> Result<()> {
+    output.room(tile_style_bytes(image, options))?;
+    for (index, coding) in tile_styles(image, options) {
+        coding.put_own(output, index, image.components.len() >= 257, true);
+    }
+    Ok(())
 }
 
 /// The progression orders of Table A.16 (PDF page 48).
@@ -4274,7 +4439,7 @@ fn progression_code(progression: ProgressionOrder) -> u8 {
 /// Part 2 where a deadzone is adjusted or a trellis quantises.
 fn put_quantization(output: &mut Vec<u8>, quantization: &Quantization<'_>) {
     let Quantization {
-        levels,
+        bands,
         guard_bits,
         steps,
         deadzone,
@@ -4291,16 +4456,16 @@ fn put_quantization(output: &mut Vec<u8>, quantization: &Quantization<'_>) {
         |step: GeneralEncodeStep| ((u16::from(step.exponent) << 11) | step.mantissa).to_be_bytes();
     match (steps, deadzone) {
         (Steps::Reversible { .. }, _) => {
-            output.extend(steps.every(*levels).map(|step| step.exponent << 3));
+            output.extend(steps.every(bands).map(|step| step.exponent << 3));
         }
         (Steps::Derived(step), _) => output.extend(packed(*step)),
         (Steps::Expounded(_), GeneralEncodeDeadzone::Expounded(adjustments)) => {
-            for (step, adjustment) in steps.every(*levels).zip(*adjustments) {
+            for (step, adjustment) in steps.every(bands).zip(*adjustments) {
                 output.extend(adjustment.to_be_bytes());
                 output.extend(packed(step));
             }
         }
-        (Steps::Expounded(_), _) => output.extend(steps.every(*levels).flat_map(packed)),
+        (Steps::Expounded(_), _) => output.extend(steps.every(bands).flat_map(packed)),
     }
 }
 

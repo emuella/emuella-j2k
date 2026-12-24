@@ -2,10 +2,11 @@
 
 Status: the [general encoder](general-encode.md) writes the non-linear point
 transforms, the irreversible array-based decorrelation of components, the
-variable DC offsets, the variable deadzones and the trellis coded quantisation
-of ISO/IEC 15444-2:2021, as raw J2K and HTJ2K codestreams. They are implemented
-from the text and self-checked. The other extensions of [the model](#the-model)
-are planned and not written yet.
+variable DC offsets, the variable deadzones, the trellis coded quantisation, the
+arbitrary decomposition and the symmetric wavelet kernels of ISO/IEC
+15444-2:2021, as raw J2K and HTJ2K codestreams. They are implemented from the
+text and self-checked. The other extension of [the model](#the-model) is planned
+and not written yet.
 
 An image encoded without them is as before: the codestream is one of Part 1 or
 Part 15, byte for byte what the encoder wrote before it knew Part 2.
@@ -14,7 +15,8 @@ Clauses and pages are those of ISO/IEC 15444-2:2021, PDF pages, retrieval
 revision `cfb91bb6371f797e23b4a589faa555746fef4be6`, unless Part 1 is named. The
 code is `general_encode/part2.rs` in `emuella-j2k-codestream`, with the
 component stages in `arrays.rs`, the arrays derived from an image in
-`decorrelation.rs` and the trellis in `trellis.rs` beside it.
+`decorrelation.rs`, the trellis in `trellis.rs`, the decompositions and kernels
+in `decomposition.rs` and their transform in `wavelet.rs` beside it.
 
 ## The model
 
@@ -39,7 +41,8 @@ An encoder runs these steps. A step without an extension is that of Part 1.
 | 1. Samples to coded samples | Non-linear point transform | Annex K | Written |
 | 2. Between components | [Irreversible array decorrelation](#component-stages), in stages, with offsets | Annex J | Written |
 | 3. Level shift, without step 2 | Variable DC offset | Annex B | Written |
-| 4. Wavelet transform | Whole-sample symmetric kernels; arbitrary decomposition | Annexes G and F | Planned |
+| 4. Wavelet transform | [Arbitrary decomposition](#decompositions) | Annex F | Written |
+| 4. Wavelet transform | [Whole-sample symmetric kernels](#kernels) | Annex G | Written |
 | 5. Quantisation | Variable deadzone | Annex C | Written |
 | 5. Quantisation | Trellis coded quantisation | Annex D | Written |
 | 6. Code-blocks | Start of the arithmetic coding bypass | Annex P | Planned |
@@ -376,25 +379,146 @@ some size should choose steps that come near to it with every coding pass, and
 use a target for what is left. The encoder does not choose steps, and the text's
 own method for that (D.5, pages 63 to 66) is not implemented.
 
+## Decompositions
+
+Part 1 splits the lowest band of a component into four at each decomposition
+level. `GeneralEncodePart2Component::decomposition` says otherwise, level by
+level from the finest on, with three lists:
+
+| Field | What it says |
+|---|---|
+| `splits` | The first split of each level: both ways, or `Horizontal` or `Vertical` alone. There are as many as the component's `decomposition_levels` |
+| `depths` | How often each level splits at most, 1 to 3. The last one holds for the levels after it, and an empty list means once |
+| `structure` | The splits below the first ones, for every part but the lowest band, or an empty list to split each part both ways to the depth of its level |
+
+`structure` is read as a decoder reads it. The parts of a split come from the last
+to the first, and the parts of a part at once after it. A level that uses the list
+up is followed by one that reads again what that level read, so one level's
+splits can serve all. A list that ends inside a level, or that no level uses up,
+is refused.
+
+`Horizontal` transforms the rows and halves the width. A level that splits one way
+leaves the size in the other direction as it was, so the resolution levels of such
+a component shrink unevenly.
+
+Expounded steps and deadzones need an entry for each sub-band.
+`GeneralEncodeDecomposition::sub_band_gains` gives the base-2 logarithm of the
+gain of each in codestream order, and so their number: one for each high-pass
+halving that led to it. A step with an exponent of the component's depth plus that
+gain, and no mantissa, is one unit of the samples.
+
+These rules follow from the text:
+
+- Derived steps need sub-bands that are each a whole number of levels deep, the
+  lowest one as deep as there are levels (F.2.5, page 78, and Part 1 Equation
+  E-5). A split of one direction mostly breaks that, and a further split both ways
+  does not. The exponent derived for each sub-band must lie in 0 to 31.
+- A precinct may not be smaller than two to the depth of its level, in samples of
+  the resolution level (F.2.4, page 75).
+- In a direction that a level leaves whole, a code-block must be smaller than its
+  precinct. The text does not say whether such a precinct still bounds the
+  code-block at half its size, and with a smaller code-block it does not matter.
+  This decoder refuses the same case.
+
+A component whose lists come to the decomposition of Part 1 is coded as that, and
+nothing in the codestream names its lists.
+
+## Kernels
+
+`GeneralEncodePart2Component::kernel` puts a caller's filter in the place of 5-3 or
+9-7. It holds the lifting steps of the *decoder*, in the order of the ATK marker
+segment. A decoder takes them from the last to the first. The encoder does what
+undoes that: the first to the last, each with the opposite sign (G.3, pages 99 and
+100). Samples beyond the ends of a line are mirrored, as often as a long filter
+needs.
+
+A **reversible** kernel has whole numbers: for each step an exponent, a residue and
+the coefficients. Each sum is divided by a power of two and rounded down, in the
+encoder as in the decoder, so that the samples come back exactly, whatever the
+steps are. It goes with a component without quantisation.
+
+An **irreversible** kernel has real numbers and the factor `K`, and goes with
+quantisation. The codestream holds them in 32 bits if that changes none, and
+otherwise in 64 bits. The encoder computes in 64 bits, as for 9-7.
+
+G.2.1 (pages 96 and 97) ties the numbers of a kernel together: a constant image must
+leave the low-pass band at the same level. The encoder checks that as the decoder
+does. A reversible kernel must meet it exactly. For an irreversible one the gain
+that its steps give may miss `K` by one part in 1,024. A kernel that does not meet
+it is refused, and never mended.
+
+The transforms of Part 1 between components go with kernels: the reversible one
+where the first three components have none or reversible ones, and the other where
+they have quantisation. The three may differ in kernel and decomposition.
+
+### Weights and guard bits
+
+The error of a coefficient in the image depends on the sub-band's filters. For the
+transforms of Part 1 the encoder [adds up their
+waveforms](general-encode.md#what-a-coding-pass-is-worth). Here it does the same for
+any lifting steps and any sequence of low-pass and high-pass halvings, in each
+direction apart:
+
+- It runs the decoder's steps on a single coefficient, which gives the waveform of
+  one halving.
+- The energy of the waveform of several is found halving by halving, from the
+  products of the finer one with itself at each distance. For the kernel and
+  decomposition of Part 1 the weights equal those for Part 1.
+- The energies of the two directions multiply, and the square of the step does.
+
+The result holds away from the edges of a tile and leaves rounding out, as for Part
+1. Targets of size work with any decomposition and kernel. Targets of quality are
+refused where a reversible component has either, because the encoder's allowance for
+the decoder's rounding is measured for 5-3 alone. With quantisation, targets of
+quality on images of noise came out up to 0.6 dB better than asked, and never worse
+by more than the 0.05 dB that the tests allow.
+
+A kernel can also make coefficients that are larger than its samples. The encoder
+runs the forward steps the same way for the most that a coefficient of each sub-band
+can be, adds a little for rounding, and declares as many guard bits as the worst
+sub-band needs, if that is more than the two or three of [any
+component](general-encode.md#exponents-and-guard-bits). A coefficient that still has
+no bit-plane, because a component has only seven guard bits, or because it leaves 32
+bits, is refused as `MagnitudeOverflow`.
+
+### Errors of a kernel
+
+With every coding pass and without quantisation a component comes back exactly. Else
+each coefficient errs by up to half a step, or by what the coding passes that are left
+out would have told, and a kernel passes that on as its synthesis filters do. Large
+coefficients magnify: the text allows a kernel that turns an error of one into
+thousands within a few levels. The encoder does not refuse such a kernel, since
+nothing is lost where no pass is left out. But this decoder [refuses a
+codestream](part2-symmetric-kernels.md#refused-by-name) whose reversible synthesis
+leaves 32 bits, which can happen when layers leave out passes of samples of many bits
+under such a kernel. Another decoder may wrap.
+
 ## Signalling
 
 | Field | Value |
 |---|---|
-| `Rsiz` (Table A.2, page 27) | Bit 15, with bit 0 for DC offsets, bit 1 for deadzones, bit 2 for a trellis, bit 8 for component stages and bit 9 for point transforms. With HT code-blocks also bit 14, which goes with CAP |
-| CAP | As for Part 15 without extensions. Its Part 2 bits are for extensions that `Rsiz` has no bit for, and none here is |
+| `Rsiz` (Table A.2, page 27) | Bit 15, with bit 0 for DC offsets, bit 1 for deadzones, bit 2 for a trellis, bit 5 for a decomposition, bit 7 for a kernel, bit 8 for component stages and bit 9 for point transforms. With HT code-blocks also bit 14, which goes with CAP |
+| CAP | As for Part 15 without extensions. Its Part 2 bits are for extensions that `Rsiz` has no bit for, and none here is. Bit 11 of `Ccap^15` is set where a tile-part header has a COC |
 | SIZ depths | The coded ones, or with component stages those of the codestream's components, all signed |
 | SGcod (Table A.8, page 29) | 2 for its component transform, array-based, with component stages |
+| Levels in COD and COC (Tables A.7 and A.9, pages 28 to 30) | 128 plus the index of a DFS marker segment where first splits differ from those of Part 1. Otherwise their number |
+| Transform in COD and COC | The index of an ATK marker segment for a component with a kernel. Otherwise 0 or 1 |
+| DFS (pages 36 and 37) | One for each list of first splits that differs from the others, from index 1 |
+| ADS (pages 37 and 38) | One for each `depths` and `structure` that differ from the others, from index 1 |
+| COC in the header of each tile's first tile-part | One for each component that has an ADS, whose index plus 128 stands for the levels. Its other fields are those of the main header |
+| ATK (pages 38 to 40) | One for each kernel that differs from the others, from index 2, with 8-bit or 16-bit integers or 32-bit or 64-bit floating point, whichever is the first that holds all its numbers |
 | CBD (pages 40 and 41) | With component stages: the number of the image's components and their coded depths, once where all are alike |
 | MCT (pages 41 and 42) | One for each array and each set of offsets that differs from the others of its kind, with its elements in the type given. Longer ones go on in further segments |
 | MCC (pages 43 to 45) | One for each stage, or more where it is long, numbered from 1 in the order given. Component indices take one byte, or two where one is over 255 |
 | MCO (page 46) | One, with the stages in order |
 | DCO (pages 34 and 35) | One, in the main header, for all components |
 | NLT (pages 46 to 48) | In the main header: one for all components where they share transform, depth and sign, and otherwise one for each that has a transform. It has the decoded depth and sign |
-| QCD and QCC (page 32) | An extended style where the component has an adjustment other than zero: 3 to 5, as [above](#deadzones). With a trellis 9 for derived steps and 10 for expounded ones, whose steps are written as in styles 1 and 2. Otherwise a Part 1 style |
+| QCD and QCC (page 32) | An entry for each sub-band of the component where steps are not derived. An extended style where the component has an adjustment other than zero: 3 to 5, as [above](#deadzones). With a trellis 9 for derived steps and 10 for expounded ones, whose steps are written as in styles 1 and 2. Otherwise a Part 1 style |
 
-CBD, MCT, MCC and MCO, or else DCO, and then NLT stand in the main header
-between the marker segments of quantisation and regions and those of
-progression, comments and pointers. Tiles have no parameters of their own.
+DFS, ADS and ATK, then CBD, MCT, MCC and MCO, or else DCO, and then NLT stand in the
+main header between the marker segments of quantisation and regions and those of
+progression, comments and pointers. The parameters are the same for every tile,
+though a tile must name its ADS itself.
 
 ## Refused by name
 
@@ -404,6 +528,7 @@ progression, comments and pointers. Tiles have no parameters of their own.
 | `part2` | Any extension under a digital cinema profile | A profile of Part 1 has its own `Rsiz` |
 | `part2` | Any extension in `encode_general_file` or `Mj2Writer::encode_frame` | A JP2, JPH or Motion JPEG 2000 file holds a codestream of Part 1 or Part 15. `wrap_codestream` and `write_frame` refuse a finished one as `Unsupported` |
 | `quality_layers` | Layers of a target size or quality beside a point transform or a deadzone | Rule 3: the weights do not include the slope of a curve or the wider zero bin. Layers by coding passes, and one layer with everything, are admitted |
+| `quality_layers` | Layers of a target quality beside a decomposition or a kernel in a component without quantisation | [Weights and guard bits](#weights-and-guard-bits) |
 | `quality_layers` | Layers of a target quality with fewer components in the codestream than in the image | [Rate control](#rate-control-with-stages) does not count what is left out |
 | `component_stages` | Arrays without an inverse, or too far from one that is close | [The forward direction](#the-forward-direction-of-the-stages) |
 | `component_stages` | More components in the codestream than in the image | Many codestreams would make one image, and `B` is not defined |
@@ -413,7 +538,14 @@ progression, comments and pointers. Tiles have no parameters of their own.
 | `component_transform` | Beside component stages | Table A.8 (page 29) names one or the other |
 | `dc_offsets` | Beside component stages | The offsets of the stages take their place (page 53, and J.2, page 130) |
 | `quantization` | A component of the codestream without quantisation, beside component stages | The products are not integers. The transform is irreversible |
-| `region`, `deadzone`, `trellis` | On a component that the codestream, with fewer than the image, does not have | It would have no effect |
+| `decomposition` | First splits of another number than the levels, or `None` among them; more depths than levels, or a depth other than 1 to 3; more than 255 splits in `structure`, or a number that does not end with a level | F.2.5, pages 78 to 82 |
+| `decomposition` | Derived steps, precincts and code-blocks as [above](#decompositions) | |
+| `decomposition` | More than 15 lists of first splits, or 127 of sub-levels | Their indices end there |
+| `kernel` | One that is reversible with quantisation, or irreversible without | Page 39 |
+| `kernel` | Infinite or not a number, or a `K` of zero | The decoder divides by it |
+| `kernel` | A low-pass gain other than G.2.1 asks for | [Kernels](#kernels) |
+| `kernel` | More than 64 steps and coefficients together, or 254 kernels in an image | [Bounds](#bounds) |
+| `region`, `deadzone`, `trellis`, `decomposition`, `kernel` | On a component that the codestream, with fewer than the image, does not have | It would have no effect |
 | `bits_per_sample` | A component of the codestream of more than 27 bits | [Depths](#depths) |
 | `dc_offsets` | A count other than that of the components, or more than one DCO marker segment holds | |
 | `dc_offsets` | Infinite, not a number, not whole without quantisation, or too far from the samples | [DC offsets](#dc-offsets) |
@@ -429,10 +561,11 @@ progression, comments and pointers. Tiles have no parameters of their own.
 DC offsets and a trellis go with every kind of layer. A constant changes no
 error, and the encoder counts errors in the coefficients of the shifted samples.
 Other than a trellis with a deadzone in one component, and DC offsets with
-component stages, all five extensions go with one another and with everything
+component stages, all seven extensions go with one another and with everything
 else that the encoder writes: any tile grid, sampling, progression, tile-parts,
 either kind of code-block or both, layers by coding passes, regions of interest,
-and optional markers.
+and optional markers. A region is carried through the kernel and decomposition of
+its component, so that every coefficient that reaches one of its samples is in it.
 
 ## Readings of the text
 
@@ -440,8 +573,10 @@ The encoder follows the readings that the decoder's documents record: for
 [NLT](part2-point-transforms.md#readings-of-the-text), for [component
 stages](part2-component-transforms.md#readings-of-the-text), for [DCO and the
 deadzone](part2-offsets-and-deadzones.md#readings-of-the-text), for [the
-trellis](part2-trellis-quantisation.md#readings-of-the-text) and for [the
-marker segments](part2-signalling.md#readings-of-the-text). These concern an
+trellis](part2-trellis-quantisation.md#readings-of-the-text), for
+[decompositions](part2-arbitrary-decomposition.md#readings-of-the-text), for
+[kernels](part2-symmetric-kernels.md#readings-of-the-text) and for [the marker
+segments](part2-signalling.md#readings-of-the-text). These concern an
 encoder alone.
 
 | Subject | Text | Reading in use | Reason, and the other reading |
@@ -452,6 +587,10 @@ encoder alone.
 | How a component collection is written over segments (pages 43 to 45, and J.2.1, page 131) | The bytes of a series are joined | A segment may end within a collection | The decoder reads it so. Another reading would start each segment with a collection, which a long one cannot do |
 | Which indices a trellis takes (D.3, pages 59 and 60) | An informative method: the least sum of errors, by the squared difference or another measure | The squared difference to the value of the index, without the decoder's offset for small indices | The offset is the decoder's choice. Another measure could weigh bits as well |
 | Ends of the bit-planes under a trellis | None | The largest index there is, where the Part 1 quantiser would fit | The error stays bounded, and what overflows does not depend on the trellis |
+| Where sub-levels are named (Tables A.7 and A.9, pages 28 to 30) | COD and COC of the main header hold the index of a DFS, and those of a tile that of an ADS | The main header says all but the sub-levels, and each tile has a COC for them | The tables give no other place. A decoder that reads the main header alone finds another number of sub-bands than QCD or QCC has steps |
+| Coding a component without sub-levels where the lists ask for none | None | As without the lists | Rule 1 |
+| Type of the numbers of a kernel (Table A.28, page 40) | Any of five | The shortest that holds them all, and no 128-bit one | The decoder's kernel is then the caller's to the last bit |
+| Guard bits with a kernel | None | More of them, by the most that a coefficient can be | The bit-planes that Part 1 suggests are for its own filters |
 | Guard bits with an offset | None | More of them, by the reach of the shifted samples | The bit-planes that Part 1 suggests hold samples centred on zero |
 
 ## Bounds
@@ -488,6 +627,15 @@ components on one thread, and only its code-blocks are shared out. Deriving
 arrays shares the samples among threads. It takes a multiplication for each pair
 of components at each position.
 
+A decomposition has at most 32 levels and 255 further splits, and a kernel at most 64
+steps and coefficients together, the most that the decoder admits, since each one
+costs time for each sample. What components ask is compared before anything is
+worked out, and 254 different requests are the most. For each the encoder keeps its
+list of sub-bands and 6 KiB for its kernel, with its weights, and while it works those
+out up to 125 KB more. The planes are transformed in place, 16 lines at a time, with one
+line of 16 samples side by side for each thread. All of it is part of the working
+bytes. The stop flag is read for each 16 lines and for each halving of the weights.
+
 A trellis takes 5 bytes for each coefficient of one code-block, and 8 more where
 layers have targets, so at most 52 KiB for each thread. That is within what the
 encoder already counts for the state of the block coder. Its work is the same for
@@ -521,14 +669,30 @@ counts:
 | 16 | 8 ns | 9 ns |
 | 64 | 21 ns | 18 ns |
 
+Decompositions and kernels were timed on the image of equal samples with five levels.
+Without them it took 21 ns a sample with 5-3 and 28 ns with 9-7. These
+are whole times and not additions, since the transform stands in the place of that one:
+
+| Extension | 5-3 or a reversible kernel | 9-7 or an irreversible kernel |
+|---|---|---|
+| Levels that split one way, or one way and both in turn | 13 ns | 16 to 17 ns |
+| Kernels of two steps, or of four with two of them on more neighbours | 14 to 18 ns | 23 to 41 ns |
+| Three splits in each level | 23 ns | 27 ns |
+
+The kernels at 39 and 41 ns do not make zeros of equal samples, so that classic
+code-blocks have more to code. On the noisy slope none took longer than Part 1's own
+by more than 3 ns.
+
 Without Part 2 parameters, an encoder with this code and one without it ran the
 same number of instructions to within 0.002% on four images of 18 million
 samples, and asked for the same storage. With layers of a target size, the
 trellis code changed the number by -4.2% to +0.9% on the four, and the time by
 no more than runs differ. The code of the component stages changed it by at most
-0.003%. They wrote the same codestreams, or refused with the same errors, for
-600,000 random images and options, both when the trellis was added and when the
-component stages were.
+0.003%, and that of decompositions and kernels by at most
+0.007%. They wrote the same
+codestreams, or refused with the same errors, for 600,000 random images and options,
+when the trellis was added, when the component stages were, and when decompositions
+and kernels were.
 
 ## Evidence
 
@@ -551,6 +715,16 @@ component stages were.
   each prefix equals that of the decoded samples to nine digits, for each block
   coder, with a region of interest and without, on images without a wavelet, where
   a coefficient is a sample.
+- **Decompositions and kernels.** DFS, ADS, ATK and the fields of COD, COC, QCD and QCC
+  that go with them are compared with bytes worked by hand from the tables, for each
+  type of number, and the order, gains and halvings of the sub-bands with a list worked
+  by hand from Annex F. Forward samples of short lines are worked by hand from the
+  equations of Annex G. The weights and the most that a coefficient can be are compared
+  with whole lines that the tests transform one unit at a time, and for the filters of
+  Part 1 with the weights in use there. Samples of 1 to 27 bits at both ends of their
+  range, in structures and kernels drawn at random, come back exactly without
+  quantisation, and otherwise within what the synthesis filters make of the steps,
+  which the tests compute apart from the encoder. The parameters are our own.
 - **Errors at the extremes.** Codestreams are decoded and every sample is held
   to the errors above, computed from the synthesis filters and from curves that
   the tests write anew in floating point. The images are noise, both ends of the
@@ -562,19 +736,24 @@ component stages were.
   stages, and each sample is held to the errors of the codestream's components
   as the arrays weigh them, computed from the synthesis filters; with fine steps
   each comes back exactly.
-- **Together.** All five extensions pass, on components of unlike depth, sign
-  and sampling, with every block coder, progression and tile-part division,
+- **Together.** Decompositions and kernels pass beside the component transforms,
+  trellises, deadzones, offsets, point transforms, stages, regions, tiles and layers.
+  The other five extensions pass together, on components of unlike depth, sign and
+  sampling, with every block coder, progression and tile-part division,
   tiles, layers by coding passes, regions, TLM, PLT and PPT.
 - **Resources.** The allocation test meters encodes with point transforms,
-  component stages and trellises against the working bytes that they count. Any
-  number of threads gives the same bytes. Limits and the stop flag are tested
-  through the facade, and a fuzz target takes component stages and trellises.
+  component stages, trellises, decompositions and kernels against the working bytes
+  that they count. Any number of threads gives the same bytes. Limits and the stop flag
+  are tested through the facade, and a fuzz target takes component stages, trellises,
+  decompositions and kernels.
 
 This decoder and encoder share the function that evaluates a curve, so a round
 trip cannot show a misreading of it. The hand-worked values do that, and the
 tests' own curves. The trellis encoder likewise shares two functions with the
 decoder, for the offset of a small index and for the approximate reconstruction,
-and the readings that it follows.
+and the readings that it follows. The transform of any kernel is the encoder's own,
+with no function of the decoder's. The factors of 9-7 for a component that has a
+decomposition alone are the ones that both use for Part 1.
 
 **No interoperability is claimed.** OpenJPEG 2.5, OpenJPH 0.32 and FFmpeg 9 were
 run on 28 small codestreams that use one extension each. OpenJPH refused gamma
@@ -599,10 +778,26 @@ read all four classic ones to other samples without a warning: near the image
 with expounded steps, and far from it with derived ones. FFmpeg warned of the
 style, refused derived steps, and returned a flat image for expounded ones.
 
+On 20 small codestreams with decompositions or kernels, OpenJPEG refused all and
+FFmpeg the decompositions. FFmpeg warned of the ATK marker segment and returned other
+samples for the kernels. OpenJPH refused all as they stand, but other forms of the same
+images show how it reads two of the marker segments:
+
+- It takes DFS from a component that a COC names, with an index of 16 bits, as Table
+  A.25 has it. We write [8 bits](part2-signalling.md#readings-of-the-text), as the length
+  of Equation A-2 does. With that byte added to our codestreams, levels that split one
+  way came back exactly without quantisation, and within the steps with it.
+- It takes kernels with one coefficient in each step and an even first step, and starts
+  with the first step in ATK, where the text starts with the last (G.2.2.2, page 98).
+  With the steps in the opposite order, and nothing else changed, four such kernels
+  came back exactly or within the steps. As we write them it returned other samples
+  without a warning.
+
 ## References
 
 ISO/IEC 15444-2:2021, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: Annex A (PDF pages 27–52), Annex B
-(pages 53–54), Annex C (pages 55–56), Annex D (pages 57–63), Annex J (pages
+(pages 53–54), Annex C (pages 55–56), Annex D (pages 57–63), Annex F (pages
+72–95), Annex G (pages 96–102), Annex J (pages
 130–138) and Annex K (pages 146–150). ISO/IEC 15444-1:2024, retrieval revision
 `34e5d1639b9f121807e620c001893ca9d2c8f977`: E.1 and G.1.

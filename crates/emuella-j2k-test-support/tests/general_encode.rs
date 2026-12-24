@@ -5,8 +5,8 @@
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeHtPasses, GeneralEncodeImage,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeError, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
     GeneralEncodeQuantization, GeneralEncodeStep as Step, GeneralEncodeTileParts,
     GeneralEncodeTileProgression, GeneralEncodeVolume, encode, encode_with_markers,
 };
@@ -22,6 +22,9 @@ mod arrays;
 /// Part 2 beside everything above.
 #[path = "general_encode/part2.rs"]
 mod part2;
+/// Decompositions and kernels of Part 2.
+#[path = "general_encode/wavelet.rs"]
+mod wavelet;
 
 const PROGRESSIONS: [ProgressionOrder; 5] = [
     ProgressionOrder::Lrcp,
@@ -263,6 +266,16 @@ fn marked(
     options: &GeneralEncodeOptions,
     markers: &GeneralEncodeMarkers<'_>,
 ) -> Vec<u8> {
+    tried(area, planes, options, markers)
+        .unwrap_or_else(|error| panic!("{area:?} {options:?}: {error}"))
+}
+
+fn tried(
+    area: Area,
+    planes: &[Plane],
+    options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
+) -> Result<Vec<u8>, GeneralEncodeError> {
     let components: Vec<_> = planes
         .iter()
         .map(|plane| {
@@ -295,7 +308,6 @@ fn marked(
         options,
         markers,
     )
-    .unwrap_or_else(|error| panic!("{area:?} {options:?}: {error}"))
 }
 
 /// Encode, decode through the public API, compare every component
@@ -773,6 +785,12 @@ fn error_bounds(area: Area, planes: &[Plane], options: &GeneralEncodeOptions) ->
                 .fold(0.0, f64::max)
         })
         .collect();
+    mix_errors(&mut errors, planes, options);
+    errors
+}
+
+/// Pass the errors of three transformed components on to those they make.
+fn mix_errors(errors: &mut [f64], planes: &[Plane], options: &GeneralEncodeOptions) {
     if options.component_transform && !matches!(planes[0].coding, Coding::Reversible) {
         const FORWARD: [[f64; 3]; 3] = [
             [0.299, 0.587, 0.114],
@@ -806,7 +824,6 @@ fn error_bounds(area: Area, planes: &[Plane], options: &GeneralEncodeOptions) ->
             errors[output] = weighted + missed * largest_sample;
         }
     }
-    errors
 }
 
 /// Encode, decode and hold every sample to its component's bound. Returns the
@@ -829,7 +846,22 @@ fn within_bounds(
     options: &GeneralEncodeOptions,
     decoded: &[Vec<u8>],
 ) -> Vec<i64> {
-    let bounds = error_bounds(area, planes, options);
+    within_errors(
+        planes,
+        decoded,
+        error_bounds(area, planes, options),
+        &|| format!("{area:?} {options:?}"),
+    )
+}
+
+/// Hold every sample of `decoded` to its component's error before rounding.
+/// Returns the largest whole error each allows.
+fn within_errors(
+    planes: &[Plane],
+    decoded: &[Vec<u8>],
+    bounds: Vec<f64>,
+    named: &dyn Fn() -> String,
+) -> Vec<i64> {
     decoded
         .iter()
         .zip(planes)
@@ -855,9 +887,10 @@ fn within_bounds(
                 .unwrap();
             assert!(
                 largest <= allowed,
-                "component {index} of {} is off by {largest}, over {allowed}: {area:?} {} bits, {options:?}",
+                "component {index} of {} is off by {largest}, over {allowed}: {} bits, {}",
                 planes.len(),
-                plane.bits
+                plane.bits,
+                named()
             );
             allowed
         })

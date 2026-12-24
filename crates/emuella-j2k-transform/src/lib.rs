@@ -673,6 +673,17 @@ impl IrreversibleSample for f32 {
     }
 }
 
+/// The lifting parameters alpha, beta, gamma and delta of the irreversible 9-7
+/// filter, and then its scaling parameter K (ISO/IEC 15444-1:2024 Table F.4, PDF
+/// page 142).
+pub const IRREVERSIBLE_9_7_LIFTING: [f64; 5] = [
+    <f64 as IrreversibleSample>::ALPHA,
+    <f64 as IrreversibleSample>::BETA,
+    <f64 as IrreversibleSample>::GAMMA,
+    <f64 as IrreversibleSample>::DELTA,
+    <f64 as IrreversibleSample>::K,
+];
+
 impl IrreversibleSample for f64 {
     const ALPHA: Self = -1.586_134_342_059_924;
     const BETA: Self = -0.052_980_118_572_961;
