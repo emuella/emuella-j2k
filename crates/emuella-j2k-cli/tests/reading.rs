@@ -801,7 +801,10 @@ fn a_raw_codestream_has_no_container_and_its_unlike_components_a_line_each() {
         text.contains("Decodes         as components, but not rendered: "),
         "{text}"
     );
-    fail(&folder, "decode in.j2k a.pgx");
+    for part in ["", " --region 0,0,8,8"] {
+        let refused = fail(&folder, &format!("decode in.j2k a.pgx{part}"));
+        assert!(refused.contains("--components all decodes"), "{refused}");
+    }
     succeed(&folder, "decode in.j2k a.pgx --components all");
     let coding = "1 level of reversible 5/3, code-blocks 64 x 64";
     for line in [
@@ -850,10 +853,12 @@ fn a_part_2_codestream_is_described_by_the_extensions_it_uses() {
             .unwrap()
             .ends_with(&planes()[1])
     );
-    // It is rendered whole or not at all, and its components are served in
-    // part.
-    let refused = fail(&folder, "decode in.j2k b.ppm --region 0,0,8,8");
-    assert!(refused.contains("--components all decodes"), "{refused}");
+    // A part is rendered as it is in the whole picture.
+    succeed(&folder, "decode in.j2k b.ppm --region 3,2,8,6");
+    let whole = pixmap(&folder.join("a.ppm"), "P6", WIDTH as u32, HEIGHT as u32);
+    let rows = whole.chunks(3 * WIDTH).skip(2).take(6);
+    let part: Vec<u8> = rows.flat_map(|row| row[9..33].to_vec()).collect();
+    assert_eq!(pixmap(&folder.join("b.ppm"), "P6", 8, 6), part);
     succeed(
         &folder,
         "decode in.j2k b.pgx --region 0,0,8,8 --components all",
