@@ -15,11 +15,11 @@ use emuella_j2k::{
     GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage,
     GeneralEncodeMarkers, GeneralEncodeOptions, Image, ImageInfo, ImageView, J2kError,
     JpxCodestreamSource, JpxColorSpecification, JpxComposition, JpxContents, JpxInstruction,
-    JpxInstructionSet, JpxMetadata, JpxMetadataBox, JpxMetadataPlace, Mj2AudioEncoding,
+    JpxInstructionSet, JpxLimits, JpxMetadata, JpxMetadataBox, JpxMetadataPlace, Mj2AudioEncoding,
     Mj2AudioOptions, Mj2Edit, Mj2EditContent, Mj2FieldCoding, Mj2FieldOrder, Mj2Movie, Mj2Picture,
     Mj2VideoOptions, Mj2WriteOptions, Mj2Writer, PartialDecodeOptions, SampleFormat, SliceSource,
-    SourceDecoder, SourceFileDecoder, decode, encode, encode_general_file, encode_general_with,
-    write_jpx,
+    SourceDecoder, SourceFileDecoder, decode, decode_jpx_layer, encode, encode_general_file,
+    encode_general_with, read_jpx, write_jpx,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -109,11 +109,16 @@ static PLANE: [u8; (SIDE * SIDE) as usize] = {
     samples
 };
 
-/// A JPX file of two pictures that are shown in turn, with an XML box.
+/// A JPX file of two pictures that are shown in turn, the second in two pieces
+/// out of their order, with an XML box.
 fn jpx(codestream: &[u8]) -> Result<Vec<u8>, J2kError> {
-    let source = || JpxCodestreamSource::new(codestream);
     let color = JpxColorSpecification::enumerated(16);
-    let mut contents = JpxContents::new(vec![source(), source()], color);
+    let pieces = vec![100, codestream.len() as u32 - 100];
+    let sources = [vec![], pieces]
+        .map(|pieces| JpxCodestreamSource::new(codestream).with_pieces(pieces))
+        .to_vec();
+    let mut contents = JpxContents::new(sources, color);
+    contents.piece_order = vec![(1, 1), (1, 0)];
     let shown = JpxInstruction::default()
         .with_offset((0, 0))
         .with_size((SIDE, SIDE))
@@ -128,6 +133,11 @@ fn jpx(codestream: &[u8]) -> Result<Vec<u8>, J2kError> {
         document,
     )];
     write_jpx(&contents)
+}
+
+/// The picture in pieces of such a file.
+fn layer(file: &[u8], options: &DecodeOptions) -> Result<Image, J2kError> {
+    decode_jpx_layer(&read_jpx(file, &JpxLimits::default())?, 1, options)
 }
 
 /// A movie of a track of frames in two fields, with a palette and edits, one of
@@ -221,7 +231,8 @@ fn storage_that_is_refused_is_told_from_damage() {
             SourceFileDecoder::open(SliceSource::new(&file))?.decode_rendered(&rendered)
         });
 
-        refused(&format!("{name}: JPX"), || jpx(&codestream));
+        let pictures = refused(&format!("{name}: JPX"), || jpx(&codestream));
+        refused(&format!("{name}: layer"), || layer(&pictures, &rendered));
         let film = refused(&format!("{name}: movie"), || movie(&codestream));
         refused(&format!("{name}: fields"), || frame(&film, 1, &rendered));
         refused(&format!("{name}: frame"), || frame(&film, 2, &rendered));
@@ -277,7 +288,7 @@ mod in_turn {
     pub(super) const VARIABLE: &str = "EMUELLA_TEST_REFUSED_ALLOCATION";
     /// The calls, and the fewest bytes that are refused to each. Smaller
     /// allocations are let through, to keep the processes few.
-    const SCENARIOS: [(&str, usize); 13] = [
+    const SCENARIOS: [(&str, usize); 14] = [
         ("a window of a tile above the coefficient bound", 1 << 14),
         ("the components of a large lossless HT tile", 1 << 10),
         ("inspection of a tiled HT codestream", 1 << 8),
@@ -288,6 +299,7 @@ mod in_turn {
         ("one reduced component with packed headers", 1 << 8),
         ("a file with packed headers", 1 << 8),
         ("writing a JPX file", 1 << 8),
+        ("a layer of a JPX file", 1 << 10),
         ("writing a movie", 1 << 9),
         ("opening a movie", 0),
         ("a frame of two fields", 1 << 10),
@@ -452,6 +464,10 @@ mod in_turn {
             "writing a JPX file" => {
                 let codestream = encoded(SIDE, 3, false, &base);
                 report(turn, || jpx(&codestream));
+            }
+            "a layer of a JPX file" => {
+                let file = jpx(&encoded(SIDE, 3, false, &base)).unwrap();
+                report(turn, || layer(&file, &DecodeOptions::default()));
             }
             "writing a movie" => {
                 let codestream = encoded(SIDE, 3, false, &base);

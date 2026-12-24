@@ -63,6 +63,17 @@ pub(crate) fn kept(bytes: &[u8]) -> Result<Vec<u8>, CodecError> {
     Ok(copy)
 }
 
+/// The `items` in storage of their own.
+pub(crate) fn stored<T>(items: impl ExactSizeIterator<Item = T>) -> Result<Vec<T>, CodecError> {
+    let mut stored = Vec::new();
+    let length = items.len();
+    stored
+        .try_reserve_exact(length)
+        .map_err(|_| no_storage(length.saturating_mul(size_of::<T>())))?;
+    stored.extend(items);
+    Ok(stored)
+}
+
 /// The failure to have storage for `length` bytes.
 pub(crate) fn no_storage(length: usize) -> CodecError {
     CodecError::AllocationFailed {
@@ -71,3 +82,17 @@ pub(crate) fn no_storage(length: usize) -> CodecError {
 }
 
 pub(crate) use dict;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_for_items_is_all_or_none() {
+        assert_eq!(stored([3_u16, 5].into_iter()), Ok(vec![3, 5]));
+        assert_eq!(
+            stored(std::iter::repeat_n(0_u16, usize::MAX / 4)),
+            Err(no_storage(usize::MAX / 4 * 2))
+        );
+    }
+}

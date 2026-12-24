@@ -226,7 +226,7 @@ impl JpxFile {
     /// The bytes of codestream `index`, whole, for `Decoder` or `SourceDecoder`.
     fn read_codestream<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = py
-            .detach(|| Ok(read_jpx_codestream(&self.contents.read()?, index)?.into_owned()))
+            .detach(|| read_jpx_codestream(&self.contents.read()?, index))
             .map_err(|error| codec_error(py, error))?;
         copied(py, &bytes)
     }

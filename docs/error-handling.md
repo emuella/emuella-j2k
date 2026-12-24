@@ -120,7 +120,9 @@ those for the file. The main allocations that are not checked are:
   its boxes, tracks, edits and other entries, and which are all that opening a
   movie in Rust allocates;
 - a request to the allocator to make an allocation smaller;
-- small ones, such as those of a message, a plan or a caller's options; and
+- copies of a caller's options, such as the metadata, colour profiles and lists
+  of a file to write;
+- small ones, such as those of a message or a plan; and
 - some for the samples and coded data of the other encoders, `encode` among
   them.
 
@@ -155,9 +157,10 @@ before.
 Where Python's `Mj2Movie` could not have storage for its file, it raised
 `ResourceLimitError`; `AllocationFailedError` is one, so a handler for the former
 still catches it. A few failures in JavaScript were `ResourceLimitError` already,
-and now have an `allocationFailed` of `true`. Some copies of a file and of results
-in Python, and of a list of edits in C, ended the process or raised pyo3's
-`PanicException`. They now fail as other storage does.
+and now have an `allocationFailed` of `true`. Three things ended the process, or
+in Python could raise pyo3's `PanicException`, and now fail as other storage does:
+joining the pieces of a codestream of a JPX file, in every interface; some copies
+of files, samples and results in Python; and the copy of a list of edits in C.
 
 The following requests also failed before and still fail, but now return a
 different variant. Each passes `decode_into` or `decode_into_with_workspace` a planar

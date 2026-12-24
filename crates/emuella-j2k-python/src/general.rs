@@ -23,7 +23,7 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
-use crate::dict::kept;
+use crate::dict::{kept, stored};
 
 pyo3::create_exception!(
     emuella_j2k,
@@ -563,6 +563,7 @@ fn plane_array<'py>(
             sample.iter().rev().fold(0, fold)
         }
     };
+    let failed = |error| codec_error(py, error);
     let array = match (size, format.signed) {
         (1, false) => bytes.into_pyarray(py).reshape(shape)?.into_any(),
         (1, true) => bytes
@@ -572,37 +573,37 @@ fn plane_array<'py>(
             .into_pyarray(py)
             .reshape(shape)?
             .into_any(),
-        (2, false) => bytes
-            .chunks_exact(size)
-            .map(|sample| unsigned(sample) as u16)
-            .collect::<Vec<_>>()
+        (2, false) => stored(
+            bytes
+                .chunks_exact(size)
+                .map(|sample| unsigned(sample) as u16),
+        )
+        .map_err(failed)?
+        .into_pyarray(py)
+        .reshape(shape)?
+        .into_any(),
+        (2, true) => stored(
+            bytes
+                .chunks_exact(size)
+                .map(|sample| unsigned(sample) as u16 as i16),
+        )
+        .map_err(failed)?
+        .into_pyarray(py)
+        .reshape(shape)?
+        .into_any(),
+        (3 | 4, false) => stored(bytes.chunks_exact(size).map(unsigned))
+            .map_err(failed)?
             .into_pyarray(py)
             .reshape(shape)?
             .into_any(),
-        (2, true) => bytes
-            .chunks_exact(size)
-            .map(|sample| unsigned(sample) as u16 as i16)
-            .collect::<Vec<_>>()
-            .into_pyarray(py)
-            .reshape(shape)?
-            .into_any(),
-        (3 | 4, false) => bytes
-            .chunks_exact(size)
-            .map(unsigned)
-            .collect::<Vec<_>>()
-            .into_pyarray(py)
-            .reshape(shape)?
-            .into_any(),
-        (3 | 4, true) => bytes
-            .chunks_exact(size)
-            .map(|sample| {
-                let shift = 32 - 8 * sample.len() as u32;
-                ((unsigned(sample) << shift) as i32) >> shift
-            })
-            .collect::<Vec<_>>()
-            .into_pyarray(py)
-            .reshape(shape)?
-            .into_any(),
+        (3 | 4, true) => stored(bytes.chunks_exact(size).map(|sample| {
+            let shift = 32 - 8 * sample.len() as u32;
+            ((unsigned(sample) << shift) as i32) >> shift
+        }))
+        .map_err(failed)?
+        .into_pyarray(py)
+        .reshape(shape)?
+        .into_any(),
         _ => return Err(internal("sample width is outside 8 to 32 bits")),
     };
     Ok(array)
