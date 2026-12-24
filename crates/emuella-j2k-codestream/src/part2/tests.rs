@@ -731,18 +731,18 @@ fn kernels_are_typed() {
             scale: None,
             steps: vec![
                 Part2AtkStep {
-                    offset: 0,
+                    offset: -1,
                     exponent: 2,
                     coefficients: 2,
                 },
                 Part2AtkStep {
-                    offset: -1,
-                    exponent: 1,
+                    offset: 0,
+                    exponent: 3,
                     coefficients: 2,
                 },
             ],
-            residues: Part2Elements::I8(vec![2, 0]),
-            coefficients: Part2Elements::I8(vec![1, 1, -1, -1]),
+            residues: Part2Elements::I8(vec![1, 4]),
+            coefficients: Part2Elements::I8(vec![-3, -1, 1, 2]),
         })
     );
     // An irreversible kernel in each number format of Table A.28.
