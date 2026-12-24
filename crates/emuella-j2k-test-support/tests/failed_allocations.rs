@@ -478,7 +478,6 @@ mod in_turn {
                     SourceDecoder::open(SliceSource::new(&codestream))?.decode(&options)
                 });
             }
-            // A parse reserves storage for packet headers in the main header.
             "a source with large comments" => {
                 let codestream = with_comments(encoded(SIDE, 3, false, &base));
                 let options = window(60, 50, 150, 140);
@@ -500,6 +499,7 @@ mod in_turn {
                     report(turn, || inspected(&file));
                 });
             }
+            // A parse reserves storage for packet headers in the main header.
             "one reduced component with packed headers" => {
                 let codestream = with_image(SIDE, 3, false, |image, control| {
                     encode_general_with(image, &ht, &packed, control).unwrap()

@@ -346,6 +346,8 @@ pub(super) fn within(limit: &'static str, requested: u64, maximum: u64) -> Resul
 /// `error` at `position`, for one whose own is not a position in the file.
 pub(super) fn placed(error: ContainerError, position: usize) -> ContainerError {
     match error {
+        // Its position is part of what it is recognised by.
+        error if error.is_allocation_failure() => error,
         ContainerError::InvalidBox {
             box_type, message, ..
         } => ContainerError::InvalidBox {

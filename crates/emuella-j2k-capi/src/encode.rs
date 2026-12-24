@@ -695,6 +695,18 @@ pub(crate) fn list_of<T>(count: usize, name: &'static str) -> Result<Vec<T>, Abi
     Ok(list)
 }
 
+/// The list of `values`, or the first failure among them.
+pub(crate) fn listed<T>(
+    values: impl ExactSizeIterator<Item = Result<T, AbiFailure>>,
+    name: &'static str,
+) -> Result<Vec<T>, AbiFailure> {
+    let mut list = list_of(values.len(), name)?;
+    for value in values {
+        list.push(value?);
+    }
+    Ok(list)
+}
+
 fn admitted(count: u32, maximum: u32, name: &'static str) -> Result<usize, AbiFailure> {
     if count > maximum {
         return Err(AbiFailure::invalid(format!(
@@ -1243,11 +1255,10 @@ impl ImageInput<'_> {
         &self,
         operation: impl FnOnce(&GeneralEncodeImage<'_>) -> Result<R, AbiFailure>,
     ) -> Result<R, AbiFailure> {
-        let components = self
-            .components
-            .iter()
-            .map(ComponentInput::component)
-            .collect::<Result<Vec<_>, _>>()?;
+        let components = listed(
+            self.components.iter().map(ComponentInput::component),
+            "components",
+        )?;
         operation(
             &GeneralEncodeImage::new(self.raw.width, self.raw.height, &components)
                 .with_origin(self.raw.x_origin, self.raw.y_origin),
@@ -1291,7 +1302,7 @@ pub(crate) unsafe fn read_image<'call>(
             "components",
         )
     }?;
-    let mut components = Vec::with_capacity(given.len());
+    let mut components = list_of(given.len(), "components")?;
     for component in given {
         let samples = if with_samples {
             // SAFETY: The caller supplies `sample_bytes` initialised bytes for the call.
@@ -1320,7 +1331,7 @@ pub(crate) unsafe fn read_image<'call>(
             raw: component,
             samples,
             mask,
-            steps: steps.iter().map(step).collect::<Result<_, _>>()?,
+            steps: listed(steps.iter().map(step), "steps")?,
             // SAFETY: The caller supplies the coding structure of a non-null pointer.
             coding: unsafe { read_coding(call, component.coding) }?,
         });
@@ -1392,13 +1403,11 @@ enum LayersInput<'call> {
 impl<'call> LayersInput<'call> {
     fn new(kind: u8, values: &'call [u64]) -> Result<Self, AbiFailure> {
         fn narrow<T: TryFrom<u64>>(values: &[u64]) -> Result<Vec<T>, AbiFailure> {
-            values
-                .iter()
-                .map(|value| {
-                    T::try_from(*value)
-                        .map_err(|_| AbiFailure::invalid("a layer value is out of range"))
-                })
-                .collect()
+            let narrowed = values.iter().map(|value| {
+                T::try_from(*value)
+                    .map_err(|_| AbiFailure::invalid("a layer value is out of range"))
+            });
+            listed(narrowed, "layer_values")
         }
         Ok(match kind {
             EMUELLA_J2K_LAYERS_ONE => {
@@ -1446,11 +1455,11 @@ impl MarkersInput<'_> {
             return operation(&GeneralEncodeMarkers::default());
         };
         let raw = &input.raw;
-        let tiles: Vec<_> = input
+        let tiles = input
             .tiles
             .iter()
-            .map(|(tile, volumes)| GeneralEncodeTileProgression::new(*tile, volumes))
-            .collect();
+            .map(|(tile, volumes)| Ok(GeneralEncodeTileProgression::new(*tile, volumes)));
+        let tiles = listed(tiles, "tile_progressions")?;
         let markers = GeneralEncodeMarkers::default()
             .with_progression_volumes(&input.volumes)
             .with_tile_progressions(&tiles)
@@ -1475,17 +1484,16 @@ impl MarkersInput<'_> {
 }
 
 fn volumes(raw: &[EmuellaJ2kEncodeVolumeV0]) -> Result<Vec<GeneralEncodeVolume>, AbiFailure> {
-    raw.iter()
-        .map(|raw| {
-            require(raw.reserved_byte == 0 && raw.reserved_short == 0, || {
-                "volume reserved fields must be zero".into()
-            })?;
-            Ok(GeneralEncodeVolume::new(progression(raw.progression)?)
-                .with_resolutions(raw.first_resolution, raw.end_resolution)
-                .with_components(raw.first_component, raw.end_component)
-                .with_end_layer(raw.end_layer))
-        })
-        .collect()
+    let volumes = raw.iter().map(|raw| {
+        require(raw.reserved_byte == 0 && raw.reserved_short == 0, || {
+            "volume reserved fields must be zero".into()
+        })?;
+        Ok(GeneralEncodeVolume::new(progression(raw.progression)?)
+            .with_resolutions(raw.first_resolution, raw.end_resolution)
+            .with_components(raw.first_component, raw.end_component)
+            .with_end_layer(raw.end_layer))
+    });
+    listed(volumes, "volumes")
 }
 
 /// # Safety
@@ -1521,7 +1529,7 @@ pub(crate) unsafe fn read_markers<'call>(
             "tile_progressions",
         )
     }?;
-    let mut tiles = Vec::with_capacity(entries.len());
+    let mut tiles = list_of(entries.len(), "tile_progressions")?;
     for entry in entries {
         require(entry.reserved_short == 0, || {
             "tile progression reserved field must be zero".into()
@@ -1534,7 +1542,7 @@ pub(crate) unsafe fn read_markers<'call>(
     }
     // SAFETY: The caller supplies the comments that the structure counts.
     let given = unsafe { call.bounded(raw.comments, raw.comment_count, 65_535, "comments") }?;
-    let mut comments = Vec::with_capacity(given.len());
+    let mut comments = list_of(given.len(), "comments")?;
     for comment in given {
         require(comment.reserved_bytes == [0; 7], || {
             "comment reserved fields must be zero".into()
@@ -1584,16 +1592,15 @@ pub(crate) unsafe fn read_control<'call>(
 }
 
 fn sample_formats(raw: &[EmuellaJ2kSampleFormatV0]) -> Result<Vec<SampleFormat>, AbiFailure> {
-    raw.iter()
-        .map(|format| {
-            let bytes = usize::from(format.bits_per_sample.div_ceil(8));
-            Ok(SampleFormat {
-                bits_per_sample: format.bits_per_sample,
-                signed: flag(format.is_signed, "is_signed")?,
-                byte_order: (bytes > 1).then_some(SampleEndian::Little),
-            })
+    let formats = raw.iter().map(|format| {
+        let bytes = usize::from(format.bits_per_sample.div_ceil(8));
+        Ok(SampleFormat {
+            bits_per_sample: format.bits_per_sample,
+            signed: flag(format.is_signed, "is_signed")?,
+            byte_order: (bytes > 1).then_some(SampleEndian::Little),
         })
-        .collect()
+    });
+    listed(formats, "sample formats")
 }
 
 struct PaletteInput<'call> {
@@ -1839,10 +1846,7 @@ pub(crate) unsafe fn read_file<'call>(
             Some(PaletteInput {
                 columns: sample_formats(columns)?,
                 values,
-                channels: channels
-                    .iter()
-                    .map(channel_source)
-                    .collect::<Result<_, _>>()?,
+                channels: listed(channels.iter().map(channel_source), "palette channels")?,
             })
         }
     };
@@ -1850,7 +1854,7 @@ pub(crate) unsafe fn read_file<'call>(
     let channels = unsafe { call.bounded(raw.channels, raw.channel_count, 65_535, "channels") }?;
     // SAFETY: The caller supplies the metadata boxes that the file counts.
     let boxes = unsafe { call.bounded(raw.metadata, raw.metadata_count, 65_536, "metadata") }?;
-    let mut metadata = Vec::with_capacity(boxes.len());
+    let mut metadata = list_of(boxes.len(), "metadata")?;
     for raw in boxes {
         // SAFETY: The caller supplies the bytes and identifiers that each box counts.
         metadata.push(unsafe { read_metadata(call, raw) }?);
@@ -1860,10 +1864,7 @@ pub(crate) unsafe fn read_file<'call>(
         icc_profile,
         header,
         palette,
-        channels: channels
-            .iter()
-            .map(channel_definition)
-            .collect::<Result<_, _>>()?,
+        channels: listed(channels.iter().map(channel_definition), "channels")?,
         metadata,
     }))
 }

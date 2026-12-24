@@ -146,10 +146,12 @@ The language bindings report it as their limit error, with a mark of its own:
 
 The JPIP crates pass it on. `CatalogueError::Image` and `ClientError::Image` of
 `emuella-jpip-http` hold the `J2kError`, so an `Image` of the client is not always
-the server's fault. Its server answers a request that it has no storage for with
-status 500, as for any image that it cannot read. `Error::Limit` of `emuella-jpip`
-and `ClientError::Limit` and `CacheFull` are stated limits and never storage. The
-requests, responses and cache of these crates are not checked, but have limits.
+the server's fault. Where the codec has no storage for what a server reads of an
+image, the server answers with status 500, as for any image that it cannot read,
+or ends a response that it has begun with an unspecified reason. `Error::Limit` of
+`emuella-jpip`, and `ClientError::Limit` and `CacheFull`, are stated limits and
+never storage. The requests, responses and cache of these crates are not checked,
+but have limits.
 
 ## Changed error variants
 

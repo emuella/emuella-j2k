@@ -418,17 +418,16 @@ impl DecompositionInput<'_> {
 }
 
 fn splits(raw: &[u8], name: &'static str) -> Result<Vec<GeneralEncodeSplit>, AbiFailure> {
-    raw.iter()
-        .map(|split| {
-            Ok(match *split {
-                EMUELLA_J2K_SPLIT_NONE => GeneralEncodeSplit::None,
-                EMUELLA_J2K_SPLIT_BOTH => GeneralEncodeSplit::Both,
-                EMUELLA_J2K_SPLIT_HORIZONTAL => GeneralEncodeSplit::Horizontal,
-                EMUELLA_J2K_SPLIT_VERTICAL => GeneralEncodeSplit::Vertical,
-                _ => return Err(unknown(name)),
-            })
+    let splits = raw.iter().map(|split| {
+        Ok(match *split {
+            EMUELLA_J2K_SPLIT_NONE => GeneralEncodeSplit::None,
+            EMUELLA_J2K_SPLIT_BOTH => GeneralEncodeSplit::Both,
+            EMUELLA_J2K_SPLIT_HORIZONTAL => GeneralEncodeSplit::Horizontal,
+            EMUELLA_J2K_SPLIT_VERTICAL => GeneralEncodeSplit::Vertical,
+            _ => return Err(unknown(name)),
         })
-        .collect()
+    });
+    listed(splits, name)
 }
 
 /// # Safety
@@ -493,7 +492,7 @@ unsafe fn read_kernel<'call>(
             require(raw.scale == 0.0, || {
                 "a reversible kernel has no scale".into()
             })?;
-            let mut given = Vec::with_capacity(steps.len());
+            let mut given = list_of(steps.len(), "kernel steps")?;
             for step in steps {
                 require(step.reals.is_null(), || {
                     "a step of a reversible kernel has no reals".into()
@@ -510,7 +509,7 @@ unsafe fn read_kernel<'call>(
             Ok(KernelInput::Reversible(starts_odd, given))
         }
         EMUELLA_J2K_KERNEL_IRREVERSIBLE => {
-            let mut given = Vec::with_capacity(steps.len());
+            let mut given = list_of(steps.len(), "kernel steps")?;
             for step in steps {
                 let plain = step.integers.is_null() && (step.residue, step.exponent) == (0, 0);
                 require(plain, || {
@@ -690,16 +689,13 @@ impl Part2Input<'_> {
         &self,
         operation: impl FnOnce(&GeneralEncodePart2<'_>) -> Result<R, AbiFailure>,
     ) -> Result<R, AbiFailure> {
-        let components: Vec<_> = self
-            .components
-            .iter()
-            .map(Part2ComponentInput::component)
-            .collect();
-        let stages: Vec<_> = self
+        let components = self.components.iter().map(|raw| Ok(raw.component()));
+        let components = listed(components, "Part 2 components")?;
+        let stages = self
             .stages
             .iter()
-            .map(|collections| GeneralEncodeComponentStage::new(collections))
-            .collect();
+            .map(|collections| Ok(GeneralEncodeComponentStage::new(collections)));
+        let stages = listed(stages, "component_stages")?;
         let mut part2 = GeneralEncodePart2::default()
             .with_components(&components)
             .with_component_stages(&stages);

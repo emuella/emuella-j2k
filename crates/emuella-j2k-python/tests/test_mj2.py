@@ -8,6 +8,7 @@ import io
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import threading
 import unittest
@@ -267,6 +268,7 @@ class Sources(Fixtures):
         for source in (None, 7, [data]):
             self.assertRaises(TypeError, emuella_j2k.Mj2Movie, source)
 
+    @unittest.skipUnless(sys.maxsize > 1 << 60, "a size of 64 bits")
     def test_storage_for_a_file_is_told_from_a_limit(self):
         class Vast(io.BytesIO):
             def seek(self, *_):
