@@ -342,7 +342,7 @@ memory to the system, drop the instance, or its worker.
 | input | 2,147,483,647 bytes, the most that one allocation can hold | `ResourceLimitError` |
 | each array of samples to encode | the same | `ResourceLimitError` |
 | `maxWorkingBytes`, to encode | 2,147,483,648 bytes by default, for all storage but the copy of the arrays and the result | `ResourceLimitError`, before any sample is copied if the image's shape alone needs more |
-| `maxOutputBytes`, to encode | 2,147,483,647 bytes by default | `ResourceLimitError` |
+| `maxOutputBytes`, to encode | 2,147,483,647 bytes by default | `ResourceLimitError`, before any comment is copied if the comments alone need more |
 | `maxOutputSamples`, to decode | 134,217,728 samples in all components by default; the facade's own bounds apply above it | `ResourceLimitError` |
 
 The default admits an RGB image of 44 megapixels. It is lower than the native

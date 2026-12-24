@@ -151,12 +151,6 @@ impl Threads {
         }
     }
 
-    /// Whether [`Self::acquire`] may find a thread.
-    #[cfg(feature = "std")]
-    pub(super) fn any_spare(&self) -> bool {
-        self.spare.load(Ordering::SeqCst) > 0
-    }
-
     /// Take up to `wanted` spare threads, returning how many were taken.
     #[cfg(feature = "std")]
     pub(super) fn acquire(&self, wanted: usize) -> usize {
@@ -172,6 +166,15 @@ impl Threads {
         if count > 0 {
             self.spare.fetch_add(count, Ordering::SeqCst);
         }
+    }
+
+    /// Return the place of the calling thread, which only waits for others from
+    /// now on.
+    #[cfg(feature = "std")]
+    pub(super) fn release_caller(&self) {
+        #[cfg(test)]
+        self.test.working.fetch_sub(1, Ordering::SeqCst);
+        self.release(1);
     }
 
     /// Start `work` on a new thread of `scope`, for one thread taken by

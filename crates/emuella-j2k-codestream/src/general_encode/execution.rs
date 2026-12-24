@@ -46,7 +46,8 @@ pub struct GeneralEncodeControl<'a> {
     /// target size or quality need the coded data of every tile at once.
     pub max_working_bytes: u64,
     /// The most bytes of codestream to return. Its storage never grows past
-    /// that either.
+    /// that either. Comments that alone take more are refused before any of
+    /// them is copied, whether or not they share their bytes.
     pub max_output_bytes: u64,
     /// A flag that stops the encode with [`GeneralEncodeError::Cancelled`]
     /// soon after any thread sets it. It is read before each code-block, each
@@ -164,6 +165,11 @@ impl<'a> Execution<'a> {
             return Err(GeneralEncodeError::Cancelled);
         }
         Ok(())
+    }
+
+    /// Refuse a codestream that has `bytes` or more, if that is over the limit.
+    pub(super) fn check_output(&self, bytes: u64) -> Result<()> {
+        super::check_limit("output bytes", bytes, self.max_output as u64)
     }
 
     /// Count `bytes` of working storage as held until the charge is dropped.
