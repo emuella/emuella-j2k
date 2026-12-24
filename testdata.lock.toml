@@ -1,5 +1,5 @@
 schema_version = 1
-catalogue_commit = "503d2d21831e1ea894c923ad41b1904abe047c92"
+catalogue_commit = "140f83b429db0b6e50ed855909dfe3868e01d3e9"
 
 [suite]
 id = "layer2/conformance-jpeg-2000"

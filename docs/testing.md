@@ -1085,6 +1085,12 @@ run, all four derived sets, the records above for both decoder families, the
 rendered comparisons and the Annex H codestreams give the results of revision
 27.
 
+P14 increment 2b moved the lock to catalogue
+`140f83b429db0b6e50ed855909dfe3868e01d3e9`. The suite, still at revision 28, and
+the pack are unchanged: that commit only completes the citations of the JPX table
+and makes the catalogue's schema refuse a feature that is named twice. The
+inspection run gives the same counts.
+
 ### Mapped JP2 presentation
 
 The [mapped presentation matrix](jp2-presentation.md#independent-acceptance-evidence)
@@ -1974,7 +1980,9 @@ coefficients and refusals unchanged:
   and a server over connections. `jpip_server` and `jpip_client` open hundreds of
   connections a second on the loopback interface. On Linux, `unshare -rn` gives them
   a network of their own, in which `ip link set lo up` must come first, so that they
-  do not take the ports of other programs.
+  do not take the ports of other programs. Unit tests of `emuella-jpip-http` check
+  that the library reads each line that these targets start from, or refuses it as
+  one that it knows.
 - `scripts/check-c-api-sanitised.sh` runs the C interface's Rust tests, and its
   C and C++ consumers, with the Rust code instrumented by AddressSanitizer, or
   by ThreadSanitizer with the argument `thread`. With AddressSanitizer the
