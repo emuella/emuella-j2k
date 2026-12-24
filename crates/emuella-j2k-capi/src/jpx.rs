@@ -1071,22 +1071,26 @@ fn beyond_list(first: usize, count: usize, length: usize) -> AbiFailure {
     ))
 }
 
-/// Write the entries of a list that a caller asks for: all of them, or none.
+/// Write the entries of a list that a caller asks for, or none: `entry` makes
+/// each of an item. Only those that are asked for are made, since a small file
+/// can say that it has billions of layers.
 ///
 /// # Safety
 /// The caller supplies exclusive writable storage of `count` structures at
 /// `output`, or a null or misaligned pointer, which is refused.
-unsafe fn write_list<T: Copy>(
+unsafe fn write_list<I, T: Copy>(
     output: *mut T,
     first: usize,
     count: usize,
-    items: impl ExactSizeIterator<Item = T>,
+    items: impl ExactSizeIterator<Item = I>,
+    entry: impl Fn(I) -> T,
 ) -> Result<(), AbiFailure> {
     let length = items.len();
     if first > length || count > length - first {
         return Err(beyond_list(first, count, length));
     }
     for (index, item) in items.skip(first).take(count).enumerate() {
+        let item = entry(item);
         // SAFETY: The caller supplies exclusive storage of `count` structures, and `index`
         // is below that.
         unsafe { checked_write(output.wrapping_add(index), item, "list_output") }?;
@@ -1239,9 +1243,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_departure(
     error_output: *mut *mut EmuellaJ2kError,
 ) -> EmuellaJ2kStatus {
     let read = |file: &JpxFile<'_>| {
-        let items = file.departures().iter().map(departure);
+        let items = file.departures().iter();
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, departure) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1313,9 +1317,10 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_requirement(
 ) -> EmuellaJ2kStatus {
     let read = |file: &JpxFile<'_>| {
         let all = file.requirements.standard.len() + file.requirements.vendor.len();
-        let items = (0..all).map(|index| requirement(file, index));
+        let items = 0..all;
+        let entry = |index| requirement(file, index);
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, entry) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1335,13 +1340,14 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_data_reference(
     error_output: *mut *mut EmuellaJ2kError,
 ) -> EmuellaJ2kStatus {
     let read = |file: &JpxFile<'_>| {
-        let items = file.data_references.iter().map(|one| {
+        let items = file.data_references.iter();
+        let entry = |one: &&str| {
             output_structure!(EmuellaJ2kJpxDataReferenceV0 {
                 data_bytes: one.len(),
             })
-        });
+        };
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, entry) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1382,9 +1388,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_extension(
     error_output: *mut *mut EmuellaJ2kError,
 ) -> EmuellaJ2kStatus {
     let read = |file: &JpxFile<'_>| {
-        let items = file.extensions.iter().map(layer_extension);
+        let items = file.extensions.iter();
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, layer_extension) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1405,8 +1411,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_group(
 ) -> EmuellaJ2kStatus {
     let read = |file: &JpxFile<'_>| {
         let items = groups(file, extension)?.into_iter();
+        let entry = |one| one;
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, entry) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1426,10 +1433,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_instruction_set(
     error_output: *mut *mut EmuellaJ2kError,
 ) -> EmuellaJ2kStatus {
     let read = |file: &JpxFile<'_>| {
-        let items = instruction_sets(file).map(instruction_set);
-        let items = items.collect::<Vec<_>>().into_iter();
+        let items = instruction_sets(file).collect::<Vec<_>>().into_iter();
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, instruction_set) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1475,9 +1481,10 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_instruction(
 ) -> EmuellaJ2kStatus {
     let read = |file: &JpxFile<'_>| {
         let set = instruction_set_of(file, instruction_set)?;
-        let items = (0..set.len()).map(|index| instruction(set.instruction(index)));
+        let items = 0..set.len();
+        let entry = |index| instruction(set.instruction(index));
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, entry) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1497,9 +1504,10 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_codestream(
     error_output: *mut *mut EmuellaJ2kError,
 ) -> EmuellaJ2kStatus {
     let read = |file: &JpxFile<'_>| {
-        let items = (0..file.codestreams.len()).map(|index| codestream(file, index));
+        let items = 0..file.codestreams.len();
+        let entry = |index| codestream(file, index);
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, entry) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1525,9 +1533,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_fragment(
             JpxCodestream::Fragmented(fragments) => fragments.as_slice(),
             _ => &[],
         };
-        let items = fragments.iter().map(fragment);
+        let items = fragments.iter();
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, fragment) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1549,10 +1557,10 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_component_format(
 ) -> EmuellaJ2kStatus {
     let read = |file: &JpxFile<'_>| {
         check_codestream(file, codestream)?;
-        let components = 0..component_count(file, codestream);
-        let items = components.map(|one| sample_format(file.component_format(codestream, one)));
+        let items = 0..component_count(file, codestream);
+        let entry = |one| sample_format(file.component_format(codestream, one));
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, entry) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1576,9 +1584,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_palette_column(
         check_codestream(file, codestream)?;
         let columns = file.palette(codestream).map(|one| one.columns.as_slice());
         let items = columns.unwrap_or_default().iter();
-        let items = items.map(|one| sample_format(Some(*one)));
+        let entry = |one: &JpxSampleFormat| sample_format(Some(*one));
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, entry) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1624,9 +1632,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_component_mapping(
     let read = |file: &JpxFile<'_>| {
         check_codestream(file, codestream)?;
         let mapping = file.component_mapping(codestream);
-        let items = mapping.unwrap_or_default().iter().map(channel_source);
+        let items = mapping.unwrap_or_default().iter();
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, channel_source) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1645,9 +1653,10 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_layer(
     error_output: *mut *mut EmuellaJ2kError,
 ) -> EmuellaJ2kStatus {
     let read = |file: &JpxFile<'_>| {
-        let items = (0..file.layer_count()).map(|index| layer(file, index));
+        let items = 0..file.layer_count();
+        let entry = |index| layer(file, index);
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, entry) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1670,8 +1679,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_layer_codestream(
     let read = |file: &JpxFile<'_>| {
         check_layer(file, layer)?;
         let items = file.layer_codestreams(layer).into_iter();
+        let entry = |one| one;
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, entry) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1692,9 +1702,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_color(
 ) -> EmuellaJ2kStatus {
     let read = |file: &JpxFile<'_>| {
         check_layer(file, layer)?;
-        let items = file.color_specifications(layer).iter().map(color);
+        let items = file.color_specifications(layer).iter();
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, color) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1741,9 +1751,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_channel_definition(
     let read = |file: &JpxFile<'_>| {
         check_layer(file, layer)?;
         let channels = file.channel_definitions(layer).unwrap_or_default();
-        let items = channels.iter().map(channel_definition);
+        let items = channels.iter();
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, channel_definition) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1795,9 +1805,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_registration(
         let codestreams = file
             .registration(layer)
             .map(|one| one.codestreams.as_slice());
-        let items = codestreams.unwrap_or_default().iter().map(registered);
+        let items = codestreams.unwrap_or_default().iter();
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, registered) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1819,9 +1829,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_pixel_format(
     let read = |file: &JpxFile<'_>| {
         check_layer(file, layer)?;
         let formats = file.pixel_formats(layer).unwrap_or_default();
-        let items = formats.iter().map(pixel_format);
+        let items = formats.iter();
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, pixel_format) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1840,9 +1850,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_metadata(
     error_output: *mut *mut EmuellaJ2kError,
 ) -> EmuellaJ2kStatus {
     let read = |file: &JpxFile<'_>| {
-        let items = file.metadata.iter().map(metadata);
+        let items = file.metadata.iter();
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, metadata) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }
@@ -1909,9 +1919,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_file_entities(
         let entities = file.entities(index, repetition).ok_or_else(|| {
             AbiFailure::invalid("the file has no number list and repetition of these numbers")
         })?;
-        let items = entities.into_iter().map(entity);
+        let items = entities.into_iter();
         // SAFETY: The export supplies exclusive storage of `count` structures.
-        unsafe { write_list(output, first, count, items) }
+        unsafe { write_list(output, first, count, items, entity) }
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_jpx_handle(file, error_output, read) }

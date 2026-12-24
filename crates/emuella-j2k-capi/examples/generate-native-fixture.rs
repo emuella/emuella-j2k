@@ -115,4 +115,8 @@ fn main() {
         std::fs::write(file("jpx"), &fixture.bytes).unwrap();
         std::fs::write(file("answers"), jpx_answers(&fixture.bytes)).unwrap();
     }
+    let many = jpx_many_layers(&grey_icc_profile());
+    std::fs::write(destination.join("jpx-many_layers.jpx"), &many).unwrap();
+    let last = jpx_last_layer_answer(&many);
+    std::fs::write(destination.join("jpx-many_layers.answers"), last).unwrap();
 }

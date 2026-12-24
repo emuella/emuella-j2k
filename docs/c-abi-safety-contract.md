@@ -413,8 +413,9 @@ any number of calls may use it at once.
 
 A description is a structure of fixed size, and what varies in length is a list
 beside it. A structure has the counts of its lists. A list function takes the
-first entry and the number of entries, and writes all of them or none. Each entry
-is a value of the ABI, written by the existing checked write at an address that
+first entry and the number of entries, and writes all of them or none. It makes
+no entry that it is not asked for, since a small file can say that it has
+billions of layers. Each entry is a value of the ABI, written by the existing checked write at an address that
 wrapping arithmetic makes from a pointer the caller vouches for, so the adapter
 forms no foreign slice. Bytes cross by the existing bounded copy, whole or not at
 all. A number or a range that a file does not have is `INVALID_ARGUMENT`.

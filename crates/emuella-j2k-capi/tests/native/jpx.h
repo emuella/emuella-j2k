@@ -649,6 +649,17 @@ static EmuellaJ2kJpxFile *jpx_open(const uint8_t *bytes, size_t length,
   return file;
 }
 
+/* Compare what was written with the answers of the facade. */
+static void jpx_same_text(const char *name, const char *actual, size_t actual_length,
+                          const uint8_t *expected, size_t expected_length) {
+  size_t line = 0, at = 0;
+  while (at < actual_length && at < expected_length && (uint8_t)actual[at] == expected[at])
+    line += actual[at++] == '\n';
+  if (at != actual_length || at != expected_length)
+    fprintf(stderr, "%s differs at line %zu\n", name, line + 1);
+  assert(at == actual_length && at == expected_length);
+}
+
 /* Every description, codestream, layer and picture is what the facade says. */
 static void test_jpx_answers(const char *directory, const char *name) {
   char path[64];
@@ -678,12 +689,27 @@ static void test_jpx_answers(const char *directory, const char *name) {
     jpx_thread(text, file, thread, &icc);
   }
   assert(fclose(text) == 0);
-  size_t line = 0, at = 0;
-  while (at < actual_length && at < expected_length && (uint8_t)actual[at] == expected[at])
-    line += actual[at++] == '\n';
-  if (at != actual_length || at != expected_length)
-    fprintf(stderr, "%s differs at line %zu\n", name, line + 1);
-  assert(at == actual_length && at == expected_length);
+  jpx_same_text(name, actual, actual_length, expected, expected_length);
+  free(actual);
+  free(expected);
+  emuella_j2k_jpx_file_destroy(file);
+}
+
+/* The last of billions of layers is described without the layers before it. */
+static void test_jpx_many_layers(const char *directory) {
+  size_t length = 0, expected_length = 0, actual_length = 0;
+  uint8_t *bytes = general_read_file(directory, "jpx-many_layers.jpx", &length);
+  uint8_t *expected = general_read_file(directory, "jpx-many_layers.answers", &expected_length);
+  EmuellaJ2kJpxFileInfoV0 info;
+  EmuellaJ2kJpxFile *file = jpx_open(bytes, length, &info);
+  free(bytes);
+  assert(info.layer_count > UINT32_MAX);
+  char *actual = NULL;
+  FILE *text = open_memstream(&actual, &actual_length);
+  assert(text != NULL);
+  jpx_layer(text, file, info.layer_count - 1);
+  assert(fclose(text) == 0);
+  jpx_same_text("many_layers", actual, actual_length, expected, expected_length);
   free(actual);
   free(expected);
   emuella_j2k_jpx_file_destroy(file);
@@ -784,5 +810,6 @@ static void test_jpx(const char *directory) {
   };
   for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); ++index)
     test_jpx_answers(directory, names[index]);
+  test_jpx_many_layers(directory);
   test_jpx_refusals(directory);
 }

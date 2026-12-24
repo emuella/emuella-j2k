@@ -4,8 +4,8 @@
 use super::*;
 use crate::tests::{
     TestSource, described_file, described_icc_profile, expected_refusal, general_source,
-    grey_icc_profile, jpx_answers, jpx_color_fixtures, jpx_fixtures, jpx_hex, source_descriptor,
-    take_refusal,
+    grey_icc_profile, jpx_answers, jpx_color_fixtures, jpx_fixtures, jpx_hex,
+    jpx_last_layer_answer, jpx_many_layers, source_descriptor, take_refusal,
 };
 use static_assertions::assert_impl_all;
 use std::ffi::CString;
@@ -510,6 +510,27 @@ fn layer_answer(file: &Open, index: usize, one: &EmuellaJ2kJpxLayerV0) -> String
         answer += &format!("pixel {} {} {}\n", one.channel, one.bits, one.format);
     }
     answer + &crate::jpx_frames::tests::layer_images(file, index)
+}
+
+/// A list makes only the entries that are asked for: the ones before them could
+/// hold a thread for minutes.
+#[test]
+fn the_last_of_billions_of_layers_is_described_alone() {
+    let bytes = jpx_many_layers(&grey_icc_profile());
+    let file = open(&bytes);
+    let count = file.info.layer_count;
+    assert!(bytes.len() < 4096 && count > u32::MAX as usize);
+    let mut last = [EmuellaJ2kJpxLayerV0::default(); 2];
+    // SAFETY: The handle is live, and the storage is of the stated length; so below.
+    let mut ask = |first| {
+        refusal(|error| unsafe {
+            emuella_j2k_jpx_file_layer(file.handle(), first, 2, last.as_mut_ptr(), error)
+        })
+    };
+    assert_eq!(ask(count - 1), Err(INVALID));
+    assert_eq!(ask(count - 2), Ok(()));
+    let answer = layer_answer(&file, count - 1, &last[1]);
+    assert_eq!(answer, jpx_last_layer_answer(&bytes));
 }
 
 fn metadata_answer(file: &Open, index: usize, one: &EmuellaJ2kJpxMetadataV0) -> String {

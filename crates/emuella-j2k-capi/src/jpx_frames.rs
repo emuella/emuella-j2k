@@ -321,7 +321,7 @@ pub unsafe extern "C" fn emuella_j2k_jpx_frames_next(
         let Some(picture) = pictures.next().transpose()? else {
             return Ok(());
         };
-        *paused = Some(pictures.pause());
+        let pictures = pictures.pause();
         let info = output_structure!(EmuellaJ2kJpxFrameInfoV0 {
             duration: picture.duration.unwrap_or(0),
             start: picture.start.unwrap_or(0),
@@ -331,7 +331,9 @@ pub unsafe extern "C" fn emuella_j2k_jpx_frames_next(
         // SAFETY: The export supplies exclusive, disjoint output storage.
         unsafe { checked_write(info_output, info, "jpx_frame_info_output") }?;
         // SAFETY: The export supplies exclusive, disjoint output storage.
-        unsafe { publish_image(Ok(picture.image), output) }
+        unsafe { publish_image(Ok(picture.image), output) }?;
+        *paused = Some(pictures);
+        Ok(())
     };
     // SAFETY: The export reserves the error slot; the closure upholds pointer obligations.
     unsafe { boundary(error_output, ptr::null(), operation) }
