@@ -1,6 +1,6 @@
 [package]
 name = "emuella-jpip"
-description = "Bounded stateless JPP framing, requests and compressed databin cache."
+description = "JPIP requests, sessions, cache models, message framing and a compressed data-bin cache."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
