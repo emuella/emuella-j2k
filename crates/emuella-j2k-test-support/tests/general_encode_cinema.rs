@@ -198,11 +198,13 @@ fn broken(codestream: &[u8], is_4k: bool, (frames, seconds): (u64, u64)) -> Vec<
     require!(changes == expected, "progression_volumes");
 
     let mut parts = Vec::new();
+    let mut counts = Vec::new();
     while take(&mut &rest[..2], 2) == SOT {
         let whole = rest;
         take(&mut rest, 2);
         assert_eq!(take(&mut rest, 2), 10);
-        let [tile, length, part, _] = [2, 4, 1, 1].map(|bytes| take(&mut rest, bytes));
+        let [tile, length, part, count] = [2, 4, 1, 1].map(|bytes| take(&mut rest, bytes));
+        counts.push(count);
         let header = segments(&mut rest, SOD);
         let mut lengths = Vec::new();
         for (marker, segment) in &header {
@@ -222,6 +224,11 @@ fn broken(codestream: &[u8], is_4k: bool, (frames, seconds): (u64, u64)) -> Vec<
         rest = &whole[length as usize..];
     }
     assert_eq!(rest, [0xff, 0xd9]);
+    // TNsot of each tile-part counts those of its tile.
+    for (part, count) in parts.iter().zip(counts) {
+        let own = parts.iter().filter(|other| other.0 == part.0).count();
+        assert_eq!(count, own as u64);
+    }
     let numbered: Vec<_> = parts.iter().map(|part| (part.0, part.1)).collect();
     let count = if is_4k { 6 } else { 3 };
     require!(

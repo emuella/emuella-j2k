@@ -85,6 +85,7 @@ pub const EMUELLA_J2K_COMPONENT_DOMAIN_CODESTREAM: u8 = 1;
 pub const EMUELLA_J2K_GENERAL_COMPONENT_SLOTS: u16 = 16;
 
 /// A positioned-read callback fills the complete requested destination range.
+/// The range has at least one byte.
 /// Any non-zero return is translated to source I/O failure.
 pub type EmuellaJ2kReadAtFn = Option<
     unsafe extern "C" fn(
@@ -493,6 +494,10 @@ impl CodestreamSource for CallbackSource {
                 available,
                 "positioned callback range exceeds the declared source length",
             ));
+        }
+        if destination.is_empty() {
+            // The pointer to no bytes is not one that C could use.
+            return Ok(());
         }
         // SAFETY: source creation validated the callback pointer and retained
         // the context's exposed-provenance address. The consumer contract keeps
@@ -3102,6 +3107,24 @@ mod tests {
                 .iter()
                 .all(|(offset, _)| *offset >= payload_start)
         );
+    }
+
+    #[test]
+    fn an_empty_range_is_not_asked_of_the_callback() {
+        let (mut source, _) = fixture();
+        let descriptor = source_descriptor(&mut source);
+        // SAFETY: The source outlives this local copy of its description.
+        let callback = unsafe { callback_source(&descriptor) }
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        for offset in [0, callback.length] {
+            callback.read_exact_at(offset, &mut []).unwrap();
+        }
+        assert!(
+            callback
+                .read_exact_at(callback.length + 1, &mut [])
+                .is_err()
+        );
+        assert!(source.reads.lock().unwrap().is_empty());
     }
 
     #[test]

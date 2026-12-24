@@ -1151,6 +1151,7 @@ typedef struct EmuellaJ2kIccOptionsV0 {
 
 /**
  * A positioned-read callback fills the complete requested destination range.
+ * The range has at least one byte.
  * Any non-zero return is translated to source I/O failure.
  */
 typedef EmuellaJ2kStatus (*EmuellaJ2kReadAtFn)(void *context,
@@ -4645,9 +4646,10 @@ EmuellaJ2kStatus emuella_j2k_encode_component_depths(const struct EmuellaJ2kEnco
  * `components` are `component_count` indices, at most 256, of components that
  * share their sampling, each once. The `kept` decorrelated ones of most
  * variance are kept. The samples count as `part2` makes them, after any point
- * transform, and all of them are read. A null `part2` uses no extension. The
- * limits of `control` hold as in an encode, and `cancel` stops it as it stops
- * `emuella_j2k_encode_cancellable`. Either may be null.
+ * transform, and all of them are read. The other extensions of `part2` have no
+ * effect, and a null `part2` uses none. The limits of `control` hold as in an
+ * encode, and `cancel` stops it as it stops `emuella_j2k_encode_cancellable`.
+ * Either may be null.
  *
  * `array` takes `array_count` numbers, which is `component_count` times `kept`:
  * a row for each of `components` of a number for each kept one. `offsets` takes
