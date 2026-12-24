@@ -39,7 +39,9 @@ pub struct GeneralEncodeControl<'a> {
     pub max_threads: Option<usize>,
     /// The most bytes of working storage held at once, besides the image and
     /// the codestream. [`requirements`](super::requirements) tells what an
-    /// image needs at least, which is checked before any of it is reserved.
+    /// image needs at least, which is checked before any of it is reserved
+    /// but the matrices of component stages and what decompositions and
+    /// kernels come to. The main header counts too, without its comments.
     /// The coded data of a tile, whose size depends on the samples, is
     /// counted as its storage grows, and so is the old storage of the
     /// codestream while a larger one takes its place. Quality layers of a
@@ -197,6 +199,11 @@ impl<'a> Execution<'a> {
             working: &self.working,
             bytes,
         })
+    }
+
+    /// The working bytes held at present.
+    pub(super) fn held(&self) -> usize {
+        self.working.load(Ordering::Relaxed)
     }
 
     /// How many times `bytes` more of working storage may be held, up to

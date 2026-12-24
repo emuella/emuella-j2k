@@ -5,6 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
+use super::super::Settings;
 use super::*;
 use crate::general_encode::layers::Targets;
 use crate::general_encode::{
@@ -139,11 +140,13 @@ pub(crate) fn with_encoder<T>(
     let execution = Execution::unlimited();
     let grid = check_grid(image, options).unwrap();
     let layers = markers.quality_layers.checked().unwrap();
-    let demand = Demand::new(image, options, markers, &layers, &grid, &execution).unwrap();
+    let options = &Settings::plain(options);
+    let demand = Demand::new(image, options, markers, None, &layers, &grid, &execution).unwrap();
     let encoder = Encoder {
         image,
         options,
         markers,
+        arrays: None,
         layers: &layers,
         grid: &grid,
         execution: &execution,
@@ -542,13 +545,15 @@ fn planning_can_be_stopped() {
     let execution = Execution::unlimited();
     let layers = markers.quality_layers.checked().unwrap();
     let grid = check_grid(&image, &options).unwrap();
+    let options = Settings::plain(&options);
     let plan = |allowed: usize| {
         execution.checks.store(allowed, Ordering::Relaxed);
-        let demand = Demand::new(&image, &options, &markers, &layers, &grid, &execution)?;
+        let demand = Demand::new(&image, &options, &markers, None, &layers, &grid, &execution)?;
         let encoder = Encoder {
             image: &image,
             options: &options,
             markers: &markers,
+            arrays: None,
             layers: &layers,
             grid: &grid,
             execution: &execution,

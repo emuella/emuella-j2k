@@ -1,16 +1,20 @@
 #![no_main]
 
 use emuella_j2k_codestream::general_encode::{
-    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError,
-    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
-    GeneralEncodePart2Component, GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep,
-    GeneralEncodeTileParts, GeneralEncodeVolume, encode_with_control, requirements,
+    GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeComponentCollection,
+    GeneralEncodeComponentStage, GeneralEncodeControl, GeneralEncodeDecomposition,
+    GeneralEncodeError, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeIrreversibleKernel,
+    GeneralEncodeKernel, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeReversibleKernel,
+    GeneralEncodeReversibleStep, GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeTileParts,
+    GeneralEncodeVolume, encode_with_control, requirements,
 };
 use emuella_j2k_codestream::source::SliceSource;
 use emuella_j2k_codestream::{
-    DecodedImage, GeneralPart1Request, GeneralPart1Source, Part1SourceIndexLimits, ProgressionOrder,
+    CodestreamError, DecodedImage, GeneralPart1Request, GeneralPart1Source, Part1SourceIndexLimits,
+    ProgressionOrder, UnsupportedConstruct,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -44,6 +48,43 @@ impl Choices<'_> {
             ProgressionOrder::Pcrl,
             ProgressionOrder::Cprl,
         ][usize::from(self.below(5))]
+    }
+
+    fn split(&mut self) -> GeneralEncodeSplit {
+        [
+            GeneralEncodeSplit::Both,
+            GeneralEncodeSplit::None,
+            GeneralEncodeSplit::Horizontal,
+            GeneralEncodeSplit::Vertical,
+        ][usize::from(self.below(4))]
+    }
+
+    /// The first splits of `levels`, and the sub-levels of most of them.
+    fn structure(&mut self, levels: u8) -> Structure {
+        Structure {
+            splits: (0..levels).map(|_| self.split()).collect(),
+            depths: (0..self.below(4)).map(|_| 1 + self.below(3)).collect(),
+            further: (0..self.below(12)).map(|_| self.split()).collect(),
+        }
+    }
+
+    /// Two steps: a high-pass one that leaves nothing of a constant without
+    /// quantisation, so that any low-pass one keeps to the gain of one, and
+    /// otherwise the scale that the gain asks for.
+    fn kernel(&mut self) -> Kernel {
+        let exponent = 1 + self.below(12);
+        let own = i16::from(self.byte().cast_signed());
+        let [near, far] = [(); 2].map(|()| f64::from(self.byte().cast_signed()) / 128.0);
+        Kernel {
+            exponents: [exponent, self.below(16)],
+            residues: [(); 2].map(|()| i16::from(self.byte().cast_signed())),
+            whole: [
+                [own, -(1 << (exponent - 1)) - own],
+                [(); 2].map(|()| i16::from(self.byte().cast_signed())),
+            ],
+            scale: 1.0 + 2.0 * far * (1.0 + 2.0 * near),
+            real: [near, far],
+        }
     }
 
     fn coding(&mut self) -> GeneralEncodeCoding {
@@ -82,6 +123,30 @@ impl Choices<'_> {
     }
 }
 
+/// A decomposition's strings.
+#[derive(Clone)]
+struct Structure {
+    splits: Vec<GeneralEncodeSplit>,
+    depths: Vec<u8>,
+    further: Vec<GeneralEncodeSplit>,
+}
+
+impl Structure {
+    fn of(&self) -> GeneralEncodeDecomposition<'_> {
+        GeneralEncodeDecomposition::new(&self.splits).with_sub_levels(&self.depths, &self.further)
+    }
+}
+
+/// The numbers of a kernel of either kind.
+#[derive(Clone, Copy)]
+struct Kernel {
+    exponents: [u8; 2],
+    residues: [i16; 2],
+    whole: [[i16; 2]; 2],
+    scale: f64,
+    real: [f64; 2],
+}
+
 /// One component's choices, which its description borrows.
 struct Described {
     bits: u8,
@@ -93,11 +158,17 @@ struct Described {
     /// Where a rectangle starts and its size, before they are fitted.
     region: Option<[u32; 4]>,
     trellis: bool,
+    structure: Option<Structure>,
+    kernel: Option<Kernel>,
+    /// One for each sub-band, with a structure.
+    steps: Vec<GeneralEncodeStep>,
     samples: Vec<u8>,
 }
 
-/// Decode the first layers of a codestream that may use Part 2.
-fn decode(codestream: &[u8], max_layers: Option<u16>) -> DecodedImage {
+/// Decode the first layers of a codestream that may use Part 2. Nothing comes
+/// back where a reversible kernel magnifies what the missing coding passes
+/// leave out beyond the decoder's 32 bits.
+fn decode(codestream: &[u8], max_layers: Option<u16>) -> Option<DecodedImage> {
     let limits = Part1SourceIndexLimits::default();
     let source =
         GeneralPart1Source::open(SliceSource::new(codestream), limits).expect("the headers parse");
@@ -105,10 +176,17 @@ fn decode(codestream: &[u8], max_layers: Option<u16>) -> DecodedImage {
         max_layers,
         ..Default::default()
     };
-    let decoded = source.decode(request, Default::default());
-    decoded
-        .expect("the codestream decodes")
-        .expect("nothing stops the decode")
+    match source.decode(request, Default::default()) {
+        Err(CodestreamError::Unsupported {
+            construct: UnsupportedConstruct::SamplePrecision,
+            message,
+            ..
+        }) if message.contains("reversible wavelet kernel") => None,
+        decoded => decoded
+            .expect("the codestream decodes")
+            .expect("nothing stops the decode")
+            .into(),
+    }
 }
 
 // The general encoder over small images: the first bytes choose the image, its
@@ -119,7 +197,10 @@ fn decode(codestream: &[u8], max_layers: Option<u16>) -> DecodedImage {
 // What it writes must decode, to the samples given where nothing is quantised or
 // left out, and must not depend on the threads. The first quality layers of it
 // must decode as one layer of their coding passes does, and those of a target
-// size must keep it. Those of a target quality must decode.
+// size must keep it. Those of a target quality must decode. A component stage
+// may make the image of as many codestream components or fewer; the image that
+// comes back is then one of its size, near or not. Any structure of sub-bands
+// and any kernel that it admits must come back as Part 1's do.
 fuzz_target!(|data: &[u8]| {
     let mut choices = Choices(data);
     let size = [1, 1].map(|least| least + u32::from(choices.below(48)));
@@ -220,9 +301,43 @@ fuzz_target!(|data: &[u8]| {
                 .flag()
                 .then(|| [(); 4].map(|()| u32::from(choices.byte()))),
             trellis: choices.flag(),
+            structure: None,
+            kernel: None,
+            steps: Vec::new(),
             samples: Vec::new(),
         })
         .collect();
+    // An array of eighths, whose rows an image of so few components may reject.
+    let staged = choices.flag();
+    let inputs = 1 + usize::from(choices.below(count));
+    let indices = [0, 1, 2, 3];
+    let eighths: Vec<f32> = (0..inputs * usize::from(count))
+        .map(|_| f32::from(choices.byte().cast_signed()) / 8.0)
+        .collect();
+    let offsets = [(); 4].map(|()| f32::from(choices.byte().cast_signed()));
+    let mut collection =
+        GeneralEncodeComponentCollection::new(&indices[..inputs], &indices[..usize::from(count)])
+            .with_array(GeneralEncodeArray::Float32(&eighths));
+    if choices.flag() {
+        collection =
+            collection.with_offsets(GeneralEncodeArray::Float32(&offsets[..usize::from(count)]));
+    }
+    let collections = [collection];
+    let stages = [GeneralEncodeComponentStage::new(&collections)];
+    if staged {
+        // What a stage needs of every component, as chance seldom has it.
+        options.component_transform = false;
+        let separation = described[0].separation;
+        for (index, component) in described.iter_mut().enumerate() {
+            component.separation = separation;
+            component.step = component
+                .step
+                .or_else(|| GeneralEncodeStep::new(component.bits.min(31), 0).ok());
+            if index >= inputs {
+                (component.region, component.trellis) = (None, false);
+            }
+        }
+    }
     if options.component_transform {
         // Alike where the transform needs it, as chance seldom has them.
         for index in 1..described.len().min(3) {
@@ -235,6 +350,26 @@ fuzz_target!(|data: &[u8]| {
                     .then(|| GeneralEncodeStep::new(bits.min(31), 0).ok())
                     .flatten();
             }
+        }
+    }
+    for component in &mut described {
+        let levels = component
+            .coding
+            .map_or(options.decomposition_levels, |own| own.decomposition_levels);
+        component.structure = choices.flag().then(|| choices.structure(levels));
+        component.kernel = choices.flag().then(|| choices.kernel());
+    }
+    if options.component_transform && choices.flag() {
+        let kernel = described[0].kernel;
+        for component in described.iter_mut().take(3) {
+            component.kernel = kernel;
+        }
+    }
+    for component in &mut described {
+        let bands = component.structure.as_ref();
+        let bands = bands.and_then(|structure| structure.of().sub_band_gains());
+        if let (Some(bands), Some(step)) = (bands, component.step) {
+            component.steps = vec![step; bands.len()];
         }
     }
 
@@ -283,8 +418,11 @@ fuzz_target!(|data: &[u8]| {
                     .with_separation(from.separation.0, from.separation.1)
                     .with_big_endian(from.big_endian);
             if let Some(step) = from.step {
-                component =
-                    component.with_quantization(GeneralEncodeQuantization::ScalarDerived(step));
+                component = component.with_quantization(if from.steps.is_empty() {
+                    GeneralEncodeQuantization::ScalarDerived(step)
+                } else {
+                    GeneralEncodeQuantization::ScalarExpounded(&from.steps)
+                });
             }
             component.coding = from.coding.as_ref();
             // A rectangle in the component, or a mask of its rows.
@@ -315,13 +453,54 @@ fuzz_target!(|data: &[u8]| {
     let control = GeneralEncodeControl::default()
         .with_max_working_bytes(WORKING_BYTES)
         .with_max_output_bytes(OUTPUT_BYTES);
+    // Both kinds of each kernel, of which its component takes one.
+    let whole: Vec<_> = described
+        .iter()
+        .flat_map(|from| from.kernel.as_ref())
+        .map(|kernel| {
+            [0, 1].map(|step| {
+                GeneralEncodeReversibleStep::new(
+                    kernel.exponents[step],
+                    kernel.residues[step],
+                    &kernel.whole[step],
+                )
+            })
+        })
+        .collect();
+    let real: Vec<_> = described
+        .iter()
+        .flat_map(|from| from.kernel.as_ref())
+        .map(|kernel| [&kernel.real[..1], &kernel.real[1..]])
+        .collect();
+    let mut kernels = whole.iter().zip(&real);
     let own: Vec<_> = described
         .iter()
         .map(|from| {
-            GeneralEncodePart2Component::default().with_trellis(from.trellis && from.step.is_some())
+            let mut own = GeneralEncodePart2Component::default()
+                .with_trellis(from.trellis && from.step.is_some());
+            if let Some(structure) = &from.structure {
+                own = own.with_decomposition(structure.of());
+            }
+            let Some(kernel) = &from.kernel else {
+                return own;
+            };
+            let (whole, real) = kernels.next().expect("one for each");
+            own.with_kernel(if from.step.is_none() {
+                GeneralEncodeKernel::Reversible(GeneralEncodeReversibleKernel::new(false, whole))
+            } else {
+                GeneralEncodeKernel::Irreversible(GeneralEncodeIrreversibleKernel::new(
+                    false,
+                    kernel.scale,
+                    real,
+                ))
+            })
         })
         .collect();
-    let markers = markers.with_part2(GeneralEncodePart2::default().with_components(&own));
+    let mut part2 = GeneralEncodePart2::default().with_components(&own);
+    if staged {
+        part2 = part2.with_component_stages(&stages);
+    }
+    let markers = markers.with_part2(part2);
     let encode = |markers: &GeneralEncodeMarkers<'_>, threads| {
         encode_with_control(
             &image,
@@ -389,15 +568,19 @@ fuzz_target!(|data: &[u8]| {
         "{output} bytes of output for {}",
         codestream.len()
     );
+    let whole = match markers.quality_layers {
+        GeneralEncodeLayers::Bytes(_) => false,
+        GeneralEncodeLayers::PsnrMillidecibels(_) => qualities.last() == Some(&u32::MAX),
+        _ => layers.last().is_none_or(|&passes| passes == u8::MAX),
+    };
     let decoded = decode(&codestream, None);
-    assert_eq!(decoded.components.len(), native.len());
-    for (index, (component, (_, plane))) in decoded.components.iter().zip(&native).enumerate() {
+    assert!(decoded.is_some() || !whole, "the whole codestream decodes");
+    if let Some(decoded) = &decoded {
+        assert_eq!(decoded.components.len(), native.len());
+    }
+    let components = decoded.iter().flat_map(|decoded| &decoded.components);
+    for (index, (component, (_, plane))) in components.zip(&native).enumerate() {
         assert_eq!(component.samples.len(), plane.len(), "component {index}");
-        let whole = match markers.quality_layers {
-            GeneralEncodeLayers::Bytes(_) => false,
-            GeneralEncodeLayers::PsnrMillidecibels(_) => qualities.last() == Some(&u32::MAX),
-            _ => layers.last().is_none_or(|&passes| passes == u8::MAX),
-        };
         if whole && described[index].step.is_none() {
             assert!(component.samples == *plane, "component {index} differs");
         }
@@ -415,8 +598,13 @@ fuzz_target!(|data: &[u8]| {
         let single = encode(&single, 1).expect("one layer of an encoded image has less");
         let single = decode(&single, None);
         let first = decode(&codestream, Some(count));
-        for (single, first) in single.components.iter().zip(&first.components) {
-            assert!(single.samples == first.samples, "the first {count} layers");
+        let [single, first] = [single, first].map(|decoded| {
+            let components = decoded.map(|decoded| decoded.components)?;
+            Some(components.into_iter().map(|component| component.samples))
+        });
+        assert_eq!(single.is_some(), first.is_some());
+        if let (Some(single), Some(first)) = (single, first) {
+            assert!(single.eq(first), "the first {count} layers");
         }
     }
 });

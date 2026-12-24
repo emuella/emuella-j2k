@@ -141,6 +141,18 @@ impl<S: CodestreamSource> DataBinIndex<S> {
         self.codestream.codestream().siz.component_count()
     }
 
+    /// The number of tiles across and down. Tiles are numbered in raster order,
+    /// and the number of a precinct's data-bin, divided by the number of tiles,
+    /// leaves that of its tile (A.3.2.1).
+    #[must_use]
+    pub fn tile_grid(&self) -> [u32; 2] {
+        let siz = &self.codestream.codestream().siz;
+        [
+            (siz.reference_grid_width - siz.tile_origin_x).div_ceil(siz.tile_width),
+            (siz.reference_grid_height - siz.tile_origin_y).div_ceil(siz.tile_height),
+        ]
+    }
+
     /// The tiles, with the codestream's headers resolved for all of them.
     ///
     /// # Errors

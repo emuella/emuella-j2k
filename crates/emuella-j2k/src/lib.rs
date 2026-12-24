@@ -132,16 +132,20 @@ pub use emuella_j2k_core::{
 
 // General encode.
 pub use emuella_j2k_core::{
-    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeDcOffsets,
-    GeneralEncodeDeadzone, GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
-    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeProfile,
-    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements, GeneralEncodeStep,
-    GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
-    GeneralEncodeVolume, encode_general, encode_general_into, encode_general_with,
-    general_encode_components, general_encode_requirements,
+    GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeComponentCollection,
+    GeneralEncodeComponentStage, GeneralEncodeControl, GeneralEncodeDcOffsets,
+    GeneralEncodeDeadzone, GeneralEncodeDecomposition, GeneralEncodeDecorrelation,
+    GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses, GeneralEncodeImage,
+    GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
+    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
+    GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeRegion,
+    GeneralEncodeRequirements, GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep,
+    GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
+    GeneralEncodeTileProgression, GeneralEncodeVolume, encode_general, encode_general_into,
+    encode_general_with, general_encode_component_depths, general_encode_components,
+    general_encode_decorrelation, general_encode_requirements,
 };
 
 // JP2 and JPH files.

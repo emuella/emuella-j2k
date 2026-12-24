@@ -1,5 +1,6 @@
 //! The WebAssembly package of `emuella-j2k`: inspection, decoding and encoding
-//! of raw J2K and HTJ2K codestreams and of JP2 and JPH files, for JavaScript.
+//! of raw J2K and HTJ2K codestreams and of JP2 and JPH files, and reading of JPX
+//! files, for JavaScript.
 //!
 //! Every operation calls the public facade, so samples, descriptions and
 //! refusals are the facade's. This crate owns only their JavaScript form:
@@ -12,6 +13,7 @@ mod errors;
 mod fields;
 mod guard;
 mod input;
+mod jpx;
 mod options;
 mod output;
 mod samples;
@@ -31,9 +33,8 @@ const TYPES: &str = include_str!("types.txt");
 /// A decoder over one raw J2K or HTJ2K codestream, or one JP2 or JPH file.
 ///
 /// The constructor copies the bytes into the module's memory and inspects them
-/// once. That copy is the only memory that an object of this package holds
-/// between calls: `free()` releases it, as `using` does, and otherwise the
-/// garbage collector does at some later time. Everything that a method returns
+/// once. `free()` releases that copy, as `using` does, and otherwise the garbage
+/// collector does at some later time. Everything that a method returns
 /// belongs to JavaScript and stays valid afterwards.
 #[wasm_bindgen]
 pub struct Decoder {

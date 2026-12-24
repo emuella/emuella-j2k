@@ -18,11 +18,12 @@ use super::layers::Detail;
 use super::packet::FIRST_INDICATOR;
 use super::sets::{self, SetPass};
 use super::trellis;
+use super::wavelet::Filter;
 use super::{
     CodeBlockDistortionScratch, CodeBlockEncodeCut, CodeBlockEncodeSpec, CodedBlock, CodedEnds,
     CodedTile, Demand, Encoder, Execution, GeneralEncodeError, GeneralEncodeMarkers,
-    GeneralEncodePacketHeaders, Indices, Layers, MAX_DECOMPOSITION_LEVELS, Orientation, Packet,
-    Part, PrecinctHeaders, Result, Segment, Store, Tier1Workspace, Tile, TileCoder,
+    GeneralEncodePacketHeaders, Indices, Layers, MAX_DECOMPOSITION_LEVELS, Packet, Part,
+    PrecinctHeaders, Result, Segment, Steps, Store, SubBand, Tier1Workspace, Tile, TileCoder,
     encode_baseline_code_block_cuts_with_strided_scratch, for_each_precinct, reserve, share,
     to_usize,
 };
@@ -40,12 +41,17 @@ const REGION: u16 = 1 << 15;
 
 /// What errors in the sub-bands of one tile-component are worth.
 #[derive(Clone, Copy)]
-pub(super) struct Weights {
+pub(super) struct Weights<'a> {
     reversible: bool,
     /// The square of the range of the component's samples.
     range: f64,
-    /// By resolution level and orientation.
+    /// What a quarter of a squared unit in the component is worth.
+    component: f64,
+    /// By resolution level and orientation, for the sub-bands of Part 1.
     bands: [[f64; 4]; MAX_DECOMPOSITION_LEVELS as usize + 1],
+    /// What finds that of any other sub-band: the filter, the steps and the
+    /// component's precision.
+    others: Option<(&'a Filter, Steps<'a>, u8)>,
     region_shift: Option<u8>,
 }
 
@@ -99,45 +105,73 @@ impl Weight {
     }
 }
 
-impl Weights {
-    pub(super) fn new(part: &Part<'_>) -> Result<Self> {
+impl<'a> Weights<'a> {
+    pub(super) fn new(part: &Part<'a>) -> Result<Self> {
         let reversible = part.component.quantization.is_reversible();
         let geometry = &part.geometry;
-        let energies = Energies::new(reversible, geometry.levels)?;
         // Errors count in fractions of the component's range, so that a
         // component of many bits does not outweigh one of few. Every power of
         // two here is exact.
-        let range = (1_u64 << part.coded.depth.bits_per_sample) as f64;
-        let range = range * range;
+        // Where arrays make the image's components of this one, its errors count
+        // as those that they become there.
+        let range = part.range.unwrap_or_else(|| {
+            let range = (1_u64 << part.coded.depth.bits_per_sample) as f64;
+            range * range
+        });
         let mut component = 0.25 / range;
         if part.transformed {
             component *= component_weight(reversible, part.index.into())?;
         }
         let mut bands = [[0.0; 4]; MAX_DECOMPOSITION_LEVELS as usize + 1];
-        for (resolution, bands) in (0..=geometry.levels).zip(&mut bands) {
-            for band in geometry.bands(resolution) {
-                let orientation = band.orientation;
-                let step = if reversible {
-                    1.0
-                } else {
-                    part.step_size(resolution, orientation)?
-                };
-                bands[orientation as usize] =
-                    component * energies.band_weight(resolution, orientation, step);
+        let others = geometry.shape.map(|shape| {
+            let bits = part.coded.depth.bits_per_sample;
+            (&shape.filter, part.quantization.steps, bits)
+        });
+        if others.is_some() {
+            for band in geometry.sub_bands().all().filter(|_| !reversible) {
+                part.step_size(&band)?;
+            }
+        } else {
+            let energies = Energies::new(reversible, geometry.levels)?;
+            for (resolution, bands) in (0..=geometry.levels).zip(&mut bands) {
+                for band in geometry.sub_bands().of(resolution) {
+                    let step = if reversible {
+                        1.0
+                    } else {
+                        part.step_size(&band)?
+                    };
+                    bands[band.orientation as usize] =
+                        component * energies.band_weight(resolution, band.orientation, step);
+                }
             }
         }
         Ok(Self {
             reversible,
             range,
+            component,
             bands,
+            others,
             region_shift: part.has_regions.then_some(part.quantization.region_shift),
         })
     }
 
-    pub(super) fn band(&self, resolution: u8, orientation: Orientation) -> Weight {
+    pub(super) fn band(&self, band: &SubBand) -> Weight {
+        let error = match self.others {
+            None => self.bands[usize::from(band.resolution)][band.orientation as usize],
+            Some((filter, steps, bits)) => {
+                let step = if self.reversible {
+                    1.0
+                } else {
+                    // `new` made sure that there is one.
+                    let step = steps.step(band).size(bits, band.log2_gain);
+                    step.unwrap_or(0.0)
+                };
+                self.component * filter.band_weight(band, step)
+            }
+        };
         Weight {
             reversible: self.reversible,
-            error: self.bands[usize::from(resolution)][orientation as usize],
+            error,
             range: self.range,
             region_shift: self.region_shift,
         }
@@ -680,6 +714,7 @@ pub(super) fn code_tiles<'e>(encoder: Encoder<'e>, demand: &Demand) -> Result<Ve
         image,
         options,
         markers,
+        arrays,
         grid,
         execution,
         ..
@@ -690,7 +725,7 @@ pub(super) fn code_tiles<'e>(encoder: Encoder<'e>, demand: &Demand) -> Result<Ve
     tiles.resize_with(count, || CodedTile::new(execution, encoder.layers.detail()));
     let (threads, run) = encoder.tile_threads(demand, count);
     let code = |coder: &mut TileCoder<'e>, tile| {
-        coder.code(image, options, markers.part2, grid, tile)?;
+        coder.code(image, options, markers.part2, arrays, grid, tile)?;
         let mut own = CodedTile::new(execution, encoder.layers.detail());
         if count == 1 {
             core::mem::swap(&mut own, &mut coder.coded);

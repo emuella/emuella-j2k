@@ -7,15 +7,18 @@ use alloc::vec::Vec;
 use emuella_j2k_codestream::general_encode::{self as encoder, GeneralEncodeError};
 
 pub use emuella_j2k_codestream::general_encode::{
-    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeDcOffsets,
-    GeneralEncodeDeadzone, GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
-    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeProfile,
-    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements, GeneralEncodeStep,
-    GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
-    GeneralEncodeVolume,
+    GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeComponentCollection,
+    GeneralEncodeComponentStage, GeneralEncodeControl, GeneralEncodeDcOffsets,
+    GeneralEncodeDeadzone, GeneralEncodeDecomposition, GeneralEncodeDecorrelation,
+    GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses, GeneralEncodeImage,
+    GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
+    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
+    GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeRegion,
+    GeneralEncodeRequirements, GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep,
+    GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
+    GeneralEncodeTileProgression, GeneralEncodeVolume,
 };
 
 /// Encode an image as a raw codestream of the structure that `options`
@@ -87,9 +90,10 @@ pub fn encode_general(
 /// As [`encode_general`], and [`J2kError::Cancelled`] when stopped. An image
 /// that needs more than a limit of `control` is refused as
 /// [`J2kError::LimitExceeded`] with that field's name: before any working
-/// storage is reserved when [`general_encode_requirements`] already exceed it,
-/// and otherwise when its coded data reach it. A quality layer that cannot meet
-/// its target is [`J2kError::LayerTargetTooSmall`] or
+/// storage but the matrices of component stages and what decompositions and
+/// kernels come to is reserved when [`general_encode_requirements`] already
+/// exceed it, and otherwise when its main header or coded data reach it. A
+/// quality layer that cannot meet its target is [`J2kError::LayerTargetTooSmall`] or
 /// [`J2kError::LayerTargetTooHigh`].
 pub fn encode_general_with(
     image: &GeneralEncodeImage<'_>,
@@ -127,6 +131,91 @@ pub fn general_encode_requirements(
     markers: &GeneralEncodeMarkers<'_>,
 ) -> Result<GeneralEncodeRequirements> {
     encoder::requirements(image, options, markers).map_err(encode_error)
+}
+
+/// The depth, in bits, of each component that the codestream has for an image
+/// under `part2`, before its samples exist: a component's `samples` may be empty
+/// here.
+///
+/// [`GeneralEncodePart2::component_stages`] give the codestream signed
+/// components whose depths hold whatever the image's can make of them, or are
+/// one short of its highest value where that is just half the range of the
+/// depth. A quantiser step is relative to the depth, so steps of one size need an
+/// exponent higher by one for each bit that a component is deeper.
+///
+/// # Errors
+/// Those of [`encode_general_with`] for the stages.
+pub fn general_encode_component_depths(
+    image: &GeneralEncodeImage<'_>,
+    part2: &GeneralEncodePart2<'_>,
+) -> Result<Vec<u8>> {
+    encoder::component_depths(image, part2).map_err(encode_error)
+}
+
+/// Derive the arrays that decorrelate up to 256 components of an image, keeping
+/// the `kept` decorrelated ones of most variance, for a
+/// [`GeneralEncodeComponentStage`].
+///
+/// `components` are indices of components that share their sampling, each once.
+/// Their samples count as `part2` makes them, after any point transform. All
+/// samples are read, which takes a multiplication for each pair of components at
+/// each position, on as many threads as `control` allows. Their number has no
+/// say in the arrays.
+///
+/// ```
+/// use emuella_j2k_core::{
+///     GeneralEncodeComponent, GeneralEncodeComponentStage, GeneralEncodeControl,
+///     GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePart2,
+///     GeneralEncodeQuantization, GeneralEncodeStep, encode_general_with,
+///     general_encode_component_depths, general_encode_decorrelation,
+/// };
+///
+/// // Three components, the second and third nearly the first and its negative.
+/// let planes = [
+///     [10, 20, 30, 40, 50, 60, 70, 80],
+///     [12, 21, 30, 39, 52, 61, 70, 79],
+///     [90, 80, 70, 60, 50, 40, 30, 21],
+/// ];
+/// let components = planes.each_ref().map(|plane| GeneralEncodeComponent::new(8, false, plane, 4));
+/// let image = GeneralEncodeImage::new(4, 2, &components);
+/// let control = GeneralEncodeControl::default();
+/// let part2 = GeneralEncodePart2::default();
+/// let arrays = general_encode_decorrelation(&image, &part2, &[0, 1, 2], 3, &control)?;
+/// assert!(arrays.variances[0] > 100.0 * arrays.variances[1]);
+///
+/// let indices = [0, 1, 2];
+/// let collections = [arrays.collection(&indices, &indices)];
+/// let stages = [GeneralEncodeComponentStage::new(&collections)];
+/// let part2 = part2.with_component_stages(&stages);
+///
+/// // Steps of a 32nd in every component, however deep each is.
+/// let depths = general_encode_component_depths(&image, &part2)?;
+/// let mut coded = components;
+/// for (component, depth) in coded.iter_mut().zip(depths) {
+///     let step = GeneralEncodeStep::new(depth + 5, 0)?;
+///     *component = component.with_quantization(GeneralEncodeQuantization::ScalarDerived(step));
+/// }
+/// let codestream = encode_general_with(
+///     &GeneralEncodeImage::new(4, 2, &coded),
+///     &GeneralEncodeOptions::default().with_decomposition_levels(0),
+///     &GeneralEncodeMarkers::default().with_part2(part2),
+///     &control,
+/// )?;
+/// # assert_eq!(codestream[..2], [0xff, 0x4f]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+/// [`J2kError::InvalidParameter`] for `components` or `kept` as above and for
+/// planes that an encode refuses, and otherwise as [`encode_general_with`].
+pub fn general_encode_decorrelation(
+    image: &GeneralEncodeImage<'_>,
+    part2: &GeneralEncodePart2<'_>,
+    components: &[u16],
+    kept: usize,
+    control: &GeneralEncodeControl<'_>,
+) -> Result<GeneralEncodeDecorrelation> {
+    encoder::decorrelation(image, part2, components, kept, control).map_err(encode_error)
 }
 
 /// Describe the components of a planar or interleaved image to the general

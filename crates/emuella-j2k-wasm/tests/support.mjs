@@ -18,10 +18,53 @@ export const declarations = readFileSync(join(moduleDirectory, "emuella_j2k_wasm
 
 /** The properties of an interface in the package's own declarations. */
 export function optionNames(name) {
-  const [, body] = declarations.match(new RegExp(`^export interface ${name} .*?{\n(.*?)^}`, "ms"));
+  const [, body] = declarations.match(new RegExp(`^export interface ${name.replace("<", "\\<")} .*?{\n(.*?)^}`, "ms"));
   const names = [...body.matchAll(/^ {4}(\w+)\??:/gm)].map(([, property]) => property);
   assert.ok(names.length > 0, name);
   return names;
+}
+
+/** A record of the manifest with the names that JavaScript uses. */
+export function renamed(value) {
+  if (Array.isArray(value)) {
+    return value.map(renamed);
+  }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) =>
+      key === "dtype" ? ["arrayType", arrayType(item)] : [camel(key), renamed(item)],
+    ),
+  );
+}
+
+const arrayType = (dtype) =>
+  ({
+    uint8: "Uint8Array",
+    int8: "Int8Array",
+    uint16: "Uint16Array",
+    int16: "Int16Array",
+    uint32: "Uint32Array",
+    int32: "Int32Array",
+  })[dtype];
+
+/** The numbers of a manifest `.planes` file, for each component. */
+export function nativePlanes(answer) {
+  const bytes = fixture(answer.planes);
+  let offset = 0;
+  return answer.components.map(({ width, height, precision, signed }, index) => {
+    const size = Math.ceil(precision / 8);
+    const big = answer.byte_orders[index] === "big";
+    return Array.from({ length: width * height }, () => {
+      let value = 0;
+      for (let place = 0; place < size; place += 1) {
+        value += bytes[offset + (big ? size - 1 - place : place)] * 2 ** (8 * place);
+      }
+      offset += size;
+      return signed && value >= 2 ** (8 * size - 1) ? value - 2 ** (8 * size) : value;
+    });
+  });
 }
 
 let instances = 0;
@@ -79,13 +122,16 @@ export function hash(planes) {
   return value >>> 0;
 }
 
+/** What a test returns when this machine lacks what it needs. */
+export const SKIPPED = Symbol("skipped");
+
 /** Report each test, and fail the process at the end if one failed. */
 export async function run(tests) {
   let failures = 0;
   for (const [name, test] of Object.entries(tests)) {
     try {
-      await test();
-      console.log(`ok   ${name}`);
+      const skipped = (await test()) === SKIPPED;
+      console.log(`${skipped ? "SKIP" : "ok  "} ${name}`);
     } catch (error) {
       failures += 1;
       console.error(`FAIL ${name}\n${error.stack}`);

@@ -11,7 +11,8 @@ and an ADS marker segment gives the sub-levels. COD and COC name either one by
 index in place of the number of levels.
 `crates/emuella-j2k-codestream/src/part2/decomposition.rs` resolves them to
 the list of sub-bands of each tile-component. The general decoding path plans
-packets, dequantises and synthesises from that list.
+packets, dequantises and synthesises from that list. The encoder
+[writes](part2-encoding.md#decompositions) such codestreams too.
 
 ## What is decoded
 

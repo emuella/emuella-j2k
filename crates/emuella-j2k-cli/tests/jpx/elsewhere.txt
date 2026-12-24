@@ -1,0 +1,6 @@
+Format          JPX file, 301 bytes
+Brand           "jpx ", compatible with ["jpx "]
+Features        5, 13
+Other file 1    elsewhere.jpx
+Codestream 0    3 x 3, 1 component of 8 bits unsigned, 113 bytes in 2 fragments, some in another file
+Layer 0         codestream 0, enumerated colour 17

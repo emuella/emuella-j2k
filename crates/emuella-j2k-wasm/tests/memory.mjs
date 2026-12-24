@@ -22,6 +22,15 @@ const large = answers("wasm.json").large.map(({ file, answer }) => ({
   answer,
 }));
 const small = fixture("container-premultiplied.jp2");
+const presented = fixture("presented.jpx");
+/** The first of the large files as a JPX file, whose colour is an exact one. */
+const largeJpx = (() => {
+  const still = Buffer.from(fixture("still.jpx"));
+  const [start, end] = [still, Buffer.from(large[0].bytes)].map((bytes) => bytes.indexOf("jp2h"));
+  const file = Buffer.concat([still.subarray(0, start - 4), large[0].bytes.subarray(end - 4)]);
+  file[file.indexOf("colr") + 6] = 1;
+  return file;
+})();
 const damaged = fixture("general-ht.j2k").slice(0, -40);
 
 const width = 640;
@@ -44,8 +53,9 @@ const sameEncode = (codec) =>
 const right = ({ planes }, { hash: expected }) => assert.equal(hash(planes), expected);
 
 /** What a stopped module refuses, which is everything until it is replaced. */
-const everyCall = (codec, decoder) => [
+const everyCall = (codec, decoder, jpx, frames) => [
   () => new codec.Decoder(small),
+  () => new codec.JpxFile(presented),
   () => new codec.Decoder(damaged),
   () => codec.encode(grey),
   () => codec.encodeFile(grey, { color: "grayscale" }),
@@ -61,7 +71,35 @@ const everyCall = (codec, decoder) => [
         () => decoder.decodeRgba(),
       ]
     : []),
+  ...(jpx
+    ? [
+        () => jpx.info,
+        () => jpx.departures,
+        () => jpx.codestream(0),
+        () => jpx.layer(0),
+        () => jpx.instructions(0),
+        () => jpx.metadata(),
+        () => jpx.entities(0),
+        () => jpx.readCodestream(0),
+        () => jpx.decodeLayer(0),
+        () => jpx.decodeLayerRgba(0),
+        () => jpx.compose(),
+        () => frames.next(),
+        () => frames.nextRgba(),
+        () => frames.return(),
+      ]
+    : []),
 ];
+
+/** Run `use` with a JPX file of `bytes` and free it. */
+function withJpx(codec, bytes, use) {
+  const file = new codec.JpxFile(bytes);
+  try {
+    return use(file);
+  } finally {
+    file.free();
+  }
+}
 
 await run({
   async "memory does not grow over repeated calls"() {
@@ -80,6 +118,26 @@ await run({
         decoder.decodeRgba();
         assert.equal(decoder.info.format, "jp2");
       });
+      withJpx(codec, largeJpx, (jpx) => {
+        right(jpx.decodeLayer(0), large[0].answer);
+        jpx.decodeLayerRgba(0);
+        jpx.readCodestream(0);
+        assert.throws(() => jpx.decodeLayer(0, { maxOutputSamples: 1 }));
+      });
+      withJpx(codec, presented, (jpx) => {
+        assert.ok(jpx.info.departures.length === 0 && jpx.metadata().length > 0);
+        // To the end, to an error, as pixels, left early, and dropped halfway:
+        // the loops' own iterators are never freed, only ended.
+        assert.equal([...jpx.compose(1)].length, 7);
+        assert.throws(() => [...jpx.compose(2)]);
+        for (const _ of jpx.compose(1)) {
+          break;
+        }
+        const frames = jpx.compose(1);
+        frames.nextRgba();
+        frames.free();
+      });
+      assert.throws(() => new codec.JpxFile(presented.slice(0, 300)));
       assert.throws(() => withDecoder(codec, damaged, (decoder) => decoder.decode()));
       assert.throws(() => new codec.Decoder(damaged.slice(0, 30)));
       sameEncode(codec);
@@ -138,9 +196,11 @@ await run({
       return outcome;
     };
     const decode = (codec) => (keep) => right(keep(new codec.Decoder(bytes)).decode(), answer);
+    const layer = (codec) => () =>
+      withJpx(codec, largeJpx, (jpx) => right(jpx.decodeLayer(0), answer));
     const encode = (codec) => () => sameEncode(codec);
     for (const spare of [0, 1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 80, 96, 128, 160, 192, 256, 512]) {
-      for (const use of [decode, encode]) {
+      for (const use of [decode, layer, encode]) {
         const codec = await load();
         const { memory } = codec;
         memory.grow(MOST_PAGES - memory.buffer.byteLength / PAGE - spare);
@@ -160,13 +220,18 @@ await run({
   async "a panic stops the module and says so"() {
     const codec = await loadWithFaults();
     const decoder = new codec.Decoder(small);
+    const jpx = new codec.JpxFile(presented);
+    const frames = jpx.compose(1);
+    frames.next();
     const error = assertThrows(() => codec.panicForTest(), "InternalError");
     assert.match(error.message, /load a new instance: panicked at .*a panic for the test/s);
     assert.ok(error.cause instanceof WebAssembly.RuntimeError);
-    for (const call of everyCall(codec, decoder)) {
+    for (const call of everyCall(codec, decoder, jpx, frames)) {
       assert.match(assertThrows(call, "InternalError").message, /load a new instance/);
     }
-    decoder.free();
+    for (const one of [decoder, frames, jpx]) {
+      one.free();
+    }
     const next = await load();
     withDecoder(next, large[0].bytes, (other) => right(other.decode(), large[0].answer));
     sameEncode(next);
