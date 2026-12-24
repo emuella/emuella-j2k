@@ -8,11 +8,12 @@
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
     GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComponent, GeneralEncodeComponentCollection, GeneralEncodeComponentStage,
-    GeneralEncodeControl, GeneralEncodeError, GeneralEncodeHtPasses, GeneralEncodeImage,
-    GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodePart2, GeneralEncodePart2Component, GeneralEncodeQuantization, GeneralEncodeStep,
-    GeneralEncodeTileParts, GeneralEncodeVolume, encode, encode_with_control, encode_with_markers,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeComponentCollection,
+    GeneralEncodeComponentStage, GeneralEncodeControl, GeneralEncodeError, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
+    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
+    encode, encode_with_control, encode_with_markers,
 };
 use emuella_j2k_codestream::tier1::{
     CodeBlockDimensions, CodeBlockDistortionScratch, CodeBlockEncodeSpec, Subband,
@@ -605,6 +606,52 @@ fn a_target_size_is_better_spent_than_on_equal_passes() {
         assert!(own <= size && size - own < 30, "{passes}: {own} {size}");
         assert!(2 * chosen < alike, "{passes}: {chosen} {alike}");
     }
+}
+
+/// A target counts the comments: with long ones the coded data is what the rest
+/// of the target has room for, and no coarser than that.
+#[test]
+fn a_size_leaves_room_for_comments() {
+    const SIDE: usize = 96;
+    let samples = samples(SIDE, SIDE, 1500, 5);
+    let components = [GeneralEncodeComponent::new(12, false, &samples, 2 * SIDE)];
+    let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &components);
+    let options = GeneralEncodeOptions::default().with_code_block_exponents(4, 4);
+    let texts = [vec![b'x'; 40_000], vec![b'y'; 7], vec![b'z'; 9000]];
+    let comments = texts
+        .each_ref()
+        .map(|text| GeneralEncodeComment::Latin(text));
+    // The marker, Lcom and Rcom come before each text.
+    let taken: u64 = texts.iter().map(|text| 6 + text.len() as u64).sum();
+    let encoded = |comments: &[_], targets: &[u64]| {
+        let markers = GeneralEncodeMarkers::default()
+            .with_comments(comments)
+            .with_quality_layers(GeneralEncodeLayers::Bytes(targets));
+        encode_with_markers(&image, &options, &markers)
+    };
+    let whole = GeneralEncodeMarkers::default();
+    let whole = encode_with_markers(&image, &options, &whole).unwrap();
+    let own = [2000, 5000];
+    let whole = whole.len() as u64;
+    assert!(whole > own[1] + 1000, "{whole}");
+
+    let plain = encoded(&[], &own).unwrap();
+    let marked = encoded(&comments, &own.map(|target| taken + target)).unwrap();
+    let limit = taken + own[1];
+    let length = marked.len() as u64;
+    assert!((limit - 60..=limit).contains(&length), "{length} {limit}");
+    assert_eq!(length, taken + plain.len() as u64);
+    for layers in [1, 2] {
+        assert!(
+            prefix(&marked, layers) == prefix(&plain, layers),
+            "{layers}"
+        );
+    }
+    // What the comments alone take is no room for a layer.
+    assert!(matches!(
+        encoded(&comments, &[taken, limit]),
+        Err(GeneralEncodeError::LayerTargetTooSmall { layer: 0, .. })
+    ));
 }
 
 /// A big-endian number.

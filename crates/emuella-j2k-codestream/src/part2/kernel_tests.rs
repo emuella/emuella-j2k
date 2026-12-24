@@ -43,7 +43,7 @@ pub(crate) fn wide_reversible() -> SyntheticKernel {
         index: 2,
         starts_odd: false,
         scale: None,
-        steps: vec![divided(&[-5.0, 1.0], 4.0, 3), divided(&[1.0], 2.0, 2)],
+        steps: vec![divided(&[-7.0, 3.0], 3.0, 3), divided(&[3.0], 1.0, 2)],
     }
 }
 
@@ -76,7 +76,7 @@ pub(crate) fn odd_irreversible() -> SyntheticKernel {
         index: 255,
         starts_odd: true,
         scale: Some(1.25),
-        steps: vec![lift(&[0.25, -0.125]), lift(&[-0.5])],
+        steps: vec![lift(&[0.25, -0.125]), lift(&[-0.375])],
     }
 }
 
@@ -117,7 +117,7 @@ fn long(reversible: bool) -> SyntheticKernel {
         vec![divided(&first, 7.0, 4), divided(&terms, -3.0, 5)]
     } else {
         let terms = terms.map(|term| term / 64.0);
-        vec![lift(&terms), lift(&[-0.25]), lift(&terms)]
+        vec![lift(&terms), lift(&[-0.3]), lift(&terms)]
     };
     SyntheticKernel {
         index: 9,
@@ -216,14 +216,14 @@ fn reals<T: Real + Default>(kernel: &SyntheticKernel, origin: usize, line: &[T])
 /// Both reversible kernels, by hand. With C the coefficients by coordinate:
 ///
 /// The wide kernel over 0 to 3, C = (10, 3, 20, −5):
-/// - x₀ = 10 − ⌊(3 + 3 + 2)/4⌋ = 8 and x₂ = 20 − ⌊(3 − 5 + 2)/4⌋ = 20;
-/// - x₁ = 3 − ⌊(−5(8 + 20) + (20 + 20) + 4)/8⌋ = 3 + 12 = 15 and
-///   x₃ = −5 − ⌊(−5(20 + 20) + (8 + 8) + 4)/8⌋ = −5 + 23 = 18.
+/// - x₀ = 10 − ⌊(3(3 + 3) + 1)/4⌋ = 6 and x₂ = 20 − ⌊(3(3 − 5) + 1)/4⌋ = 22;
+/// - x₁ = 3 − ⌊(−7(6 + 22) + 3(22 + 22) + 3)/8⌋ = 3 + 8 = 11 and
+///   x₃ = −5 − ⌊(−7(22 + 22) + 3(6 + 6) + 3)/8⌋ = −5 + 34 = 29.
 ///
 /// The same over 1 to 4, C = (3, 10, −5, 20):
-/// - x₂ = 10 − ⌊(3 − 5 + 2)/4⌋ = 10 and x₄ = 20 − ⌊(−5 − 5 + 2)/4⌋ = 22;
-/// - x₁ = 3 − ⌊(−5(10 + 10) + (22 + 22) + 4)/8⌋ = 3 + 7 = 10 and
-///   x₃ = −5 − ⌊(−5(10 + 22) + (10 + 10) + 4)/8⌋ = −5 + 17 = 12.
+/// - x₂ = 10 − ⌊(3(3 − 5) + 1)/4⌋ = 12 and x₄ = 20 − ⌊(3(−5 − 5) + 1)/4⌋ = 28;
+/// - x₁ = 3 − ⌊(−7(12 + 12) + 3(28 + 28) + 3)/8⌋ = 3 − 0 = 3 and
+///   x₃ = −5 − ⌊(−7(12 + 28) + 3(12 + 12) + 3)/8⌋ = −5 + 26 = 21.
 ///
 /// The other kernel over 0 to 3, C = (4, 5, 6, −2):
 /// - x₁ = 5 − ⌊(−3(4 + 6) + 1)/4⌋ = 13 and x₃ = −2 − ⌊(−3(6 + 6) + 1)/4⌋ = 7;
@@ -232,18 +232,18 @@ fn reals<T: Real + Default>(kernel: &SyntheticKernel, origin: usize, line: &[T])
 #[test]
 fn reversible_kernels_match_lines_worked_by_hand() {
     let wide = wide_reversible();
-    assert_eq!(integers(&wide, 0, &[10, 3, 20, -5]), [8, 15, 20, 18]);
-    assert_eq!(integers(&wide, 1, &[3, 10, -5, 20]), [10, 10, 12, 22]);
+    assert_eq!(integers(&wide, 0, &[10, 3, 20, -5]), [6, 11, 22, 29]);
+    assert_eq!(integers(&wide, 1, &[3, 10, -5, 20]), [3, 12, 21, 28]);
     let odd = odd_reversible();
     assert_eq!(integers(&odd, 0, &[4, 5, 6, -2]), [-2, 13, 9, 7]);
 }
 
 /// The kernel with K = 1.25 over 0 to 2, C = (8, 5, 16): the scaled samples
-/// are 10, 4 and 20, x₁ = 4 + (10 + 20)/2 = 19, and both even samples lose
-/// (1/4 − 1/8)(19 + 19) = 4.75.
+/// are 10, 4 and 20, x₁ = 4 + 3(10 + 20)/8 = 15.25, and both even samples
+/// lose (1/4 − 1/8)(15.25 + 15.25) = 3.8125.
 #[test]
 fn an_irreversible_kernel_matches_a_line_worked_by_hand() {
-    let expected = [5.25, 19.0, 15.25];
+    let expected = [6.1875, 15.25, 16.1875];
     assert_eq!(
         reals(&odd_irreversible(), 0, &[8.0_f64, 5.0, 16.0]),
         expected
@@ -309,8 +309,8 @@ fn number_formats_agree() {
     // The fractions of a reversible step join its divisor: these are the
     // numbers of the wide kernel over eight and over four.
     let mut fractions = wide_reversible();
-    fractions.steps = vec![divided(&[-0.625, 0.125], 0.5, 0), lift(&[0.25])];
-    fractions.steps[1].offset = 0.5;
+    fractions.steps = vec![divided(&[-0.875, 0.375], 0.375, 0), lift(&[0.75])];
+    fractions.steps[1].offset = 0.25;
     for numbers in [F32, F64, F128] {
         let kernel = parsed(&fractions, numbers).unwrap();
         assert_eq!(
@@ -324,7 +324,7 @@ fn number_formats_agree() {
         };
         assert_eq!(
             (&steps[1].coefficients[..], steps[1].residue),
-            (&[-5, 1][..], 4)
+            (&[-7, 3][..], 3)
         );
         assert_eq!(steps[1].shift, 3);
     }

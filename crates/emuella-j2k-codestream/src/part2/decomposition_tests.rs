@@ -726,8 +726,16 @@ fn reductions_are_served_through_joint_levels() {
             source.admission(),
             GeneralPart1Request::default(),
         );
-        // The levels that a request can discard.
+        // The levels that a request can discard, and those that there are.
         assert_eq!(levels, Ok(2));
+        let limit = crate::general_part1_reduction_limit(
+            source.header_bytes(),
+            source.codestream(),
+            source.admission(),
+            GeneralPart1Request::default(),
+        )
+        .unwrap();
+        assert_eq!((limit.levels, limit.decomposition_levels), (2, 3));
         let mut plain = spec.clone();
         plain.decomposition = None;
         plain.tile_overrides = Vec::new();

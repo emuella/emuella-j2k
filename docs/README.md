@@ -69,7 +69,8 @@ requests remain bounded while the project prepares its first release.
 - [JPIP](jpip.md) describes how regions of an image are to be served and fetched
   over a network, which package owns which part, what exists so far, every
   request field that is used, ignored or refused, how a client makes a codestream
-  or a file of what it has received, the limits, and the readings chosen.
+  or a file of what it has received, the server and the client over HTTP and how to
+  use them safely, the limits, and the readings chosen.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.

@@ -509,8 +509,11 @@ markers and tile-parts of the codestream. The number of boxes counts those at
 the top level, those directly within the JP2 Header box and the compatible
 brands in the File Type box, all together. Each takes up to 240 bytes of memory
 besides its contents, and up to 400 while the file is being opened. The contents
-that are read take up to twice their length. `retained_bytes` and
-`release_retained` are those of `SourceDecoder`.
+that are read take up to twice their length, and four bytes more for each
+component that the Image Header box states, of which there are at most 16,384. A
+Bits Per Component box with any other number of entries is refused before its
+entries take more. `retained_bytes` and `release_retained` are those of
+`SourceDecoder`.
 
 The boxes that were read are laid out as a small file, in which a box that was
 passed over is empty, and the container parser judges that. A file is therefore

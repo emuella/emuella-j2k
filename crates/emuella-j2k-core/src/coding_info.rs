@@ -91,24 +91,24 @@ pub fn inspect_coding(input: &[u8]) -> Result<Option<CodingInfo>> {
         return Ok(None);
     }
     let parsed = codestream::parse(bytes).map_err(map_codestream_error)?;
-    let Some(default) = parsed.effective_coding_style(0) else {
+    let Some(styles) = parsed.effective_coding_styles() else {
+        return Ok(None);
+    };
+    let Some(default) = styles.first().copied() else {
         return Ok(None);
     };
     let components = component_grids(&parsed.siz)?
         .into_iter()
-        .zip(0..)
-        .map(|(component, index)| {
-            let style = parsed.effective_coding_style(index)?;
-            Some(ComponentCodingInfo {
-                component,
-                decomposition_levels: style.decomposition_levels,
-                transform: transform_from_codestream(style.transform),
-                code_block_width: 1 << style.code_block_width_exponent,
-                code_block_height: 1 << style.code_block_height_exponent,
-            })
+        .zip(styles)
+        .map(|(component, style)| ComponentCodingInfo {
+            component,
+            decomposition_levels: style.decomposition_levels,
+            transform: transform_from_codestream(style.transform),
+            code_block_width: 1 << style.code_block_width_exponent,
+            code_block_height: 1 << style.code_block_height_exponent,
         })
-        .collect::<Option<Vec<_>>>();
-    Ok(components.map(|components| CodingInfo {
+        .collect();
+    Ok(Some(CodingInfo {
         layers: default.layers,
         progression_order: default.progression_order,
         component_transform: default.multiple_component_transform,

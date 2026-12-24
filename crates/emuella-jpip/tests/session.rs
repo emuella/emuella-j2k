@@ -49,7 +49,15 @@ impl Server {
         self.sessions.finish(&ticket, self.now);
     }
     fn turn(&mut self, ticket: &Ticket, text: &str) -> Result<Turn, SessionError> {
-        self.sessions.turn(ticket, &query(text), &Toy, self.now)
+        // To ask first, however often, is to have the same answer, unless it is
+        // that the request itself cannot be served.
+        let due = self.sessions.due(ticket, self.now);
+        assert_eq!(self.sessions.due(ticket, self.now), due);
+        let turn = self.sessions.turn(ticket, &query(text), &Toy, self.now);
+        if turn.is_ok() || turn == Err(SessionError::Channel) {
+            assert_eq!(due, turn);
+        }
+        turn
     }
     fn holds(&mut self, ticket: &Ticket, class: u64, id: u64) -> bool {
         let model = self.sessions.model(ticket).unwrap();
@@ -127,6 +135,20 @@ fn numbers_after_an_unnumbered_start_begin_at_one_or_two() {
         Err(SessionError::RequestId)
     );
     server.queued("cid=a&qid=0");
+}
+
+/// A request that is given up when its turn is there, but not taken, has said
+/// nothing about the client's cache, and only its number is spent.
+#[test]
+fn a_turn_that_is_not_taken_changes_nothing() {
+    let mut server = Server::new();
+    server.open("cnew=http&qid=1&model=P1", "a");
+    let gone = server.queued("cid=a&qid=2&model=-P1&cclose=*");
+    assert_eq!(server.sessions.due(&gone, 0), Ok(Turn::Start));
+    server.sessions.finish(&gone, 0);
+    let next = server.queued("cid=a&qid=3");
+    assert_eq!(server.turn(&next, "cid=a&qid=3"), Ok(Turn::Start));
+    assert!(server.holds(&next, 0, 1));
 }
 
 #[test]
@@ -428,6 +450,28 @@ fn an_error_makes_no_channel() {
     };
     assert_eq!(server.turn(&ticket, text), Err(SessionError::Capabilities));
     assert!(server.sessions.is_empty());
+}
+
+/// Its client was never told the name, so nothing could use it.
+#[test]
+fn an_opening_request_given_up_in_the_queue_leaves_no_channel() {
+    for text in ["cnew=http", "cnew=http&qid=7"] {
+        let mut server = Server::new();
+        let Ok(Arrival::Queued { ticket, .. }) = server.arrive(text, Some("a")) else {
+            panic!("{text}")
+        };
+        server.sessions.finish(&ticket, 0);
+        assert!(server.sessions.is_empty(), "{text}");
+        // On a channel of a session, only the new one goes.
+        server.open("cnew=http", "a");
+        let more = ["cid=a&", text].concat();
+        let Ok(Arrival::Queued { ticket, .. }) = server.arrive(&more, Some("b")) else {
+            panic!("{more}")
+        };
+        server.sessions.finish(&ticket, 0);
+        assert_eq!(server.sessions.channel("b"), None);
+        server.queued("cid=a");
+    }
 }
 
 /// Any order of calls keeps the bounds and lets each request end once.

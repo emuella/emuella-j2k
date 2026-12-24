@@ -405,7 +405,7 @@ fn a_wavelet_transform_uses_the_kernels_of_its_tile() {
     };
     // The lines worked by hand in the tests of the kernels.
     let bytes = stream(&segments(Some(wide_reversible())), &[]);
-    assert_constants(&bytes, &[8, 15, 20, 18]);
+    assert_constants(&bytes, &[6, 11, 22, 29]);
     let mut own = odd_reversible();
     own.index = 2;
     // Low (10, 20) and high (3, −5) over 0 to 3: x₁ = 3 − ⌊(−90 + 1)/4⌋ = 26,
