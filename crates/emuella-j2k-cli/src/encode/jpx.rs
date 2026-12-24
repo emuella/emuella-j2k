@@ -11,11 +11,12 @@ use crate::arguments::{Arguments, number, set};
 use crate::source::{Kind, Source};
 use emuella_j2k_core::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileColor, FileMetadata,
-    GridResolution, InspectOptions, JpxChannelDefinition, JpxChannelSource, JpxCodestreamHeader,
-    JpxCodestreamSource, JpxColorMethod, JpxColorSpecification, JpxComposition, JpxContents,
-    JpxCrop, JpxEntity, JpxGridResolution, JpxInstruction, JpxInstructionSet, JpxLayerHeader,
-    JpxMetadata, JpxMetadataBox, JpxMetadataPlace, JpxPalette, JpxRegisteredCodestream,
-    JpxRegistration, JpxResolution, JpxRotation, JpxSampleFormat, inspect, write_jpx,
+    GridResolution, ImageInfo, InspectOptions, JpxChannelDefinition, JpxChannelSource,
+    JpxCodestreamHeader, JpxCodestreamSource, JpxColorMethod, JpxColorSpecification,
+    JpxComposition, JpxContents, JpxCrop, JpxEntity, JpxGridResolution, JpxInstruction,
+    JpxInstructionSet, JpxLayerHeader, JpxMetadata, JpxMetadataBox, JpxMetadataPlace, JpxPalette,
+    JpxRegisteredCodestream, JpxRegistration, JpxResolution, JpxRotation, JpxSampleFormat, inspect,
+    write_jpx,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -103,12 +104,7 @@ impl Input {
     /// `source` is of the picture, or of no kind when `codestream` is what the
     /// input has.
     pub(super) fn new(path: &Path, codestream: Vec<u8>, source: Source) -> Result<Self, String> {
-        let cannot = |error: String| format!("cannot read {}: {error}", path.display());
-        let metadata = inspect(&codestream, &InspectOptions::default())
-            .map_err(|error| cannot(error.to_string()))?;
-        let image = metadata
-            .image
-            .ok_or_else(|| cannot("it does not say how large its picture is".to_owned()))?;
+        let image = image(path, &codestream)?;
         Ok(Self {
             path: path.to_owned(),
             codestream,
@@ -121,16 +117,23 @@ impl Input {
 
     /// The channels of a layer of this alone.
     fn channels(&self) -> usize {
-        match &self.source.palette {
-            Some(palette) => palette.columns.len(),
-            None => self.components.into(),
-        }
+        self.source.channels(self.components.into())
     }
 }
 
 /// Whether `bytes` begin a raw codestream.
 pub(super) fn is_codestream(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xff, 0x4f, 0xff, 0x51])
+}
+
+/// What the codestream of an input says of its picture.
+pub(super) fn image(path: &Path, codestream: &[u8]) -> Result<ImageInfo, String> {
+    let cannot = |error: String| format!("cannot read {}: {error}", path.display());
+    let metadata = inspect(codestream, &InspectOptions::default())
+        .map_err(|error| cannot(error.to_string()))?;
+    metadata
+        .image
+        .ok_or_else(|| cannot("it does not say how large its picture is".to_owned()))
 }
 
 impl JpxOptions {
@@ -344,10 +347,12 @@ impl JpxOptions {
         for (index, (file, numbers)) in own.iter().zip(&codestreams).enumerate() {
             let first = &inputs[usize::from(numbers[0])];
             let contents = file.files().map(|path| files[path].as_slice());
-            let mut described_layer = file
+            let of = format!("layer {index}, of {}", first.path.display());
+            let description = file
                 .describe(&first.source, contents)
-                .and_then(|description| Layer::new(&description))
-                .map_err(|error| format!("layer {index}, of {}: {error}", first.path.display()))?;
+                .map_err(|error| format!("{of}: {error}"))?;
+            let mut described_layer =
+                Layer::new(&description).map_err(|error| format!("{of}: {error}"))?;
             let mut all = numbers.iter().map(|number| &inputs[usize::from(*number)]);
             let opacity = all.find(|input| input.source.opacity);
             if let Some(input) = opacity.filter(|_| numbers.len() > 1 && !file.has_channels()) {
@@ -360,16 +365,9 @@ impl JpxOptions {
                 .iter()
                 .map(|number| inputs[usize::from(*number)].channels())
                 .sum();
-            // Without a definition, each channel is a colour, and a reader
-            // cannot show one that the colourspace does not have.
-            let colors = described_layer.colors.unwrap_or(usize::MAX);
-            if described_layer.channels.is_none() && described_layer.count > colors {
-                return Err(format!(
-                    "layer {index}, of {}, has {} channels, and its colourspace has {colors}; name another with --color, or say with --channels what each channel is",
-                    first.path.display(),
-                    described_layer.count
-                ));
-            }
+            description
+                .check_channels(described_layer.count)
+                .map_err(|error| format!("{of}, {error}"))?;
             described.push(described_layer);
         }
 
@@ -564,8 +562,6 @@ struct Layer<'a> {
     resolution: Option<JpxResolution>,
     /// How many channels it has.
     count: usize,
-    /// How many colours it has, where the name of its colourspace says so.
-    colors: Option<usize>,
 }
 
 impl<'a> Layer<'a> {
@@ -593,11 +589,6 @@ impl<'a> Layer<'a> {
             channels: (!channels.is_empty()).then_some(channels),
             resolution,
             count: 0,
-            colors: match description.color {
-                FileColor::Grayscale => Some(1),
-                FileColor::Srgb | FileColor::Sycc => Some(3),
-                _ => None,
-            },
         })
     }
 }

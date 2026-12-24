@@ -104,6 +104,13 @@ impl Source {
         }
     }
 
+    /// How many channels it has with so many components.
+    pub(crate) fn channels(&self, components: usize) -> usize {
+        self.palette
+            .as_ref()
+            .map_or(components, |palette| palette.columns.len())
+    }
+
     /// The same without its planes, once they have been encoded.
     pub(crate) fn without_planes(self) -> Self {
         Self {

@@ -133,8 +133,19 @@ impl Fields {
         narrow(self.path(name), &self.get_required(name)?)
     }
 
+    /// An integer with a sign.
+    pub(crate) fn signed<T: TryFrom<i64>>(&self, name: &str) -> Result<Option<T>, JsValue> {
+        self.get(name)?
+            .map(|value| narrow_signed(self.path(name), &value))
+            .transpose()
+    }
+
     pub(crate) fn flag(&self, name: &str) -> Result<bool, JsValue> {
-        self.get(name)?.map_or(Ok(false), |value| {
+        self.flag_or(name, false)
+    }
+
+    pub(crate) fn flag_or(&self, name: &str, default: bool) -> Result<bool, JsValue> {
+        self.get(name)?.map_or(Ok(default), |value| {
             value
                 .as_bool()
                 .ok_or_else(|| invalid(&format!("{} must be a boolean", self.path(name))))

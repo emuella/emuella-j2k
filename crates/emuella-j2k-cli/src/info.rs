@@ -2,7 +2,7 @@
 
 use crate::arguments::{Argument, Arguments, set};
 use crate::json::Json;
-use crate::{jpx, print_text, read_input};
+use crate::{jpx, mj2, print_text, read_input};
 use emuella_j2k_core::{
     CodestreamKind, CodingInfo, ColorModel, ComponentInfo, ComponentLayout, DecodeMode,
     DecodeOptions, FileColorInfo, FileMetadata, FileMetadataBox, FileMetadataLimits,
@@ -17,13 +17,17 @@ use std::fmt::{self, Write};
 pub(crate) const HELP: &str = "\
 usage: emuella-j2k info [--json] INPUT
        emuella-j2k info --jpx [--json] [--max-boxes N] INPUT
+       emuella-j2k info --mj2 [--track ID] [--json] INPUT
 
 Describe a raw codestream, or a JP2 or JPH file, without decoding a sample.
 With --jpx, describe everything in a JPX file, and tell on standard error which
-rules of the standard it breaks.
+rules of the standard it breaks. With --mj2, describe a Motion JPEG 2000 file:
+the movie and its tracks.
 
 options:
   --jpx           read a JPX file, which can be a JP2 file too
+  --mj2           read a Motion JPEG 2000 file
+  --track ID      describe this track alone
   --json          write JSON instead of text
   --max-boxes N   refuse a JPX file of more boxes than N
   --help          show this help
@@ -35,6 +39,8 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     let mut json = None;
     let mut as_jpx = None;
     let mut max_boxes = None;
+    let mut as_mj2 = None;
+    let mut track = None;
     while let Some(argument) = arguments.next()? {
         match argument {
             Argument::Option(name) => match name.as_str() {
@@ -43,6 +49,11 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
                 "--max-boxes" => {
                     let value = arguments.number(&name)?;
                     set(&mut max_boxes, &name, value)?;
+                }
+                "--mj2" => set(&mut as_mj2, &name, ())?,
+                "--track" => {
+                    let value = arguments.number(&name)?;
+                    set(&mut track, &name, value)?;
                 }
                 "--help" => {
                     return print_text(HELP);
@@ -60,6 +71,12 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     if max_boxes.is_some() && as_jpx.is_none() {
         return Err("--max-boxes needs --jpx".to_owned());
     }
+    if track.is_some() && as_mj2.is_none() {
+        return Err("--track needs --mj2".to_owned());
+    }
+    if as_jpx.is_some() && as_mj2.is_some() {
+        return Err("--jpx and --mj2 do not go together".to_owned());
+    }
     let bytes = read_input(&input)?;
     let failed = |error: String| format!("cannot describe {}: {error}", input.display());
     if as_jpx.is_some() {
@@ -71,8 +88,19 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
             jpx::text(&file, bytes.len())
         });
     }
+    if as_mj2.is_some() {
+        let movie = mj2::read(&bytes).map_err(failed)?;
+        let track = track.map(|id| mj2::track(&movie, id));
+        let track = track.transpose().map_err(failed)?;
+        return print_text(&if json.is_some() {
+            format!("{}\n", mj2::json(&movie, bytes.len(), track))
+        } else {
+            mj2::text(&movie, bytes.len(), track)
+        });
+    }
     let description = Description::read(&bytes).map_err(|error| {
-        let hint = jpx::hint(&bytes, "--jpx describes a JPX file");
+        let hint = jpx::hint(&bytes, "--jpx describes a JPX file")
+            + &mj2::hint(&bytes, "--mj2 describes a Motion JPEG 2000 file");
         failed(format!("{error}{hint}"))
     })?;
     print_text(&if json.is_some() {

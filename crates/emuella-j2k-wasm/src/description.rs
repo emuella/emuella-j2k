@@ -21,6 +21,36 @@ pub(crate) fn object(fields: &[(&str, JsValue)]) -> JsValue {
     object
 }
 
+/// Each of `items` as `describe` has it.
+pub(crate) fn list<T>(
+    items: impl IntoIterator<Item = T>,
+    describe: impl Fn(T) -> Result<JsValue, JsValue>,
+) -> Result<JsValue, JsValue> {
+    let list = Array::new();
+    for item in items {
+        list.push(&describe(item)?);
+    }
+    Ok(list.into())
+}
+
+/// `null`, or what `describe` makes of the value.
+pub(crate) fn or_null<T>(
+    value: Option<T>,
+    describe: impl FnOnce(T) -> Result<JsValue, JsValue>,
+) -> Result<JsValue, JsValue> {
+    value.map_or(Ok(JsValue::NULL), describe)
+}
+
+/// `null`, or a value that is a number, a string or a boolean.
+pub(crate) fn optional<T: Into<JsValue>>(value: Option<T>) -> JsValue {
+    value.map_or(JsValue::NULL, Into::into)
+}
+
+/// The bytes of a brand, a type or another short code, a character each.
+pub(crate) fn code<const N: usize>(code: [u8; N]) -> JsValue {
+    JsValue::from_str(&code.map(char::from).iter().collect::<String>())
+}
+
 fn text(value: Option<&str>) -> JsValue {
     value.map_or(JsValue::NULL, JsValue::from_str)
 }

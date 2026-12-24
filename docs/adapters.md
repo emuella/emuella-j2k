@@ -105,17 +105,17 @@ for a program to write.
 
 | Facade | C, `emuella_j2k_` | Python | Command line | WebAssembly |
 |---|---|---|---|---|
-| `Mj2Movie::read`, its fields | `mj2_movie_create_positioned`, `mj2_movie_info` | `Mj2Movie(data)`, `info` | *`info`* | *`new Mj2Movie(bytes)`, `info`* |
-| `Mj2Movie::track`, the fields of a track, `sample_count`, `sample_duration` | `mj2_movie_track` | `track(id)` | *`info`, `--track ID`* | *`track(id)`* |
-| `Mj2Track::sample`, `samples_from` | `mj2_movie_sample`, `mj2_movie_copy_samples` | `sample(track, index)`, `sample_data(track, first, count)` | *`decode` of an audio track* | *`sample(track, index)`, `sampleData(track, first, count)`* |
-| `Mj2Track::sample_at` | `mj2_movie_sample_at` | `sample_at(track, time, timescale)` | *`decode --time T`* | *`sampleAt(track, time, timescale)`* |
-| `Mj2Track::frame`, `frames_from`, `Mj2Frame::decode` | `mj2_movie_decode` | `decode(track, index)` | *`decode --frame N`* | *`decode(track, index)`* |
-| `Mj2Frame::decode_partial`, `decode_rendered_partial` | the same, with a region and a reduction | the same | *`--region`, `--reduce`* | *the same* |
-| `Mj2Writer::new`, `add_video_track`, `add_audio_track` | `mj2_writer_create`, `mj2_writer_add_video_track`, `mj2_writer_add_audio_track` | `Mj2Writer`, `add_video_track`, `add_audio_track` | *`encode` to `.mj2`* | *`Mj2Writer`, `addVideoTrack`, `addAudioTrack`* |
-| `write_frame`, `encode_frame`, `write_audio` | `mj2_writer_write_frame`, `mj2_writer_encode_frame`, `mj2_writer_write_audio` | `write_frame`, `encode_frame`, `write_audio` | *`encode`, without audio* | *`writeFrame`, `encodeFrame`, `writeAudio`* |
-| `set_edits`, `finish` | `mj2_writer_set_edits`, `mj2_writer_finish` | `set_edits`, `finish` | *`encode`, without edits* | *`setEdits`, `finish`* |
+| `Mj2Movie::read`, its fields | `mj2_movie_create_positioned`, `mj2_movie_info` | `Mj2Movie(data)`, `info` | `info --mj2` | `new Mj2Movie(bytes)`, `info` |
+| `Mj2Movie::track`, the fields of a track, `sample_count`, `sample_duration` | `mj2_movie_track` | `track(id)` | `info --mj2 --track ID` | `track(id)` |
+| `Mj2Track::sample`, `samples_from` | `mj2_movie_sample`, `mj2_movie_copy_samples` | `sample(track, index)`, `sample_data(track, first, count)` | `decode` of an audio track | `sample(track, index)`, `sampleData(track, first, count)` |
+| `Mj2Track::sample_at` | `mj2_movie_sample_at` | `sample_at(track, time, timescale)` | `decode --time T` | `sampleAt(track, time, timescale)` |
+| `Mj2Track::frame`, `frames_from`, `Mj2Frame::decode` | `mj2_movie_decode` | `decode(track, index)` | `decode --frame N` | `decode(track, index)` |
+| `Mj2Frame::decode_partial`, `decode_rendered_partial` | the same, with a region and a reduction | the same | `--region`, `--reduce` | the same |
+| `Mj2Writer::new`, `add_video_track`, `add_audio_track` | `mj2_writer_create`, `mj2_writer_add_video_track`, `mj2_writer_add_audio_track` | `Mj2Writer`, `add_video_track`, `add_audio_track` | `encode` to `.mj2` | `Mj2Writer`, `addVideoTrack`, `addAudioTrack` |
+| `write_frame`, `encode_frame`, `write_audio` | `mj2_writer_write_frame`, `mj2_writer_encode_frame`, `mj2_writer_write_audio` | `write_frame`, `encode_frame`, `write_audio` | `encode`, without audio | `writeFrame`, `encodeFrame`, `writeAudio` |
+| `set_edits`, `finish` | `mj2_writer_set_edits`, `mj2_writer_finish` | `set_edits`, `finish` | `encode`, without edits | `setEdits`, `finish` |
 
-What will be left out:
+What is left out:
 
 - **`samples_from` and `frames_from` as iterators.** A sample is found by its number
   in any order, so a caller counts. The bytes of many can be had in one call.

@@ -40,6 +40,8 @@ mod capi {
 mod encoding;
 #[path = "support/python_icc.rs"]
 mod icc;
+#[path = "support/icc_profile.rs"]
+mod icc_profile;
 #[path = "support/jpx_answers.rs"]
 mod jpx;
 #[path = "support/mj2_answers.rs"]

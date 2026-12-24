@@ -8,12 +8,14 @@ import { runInNewContext } from "node:vm";
 import {
   answers,
   assertThrows,
-  camel,
+  fileOptions,
   fixture,
   load,
+  named,
   optionNames,
   run,
   thrown,
+  value,
   withDecoder,
 } from "./support.mjs";
 
@@ -31,8 +33,6 @@ function assertWorkingBytes(actual, native, name) {
 
 const invalid = (call) => assertThrows(call, "InvalidArgumentError");
 
-/** A case's bytes or value: `{ file }` stands for the bytes of a file. */
-const value = (item) => (item?.file ? fixture(item.file) : item);
 const size = ([width, height]) => ({ width, height });
 const range = ([first, end]) => ({ first, end });
 
@@ -71,17 +71,14 @@ const quantization = (given) =>
 function coding(given) {
   const { code_block_size: block, precincts, ...rest } = given ?? {};
   return {
-    ...renamed(rest),
+    ...named(rest),
     codeBlockSize: block && size(block),
     precincts: precincts?.length === 1 ? size(precincts[0]) : precincts?.map(size),
   };
 }
 
-const renamed = (record) =>
-  Object.fromEntries(Object.entries(record).map(([name, item]) => [camel(name), item]));
-
 const volume = ({ resolutions, components, ...rest }) => ({
-  ...renamed(rest),
+  ...named(rest),
   resolutions: resolutions && range(resolutions),
   components: components && range(components),
 });
@@ -149,7 +146,7 @@ function options(given) {
     ...rest
   } = given ?? {};
   return {
-    ...renamed(rest),
+    ...named(rest),
     coding: own && coding(own),
     quantization: quantization(steps),
     tileSize: tile && size(tile),
@@ -164,47 +161,13 @@ function options(given) {
 
 const cinema = ([name, [frames, seconds]]) => ({ name, frameRate: { frames, seconds } });
 
-function file(given) {
-  const formats = (list) => list.map(([precision, signed]) => ({ precision, signed }));
-  const { color, palette, header, metadata, channels, ...rest } = given;
-  const named = renamed(rest);
-  for (const name of ["captureResolution", "displayResolution"]) {
-    named[name] &&= renamed(named[name]);
-  }
-  return {
-    ...named,
-    color: Array.isArray(color) ? { kind: color[0], profile: value(color[1]) } : color,
-    palette: palette && {
-      columns: formats(palette.columns),
-      entries: palette.entries,
-      mapping: palette.mapping.map((source) =>
-        Array.isArray(source)
-          ? { component: source[0], column: source[1] }
-          : { component: source },
-      ),
-    },
-    channels: channels?.map(([channel, kind, association]) => ({ channel, kind, association })),
-    metadata: metadata?.map(([kind, first, second]) => ({
-      xml: () => ({ kind, document: value(first) }),
-      uuid: () => ({ kind, id: value(first), data: value(second) }),
-      uuid_info: () => ({ kind, ids: first.map(value), url: second }),
-      intellectual_property: () => ({ kind, data: value(first) }),
-    })[kind]()),
-    header: header && {
-      width: header[0],
-      height: header[1],
-      components: formats(header[2]),
-    },
-  };
-}
-
 function encoded(given) {
   if (given.codestream) {
-    return codec.wrapCodestream(value(given.codestream), file(given.file));
+    return codec.wrapCodestream(value(given.codestream), fileOptions(given.file));
   }
   const picture = image(given.image, given.call);
   return given.file
-    ? codec.encodeFile(picture, file(given.file), options(given.encoder))
+    ? codec.encodeFile(picture, fileOptions(given.file), options(given.encoder))
     : codec.encode(picture, options(given.encoder));
 }
 
@@ -254,7 +217,7 @@ await run({
       } else {
         const needs = call();
         assertWorkingBytes(needs.workingBytes, workingBytes, given.name);
-        const expected = { workingBytes: needs.workingBytes, ...renamed(native) };
+        const expected = { workingBytes: needs.workingBytes, ...named(native) };
         assert.deepEqual(needs, expected, given.name);
       }
     }
