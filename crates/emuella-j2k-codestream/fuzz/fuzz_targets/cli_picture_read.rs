@@ -39,6 +39,16 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(image) = parse_tiff_rgb_u8_contiguous(file) {
         assert_eq!(image.samples.len(), 3 * pixels(image.width, image.height));
     }
+    if let Ok(image) = measure_jpx::tiff::parse(file) {
+        let counts: Vec<_> = match &image.samples {
+            measure_jpx::Samples::Integers(planes) => planes.iter().map(Vec::len).collect(),
+            measure_jpx::Samples::Numbers(planes) => {
+                assert!(planes.iter().flatten().all(|one| one.is_finite()));
+                planes.iter().map(Vec::len).collect()
+            }
+        };
+        assert_eq!(counts, [pixels(image.width, image.height); 3]);
+    }
     if let Ok((width, height, samples)) = parse_pgm_grey_u8(file) {
         assert_eq!(samples.len(), pixels(width, height));
     }

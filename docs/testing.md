@@ -1928,12 +1928,14 @@ coefficients and refusals unchanged:
   outlive one another in either order. What is written is read again and compared.
 - The `cli_picture_read` fuzz target of the codestream fuzz workspace reads
   arbitrary bytes as each format of picture that the command line takes: PNM,
-  PGX, PNG and the TIFF and PGM files that it compares with.
-- `scripts/check-c-api-sanitised.sh` runs the C interface's Rust tests, and its C
-  and C++ consumers, with the Rust code instrumented by AddressSanitizer, or by
-  ThreadSanitizer with the argument `thread`. The consumers are checked by
-  UndefinedBehaviorSanitizer too. It needs a nightly toolchain and Clang, so it
-  is run by hand and is not part of the canonical check.
+  PGX, PNG and the TIFF and PGM files that its comparisons and measurements take.
+- `scripts/check-c-api-sanitised.sh` runs the C interface's Rust tests, and its
+  C and C++ consumers, with the Rust code instrumented by AddressSanitizer, or
+  by ThreadSanitizer with the argument `thread`. With AddressSanitizer the
+  consumers are checked by UndefinedBehaviorSanitizer too. Leaks are looked for
+  in the consumers and the fuzz targets, but not in the Rust tests, whose
+  fixtures last as long as the process. It needs a nightly toolchain and Clang,
+  so it is run by hand and is not part of the canonical check.
 - The `ht_set_decode` fuzz target of the codestream fuzz workspace decodes
   arbitrary segments as HT sets of every code-block shape up to 64 by 64,
   every `S_blk` below 32, including the values of 18 or more where the set

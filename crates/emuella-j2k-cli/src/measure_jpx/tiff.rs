@@ -12,15 +12,15 @@ use std::collections::BTreeMap;
 const MAX_ENTRIES: usize = 64;
 
 #[derive(Debug, PartialEq)]
-pub(super) struct Reference {
-    pub(super) width: u32,
-    pub(super) height: u32,
+pub(crate) struct Reference {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
     /// Whether a fourth channel, opaque everywhere, was left out.
-    pub(super) opaque_channel: bool,
+    pub(crate) opaque_channel: bool,
     /// Whether the file has an ICC profile. It is not applied.
-    pub(super) icc_profile: bool,
+    pub(crate) icc_profile: bool,
     /// The three colours, as they are stored.
-    pub(super) samples: Samples,
+    pub(crate) samples: Samples,
 }
 
 /// The fields of the one directory, and the byte ranges in use so far.
@@ -104,7 +104,7 @@ impl<'a> Directory<'a> {
     }
 }
 
-pub(super) fn parse(bytes: &[u8]) -> Result<Reference, String> {
+pub(crate) fn parse(bytes: &[u8]) -> Result<Reference, String> {
     let mut directory = Directory::read(bytes)?;
     let size = |value: Option<u32>| {
         value
