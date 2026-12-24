@@ -106,7 +106,7 @@ fn image(info: &ImageInfo) -> JsValue {
     ])
 }
 
-fn grid(resolution: Option<&GridResolution>) -> JsValue {
+pub(crate) fn grid(resolution: Option<&GridResolution>) -> JsValue {
     let Some(resolution) = resolution else {
         return JsValue::NULL;
     };
