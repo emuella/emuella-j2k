@@ -232,6 +232,16 @@ fn enumerated_colr(colourspace: u32) -> Vec<u8> {
     colr
 }
 
+/// A colour specification of the parameterised method (METH 5) with the code
+/// points of Rec. ITU-T H.273 for ColourPrimaries, TransferCharacteristics,
+/// MatrixCoefficients and VideoFullRangeFlag.
+fn code_points_colr(points: [u16; 3], full_range: bool) -> Vec<u8> {
+    let mut colr = vec![5, 0, 0];
+    colr.extend(points.map(u16::to_be_bytes).concat());
+    colr.push(u8::from(full_range) << 7);
+    colr
+}
+
 /// A JP2-family file of `brand` holding `colr` and then `extra` header boxes.
 fn container_file(
     brand: &[u8; 4],
@@ -406,6 +416,20 @@ pub fn container_fixtures() -> Vec<ContainerFixture> {
                 &[],
             ),
             rendered: None,
+        },
+        ContainerFixture {
+            // Luma and two differences in the narrow range, of primaries that
+            // are not those of sRGB, so rendering converts every sample.
+            name: "container-code-points",
+            extension: "jph",
+            bytes: container_file(
+                b"jph ",
+                &container_codestream(true, &rgb, 71),
+                &rgb,
+                &code_points_colr([9, 14, 9], false),
+                &[],
+            ),
+            rendered: Some(ColorModel::Rgb),
         },
     ]
 }

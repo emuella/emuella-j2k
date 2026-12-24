@@ -235,8 +235,9 @@ the library checks no XML and opens no URL. Destroy the handle with
 the whole file once, and nothing uses the source afterwards.
 `EmuellaJ2kJpxFileOptionsV0` limits the bytes of the file, the number of its boxes
 and the bytes that are joined from parts of boxes. A JPX file that lists `jp2 `
-opens with the JP2 decoder above too, which gives its first image and does not
-say when the file breaks a rule of JPX.
+opens with the JP2 decoder above too. That gives its first image, and only as
+components where the file has several codestreams, and does not say when the file
+breaks a rule of JPX. Choose this reader for a file that may be JPX.
 
 Opening a file fills in an `EmuellaJ2kJpxFileInfoV0`. **Look at its
 `departure_count`.** When it is not zero, the file breaks as many
@@ -474,7 +475,9 @@ structures but the image may be null:
 - `EmuellaJ2kEncodeControlV0` gives the working-memory and output limits and the
   thread count; and
 - `EmuellaJ2kFileOptionsV0` asks for a JP2 or JPH file with its colour, palette,
-  channels, resolutions and metadata boxes. Null gives a raw codestream.
+  channels, resolutions and metadata boxes. A JPH file may have its colour as the
+  [code points](../../docs/colour-code-points.md) of Rec. ITU-T H.273, with
+  `EMUELLA_J2K_FILE_COLOR_PARAMETERIZED`. Null gives a raw codestream.
 
 Set every structure to zero, then set its `struct_size` and `abi_version`, and
 then what is wanted. A null `EmuellaJ2kEncodeCodingV0` gives the facade's
@@ -486,14 +489,51 @@ the repository records of
 [file writing](../../docs/file-writing.md) describe what is admitted.
 `struct_size` is also the distance from one component to the next, so every
 element of the array must have the size of the first. A caller built with an
-earlier header gives the smaller sizes of that header, and has no region and no
-profile. The extensions of Part 2 cannot be chosen from C yet.
+earlier header gives the smaller sizes of that header, and has no region, no
+profile and no extensions of Part 2.
 
 `emuella_j2k_encode_requirements` takes the same image, options and markers, and
 reports the samples, code-blocks and working memory of the encode. It does not
 read the samples, so their pointers and sizes need not be known yet.
 `emuella_j2k_wrap_codestream` writes a file around a codestream that exists
 already, unchanged.
+
+### The extensions of Part 2
+
+`part2` of `EmuellaJ2kEncodeMarkersV0` names an `EmuellaJ2kEncodePart2V0` with
+the [extensions of ISO/IEC 15444-2](../../docs/part2-encoding.md) that the encode
+uses: DC offsets, a place for the bit-plane bypass to start, stages that make the
+components of the image from those of the codestream, and for each component a
+point transform, deadzones, trellis coded quantisation, a decomposition and a
+wavelet kernel. This one splits a component along its rows alone:
+
+```c
+uint8_t splits[] = {EMUELLA_J2K_SPLIT_HORIZONTAL, EMUELLA_J2K_SPLIT_HORIZONTAL};
+EmuellaJ2kEncodeDecompositionV0 rows = {sizeof(rows), EMUELLA_J2K_ABI_VERSION};
+rows.splits = splits;
+rows.split_count = 2; /* As many as the coding has levels. */
+EmuellaJ2kEncodePart2ComponentV0 own = {sizeof(own), EMUELLA_J2K_ABI_VERSION};
+own.decomposition = &rows;
+EmuellaJ2kEncodePart2V0 part2 = {sizeof(part2), EMUELLA_J2K_ABI_VERSION};
+part2.components = &own;
+part2.component_count = 1;
+EmuellaJ2kEncodeMarkersV0 markers = {sizeof(markers), EMUELLA_J2K_ABI_VERSION};
+markers.part2 = &part2;
+```
+
+`EmuellaJ2kEncodeNumbersV0` gives the numbers of an array in the type that its
+`kind` names, which the codestream then holds. `emuella_j2k_encode_sub_band_gains`
+says how many steps and deadzones a decomposition needs, and by how much each step
+grows; `emuella_j2k_encode_component_depths` says how deep the components of the
+codestream are under component stages, on which the steps depend; and
+`emuella_j2k_encode_decorrelation` derives the arrays for one stage from the image.
+
+Give `max_working_bytes` more than the `working_bytes` of the requirements, which
+leaves out coded bytes and the marker segments and arrays of component stages. A
+JP2, JPH or Motion JPEG 2000 file refuses the extensions. Encode a raw codestream
+and put it in a file with [`emuella_j2k_jpx_write`](#writing-jpx-files).
+
+### What an encode gives
 
 Read an `EmuellaJ2kEncoded` with `emuella_j2k_encoded_size` and
 `emuella_j2k_encoded_copy`, which copies all of it or nothing, or have

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 include!("../tests/native/general_fixtures.rs");
 include!("../tests/native/container_fixtures.rs");
 include!("../tests/native/encode_fixtures.rs");
+include!("../tests/native/part2_fixtures.rs");
 include!("../tests/native/file_fixtures.rs");
 include!("../tests/native/jpx_fixtures.rs");
 include!("../tests/native/jpx_answers.rs");
@@ -92,6 +93,12 @@ fn main() {
         }
     }
 
+    let staged = part2_together().swap_remove(1);
+    std::fs::write(
+        destination.join("encode-part2.bin"),
+        staged.encode().unwrap(),
+    )
+    .unwrap();
     for encoded in encode_fixtures() {
         std::fs::write(
             destination.join(format!("{}.bin", encoded.name)),

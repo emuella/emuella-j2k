@@ -201,6 +201,7 @@ ASSERT_OFFSET(EmuellaJ2kDecodeWorkV0, workspace_retained_heap_bytes, 168);
 #include "general.h"
 #include "container.h"
 #include "encode.h"
+#include "encode_part2.h"
 #include "files.h"
 #include "jpx.h"
 #include "jpx_write.h"
@@ -279,6 +280,7 @@ int main(int argc, char **argv) {
   test_general(argv[2]);
   test_container(argv[2]);
   test_encode(argv[2]);
+  test_encode_part2(argv[2]);
   test_files(argv[2]);
   test_jpx(argv[2]);
   test_jpx_write(argv[2]);
