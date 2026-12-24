@@ -1742,6 +1742,7 @@ fn coded_block(
             rect,
             plane_origin: (0, 0),
         },
+        resolution: 0,
         rect,
         bitplanes,
         style,
@@ -1750,8 +1751,13 @@ fn coded_block(
     let execution = Execution::unlimited();
     let mut coded = CodedTile::new(&execution, Detail::Segments);
     let mut workspace = Tier1Workspace::default();
+    let indices = Indices {
+        values: coefficients,
+        stride: width,
+        trellis: None,
+    };
     block
-        .code_with(coder, coefficients, width, &mut workspace, &mut coded)
+        .code_with(coder, indices, &mut workspace, &mut coded)
         .unwrap();
     let mut data = &coded.data[..];
     let segments = coded.segments.iter().map(|segment| {

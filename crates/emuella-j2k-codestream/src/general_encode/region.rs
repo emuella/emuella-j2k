@@ -169,12 +169,25 @@ impl GeneralEncodeRegion<'_> {
 /// The rest stay as they are, which leaves them with as many zero bit-planes
 /// more (equation H-5).
 pub(super) fn scale(part: &Part<'_>, plane: &mut [i32], execution: &Execution<'_>) -> Result<()> {
-    let tile = part.geometry.rect;
-    let Some(region) = part.component.region.filter(|_| !tile.is_empty()) else {
+    let Some(marks) = marks(part, execution)? else {
         return Ok(());
     };
+    let shift = part.quantization.region_shift;
+    for (coefficient, mark) in plane.iter_mut().zip(&marks) {
+        *coefficient <<= shift * *mark;
+    }
+    Ok(())
+}
+
+/// The coefficients of a tile-component that its region is made of: one for
+/// each of them and zero for the rest, or nothing if it has none.
+pub(super) fn marks(part: &Part<'_>, execution: &Execution<'_>) -> Result<Option<Vec<u8>>> {
+    let tile = part.geometry.rect;
+    let Some(region) = part.component.region.filter(|_| !tile.is_empty()) else {
+        return Ok(None);
+    };
     let Some(mut marks) = region.mark(part.whole, tile)? else {
-        return Ok(());
+        return Ok(None);
     };
     let steps = if part.component.quantization.is_reversible() {
         2
@@ -182,11 +195,7 @@ pub(super) fn scale(part: &Part<'_>, plane: &mut [i32], execution: &Execution<'_
         4
     };
     trace_back(&part.geometry, &mut marks, steps, execution)?;
-    let shift = part.quantization.region_shift;
-    for (coefficient, mark) in plane.iter_mut().zip(&marks) {
-        *coefficient <<= shift * *mark;
-    }
-    Ok(())
+    Ok(Some(marks))
 }
 
 /// Turn marks of samples into those of the coefficients they are made of,

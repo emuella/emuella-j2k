@@ -256,6 +256,7 @@ fn a_set_leaves_the_error_of_its_bit_planes() {
         bitplanes: 8,
         refined: true,
         vertically_causal: false,
+        trellis: None,
     };
     let weight = Weight::unit(true);
     let (mut shifted, mut slopes) = Default::default();

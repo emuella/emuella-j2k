@@ -51,6 +51,7 @@ both use; other decoders [check it](#testing).
 | `general_encode/rate.rs` | The search for layers of a target size |
 | `general_encode/quality.rs` | The search for layers of a target quality |
 | `general_encode/sets.rs` | The HT sets that layers with targets choose from |
+| `general_encode/part2.rs`, `trellis.rs` | The [extensions of Part 2](part2-encoding.md) |
 | `general_encode/execution.rs` | Threads, limits on storage and the stop flag |
 
 The transforms come from `emuella-j2k-transform`, the reversible ones in their
@@ -160,7 +161,7 @@ cost bit-planes.
 | Packet headers | In the bit stream, or all in PPM or all in PPT marker segments |
 | Comments | Any number of 1 to 65531 bytes, binary or ISO/IEC 8859-15, in the main header |
 | Region of interest | Maximum shift, of any samples of any component, in the main header; at most 15 magnitude bit-planes in each sub-band of that component |
-| Extensions of Part 2 | [Point transforms, DC offsets and deadzones](part2-encoding.md) |
+| Extensions of Part 2 | [Point transforms, DC offsets, deadzones and trellis coded quantisation](part2-encoding.md) |
 | Layers | 1 to 65535, each by the number of coding passes it holds, by size or by quality, over code-blocks of any kind |
 
 The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
@@ -958,7 +959,8 @@ precision, with or without the component transform, and `g` is the sub-band's
 gain. A coefficient is divided by the step and truncated towards zero (equation
 E-9, page 130). Truncation loses less than one step, and a decoder that
 reconstructs to the middle of the interval, as ours does, misses by at most
-half a step, or by less than one where the index is zero. A sample's error is
+half a step, or by less than one where the index is zero. (A
+[trellis](part2-encoding.md#errors-of-a-trellis) chooses otherwise.) A sample's error is
 at worst the sum of those errors weighted by the synthesis filters' responses.
 
 The transforms run in `f64` at every precision, so a component of 27 bits keeps
@@ -1022,6 +1024,7 @@ the component transform:
 | Region of interest | 2 more in one component at a time |
 
 A [point transform](part2-encoding.md#bounds) adds a table of at most 256 KiB.
+A [trellis](part2-encoding.md#bounds) adds nothing to what is counted.
 
 To that add 128 KiB for the state of the block coder, and a record for each
 code-block, codeword segment and packet of the tile, in every layer, and its
