@@ -424,14 +424,27 @@ def main() -> int:
         errors.append("release workflow does not perform locked workspace packaging")
     if "python3 scripts/check-package-contents.py" not in release_workflow:
         errors.append("release workflow does not inspect packaged crate contents")
-    if 'python3 -m pip install --disable-pip-version-check "maturin==1.14.1"' not in (
+    if "python3 scripts/use-crates.py" not in release_workflow:
+        errors.append("release workflow does not use the packaged crates from a clean place")
+    if 'python -m pip install --disable-pip-version-check "maturin==1.14.1"' not in (
         release_workflow
     ):
         errors.append("release workflow does not install the reviewed Maturin version")
-    if "sh scripts/check-python-distributions.sh" not in release_workflow:
-        errors.append("release workflow does not verify Python distributions")
-    if "sh scripts/package-cli-binary.sh" not in release_workflow:
-        errors.append("release workflow does not verify the prebuilt CLI distribution")
+    for script in ("package-python.py", "package-c-library.py", "package-cli.py"):
+        if f"python scripts/{script}" not in release_workflow:
+            errors.append(f"release workflow does not build and use a package: {script}")
+    for system in ("ubuntu-latest", "windows-latest"):
+        if system not in release_workflow:
+            errors.append(f"release workflow does not package for {system}")
+    uploads = release_workflow.count("uses: actions/upload-artifact@")
+    if release_workflow.count("retention-days: 7\n") != uploads:
+        errors.append("release workflow does not keep each upload for seven days")
+    # Started by hand alone, with read access alone, and with no secret.
+    start = "\non:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:\n"
+    if start not in release_workflow or release_workflow.count("permissions:") != 1:
+        errors.append("release workflow has another trigger or permission than a dry run needs")
+    if "secrets" in release_workflow or "github.token" in release_workflow:
+        errors.append("release workflow uses a secret")
     if "python3 scripts/generate-binary-dependency-notices.py --check" not in (
         release_workflow
     ):
@@ -465,7 +478,7 @@ def main() -> int:
     for archive_auditor in (
         "scripts/check-package-contents.py",
         "scripts/check-python-distributions.py",
-        "scripts/check-cli-distribution.py",
+        "scripts/release_bundle.py",
     ):
         auditor_text = (ROOT / archive_auditor).read_text(encoding="utf-8")
         if "content_policy_errors" not in auditor_text:

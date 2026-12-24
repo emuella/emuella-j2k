@@ -217,7 +217,6 @@ impl Shelf {
         let mut shelf = Self::default();
         for path in paths {
             let failed = |error: &dyn std::fmt::Display| format!("cannot serve {path:?}: {error}");
-            // A pipe would wait for a writer when it is opened.
             let metadata = fs::metadata(path).map_err(|error| failed(&error))?;
             if !metadata.is_dir() {
                 match shelf.add(path, None) {
@@ -289,7 +288,7 @@ impl Shelf {
         };
         let mut open = Vec::new();
         for _ in 0..connections.saturating_add(OTHERS) {
-            open.push(File::open(path).map_err(|error| {
+            open.push(open_at_once(path).map_err(|error| {
                 format!(
                     "there is no room to open {} images and {connections} connections: {error}",
                     self.offered.len()
@@ -335,7 +334,7 @@ impl Unchanged {
         if !fs::metadata(path).map_err(own)?.is_file() {
             return Err(not_a_file());
         }
-        let file = File::open(path).map_err(|error| match error.raw_os_error() {
+        let file = open_at_once(path).map_err(|error| match error.raw_os_error() {
             // Too many files are open, in this program or in all.
             Some(23 | 24) if cfg!(unix) => Fault::All(error.to_string()),
             _ => own(error),
@@ -361,6 +360,58 @@ impl Unchanged {
         })
     }
 }
+
+/// Open a file to read, without the wait for a writer when a named pipe has just
+/// taken its place. Files are read as ever.
+#[cfg(unix)]
+fn open_at_once(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = File::options();
+    options.read(true).custom_flags(O_NONBLOCK).open(path)
+}
+
+#[cfg(not(unix))]
+fn open_at_once(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+/// The flag of `open` as Linux has it, on nearly every processor.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const O_NONBLOCK: i32 = if cfg!(any(
+    target_arch = "mips",
+    target_arch = "mips64",
+    target_arch = "mips32r6",
+    target_arch = "mips64r6"
+)) {
+    0x80
+} else if cfg!(any(target_arch = "sparc", target_arch = "sparc64")) {
+    0x4000
+} else {
+    0x800
+};
+/// The flag as macOS and the systems of the BSD family have it.
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+const O_NONBLOCK: i32 = 4;
+/// No flag, so a pipe is waited for.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))
+))]
+const O_NONBLOCK: i32 = 0;
 
 /// What tells a file from others with the same length and time.
 #[cfg(unix)]
@@ -501,6 +552,27 @@ mod tests {
         std::os::unix::fs::symlink(&secret, &file).unwrap();
         let opened = Unchanged::open(&file, "a.jp2", Some(&seen));
         assert!(matches!(opened, Err(Fault::File(_))));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// What [`Unchanged::open`] looks at first may be a file still.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_that_takes_the_place_of_a_file_is_not_waited_for() {
+        let folder = std::env::temp_dir().join(format!("emuella-pipe-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let pipe = folder.join("a.jp2");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let (opened, open) = mpsc::channel();
+        let path = pipe.clone();
+        thread::spawn(move || opened.send(open_at_once(&path)));
+        let file = open.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert!(!file.unwrap().metadata().unwrap().is_file());
+        assert!(matches!(
+            Unchanged::open(&pipe, "a.jp2", None),
+            Err(Fault::File(_))
+        ));
         fs::remove_dir_all(&folder).unwrap();
     }
 

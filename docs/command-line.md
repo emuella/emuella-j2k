@@ -38,6 +38,8 @@ that a name may start with a hyphen.
 tell how they go on standard error, for people: a script should not depend on
 the words. A command that fails writes one message to standard error, after any
 warnings or progress, writes nothing to standard output, and exits with status 2.
+One that a signal ends has the status that the system gives for that, also when it
+first [removes what it wrote](#commands-that-are-interrupted).
 
 The other commands, `inspect`, `compare-pgx`, `measure-pgx`, `measure-jpx`,
 `compare-rendered-tiff-rgb` and `compare-component-pgm`, serve the project's own
@@ -378,7 +380,8 @@ sub-band, from the lowest resolution up and in the order HL, LH, HH.
 `--step` and `--derived-step` both write derived quantisation, that of the lowest
 sub-band alone, which some decoders do not take, [OpenJPH among
 them](general-encode.md#independent-readers). `--steps` writes a step for each
-sub-band, which OpenJPH does take.
+sub-band, which OpenJPH does take. That was tried on high-throughput codestreams
+alone.
 
 One of these options makes quality layers, each of which a decoder can stop
 after. Each has one value for every layer, and a value says what the layers up
@@ -730,7 +733,10 @@ directory it takes the files whose names end in `.jp2`, `.jph`, `.jpx`, `.jpf`,
 `.mj2`, `.mjp2`, `.j2k`, `.j2c`, `.jpc` or `.jhc`, in either case. It passes over
 other files, hidden ones and directories in it. A link in it, or a file that
 cannot be served, is named on standard error and left out. A PATH that is itself
-a file must be one that can be served, and may be a link.
+a file must be one that can be served, and may be a link. A named pipe is not a
+file that can be served. One that takes the place of a file while the program
+starts does not hold it up on Linux, Android, Apple's systems and the BSDs, but
+can on other Unix systems, until something writes to the pipe.
 
 A JPX or Motion JPEG 2000 file can be served only when it is a JP2 file of one
 codestream too. Clients then get that JP2 file, and not its layers, frames or
@@ -769,13 +775,14 @@ emuella-j2k: listening on 127.0.0.1:8080 until a signal comes or standard input 
   each connection takes an open file, and the program does not start when the
   system allows too few of them.
 
-It stops in good order, with status 0, when an interrupt, termination or hang-up
-signal comes, or when standard input ends, so that a program that starts it can
-stop it by closing a pipe. The same signal ends it at once when it comes again.
+It stops in good order, with status 0, when an interrupt, quit, termination or
+hang-up signal comes, or when standard input ends, so that a program that starts it
+can stop it by closing a pipe. The same signal ends it at once when it comes again.
+On Windows, Ctrl+C, Ctrl+Break and the closing of the console's window do what the
+signals do.
 `--ignore-input` leaves standard input alone. It is needed for a service whose
 input is empty, and for a job in the background of a terminal, which the system
-would suspend for reading. On systems other than Unix, an interrupt ends the
-program without good order.
+would suspend for reading.
 
 ## `fetch`
 
@@ -836,11 +843,8 @@ at the end.
 
 Nothing is written before all that was asked for has come and the picture is
 decoded. When the server or the connection fails for good, when the image on the
-server changes, or when an interrupt, termination or hang-up signal comes, no
-file is made or replaced. While files are written, more signals do not end the
-program sooner, but it ends within a few seconds of the first, even when a pipe
-has no reader. On systems other than Unix, an interrupt then can leave files
-that are not whole.
+server changes, or when the command is
+[interrupted](#commands-that-are-interrupted), no file is made or replaced.
 
 [The client](jpip.md#safety) trusts no server, and has its limits. A server that
 sends only a few bytes for each of a thousand requests is given up. The
@@ -854,9 +858,7 @@ it.
 
 `decode`, `encode` and `fetch` never replace a file unless `--force` is given.
 When any of their files exists, they write none. They refuse an OUTPUT that names
-a file that they read, or that is a symbolic link to one. When a command without
-`--force` is killed, it can leave an OUTPUT that is not complete, in any format,
-which may be deleted.
+a file that they read, or that is a symbolic link to one.
 
 The contents of every file that they make are in storage, and not only accepted
 by the system, before they succeed or replace another file. That takes the
@@ -876,10 +878,9 @@ written to directly, and so is one that leads to the file that standard output o
 standard error goes to, as `/dev/stdout` does after `> image.png`.
 
 When writing fails, the files that it made are removed and those that it was to
-replace are as they were. Two cases are different. The files of a PGX set get
-their names one after another, so if that fails for one, those before it are
-already replaced. A command that is killed can leave `.emuella-j2k-*.tmp` files
-behind, which may be deleted.
+replace are as they were. One case is different: several files, such as a PGX set,
+get their names one after another, so if that fails for one, those before it are
+already replaced.
 
 On Windows a new file has the permissions that its folder gives, also when it
 replaces another. A file that is marked as read-only is not replaced, nor is one
@@ -887,3 +888,31 @@ that another program has opened without letting others delete it. The name of a
 device, such as `NUL`, is a file that exists, and `--force` writes to it directly.
 Names that differ only in case are the same file, and text ends its lines with a
 line feed alone, as on other systems.
+
+### Commands that are interrupted
+
+An interrupt, quit, termination or hang-up signal ends `decode`, `encode` and
+`fetch` at any moment, also while they wait for the reader of a pipe. That takes a
+second or two, or as long as a slow drive needs for the file that it is storing.
+They leave all of their files whole, or none of them and those that they were to
+replace as they were. Then they end as the signal ends any program, so a shell ends
+a loop of them too. One that comes when all is written can be too late for that, and
+the command succeeds. More signals change nothing. A signal that the command was
+started to ignore, as `nohup` does, stays ignored.
+
+On Windows the same holds for Ctrl+C, Ctrl+Break and the closing of the console's
+window, and the exit code is then 0xC000013A, which Windows gives to a program that
+they end.
+
+Some things cannot be prevented:
+
+- Any other end leaves what was written until then: `kill -9`, the Task Manager of
+  Windows or `taskkill /F`, a signal of another kind, such as that of a limit on
+  the size of files, a crash, or a loss of power. Without `--force`, that can be an
+  OUTPUT that is cut off, or some files of a set. With it, OUTPUT is either the old
+  file or the whole new one, but `.emuella-j2k-*.tmp` files can stay beside it, and
+  of a set only some may be replaced. What is left over may be deleted.
+- A signal does the same when the system allows the command no thread to watch for
+  it.
+- What has gone to a device, a pipe or the file of standard output cannot be taken
+  back.

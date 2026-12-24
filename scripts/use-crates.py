@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Use the archives of the Rust libraries, `.crate` files, from a clean place.
+
+Run `cargo package --workspace --locked` first. This script unpacks what that left
+and puts it where Cargo looks for crates.io, with no network. Outside the
+repository, it then builds and runs a package that depends on `emuella-j2k` and
+`emuella-jpip` as an application would. One of its programs is that of
+`docs/getting-started.md`. Nothing is published.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tarfile
+import tomllib
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+import release_bundle as release  # noqa: E402
+from documentation_checks import prose_and_examples  # noqa: E402
+from package_legal_policy import PACKAGE_POLICY  # noqa: E402
+from public_tree_policy import sha256_bytes  # noqa: E402
+
+GUIDE = release.ROOT / "docs/getting-started.md"
+CONFIGURATION = """\
+[source.crates-io]
+replace-with = "unpacked"
+
+[source.unpacked]
+directory = "crates"
+
+[net]
+offline = true
+"""
+OTHER_PROGRAM = """\
+use emuella_j2k::{decode, encode_htj2k, ColorModel, ComponentLayout, DecodeMode,
+    DecodeOptions, Htj2kEncodeOptions, ImageData, ImageInfo, ImageView, SampleFormat};
+use emuella_jpip::{Query, QueryLimits};
+
+fn main() -> Result<(), emuella_j2k::J2kError> {
+    let samples: Vec<u8> = (0..61 * 47).map(|index| (index * 7 % 251) as u8).collect();
+    let info = ImageInfo::new(61, 47, 1, SampleFormat::U8,
+        ColorModel::Grayscale, ComponentLayout::Interleaved)?;
+    let image = ImageView::Interleaved { info: &info, samples: &samples, stride_bytes: 61 };
+    let encoded = encode_htj2k(image, &Htj2kEncodeOptions::default())?;
+    let options = DecodeOptions::default()
+        .with_mode(DecodeMode::Components)
+        .with_target_layout(ComponentLayout::Interleaved);
+    assert_eq!(decode(&encoded, &options)?.data, ImageData::Interleaved(samples));
+
+    let query = Query::parse("target=picture&len=2000", &QueryLimits::default())
+        .expect("a query");
+    assert_eq!((query.target.as_deref(), query.len), (Some("picture"), Some(2000)));
+    Ok(())
+}
+"""
+
+
+def unpack(archives: Path, version: str, crates: Path) -> int:
+    """Unpack the archive of each package into a directory that Cargo can read."""
+    for name in PACKAGE_POLICY:
+        archive = archives / f"{name}-{version}.crate"
+        if not archive.is_file():
+            raise release.ReleaseError(
+                f"{archive.name} is missing: run `cargo package --workspace --locked` first"
+            )
+        with tarfile.open(archive, mode="r:gz") as opened:
+            opened.extractall(crates, filter="data")
+        checksum = {"files": {}, "package": sha256_bytes(archive.read_bytes())}
+        (crates / f"{name}-{version}/.cargo-checksum.json").write_text(json.dumps(checksum))
+    return len(PACKAGE_POLICY)
+
+
+def write_consumer(place: Path, version: str) -> None:
+    [(_, guide)] = prose_and_examples(GUIDE.read_text(encoding="utf-8"), strict=True)[1]
+    files = {
+        ".cargo/config.toml": CONFIGURATION,
+        "Cargo.toml": f"""\
+[package]
+name = "consumer"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+emuella-j2k = "={version}"
+emuella-jpip = "={version}"
+""",
+        "src/bin/guide.rs": guide,
+        "src/bin/other.rs": OTHER_PROGRAM,
+    }
+    for name, content in files.items():
+        path = place / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+
+def environment(place: Path) -> dict[str, str]:
+    """A clean one, with this repository's toolchain and an empty home for Cargo."""
+    toolchain = tomllib.loads((release.ROOT / "rust-toolchain.toml").read_text("utf-8"))
+    kept = {name: os.environ[name] for name in ("RUSTUP_HOME",) if name in os.environ}
+    return release.clean_environment() | kept | {
+        "CARGO_HOME": str(place / "home"),
+        "RUSTUP_TOOLCHAIN": toolchain["toolchain"]["channel"],
+    }
+
+
+def make(chosen: Path | None) -> None:
+    archives = chosen or release.target_directory() / "package"
+    manifest = tomllib.loads((release.ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    version = manifest["workspace"]["package"]["version"]
+    with release.clean_place() as place:
+        count = unpack(archives, version, place / "crates")
+        write_consumer(place, version)
+        for program in ("guide", "other"):
+            release.run(["cargo", "run", "--bin", program], cwd=place, env=environment(place))
+    print(f"Rust crates: {count} archives unpacked, and two programs built from them passed")
+
+
+if __name__ == "__main__":
+    raise SystemExit(release.main(make, __doc__, "PACKAGE_DIRECTORY"))

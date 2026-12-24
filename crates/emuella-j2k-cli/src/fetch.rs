@@ -3,7 +3,7 @@
 
 use crate::arguments::{Argument, Arguments, set};
 use crate::picture::{self, Format};
-use crate::{decode, jpx, output, print_text, say, signals};
+use crate::{decode, jpx, output, print_text, say};
 use decode::Source;
 use emuella_j2k_core::{
     ComponentSelection, DataBinRebuild, DecodeLimits, InspectOptions, PartialDecodeOptions,
@@ -451,9 +451,7 @@ fn write(request: &Request, rebuilt: &RebuiltImage) -> Result<(), String> {
         _ => Vec::new(),
     };
     check_pictures(&pictures, request)?;
-    // An interrupted write must not leave half a file.
     let mut files = output::Files::new(&[], request.force);
-    files.stop_at_a_signal()?;
     for (path, picture) in &pictures {
         files.add(path, |out| {
             picture::write(picture, request.decode.format, out)
@@ -464,9 +462,6 @@ fn write(request: &Request, rebuilt: &RebuiltImage) -> Result<(), String> {
             out.write_all(&rebuilt.bytes)
                 .map_err(|error| error.to_string())
         })?;
-    }
-    if let Some(signal) = signals::caught() {
-        return Err(format!("{signal} came, so nothing is written"));
     }
     files.finish()?;
     for (path, _) in &pictures {

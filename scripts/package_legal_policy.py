@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
-from typing import Mapping
+from pathlib import PurePosixPath
+from typing import Collection, Mapping
 
 APACHE = "Apache-2.0"
 COMBINED = "Apache-2.0 AND BSD-2-Clause"
@@ -177,6 +179,33 @@ PACKAGE_POLICY: Mapping[str, PackageLegalPolicy] = {
 
 def sha256_bytes(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
+
+
+def files_named_in(notice: str) -> list[str]:
+    """The files and directories that a `NOTICE` names; a directory ends in `/`.
+
+    A word is taken for a name if it has a `/`, a `_` or a suffix of a text file, or
+    begins as our licence files do. A word taken wrongly makes the check fail.
+    """
+    words = (word.rstrip(".,;:") for word in re.findall(r"[\w./-]+", notice))
+    named = re.compile(r".*[/_].*|.+\.(?:md|txt|html)|LICENSE-.+")
+    return list(dict.fromkeys(word for word in words if named.fullmatch(word)))
+
+
+def notice_errors(notices: Mapping[str, bytes], members: Collection[str]) -> list[str]:
+    """Check that each file that a `NOTICE` names is in the package, beside it."""
+    errors: list[str] = []
+    for path, content in notices.items():
+        for name in files_named_in(content.decode("utf-8", errors="replace")):
+            wanted = (PurePosixPath(path).parent / name).as_posix()
+            present = (
+                any(member.startswith(f"{wanted}/") for member in members)
+                if name.endswith("/")
+                else wanted in members
+            )
+            if not present:
+                errors.append(f"{path} names a file that is not there: {name}")
+    return errors
 
 
 def legal_content_errors(
