@@ -292,6 +292,7 @@ the bounds of a JP2 file, with `DecodeLimits` for the whole picture.
 |---|---|
 | `new` | Starts the file. `Mj2WriteOptions` has the movie's timescale, creation time, matrix and volume |
 | `add_video_track`, `add_audio_track` | Add a track, described by `Mj2VideoOptions` or `Mj2AudioOptions`, and return its number |
+| `add_video_track_owned` | As `add_video_track`, but with a copy of what the options borrow, so that the writer can outlive it |
 | `write_frame` | Adds a frame of codestreams that exist: one, or its two fields |
 | `encode_frame` | Encodes a frame with the [general encoder](general-encode.md), as one codestream or as two fields, and adds it |
 | `write_audio` | Adds samples of audio, copied as they are |
