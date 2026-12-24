@@ -98,6 +98,10 @@ same power and sRGB encoding functions.
 The dependency-free [`emuella-jpip`](../crates/emuella-jpip/README.md) crate owns
 the protocol of [JPIP](jpip.md): messages, requests, sessions and cache models.
 It has no transport and does not read codestreams. No other crate uses it yet.
+Core's `data_bins` module finds the [data-bins](jpip.md#the-data-bins) of a
+codestream and of the file around it, and knows nothing of the protocol. The
+packets come from the codestream crate's `packet_index`, which makes the walk of
+the general decoder and keeps the place of each packet instead of its contents.
 
 Classic block coding in `emuella-j2k-tier1` uses a project-authored Annex C MQ
 coder and Annex D coefficient-context model. Its standards basis, design
@@ -109,9 +113,10 @@ implementations. The [Python binding](python-binding.md) calls the facade's
 inspection, component-mode and rendered decode, positioned-source decode,
 metadata reading, general encode and file writing operations and owns only
 request translation, reads from Python file objects, array conversion and typed
-exceptions. The [WebAssembly package](wasm.md) calls its inspection and decode
-operations and owns option objects, typed arrays, canvas pixels, typed errors
-and the refusal of further calls after a trap. The
+exceptions. The [WebAssembly package](wasm.md) calls its inspection, decode,
+general encode and file writing operations and owns option objects, typed
+arrays, canvas pixels, typed errors and the refusal of further calls after a
+trap. The
 test-support crate creates deterministic inputs through project-owned
 algorithms. External reference codecs and corpora are never runtime
 dependencies.

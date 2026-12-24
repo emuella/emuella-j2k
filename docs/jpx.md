@@ -203,6 +203,12 @@ bits, or 16 when the file states a component or a palette column of more than 8.
   `JpxComposition::repeats` says how many times to play the whole again. Each
   time begins from a transparent picture and the first layer (M.5.3.2.3), and so
   is the same as the first. This is left to the caller: call `compose_jpx` again.
+- **Pausing.** `JpxFrames` borrows the file. `JpxFrames::pause` gives what it has
+  come to without the file, to keep where a borrow cannot be, and
+  `JpxPausedFrames::resume` goes on with the same file, read again. One that
+  differs in the size or depth of its pictures, or in the number of its
+  codestreams or of the extensions that have instructions, is refused. One that
+  differs otherwise gives pictures of its own within the same limits.
 
 This is the primary presentation. The layers of the extensions, and their
 instructions, are not part of it.

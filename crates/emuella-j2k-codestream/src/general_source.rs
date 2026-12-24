@@ -158,6 +158,16 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
             .saturating_add(2)
     }
 
+    pub(crate) fn payload_spans(&self) -> &BTreeMap<u16, Vec<SourcePayloadSpan>> {
+        &self.payload_spans
+    }
+
+    /// Whether some tile applies the multiple component transformation of
+    /// ISO/IEC 15444-2, for which a sample may need any codestream component.
+    pub(crate) fn joins_every_component(&self) -> bool {
+        self.admission.applies_array_transform()
+    }
+
     /// The number of tile-parts the headers hold.
     pub fn tile_part_count(&self) -> usize {
         self.codestream.tiles.len()

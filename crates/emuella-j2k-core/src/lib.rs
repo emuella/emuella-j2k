@@ -27,6 +27,7 @@ use core::sync::atomic::AtomicBool;
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_container as container;
 mod coding_info;
+mod data_bins;
 mod file_writer;
 mod general_encode;
 mod general_presentation;
@@ -47,6 +48,10 @@ mod source_file;
 pub use coding_info::{
     CodingInfo, ComponentCodingInfo, FileColorInfo, inspect_coding, inspect_color_code_points,
     inspect_file_color,
+};
+pub use data_bins::{
+    DataBin, DataBinAmount, DataBinBoxAmount, DataBinBoxes, DataBinIndex, DataBinStep,
+    DataBinTiles, DataBinWindow, PrecinctPlace, TileBins, WindowPlan,
 };
 pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_container::jpx::write::{
@@ -88,8 +93,8 @@ pub use general_encode::{
 pub use h273::ColorCodePoints;
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 pub use jpx::{
-    JpxFrame, JpxFrameLimits, JpxFrames, compose_jpx, compose_jpx_thread, decode_jpx_layer,
-    read_jpx, read_jpx_codestream, write_jpx, write_jpx_into,
+    JpxFrame, JpxFrameLimits, JpxFrames, JpxPausedFrames, compose_jpx, compose_jpx_thread,
+    decode_jpx_layer, read_jpx, read_jpx_codestream, write_jpx, write_jpx_into,
 };
 pub use mj2::{
     Mj2AudioDescription, Mj2AudioEncoding, Mj2AudioOptions, Mj2CleanAperture, Mj2Codestream,
