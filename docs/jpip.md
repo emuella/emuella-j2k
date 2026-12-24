@@ -474,6 +474,12 @@ that has lost an earlier response must.
 | Memory for the packets of tiles and the plans of windows | 256 MiB, with a half for each |
 | Tiles whose packets are found at the same time | 1 |
 
+A connection over the limit gets status 503 and is not read. It may break before
+the client has read that, since the server does not wait for its request, and some
+systems then drop the answer. To make this rare, the last eight of them stay open
+until others take their place or the server stops. A client must be ready for a lost
+connection all the same.
+
 One request may ask for 64 kinds of box, which is fixed. The time for a response
 counts from when its request has arrived, so it includes the wait for its turn.
 
@@ -561,6 +567,11 @@ same request, and says with `model` what it holds. What had arrived is kept, wit
 the bytes of a message that broke off, and is not sent again. The same follows when
 the server says that the session is over. It may say so once more of the channel to
 close.
+
+A server that has too many connections answers 503, or the connection is lost before
+that is read. The first is `ClientError::Status` and is not tried again without a
+channel. The second is like any lost connection, and ends as `ClientError::Io` when
+it goes on.
 
 One call of `fetch` sends its request a few times, and does not count one that is
 refused for the channel to close alone. It does not try again when the server

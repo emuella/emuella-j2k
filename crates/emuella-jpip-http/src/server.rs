@@ -7,7 +7,7 @@ use crate::{
     limits::{ServerLimits, ServerOptions},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fmt,
     io::{self, ErrorKind, Read},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
@@ -150,12 +150,17 @@ impl fmt::Debug for Server {
     }
 }
 
+/// How many connections that were turned away are open at once.
+const TURNED_AWAY: usize = 8;
+
 #[derive(Default)]
 struct Control {
     stopping: AtomicBool,
     /// No more connections are accepted.
     closed: AtomicBool,
     connections: Mutex<BTreeMap<u64, Arc<TcpStream>>>,
+    /// The last connections that were turned away, none of which is read.
+    turned_away: Mutex<VecDeque<Arc<TcpStream>>>,
     /// A connection has ended.
     ended: Condvar,
 }
@@ -171,6 +176,36 @@ impl Control {
         for stream in self.connections().values() {
             let _ = stream.shutdown(how);
         }
+        self.turned_away().clear();
+    }
+
+    fn turned_away(&self) -> MutexGuard<'_, VecDeque<Arc<TcpStream>>> {
+        self.turned_away
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// There are too many connections. The thread that accepts them must not wait
+    /// for this one. If it were closed now, the request of the client would come
+    /// back as an error, and some systems then drop an answer that the client has
+    /// not read yet. So it stays open until others have taken its place.
+    fn turn_away(&self, stream: Arc<TcpStream>) {
+        let out = Outlet {
+            stream: &stream,
+            // A new connection has room for this, so there is no wait. A busy
+            // machine may need some time to get this far.
+            write_time: Duration::from_secs(1),
+            old: false,
+            close: true,
+        };
+        if out.empty(503, &[]).is_err() || stream.shutdown(Shutdown::Write).is_err() {
+            return;
+        }
+        let mut turned_away = self.turned_away();
+        if turned_away.len() >= TURNED_AWAY {
+            turned_away.pop_front();
+        }
+        turned_away.push_back(stream);
     }
 
     /// Wait until all connections have ended, or for `time`.
@@ -211,7 +246,7 @@ fn run(listener: &TcpListener, catalogue: &Catalogue, options: ServerOptions, co
             let mut connections = control.connections();
             if connections.len() >= limits.connections {
                 drop(connections);
-                turn_away(&stream);
+                control.turn_away(stream);
                 continue;
             }
             connections.insert(number, Arc::clone(&stream));
@@ -251,18 +286,6 @@ impl Drop for Open<'_> {
         self.control.connections().remove(&self.number);
         self.control.ended.notify_all();
     }
-}
-
-/// There are too many connections. The thread that accepts them must not wait
-/// for this one.
-fn turn_away(stream: &TcpStream) {
-    let out = Outlet {
-        stream,
-        write_time: Duration::from_millis(1),
-        old: false,
-        close: true,
-    };
-    let _ = out.empty(503, &[]);
 }
 
 /// Why nothing more is read.
