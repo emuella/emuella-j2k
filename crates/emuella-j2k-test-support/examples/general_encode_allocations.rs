@@ -100,7 +100,8 @@ fn measure(
 }
 
 /// Measure every case, print it, and return the fewest bytes to spare.
-fn run() -> Result<u64, J2kError> {
+/// Measure one in `parts` of the images, from number `part` on.
+fn run(part: usize, parts: usize) -> Result<u64, J2kError> {
     let every = Style::BYPASS
         .with(Style::RESET_CONTEXTS)
         .with(Style::TERMINATE_EACH_PASS)
@@ -551,7 +552,8 @@ fn run() -> Result<u64, J2kError> {
         ),
     ];
     let cases = cases.map(|case| (case, false)).into_iter();
-    for (case, has_region) in cases.chain(of_region.map(|case| (case, true))) {
+    let cases = cases.chain(of_region.map(|case| (case, true)));
+    for (case, has_region) in cases.skip(part).step_by(parts) {
         let (name, side, count, bits, quantization, options, markers) = case;
         let bytes = usize::from(bits).div_ceil(8);
         let samples = noise(side * side, bits, bytes);
@@ -582,11 +584,38 @@ fn run() -> Result<u64, J2kError> {
 }
 
 fn main() -> Result<(), J2kError> {
-    println!("least spare: {}", run()?);
+    println!("least spare: {}", run(0, 1)?);
     Ok(())
 }
 
-#[test]
-fn an_encode_holds_no_more_than_it_counts() {
-    run().expect("every case encodes");
+/// The images take minutes together, so four tests share them. The meter is one
+/// for the process, so the tests take turns where they share that too.
+#[cfg(test)]
+mod an_encode_holds_no_more_than_it_counts {
+    static METER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn part(part: usize) {
+        let _turn = METER.lock().unwrap();
+        super::run(part, 4).expect("every case encodes");
+    }
+
+    #[test]
+    fn part_1() {
+        part(0);
+    }
+
+    #[test]
+    fn part_2() {
+        part(1);
+    }
+
+    #[test]
+    fn part_3() {
+        part(2);
+    }
+
+    #[test]
+    fn part_4() {
+        part(3);
+    }
 }
