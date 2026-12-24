@@ -35,14 +35,9 @@ jobs:
           name: emuella-j2k-release-nextest-${{ github.run_id }}-${{ github.run_attempt }}
           path: target/nextest/release-workspace/junit.xml
           if-no-files-found: warn
+          retention-days: 7
       - run: cargo package --workspace --locked
       - run: python3 scripts/check-package-contents.py
-      - name: Install the pinned Python build backend
-        run: python3 -m pip install --disable-pip-version-check "maturin==1.14.1"
-      - name: Build and inspect Python distributions
-        run: sh scripts/check-python-distributions.sh
-      - name: Build and inspect the prebuilt CLI distribution
-        run: sh scripts/package-cli-binary.sh
       - name: Record Cargo package evidence
         run: |
           mkdir -p target/release-evidence/cargo/members
@@ -50,11 +45,45 @@ jobs:
           for archive in target/package/*.crate; do
             tar -tzf "$archive" > "target/release-evidence/cargo/members/$(basename "$archive").txt"
           done
-      - name: Preserve release artifacts and evidence
+      - name: Preserve crates and evidence
         uses: actions/upload-artifact@v7
         with:
-          name: emuella-j2k-release-evidence-${{ github.sha }}
+          name: emuella-j2k-release-crates-${{ github.sha }}
           path: |
             target/package/*.crate
             target/release-evidence
           if-no-files-found: error
+          retention-days: 7
+
+  # Each package is built, inspected, and installed and used in a clean place.
+  # Nothing is published: a run keeps the packages for a week, for a look at them.
+  binaries:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install the pinned Python build backend
+        run: python -m pip install --disable-pip-version-check "maturin==1.14.1"
+      - name: Package the command line
+        run: python scripts/package-cli.py
+      - name: Package the C library
+        if: ${{ !cancelled() }}
+        run: python scripts/package-c-library.py
+      - name: Package the Python binding
+        if: ${{ !cancelled() }}
+        run: python scripts/package-python.py
+      - name: Preserve packages and evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: emuella-j2k-release-${{ matrix.os }}-${{ github.sha }}
+          path: target/release-evidence
+          if-no-files-found: error
+          retention-days: 7

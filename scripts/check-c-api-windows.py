@@ -16,18 +16,15 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+
+import windows_compiler  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 CRATE = ROOT / "crates/emuella-j2k-capi"
 MANIFEST = ["--manifest-path", str(CRATE / "Cargo.toml"), "--release", "--locked"]
 # What a program needs beside the static library, as
 # `cargo rustc --lib --crate-type staticlib -- --print native-static-libs` lists it.
 SYSTEM_LIBRARIES = ["kernel32.lib", "ntdll.lib", "userenv.lib", "ws2_32.lib", "dbghelp.lib"]
-# The consumers call standard functions that Microsoft has replacements for.
-COMMON = ["-nologo", "-W3", "-WX", "-MD", "-D_CRT_SECURE_NO_WARNINGS", f"-I{CRATE / 'include'}"]
-LANGUAGES = {
-    "c": ["-std:c11", "-experimental:c11atomics"],
-    "cc": ["-std:c++17", "-EHsc", "-permissive-"],
-}
 
 
 class CheckError(Exception):
@@ -42,31 +39,13 @@ def run(command: list[object], **options) -> subprocess.CompletedProcess:
     return result
 
 
-def compiler_environment() -> dict[str, str]:
-    """The environment in which the newest Visual Studio here builds for x86-64."""
-    programs = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-    vswhere = Path(programs) / "Microsoft Visual Studio/Installer/vswhere.exe"
-    found = run([vswhere, "-latest", "-products", "*", "-property", "installationPath",
-                 "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"],
-                stdout=subprocess.PIPE, text=True).stdout.strip()
-    script = Path(found) / "VC/Auxiliary/Build/vcvars64.bat"
-    if not found or not script.is_file():
-        raise CheckError("Visual Studio with its C++ tools for x86-64 is required")
-    listed = subprocess.run(f'"{script}" >nul && set', shell=True, stdout=subprocess.PIPE,
-                            text=True, errors="replace", check=False)
-    if listed.returncode:
-        raise CheckError(f"{script} ended with status {listed.returncode}")
-    lines = (line.partition("=") for line in listed.stdout.splitlines())
-    return {name.upper(): value for name, _, value in lines if name}
-
-
 def exported(listing: str) -> list[str]:
     """The names in the table of `dumpbin /exports`: ordinal, hint, address, name."""
     return sorted(re.findall(r"^ +\d+ +[0-9A-F]+ [0-9A-F]{8} (\S+)", listing, re.MULTILINE))
 
 
 def check(target: Path) -> None:
-    environment = compiler_environment()
+    environment = windows_compiler.environment(dict(os.environ))
 
     def tool(name: str) -> str:
         path = shutil.which(name, path=environment["PATH"])
@@ -96,12 +75,13 @@ def check(target: Path) -> None:
     running = environment | {"PATH": f"{release}{os.pathsep}{environment['PATH']}"}
     links = {"shared": [release / "emuella_j2k_capi.dll.lib"],
              "static": [release / "emuella_j2k_capi.lib", *SYSTEM_LIBRARIES]}
-    for language, options in LANGUAGES.items():
+    for language, options in windows_compiler.LANGUAGES.items():
         source = CRATE / f"tests/native/consumer.{language}"
         for link, libraries in links.items():
             program = output / f"consumer-{language}-{link}.exe"
-            run([tool("cl"), *COMMON, *options, source, f"-Fe:{program}", f"-Fo:{program}.obj",
-                 "-link", *libraries], env=environment, cwd=output)
+            run([tool("cl"), *windows_compiler.COMMON, f"-I{CRATE / 'include'}", *options, source,
+                 f"-Fe:{program}", f"-Fo:{program}.obj", "-link", *libraries],
+                env=environment, cwd=output)
             run([program, output / "rgb-mct-256x192.j2k", output],
                 env=running if link == "shared" else environment)
 

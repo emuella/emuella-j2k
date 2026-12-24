@@ -421,14 +421,21 @@ def main() -> int:
         errors.append("release workflow does not perform locked workspace packaging")
     if "python3 scripts/check-package-contents.py" not in release_workflow:
         errors.append("release workflow does not inspect packaged crate contents")
-    if 'python3 -m pip install --disable-pip-version-check "maturin==1.14.1"' not in (
+    if 'python -m pip install --disable-pip-version-check "maturin==1.14.1"' not in (
         release_workflow
     ):
         errors.append("release workflow does not install the reviewed Maturin version")
-    if "sh scripts/check-python-distributions.sh" not in release_workflow:
-        errors.append("release workflow does not verify Python distributions")
-    if "sh scripts/package-cli-binary.sh" not in release_workflow:
-        errors.append("release workflow does not verify the prebuilt CLI distribution")
+    for script in ("package-python.py", "package-c-library.py", "package-cli.py"):
+        if f"python scripts/{script}" not in release_workflow:
+            errors.append(f"release workflow does not build and use a package: {script}")
+    for system in ("ubuntu-latest", "windows-latest"):
+        if system not in release_workflow:
+            errors.append(f"release workflow does not package for {system}")
+    if "retention-days:" not in release_workflow:
+        errors.append("release workflow keeps its artefacts for longer than a dry run needs")
+    for grant in ("secrets.", "id-token", "contents: write", "pull_request_target"):
+        if grant in release_workflow:
+            errors.append(f"release dry run could publish: {grant}")
     if "python3 scripts/generate-binary-dependency-notices.py --check" not in (
         release_workflow
     ):
@@ -462,7 +469,7 @@ def main() -> int:
     for archive_auditor in (
         "scripts/check-package-contents.py",
         "scripts/check-python-distributions.py",
-        "scripts/check-cli-distribution.py",
+        "scripts/release_bundle.py",
     ):
         auditor_text = (ROOT / archive_auditor).read_text(encoding="utf-8")
         if "content_policy_errors" not in auditor_text:

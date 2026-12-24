@@ -2520,6 +2520,21 @@ native bytes outside the source tree. It never executes another codec.
 Independent full-matrix decoding and locked-corpus qualification remain
 separate authorised gates; native self-decoding does not prove interoperability.
 
+## Reading our files with other programs
+
+`python3 scripts/run-interoperability.py` encodes pictures of its own with the
+command line, of Part 1, Part 15, a JPX file and a movie, and lets the installed
+OpenJPEG (`opj_decompress`), OpenJPH (`ojph_expand`) and FFmpeg decode them as black
+boxes. It prints a table of what each could read, and whether it gave the samples
+that were encoded. Build the command line for release first, or name one with
+`--emuella`.
+
+The run is optional and is no part of CI or of the canonical gate. It fails only
+when our own command line does: a program that is missing, refuses a file or gives
+other samples is an entry in the table, and the standard decides who is right. All
+files go when it ends. `--keep DIRECTORY` keeps them and what the programs printed,
+outside the repository, where [they have to stay](#optional-corpus-verification).
+
 ## Reduced lossy U16 qualification
 
 `ht_lossy_tests::lossy_ht_u16_greyscale_reduced_acceptance_matrix` uses only
