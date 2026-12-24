@@ -277,7 +277,10 @@ fn composition(
     let mut scaled = false;
     let mut first = true;
     let complete = drawings(file, INSTRUCTIONS, &mut |instruction, layer| {
-        // A repetition that was not looked at is as the first one.
+        // Only a file with registrations gets past the first step: there, an
+        // extension without codestreams of its own has the same layers in each
+        // repetition, and only the first was looked at. In any other file each
+        // layer has a codestream of its own, and all were.
         let shape = layers.get(&layer).or_else(|| {
             let extension = file.extensions.iter().rev();
             let extension = extension

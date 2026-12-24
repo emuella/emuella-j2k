@@ -1,7 +1,7 @@
 //! What a compositing layer is that a file to be written describes, and
 //! whether it can be.
 
-use super::channels::{Channel, Numbers, Used, entries, key_values, layer_channels, meaning};
+use super::channels::{Channel, Meanings, Numbers, entries, key_values, layer_channels};
 use super::{Member, disagreement, invalid, members};
 use crate::file_writer::icc_admission;
 use crate::jpx::map_error;
@@ -43,6 +43,7 @@ pub(in crate::jpx) fn check_layer(
     let channels = layer_channels(file, &members)?;
 
     let mut most = Some(0);
+    let mut meanings = Meanings::new(file, layer, &channels);
     for one in file.color_specifications(layer) {
         let Some(count) = colours(&one.method)? else {
             // Only who defined the colourspace knows.
@@ -50,8 +51,7 @@ pub(in crate::jpx) fn check_layer(
             continue;
         };
         most = most.map(|most: usize| most.max(count));
-        let meaning = meaning(file, layer, &channels, count, &mut Used::default());
-        match meaning.map(|_| ()) {
+        match meanings.of(count).map(|_| ()) {
             // What is only not rendered is for the reader.
             Ok(()) | Err(J2kError::Unsupported { .. }) => {}
             Err(other) => return Err(other),

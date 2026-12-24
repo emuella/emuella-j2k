@@ -173,8 +173,8 @@ impl JpxCrop {
 }
 
 impl JpxRotation {
-    /// `quarter_turns` clockwise, from 0 to 3, after a flip from left to right
-    /// if there is one.
+    /// `quarter_turns` clockwise, from 0 to 3, and then an exchange of left and
+    /// right if `flipped`.
     #[must_use]
     pub const fn new(quarter_turns: u8, flipped: bool) -> Self {
         Self {

@@ -1726,7 +1726,9 @@ pub emuella_j2k::JpxMetadataPlace::ExtensionLayerHeader::extension: usize
 pub emuella_j2k::JpxMetadataPlace::ExtensionLayerHeader::header: usize
 impl core::clone::Clone for emuella_j2k::JpxMetadataPlace
 impl core::cmp::Eq for emuella_j2k::JpxMetadataPlace
+impl core::cmp::Ord for emuella_j2k::JpxMetadataPlace
 impl core::cmp::PartialEq for emuella_j2k::JpxMetadataPlace
+impl core::cmp::PartialOrd for emuella_j2k::JpxMetadataPlace
 impl core::fmt::Debug for emuella_j2k::JpxMetadataPlace
 impl core::marker::Copy for emuella_j2k::JpxMetadataPlace
 impl core::marker::Send for emuella_j2k::JpxMetadataPlace
