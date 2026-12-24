@@ -1,5 +1,5 @@
-//! What a JP2 or JPH file, or a layer of a JPX file, says of its picture besides
-//! the codestream.
+//! What a JP2 or JPH file, a layer of a JPX file or the frames of a Motion JPEG
+//! 2000 file say of their picture besides the codestream.
 
 use super::values::{choice, list};
 use crate::arguments::{Arguments, number, set};
@@ -7,7 +7,8 @@ use crate::read_input;
 use crate::source::{Kind, Source, Space};
 use emuella_j2k_core::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
-    FileFormat, FileMetadata, FilePalette, FileWriteOptions, GridResolution, ResolutionInfo,
+    FileFormat, FileMetadata, FilePalette, FileWriteOptions, GridResolution, Mj2VideoOptions,
+    ResolutionInfo,
 };
 use std::path::{Path, PathBuf};
 
@@ -131,7 +132,7 @@ impl FileOptions {
     pub(super) fn check(&self, raw: bool) -> Result<(), String> {
         if let (true, Some(name)) = (raw, &self.first) {
             return Err(format!(
-                "{name} is for JP2, JPH and JPX files, and OUTPUT is a raw codestream"
+                "{name} is for JP2, JPH, JPX and Motion JPEG 2000 files, and OUTPUT is a raw codestream"
             ));
         }
         let profile = matches!(self.color, None | Some(Color::Icc | Color::AnyIcc));
@@ -139,6 +140,18 @@ impl FileOptions {
             return Err("--icc-profile goes with --color icc or any-icc".to_owned());
         }
         Ok(())
+    }
+
+    /// Refuse metadata, which a Motion JPEG 2000 file is not given here.
+    pub(super) fn check_movie(&self) -> Result<(), String> {
+        let name = match self.metadata.first() {
+            None => return Ok(()),
+            Some(Metadata::Xml(_)) => "--xml",
+            Some(Metadata::Uuid(..)) => "--uuid",
+            Some(Metadata::UuidInfo(..)) => "--uuid-info",
+            Some(Metadata::IntellectualProperty(_)) => "--intellectual-property",
+        };
+        Err(format!("{name} is not for Motion JPEG 2000 files"))
     }
 
     /// The files that the options name.
@@ -332,6 +345,24 @@ impl Description<'_> {
             options = options.with_resolution(resolution);
         }
         options
+    }
+
+    /// The description of a track of frames, in units of which `timescale` are
+    /// a second.
+    pub(super) fn track(&self, timescale: u32) -> Mj2VideoOptions<'_> {
+        let mut options = Mj2VideoOptions::new(timescale, self.color).with_channels(&self.channels);
+        if let Some(palette) = self.palette {
+            options = options.with_palette(palette);
+        }
+        if let Some(resolution) = self.resolution {
+            options = options.with_resolution(resolution);
+        }
+        options
+    }
+
+    /// Whether another picture has the same colours, palette and channels.
+    pub(super) fn is_like(&self, other: &Description<'_>) -> bool {
+        (self.color, self.palette, &self.channels) == (other.color, other.palette, &other.channels)
     }
 }
 
