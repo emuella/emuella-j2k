@@ -226,7 +226,7 @@ impl Plane<'_> {
 }
 
 /// An image to encode, whose samples have not been read.
-pub(super) struct Picture<'py> {
+pub(crate) struct Picture<'py> {
     pub(super) size: (u32, u32),
     pub(super) origin: (u32, u32),
     arrays: Vec<Array<'py>>,
@@ -234,7 +234,7 @@ pub(super) struct Picture<'py> {
 }
 
 impl<'py> Picture<'py> {
-    pub(super) fn new(
+    pub(crate) fn new(
         image: &Bound<'py, PyAny>,
         layout: &str,
         precision: Option<u8>,
@@ -400,7 +400,7 @@ impl<'py> Picture<'py> {
 
     /// Refuse an array of another shape than its component has in the image
     /// (ISO/IEC 15444-1 equation B-1), of which the facade would read a part.
-    pub(super) fn check_shapes(&self) -> PyResult<()> {
+    pub(crate) fn check_shapes(&self) -> PyResult<()> {
         let samples = |origin: u32, size: u32, separation: u8| {
             let separation = u64::from(separation);
             let end = u64::from(origin) + u64::from(size);

@@ -106,7 +106,7 @@ for a program to write.
 |---|---|---|---|---|
 | `Mj2Movie::read`, its fields | `mj2_movie_create_positioned`, `mj2_movie_info` | `Mj2Movie(data)`, `info` | *`info`* | *`new Mj2Movie(bytes)`, `info`* |
 | `Mj2Movie::track`, the fields of a track, `sample_count`, `sample_duration` | `mj2_movie_track` | `track(id)` | *`info`, `--track ID`* | *`track(id)`* |
-| `Mj2Track::sample`, `samples_from` | `mj2_movie_sample` | `sample(track, index)` | *`decode` of an audio track* | *`sample(track, index)`* |
+| `Mj2Track::sample`, `samples_from` | `mj2_movie_sample`, `mj2_movie_copy_samples` | `sample(track, index)`, `sample_data(track, first, count)` | *`decode` of an audio track* | *`sample(track, index)`, `sampleData(track, first, count)`* |
 | `Mj2Track::sample_at` | `mj2_movie_sample_at` | `sample_at(track, time, timescale)` | *`decode --time T`* | *`sampleAt(track, time, timescale)`* |
 | `Mj2Track::frame`, `frames_from`, `Mj2Frame::decode` | `mj2_movie_decode` | `decode(track, index)` | *`decode --frame N`* | *`decode(track, index)`* |
 | `Mj2Frame::decode_partial`, `decode_rendered_partial` | the same, with a region and a reduction | the same | *`--region`, `--reduce`* | *the same* |
@@ -117,7 +117,9 @@ for a program to write.
 What will be left out:
 
 - **`samples_from` and `frames_from` as iterators.** A sample is found by its number
-  in any order, so a caller counts.
+  in any order, so a caller counts. The bytes of many can be had in one call.
+- **The codestreams of a frame by themselves.** The bytes of its sample have them,
+  in the boxes that the file has.
 - **Audio and edits from the command line.** It has no audio input, and a list of
   edits is for a program to write.
 - **Decoding of audio.** The facade gives and takes the samples as they are.
