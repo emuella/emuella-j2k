@@ -23,15 +23,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.0
         with:
           components: clippy,rustfmt
+          targets: wasm32-unknown-unknown
       # This audits the sibling export before cache restore.
       - name: Prepare and audit exact source
         id: prepare
         run: python3 checkout/scripts/check-committed-tree.py --ci-prepare
-      - name: Install pinned Nextest
+      - name: Install pinned Nextest and wasm-bindgen
         if: steps.prepare.outputs.route == 'full'
         uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b # v2.89.0
         with:
-          tool: cargo-nextest@0.9.146
+          tool: cargo-nextest@0.9.146,wasm-bindgen@0.2.127
           checksum: true
           fallback: none
       - name: Check dependency policy and licences
