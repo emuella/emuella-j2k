@@ -622,14 +622,17 @@ emuella-j2k encode --profile cinema4k --frame-rate 24 --bytes all \
 their files exists, they write none. They refuse an OUTPUT that names a file that
 they read, or that is a symbolic link to one.
 
+The contents of every file that they make are in storage, and not only accepted
+by the system, before they succeed or replace another file.
+
 `--force` writes to a new file beside OUTPUT, named `.emuella-j2k-*.tmp`, and
 gives it the name of OUTPUT once everything is written. A file that replaces
 another is made for its owner's eyes alone, then takes the read, write and
 execute permissions of the other before anything is written to it. It belongs to
 whoever runs the command. Other names of a replaced file, or the file that a
-symbolic link led to, keep what they held. An OUTPUT that is a device or a pipe is
-written to directly, and so is one that leads to the file that standard output or
-standard error goes to, as `/dev/stdout` does after `> image.png`.
+symbolic link led to, keep what they held. An OUTPUT that is a device or a pipe
+is written to directly, and so is one that leads to the file that standard
+output or standard error goes to, as `/dev/stdout` does after `> image.png`.
 
 When writing fails, the files that it made are removed and those that it was to
 replace are as they were. Two cases are different. The files of a PGX set get
