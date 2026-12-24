@@ -873,6 +873,7 @@ impl core::marker::Sync for emuella_j2k::GeneralEncodeStep
 impl core::marker::Unpin for emuella_j2k::GeneralEncodeStep
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeStep
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeStep
+pub const fn emuella_j2k::GeneralEncodeStep::derived_for_size(size: f64, bits_per_sample: u8, decomposition_levels: u8) -> core::result::Result<Self, emuella_j2k::GeneralEncodeStepError>
 pub const fn emuella_j2k::GeneralEncodeStep::exponent(self) -> u8
 pub const fn emuella_j2k::GeneralEncodeStep::mantissa(self) -> u16
 pub const fn emuella_j2k::GeneralEncodeStep::new(exponent: u8, mantissa: u16) -> core::result::Result<Self, emuella_j2k::GeneralEncodeStepError>
@@ -881,6 +882,7 @@ emuella_j2k::GeneralEncodeStepError::ExponentOutOfRange
 pub emuella_j2k::GeneralEncodeStepError::ExponentOutOfRange::exponent: u8
 emuella_j2k::GeneralEncodeStepError::MantissaOutOfRange
 pub emuella_j2k::GeneralEncodeStepError::MantissaOutOfRange::mantissa: u16
+emuella_j2k::GeneralEncodeStepError::SizeOutOfRange
 impl core::clone::Clone for emuella_j2k::GeneralEncodeStepError
 impl core::cmp::Eq for emuella_j2k::GeneralEncodeStepError
 impl core::cmp::PartialEq for emuella_j2k::GeneralEncodeStepError
