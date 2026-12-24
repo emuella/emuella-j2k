@@ -86,21 +86,31 @@ const volume = ({ resolutions, components, ...rest }) => ({
   components: components && range(components),
 });
 
+/** A rectangle, or a mask of the component's shape. */
+const interest = (given) =>
+  Array.isArray(given)
+    ? { x: given[0], y: given[1], ...size(given.slice(2)) }
+    : { mask: typedArray(given) };
+
 function image(given, call) {
   const { origin, precision, size: area, layout } = call ?? {};
   const common = { origin: origin && { x: origin[0], y: origin[1] }, precision };
   const describe = (item) => {
-    const { component, coding: own, separation, guard_bits: guardBits, ...rest } = item;
-    return component === undefined
-      ? { samples: typedArray(item), precision: precision ?? implied(item) }
-      : {
-          samples: typedArray(component),
-          precision: rest.precision,
-          separation: separation && { horizontal: separation[0], vertical: separation[1] },
-          quantization: quantization(rest.quantization),
-          guardBits,
-          coding: own && coding(own),
-        };
+    if (item.component === undefined) {
+      return { samples: typedArray(item), precision: precision ?? implied(item) };
+    }
+    const { component, separation, coding: own, region, ...rest } = item;
+    const { precision: bits, quantization: steps, guard_bits: guardBits, ...unknown } = rest;
+    assert.deepEqual(unknown, {}, "a component's property that is not carried over");
+    return {
+      samples: typedArray(component),
+      precision: bits,
+      separation: separation && { horizontal: separation[0], vertical: separation[1] },
+      quantization: quantization(steps),
+      guardBits,
+      coding: own && coding(own),
+      region: region && interest(region),
+    };
   };
   if (Array.isArray(given) || given.component !== undefined) {
     const list = Array.isArray(given) ? given : [given];

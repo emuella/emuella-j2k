@@ -7,18 +7,18 @@
 //! part and rendered, and damaged copies of a few of them. An answer is the
 //! image's size and colour model, each component's format and size, and a hash
 //! of the samples, or the refusal. It also writes two larger images, on which
-//! the package's memory is measured, and encodes with regions of interest, which
-//! the Python binding's cases do not have.
+//! the package's memory is measured, and more encodes with regions of interest
+//! than the Python binding's cases have. One more file has colour code points.
 
 use std::path::{Path, PathBuf};
 
 use emuella_j2k::{
-    ColorModel, DecodeLimits, DecodeOptions, FileColor, FileFormat, FileWriteOptions,
-    GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodeRegion, Image, ImageData, J2kError, PartialDecodeOptions, Region, ResolutionLevel,
-    Result, UnsupportedFeature, decode, decode_partial, decode_rendered_partial,
-    encode_general_file, encode_general_with, inspect,
+    ColorCodePoints, ColorModel, DecodeLimits, DecodeOptions, FileColor, FileFormat,
+    FileWriteOptions, GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeControl,
+    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GeneralEncodeRegion, Image, ImageData, J2kError, PartialDecodeOptions,
+    Region, ResolutionLevel, Result, UnsupportedFeature, decode, decode_partial,
+    decode_rendered_partial, encode_general_file, encode_general_with, inspect,
 };
 use serde_json::{Value, json};
 
@@ -39,6 +39,7 @@ fn main() {
             files.push(file_name(&case["result"]["file"]));
         }
     }
+    files.push(code_points(&directory));
     let streams: Vec<Value> = files.iter().map(|file| answers(&directory, file)).collect();
     let damaged: Vec<Value> = [
         "general-part1.j2k",
@@ -230,6 +231,37 @@ fn feature_name(feature: UnsupportedFeature) -> &'static str {
         UnsupportedFeature::PartialDecodeMode => "partial_decode_mode",
         feature => panic!("no name for {feature:?}"),
     }
+}
+
+/// A JPH file whose colour is given by code points that rendering converts.
+fn code_points(directory: &Path) -> String {
+    let (width, height) = (21_u32, 13_u32);
+    let planes = [3_u32, 5, 11].map(|step| {
+        (0..width * height)
+            .map(|index| (40 + index * step % 170) as u8)
+            .collect::<Vec<_>>()
+    });
+    let components = planes
+        .each_ref()
+        .map(|plane| GeneralEncodeComponent::new(8, false, plane, width as usize));
+    let bytes = encode_general_file(
+        &GeneralEncodeImage::new(width, height, &components),
+        &GeneralEncodeOptions::default().with_block_coder(GeneralEncodeBlockCoder::HighThroughput(
+            GeneralEncodeHtPasses::Cleanup,
+        )),
+        &GeneralEncodeMarkers::default(),
+        &GeneralEncodeControl::default(),
+        &FileWriteOptions::new(
+            FileFormat::Jph,
+            FileColor::CodePoints(ColorCodePoints::new(12, 4, 6, false)),
+        ),
+    )
+    .unwrap();
+    let rendered = decode(&bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(rendered.info.color_model, ColorModel::Rgb);
+    let file = "code-points.jph".to_owned();
+    std::fs::write(directory.join(&file), bytes).unwrap();
+    file
 }
 
 /// Two images of 640 by 480 pixels, in JP2 and JPH files.

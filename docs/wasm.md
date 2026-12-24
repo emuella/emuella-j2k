@@ -138,10 +138,12 @@ sample gives all three colours, an image without opacity is opaque, and
 premultiplied colours are divided by their opacity, as `ImageData` requires.
 
 Pixels are in the colours of the rendered image, which `rendered` mode of the
-facade [converts to sRGB](jp2-presentation.md) where the file calls for it. An
-image that renders to anything else, such as CMYK, throws an `UnsupportedError`
-with feature `"color_model"`, as do signed samples. `decode` still gives the
-samples of such an image.
+facade [converts to sRGB](jp2-presentation.md) where the file calls for it. That
+includes JPH files whose colour is given by [code
+points](colour-code-points.md), except the values that it refuses. An image that
+renders to anything else, such as CMYK, throws an `UnsupportedError` with
+feature `"color_model"`, as do signed samples. `decode` still gives the samples
+of such an image.
 
 ## Encoding
 
@@ -366,8 +368,10 @@ are half as long here.
 - WebAssembly SIMD: the scalar code of the native codec runs.
 - Reading a source as needed, and cancelling a call. Terminating the worker
   stops one.
-- Decoding into the caller's array, and reading the XML, UUID and other metadata boxes
-  of a file.
+- Decoding into the caller's array, and reading the XML, UUID and other metadata
+  boxes of a file.
+- Reading the [code points](colour-code-points.md) of a JPH file's colour as
+  values, and writing them. Such a file is still rendered.
 - JPX and Motion JPEG 2000 files, and JPIP. Raw codestreams that use extensions
   of Part 2 decode as they do natively, but this page makes no promise of them.
 
@@ -382,7 +386,7 @@ fixtures of the Python binding are its inputs.
   cases write under several requests, and truncated and altered copies. It works
   out canvas pixels from the native samples in exact arithmetic.
 - `tests/encode.mjs` compares encoded bytes, refusals and requirements with the
-  native facade's, on the binding's own cases and on regions of interest. It
+  native facade's, on the binding's own cases and on more regions of interest. It
   also covers the forms of images and options, and sizes beyond 32 bits.
 - `tests/interface.mjs` covers the forms of input and options of the decoder,
   sizes beyond 32 bits, every kind of refusal and who owns a result.
