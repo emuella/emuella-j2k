@@ -32,6 +32,9 @@ const CBD: u16 = 0xff78;
 
 /// Imcc and Imct number stages and arrays from 1 to 255.
 const MAX_NUMBER: usize = 255;
+/// Qmcc counts the collections of a stage up to one less than there may be
+/// components (Table A.34, PDF page 44).
+const MAX_COLLECTIONS: u64 = 16_383;
 /// The most array elements, component indices and collections of all stages
 /// together, and the most weights that their product may have.
 const MAX_ELEMENTS: u64 = 1 << 21;
@@ -51,7 +54,7 @@ const RUN: usize = 1 << 12;
 const STAGES: &str = "component_stages";
 
 /// The elements of an array of a component collection, in one of the four types
-/// of Table A.37 (PDF page 42), which is the one written.
+/// of Table A.33 (PDF page 42), which is the one written.
 ///
 /// Every element must be finite. Two of these are equal when they have the same
 /// bytes in the codestream.
@@ -116,7 +119,7 @@ impl GeneralEncodeArray<'_> {
         }
     }
 
-    /// The element type in Imct (Table A.37), and the bytes of an element.
+    /// The element type in Imct (Table A.33), and the bytes of an element.
     const fn element_type(&self) -> (u16, usize) {
         match self {
             Self::Signed16(_) => (0, 2),
@@ -217,8 +220,8 @@ impl<'a> GeneralEncodeComponentCollection<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GeneralEncodeComponentStage<'a> {
-    /// The collections. Each component that the stage has goes into one or
-    /// more, and none comes out of two.
+    /// The collections, of which there may be 16,383. Each component that the
+    /// stage has goes into one or more, and none comes out of two.
     pub collections: &'a [GeneralEncodeComponentCollection<'a>],
 }
 
@@ -234,7 +237,8 @@ impl<'a> GeneralEncodeComponentStage<'a> {
 /// with `part2`. Sample planes may be empty.
 ///
 /// Component stages give the codestream signed components whose depths hold
-/// whatever the image's can make of them. A step of
+/// whatever the image's can make of them, or are one short of its highest value
+/// where that is just half the range of the depth. A step of
 /// [`GeneralEncodeStep`](super::GeneralEncodeStep) is relative to that depth, so
 /// components of the same exponent and mantissa have steps of the same size
 /// where their depths are the same, and twice as large for each bit more.
@@ -688,7 +692,9 @@ fn check_structure(
         if stage.collections.is_empty() {
             return refuse("a stage needs a component collection");
         }
-        elements = elements.saturating_add(stage.collections.len() as u64);
+        let collections = stage.collections.len() as u64;
+        check_limit("collections of a stage", collections, MAX_COLLECTIONS)?;
+        elements = elements.saturating_add(collections);
         check_limit("array elements", elements, MAX_ELEMENTS)?;
         for collection in stage.collections {
             let (inputs, outputs) = (collection.inputs.len(), collection.outputs.len());
@@ -784,7 +790,7 @@ fn check_structure(
 
 /// The sampling separations of each codestream component: those of the image
 /// components that they are joined with. The inputs of a collection have the
-/// same dimensions (J.2.2, PDF page 133), and so have its outputs.
+/// same dimensions (J.2.3, PDF page 134), and so have its outputs.
 fn separations<'e>(
     room: &mut Room<'e>,
     stages: &[GeneralEncodeComponentStage<'_>],
@@ -1125,8 +1131,10 @@ fn extent(row: &[(u16, f64)], depths: &[Part2ComponentDepth], offsets: &[f64]) -
     (constant, (constant + above).max(-(constant + below)))
 }
 
-/// The least depth of signed samples that holds values up to `far` from zero.
-/// What rounding adds to a value does not take another bit.
+/// The least depth of signed samples whose lowest value is `far` or more from
+/// zero. The highest is one nearer, so a value of just `far` above zero is past
+/// it, which a decoder that clips no codestream component gives back all the
+/// same. What rounding adds to a value does not take another bit.
 fn signed_depth(far: f64) -> Option<u8> {
     let far = far * (1.0 - 1.0 / f64::from(1 << 30));
     (1..=MAX_PRECISION).find(|bits| far <= f64::from(1_u32 << (bits - 1)))
@@ -1265,7 +1273,7 @@ fn uses<'e>(
     Ok((loads, drops))
 }
 
-/// Arrays of one kind (Table A.36, PDF page 42), each once.
+/// Arrays of one kind (Table A.33, PDF page 42), each once.
 struct Numbered<'e> {
     /// The place of an array, from one, is its number.
     arrays: Store<'e, GeneralEncodeArray<'e>>,

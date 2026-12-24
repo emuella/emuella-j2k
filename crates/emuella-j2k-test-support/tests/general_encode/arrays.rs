@@ -159,6 +159,40 @@ fn the_ends_of_the_depths_come_back() {
     }
 }
 
+/// A stage of as many collections as Qmcc counts, for as many components as
+/// there may be, of which the first collection therefore hands on two.
+#[test]
+fn the_most_collections_of_a_stage_come_back() {
+    let area = Area::from((1, 1));
+    let indices: Vec<u16> = (0..16_384).collect();
+    let (first, others) = indices.split_at(2);
+    let collections: Vec<_> = core::iter::once(first)
+        .chain(others.chunks(1))
+        .map(|own| Collection::new(own, own))
+        .collect();
+    assert_eq!(collections.len(), 16_383);
+    let stages = [Stage::new(&collections)];
+    let part2 = Part2::default().with_component_stages(&stages);
+    let mut planes: Vec<_> = (0..16_384)
+        .map(|seed| Plane::new(area, 8, true, (1, 1), Content::Noise, seed))
+        .collect();
+    let depths = depths(area, &planes, &part2);
+    quantised(&mut planes, &depths, 9);
+    let codestream = marked(area, &planes, &options(0), &with(part2));
+    // Zmcc, the number of the stage, Ymcc and Qmcc. A collection takes ten bytes,
+    // or twelve where an index is over 255: 12 + 254 * 10 + 16 128 * 12 bytes
+    // are 196 088, which three segments of up to 65 530 hold.
+    let stage = codestream
+        .windows(2)
+        .position(|own| own == [0xff, 0x75])
+        .unwrap();
+    assert_eq!(codestream[stage + 4..][..7], [0, 0, 1, 0, 2, 0x3f, 0xff]);
+    let decoded = decoded(area, &planes, &codestream).unwrap();
+    for (decoded, plane) in decoded.iter().zip(&planes) {
+        assert_eq!(plane.values(decoded), plane.values(&plane.samples));
+    }
+}
+
 /// Five components of the image from three of the codestream, in three stages
 /// with null arrays, reused and exchanged components. The image is one that
 /// the stages can make, so it comes back exactly.

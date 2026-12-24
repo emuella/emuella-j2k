@@ -163,7 +163,7 @@ and the last to make those of the image. A `GeneralEncodeComponentStage` holds
 Output `i` is the sum over the inputs `j` of `array[i][j]` times the input, plus
 `offsets[i]` (Equation J-2, page 137). An input that the stage before did not
 make is null, which is zero. Both arrays are a `GeneralEncodeArray` of one of
-the four types of Table A.37 (page 42): signed 16-bit or 32-bit integers, or
+the four types of Table A.33 (page 42): signed 16-bit or 32-bit integers, or
 32-bit or 64-bit floating point. That type is the one written.
 
 The codestream has as many components as the first stage takes in: as many as
@@ -197,6 +197,12 @@ depths, and does not depend on the samples. `general_encode_component_depths`
 tells the depths without encoding. A step (`GeneralEncodeStep`) is relative to
 the depth, so a caller who wants a step of one absolute size in every component
 adds the difference in depth to its exponent.
+
+One value may be past the depth: where the highest that the arrays can make is
+just half the range, such as 128 in eight bits, whose highest is 127, it does
+not take another bit. This project's decoder clips nothing before the image and
+gives it back, and one that clips the components of the codestream to their
+depth would lose up to one there.
 
 Offsets matter here. The mean of each component of the image, or half its range,
 centres the samples on zero, as the level shift of Part 1 does, which stages
@@ -403,7 +409,7 @@ progression, comments and pointers. Tiles have no parameters of their own.
 | `component_stages` | More components in the codestream than in the image | Many codestreams would make one image, and `B` is not defined |
 | `component_stages` | A collection without inputs or outputs, an array or offsets of another size, elements that are infinite or not a number | Pages 42 to 45 |
 | `component_stages` | A component that a stage has and no collection takes, two collections that make one component, a component that a stage makes and the next has no place for, a component of the image that the last stage does not make or that is made of nothing | J.2.2 and J.2.3, pages 132 to 136 |
-| `component_stages` | Components of unlike sampling in one collection, or joined through several | J.2.2, page 133 |
+| `component_stages` | Components of unlike sampling in one collection, or joined through several | J.2.3, page 134 |
 | `component_transform` | Beside component stages | Table A.8 (page 29) names one or the other |
 | `dc_offsets` | Beside component stages | The offsets of the stages take their place (page 53, and J.2, page 130) |
 | `quantization` | A component of the codestream without quantisation, beside component stages | The products are not integers. The transform is irreversible |
@@ -442,7 +448,7 @@ encoder alone.
 |---|---|---|---|
 | Direction of a point transform (Annex K) | Defines what the decoder does | The parameters are the decoder's, and the encoder inverts the integers that it returns | Any forward rule is the encoder's own choice. This one is exact where an exact one exists |
 | `R` in the step size (Part 1 Equation E-3, page 129) | The nominal dynamic range follows the bit depth of the component | The coded depth of SIZ | What is quantised are samples of that depth |
-| Depth of a codestream component under stages (page 130) | None for the encoder. A decoder's intermediate components have none either | Signed, and the least that holds every value | The products of an image are seldom unsigned, and a wider range costs a coarser scale for steps. A decoder clips nothing before the image |
+| Depth of a codestream component under stages (page 130) | None for the encoder. A decoder's intermediate components have none either | Signed, and the least that holds every value, or all but [the highest](#depths) | The products of an image are seldom unsigned, and a wider range costs a coarser scale for steps. A decoder clips nothing before the image |
 | How a component collection is written over segments (pages 43 to 45, and J.2.1, page 131) | The bytes of a series are joined | A segment may end within a collection | The decoder reads it so. Another reading would start each segment with a collection, which a long one cannot do |
 | Which indices a trellis takes (D.3, pages 59 and 60) | An informative method: the least sum of errors, by the squared difference or another measure | The squared difference to the value of the index, without the decoder's offset for small indices | The offset is the decoder's choice. Another measure could weigh bits as well |
 | Ends of the bit-planes under a trellis | None | The largest index there is, where the Part 1 quantiser would fit | The error stays bounded, and what overflows does not depend on the trellis |
@@ -463,7 +469,9 @@ samples are searched one by one: two searches over the coded values, of at most
 offsets and deadzones take no storage.
 
 Component stages take at most 255 stages, 255 arrays and 255 sets of offsets
-that differ, 16,384 components, and 2^21 elements and indices together.
+that differ, 16,383 collections in a stage, which is as far as Qmcc counts
+(Table A.34, page 44), 16,384 components, and 2^21 elements and indices
+together. Components that a stage only hands on can share a collection.
 Multiplying the stages and inverting the matrix may take 2^30 multiplications
 each, which is that of 1,024 components that all depend on one another. The
 limits are checked before the work is done, and the stop flag is read for each

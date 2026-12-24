@@ -367,7 +367,8 @@ fn depths_are_the_least_that_hold_the_samples() {
     };
     let empty = |bits, signed| GeneralEncodeComponent::new(bits, signed, &[], 0);
     // 0 to 255 needs nine bits with a sign, less 128 it needs eight, and
-    // -128.5 is just past eight.
+    // -128.5 is just past eight. 128 counts as within them, though the highest
+    // value of the depth is 127.
     for (offset, expected) in [(0.0, 9), (128.0, 8), (128.5, 9), (127.0, 8), (126.5, 9)] {
         let found = depths(&[empty(8, false)], &[1.0], &[offset]);
         assert_eq!(found, Ok(vec![expected]), "{offset}");
@@ -639,6 +640,16 @@ fn stages_are_limited_together() {
         .collect();
     let most = vec![plane(8, true); 16_384];
     assert!(limit(&most, &[Stage::new(&pairs)]).is_ok());
+
+    // Qmcc has 14 bits, and components that are handed on can share a
+    // collection.
+    let single: Vec<_> = indices
+        .chunks(1)
+        .map(|own| Collection::new(own, own))
+        .collect();
+    let found = limit(&most, &[Stage::new(&single)]);
+    assert_eq!(found, exceeded("collections of a stage", 16_384, 16_383));
+    assert!(limit(&most[1..], &[Stage::new(&single[..16_383])]).is_ok());
 
     // 1449 squared is just more than 2^21, and 1024 components in one matrix
     // are the most whose inversion is within the work.

@@ -135,8 +135,9 @@ pub fn general_encode_requirements(
 /// here.
 ///
 /// [`GeneralEncodePart2::component_stages`] give the codestream signed
-/// components whose depths hold whatever the image's can make of them. A
-/// quantiser step is relative to the depth, so steps of one size need an
+/// components whose depths hold whatever the image's can make of them, or are
+/// one short of its highest value where that is just half the range of the
+/// depth. A quantiser step is relative to the depth, so steps of one size need an
 /// exponent higher by one for each bit that a component is deeper.
 ///
 /// # Errors
