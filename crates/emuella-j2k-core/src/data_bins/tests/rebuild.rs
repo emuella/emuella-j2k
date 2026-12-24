@@ -6,6 +6,7 @@
 //! expected bytes of the hand-built streams are worked out in the comments.
 
 mod file;
+pub(super) mod part2;
 
 use super::*;
 use alloc::collections::BTreeMap;

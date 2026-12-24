@@ -81,7 +81,10 @@ design.
 
 It runs `sh scripts/check-wasm.sh` as well, which builds the
 [WebAssembly package](wasm.md#tests) and compares it with the native facade in
-Node.
+Node. The TypeScript declarations are compiled only where `tsc` or Deno is
+installed. The runner image of hosted CI, `ubuntu-latest`, lists neither, so
+there the test prints `NOT CHECKED` for that part. Run the script with one of
+them installed after a change to the declarations or the example.
 
 ## Nextest configurations and reports
 

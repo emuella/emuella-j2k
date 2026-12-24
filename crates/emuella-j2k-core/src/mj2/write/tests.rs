@@ -1056,28 +1056,33 @@ fn a_refused_sample_leaves_the_file_as_it_was() {
             assert_refused(writer.write_audio(file, track, samples), parameter);
             assert_eq!(*file, held);
         }
-        // A deeper sample than those of the first frame, and an encoder that
-        // has no room.
+        // A deeper sample than those of the first frame, an extension of
+        // Part 2, and an encoder that has no room.
         let samples = [1; 48];
         let nine = [GeneralEncodeComponent::new(9, false, &samples, 12)];
         let eight = parts(&picture);
-        let mut encode = |components, control| {
+        let part_1 = GeneralEncodeMarkers::default();
+        let mut encode = |components, markers, control| {
             let result = writer.encode_frame(
                 file,
                 1,
                 &GeneralEncodeImage::new(6, 4, components),
                 &encode_options(),
-                &GeneralEncodeMarkers::default(),
+                &markers,
                 &control,
                 1001,
             );
             assert_eq!(*file, held);
             result
         };
-        assert_refused(encode(&nine, GeneralEncodeControl::default()), "frame");
+        let control = GeneralEncodeControl::default();
+        assert_refused(encode(&nine, part_1, control), "frame");
+        let part_2 =
+            GeneralEncodePart2::default().with_dc_offsets(GeneralEncodeDcOffsets::Unsigned8(&[1]));
+        assert_refused(encode(&eight, part_1.with_part2(part_2), control), "part2");
         let little = GeneralEncodeControl::default().with_max_output_bytes(90);
         assert!(matches!(
-            encode(&eight, little),
+            encode(&eight, part_1, little),
             Err(J2kError::LimitExceeded { .. })
         ));
         assert_refused(writer.set_edits(3, &[]), "track");

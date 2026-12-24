@@ -26,12 +26,12 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Budget the selected raw D2 lossless encoder | `lossless_encode_requirements`, `encode_with_limits`, `LosslessEncodeLimits`, `LosslessEncodeRequirements` | [Scalable lossless resource contract](scalable-lossless.md), [eight positional bands](native-eight-components.md) |
 | Encode lossless HTJ2K raw or JPH | `encode_htj2k`, `encode_htj2k_jph`, `Htj2kEncodeOptions` | [Zero/one-level reversible HT profile](architecture.md#bounded-reversible-htj2k-encode-and-jph-output) |
 | Encode target-rate HTJ2K raw or JPH | `encode_htj2k_lossy`, `encode_htj2k_lossy_jph`, `Htj2kLossyEncodeOptions` | [Two-level irreversible HT profile](ht-lossy-public-api.md); invalid and unattainable rates fail |
-| Encode by codestream structure: any tile grid, sampling, component count, precision to 27 bits, quantiser steps, progression, markers and classic or HT code-blocks, to a raw codestream | `encode_general`, `encode_general_with`, `encode_general_into`, `general_encode_requirements`, `general_encode_components`, `GeneralEncodeImage`, `GeneralEncodeComponent`, `GeneralEncodeOptions`, `GeneralEncodeMarkers`, `GeneralEncodeControl` | [General encoding](general-encode.md), [choices below](#general-encoding) |
+| Encode by codestream structure: any tile grid, sampling, component count, precision to 27 bits, quantiser steps, progression, markers and classic or HT code-blocks, to a raw codestream | `encode_general`, `encode_general_with`, `encode_general_into`, `general_encode_requirements`, `general_encode_components`, `GeneralEncodeImage`, `GeneralEncodeComponent`, `GeneralEncodeOptions`, `GeneralEncodeMarkers`, `GeneralEncodeControl`, `GeneralEncodePart2` | [General encoding](general-encode.md), [choices below](#general-encoding) |
 | Write a JP2 or JPH file with its colour, channels, palette, resolution and metadata, round a codestream or an image | `wrap_codestream`, `wrap_codestream_into`, `encode_general_file`, `encode_general_file_into`, `FileWriteOptions`, `FileFormat`, `FileColor`, `FilePalette`, `FileChannelSource`, `FileChannelDefinition`, `FileChannelKind`, `FileChannelAssociation`, `ResolutionInfo`, `GridResolution`, `FileMetadata`, `FileImageHeader` | [Writing JP2 and JPH files](file-writing.md) |
 | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file, in memory or from a positioned source | `read_file_metadata`, `read_source_file_metadata`, `SourceFileMetadata`, `FileMetadataBox`, `FileMetadata`, `FileMetadataPlace`, `FileMetadataLimits` | [Reading metadata](file-writing.md#reading-metadata); payloads are borrowed and not parsed |
 | Describe a JPX file, and take any one of its codestreams to decode as a raw one | `read_jpx`, `read_jpx_codestream`, `JpxFile`, `JpxLimits`, `JpxRule`, `JpxDeparture` | [JPX files](jpx.md). `JpxFile::departures` lists [the rules that a file breaks](jpx.md#departures) |
 | Render one compositing layer of a JPX file | `decode_jpx_layer` | [Rendering a compositing layer](jpx.md#rendering-a-compositing-layer) |
-| Compose and animate the layers of a JPX file, one picture at a time | `compose_jpx`, `JpxFrames`, `JpxFrame`, `JpxFrameLimits`, `JpxComposition`, `JpxInstructionSet`, `JpxInstruction`, `JpxCrop`, `JpxRotation` | [Composing the layers](jpx.md#composing-the-layers) |
+| Compose and animate the layers of a JPX file, one picture at a time | `compose_jpx`, `JpxFrames`, `JpxPausedFrames`, `JpxFrame`, `JpxFrameLimits`, `JpxComposition`, `JpxInstructionSet`, `JpxInstruction`, `JpxCrop`, `JpxRotation` | [Composing the layers](jpx.md#composing-the-layers) |
 | Play a presentation thread that layer extensions add to a JPX file | `compose_jpx_thread`, `JpxLayerExtension`, `JpxCompositingGroup` | [Presentation threads](jpx.md#presentation-threads) |
 | Write a JPX file | `write_jpx`, `write_jpx_into`, `JpxContents`, `JpxCodestreamSource`, `JpxCodestreamGroup`, `JpxCodestreamItem`, `JpxVendorFeature` | [Writing a file](jpx.md#writing-a-file) |
 | Read a Motion JPEG 2000 file: decode its frames and fields, find the one shown at a time, and take its audio samples | `Mj2Movie::read`, `Mj2Track::sample_at`, `Mj2Track::frame`, `Mj2Track::samples_from`, `Mj2Frame::decode`, `Mj2Frame::decode_partial`, `Mj2Frame::decode_rendered_partial`, `Mj2Picture` | [Motion JPEG 2000](motion-jpeg-2000.md); audio is not decoded, and nothing that composes tracks is applied |
@@ -219,8 +219,8 @@ changes, quality layers and the optional marker segments, and
 | Field | Meaning |
 |---|---|
 | `max_threads` | The most threads, counting the calling one, at most `GeneralEncodeControl::MAX_THREADS`. Unset, it is the size of rayon's current pool with the `parallel` feature and one without. Their number never changes the codestream. |
-| `max_working_bytes` | The most working storage at once. `general_encode_requirements` tells the least of it before the samples exist; coded data adds to that. |
-| `max_output_bytes` | The longest codestream to return. |
+| `max_working_bytes` | The most working storage at once. `general_encode_requirements` tells the least of it before the samples exist; coded data adds to that, and so do the [tables and arrays of Part 2](part2-encoding.md#bounds) in the main header. |
+| `max_output_bytes` | The longest codestream to return. Comments that alone take more are refused before any is copied. |
 | `stop` | An `AtomicBool` that ends the encode with `J2kError::Cancelled` once set. |
 
 `GeneralEncodeLayers` gives the quality layers by coding
@@ -235,6 +235,16 @@ sets the size or quality of a codestream of one layer. More than one with HT
 code-blocks gives some of them several HT sets, which cost bytes and which few
 decoders read: see [HT code-blocks in several
 layers](general-encode.md#ht-code-blocks-in-several-layers).
+
+`GeneralEncodeMarkers::with_part2` takes a `GeneralEncodePart2`: component
+stages or a DC offset for each component, and for each a point transform and a
+deadzone or a trellis. `general_encode_decorrelation` derives an array for a
+component stage from an image, and `general_encode_component_depths` tells the
+depths of the components that the stages leave to be coded, by which steps are
+chosen. The codestream is then one of ISO/IEC 15444-2, which few decoders read
+and which no JP2, JPH or Motion JPEG 2000 file holds. [Part 2
+encoding](part2-encoding.md) has the parameters, the errors that they cause and
+what may stand beside them.
 
 A limit that an image exceeds is `J2kError::LimitExceeded` with the field's
 name. Both limits default to unlimited. `encode_general_into` appends to a

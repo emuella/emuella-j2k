@@ -5,6 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 import documentation_checks as docs
@@ -46,6 +47,20 @@ class DocumentationTests(unittest.TestCase):
             for text in ("[guide][missing]", "[ref]: missing.md", "[bad](README.md#missing)", "[guide](README.md \"title\")", "![image](image.png)"):
                 with self.subTest(text=text), self.assertRaises(docs.DocumentationError):
                     docs.check_references(root, "README.md", text)
+
+    def test_reference_guides_are_checked_without_consuming_their_examples(self):
+        self.assertIn("docs/wasm.md", docs.REFERENCE_GUIDES)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            guide = root / "docs/wasm.md"
+            guide.parent.mkdir()
+            with mock.patch.dict(docs.SURFACES, clear=True):
+                guide.write_text("# Guide\n[here](#guide)\n```js\nf([1]);\n```\n")
+                self.assertEqual(docs.inspect_documents(root), {})
+                for text in ("[gone](#missing)", "[gone](missing.md)", "```rust\nassert!(true);\n```"):
+                    guide.write_text(f"# Guide\n{text}\n")
+                    with self.subTest(text=text), self.assertRaises(docs.DocumentationError):
+                        docs.inspect_documents(root)
 
     def test_unsupported_fences_and_html_fail(self):
         for text in ("```rust,ignore\n1\n```", "~~~rust\n1\n~~~", "    indented code", "<a href='x'>link</a>", "```rust\n1"):

@@ -15,9 +15,11 @@
 mod allocation_meter;
 
 use emuella_j2k::{
-    GeneralEncodeBlockCoder as Coder, GeneralEncodeCodeBlockStyle as Style, GeneralEncodeComponent,
+    GeneralEncodeArray, GeneralEncodeBlockCoder as Coder, GeneralEncodeCodeBlockStyle as Style,
+    GeneralEncodeComponent, GeneralEncodeComponentCollection, GeneralEncodeComponentStage,
     GeneralEncodeControl, GeneralEncodeHtPasses as Passes, GeneralEncodeImage, GeneralEncodeLayers,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
+    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
     GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts,
     J2kError, encode_general_into, encode_general_with, general_encode_requirements,
 };
@@ -125,6 +127,31 @@ fn run() -> Result<u64, J2kError> {
     let rated = pointers.with_quality_layers(GeneralEncodeLayers::MillibitsPerSample(&most));
     let qualities: Vec<u32> = (1..=60).map(|layer| 800 * layer).collect();
     let good = none.with_quality_layers(GeneralEncodeLayers::PsnrMillidecibels(&qualities));
+    // A table of 2^16 samples, which only the larger image has, takes as much
+    // as a plane of those.
+    let point = GeneralEncodePointTable::new(16, &[0, 1000, 65535], 12);
+    let point = [GeneralEncodePart2Component::default()
+        .with_point_transform(GeneralEncodePointTransform::Table(point)); 3];
+    let transformed =
+        |count| none.with_part2(GeneralEncodePart2::default().with_components(&point[..count]));
+    let trellis = [GeneralEncodePart2Component::default().with_trellis(true); 3];
+    let trellis = |count| GeneralEncodePart2::default().with_components(&trellis[..count]);
+    // Three planes are held at once here, and there the arrays of 120 small
+    // ones take more than all else.
+    let array = [1, 1, 0, 1, 0, 1, 1, -1, -1];
+    let indices = [0, 1, 2];
+    let mixed_three = [GeneralEncodeComponentCollection::new(&indices, &indices)
+        .with_array(GeneralEncodeArray::Signed16(&array))];
+    let mixed_three = [GeneralEncodeComponentStage::new(&mixed_three)];
+    let staged = GeneralEncodePart2::default().with_component_stages(&mixed_three);
+    let many: Vec<u16> = (0..120).collect();
+    let large: Vec<f32> = (0..120 * 120)
+        .map(|place| if place % 121 == 0 { 900.0 } else { 1.0 })
+        .collect();
+    let mixed_many = [GeneralEncodeComponentCollection::new(&many, &many)
+        .with_array(GeneralEncodeArray::Float32(&large))];
+    let mixed_many = [GeneralEncodeComponentStage::new(&mixed_many)];
+    let widely_staged = GeneralEncodePart2::default().with_component_stages(&mixed_many);
     let mut spare = u64::MAX;
     println!("case,side,components,bits,required,counted,held,spare");
     let cases = [
@@ -283,6 +310,87 @@ fn run() -> Result<u64, J2kError> {
         ("both kinds", 384, 1, 16, reversible, mixed, none),
         ("quantised colour", 256, 3, 16, derived, colour, none),
         (
+            "point transform",
+            384,
+            1,
+            16,
+            reversible,
+            base,
+            transformed(1),
+        ),
+        (
+            "point transforms and tiles",
+            384,
+            3,
+            16,
+            derived,
+            colour.with_tile_size(256, 256),
+            transformed(3),
+        ),
+        (
+            "trellis",
+            384,
+            1,
+            16,
+            derived,
+            base,
+            none.with_part2(trellis(1)),
+        ),
+        (
+            "trellis of one block of both kinds",
+            64,
+            1,
+            16,
+            derived,
+            mixed.with_decomposition_levels(0),
+            sized.with_part2(trellis(1)),
+        ),
+        (
+            "trellis and target qualities",
+            256,
+            3,
+            16,
+            derived,
+            colour,
+            good.with_part2(trellis(3)),
+        ),
+        (
+            "component stages",
+            192,
+            3,
+            16,
+            derived,
+            base,
+            none.with_part2(staged),
+        ),
+        (
+            "component stages, target qualities and tiles",
+            128,
+            3,
+            16,
+            derived,
+            mixed.with_tile_size(48, 80),
+            good.with_part2(staged),
+        ),
+        (
+            "component stages after point transforms",
+            192,
+            3,
+            16,
+            derived,
+            base,
+            none.with_part2(staged.with_components(&point)),
+        ),
+        (
+            "component stages of many components",
+            4,
+            120,
+            16,
+            derived,
+            base,
+            none.with_part2(widely_staged),
+        ),
+        (
             "tiles",
             256,
             3,
@@ -304,6 +412,15 @@ fn run() -> Result<u64, J2kError> {
             derived,
             colour,
             sized,
+        ),
+        (
+            "trellis of regions and target sizes",
+            256,
+            3,
+            8,
+            derived,
+            refinement.with_component_transform(true),
+            sized.with_part2(trellis(3)),
         ),
         (
             "regions of least blocks of both kinds",

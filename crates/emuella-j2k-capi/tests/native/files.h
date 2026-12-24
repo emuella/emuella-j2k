@@ -78,7 +78,7 @@ static void test_files_positioned(const char *directory) {
   EmuellaJ2kSourceV0 source = file_source(&context);
   EmuellaJ2kBoxLimitsV0 limits;
   ENCODE_INIT(limits);
-  limits.max_boxes = 7;
+  limits.max_boxes = 10;
   EmuellaJ2kContainerDecoder *decoder = NULL;
   EmuellaJ2kError *error = NULL;
   assert(emuella_j2k_container_decoder_create_positioned(&source, &limits, NULL, &decoder,
@@ -87,7 +87,7 @@ static void test_files_positioned(const char *directory) {
   assert(decoder == NULL && error != NULL);
   emuella_j2k_error_destroy(error);
   error = NULL;
-  limits.max_boxes = 8;
+  limits.max_boxes = 11;
   context.read = 0;
   assert(emuella_j2k_container_decoder_create_positioned(&source, &limits, NULL, &decoder,
                                                          &error) == EMUELLA_J2K_STATUS_OK);

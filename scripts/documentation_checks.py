@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SURFACES = {"README.md": ["rust,no_run"], "docs/README.md": [],
             "docs/getting-started.md": ["rust"], "docs/rust-api.md": [],
             "docs/caller-owned-output.md": ["rust"], "docs/error-handling.md": ["rust"]}
+# Guides whose examples are not Rust: only their local references are checked.
+REFERENCE_GUIDES = ("docs/wasm.md",)
 PACKAGES = ("emuella-j2k", "emuella-j2k-core", "emuella-j2k-codestream",
             "emuella-j2k-container")
 SAME_REPO = "https://github.com/emuella/emuella-j2k/blob/main/"
@@ -140,6 +142,11 @@ def inspect_documents(root: Path) -> dict[str, list[tuple[str, str]]]:
         select_examples(name, examples)
         check_references(root, name, prose)
         result[name] = examples
+    for name in REFERENCE_GUIDES:
+        prose, examples = prose_and_examples((root / name).read_text(encoding="utf-8"), strict=False)
+        if examples:
+            raise DocumentationError(f"{name}: Rust examples here have no consumer")
+        check_references(root, name, prose)
     return result
 
 
@@ -217,7 +224,7 @@ def package_inventory(root: Path, env: dict[str, str]) -> None:
 
 def run(root: Path, *, inventory: bool) -> None:
     documents = inspect_documents(root)
-    print(f"Local references passed: {', '.join(SURFACES)}", flush=True)
+    print(f"Local references passed: {', '.join((*SURFACES, *REFERENCE_GUIDES))}", flush=True)
     env = os.environ.copy()
     env["CARGO_TERM_COLOR"] = "never"
     env["RUSTDOCFLAGS"] = "-D rustdoc::broken_intra_doc_links"

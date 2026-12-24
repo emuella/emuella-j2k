@@ -29,7 +29,7 @@ mod pass_lengths;
 mod pass_tests;
 
 pub use distortion::{
-    CodeBlockDistortionScratch, code_block_pass_squared_errors,
+    CodeBlockDistortionScratch, code_block_pass_squared_errors, code_block_pass_squared_errors_by,
     code_block_pass_squared_errors_with_region, coefficient_squared_error,
     coefficient_squared_error_with_region,
 };

@@ -1,5 +1,5 @@
-//! The WebAssembly package of `emuella-j2k`: inspection and decoding of raw
-//! J2K and HTJ2K codestreams and of JP2 and JPH files, for JavaScript.
+//! The WebAssembly package of `emuella-j2k`: inspection, decoding and encoding
+//! of raw J2K and HTJ2K codestreams and of JP2 and JPH files, for JavaScript.
 //!
 //! Every operation calls the public facade, so samples, descriptions and
 //! refusals are the facade's. This crate owns only their JavaScript form:
@@ -7,7 +7,9 @@
 //! `docs/wasm.md` in the repository states the interface.
 
 mod description;
+mod encode;
 mod errors;
+mod fields;
 mod guard;
 mod input;
 mod options;
@@ -50,7 +52,7 @@ impl Decoder {
         #[wasm_bindgen(unchecked_param_type = "ArrayBufferView | ArrayBufferLike")] data: &JsValue,
     ) -> Result<Decoder, JsValue> {
         guard::check()?;
-        let bytes = input::copy(data)?;
+        let bytes = input::copy("data", data)?;
         guard::run(|| {
             let metadata = inspect(&bytes, &InspectOptions::default()).map_err(errors::codec)?;
             Ok(Self { bytes, metadata })

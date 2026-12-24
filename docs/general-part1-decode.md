@@ -465,25 +465,25 @@ naming `plane.sample_format` when a selected component differs.
   thin components take more, since each component has sub-bands and precincts
   of its own, and such a tile may be refused.
 - The tiles decoded at once hold no more packet state together than the 2 GiB
-  of one tile, on any number of threads. Fewer tiles decode at once where
-  their number times the packet state of the largest would exceed it. Beside
-  the coefficient planes and the packet state, a decode holds its output, the
-  scratch described here and what grows with the codestream, such as its
-  parsed headers and the code-block contributions that its packets hold.
+  of one tile, on any number of threads. Each thread counts that of the tile it
+  takes, and leaves a tile that does not fit beside the others to them, so that
+  fewer tiles decode at once. Beside the coefficient planes and the packet
+  state, a decode holds its output, the scratch described here and what grows
+  with the codestream, such as its parsed headers and the code-block
+  contributions that its packets hold.
 - `inspect`, and a decode before it reads its request, walk the packets of an
   HTJ2K codestream to refuse one that contradicts its Ccap^15. That walk sets
   up at most 192 MiB of packet state, and 64 bytes more for each byte of the
-  codestream, over all tiles. It ends before the tile that would exceed this,
-  which takes headers that declare far more code-blocks than the codestream
-  has bytes. The decode of a tile checks that tile's own packets for the same
-  contradiction, and is the only check of a codestream that signals an
-  extension of ISO/IEC 15444-2, which is inspected and opened without the
-  walk. The walk that classifies a codestream as one of the HTJ2K
-  lossless profile has the same budget of its own. A codestream that exceeds
-  it is outside that profile, which decides only whether one tile above
-  64 Mi samples in a component decodes whole, whether
-  `decode_htj2k_with_workspace` declines the input, and the detail of a
-  refusal.
+  codestream, over all tiles, and over all codestreams of a JPH file together.
+  It ends before the tile that would exceed this, which takes headers that
+  declare far more code-blocks than the codestream has bytes. The decode of a
+  tile checks that tile's own packets for the same contradiction, and is the
+  only check of a codestream that signals an extension of ISO/IEC 15444-2,
+  which is inspected and opened without the walk. The walk that classifies a
+  codestream as one of the HTJ2K lossless profile has the same budget of its
+  own. A codestream that exceeds it is outside that profile, which decides only
+  whether one tile above 64 Mi samples in a component decodes whole, whether
+  `decode_htj2k_with_workspace` declines the input, and the detail of a refusal.
 - Admission is bounded to 4 Mi tile-components, counting those with no
   samples, which the sample bounds do not reach. Where a codestream uses the
   component transforms of ISO/IEC 15444-2, the components that its CBD marker

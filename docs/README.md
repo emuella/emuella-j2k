@@ -47,6 +47,9 @@ requests remain bounded while the project prepares its first release.
   which the arithmetic coding bypass starts.
 - [Part 2 visual masking](part2-visual-masking.md) does the same for the
   expansion of coefficients by their neighbourhood.
+- [Part 2 encoding](part2-encoding.md) gives the model by which the general encoder
+  writes extensions of ISO/IEC 15444-2, those that it writes now, and what it
+  refuses beside them.
 - [General encoding](general-encode.md) records the design, public API, limits
   and staging of the construct-based encoder.
 - [Writing JP2 and JPH files](file-writing.md) describes the boxes written round
@@ -76,14 +79,17 @@ requests remain bounded while the project prepares its first release.
   [rate control](encoder-rate-control-calibration.md) and
   [lossy HTJ2K](ht-lossy-public-api.md) contain encoder limits and evidence.
 - [C ABI safety contract](c-abi-safety-contract.md) covers the experimental
-  native interface, for decoding and encoding.
+  native interface, for decoding, encoding and reading JPX files.
 - [Python binding](python-binding.md) covers the experimental
   inspection, decode to numpy arrays from memory or as needed from a path or
-  file object, metadata reading and encode from arrays, and its typed
-  exceptions.
-- [WebAssembly package](wasm.md) covers the experimental package that inspects
-  and decodes in a browser, a worker or Node: its options, typed arrays, canvas
-  pixels, errors, memory and limits.
+  file object, metadata reading, the layers and pictures of JPX files, encode
+  from arrays, and its typed exceptions.
+- [JPX and Motion JPEG 2000 in the adapters](adapters.md) names each operation
+  of the facade on such files in C, Python, the command line and WebAssembly, says
+  which are built, and what each adapter leaves out and why.
+- [WebAssembly package](wasm.md) covers the experimental package that inspects,
+  decodes and encodes in a browser, a worker or Node: its options, typed arrays,
+  canvas pixels, errors, memory and limits, and an example page.
 
 ## Integrate or contribute
 
