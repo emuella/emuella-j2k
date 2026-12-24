@@ -7,6 +7,7 @@
 //! 15444-1:2024 B.10, as each comment works them out.
 
 mod metadata;
+mod rebuild;
 
 use crate::*;
 use alloc::vec::Vec;
@@ -523,7 +524,8 @@ fn headers(size: [u32; 2], tile: [u32; 2], scod: u8, layers: u8, levels: u8) -> 
     // LRCP, no component transform, code-blocks of 16 by 16 and the 5-3
     // transform.
     bytes.extend([0xff, 0x52, 0, 12, scod, 0, 0, layers, 0, levels, 2, 2, 0, 1]);
-    bytes.extend([0xff, 0x5c, 0, 4 + 3 * levels, 0x40]);
+    // Three guard bits and no quantization.
+    bytes.extend([0xff, 0x5c, 0, 4 + 3 * levels, 0x60]);
     bytes.push(8 << 3);
     for _ in 0..levels {
         bytes.extend([9 << 3, 9 << 3, 10 << 3]);

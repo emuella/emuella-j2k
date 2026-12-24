@@ -16,6 +16,7 @@
 //! | Render a region, tile, reduction or the first quality layers | [`decode_rendered_partial`], [`decode_rendered_partial_info`], [`decode_rendered_partial_into`] | [`PartialDecodeOptions`], [`IccRenderingIntent`] |
 //! | Decode a JP2 or JPH file from a positioned source, without reading it whole | [`SourceFileDecoder`] | [`SourceFileLimits`], [`CodestreamSource`] |
 //! | Find the JPIP data-bins of a raw, JP2 or JPH codestream, and those that a view window needs | [`DataBinIndex`], [`DataBinTiles::plan`], [`DataBinTiles::bins`] | [`DataBinWindow`], [`WindowPlan`], [`TileBins`], [`DataBinBoxes`] |
+//! | Make a codestream or a file of the JPIP data-bins that a client holds, all of them or some | [`rebuild_codestream`], [`rebuild_file`] | [`HeldDataBin`], [`DataBinForm`], [`DataBinRebuildLimits`], [`DataBinRebuild`], [`RebuiltImage`] |
 //! | Stop a decode that is running | [`decode_with_stop`], [`decode_partial_with_stop`], [`decode_rendered_partial_with_stop`], [`SourceDecoder::decode_with_stop`] | [`J2kError::Cancelled`] |
 //! | Render or convert through an ICC profile that Part 1 does not admit | [`DecodeOptions::any_icc_profile`], [`apply_icc_profile`], [`apply_icc_profile_with_black_point_compensation`] | [`IccRenderingIntent`], [`DecodeOptions::icc_black_point_compensation`], [`Image`] |
 //! | Encode Part 1 lossless or target-rate output | [`encode`], [`encode_into`] | [`ImageView`], [`EncodeOptions`], [`EncodeQuality`] |
@@ -190,8 +191,9 @@ pub use emuella_j2k_core::{
 
 // JPIP data-bins.
 pub use emuella_j2k_core::{
-    DataBin, DataBinAmount, DataBinBoxAmount, DataBinBoxes, DataBinIndex, DataBinStep,
-    DataBinTiles, DataBinWindow, PrecinctPlace, TileBins, WindowPlan,
+    DataBin, DataBinAmount, DataBinBoxAmount, DataBinBoxes, DataBinForm, DataBinIndex,
+    DataBinRebuild, DataBinRebuildLimits, DataBinStep, DataBinTiles, DataBinWindow, HeldDataBin,
+    PrecinctPlace, RebuiltImage, TileBins, WindowPlan, rebuild_codestream, rebuild_file,
 };
 
 // Prepared Part 1 requests and positioned sources.

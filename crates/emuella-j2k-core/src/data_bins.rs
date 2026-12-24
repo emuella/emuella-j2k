@@ -2,17 +2,23 @@
 //! JP2 or JPH file, read through positioned reads.
 //!
 //! It finds data-bins and what a view window or a request for boxes needs of
-//! them. It knows nothing of requests, sessions or messages, which are
+//! them, and makes a codestream or a file of the data-bins that a client
+//! holds. It knows nothing of requests, sessions or messages, which are
 //! `emuella-jpip`'s. `docs/jpip.md` gives the readings chosen.
 
 mod metadata;
+mod rebuild;
 #[cfg(test)]
 mod tests;
 
 pub use codestream::{
-    DataBin, DataBinAmount, DataBinStep, DataBinWindow, PrecinctPlace, TileBins, WindowPlan,
+    DataBin, DataBinAmount, DataBinForm, DataBinStep, DataBinWindow, HeldDataBin, PrecinctPlace,
+    TileBins, WindowPlan,
 };
 pub use metadata::{DataBinBoxAmount, DataBinBoxes};
+pub use rebuild::{
+    DataBinRebuild, DataBinRebuildLimits, RebuiltImage, rebuild_codestream, rebuild_file,
+};
 
 use crate::*;
 use alloc::vec::Vec;

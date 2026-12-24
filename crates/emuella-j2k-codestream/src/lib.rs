@@ -100,8 +100,9 @@ pub use ht_roi::encode_htj2k_roi_window_test_fixture;
 #[doc(hidden)]
 pub use ht_tile_window::encode_htj2k_tile_window_test_fixture;
 pub use packet_index::{
-    DataBin, DataBinAmount, DataBinStep, DataBinWindow, GeneralPart1Tiles, PrecinctPlace, TileBins,
-    WindowPlan,
+    CodestreamRebuild, DataBin, DataBinAmount, DataBinForm, DataBinStep, DataBinWindow,
+    GeneralPart1Tiles, HeldDataBin, PrecinctPlace, RebuildError, RebuildLimits, RebuiltCodestream,
+    TileBins, WindowPlan, rebuild_codestream,
 };
 pub mod source;
 
@@ -18463,7 +18464,7 @@ fn parse_default_precinct_packets_in_scope(
 
 /// One packet that a walk has passed, for a caller that wants its place and
 /// not what it holds.
-struct WalkedPacket {
+struct WalkedPacket<'a> {
     key: PacketKey,
     /// The rank of its tile-part among those of the tile.
     tile_part: usize,
@@ -18471,6 +18472,21 @@ struct WalkedPacket {
     /// is packed in a marker segment.
     start: usize,
     end: usize,
+    /// Its header, with its EPH marker, when that is packed.
+    packed_header: Option<&'a [u8]>,
+}
+
+/// `visit`, for the packets that `payload` has bytes for, or may have.
+fn visit_held_packets<'a>(
+    payload: &'a dyn PacketByteSource,
+    mut visit: impl FnMut(ScheduledPacket) -> Result<()> + 'a,
+) -> impl FnMut(ScheduledPacket) -> Result<()> + 'a {
+    move |scheduled| {
+        if !payload.enter_packet(scheduled.key)? {
+            return Ok(());
+        }
+        payload.leave_packet(scheduled.key, visit(scheduled))
+    }
 }
 
 /// [`parse_default_precinct_packets_in_scope`], or, given `observer`, the same
@@ -18486,7 +18502,7 @@ fn walk_tile_packets(
     selected_components: Option<&[u16]>,
     packet_organisation: PacketOrganisationConfig,
     ht_coding_set_retention: HtCodingSetRetention,
-    mut observer: Option<&mut dyn FnMut(WalkedPacket) -> Result<()>>,
+    mut observer: Option<&mut dyn FnMut(WalkedPacket<'_>) -> Result<()>>,
 ) -> Result<ParsedPacketContributions> {
     let input = scope.input;
     let codestream = scope.codestream;
@@ -18667,7 +18683,10 @@ fn walk_tile_packets(
         ht_high_component::validate_schedule(codestream, &progression_volumes)?;
     }
 
-    let packet_header_source = scope.packet_header_source(tile_rect.tile_index)?;
+    let packet_header_source = match payload.packed_headers() {
+        Some(source) => PacketHeaderSource::Packed(source),
+        None => scope.packet_header_source(tile_rect.tile_index)?,
+    };
     let packed_headers = match &packet_header_source {
         PacketHeaderSource::Inline => None,
         PacketHeaderSource::Packed(source) => Some(source),
@@ -18857,9 +18876,13 @@ fn walk_tile_packets(
         } else {
             EmptyVolumeDomain::Refuse
         },
-        |scheduled| {
+        visit_held_packets(payload, |scheduled| {
             let packet_cursor = scheduled.key;
             let packet_start = body_offset;
+            if packed_headers.is_none() {
+                // A packet passed over as cut short may have left it further.
+                header_offset = body_offset;
+            }
             let declared_packet_len = packet_lengths.as_ref().and_then(|lengths| {
                 (lengths.logical_offsets.get(packet_length_cursor) == Some(&packet_start))
                     .then(|| lengths.lengths[packet_length_cursor])
@@ -19533,6 +19556,8 @@ fn walk_tile_packets(
                     tile_part: packet_tile_part,
                     start: packet_start,
                     end: segment_offset,
+                    packed_header: packed_headers
+                        .and_then(|packed| packed.bytes.get(packet_header_start..header_offset)),
                 })?;
             }
             body_offset = segment_offset;
@@ -19540,7 +19565,7 @@ fn walk_tile_packets(
                 header_offset = body_offset;
             }
             Ok(())
-        },
+        }),
     )?;
     if scheduled_packet_count != expected_packet_count {
         return Err(CodestreamError::SizeOverflow);
@@ -19575,7 +19600,7 @@ fn walk_tile_packets(
             "default-precinct LRCP packets did not consume the tile-part payload",
         ));
     }
-    if header_offset != header_payload.len() {
+    if packed_headers.is_some() && header_offset != header_payload.len() {
         return Err(invalid(
             None,
             Some(match packet_header_source.kind() {
@@ -22100,12 +22125,19 @@ fn discover_mixed_code_block(
                 announced_coding_passes,
                 false,
             )
-            .is_ok_and(|(_, _, _, cleanup)| cleanup.is_some_and(|(_, len)| len != 0))
+            .map(|(_, _, _, cleanup)| cleanup.is_some_and(|(_, len)| len != 0))
         } else {
-            read_ht_codeword_lengths(&mut probe, l_block, announced_coding_passes).is_ok()
+            read_ht_codeword_lengths(&mut probe, l_block, announced_coding_passes).map(|_| true)
         };
-        if ht {
-            return Ok(Some(true));
+        match ht {
+            Ok(true) => return Ok(Some(true)),
+            // The bytes that would tell are still to come.
+            Err(error @ CodestreamError::TruncatedInput { .. })
+                if reader.data.has_more_to_come() =>
+            {
+                return Err(error);
+            }
+            _ => {}
         }
     }
     let (codeword_len, _, _) = read_classic_codeword_lengths(
@@ -27598,6 +27630,29 @@ trait PacketByteSource {
         (offset <= self.len()).then_some(0)
     }
 
+    /// The packet headers of the tile, when they are packed and not to be
+    /// found in the headers of the codestream.
+    fn packed_headers(&self) -> Option<PackedPacketHeaderSource> {
+        None
+    }
+
+    /// Told of each packet before it is read. False passes over one that is
+    /// known to be absent.
+    fn enter_packet(&self, _packet: PacketKey) -> Result<bool> {
+        Ok(true)
+    }
+
+    /// Told of what came of each packet that was entered. A source that holds
+    /// less than the codestream passes over a packet that is cut short.
+    fn leave_packet(&self, _packet: PacketKey, result: Result<()>) -> Result<()> {
+        result
+    }
+
+    /// Whether bytes of the packet being read may be missing from its end.
+    fn has_more_to_come(&self) -> bool {
+        false
+    }
+
     fn require_range(&self, offset: usize, len: usize) -> Result<()> {
         let end = offset
             .checked_add(len)
@@ -27649,6 +27704,13 @@ impl PacketReaderData<'_> {
         match self {
             Self::Contiguous(bytes) => bytes.get(offset).copied(),
             Self::Source(source) => source.byte_with_span_hint(offset, span_hint),
+        }
+    }
+
+    fn has_more_to_come(self) -> bool {
+        match self {
+            Self::Contiguous(_) => false,
+            Self::Source(source) => source.has_more_to_come(),
         }
     }
 }
