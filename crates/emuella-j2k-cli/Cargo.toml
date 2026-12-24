@@ -22,6 +22,8 @@ simd = ["emuella-j2k-core/simd"]
 
 [dependencies]
 emuella-j2k-core = { workspace = true, features = ["std"] }
+emuella-jpip = { workspace = true, features = ["std"] }
+emuella-jpip-http = { workspace = true }
 png = { workspace = true }
 
 [lints]

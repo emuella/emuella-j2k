@@ -200,7 +200,12 @@ fn boxes_of_file_places_are_left_out() {
         b"asoc",
         &[boxed(b"nlst", &[0; 4]), boxed(b"cref", &[0; 22])].concat(),
     );
-    for one in [boxed(b"cidx", &[0; 9]), boxed(b"iptr", &[0; 16]), inside] {
+    for one in [
+        boxed(b"cidx", &[0; 9]),
+        boxed(b"iptr", &[0; 16]),
+        boxed(b"moov", &[0; 12]),
+        inside,
+    ] {
         let mut boxes = boxes.clone();
         boxes.insert(3, one);
         let image = rebuilt(rebuild(&client(&boxes)));

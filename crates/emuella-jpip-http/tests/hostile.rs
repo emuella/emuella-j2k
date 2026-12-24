@@ -223,6 +223,10 @@ fn a_client_that_does_not_read_is_let_go() {
         .next()
         .unwrap();
     ask_for_too_much(&mut idle, &format!("cid={cid}&wait=yes"));
+    // An answer is on its way, and stays unread.
+    let mut first = [0; 13];
+    let count = idle.stream.peek(&mut first).unwrap();
+    assert_eq!(first[..count], b"HTTP/1.1 200 "[..]);
     let start = Instant::now();
     loop {
         // One that is turned away may see its request come back as an error.

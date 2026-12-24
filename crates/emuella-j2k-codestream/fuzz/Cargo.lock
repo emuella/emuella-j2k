@@ -27,6 +27,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
+name = "emuella-j2k"
+version = "0.1.0"
+dependencies = [
+ "emuella-j2k-core",
+]
+
+[[package]]
 name = "emuella-j2k-accel"
 version = "0.1.0"
 
@@ -44,11 +51,14 @@ dependencies = [
 name = "emuella-j2k-codestream-fuzz"
 version = "0.0.0"
 dependencies = [
+ "emuella-j2k",
  "emuella-j2k-codestream",
  "emuella-j2k-container",
  "emuella-j2k-core",
  "emuella-j2k-ht",
  "emuella-j2k-icc",
+ "emuella-jpip",
+ "emuella-jpip-http",
  "libfuzzer-sys",
 ]
 
@@ -85,6 +95,18 @@ name = "emuella-j2k-transform"
 version = "0.1.0"
 dependencies = [
  "emuella-j2k-accel",
+]
+
+[[package]]
+name = "emuella-jpip"
+version = "0.1.0"
+
+[[package]]
+name = "emuella-jpip-http"
+version = "0.1.0"
+dependencies = [
+ "emuella-j2k",
+ "emuella-jpip",
 ]
 
 [[package]]
