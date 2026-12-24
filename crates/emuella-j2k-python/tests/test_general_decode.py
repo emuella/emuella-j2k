@@ -3,8 +3,7 @@
 `EMUELLA_PYTHON_FIXTURES` names a directory written by the
 `python_binding_fixtures` example of `emuella-j2k-test-support`: synthetic
 inputs, a `manifest.json` of the facade's inspection, descriptions and
-refusals, and `.planes` files of the facade's packed planes. The array
-comparisons need numpy and are skipped, with a reason, without it.
+refusals, and `.planes` files of the facade's packed planes.
 """
 
 import json
@@ -13,12 +12,9 @@ import pathlib
 import threading
 import unittest
 
-import emuella_j2k
+import numpy
 
-try:
-    import numpy
-except ImportError:
-    numpy = None
+import emuella_j2k
 
 FIXTURES = os.environ.get("EMUELLA_PYTHON_FIXTURES")
 EXCEPTIONS = (
@@ -183,7 +179,6 @@ class FacadeParity(unittest.TestCase):
                     kwargs = request_kwargs(case["request"])
                     self.assert_refusal(expected["error"], lambda: decoder.decode(**kwargs))
 
-    @unittest.skipIf(numpy is None, "numpy is not installed")
     def test_decode_arrays(self):
         compared = 0
         for fixture in self.manifest["fixtures"]:
@@ -213,7 +208,6 @@ class FacadeParity(unittest.TestCase):
                     compared += 1
         self.assertGreater(compared, 0)
 
-    @unittest.skipIf(numpy is None, "numpy is not installed")
     def test_concurrent_decodes_share_one_decoder(self):
         fixture = self.manifest["fixtures"][0]
         case = next(case for case in fixture["cases"] if "error" not in case["decode"])

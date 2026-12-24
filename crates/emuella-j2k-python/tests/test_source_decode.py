@@ -2,7 +2,6 @@
 
 The manifest that `test_general_decode.py` describes has, as `source`, the
 answers of the facade's `SourceDecoder` to each request of a raw codestream.
-Arrays need numpy; the reads, failures and refusals do not.
 """
 
 import gc
@@ -15,14 +14,13 @@ import threading
 import unittest
 import weakref
 
+import numpy
+
 import emuella_j2k
 import test_general_decode as general
 
-numpy = general.numpy
-
 SIDE = 128
 TILE = 32
-# The samples of one tile, which has no numpy array without numpy.
 IMAGE = memoryview(
     bytes((x * 7 + y * 3 + (x * y) % 11) % 256 for y in range(SIDE) for x in range(SIDE))
 ).cast("B", shape=[SIDE, SIDE])
@@ -127,7 +125,6 @@ class FacadeParity(unittest.TestCase):
         self.compare("decode", check)
         self.assertTrue(refused)
 
-    @unittest.skipIf(numpy is None, "numpy is not installed")
     def test_decode_arrays(self):
         compared = []
 
@@ -149,7 +146,6 @@ class FacadeParity(unittest.TestCase):
         self.assertTrue(compared)
 
 
-@unittest.skipIf(numpy is None, "numpy is not installed")
 class Reads(unittest.TestCase):
     """Requests read what they need, from any thread."""
 
@@ -246,8 +242,7 @@ class Failures(unittest.TestCase):
                     decoder.decode(max_threads=threads)
                 self.assertIs(raised.exception.__cause__, cause)
         armed.clear()
-        if numpy is not None:
-            self.assertEqual(decoder.decode().planes[0].tolist(), IMAGE.tolist())
+        self.assertEqual(decoder.decode().planes[0].tolist(), IMAGE.tolist())
 
     def test_a_cause_belongs_to_its_request(self):
         # Every thread of a request may fail before the request ends.

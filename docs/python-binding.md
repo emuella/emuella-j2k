@@ -94,9 +94,8 @@ the component's signedness: `uint8`, `int8`, `uint16`, `int16`, `uint32` or
 values sign-extended. Each descriptor's `dtype` key names that type.
 
 Colour models are `"grayscale"`, `"rgb"`, `"rgba"`, `"rgba_premultiplied"`,
-`"ycbcr"`, `"cmyk"` and `"unknown"`. `decode` needs numpy at run time; inspection,
-descriptions and refusals do not. The package metadata does not yet declare
-numpy as a dependency.
+`"ycbcr"`, `"cmyk"` and `"unknown"`. Only the arrays of `decode` use
+[numpy](#numpy); inspection, descriptions and refusals do not import it.
 
 ### Sources read as needed
 
@@ -190,7 +189,8 @@ within the JP2 Header box. `box` is a tuple as the `metadata` of
 `encode_general_with` and `encode_general_file`, so the
 [general encoding guide](general-encode.md) says what each parameter means,
 which combinations are refused, how layers meet their targets and how much
-storage an encode needs. Encoding does not need numpy.
+storage an encode needs. Encoding reads the buffer protocol and does not import
+numpy.
 
 ```python
 import emuella_j2k
@@ -402,6 +402,24 @@ image nor writes to a path or file object in parts. It writes raw codestreams,
 JP2 and JPH files, but no JPX or Motion JPEG 2000. Of the facade's older
 encoders of fixed profiles, `Htj2kCodec` alone calls any.
 
+## numpy
+
+The package metadata requires [numpy](https://numpy.org) 2.1.0 or later, so an
+installer brings numpy with the package. That version is the first for Python
+3.13, the oldest Python that the package supports.
+
+numpy is not bundled: no file of it is in the wheel or the source distribution,
+and whoever installs it receives its licence files with it. numpy itself is under
+BSD-3-Clause, and the metadata of its recent releases gives the expression
+`BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0`. Its binary wheels also
+contain libraries under further licences: OpenBLAS and LAPACK under forms of the
+BSD licence, and the GCC runtime under the GPL with the GCC runtime exception.
+The wheel of 2.1.0 for x86-64 Linux has libquadmath too, under LGPL-2.1-or-later.
+The licence files in each wheel give the details for that wheel.
+
+The `numpy` crate that the package's `THIRD_PARTY_DEPENDENCIES.md` lists is
+another work, the Rust bindings to numpy, which the extension does contain.
+
 ## Tests
 
 `sh scripts/check-python-binding.sh`, part of the canonical gate, builds the
@@ -428,9 +446,10 @@ For encoding, the example writes the samples of images made from arithmetic,
 the arguments of each call and the facade's answer to the same request. The
 tests require equal bytes for every type, byte order, arrangement, region and
 parameter, and equal messages for refusals. They make those arrays with
-`memoryview` and `ctypes`, so they need no numpy. With numpy they also give the
-same arrays with other strides and require the decoder to return what was
-encoded.
+`memoryview` and `ctypes`, and one encodes where numpy cannot be imported. Others
+give the same arrays with other strides, made with numpy, and require the
+decoder to return what was encoded.
 
-Without numpy the comparisons that need it are skipped and the script says so;
-set `PYTHON` to choose the interpreter.
+The script fails if the interpreter has no numpy, and skips no comparison. Set
+`PYTHON` to choose the interpreter; the
+[testing guide](testing.md#canonical-local-gate) says what hosted CI uses.

@@ -3,26 +3,24 @@
 `EMUELLA_PYTHON_FIXTURES` names a directory written by the
 `python_binding_fixtures` example of `emuella-j2k-test-support`, whose
 `encode.json` has the arguments of each call and the facade's answer. Those
-comparisons make their arrays with `memoryview` and `ctypes` and run without
-numpy. Round trips and other array layouts need numpy and are skipped, with a
-reason, without it.
+comparisons make their arrays with `memoryview` and `ctypes`, because encoding
+needs no numpy. Round trips and other array layouts use numpy.
 """
 
 import ctypes
 import json
 import os
 import pathlib
+import subprocess
+import sys
 import threading
 import time
 import unittest
 import uuid
 
-import emuella_j2k
+import numpy
 
-try:
-    import numpy
-except ImportError:
-    numpy = None
+import emuella_j2k
 
 FIXTURES = os.environ.get("EMUELLA_PYTHON_FIXTURES")
 
@@ -200,7 +198,6 @@ class FacadeParity(unittest.TestCase):
         for answer in answers.values():
             self.assertEqual(answer["error"]["exception"], "InvalidArgumentError")
 
-    @unittest.skipIf(numpy is None, "numpy is not installed")
     def test_numpy_arrays_of_any_strides(self):
         def contiguous(samples, item_format, shape):
             return numpy.frombuffer(samples, item_format).reshape(shape)
@@ -225,6 +222,23 @@ class FacadeParity(unittest.TestCase):
                 if "image" in case:
                     with self.subTest(case=case["name"], array=make.__name__):
                         self.assert_answer(case["result"], Case(self.root, case, make).run)
+
+    def test_encoding_imports_no_numpy(self):
+        script = """
+import sys
+sys.modules["numpy"] = None  # an import of numpy now fails
+import emuella_j2k
+image = memoryview(bytes(range(64))).cast("B", shape=[8, 8])
+encoder = emuella_j2k.Encoder()
+codestream = encoder.encode(image)
+file = encoder.encode_file(image, emuella_j2k.FileOptions("grayscale"))
+assert emuella_j2k.Decoder(file).info["format"] == "jp2"
+sys.stdout.buffer.write(codestream)
+"""
+        run = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr.decode())
+        image = memoryview(bytes(range(64))).cast("B", shape=[8, 8])
+        self.assertEqual(run.stdout, emuella_j2k.Encoder().encode(image))
 
     def test_threads_share_an_encoder(self):
         case = next(case for case in self.cases if case["name"] == "classic-bytes")
@@ -340,8 +354,6 @@ class Arguments(unittest.TestCase):
             self.refuse("`size`", lambda: call([half]))
 
     def test_an_unbounded_array_is_refused_before_it_is_copied(self):
-        if numpy is None:
-            self.skipTest("numpy is not installed")
         # One byte that claims to be 2^32 or 2^60 samples.
         encoder = emuella_j2k.Encoder(max_working_bytes=1 << 28)
         for side, limit in ((1 << 16, "max_working_bytes"), (1 << 30, "code-blocks")):
@@ -486,7 +498,6 @@ class InterpreterLock(unittest.TestCase):
         self.assertTrue(emuella_j2k.Encoder().encode(grey(), cancel=unset))
 
 
-@unittest.skipIf(numpy is None, "numpy is not installed")
 class RoundTrips(unittest.TestCase):
     """Arrays come back from the codec as they went in."""
 

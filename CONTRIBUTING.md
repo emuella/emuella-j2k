@@ -78,6 +78,15 @@ hosted CI pins 0.9.146 with checksum verification and no source-build fallback.
 The [WebAssembly package](docs/wasm.md) also needs Node 22 or later, the
 toolchain's `wasm32-unknown-unknown` target and the `wasm-bindgen` command of
 the exact version in `Cargo.lock`; hosted CI installs that in the same way.
+The tests of the Python binding also need numpy 2.1.0 or later in `python3`, or
+in the interpreter that `PYTHON` names, such as one of a virtual environment:
+
+```sh
+python3 -m venv /path/to/binding-python
+/path/to/binding-python/bin/python -m pip install 'numpy>=2.1.0'
+PYTHON=/path/to/binding-python/bin/python sh scripts/check.sh
+```
+
 By default, the wrapper allocates a disposable child in the system
 temporary directory. To choose an existing parent outside the checkout:
 
