@@ -4043,7 +4043,7 @@ impl Tile<'_> {
             output.append(header)?;
         }
         for contribution in self.contributions(&bands, packet.layer) {
-            let Contribution { offset, length, .. } = contribution?;
+            let Contribution { offset, length } = contribution?;
             output.append(&self.coded.data[offset..][..length])?;
         }
         Ok(())
@@ -4054,7 +4054,7 @@ impl Tile<'_> {
         &self,
         bands: &[PrecinctBand<'_>],
         layer: u16,
-    ) -> impl Iterator<Item = Result<Contribution<'_>>> {
+    ) -> impl Iterator<Item = Result<Contribution>> {
         let segments = &self.coded.segments;
         bands
             .iter()

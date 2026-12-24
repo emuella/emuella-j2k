@@ -238,6 +238,9 @@ impl Layers<'_> {
         let Some(first) = block.own(segments)?.get(..1) else {
             return Ok(high);
         };
+        if let Self::Rated { .. } | Self::Quality { .. } = self {
+            return Ok(first[0].layer.min(high));
+        }
         while low < high {
             let middle = low.midpoint(high);
             if self.held(block, first, middle) == 0 {
@@ -249,39 +252,60 @@ impl Layers<'_> {
         Ok(low)
     }
 
-    /// What `layer` adds of `block`, whose segments are among `segments`.
-    pub(super) fn contribution<'s>(
+    /// The segments of `block`, among `segments`, that the layers before
+    /// `layer` hold, and those that it adds.
+    fn divide<'s>(
         &self,
         block: &CodedBlock,
         segments: &'s [Segment],
         layer: u16,
-    ) -> Result<Contribution<'s>> {
+    ) -> Result<(&'s [Segment], &'s [Segment])> {
         let own = block.own(segments)?;
         let held = |layer| self.held(block, own, layer);
         let start = layer.checked_sub(1).map_or(0, held);
-        let segments = own
+        let added = own
             .get(start..held(layer))
             .ok_or(GeneralEncodeError::Internal {
                 message: "a quality layer holds less than the one before",
             })?;
+        Ok((&own[..start], added))
+    }
+
+    /// The coding passes that `layer` adds of `block`, whose segments are among
+    /// `segments`.
+    pub(super) fn added<'s>(
+        &self,
+        block: &CodedBlock,
+        segments: &'s [Segment],
+        layer: u16,
+    ) -> Result<&'s [Segment]> {
+        Ok(self.divide(block, segments, layer)?.1)
+    }
+
+    /// Where the bytes of those are, and how many.
+    pub(super) fn contribution(
+        &self,
+        block: &CodedBlock,
+        segments: &[Segment],
+        layer: u16,
+    ) -> Result<Contribution> {
+        let (before, added) = self.divide(block, segments, layer)?;
         Ok(Contribution {
-            segments,
-            offset: block.offset + bytes(&own[..start]),
-            length: bytes(segments),
+            offset: block.offset + bytes(before),
+            length: bytes(added),
         })
     }
 }
 
-fn bytes(segments: &[Segment]) -> usize {
+/// How many bytes `segments` have in all.
+pub(super) fn bytes(segments: &[Segment]) -> usize {
     segments.iter().map(|segment| segment.length as usize).sum()
 }
 
-/// What one packet holds of one code-block.
+/// The bytes that one packet holds of one code-block.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Contribution<'a> {
-    /// The coding passes, none if the packet leaves the block out.
-    pub(super) segments: &'a [Segment],
-    /// Where their bytes are in the coded data.
+pub(super) struct Contribution {
+    /// Where they are in the coded data.
     pub(super) offset: usize,
     pub(super) length: usize,
 }

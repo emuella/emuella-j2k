@@ -14,7 +14,7 @@ use core::ops::Range;
 
 use super::cinema::{COMPONENTS, ComponentLimit};
 use super::distortion::{Energies, component_weight};
-use super::layers::Detail;
+use super::layers::{Detail, bytes};
 use super::packet::FIRST_INDICATOR;
 use super::sets::{self, SetPass};
 use super::trellis;
@@ -783,6 +783,27 @@ pub(super) fn code_tiles<'e>(encoder: Encoder<'e>, demand: &Demand) -> Result<Ve
     Ok(tiles)
 }
 
+/// The limits, of those that a search for a [`Choice`] may be given, for which
+/// it sees the same choices fit and not, and so comes to the same.
+#[derive(Debug, Clone, Copy)]
+struct Ways {
+    from: u64,
+    /// The first after them.
+    to: u64,
+}
+
+impl Ways {
+    const ALL: Self = Self {
+        from: 0,
+        to: u64::MAX,
+    };
+    const NONE: Self = Self { from: 0, to: 0 };
+
+    fn has(self, limit: u64) -> bool {
+        (self.from..self.to).contains(&limit)
+    }
+}
+
 /// Passes worth more than a slope, and in the first `blocks` code-blocks of
 /// the image also those worth just that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -804,6 +825,32 @@ impl Choice {
     pub(super) fn has(&self, slope: u16, block: u64) -> bool {
         slope > self.slope || slope == self.slope && block < self.blocks
     }
+}
+
+/// What a [`Choice`] gives a layer.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Given {
+    passes: u64,
+    /// In the packets' bodies.
+    bytes: u64,
+}
+
+impl Given {
+    /// Count the segments of a code-block that `layer` adds.
+    fn add(&mut self, segments: &[Segment], layer: u16) {
+        for segment in segments.iter().filter(|segment| segment.layer == layer) {
+            self.passes += 1;
+            self.bytes += u64::from(segment.length);
+        }
+    }
+}
+
+/// The choice that a search came to.
+pub(super) struct Found {
+    pub(super) choice: Choice,
+    /// Of a layer with it.
+    size: u64,
+    ways: Ways,
 }
 
 /// Assign the coding passes of all tiles to the layers that `sizes` allow.
@@ -844,9 +891,17 @@ pub(super) fn choose_layers<'e>(
     let mut left = 0_u64;
     let (mut failures, mut overflows) = (0_u32, 0_u32);
     let doubled = |excess: u64, times: u32| excess.saturating_mul(1 << times.min(63));
+    // The last try. The search still has its layers.
+    let mut last: Option<Try> = None;
     loop {
         let mut step = 0;
-        let fit = search.try_layers(most, left)?;
+        let known = last.filter(|last| last.ways.has(most) && last.left == left);
+        let tried = match known {
+            Some(tried) => tried,
+            None => search.try_layers(most, left)?,
+        };
+        last = Some(tried);
+        let fit = tried.fit;
         let no_less = match fit {
             Fit::All { .. } => false,
             Fit::EarlyExceeds(_) => left == u64::MAX,
@@ -898,7 +953,18 @@ pub(super) fn choose_layers<'e>(
 /// The part of the bytes that is not worth another try to fill it.
 const CLOSE: u64 = 128;
 
+/// A try to fill all layers.
+#[derive(Clone, Copy)]
+struct Try {
+    /// The numbers of bytes that end the code-blocks just as they were ended.
+    ways: Ways,
+    /// What every layer but the last was to leave free.
+    left: u64,
+    fit: Fit,
+}
+
 /// What came of a try to fill all layers.
+#[derive(Clone, Copy)]
 enum Fit {
     /// Every layer, with so many bytes left of the last target.
     All { spare: u64 },
@@ -1039,13 +1105,26 @@ impl<'s, 'e> Search<'s, 'e> {
     /// End the code-blocks for one layer of `most` bytes and fill the layers
     /// with their passes, every layer but the last to `left` bytes less than
     /// it may have.
-    fn try_layers(&mut self, most: u64, left: u64) -> Result<Fit> {
+    fn try_layers(&mut self, most: u64, left: u64) -> Result<Try> {
         self.restart();
-        let last = self.encoder.layers.count() - 1;
-        let (end, ended) = match self.has_classic {
+        let ended = match self.has_classic {
             true => self.end_blocks(most)?,
-            false => (Choice::NONE, 0),
+            false => Found {
+                choice: Choice::NONE,
+                size: 0,
+                ways: Ways::ALL,
+            },
         };
+        let fit = self.fill_layers(&ended, left)?;
+        let ways = ended.ways;
+        Ok(Try { ways, left, fit })
+    }
+
+    /// Fill the layers of [`try_layers`](Self::try_layers) once the code-blocks
+    /// are `ended`.
+    fn fill_layers(&mut self, ended: &Found, left: u64) -> Result<Fit> {
+        let last = self.encoder.layers.count() - 1;
+        let (end, ended) = (ended.choice, ended.size);
         // Where the classic ones end before the regions of interest do, HT ones
         // have nothing beyond them in any layer either.
         let least = match end.slope {
@@ -1105,14 +1184,15 @@ impl<'s, 'e> Search<'s, 'e> {
 
     /// Give `layer` those passes of `choice` that no earlier one has, or all of
     /// classic code-blocks up to their ends if it is the `rest`.
-    fn choose(&mut self, layer: u16, choice: Choice, rest: bool) -> Result<()> {
+    fn choose(&mut self, layer: u16, choice: Choice, rest: bool) -> Result<Given> {
         let classic = if rest { Choice::ALL } else { choice };
         assign(self.encoder.execution, self.tiles, layer, choice, classic)
     }
 
     /// Give the first layer the passes of `choice` in the code-blocks `among`
     /// those of the only tile, and none besides.
-    pub(super) fn choose_among(&mut self, among: &Range<usize>, choice: Choice) -> Result<()> {
+    pub(super) fn choose_among(&mut self, among: &Range<usize>, choice: Choice) -> Result<Given> {
+        let mut given = Given::default();
         let tile = &mut self.tiles[0];
         for (number, block) in tile.blocks.iter().enumerate() {
             self.encoder.execution.check()?;
@@ -1120,21 +1200,31 @@ impl<'s, 'e> Search<'s, 'e> {
             for (segment, pass) in tile.segments[own.clone()].iter_mut().zip(&tile.cuts[own]) {
                 let has = among.contains(&number) && choice.has(pass.slope, number as u64);
                 segment.layer = if has { 0 } else { NO_LAYER };
+                given.passes += u64::from(has);
             }
         }
-        Ok(())
+        given.bytes = self.set_whole_lengths()?;
+        Ok(given)
     }
 
     /// End every code-block where one layer of at most `most` bytes ends it,
     /// if the packets of the layers after it were empty, and find the lengths
     /// that its passes then have. Returns the bytes of that one layer and the
     /// empty packets, after the choice for it.
-    fn end_blocks(&mut self, most: u64) -> Result<(Choice, u64)> {
-        let later = u64::from(self.encoder.layers.count() - 1);
+    fn end_blocks(&mut self, most: u64) -> Result<Found> {
+        let last = self.encoder.layers.count() - 1;
+        let later = u64::from(last);
         let none = (Choice::NONE, most);
-        let (choice, size) = self.best_choice(most, none, 0, |search, choice| {
-            search.choose(0, choice, false)?;
-            search.set_whole_lengths()?;
+        let choose = |search: &mut Self, choice| {
+            let mut given = search.choose(0, choice, false)?;
+            given.bytes = search.set_whole_lengths()?;
+            Ok(given)
+        };
+        let found = self.best_choice(most, none, 0, choose, |search, given| {
+            let least = search.least_size(last, given);
+            if least > most {
+                return Ok(least);
+            }
             let mut totals = search.measure(0, false)?;
             search.sizes.add_empty_layers(later, &mut totals);
             let limit = &search.sizes.limit;
@@ -1144,23 +1234,22 @@ impl<'s, 'e> Search<'s, 'e> {
             {
                 return Ok(u64::MAX);
             }
-            Ok(search
-                .sizes
-                .size(search.encoder.layers.count() - 1, &totals))
+            Ok(search.sizes.size(last, &totals))
         })?;
-        self.choose(0, choice, false)?;
+        self.choose(0, found.choice, false)?;
         let mut uncut = self.uncut.iter_mut();
         end_code_blocks(self.encoder.execution, self.tiles, |block, data| {
             if let Some(uncut) = uncut.next() {
                 uncut.keep(block, data);
             }
         })?;
-        Ok((choice, size))
+        Ok(found)
     }
 
     /// Give the chosen passes of the first layer the lengths that they have
-    /// together, if their code-block ends with them.
-    pub(super) fn set_whole_lengths(&mut self) -> Result<()> {
+    /// together, if their code-block ends with them. Returns the sum of those.
+    fn set_whole_lengths(&mut self) -> Result<u64> {
+        let mut bytes = 0;
         for tile in &mut *self.tiles {
             for block in tile.blocks.iter() {
                 self.encoder.execution.check()?;
@@ -1187,9 +1276,10 @@ impl<'s, 'e> Search<'s, 'e> {
                         length = cut.ended_len();
                     }
                 }
+                bytes += length as u64;
             }
         }
-        Ok(())
+        Ok(bytes)
     }
 
     /// Fill a layer with the passes that are worth most, up to `most` bytes of
@@ -1204,11 +1294,15 @@ impl<'s, 'e> Search<'s, 'e> {
         least: u16,
         rest: bool,
     ) -> Result<u64> {
-        let (choice, _) = self.best_choice(most, known, least, |search, choice| {
-            search.choose(layer, choice, rest)?;
+        let choose = |search: &mut Self, choice| search.choose(layer, choice, rest);
+        let found = self.best_choice(most, known, least, choose, |search, given| {
+            let least = search.least_size(layer, given);
+            if least > most {
+                return Ok(least);
+            }
             Ok(search.sizes.size(layer, &search.measure(layer, false)?))
         })?;
-        self.choose(layer, choice, rest)?;
+        self.choose(layer, found.choice, rest)?;
         let totals = self.measure(layer, true)?;
         if self.has_sets {
             sets::rate_all(self.tiles, &mut self.slopes);
@@ -1216,20 +1310,50 @@ impl<'s, 'e> Search<'s, 'e> {
         Ok(self.sizes.size(layer, &totals))
     }
 
+    /// The least that the codestream up to `layer` can take with what the layer
+    /// is `given`: the bytes of its packets without their headers.
+    fn least_size(&self, layer: u16, given: Given) -> u64 {
+        let mut totals = self.totals;
+        totals.stream += given.bytes;
+        self.sizes.size(layer, &totals)
+    }
+
     /// The choice of the lowest slope, `least` or higher, whose `size` is at
-    /// most `most`, and its size, or what is `known` if none lower is. Sizes
-    /// all but ascend with falling slopes, and no choice is made whose own size
-    /// was not seen to fit.
+    /// most `most`, or what is `known` if none lower is. Sizes all but ascend
+    /// with falling slopes, and no choice is made whose own size was not seen
+    /// to fit. `choose` makes a choice, and `size` may give any number above
+    /// `most` for one that is larger.
     pub(super) fn best_choice(
         &mut self,
         most: u64,
         known: (Choice, u64),
         least: u16,
-        size: impl Fn(&mut Self, Choice) -> Result<u64>,
-    ) -> Result<(Choice, u64)> {
+        choose: impl Fn(&mut Self, Choice) -> Result<Given>,
+        size: impl Fn(&mut Self, Given) -> Result<u64>,
+    ) -> Result<Found> {
         let blocks = self.blocks;
+        // Of two choices of classic passes, one has all of the other's, so they
+        // are the same if they are as many. Every choice to come is between the
+        // last that was too large and the last that was not, which are kept
+        // here by their passes and sizes.
+        let can_repeat = !self.has_sets;
+        let mut latest = [None; 2];
+        let mut ways = Ways::ALL;
         let mut fits = |choice| {
-            size(self, choice).map(|size| Some((choice, size)).filter(|(_, size)| *size <= most))
+            let given = choose(self, choice)?;
+            let same = |(passes, _): &&(u64, u64)| can_repeat && *passes == given.passes;
+            let size = match latest.iter().flatten().find(same) {
+                Some((_, size)) => *size,
+                None => size(self, given)?,
+            };
+            let is_fit = size <= most;
+            latest[usize::from(is_fit)] = Some((given.passes, size));
+            if is_fit {
+                ways.from = ways.from.max(size);
+            } else {
+                ways.to = ways.to.min(size);
+            }
+            Ok::<_, GeneralEncodeError>(is_fit.then_some((choice, size)))
         };
         let all = match least {
             0 => Choice::ALL,
@@ -1238,8 +1362,8 @@ impl<'s, 'e> Search<'s, 'e> {
                 blocks,
             },
         };
-        if let Some(all) = fits(all)? {
-            return Ok(all);
+        if let Some((choice, size)) = fits(all)? {
+            return Ok(Found { choice, size, ways });
         }
         let mut best = known;
         let mut below = least;
@@ -1261,7 +1385,12 @@ impl<'s, 'e> Search<'s, 'e> {
                 beyond = blocks;
             }
         }
-        Ok(best)
+        let (choice, size) = best;
+        if best == known {
+            // Its size need not be one that was seen here.
+            ways = Ways::NONE;
+        }
+        Ok(Found { choice, size, ways })
     }
 
     /// The bytes of all packets up to those of `layer`, whose passes are
@@ -1295,10 +1424,10 @@ impl<'s, 'e> Search<'s, 'e> {
                 execution.check()?;
                 let bands = tile.bands(&packet)?;
                 let (mut body, mut blocks, mut empty) = (0, 0, true);
-                for contribution in tile.contributions(&bands, layer) {
-                    let contribution = contribution?;
-                    body += contribution.length as u64;
-                    empty &= contribution.segments.is_empty();
+                for block in bands.iter().flat_map(|band| band.blocks) {
+                    let added = layers.added(block, &coded.segments, layer)?;
+                    body += bytes(added) as u64;
+                    empty &= added.is_empty();
                     blocks += 1;
                 }
                 let own_told;
@@ -1343,14 +1472,16 @@ impl<'s, 'e> Search<'s, 'e> {
 }
 
 /// Give `layer` those passes that no earlier one has: of `classic` those of
-/// classic code-blocks, and of `choice` those of HT ones.
+/// classic code-blocks, and of `choice` those of HT ones. Returns what it then
+/// has.
 pub(super) fn assign(
     execution: &Execution<'_>,
     tiles: &mut [CodedTile<'_>],
     layer: u16,
     choice: Choice,
     classic: Choice,
-) -> Result<()> {
+) -> Result<Given> {
+    let mut given = Given::default();
     let mut number = 0;
     for tile in tiles {
         for block in tile.blocks.iter_mut() {
@@ -1362,21 +1493,25 @@ pub(super) fn assign(
                 sets::assign(block, segments, passes, layer, |slope| {
                     choice.has(slope, number)
                 });
+                given.add(segments, layer);
             } else {
-                for (segment, pass) in segments.iter_mut().zip(passes) {
-                    if segment.layer >= layer {
-                        segment.layer = if classic.has(pass.slope, number) {
-                            layer
-                        } else {
-                            NO_LAYER
-                        };
+                // Slopes never rise from pass to pass, nor layers fall.
+                let first = segments.partition_point(|segment| segment.layer < layer);
+                for (segment, pass) in segments[first..].iter_mut().zip(&passes[first..]) {
+                    if classic.has(pass.slope, number) {
+                        segment.layer = layer;
+                        given.add(core::slice::from_ref(segment), layer);
+                    } else if segment.layer == NO_LAYER {
+                        break;
+                    } else {
+                        segment.layer = NO_LAYER;
                     }
                 }
             }
             number += 1;
         }
     }
-    Ok(())
+    Ok(given)
 }
 
 /// End every classic code-block after its last pass that has a layer, and find

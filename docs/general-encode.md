@@ -424,8 +424,9 @@ describes for an encoder, which the text leaves free.
    of 1/256 or finer.
 3. A layer takes all passes above some slope. The least slope whose layer fits
    is found by halving. Among passes of just that slope, those of the first
-   code-blocks of the image are taken, as many code-blocks as fit. Each trial
-   measures every packet, with its header written out, so what is chosen has
+   code-blocks of the image are taken, as many code-blocks as fit. A trial
+   measures every packet, with its header written out, unless its passes alone
+   have too many bytes or are those of an earlier trial. So what is chosen has
    been seen to fit.
 4. Where code-blocks end is chosen first, for the last layer, since bytes
    before the end depend on it. The code-blocks are ended there. Then the
@@ -433,7 +434,8 @@ describes for an encoder, which the text leaves free.
 5. Several layers need longer headers than one. If the last layer then exceeds
    its target, the blocks are ended again for fewer bytes. How many fewer is
    searched for between a number that fits and one that does not, until the
-   last layer is within 1/128 of its target or the two numbers are as close.
+   last layer is within 1/128 of its target or the two numbers are as close. A
+   number that ends them as the last one did is not tried again.
    HT code-blocks have no end to choose first, since a set takes the place of
    the one before. In a codestream with both kinds, if the last layer exceeds
    its target even without a pass of its own, the layers before it are chosen
@@ -469,8 +471,8 @@ longer than its passes was left empty. The 100 layers to 60000 bytes then ended
 1.7 dB better, still 3.6 dB below one layer of that size, but those between had
 nothing for their targets and were up to 2 dB worse. The 100 layers to 20000
 bytes did not change. Fewer layers or larger code-blocks do help. The search
-takes time for each layer too: 0.06 seconds for those 100 layers with
-code-blocks of 64 by 64 samples, and up to 20 seconds with those of 4 by 4.
+takes time for each layer too: 0.02 seconds for those 100 layers with
+code-blocks of 64 by 64 samples, and up to 6 seconds with those of 4 by 4.
 
 **Quantisation.** The search drops passes and does not choose step sizes. An
 irreversible component should have steps fine enough that the target is met by
@@ -1316,7 +1318,7 @@ either is right, so the encoder is checked in layers.
 - **Allocations.** The `general_encode_allocations` example of the same crate
   meters every allocation of an encode. The bytes held at once must be within
   the limit given, on one thread and on four, over tiles, precincts, component
-  counts, transforms and coders.
+  counts, transforms and coders. The workspace tests share its images.
 - **Fuzzing.** `general_encode_round_trip` in the codestream crate's fuzz
   workspace takes an image, its regions of interest, coding, markers, threads
   and limits from its input, or a frame of a cinema profile, whole or with one
