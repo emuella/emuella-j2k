@@ -38,7 +38,9 @@ impl Folder {
     fn new() -> Self {
         let name = format!("emuella-cli-encode-{}", std::process::id());
         let path = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&path).expect("a directory");
+        // A finding leaves it, and another process may have the number again.
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir(&path).expect("a directory");
         Self(path)
     }
 
