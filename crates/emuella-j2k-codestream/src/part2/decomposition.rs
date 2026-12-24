@@ -911,20 +911,32 @@ impl<'a> Counter<'a> {
 
     fn count(&self, structure: Structure<'_>) -> Result<usize> {
         let count = structure.subband_count()?;
-        let remaining = self
-            .remaining
-            .get()
-            .checked_sub(count as u64)
-            .ok_or_else(|| {
-                unsupported(
-                    None,
-                    Some(ADS),
-                    UnsupportedConstruct::Part2Capabilities,
-                    "the arbitrary decompositions of a codestream are bounded to 32 Mi sub-bands",
-                )
-            })?;
-        self.remaining.set(remaining);
+        self.charge(count as u64)?;
         Ok(count)
+    }
+
+    /// Count `subbands` against the bound.
+    pub(crate) fn charge(&self, subbands: u64) -> Result<()> {
+        let remaining = self.remaining.get().checked_sub(subbands).ok_or_else(|| {
+            unsupported(
+                None,
+                Some(ADS),
+                UnsupportedConstruct::Part2Capabilities,
+                "the arbitrary decompositions of a codestream are bounded to 32 Mi sub-bands",
+            )
+        })?;
+        self.remaining.set(remaining);
+        Ok(())
+    }
+
+    /// What is left of the bound, for [`Self::restore`].
+    pub(crate) fn remaining(&self) -> u64 {
+        self.remaining.get()
+    }
+
+    /// Take back what was counted since `remaining` was left.
+    pub(crate) fn restore(&self, remaining: u64) {
+        self.remaining.set(remaining);
     }
 
     /// Check `style`, the coding style that a tile-component with `structure`

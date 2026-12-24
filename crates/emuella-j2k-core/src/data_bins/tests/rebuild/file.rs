@@ -348,3 +348,46 @@ fn boxes_that_are_damaged_or_endless_are_refused() {
     client.set(DataBin::Metadata(2), &vec![0; 1 << 20], true);
     assert_eq!(limit(&client), "max_bytes");
 }
+
+/// A JPX file with one codestream. This crate does not serve one, but another
+/// server may.
+#[test]
+fn a_jpx_file_is_made_again() {
+    let source = JpxCodestreamSource::new(codestream());
+    let contents = JpxContents::new(vec![source], JpxColorSpecification::enumerated(17));
+    let file = write_jpx(&contents).unwrap();
+    let show = |bytes: &[u8]| {
+        let jpx = read_jpx(bytes, &JpxLimits::default()).unwrap();
+        assert_eq!(jpx.departures(), []);
+        decode_jpx_layer(&jpx, 0, &DecodeOptions::default()).unwrap()
+    };
+    // The boxes of the file, with the Reader Requirements in a metadata-bin.
+    let (mut root, mut requirements) = (Vec::new(), Vec::new());
+    let mut rest = &file[..];
+    while !rest.is_empty() {
+        let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+        let (one, after) = rest.split_at(length);
+        root.push(match &one[4..8] {
+            b"rreq" => {
+                requirements = one[8..].to_vec();
+                moved(4, &one[..8])
+            }
+            b"jp2c" => streamed(&one[..8]),
+            _ => one.to_vec(),
+        });
+        rest = after;
+    }
+    let mut client = client(&root);
+    let waiting = Ok(DataBinRebuild::Waiting(DataBin::Metadata(4)));
+    assert_eq!(rebuild(&client), waiting);
+    client.set(DataBin::Metadata(4), &requirements, true);
+    let image = rebuilt(rebuild(&client));
+    assert!(image.is_complete());
+    assert_eq!(show(&image.bytes), show(&file));
+
+    // Without a packet it is still a JPX file, and shows another picture.
+    client.set(DataBin::Precinct(0), &[], false);
+    let image = rebuilt(rebuild(&client));
+    assert!(image.absent_packets > 0);
+    assert_ne!(show(&image.bytes), show(&file));
+}

@@ -6,16 +6,20 @@ use std::sync::atomic::AtomicBool;
 
 use emuella_j2k::{
     ColorModel, ComponentLayout, DecodeMode, DecodeOptions, FileColor, FileFormat,
-    FileWriteOptions, GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeComment,
-    GeneralEncodeComponent, GeneralEncodeComponentCollection, GeneralEncodeComponentStage,
-    GeneralEncodeControl, GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeFrameRate,
-    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
+    FileWriteOptions, GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeBypassStart,
+    GeneralEncodeCodeBlockStyle, GeneralEncodeComment, GeneralEncodeComponent,
+    GeneralEncodeComponentCollection, GeneralEncodeComponentStage, GeneralEncodeControl,
+    GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeDecomposition,
+    GeneralEncodeFrameRate, GeneralEncodeHtPasses, GeneralEncodeImage,
+    GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
     GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
-    GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts,
+    GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeReversibleKernel,
+    GeneralEncodeReversibleStep, GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeTileParts,
     GeneralEncodeVolume, ImageData, ImageInfo, ImageView, InspectOptions, J2kError, Part2Extension,
-    Plane, ProgressionOrder, SampleEndian, SampleFormat, decode, encode_general,
-    encode_general_file, encode_general_file_into, encode_general_into, encode_general_with,
+    PartialDecodeOptions, Plane, ProgressionOrder, ResolutionLevel, SampleEndian, SampleFormat,
+    UnsupportedFeature, decode, decode_partial, encode_general, encode_general_file,
+    encode_general_file_into, encode_general_into, encode_general_with,
     general_encode_component_depths, general_encode_components, general_encode_decorrelation,
     general_encode_requirements, inspect, wrap_codestream,
 };
@@ -677,6 +681,13 @@ fn part_2_extensions_are_declared_as_they_are_used() {
         GeneralEncodePointTransform::Table(GeneralEncodePointTable::new(4, &[0, 9, 15], 10)),
     )];
     let trellis = [GeneralEncodePart2Component::default().with_trellis(true)];
+    // One level that splits its low-pass part again, which a derived step serves.
+    let structured = [GeneralEncodePart2Component::default().with_decomposition(
+        GeneralEncodeDecomposition::new(&[GeneralEncodeSplit::Both; 5]).with_sub_levels(&[2], &[]),
+    )];
+    let kernel = GeneralEncodeIrreversibleKernel::new(false, 1.12, &[&[-0.4], &[0.25, 0.05]]);
+    let filtered = [GeneralEncodePart2Component::default()
+        .with_kernel(GeneralEncodeKernel::Irreversible(kernel))];
     let halved = [GeneralEncodeComponentCollection::new(&[0], &[0])
         .with_array(GeneralEncodeArray::Float32(&[0.5]))];
     let halved = [GeneralEncodeComponentStage::new(&halved)];
@@ -689,6 +700,14 @@ fn part_2_extensions_are_declared_as_they_are_used() {
         (
             none.with_components(&trellis),
             Part2Extension::TrellisCodedQuantisation,
+        ),
+        (
+            none.with_components(&structured),
+            Part2Extension::ArbitraryDecomposition,
+        ),
+        (
+            none.with_components(&filtered),
+            Part2Extension::WholeSampleSymmetricKernel,
         ),
         (
             none.with_dc_offsets(GeneralEncodeDcOffsets::Unsigned8(&[9])),
@@ -718,6 +737,19 @@ fn part_2_extensions_are_declared_as_they_are_used() {
             assert_eq!(decoded(&codestream).len(), 1);
         }
     }
+
+    // A bypass start needs classic code-blocks. Rsiz has no bit for it.
+    let bypass =
+        GeneralEncodeOptions::default().with_code_block_style(GeneralEncodeCodeBlockStyle::BYPASS);
+    let start = none.with_bypass_start(GeneralEncodeBypassStart::FourthBitplane);
+    let markers = GeneralEncodeMarkers::default().with_part2(start);
+    let codestream = encode_general_with(&image, &bypass, &markers, &Default::default()).unwrap();
+    let info = inspect(&codestream, &InspectOptions::default()).unwrap();
+    let found = info.codestream.unwrap().part2.unwrap();
+    assert_eq!(found.declared, []);
+    assert_eq!(found.used, [Part2Extension::BlockCoderExtensions]);
+    let plain = encode_general_with(&image, &bypass, &Default::default(), &Default::default());
+    assert_eq!(decoded(&codestream), decoded(&plain.unwrap()));
 }
 
 /// No file of Part 1 or 15 takes an extension, and targets take only offsets.
@@ -755,6 +787,25 @@ fn part_2_is_refused_where_it_has_no_place() {
         );
         assert_eq!(output, [7]);
         let codestream = encode_general_with(&image, &options, &shifted, &control).unwrap();
+        assert!(matches!(
+            wrap_codestream(&codestream, &file),
+            Err(J2kError::Unsupported { .. })
+        ));
+    }
+
+    // Nor has a file place for a bypass start, whose codestream has a CAP
+    // marker segment and none of the bits of Rsiz for one extension.
+    let bypass = options.with_code_block_style(GeneralEncodeCodeBlockStyle::BYPASS);
+    let start =
+        GeneralEncodePart2::default().with_bypass_start(GeneralEncodeBypassStart::SecondBitplane);
+    let start = none.with_part2(start);
+    let codestream = encode_general_with(&image, &bypass, &start, &control).unwrap();
+    for format in [FileFormat::Jp2, FileFormat::Jph] {
+        let file = FileWriteOptions::new(format, FileColor::Grayscale);
+        refused(
+            encode_general_file(&image, &bypass, &start, &control, &file).map(drop),
+            "part2",
+        );
         assert!(matches!(
             wrap_codestream(&codestream, &file),
             Err(J2kError::Unsupported { .. })
@@ -845,6 +896,89 @@ fn point_transforms_keep_to_limits_and_stop() {
             ..
         })
     ));
+}
+
+/// A decomposition that halves one direction alone, a kernel with a scale of
+/// the caller's and the number of its sub-bands come through the facade. What a
+/// structure or kernel may not be is named, the stop flag stops an encode that
+/// uses them, and four threads write what one does.
+#[test]
+fn decompositions_and_kernels_come_through_the_facade() {
+    let planes = planes(WIDTH, HEIGHT);
+    let splits = [
+        GeneralEncodeSplit::Horizontal,
+        GeneralEncodeSplit::Both,
+        GeneralEncodeSplit::Vertical,
+    ];
+    let further = [
+        GeneralEncodeSplit::Both,
+        GeneralEncodeSplit::Both,
+        GeneralEncodeSplit::None,
+        GeneralEncodeSplit::Both,
+        GeneralEncodeSplit::Horizontal,
+    ];
+    let shape = GeneralEncodeDecomposition::new(&splits).with_sub_levels(&[2], &further);
+    // LL, and then the parts of each level from the coarsest: LH alone, split
+    // across; HL, LH and HH, of which LH stays whole; and HL alone, split both
+    // ways.
+    let gains = [
+        &[0][..],
+        &[1, 2],
+        &[1, 2, 2, 3],
+        &[1],
+        &[2, 3, 3, 4],
+        &[1, 2, 2, 3],
+    ]
+    .concat();
+    assert_eq!(shape.sub_band_gains().unwrap(), gains);
+    let steps = [
+        GeneralEncodeReversibleStep::new(3, 0, &[-7, 3]),
+        GeneralEncodeReversibleStep::new(3, 4, &[1, 1]),
+    ];
+    let kernel = GeneralEncodeKernel::Reversible(GeneralEncodeReversibleKernel::new(false, &steps));
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(3);
+    let encode = |shape: GeneralEncodeDecomposition<'_>, control: &GeneralEncodeControl<'_>| {
+        let own = [GeneralEncodePart2Component::default()
+            .with_decomposition(shape)
+            .with_kernel(kernel); 3];
+        let markers = GeneralEncodeMarkers::default()
+            .with_part2(GeneralEncodePart2::default().with_components(&own));
+        let components = components(&planes, WIDTH);
+        let image = GeneralEncodeImage::new(WIDTH as u32, HEIGHT as u32, &components);
+        encode_general_with(&image, &options, &markers, control)
+    };
+    let control = GeneralEncodeControl::default();
+    let codestream = encode(shape, &control.with_max_threads(1)).unwrap();
+    assert_eq!(
+        encode(shape, &control.with_max_threads(4)).unwrap(),
+        codestream
+    );
+    assert_eq!(decoded(&codestream), planes);
+    // The finest level splits one direction, and there are three.
+    for (discard_levels, reason) in [(1, "unequally"), (3, "unequally"), (4, "fewest")] {
+        let mut options = PartialDecodeOptions::default();
+        options.resolution = ResolutionLevel::Reduced { discard_levels };
+        match decode_partial(&codestream, &options) {
+            Err(J2kError::Unsupported { feature, detail }) => {
+                assert_eq!(feature, UnsupportedFeature::PartialDecodeMode);
+                assert!(detail.contains(reason), "{discard_levels}: {detail}");
+            }
+            other => panic!("{discard_levels}: {other:?}"),
+        }
+    }
+    let unfinished = GeneralEncodeDecomposition::new(&splits[..2]);
+    assert!(matches!(
+        encode(unfinished, &control),
+        Err(J2kError::InvalidParameter {
+            parameter: "decomposition",
+            ..
+        })
+    ));
+    let stop = AtomicBool::new(true);
+    assert_eq!(
+        encode(shape, &control.with_stop(&stop)),
+        Err(J2kError::Cancelled)
+    );
 }
 
 /// Arrays derived from an image whose components are nearly one another, with

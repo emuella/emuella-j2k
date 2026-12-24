@@ -145,6 +145,39 @@ fn raw_passes_from_the_second_bitplane_match_bits_worked_by_hand() {
         decode(&data, &segments(2, false, 10, &lengths), spec(10, 2)),
         Ok((vec![11, -3], vec![23, -7]))
     );
+    // Our encoder codes the same bits. It ends an arithmetic segment without
+    // any as it does one with some, in two bytes.
+    let (mut encoded, mut own) = (Vec::new(), Vec::new());
+    encode_code_block_with_bypass_from(
+        &[11, -3],
+        2,
+        CodeBlockEncodeSpec {
+            dimensions,
+            subband: Subband::LowLow,
+            available_bitplanes: 4,
+            code_block_style: BYPASS,
+        },
+        2,
+        &mut encoded,
+        CodeBlockEncodeDetail::Segments(&mut own),
+        &mut CodeBlockEncodeScratch::new(),
+    )
+    .unwrap();
+    let mut coded = Vec::new();
+    let mut rest = encoded.as_slice();
+    for length in &own {
+        let (segment, others) = rest.split_at(*length);
+        coded.push(segment);
+        rest = others;
+    }
+    assert_eq!(rest, []);
+    assert_eq!(coded.len(), 7);
+    assert_eq!(coded[0], first);
+    assert_eq!(
+        [coded[1], coded[3], coded[5]],
+        [&[0], &[0b1110_0000], &[0b1100_0000]]
+    );
+    assert!([2, 4, 6].iter().all(|empty| coded[*empty].len() == 2));
     // Without the last bit-plane: 101 and 001, and the middle of the halves.
     let cut = &data[..data.len() - 1];
     assert_eq!(
@@ -199,12 +232,13 @@ fn blocks_return_from_every_start_and_style() {
             let mut starts = Vec::new();
             for bitplane in 2..=5 {
                 let (mut data, mut lengths) = (Vec::new(), Vec::new());
-                let block = encode_code_block_segments_with_bypass_from(
+                let block = encode_code_block_with_bypass_from(
                     &coefficients,
+                    width.into(),
                     encoded,
                     bitplane,
                     &mut data,
-                    &mut lengths,
+                    CodeBlockEncodeDetail::Segments(&mut lengths),
                     &mut scratch,
                 )
                 .unwrap();
@@ -251,6 +285,117 @@ fn blocks_return_from_every_start_and_style() {
             }
         }
     }
+}
+
+/// With every start and style, each pass is a place to end the block: what
+/// the encoder says of it decodes with the error that it measures, and coding
+/// that stops there, or a block ended there after coding, is the same.
+#[test]
+fn a_block_ends_after_any_pass_from_every_start() {
+    let coefficients: Vec<i32> = (0..11 * 9_i32)
+        .map(|at| {
+            let magnitude = ((at * at * 37 + at * 1013) % 1021) >> (at % 5);
+            if at % 3 == 0 { -magnitude } else { magnitude }
+        })
+        .collect();
+    let dimensions = CodeBlockDimensions::new(11, 9).unwrap();
+    let mut errors = Vec::new();
+    let mut raw_ends = 0;
+    for (bitplane, code_block_style) in (2..=5).flat_map(|start| (0..64).map(move |s| (start, s))) {
+        let name = alloc::format!("{bitplane} {code_block_style}");
+        let spec = CodeBlockEncodeSpec {
+            dimensions,
+            subband: Subband::HighHigh,
+            available_bitplanes: 10,
+            code_block_style,
+        };
+        code_block_pass_squared_errors(
+            &coefficients,
+            11,
+            spec,
+            true,
+            &mut errors,
+            &mut CodeBlockDistortionScratch::new(),
+        )
+        .unwrap();
+        let encode = |packed, detail: CodeBlockEncodeDetail<'_>| {
+            let mut scratch = CodeBlockEncodeScratch::new();
+            scratch.backend_override = Some(packed);
+            let mut data = vec![0xff];
+            encode_code_block_with_bypass_from(
+                &coefficients,
+                11,
+                spec,
+                bitplane,
+                &mut data,
+                detail,
+                &mut scratch,
+            )
+            .unwrap();
+            data.split_off(1)
+        };
+        let passes = |packed, most| {
+            let mut passes = Vec::new();
+            let data = encode(packed, CodeBlockEncodeDetail::Passes(&mut passes, most));
+            (data, passes)
+        };
+        let (whole, all) = passes(false, u16::MAX);
+        assert_eq!(all.len(), 28);
+        let style = CodeBlockStyle::from_bits(code_block_style)
+            .with_bypass_from_bitplane(bitplane)
+            .unwrap();
+        for count in 1..=all.len() {
+            let mut segments: Vec<CodeBlockSegment> = Vec::new();
+            let (mut start, mut first) = (0, 0);
+            for (index, pass) in all[..count].iter().enumerate() {
+                if pass.terminated || index + 1 == count {
+                    segments.push(CodeBlockSegment {
+                        byte_len: pass.byte_len - start,
+                        coding_passes: (index + 1 - first) as u16,
+                    });
+                    (start, first) = (pass.byte_len, index + 1);
+                }
+            }
+            let mut decoded = vec![0; coefficients.len()];
+            decode_baseline_code_block_segments_with_scratch(
+                &whole[..start],
+                &segments,
+                CodeBlockDecodeSpec {
+                    dimensions,
+                    available_bitplanes: 10,
+                    missing_most_significant_bitplanes: 0,
+                    coding_passes: count as u16,
+                    style,
+                    subband: Subband::HighHigh,
+                },
+                &mut decoded,
+                &mut CodeBlockDecodeScratch::new(),
+            )
+            .unwrap_or_else(|error| panic!("{name} {count}: {error}"));
+            let error: u128 = decoded
+                .iter()
+                .zip(&coefficients)
+                .map(|(got, want)| u128::from(2 * got.abs_diff(*want)).pow(2))
+                .sum();
+            assert_eq!(error, errors[count], "{name} {count}");
+
+            let stopped = passes(false, count as u16);
+            if code_block_style <= 1 {
+                assert_eq!(stopped, passes(true, count as u16), "{name} {count}");
+            }
+            let mut cuts = Vec::new();
+            let mut data = encode(false, CodeBlockEncodeDetail::Cuts(&mut cuts));
+            cuts.truncate(count);
+            data.extend([0; CodeBlockEncodeCut::MAX_TAIL_BYTES]);
+            let mut ends = Vec::new();
+            end_code_block_after_cut(&mut data, &cuts, |pass| ends.push(pass)).unwrap();
+            data.truncate(cuts[count - 1].ended_len());
+            assert_eq!((data, ends), stopped, "{name} {count}");
+            let raw = is_raw_coding_pass(style, count as u16 - 1);
+            raw_ends += usize::from(raw && !all[count - 1].terminated);
+        }
+    }
+    assert!(raw_ends > 0);
 }
 
 #[test]

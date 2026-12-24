@@ -1,7 +1,10 @@
 //! The extensions of ISO/IEC 15444-2 that the encoder writes: point
 //! transforms (Annex K), DC offsets (Annex B), deadzone adjustments (Annex C),
 //! trellis coded quantisation (Annex D), whose quantiser is in `trellis.rs`,
-//! and component decorrelation (Annex J), which is in `arrays.rs`.
+//! arbitrary decomposition and wavelet kernels (Annexes F and G), which are in
+//! `decomposition.rs` and `wavelet.rs`, component decorrelation (Annex J),
+//! which is in `arrays.rs`, and the start of the arithmetic coding bypass
+//! (Annex P).
 //!
 //! [`GeneralEncodePart2`] is what a caller asks for. [`Coded`] is what it
 //! makes of one component: the depth that SIZ declares and that everything
@@ -16,12 +19,13 @@ use alloc::vec::Vec;
 use core::mem::size_of;
 
 use super::{
-    Execution, GeneralEncodeComponent, GeneralEncodeComponentStage, GeneralEncodeError,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeOptions, GeneralEncodeQuantization,
-    MAX_PRECISION, Orientation, Result, Steps, band_index, check_limit, invalid, numbered, put_u16,
-    put_u32, reserve,
+    Execution, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent, GeneralEncodeComponentStage,
+    GeneralEncodeDecomposition, GeneralEncodeError, GeneralEncodeImage, GeneralEncodeKernel,
+    GeneralEncodeLayers, GeneralEncodeOptions, GeneralEncodeQuantization, MAX_PRECISION, Result,
+    Steps, SubBand, check_limit, invalid, numbered, put_u16, put_u32, reserve,
 };
 use crate::part2::Part2ComponentDepth;
+use crate::part2::block_coder::PART1_BYPASS_BITPLANE;
 use crate::part2::point_transform::{Curve, PointFunction};
 
 const DCO: u16 = 0xff70;
@@ -31,8 +35,16 @@ const PART2: u16 = 1 << 15;
 const VARIABLE_DC_OFFSET: u16 = 1;
 const VARIABLE_SCALAR_QUANTISATION: u16 = 1 << 1;
 const TRELLIS_CODED_QUANTISATION: u16 = 1 << 2;
+const ARBITRARY_DECOMPOSITION: u16 = 1 << 5;
+const SYMMETRIC_KERNEL: u16 = 1 << 7;
 const MULTIPLE_COMPONENT_TRANSFORMS: u16 = 1 << 8;
 const NON_LINEAR_TRANSFORM: u16 = 1 << 9;
+/// There is a CAP marker segment (Table A.2, note d).
+const EXTENDED: u16 = 1 << 14;
+/// The bit of Pcap for Ccap2, and the bit of Ccap2 for a bypass start
+/// (A.3.13, PDF page 51).
+const PCAP_PART2: u32 = 1 << (32 - 2);
+const BLOCK_CODER: u16 = 1 << 15;
 
 /// The widest samples that a point transform takes, as the decoder returns.
 const MAX_TRANSFORMED_BITS: u8 = 32;
@@ -72,12 +84,52 @@ pub struct GeneralEncodePart2<'a> {
     /// The encoder codes the components that these stages make the image of,
     /// or the nearest to it by least squares where there are fewer. Codestream
     /// component `i` takes its quantisation, guard bits, coding and region from
-    /// component `i` of the image, and its deadzone and trellis from entry `i`
-    /// of [`components`](Self::components). [`component_depths`] tells the
+    /// component `i` of the image, and its deadzone, trellis, decomposition and
+    /// kernel from entry `i` of [`components`](Self::components). [`component_depths`] tells the
     /// depths that its steps are relative to.
     ///
     /// [`component_depths`]: super::component_depths
     pub component_stages: &'a [GeneralEncodeComponentStage<'a>],
+    /// Where the raw coding passes of code-blocks in the style
+    /// [`GeneralEncodeCodeBlockStyle::BYPASS`] start, or `None` for the place
+    /// that Part 1 gives. It is one for all components, and at least one of
+    /// them must have such code-blocks.
+    ///
+    /// [`GeneralEncodeCodeBlockStyle::BYPASS`]: super::GeneralEncodeCodeBlockStyle::BYPASS
+    pub bypass_start: Option<GeneralEncodeBypassStart>,
+}
+
+/// Where code-blocks in the style
+/// [`GeneralEncodeCodeBlockStyle::BYPASS`](super::GeneralEncodeCodeBlockStyle::BYPASS)
+/// go over to raw bits for their significance propagation and magnitude
+/// refinement passes (Annex P, PDF pages 402 and 403). Bit-planes are counted
+/// from the one that holds the block's most significant bit. Part 1 starts at
+/// the fifth.
+///
+/// The earlier the start, the less arithmetic coding there is to do and to
+/// undo. Raw bits are not compressed, which costs bytes where the image has any
+/// order at that bit-plane. A start changes nothing that the codestream decodes
+/// to with every coding pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GeneralEncodeBypassStart {
+    /// At the second.
+    SecondBitplane,
+    /// At the third.
+    ThirdBitplane,
+    /// At the fourth.
+    FourthBitplane,
+}
+
+impl GeneralEncodeBypassStart {
+    /// The bits of SXcod (Table A.11bis, PDF page 30).
+    const fn code(self) -> u16 {
+        match self {
+            Self::SecondBitplane => 1,
+            Self::ThirdBitplane => 2,
+            Self::FourthBitplane => 3,
+        }
+    }
 }
 
 impl<'a> GeneralEncodePart2<'a> {
@@ -108,6 +160,29 @@ impl<'a> GeneralEncodePart2<'a> {
         self
     }
 
+    /// Returns these extensions with a `bypass_start`.
+    #[must_use]
+    pub const fn with_bypass_start(mut self, bypass_start: GeneralEncodeBypassStart) -> Self {
+        self.bypass_start = Some(bypass_start);
+        self
+    }
+
+    /// The bit-plane, counted from one, in which the bypass starts.
+    pub(super) fn bypass_from(&self) -> u8 {
+        self.bypass_start
+            .map_or(PART1_BYPASS_BITPLANE, |start| 1 + start.code() as u8)
+    }
+
+    /// SXcod, if COD has one (A.2.3, PDF page 28).
+    pub(super) fn extended_coding_style(&self) -> Option<u16> {
+        self.bypass_start.map(GeneralEncodeBypassStart::code)
+    }
+
+    /// The bit of Pcap and the value of Ccap2, if CAP has one.
+    pub(super) fn extended_capability(&self) -> Option<(u32, u16)> {
+        self.bypass_start.map(|_| (PCAP_PART2, BLOCK_CODER))
+    }
+
     /// Whether a codestream with these is one of Part 2.
     #[must_use]
     pub fn is_used(&self) -> bool {
@@ -130,9 +205,21 @@ impl<'a> GeneralEncodePart2<'a> {
             if component.point_transform != GeneralEncodePointTransform::None {
                 used |= NON_LINEAR_TRANSFORM;
             }
+            if component
+                .decomposition
+                .is_some_and(|decomposition| decomposition.is_used())
+            {
+                used |= ARBITRARY_DECOMPOSITION;
+            }
+            if component.kernel.is_some() {
+                used |= SYMMETRIC_KERNEL;
+            }
         }
         if !self.component_stages.is_empty() {
             used |= MULTIPLE_COMPONENT_TRANSFORMS;
+        }
+        if self.bypass_start.is_some() {
+            used |= EXTENDED;
         }
         if used == 0 { 0 } else { PART2 | used }
     }
@@ -158,6 +245,12 @@ pub struct GeneralEncodePart2Component<'a> {
     /// High-throughput code-blocks end with their cleanup pass even where
     /// refinement passes are asked for, unless layers have targets.
     pub trellis: bool,
+    /// How the wavelet transform divides the component into sub-bands, or
+    /// `None` to split every level both ways once, as Part 1 does.
+    pub decomposition: Option<GeneralEncodeDecomposition<'a>>,
+    /// The wavelet kernel, or `None` for that of Part 1 which goes with the
+    /// quantisation.
+    pub kernel: Option<GeneralEncodeKernel<'a>>,
 }
 
 impl<'a> GeneralEncodePart2Component<'a> {
@@ -183,6 +276,31 @@ impl<'a> GeneralEncodePart2Component<'a> {
     pub const fn with_trellis(mut self, trellis: bool) -> Self {
         self.trellis = trellis;
         self
+    }
+
+    /// Returns this component with a `decomposition`.
+    #[must_use]
+    pub const fn with_decomposition(
+        mut self,
+        decomposition: GeneralEncodeDecomposition<'a>,
+    ) -> Self {
+        self.decomposition = Some(decomposition);
+        self
+    }
+
+    /// Returns this component with a wavelet `kernel`.
+    #[must_use]
+    pub const fn with_kernel(mut self, kernel: GeneralEncodeKernel<'a>) -> Self {
+        self.kernel = Some(kernel);
+        self
+    }
+
+    /// Whether its wavelet transform is another than those of Part 1.
+    pub(super) fn changes_wavelet(&self) -> bool {
+        self.kernel.is_some()
+            || self
+                .decomposition
+                .is_some_and(|decomposition| decomposition.is_used())
     }
 }
 
@@ -469,11 +587,11 @@ impl GeneralEncodeDeadzone<'_> {
 
     /// The adjustment of a sub-band, which [`GeneralEncodePart2::check`] made
     /// sure there is.
-    pub(super) fn adjustment(&self, resolution: u8, orientation: Orientation) -> i16 {
+    pub(super) fn adjustment(&self, band: &SubBand) -> i16 {
         match self {
             Self::Standard => 0,
             Self::Derived(adjustment) => *adjustment,
-            Self::Expounded(adjustments) => adjustments[band_index(resolution, orientation)],
+            Self::Expounded(adjustments) => adjustments[usize::from(band.number)],
         }
     }
 }
@@ -500,6 +618,8 @@ pub(super) struct Coded<'a> {
     /// The guard bits that the offset, or another of the same component
     /// transform, needs beyond those that hold any input under Part 1.
     pub(super) extra_guard_bits: u8,
+    /// The bit-plane, counted from one, in which a bypass starts.
+    pub(super) bypass_from: u8,
 }
 
 impl<'a> GeneralEncodePart2<'a> {
@@ -572,6 +692,7 @@ impl<'a> GeneralEncodePart2<'a> {
             },
             trellis: own.trellis,
             extra_guard_bits: offset.map_or(0, |offset| extra_bits(depth, offset)),
+            bypass_from: self.bypass_from(),
         }
     }
 
@@ -597,7 +718,7 @@ impl<'a> GeneralEncodePart2<'a> {
                 component: Some(index),
                 message,
             };
-            check_deadzone(own.deadzone, component, options).map_err(refused)?;
+            check_deadzone(own, component, options).map_err(refused)?;
             check_trellis(own, component).map_err(refused)?;
             check_point_transform(&self.alone(index, image), component).map_err(refused)?;
         }
@@ -640,6 +761,16 @@ impl<'a> GeneralEncodePart2<'a> {
                 })?;
             }
         }
+        let bypasses = |component: &GeneralEncodeComponent<'_>| {
+            let style = component.coding(options).code_block_style;
+            style.contains(GeneralEncodeCodeBlockStyle::BYPASS)
+        };
+        if self.bypass_start.is_some() && !image.components.iter().any(bypasses) {
+            return Err(invalid(
+                "bypass_start",
+                "no component has code-blocks with a bypass to start",
+            ));
+        }
         let changes_distortion =
             self.capabilities() & (NON_LINEAR_TRANSFORM | VARIABLE_SCALAR_QUANTISATION) != 0;
         if changes_distortion
@@ -651,6 +782,17 @@ impl<'a> GeneralEncodePart2<'a> {
             return Err(invalid(
                 "quality_layers",
                 "layers of a target size or quality do not count the errors that a Part 2 point transform or deadzone makes in the image",
+            ));
+        }
+        let mut wavelets = image.components.iter().zip(self.components);
+        if matches!(layers, GeneralEncodeLayers::PsnrMillidecibels(_))
+            && wavelets.any(|(component, own)| {
+                component.quantization.is_reversible() && own.changes_wavelet()
+            })
+        {
+            return Err(invalid(
+                "quality_layers",
+                "layers of a target quality do not count the rounding of a reversible transform that Part 2 changes",
             ));
         }
         Ok(())
@@ -794,11 +936,11 @@ impl GeneralEncodePointTransform<'_> {
 type Refusal = (&'static str, &'static str);
 
 fn check_deadzone(
-    deadzone: GeneralEncodeDeadzone<'_>,
+    own: &GeneralEncodePart2Component<'_>,
     component: &GeneralEncodeComponent<'_>,
     options: &GeneralEncodeOptions,
 ) -> core::result::Result<(), Refusal> {
-    let message = match (deadzone, component.quantization) {
+    let message = match (own.deadzone, component.quantization) {
         (GeneralEncodeDeadzone::Standard, _) => return Ok(()),
         // C.1 (PDF page 55).
         (_, GeneralEncodeQuantization::Reversible) => {
@@ -806,7 +948,13 @@ fn check_deadzone(
         }
         (GeneralEncodeDeadzone::Expounded(adjustments), quantization) => {
             let levels = component.coding(options).decomposition_levels;
-            if adjustments.len() != 1 + 3 * usize::from(levels) {
+            let sub_bands = match &own.decomposition {
+                Some(decomposition) => decomposition
+                    .sub_bands()
+                    .map_err(|message| ("decomposition", message))?,
+                None => 1 + 3 * usize::from(levels),
+            };
+            if adjustments.len() != sub_bands {
                 "expounded deadzones need an adjustment for every sub-band"
             } else if matches!(quantization, GeneralEncodeQuantization::ScalarDerived(_)) {
                 // Table A.12 (PDF page 32) has no such style.
@@ -981,6 +1129,7 @@ impl Coded<'_> {
             deadzone: GeneralEncodeDeadzone::Standard,
             trellis: false,
             extra_guard_bits: 0,
+            bypass_from: PART1_BYPASS_BITPLANE,
         }
     }
 

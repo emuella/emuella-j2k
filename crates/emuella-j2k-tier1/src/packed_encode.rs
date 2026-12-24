@@ -307,6 +307,7 @@ pub(super) fn encode(
     row_stride: usize,
     known_maximum: Option<u32>,
     spec: CodeBlockEncodeSpec,
+    style: CodeBlockStyle,
     output: &mut Vec<u8>,
     mut lengths: PassLengths<'_>,
     scratch: &mut Scratch,
@@ -338,7 +339,6 @@ pub(super) fn encode(
             byte_len: 0,
         });
     }
-    let style = CodeBlockStyle::from_bits(spec.code_block_style);
     let start = output.len();
     let mut encoder = ArithmeticEncoder::new(output);
     #[cfg(test)]

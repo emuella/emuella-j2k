@@ -1,7 +1,8 @@
 # Part 2 bypass start
 
 Status: decoded, from raw J2K codestreams and the classic code-blocks of raw
-HTJ2K codestreams. Self-checked only: no independent decoder or reference image
+HTJ2K codestreams, and [encoded](part2-encoding.md#bypass-start) by the general
+encoder. Self-checked only: no independent decoder or reference image
 has confirmed these samples.
 
 With selective arithmetic coding bypass, Part 1 writes the significance and
@@ -71,7 +72,8 @@ is worked by hand from the pass order of the text, so the encoder is not the
 only witness for its reading. Block tests decode every start with every
 combination of styles through each decoder of `emuella-j2k-tier1`. Codestream
 tests cover the inheritance rules above, each rejection, and altered headers
-and packets.
+and packets. The codestreams of the general encoder come back through this path
+too, for each start, every combination of styles, and components of 1 to 27 bits.
 
 The C ABI and the Python binding decode one codestream that uses this extension
 together with

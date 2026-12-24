@@ -15,12 +15,14 @@
 mod allocation_meter;
 
 use emuella_j2k::{
-    GeneralEncodeArray, GeneralEncodeBlockCoder as Coder, GeneralEncodeCodeBlockStyle as Style,
-    GeneralEncodeComponent, GeneralEncodeComponentCollection, GeneralEncodeComponentStage,
-    GeneralEncodeControl, GeneralEncodeHtPasses as Passes, GeneralEncodeImage, GeneralEncodeLayers,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
-    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
-    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts,
+    GeneralEncodeArray, GeneralEncodeBlockCoder as Coder, GeneralEncodeBypassStart,
+    GeneralEncodeCodeBlockStyle as Style, GeneralEncodeComponent, GeneralEncodeComponentCollection,
+    GeneralEncodeComponentStage, GeneralEncodeControl, GeneralEncodeDecomposition,
+    GeneralEncodeHtPasses as Passes, GeneralEncodeImage, GeneralEncodeIrreversibleKernel,
+    GeneralEncodeKernel, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
+    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeQuantization,
+    GeneralEncodeRegion, GeneralEncodeSplit as Split, GeneralEncodeStep, GeneralEncodeTileParts,
     J2kError, encode_general_into, encode_general_with, general_encode_requirements,
 };
 
@@ -136,6 +138,25 @@ fn run() -> Result<u64, J2kError> {
         |count| none.with_part2(GeneralEncodePart2::default().with_components(&point[..count]));
     let trellis = [GeneralEncodePart2Component::default().with_trellis(true); 3];
     let trellis = |count| GeneralEncodePart2::default().with_components(&trellis[..count]);
+    // As many sub-bands as a level can have, and a kernel that takes lines of
+    // floating point.
+    let deep = GeneralEncodeDecomposition::new(&[Split::Both; 3])
+        .with_sub_levels(&[3], &[Split::Both; 15]);
+    let across = GeneralEncodeDecomposition::new(&[Split::Horizontal; 4]);
+    let kernel = GeneralEncodeKernel::Irreversible(GeneralEncodeIrreversibleKernel::new(
+        false,
+        1.12,
+        &[&[-0.4], &[0.25, 0.05]],
+    ));
+    let of = GeneralEncodePart2Component::default();
+    let deep_alone = [of.with_decomposition(deep); 3];
+    let shaped = [of.with_decomposition(deep).with_kernel(kernel); 3];
+    let across = [of.with_decomposition(across); 3];
+    let every_own = [of
+        .with_decomposition(deep)
+        .with_kernel(kernel)
+        .with_trellis(true); 3];
+    let own = |own| GeneralEncodePart2::default().with_components(own);
     // Three planes are held at once here, and there the arrays of 120 small
     // ones take more than all else.
     let array = [1, 1, 0, 1, 0, 1, 1, -1, -1];
@@ -152,6 +173,10 @@ fn run() -> Result<u64, J2kError> {
         .with_array(GeneralEncodeArray::Float32(&large))];
     let mixed_many = [GeneralEncodeComponentStage::new(&mixed_many)];
     let widely_staged = GeneralEncodePart2::default().with_component_stages(&mixed_many);
+    // Two segments for each bit-plane but the first.
+    let start = GeneralEncodeBypassStart::SecondBitplane;
+    let raw = GeneralEncodePart2::default().with_bypass_start(start);
+    let bypass = base.with_code_block_style(Style::BYPASS);
     let mut spare = u64::MAX;
     println!("case,side,components,bits,required,counted,held,spare");
     let cases = [
@@ -353,6 +378,90 @@ fn run() -> Result<u64, J2kError> {
             derived,
             colour,
             good.with_part2(trellis(3)),
+        ),
+        (
+            "decomposition",
+            192,
+            3,
+            16,
+            reversible,
+            base.with_decomposition_levels(3),
+            none.with_part2(own(&deep_alone)),
+        ),
+        (
+            "decomposition across alone",
+            384,
+            1,
+            8,
+            reversible,
+            base.with_decomposition_levels(4),
+            none.with_part2(own(&across[..1])),
+        ),
+        (
+            "decomposition, kernel and target qualities",
+            256,
+            1,
+            16,
+            derived,
+            base.with_decomposition_levels(3),
+            good.with_part2(own(&shaped[..1])),
+        ),
+        (
+            "decomposition, kernel and tiles",
+            192,
+            3,
+            16,
+            derived,
+            base.with_decomposition_levels(3).with_tile_size(96, 80),
+            pointers.with_part2(own(&shaped)),
+        ),
+        (
+            "bypass start",
+            384,
+            1,
+            16,
+            reversible,
+            bypass,
+            none.with_part2(raw),
+        ),
+        (
+            "bypass start of one block",
+            64,
+            1,
+            27,
+            reversible,
+            bypass.with_decomposition_levels(0),
+            none.with_part2(raw),
+        ),
+        (
+            "bypass start, layers and least blocks",
+            128,
+            1,
+            16,
+            reversible,
+            bypass.with_code_block_exponents(2, 2),
+            pointers_to_layers.with_part2(raw),
+        ),
+        (
+            "bypass start, target sizes and least blocks",
+            128,
+            1,
+            16,
+            reversible,
+            bypass.with_code_block_exponents(2, 2),
+            sized.with_part2(raw),
+        ),
+        (
+            "every extension and target sizes",
+            192,
+            3,
+            16,
+            derived,
+            bypass.with_decomposition_levels(3).with_tile_size(96, 80),
+            sized.with_part2(
+                raw.with_components(&every_own)
+                    .with_component_stages(&mixed_three),
+            ),
         ),
         (
             "component stages",
