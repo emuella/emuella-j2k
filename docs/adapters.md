@@ -56,8 +56,8 @@ What is left out of reading:
   file, which no object of these languages can do. The iterator of Python and of
   WebAssembly keeps the bytes and a `JpxPausedFrames`, reads the boxes again when
   the next picture is asked for, and goes on from there. It holds one picture, and
-  the layers that a later one uses again. It can be dropped at any time, and two of one file do not
-  know of each other. The frames of C do the same.
+  the layers that a later one uses again. It can be dropped at any time, and two
+  of one file do not know of each other. The frames of C do the same.
 - **The headers as they are in the file.** `default_codestream_header`,
   `codestream_headers`, the same of layers, and `JpxLayerExtension`'s own have
   what each box says, before the defaults are filled in. An adapter gives what

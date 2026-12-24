@@ -45,7 +45,7 @@ In Node, give the module's bytes instead:
 Each call runs to its end on the thread that makes it, and a large image takes
 seconds. Work in a worker to keep a page responsive.
 
-The module is 3.9 MB, or 1.2 MB with gzip, and holds the whole codec. Its
+The module is 4.1 MB, or 1.2 MB with gzip, and holds the whole codec. Its
 JavaScript is 29 kB. Serve the module as `application/wasm`, so that a browser
 compiles it while it arrives.
 
@@ -421,17 +421,17 @@ memory to the system, drop the instance, or its worker.
 | `maxWorkingBytes`, to encode | 2,147,483,648 bytes by default, for all storage but the copy of the arrays and the result | `ResourceLimitError`, before any sample is copied if the image's shape alone needs more |
 | `maxOutputBytes`, to encode | 2,147,483,647 bytes by default | `ResourceLimitError` |
 | `maxOutputSamples`, to decode | 134,217,728 samples in all components by default; the facade's own bounds apply above it | `ResourceLimitError` |
-
 | `maxBoxes` and `maxBytes` of a JPX file | 65,536 boxes, and 268,435,456 bytes copied or joined from them, by default | `ResourceLimitError` |
 | `maxFrameInstructions`, `maxFrameSamples` and `maxHeldSamples` of `compose` | 65,536 instructions, 1,073,741,824 samples of work and 268,435,456 samples held, for a picture, by default | `ResourceLimitError` |
 
-The default admits an RGB image of 44 megapixels. It is lower than the native
-default because the address space is 4 GiB. On generated 8-bit RGB images, the
-module's memory, with the input in it, peaked at about 5 bytes for each output
-sample in one tile, 479 MiB for 33 megapixels. In tiles of 1,024 by 1,024,
-`decode` needed a quarter of that and `decodeRgba` a half. The result needs its
-own memory outside the module as well. Set a lower limit for untrusted files on
-small devices, and decode large images by `region` or with `reduce`.
+The default of `maxOutputSamples` admits an RGB image of 44 megapixels. It is
+lower than the native default because the address space is 4 GiB. On generated
+8-bit RGB images, the module's memory, with the input in it, peaked at about 5
+bytes for each output sample in one tile, 479 MiB for 33 megapixels. In tiles of
+1,024 by 1,024, `decode` needed a quarter of that and `decodeRgba` a half. The
+result needs its own memory outside the module as well. Set a lower limit for
+untrusted files on small devices, and decode large images by `region` or with
+`reduce`.
 
 Encoding generated 8-bit RGB images took about 5.5 bytes of the module's memory
 for each sample in one tile, 509 MiB for 33 megapixels, with the copy of the
@@ -454,8 +454,9 @@ are half as long here.
   values, and writing them. Such a file is still rendered.
 - Writing JPX files, and Motion JPEG 2000 files, whose [names here](adapters.md)
   are settled and not built, and JPIP.
-- Raw codestreams that use extensions of Part 2 decode as they do natively, but
-  this page makes no promise of them.
+- Encoding with the [extensions of Part 2](part2-encoding.md): no option chooses
+  one. Raw codestreams that use them decode as they do natively, but this page
+  makes no promise of them.
 
 ## Tests
 

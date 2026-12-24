@@ -394,7 +394,7 @@ the boxes are written in the order of the options.
 
 A codestream that exists already cannot be put into a file here, nor can a
 palette of other colours or an animation be made. The [library](file-writing.md)
-does more.
+does more. No option chooses an [extension of Part 2](part2-encoding.md) either.
 
 ### Limits
 
