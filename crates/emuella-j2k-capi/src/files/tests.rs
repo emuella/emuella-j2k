@@ -6,7 +6,7 @@ use crate::tests::{
     TestSource, colored_file, container_create, container_request_for, described_file,
     described_options, expected_refusal, general_source, source_descriptor, take_refusal,
 };
-use emuella_j2k::{FileColor, FileFormat, decode, read_file_metadata};
+use emuella_j2k::{FileColor, FileFormat, decode, decode_rendered_partial, read_file_metadata};
 use static_assertions::assert_impl_all;
 
 assert_impl_all!(FileMetadataState: Send, Sync);
@@ -258,6 +258,78 @@ fn the_described_options_render() {
 }
 
 #[test]
+fn rendered_parts_take_the_icc_options() {
+    let both = Both::new(&described_file());
+    let rendered = whole(EMUELLA_J2K_DECODE_MODE_RENDERED);
+    let window = EmuellaJ2kContainerDecodeRequestV0 {
+        window: EMUELLA_J2K_WINDOW_REGION,
+        x: 5,
+        y: 3,
+        width: 11,
+        height: 9,
+        ..rendered
+    };
+    let reduced = EmuellaJ2kContainerDecodeRequestV0 {
+        discard_levels: 1,
+        ..window
+    };
+    let part = PartialDecodeOptions::default()
+        .with_target_layout(ComponentLayout::Planar)
+        .with_region(Some(Region {
+            x: 5,
+            y: 3,
+            width: 11,
+            height: 9,
+        }));
+    let lower = part
+        .clone()
+        .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 });
+    for (request, options) in [(&window, part), (&reduced, lower)] {
+        // The facade has no black point for the ICC-absolute intent, so its
+        // refusal shows that both options arrive.
+        for (raw, intent, compensation) in [
+            (
+                EMUELLA_J2K_ICC_INTENT_MEDIA_RELATIVE_COLORIMETRIC,
+                IccRenderingIntent::MediaRelativeColorimetric,
+                true,
+            ),
+            (
+                EMUELLA_J2K_ICC_INTENT_ABSOLUTE_COLORIMETRIC,
+                IccRenderingIntent::IccAbsoluteColorimetric,
+                false,
+            ),
+            (
+                EMUELLA_J2K_ICC_INTENT_ABSOLUTE_COLORIMETRIC,
+                IccRenderingIntent::IccAbsoluteColorimetric,
+                true,
+            ),
+        ] {
+            let options = options
+                .clone()
+                .with_any_icc_profile(Some(intent))
+                .with_icc_black_point_compensation(compensation);
+            let expected = decode_rendered_partial(&both.source.bytes, &options);
+            let absolute = raw == EMUELLA_J2K_ICC_INTENT_ABSOLUTE_COLORIMETRIC;
+            assert_eq!(expected.is_ok(), !(absolute && compensation));
+            let expected = expected.map_err(|error| expected_refusal(&error));
+            for decoder in both.decoders() {
+                let icc = icc(raw, compensation.into());
+                let actual = decode_with(decoder, request, Some(&icc), ptr::null());
+                assert_eq!(actual, expected, "{options:?}");
+            }
+        }
+        for decoder in both.decoders() {
+            for icc in [None, Some(&icc(0, 0))] {
+                assert_eq!(
+                    decode_with(decoder, request, icc, ptr::null()),
+                    Err(UNADMITTED)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn icc_options_are_refused_where_nothing_uses_them() {
     let both = Both::new(&described_file());
     let invalid = Err([EMUELLA_J2K_STATUS_INVALID_ARGUMENT as u8, 0]);
@@ -295,22 +367,10 @@ fn icc_options_are_refused_where_nothing_uses_them() {
             );
         }
         let components = whole(EMUELLA_J2K_DECODE_MODE_COMPONENTS);
-        let reduced = EmuellaJ2kContainerDecodeRequestV0 {
-            discard_levels: 1,
-            ..rendered
-        };
-        let window = EmuellaJ2kContainerDecodeRequestV0 {
-            window: EMUELLA_J2K_WINDOW_REGION,
-            width: 8,
-            height: 8,
-            ..rendered
-        };
-        for request in [&components, &reduced, &window] {
-            assert_eq!(
-                decode_with(decoder, request, Some(&given), ptr::null()),
-                invalid
-            );
-        }
+        assert_eq!(
+            decode_with(decoder, &components, Some(&given), ptr::null()),
+            invalid
+        );
         // Options that ask for nothing are as none.
         assert!(decode_with(decoder, &components, Some(&icc(0, 0)), ptr::null()).is_ok());
     }

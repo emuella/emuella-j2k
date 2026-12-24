@@ -646,7 +646,7 @@ pub struct JpxMetadataBox<'a> {
 }
 
 /// What a metadata box is about when no Number List box says otherwise.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum JpxMetadataPlace {
     /// At the top level of the file: all of it.

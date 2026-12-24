@@ -13,7 +13,7 @@
 //! | Decode an owned full image | [`decode`] | [`DecodeOptions`], [`DecodeMode`], [`Image`], [`ImageData`] |
 //! | Discover and fill caller-owned storage | [`decode_shape`], [`decode_component_info`], [`decode_into`] | [`DecodeShape`], [`ComponentInfo`], [`ImageInfo`], [`ImageViewMut`], [`PlaneMut`] |
 //! | Select native components, a region or reduction | [`decode_partial`], [`decode_partial_info`], [`decode_partial_component_info`], [`decode_partial_into`] | [`PartialDecodeOptions`], [`ComponentInfo`] |
-//! | Request bounded rendered partial output | [`decode_rendered_partial`], [`decode_rendered_partial_info`], [`decode_rendered_partial_into`] | [`PartialDecodeOptions`] and the sYCC profile |
+//! | Render a region, tile, reduction or the first quality layers | [`decode_rendered_partial`], [`decode_rendered_partial_info`], [`decode_rendered_partial_into`] | [`PartialDecodeOptions`], [`IccRenderingIntent`] |
 //! | Decode a JP2 or JPH file from a positioned source, without reading it whole | [`SourceFileDecoder`] | [`SourceFileLimits`], [`CodestreamSource`] |
 //! | Stop a decode that is running | [`decode_with_stop`], [`decode_partial_with_stop`], [`decode_rendered_partial_with_stop`], [`SourceDecoder::decode_with_stop`] | [`J2kError::Cancelled`] |
 //! | Render or convert through an ICC profile that Part 1 does not admit | [`DecodeOptions::any_icc_profile`], [`apply_icc_profile`], [`apply_icc_profile_with_black_point_compensation`] | [`IccRenderingIntent`], [`DecodeOptions::icc_black_point_compensation`], [`Image`] |

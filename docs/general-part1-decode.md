@@ -666,10 +666,8 @@ naming `plane.sample_format` when a selected component differs.
 These stages are the component path. Rendered output, including JP2 and JPH
 presentation of HTJ2K codestreams, comes from the
 [general presentation](jp2-presentation.md#general-presentation), which
-presents the components this path decodes. Rendered partial requests stay
-refused, apart from the
-[bounded sYCC rendered partial](architecture.md#bounded-sycc-rendered-partial-projection),
-which renders a window of this path's decode.
+presents the components this path decodes, for a whole image and for
+[a part of one](jp2-presentation.md#parts-of-an-image).
 
 ## Testing
 

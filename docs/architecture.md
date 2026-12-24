@@ -605,11 +605,11 @@ a codestream reconstruction input and does not acquire JP2 presentation
 semantics. JPH and HTJ2K admission are unchanged.
 
 Public native component output remains unchanged. Unequal-grid rendered decode
-is limited to sYCC, whose subsampled channels the general presentation and the
-bounded sYCC rendered partial below hold on the image grid. Existing
-resolution reductions continue to describe native component
-reconstruction; no rendered-reduction interpretation is selected by
-common-grid or JP2 default-image planning.
+is limited to sYCC, whose subsampled channels the general presentation holds on
+the image grid, for a whole image and for a part. Resolution reductions of
+`decode_partial` continue to describe native component reconstruction, and
+[rendered partial decoding](#rendered-partial-decoding) presents a reduced image;
+common-grid and JP2 default-image planning select neither.
 
 The neutral SIZ arithmetic follows the image, component, registration and
 reduced-grid navigation in ISO/IEC 15444-1:2024, Annex A, A.5.1 and A.9.1,
@@ -619,80 +619,37 @@ I.5.3.1.1. The reviewed retrieval revision was
 tests are project-authored and do not reproduce standards prose, equations or
 tables.
 
-## Bounded sYCC rendered partial projection
+## Rendered partial decoding
 
-The additive `decode_rendered_partial`, `decode_rendered_partial_info` and
-`decode_rendered_partial_into` APIs reuse `PartialDecodeOptions` without
-changing the native partial API. They render a region of one direct, unsigned
-8-bit JP2 sYCC profile. The first component is Y on a 1 × 1 SIZ grid and the
-second and third components are Cb and Cr on matching 2 × 2 grids. The input
-must contain exactly one contiguous codestream, ending with its EOC marker,
-and one enumerated sYCC colour specification, and no multiple-component
-transform. Beside the codestream, the file holds only its signature, file type
-and JP2 header boxes, and the header holds only the image header,
-bits-per-component and colour specification boxes. This excludes palettes,
-component mappings, channel definitions, alpha, ICC interpretation and
-additional colour specifications. The native codestream must satisfy the
-existing single-tile subsampled-component admission, including zero image
-and tile origins. CRG may be absent or may contain exactly one all-zero
-registration pair for each of the three components. Every nearby profile
-remains unsupported, including signed or higher-precision samples, different
-sampling, non-zero registration, multiple codestreams and indirect component
-mappings.
+`decode_rendered_partial`, `decode_rendered_partial_info` and
+`decode_rendered_partial_into` take the same `PartialDecodeOptions` as the
+native partial API and render a region, a tile, a reduction or the first quality
+layers. What they accept and return is described with
+[JP2 presentation](jp2-presentation.md#parts-of-an-image). They began as a
+bounded profile for one kind of sYCC file, which the design below replaced with
+the same output.
 
-With zero registration, chroma sample `(x / 2, y / 2)` is selected for output
-sample `(x, y)`, using integer division. This is a nearest-neighbour,
-zero-order hold over each 2 × 2 block; the last chroma sample is extended to an
-odd right or bottom edge. The selected Y, Cb and Cr values are converted using
-binary64 arithmetic and the sYCC coefficients `1.402`, `0.34413`, `0.71414`
-and `1.772`, with a chroma centre of 128. Each result is rounded to the nearest
-integer, with halfway cases away from zero, then clipped to `[0, 255]`. Output
-is three unsigned 8-bit sRGB channels, stored in the caller-selected planar or
-interleaved layout.
+The crate-private `general_presentation` module resolves a rendered request in
+one place: the colour, palette, channels and any ICC conversion, whether the
+whole image or a part is asked for. The whole-image and the partial plan then
+differ in the area that they decode and in the bounds that they check, so a part
+renders the files that the whole image renders and refuses the rest with the
+same errors. Both end in one renderer, which takes, for each component, the
+decoded samples that the output's columns and rows show.
 
-A request is a non-empty, full-resolution, image-relative rectangle wholly
-inside the image. It must select all channels, no tile and no quality-layer
-limit, and the codestream must use reversible 5/3 coding and the existing
-direct selective codestream profile; irreversible 9/7 requests fail closed.
-The APIs never select compatibility or full-image-decode-and-crop fallback.
+A reduction by `d` levels divides the reference grid by `2^d` and leaves every
+component's separations as they are (ISO/IEC 15444-1:2024 B.5). The renderer
+works on that reduced grid, so sample and hold needs no rule of its own there. A
+component sample shown at the edge of a part can lie outside it. The plan widens
+the decoded area to such samples, and the renderer leaves the surplus out. The
+decode is that of the [general Part 1 path](general-part1-decode.md), which reads
+only the tiles and code-blocks that the area needs. Nothing decodes a whole
+image to crop it, and caller-owned storage is written only after the part has
+been decoded and rendered.
 
-For a requested half-open rectangle, the general Part 1 path decodes the
-reference-grid area from the preceding even x and y coordinates to the
-requested right and bottom edges into owned native staging. This retains the
-co-sited chroma needed by odd starts. The general presentation's sample and
-hold and sYCC conversion then render the window from the absolute output
-coordinates and crop surplus luma, so that the window equals the same window
-of the general presentation of the whole image. Caller-owned publication
-occurs only after reconstruction and projection both succeed. Rendered descriptors have no
-source-component identity; their origin is the absolute requested x and y,
-their separation is one, and their dimensions are the requested dimensions.
-
-A whole-image rendered decode of such a file, reversible or irreversible, is
-served by the [general presentation](jp2-presentation.md#subsampled-sycc),
-which holds and converts the samples as this projection does. The general
-presentation also renders 9- to 16-bit greyscale at its own precision. The
-bounded whole-image sYCC 4:2:0 and direct high-precision greyscale routes that
-once served these files are retired ([retired bounded routes](decoding-profiles.md#retired-bounded-routes)).
-
-| Boundary | Supported now | Deferred |
-| --- | --- | --- |
-| Container and colour | One JP2, one Part 1 codestream, one enumerated sYCC specification, direct Y/Cb/Cr | raw rendered output, JPH/HT, indirect mapping, ICC and alpha |
-| Samples and grids | unsigned u8, Y 1×1, Cb/Cr 2×2, zero image/tile origins, absent or all-zero CRG | high-depth or direct greyscale partial, other sampling, non-zero origins or CRG |
-| Coding and selection | one tile, reversible 5/3, full resolution, all channels, no quality limit | multiple tiles, reductions, quality-layer limits and partial 9/7 |
-| Output | planar or RGB-interleaved u8, checked owned staging before caller publication | compatibility fallback and raw component presentation |
-
-Native component decode, including the existing native partial APIs, continues
-to return native component grids without colour conversion or resampling. Raw
-J2K rendered decode continues to fail closed. The project authority is
-ISO/IEC 15444-1:2024, clauses A.5.1, A.9.1, B.1–B.3, I.5.3.1.1,
-I.5.3.3 Table I.10 and J.14, reviewed at retrieval revision
-`34e5d1639b9f121807e620c001893ca9d2c8f977` in bundle
-`1a7a03799078b476bf38e91786b979059b4c533d`. The rendered comparison authority
-is ISO/IEC 15444-4:2024, Annex G, reviewed at retrieval revision
-`725ecba70e5d03eff3f6ce9626bb9cb08dd4e0c7` in bundle
-`7b3d8d60cd4d4f6c056cd108d928b7f99f492aa9`. This description, the
-nearest-neighbour hold policy and the synthetic fixtures are project-authored;
-no ISO expression is reproduced.
+The JP2 clauses and the retrieval revision are those of
+[JP2 presentation](jp2-presentation.md). The hold policy and the tests are
+project-authored; no ISO expression is reproduced.
 
 ## Baseline JP2 header admission
 

@@ -11,7 +11,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 const REGION_OF_INTEREST: FourCc = FourCc::new(*b"roid");
-const SIGNATURE: FourCc = FourCc::new(*b"chck");
+pub(super) const SIGNATURE: FourCc = FourCc::new(*b"chck");
 const REPRODUCTIONS: FourCc = FourCc::new(*b"drep");
 /// Under either of the types that the text gives them.
 const DECOMPOSED_XML: [FourCc; 2] = [FourCc::new(*b"dxml"), FourCc::new(*b"xmld")];
@@ -33,27 +33,11 @@ pub fn codestream_rights(contents: &JpxContents<'_>, place: JpxMetadataPlace) ->
     })
 }
 
-/// A place, for a map.
-type Key = (u8, usize, usize);
-
-fn key(place: JpxMetadataPlace) -> Option<Key> {
-    Some(match place {
-        JpxMetadataPlace::File => (0, 0, 0),
-        JpxMetadataPlace::Jp2Header => (1, 0, 0),
-        JpxMetadataPlace::CodestreamHeader(index) => (2, index, 0),
-        JpxMetadataPlace::LayerHeader(index) => (3, index, 0),
-        JpxMetadataPlace::LayerExtension(extension) => (4, extension, 0),
-        JpxMetadataPlace::ExtensionCodestreamHeader { extension, header } => (5, extension, header),
-        JpxMetadataPlace::ExtensionLayerHeader { extension, header } => (6, extension, header),
-        JpxMetadataPlace::FragmentTable(_) | JpxMetadataPlace::MultipleCodestreams => return None,
-    })
-}
-
 /// The metadata of a description, as a tree at each place.
 pub(super) struct Metadata<'c> {
     boxes: &'c [JpxMetadataBox<'c>],
     /// The boxes in no other metadata box, by place.
-    roots: BTreeMap<Key, Vec<usize>>,
+    roots: BTreeMap<JpxMetadataPlace, Vec<usize>>,
     /// What each box has in it.
     children: Vec<Vec<usize>>,
 }
@@ -70,15 +54,15 @@ impl<'c> Metadata<'c> {
         };
         let mut depths = Vec::with_capacity(boxes.len());
         for (index, one) in boxes.iter().enumerate() {
-            let Some(key) = key(one.place).filter(|_| exists(contents, headers, one.place)) else {
+            if !exists(contents, headers, one.place) {
                 return refuse(
                     PARAMETER,
                     "metadata is at a place that the file has, and not with fragments or in a \
                      group of codestreams",
                 );
-            };
+            }
             let Some(parent) = one.parent else {
-                this.roots.entry(key).or_default().push(index);
+                this.roots.entry(one.place).or_default().push(index);
                 depths.push(0);
                 continue;
             };
@@ -237,21 +221,42 @@ impl<'c> Metadata<'c> {
     }
 
     /// M.11.17 (pages 220 and 221): the type of signature is one that the text
-    /// lists, and one of all bytes before it is in no other box.
+    /// lists, with as many bytes as it has, and one of all bytes before it is in
+    /// no other box. [`super::signatures`] has the range of any other.
     fn check_signature(&self, index: usize) -> WriteResult<()> {
         let one = &self.boxes[index];
         let JpxMetadata::Contents(contents) = &one.contents else {
             return Ok(());
         };
-        match &contents[..] {
-            [0..=5, 0, ..] if one.parent.is_none() && one.place == JpxMetadataPlace::File => Ok(()),
-            [0..=5, 1, rest @ ..] if rest.len() >= 16 => Ok(()),
-            _ => refuse(
+        let (kind, signature) = match &contents[..] {
+            [kind @ 0..=5, 0, rest @ ..]
+                if one.parent.is_none() && one.place == JpxMetadataPlace::File =>
+            {
+                (*kind, rest)
+            }
+            [kind @ 0..=5, 1, rest @ ..] if rest.len() >= 16 => (*kind, &rest[16..]),
+            _ => {
+                return refuse(
+                    PARAMETER,
+                    "a Digital Signature box has a type and a source that the text lists, and one \
+                     of all bytes before it is at the top level of the file",
+                );
+            }
+        };
+        // Table M.50. The key gives the length of an RSA signature.
+        let fits = match kind {
+            0 => signature.len() == 16,
+            1 => signature.len() == 20,
+            2 => signature.len() == 40,
+            _ => !signature.is_empty(),
+        };
+        if !fits {
+            return refuse(
                 PARAMETER,
-                "a Digital Signature box has a type and a source that the text lists, and one of \
-                 all bytes before it is at the top level of the file",
-            ),
+                "a Digital Signature box has a signature of the length that its type has",
+            );
         }
+        Ok(())
     }
 
     /// Write the boxes of `place` for which `wanted` takes whether they are
@@ -262,7 +267,7 @@ impl<'c> Metadata<'c> {
         place: JpxMetadataPlace,
         wanted: impl Fn(bool) -> bool,
     ) -> WriteResult<()> {
-        let roots = key(place).and_then(|key| self.roots.get(&key));
+        let roots = self.roots.get(&place);
         for &root in roots.into_iter().flatten() {
             if wanted(FourCc(self.boxes[root].box_type) == LABEL) {
                 self.write_box(out, root)?;

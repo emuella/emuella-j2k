@@ -103,7 +103,7 @@ condition. Native access remains available; caller bytes are unchanged.
 
 ICC, sYCC with optional presentation, premultiplied or colour-specific alpha,
 unknown/unassociated channel semantics, additional mapped channels, higher
-precision, resampling, registration, rendered partial/reduced output,
+precision, resampling, registration, rendered parts and reductions,
 JPH/HT presentation and multiple codestreams remain outside this profile.
 Additional colour descriptions are conservatively unsupported; the first
 `colr` is never replaced by a later supported description. Unused palette
@@ -157,16 +157,13 @@ definitions (Table I.18). Each value of `B` bits is first scaled to the
 colourspace's range, `Lmin` 0 to `Lmax` 255 (Table I.10, PDF page 173), so
 8-bit channels are used as stored. Chroma is centred on 128, and R, G and B
 follow with the coefficients of the inverse irreversible component transform
-(G.3, Equations G-12 to G-14, PDF page 155), as in the
-[bounded sYCC rendered partial](architecture.md#bounded-sycc-rendered-partial-projection).
+(G.3, Equations G-12 to G-14, PDF page 155).
 The colours share the precision of the widest of the three channels:
-each is scaled to it, rounded to nearest with halves upwards, and clipped. At
-8 bits the result equals the bounded partial's sample for sample. Opacity keeps
-its stored format. Premultiplied opacity returns `Unsupported`
+each is scaled to it, rounded to nearest with halves upwards, and clipped.
+Opacity keeps its stored format. Premultiplied opacity returns `Unsupported`
 (`ContainerBox`), since its colours would need resolving before conversion.
-The corpus holds neither IEC 61966-2-1 nor its amendment, so this projection
-generalises the bounded projection rather than reproducing the amendment's
-text.
+The corpus holds neither IEC 61966-2-1 nor its amendment, so this projection is
+the project's own and does not reproduce the amendment's text.
 Above 8 bits it keeps that literal map: values are scaled to 0 to 255 before
 chroma is centred on 128. No locked comparison exercises sYCC above 8 bits, so
 that precision is covered by the synthetic vectors only.
@@ -176,8 +173,7 @@ that precision is covered by the synthetic vectors only.
 The sYCC conversion needs Y, Cb and Cr at every image sample, so subsampled
 components (A.5.1) are upsampled onto the image grid first. ISO/IEC 15444-4:2024
 G.3 (PDF page 47) calls for this upsampling but leaves the method outside its
-scope. This presentation uses sample and hold, as the bounded rendered partial
-does:
+scope. This presentation uses sample and hold:
 the image sample at reference grid point `x` takes the component sample at
 `floor(x / XRsiz)`, and likewise vertically. When the image origin falls
 between component samples, the leading grid points precede every component
@@ -374,6 +370,48 @@ components.
 
 This too is implemented from the text and self-checked.
 
+### Parts of an image
+
+`decode_rendered_partial` renders a region or a tile, at full or reduced
+resolution, from every quality layer or the first few. It serves every raw
+codestream, JP2 file and JPH file whose whole image this presentation renders,
+with the ICC options of `PartialDecodeOptions` where the whole image needs those
+of `DecodeOptions`, and refuses every other file as `decode` does. The one
+exception is a raw codestream that needs a capability of ISO/IEC 15444-2, which
+only `decode` renders. `decode_rendered_partial_info` describes the output from
+the headers, and `decode_rendered_partial_into` writes to the caller's storage.
+
+- At full resolution, a part equals the same part cut from the whole rendered
+  image, sample for sample. That includes the upsampling of
+  [subsampled sYCC](#subsampled-sycc): a part takes the chroma samples that the
+  whole image shows there, also where they lie outside the part.
+- A reduction by `d` levels renders the components as they are at that
+  resolution. Its image covers the reference grid divided by `2^d`, both ends
+  rounded up (B.5, Equation B-15), and a part covers its own edges divided
+  likewise. Component separations do not change, so subsampled components are
+  held on the reduced grid as they are on the full one.
+- A layer limit renders the components as those layers give them.
+- Each channel's `ComponentInfo` tells where the part begins in the image at the
+  requested resolution, and names no source component.
+
+A part without a sample at the requested resolution is `InvalidParameter`, as is
+a region or a tile outside the image. A component without a sample in the reduced
+image leaves nothing to hold, and is `Unsupported` (`ComponentLayout`). So is a
+selection of components, since a rendered channel is not one; the codestream
+domain and a reduction beyond the decomposition levels are `Unsupported`
+(`PartialDecodeMode`).
+
+The samples of a component that goes through a palette are indices, not
+intensities. A reduction or a layer limit gives indices of a lower resolution or
+quality, which can name unrelated colours. An index outside the table is
+`Unsupported` (`ContainerBox`) when the part shows it, and does not matter when
+it does not. Decode such a file at full resolution and scale its colours to get a
+smaller picture.
+
+The limits count the rendered part, not the image, so a part of an image that is
+too large to render whole is served. Damage is found where the part's decode
+reads it, and a request for the whole image reads all of it.
+
 ### Signed channels
 
 Enumerated greyscale, sRGB and sYCC carry unsigned channel values only
@@ -389,7 +427,7 @@ signed components as stored. Opacity with no colour association, colour-specific
 opacity that differs between colours and out-of-table palette indices return
 `Unsupported` (`ContainerBox`). Subsampled channels outside sYCC and nonzero
 component registration return `Unsupported` (`ComponentLayout`). Multiple
-codestreams and rendered partial or reduced output remain unsupported.
+codestreams remain unsupported.
 
 ### JPH
 
@@ -413,9 +451,7 @@ Classifying a JP2 or JPH file whose codestream the general path admits changes
 some reported refusals. A JPH file without `colr` reports `ColorModel` rather
 than a refusal of other header boxes. Component-mode partial requests for a
 wrapped HTJ2K codestream that only the general path admits decode there, as
-[component mode](#component-mode) describes; rendered partial requests stay
-`Unsupported`, and `decode_rendered_partial` and
-`decode_rendered_partial_info` report the same feature. A JPH file whose
+[component mode](#component-mode) describes. A JPH file whose
 components differ in precision or signedness, for which inspection reports no
 single image description, has its component selection validated against the
 codestream's SIZ, as a JP2 file's is. Such a file was refused before with
@@ -456,8 +492,7 @@ caller-owned targets, `IncrementalDecoder` and partial work plans agree with
 HTJ2K routes render as its components, with one codestream, enumerated
 greyscale or sRGB colour and no palette, component mapping or channel
 definition box, is admitted on the same terms. The file's presentation boxes do
-not apply to these component requests, and rendered partial requests stay
-refused.
+not apply to these component requests.
 
 ### Files read on demand
 
@@ -474,8 +509,9 @@ passed over is empty, and the container parser judges that. A file is therefore
 refused for the same faults as in memory, and the offset of a faulty box is given
 in the real file. `decode_rendered` resolves the palette, channels and colour as
 `decode` does and gives the same image. `decode_partial` gives the components
-that `SourceDecoder` gives, and `decode_rendered_partial` the windows of the one
-profile that has them, which `rendered_partial_info` describes without a read.
+that `SourceDecoder` gives. `decode_rendered_partial` renders the same
+[parts](#parts-of-an-image) as in memory and reads only the tiles that the part
+needs, and `rendered_partial_info` describes a part without a read.
 
 What is not read whole cannot be judged whole, so three things differ:
 

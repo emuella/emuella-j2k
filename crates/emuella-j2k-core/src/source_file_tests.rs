@@ -189,7 +189,6 @@ fn files() -> Vec<(&'static str, Vec<u8>)> {
         ("sRGB", file(3, &jp2(FileColor::Srgb), false, 1)),
         ("sYCC", file(3, &jp2(FileColor::Sycc), false, 1)),
         ("sYCC 4:2:0", file(3, &jp2(FileColor::Sycc), false, 2)),
-        // The one profile whose windows are rendered.
         ("bounded sYCC", rendered_partial_fixture().0),
         (
             "palette",
@@ -215,6 +214,15 @@ fn files() -> Vec<(&'static str, Vec<u8>)> {
                 &FileWriteOptions::new(FileFormat::Jph, FileColor::Srgb).with_metadata(&METADATA),
                 true,
                 1,
+            ),
+        ),
+        (
+            "JPH sYCC 4:2:0",
+            file(
+                3,
+                &FileWriteOptions::new(FileFormat::Jph, FileColor::Sycc),
+                true,
+                2,
             ),
         ),
         (
@@ -484,12 +492,160 @@ fn a_request_reads_only_the_tiles_it_needs() {
     let read = decoder.source().read.load(Ordering::Relaxed) - opened;
     // One tile of six.
     assert!(read > 0 && read < packets / 3, "{read} {packets}");
+    let before = opened + read;
+    decoder
+        .decode_rendered_partial(&window(0, 0, 8, 8))
+        .unwrap();
+    let rendered_part = decoder.source().read.load(Ordering::Relaxed) - before;
+    assert_eq!(rendered_part, read);
+    let before = before + read;
     decoder.decode_rendered(&rendered()).unwrap();
-    assert!(decoder.source().read.load(Ordering::Relaxed) < 2 * packets);
+    assert!(decoder.source().read.load(Ordering::Relaxed) - before < 2 * packets);
 
     let source = Watched::new(&file);
     read_source_file_metadata(&source, &FileMetadataLimits::default()).unwrap();
     assert!(source.read.load(Ordering::Relaxed) < 1_000);
+}
+
+/// Rendered parts at each quality that the files have, and in each layout.
+fn rendered_parts() -> Vec<PartialDecodeOptions> {
+    let reduced = |options, discard_levels| PartialDecodeOptions {
+        resolution: ResolutionLevel::Reduced { discard_levels },
+        ..options
+    };
+    let parts = [
+        PartialDecodeOptions::default(),
+        window(5, 3, 21, 14),
+        // Across the edges of the tiles, and at the end of the image.
+        window(15, 15, 2, 2),
+        window(39, 23, 1, 1),
+        PartialDecodeOptions {
+            tile: Some(TileSelection {
+                tile_x: 2,
+                tile_y: 1,
+            }),
+            ..PartialDecodeOptions::default()
+        },
+        reduced(PartialDecodeOptions::default(), 1),
+        reduced(window(5, 3, 21, 14), 1),
+        reduced(window(16, 0, 24, 16), 2),
+        PartialDecodeOptions {
+            max_quality_layers: Some(1),
+            ..window(3, 7, 30, 11)
+        },
+    ];
+    parts
+        .into_iter()
+        .flat_map(|options| {
+            [ComponentLayout::Interleaved, ComponentLayout::Planar].map(|target_layout| {
+                PartialDecodeOptions {
+                    target_layout,
+                    any_icc_profile: Some(IccRenderingIntent::MediaRelativeColorimetric),
+                    icc_black_point_compensation: true,
+                    ..options.clone()
+                }
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn every_rendered_file_gives_its_rendered_parts() {
+    let unset = AtomicBool::new(false);
+    let set = AtomicBool::new(true);
+    for (name, file) in files() {
+        let source = Watched::new(&file);
+        let decoder = SourceFileDecoder::open(&source).unwrap();
+        let mut given = 0;
+        for options in rendered_parts() {
+            let context = format!("{name}: {options:?}");
+            let image = decoder.decode_rendered_partial(&options);
+            assert_alike(
+                image.clone(),
+                decode_rendered_partial(&file, &options),
+                &context,
+            );
+            // The bounded file has another size, so some parts are not in it.
+            let image = match image {
+                Ok(image) => image,
+                Err(_) if name == "bounded sYCC" => continue,
+                Err(error) => panic!("{context}: {error:?}"),
+            };
+            given += 1;
+            let before = source.reads.load(Ordering::Relaxed);
+            let info = decoder.rendered_partial_info(&options).unwrap();
+            assert_eq!(info, image.info, "{context}");
+            for stopped in [
+                decoder.decode_rendered_partial_with_stop(&options, &set),
+                decode_rendered_partial_with_stop(&file, &options, &set),
+            ] {
+                assert_eq!(stopped, Err(J2kError::Cancelled), "{context}");
+            }
+            assert_eq!(source.reads.load(Ordering::Relaxed), before, "{context}");
+            for finished in [
+                decoder.decode_rendered_partial_with_stop(&options, &unset),
+                decode_rendered_partial_with_stop(&file, &options, &unset),
+            ] {
+                assert_eq!(finished.as_ref(), Ok(&image), "{context}");
+            }
+        }
+        assert!(given > 0, "{name}");
+    }
+}
+
+/// A flag stops a part in the stages in which it stops the whole image: at
+/// each tile, and once more when all are decoded.
+#[test]
+fn a_flag_stops_a_rendered_part_in_every_stage() {
+    let file = named("sYCC 4:2:0");
+    let part = window(5, 3, 21, 14);
+    let expected = decode_rendered_partial(&file, &part);
+    assert!(expected.is_ok());
+    let opening = Watched::new(&file);
+    let decoder = SourceFileDecoder::open(&opening).unwrap();
+    let opened = opening.reads.load(Ordering::Relaxed);
+    decoder.decode_rendered_partial(&part).unwrap();
+    let reads = opening.reads.load(Ordering::Relaxed);
+    // The part lies in four tiles.
+    assert!(reads >= opened + 4, "{opened} {reads}");
+    for stop_at in opened..reads {
+        let mut source = Watched::new(&file);
+        source.stop_at = stop_at;
+        let decoder = SourceFileDecoder::open(&source).unwrap();
+        assert_eq!(
+            decoder.decode_rendered_partial_with_stop(&part, &source.stop),
+            Err(J2kError::Cancelled),
+            "{stop_at}"
+        );
+        // The decoder is ready for more.
+        source.stop.store(false, Ordering::Relaxed);
+        assert_eq!(
+            decoder.decode_rendered_partial_with_stop(&part, &source.stop),
+            expected
+        );
+    }
+
+    // In memory, and with every component decoded before the flag is set.
+    let (_, contents) = codestream(&file);
+    let parsed = emuella_j2k_codestream::parse(contents).unwrap();
+    let admission =
+        emuella_j2k_codestream::plan_general_part1_codestream(contents, &parsed).unwrap();
+    let render = |sets: bool| {
+        let stop = AtomicBool::new(false);
+        plan_rendered_partial(&file, &part)
+            .unwrap()
+            .render(Some(&stop), |request, control| {
+                let decoded = emuella_j2k_codestream::decode_general_part1_controlled_with_work(
+                    contents, &parsed, &admission, request, control,
+                );
+                assert!(matches!(decoded, Ok(Some(_))));
+                stop.store(sets, Ordering::Relaxed);
+                decoded
+            })
+            .map(|(image, _)| image)
+    };
+    assert_eq!(render(false), expected);
+    assert_eq!(render(true), Err(J2kError::Cancelled));
 }
 
 #[test]

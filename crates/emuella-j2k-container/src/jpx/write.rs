@@ -4,6 +4,7 @@
 
 mod codestreams;
 mod metadata;
+mod signatures;
 
 use super::{
     BASELINES, BRAND_JPX, CODESTREAM_HEADER, COLOR_GROUP, COMPOSITION, COMPOSITION_OPTIONS,
@@ -102,6 +103,11 @@ pub struct JpxContents<'a> {
     /// and `first_layer` are not used.
     pub extensions: Vec<JpxLayerExtension<'a>>,
     /// The metadata boxes, a parent before what is in it.
+    ///
+    /// A Digital Signature box can state the range of bytes that it is of, which
+    /// has to be right for the file that is written. A box at the top level can
+    /// be written with a range of 0 and 0 first, all of the file: its fields do
+    /// not move any other box.
     pub metadata: Vec<JpxMetadataBox<'a>>,
     /// Features for the Reader Requirements box that only the caller knows of:
     /// 36, 37 and 38, that there is metadata on the content, the history and
@@ -203,6 +209,9 @@ pub fn write_jpx(
     }
     metadata.write(out, JpxMetadataPlace::File, |_| true)?;
     codestreams::write(out, contents, media)?;
+    if media {
+        signatures::check(contents, &output)?;
+    }
     Ok(output)
 }
 

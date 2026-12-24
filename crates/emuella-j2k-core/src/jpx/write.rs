@@ -80,7 +80,7 @@ pub fn write_jpx(contents: &JpxContents<'_>) -> Result<Vec<u8>> {
         && file.codestream_headers == headers.own
         && file.layer_headers == contents.layer_headers
         && file.composition == contents.composition
-        && file.metadata.len() == contents.metadata.len()
+        && arranged(&file.metadata) == arranged(&contents.metadata)
         && file.extensions.len() == contents.extensions.len()
         && file
             .extensions
@@ -99,8 +99,47 @@ pub fn write_jpx(contents: &JpxContents<'_>) -> Result<Vec<u8>> {
             message: "a JPX file does not have what it was written from".into(),
         });
     }
+    for (index, source) in sources.iter().enumerate() {
+        if read_jpx_codestream(&file, index)? != source.bytes {
+            return Err(J2kError::InternalInvariant {
+                message: "a JPX file does not have the codestreams it was written from".into(),
+            });
+        }
+    }
     drop(file);
     Ok(output)
+}
+
+/// A metadata box, and how many others it is in.
+type Arranged<'c, 'a> = (usize, JpxMetadataPlace, [u8; 4], &'c JpxMetadata<'a>);
+
+/// The boxes of `metadata` place by place, each before what is in it. At a
+/// place the labels are first, as they are in the headers of a written file.
+fn arranged<'c, 'a>(metadata: &'c [JpxMetadataBox<'a>]) -> Vec<Arranged<'c, 'a>> {
+    let mut children = alloc::vec![Vec::new(); metadata.len()];
+    let mut rest = Vec::new();
+    for (index, one) in metadata.iter().enumerate() {
+        match one.parent.and_then(|parent| children.get_mut(parent)) {
+            Some(children) => children.push(index),
+            None => rest.push(index),
+        }
+    }
+    let order = |index: &usize| {
+        (
+            metadata[*index].place,
+            metadata[*index].box_type != *b"lbl ",
+        )
+    };
+    rest.sort_by_key(order);
+    let mut rest: Vec<_> = rest.into_iter().rev().map(|index| (0, index)).collect();
+    let mut arranged = Vec::with_capacity(metadata.len());
+    while let Some((depth, index)) = rest.pop() {
+        let one = &metadata[index];
+        arranged.push((depth, one.place, one.box_type, &one.contents));
+        let within = children[index].iter().rev();
+        rest.extend(within.map(|child| (depth + 1, *child)));
+    }
+    arranged
 }
 
 /// Write the file of [`write_jpx`] in `output`, and give its length.

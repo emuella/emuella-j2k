@@ -74,27 +74,22 @@ applies its palette and channel definitions, and converts its colour space, to
 greyscale or sRGB, with opacity where the file has any. This is the
 [rendered decode](jp2-presentation.md) of the library, with its limits.
 
-In this version only the whole image is rendered, at its full size and with all
-its layers. `--tile`, `--reduce` and `--layers` need `--components`, and are
-refused without it. So is `--region`, except for the
-[sYCC 4:2:0 files](architecture.md#bounded-sycc-rendered-partial-projection) that
-the library's rendered partial decode admits.
-
 `--components` writes components as they are stored, before any palette or
-colour conversion, and takes a region, tile, reduction or number of layers for
-every input that decodes. `all` takes every component, and a list such as `0` or `2,1,0`
+colour conversion. `all` takes every component, and a list such as `0` or `2,1,0`
 takes some, in that order. One component is then written as greyscale and three
 as red, green and blue, whatever they are.
 
 A file whose colour is given by an ICC profile of the restricted kind is rendered
 through it. Any other profile needs `--icc-intent`, which chooses the rendering
 intent: `perceptual`, `relative`, `saturation` or `absolute`.
-`--black-point-compensation` may be added. See
+`--black-point-compensation` may be added. Neither goes with `--components`. See
 [any ICC profile](jp2-presentation.md#any-icc-profile).
 
 ### Selection
 
-Except as told above, these options need `--components`.
+These options take a part of the picture, or of its components with
+`--components`. A region or a tile holds the samples that it has in the whole
+picture, and only what it needs is decoded.
 
 - `--region X,Y,WIDTH,HEIGHT` takes a rectangle of the image, counted in samples
   of the full-size image from its top left corner.
@@ -103,6 +98,12 @@ Except as told above, these options need `--components`.
 - `--reduce N` leaves out the N finest decomposition levels, each of which halves
   the width and height, to within a sample. `info` tells how many there are.
 - `--layers N` uses the first N quality layers.
+
+A picture with a palette holds numbers of colours rather than colours. At a lower
+resolution, or from fewer layers, those numbers can name colours that have
+nothing to do with the picture, or none, which is refused. A raw codestream that
+needs Part 2 extensions gives a part of its picture only with `--components`. See
+[parts of an image](jp2-presentation.md#parts-of-an-image).
 
 ### Formats
 
@@ -135,10 +136,18 @@ a symbolic link to it.
 
 `--force` writes each picture to a new file beside OUTPUT, named
 `.emuella-j2k-*.tmp`, and gives it the name of OUTPUT once every picture is
-written. When writing fails, the files that it made are removed and those that
-it was to replace are as they were. Other names of a replaced file, or the file
-that a symbolic link led to, keep what they held. An OUTPUT that is a device or a
-pipe is written to directly.
+written. The new file has the read, write and execute permissions of the one that
+it replaces, and belongs to whoever runs the command. Other names of a replaced
+file, or the file that a symbolic link led to, keep what they held. An OUTPUT
+that is a device or a pipe is written to directly, and so is one that leads to
+the file that standard output or standard error goes to, as `/dev/stdout` does
+after `> image.png`.
+
+When writing fails, the files that it made are removed and those that it was to
+replace are as they were. Two cases are different. The files of a PGX set get
+their names one after another, so if that fails for one, those before it are
+already replaced. A command that is killed can leave `.emuella-j2k-*.tmp` files
+behind, which may be deleted.
 
 ### Limits
 
