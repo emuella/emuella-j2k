@@ -1,5 +1,5 @@
-//! Codestreams that this encoder makes with the component stages of Part 2, in
-//! files.
+//! Codestreams that this encoder makes with the component stages of Part 2, or
+//! with its start of the arithmetic coding bypass, in files.
 
 use super::refusals::refused;
 use super::*;
@@ -132,4 +132,33 @@ fn arrays_of_the_caller_are_undone_from_the_file() {
         written_and_read(&coded(&planes, &stages[1..], ht), &planes);
         written_and_read(&coded(&planes, &stages, ht), &planes);
     }
+}
+
+/// Rsiz has no bit for a start of the bypass, and a reader has to know of it all
+/// the same: features 6 and 84. No baseline reader does.
+#[test]
+fn a_start_of_the_bypass_is_required_of_a_reader() {
+    let plane: Vec<u8> = (0..63).map(|at| (at * 37 % 251) as u8).collect();
+    let components = [GeneralEncodeComponent::new(8, false, &plane, 9)];
+    let image = GeneralEncodeImage::new(SIZE.0, SIZE.1, &components);
+    let markers = GeneralEncodeMarkers::default().with_part2(
+        GeneralEncodePart2::default().with_bypass_start(GeneralEncodeBypassStart::ThirdBitplane),
+    );
+    let options =
+        GeneralEncodeOptions::default().with_code_block_style(GeneralEncodeCodeBlockStyle::BYPASS);
+    let control = GeneralEncodeControl::default();
+    let codestream = encode_general_with(&image, &options, &markers, &control).unwrap();
+    let source = JpxCodestreamSource::new(&codestream[..]);
+    let mut contents = JpxContents::new(vec![source], color(17));
+    let file = write_jpx(&contents).unwrap();
+    let read = read(&file);
+    assert!(read.departures().is_empty());
+    let listed = read.requirements.standard.iter().map(|one| one.feature);
+    assert_eq!(listed.collect::<Vec<_>>(), [6, 84]);
+    let rendered = part2::components().with_mode(DecodeMode::Rendered);
+    let layer = decode_jpx_layer(&read, 0, &rendered).unwrap();
+    assert_eq!(part2::planes(&layer), [&plane[..]]);
+
+    contents.baseline = true;
+    refused(&contents, "as its one extension");
 }

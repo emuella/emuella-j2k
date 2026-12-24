@@ -2,16 +2,15 @@
 
 use emuella_j2k::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
-    FileFormat, FileImageHeader, FileMetadata, FilePalette, FileWriteOptions, GridResolution,
-    ResolutionInfo, SampleFormat,
+    FileFormat, FileImageHeader, FileMetadata, FilePalette, FileWriteOptions, ResolutionInfo,
+    SampleFormat,
 };
-use js_sys::JsString;
 use wasm_bindgen::prelude::*;
 
 use crate::errors::{invalid, resource_limit};
-use crate::fields::{Fields, choose, list, narrow, narrow_signed, reserve};
-use crate::input;
+use crate::fields::{Fields, choose, list, narrow, narrow_signed};
 use crate::options::MAX_COMPONENTS;
+use crate::values::{bytes, format, resolution, text, uuid};
 
 /// The most entries of any list here. The facade bounds each list itself.
 const MAX_ENTRIES: u32 = 65_536;
@@ -57,10 +56,6 @@ impl Color {
             Self::Any(profile) => FileColor::AnyIccProfile(profile),
         }
     }
-}
-
-fn bytes(fields: &Fields, name: &str) -> Result<Vec<u8>, JsValue> {
-    input::copy(&fields.path(name), &fields.get_required(name)?)
 }
 
 struct Palette {
@@ -120,20 +115,14 @@ impl Palette {
 /// Precisions and signs, of which the facade ignores the byte order.
 fn formats(fields: &Fields, name: &str) -> Result<Vec<SampleFormat>, JsValue> {
     let value = fields.get_required(name)?;
-    list(
-        &fields.path(name),
-        &value,
-        MAX_COMPONENTS,
-        |path, format| {
-            let format =
-                Fields::read_required(&path.to_string(), format, &[&["precision", "signed"]])?;
-            Ok(SampleFormat {
-                bits_per_sample: format.required("precision")?,
-                signed: format.flag("signed")?,
-                byte_order: None,
-            })
-        },
-    )
+    list(&fields.path(name), &value, MAX_COMPONENTS, |path, value| {
+        let (bits_per_sample, signed) = format(path, value)?;
+        Ok(SampleFormat {
+            bits_per_sample,
+            signed,
+            byte_order: None,
+        })
+    })
 }
 
 enum Metadata {
@@ -188,65 +177,6 @@ impl Metadata {
             Self::IntellectualProperty(data) => FileMetadata::IntellectualProperty(data),
         }
     }
-}
-
-fn uuid(path: &str, value: &JsValue) -> Result<[u8; 16], JsValue> {
-    input::copy(path, value)?
-        .as_slice()
-        .try_into()
-        .map_err(|_| invalid(&format!("{path} must have 16 bytes")))
-}
-
-/// A string as UTF-8, whose storage may be refused.
-fn text(fields: &Fields, name: &str) -> Result<String, JsValue> {
-    let value = fields.get_required(name)?;
-    let path = fields.path(name);
-    if !value.is_string() {
-        return Err(invalid(&format!("{path} must be a string")));
-    }
-    let value = value.unchecked_ref::<JsString>();
-    let mut units = Vec::new();
-    reserve(&mut units, value.length() as usize)?;
-    units.extend((0..value.length()).map(|index| value.char_code_at(index) as u16));
-    let mut text = String::new();
-    // A UTF-16 code unit takes at most three bytes of UTF-8.
-    text.try_reserve_exact(units.len().saturating_mul(3))
-        .map_err(|_| resource_limit("the module has no memory for a copy of the options"))?;
-    for character in char::decode_utf16(units) {
-        text.push(character.map_err(|_| invalid(&format!("{path} has half of a surrogate pair")))?);
-    }
-    Ok(text)
-}
-
-/// Read a grid resolution, as `Decoder.info` gives it.
-fn resolution(fields: &Fields, name: &str) -> Result<Option<GridResolution>, JsValue> {
-    let Some(grid) = fields.object(
-        name,
-        &[
-            "verticalNumerator",
-            "verticalDenominator",
-            "verticalExponent",
-            "horizontalNumerator",
-            "horizontalDenominator",
-            "horizontalExponent",
-        ],
-    )?
-    else {
-        return Ok(None);
-    };
-    let exponent = |name: &str| narrow_signed(grid.path(name), &grid.get_required(name)?);
-    Ok(Some(GridResolution::new(
-        (
-            grid.required("verticalNumerator")?,
-            grid.required("verticalDenominator")?,
-            exponent("verticalExponent")?,
-        ),
-        (
-            grid.required("horizontalNumerator")?,
-            grid.required("horizontalDenominator")?,
-            exponent("horizontalExponent")?,
-        ),
-    )))
 }
 
 fn channel(path: &str, value: &JsValue) -> Result<FileChannelDefinition, JsValue> {

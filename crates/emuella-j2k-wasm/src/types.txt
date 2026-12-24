@@ -662,3 +662,187 @@ export interface JpxFrame<Image> {
   /** Those from the start of the first, or `null` after one that waits. */
   start: number | null;
 }
+
+/** The bytes of a codestream, and into which lengths to cut them, if any. */
+export interface JpxCodestreamSource {
+  data: Bytes;
+  pieces?: Integer[] | null;
+}
+
+/** Codestreams in a box of their own, and further such groups. */
+export type JpxCodestreamGroup = (JpxCodestreamSource | JpxCodestreamGroup)[];
+
+/** What a file says of a codestream. `writeJpx` finds the image header. */
+export interface JpxCodestreamHeader {
+  imageHeader?: {
+    width: Integer;
+    height: Integer;
+    components: Integer;
+    /** Absent when the components differ, and so have `componentFormats`. */
+    sampleFormat?: SampleFormat | null;
+    /** The default is 7, JPEG 2000. */
+    compressionType?: Integer | null;
+    unknownColorSpace?: boolean | null;
+    intellectualProperty?: boolean | null;
+  } | null;
+  /** Refused if it has a `null`, for a component that a file does not describe. */
+  componentFormats?: (SampleFormat | null)[] | null;
+  palette?: {
+    entries: Integer;
+    columns: SampleFormat[];
+    /** The values as the file has them, entry after entry. */
+    values: Bytes;
+  } | null;
+  componentMapping?: { component: Integer; column?: Integer | null }[] | null;
+  /** These three say where a codestream was that was read, and are not used. */
+  offset?: Integer | null;
+  length?: Integer | null;
+  fragments?: JpxCodestreamInfo["fragments"];
+}
+
+export type JpxColorSource = (
+  | { method: "enumerated"; space: Integer; parameters?: Bytes | null }
+  | { method: "restricted_icc" | "any_icc"; profile: Bytes }
+  | { method: "vendor"; id: Bytes; parameters: Bytes }
+  | {
+    method: "parameterized";
+    primaries: Integer;
+    transfer: Integer;
+    matrix: Integer;
+    fullRange?: boolean | null;
+  }
+) & {
+  /** The default is 0. */
+  precedence?: Integer | null;
+  /** The default is 1. */
+  approximation?: Integer | null;
+};
+
+/** What a file says of a layer. The numbers are those of its boxes. */
+export interface JpxLayerHeader {
+  colorSpecifications?: JpxColorSource[] | null;
+  channelDefinitions?: { channel: Integer; kind: Integer; association: Integer }[] | null;
+  opacity?:
+    | { kind: "last_channel" | "premultiplied_last_channel" }
+    | { kind: "chroma_key"; channels: Integer; values: Bytes }
+    | null;
+  /** The codestreams of the layer, where it is not the one of its number. */
+  registration?: {
+    grid: { x: Integer; y: Integer };
+    codestreams: {
+      codestream: Integer;
+      resolution: { x: Integer; y: Integer };
+      offset: { x: Integer; y: Integer };
+    }[];
+  } | null;
+  resolution?: {
+    capture?: GridResolution | null;
+    defaultDisplay?: GridResolution | null;
+  } | null;
+  pixelFormats?:
+    | {
+      channel: Integer;
+      format: "integer" | "mantissa" | "exponent" | "fixed_point" | "floating_point";
+      /** Those of the fraction or of the mantissa, for the last two. */
+      bits?: Integer | null;
+    }[]
+    | null;
+  /** Those that reading gives, which are not used. `registration` says them. */
+  codestreams?: Integer[] | null;
+}
+
+/** How to show the next layer. An absent property has its value in brackets. */
+export interface JpxInstructionSource {
+  /** Where in the picture (0, 0). */
+  offset?: { x: Integer; y: Integer } | null;
+  /** To which size to scale the layer (its own). */
+  size?: { width: Integer; height: Integer } | null;
+  /** Whether it stays after its time (`true`). */
+  persist?: boolean | null;
+  /** The ticks until the next instruction (0), or `null` to wait for the user. */
+  life?: Integer | null;
+  /** The instruction that has this layer again, counted from this one (0). */
+  nextUse?: Integer | null;
+  crop?: { x: Integer; y: Integer; width: Integer; height: Integer } | null;
+  /** Clockwise, before an exchange of left and right if `flipped` (0). */
+  quarterTurns?: Integer | null;
+  flipped?: boolean | null;
+}
+
+/** Instructions of which all or none have a size, and all or none a crop. */
+export interface JpxInstructionSetSource {
+  instructions: JpxInstructionSource[];
+  /** How often to repeat them, or `null` for no end. The default is 0. */
+  repeats?: Integer | null;
+  /** The milliseconds of a tick. The default is 1. */
+  tick?: Integer | null;
+  /** As reading gives it. A set with a reason here cannot be written. */
+  reserved?: string | null;
+}
+
+/** The picture that the layers make. */
+export interface JpxCompositionSource {
+  width: Integer;
+  height: Integer;
+  /** How often to repeat it all, or `null` for no end. The default is 0. */
+  repeats?: Integer | null;
+  instructionSets: JpxInstructionSetSource[];
+}
+
+/** Layers that a file adds, each group of them on a thread of its own. */
+export interface JpxLayerExtensionSource {
+  repetitions: Integer;
+  codestreamHeaders?: JpxCodestreamHeader[] | null;
+  groups: {
+    layerHeaders?: JpxLayerHeader[] | null;
+    instructionSets?: JpxInstructionSetSource[] | null;
+  }[];
+  /** In milliseconds. The default is 0 where there are instructions. */
+  start?: Integer | null;
+  /** The pictures of each thread, which only the last can leave out. */
+  frames?: Integer | null;
+}
+
+export type JpxMetadataSource = {
+  /** The default is the file itself. */
+  place?: JpxMetadataPlace | null;
+  /** The box that it is in, as an index of the list, before it. */
+  parent?: Integer | null;
+} & (
+  | { kind: "association" | "group"; type?: string | null }
+  | { kind: "number_list"; numbers: JpxEntity[]; type?: string | null }
+  | { kind: "label"; text: string; type?: string | null }
+  /** The default type is `uuid`. */
+  | { kind: "identified"; id: Bytes; data: Bytes; type?: string | null }
+  /** Of a type such as `xml `, a character for each byte. */
+  | { kind: "contents"; data: Bytes; type: string }
+);
+
+/**
+ * What to write in a JPX file. What `JpxFile` gives for a codestream, a layer,
+ * instructions or metadata is taken here too. All lists together, in one
+ * another too, have at most 1,048,576 entries.
+ */
+export interface JpxContents {
+  /** Those at the top level of the file, one at least. */
+  codestreams: JpxCodestreamSource[];
+  codestreamGroups?: JpxCodestreamGroup[] | null;
+  /** The pieces in their order in the file. The default is by number. */
+  pieceOrder?: { codestream: Integer; piece: Integer }[] | null;
+  /** What holds for each codestream without a header of its own. */
+  defaultCodestreamHeader?: JpxCodestreamHeader | null;
+  /** The same of a layer. It has a colour, and no opacity or registration. */
+  defaultLayerHeader: JpxLayerHeader;
+  /** None, or one for each codestream. */
+  codestreamHeaders?: JpxCodestreamHeader[] | null;
+  /** None, or one for each codestream, or with registrations for each layer. */
+  layerHeaders?: JpxLayerHeader[] | null;
+  composition?: JpxCompositionSource | null;
+  extensions?: JpxLayerExtensionSource[] | null;
+  metadata?: JpxMetadataSource[] | null;
+  /** 36, 37, 38 and 67, which only the caller knows of. */
+  statedFeatures?: Integer[] | null;
+  vendorFeatures?: { id: Bytes; display?: boolean | null }[] | null;
+  /** Whether to say that a baseline reader can show the first layer. */
+  baseline?: boolean | null;
+}

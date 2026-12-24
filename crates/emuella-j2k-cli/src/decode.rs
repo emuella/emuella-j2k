@@ -5,10 +5,10 @@ use crate::picture::{self, Channel, Color, Format, Picture};
 use crate::{jpx, output, parse_max_threads, print_text, read_input};
 use emuella_j2k_core::{
     ColorModel, ComponentLayout, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions,
-    FileColorInfo, IccRenderingIntent, Image, ImageData, J2kError, JpxColorMethod, JpxFile,
-    JpxLimits, PartialDecodeOptions, Region, ResolutionLevel, TileSelection, decode,
+    FileColorInfo, IccRenderingIntent, Image, ImageData, InspectOptions, J2kError, JpxColorMethod,
+    JpxFile, JpxLimits, PartialDecodeOptions, Region, ResolutionLevel, TileSelection, decode,
     decode_jpx_layer, decode_partial, decode_partial_component_info, decode_rendered_partial,
-    decode_rendered_partial_info, decode_shape, inspect_file_color, read_jpx_codestream,
+    decode_rendered_partial_info, decode_shape, inspect, inspect_file_color, read_jpx_codestream,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -84,8 +84,22 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     let failed = |error: String| format!("cannot decode {}: {error}", request.input.display());
     let (image, srgb) = match &request.jpx {
         None => decode_image(&bytes, &request.source).map_err(|error| {
-            let advice = "--codestream, --layer or --frame decodes a JPX file";
-            failed(format!("{error}{}", jpx::hint(&bytes, advice)))
+            let mut message = explained(&error, &bytes, &request.source);
+            // Those options help with a file that cannot be read without them,
+            // or that has several codestreams, but not with a limit.
+            let helps = match inspect(&bytes, &InspectOptions::default()) {
+                Ok(metadata) => {
+                    let container = metadata.container;
+                    matches!(error, J2kError::Unsupported { .. })
+                        && container.is_some_and(|one| one.codestream_count > 1)
+                }
+                Err(_) => true,
+            };
+            if helps {
+                let advice = "--codestream, --layer or --frame decodes a JPX file";
+                message += &jpx::hint(&bytes, advice);
+            }
+            failed(message)
         })?,
         Some(from) => {
             let file = jpx::read(&bytes, &from.limits, &request.input).map_err(failed)?;
@@ -120,7 +134,7 @@ fn decode_jpx(
 ) -> Result<(Image, bool), String> {
     if let jpx::Part::Codestream(index) = part {
         let bytes = read_jpx_codestream(file, index).map_err(|error| error.to_string())?;
-        return decode_image(&bytes, source);
+        return decode_image(&bytes, source).map_err(|error| explained(&error, &bytes, source));
     }
     let options = whole_layers(source)?;
     // What is rendered has the colours of sRGB, or another colour model.
@@ -410,23 +424,14 @@ fn format_of(output: &Path) -> Result<Format, String> {
 }
 
 /// Decode a request, and tell whether its colours are those of sRGB.
-fn decode_image(bytes: &[u8], source: &Source) -> Result<(Image, bool), String> {
-    let rendered = match source {
+fn decode_image(bytes: &[u8], source: &Source) -> Result<(Image, bool), J2kError> {
+    let image = match source {
         Source::Components(options) => {
-            return decode_partial(bytes, options)
-                .map(|image| (image, false))
-                .map_err(|error| error.to_string());
+            return decode_partial(bytes, options).map(|image| (image, false));
         }
-        Source::Rendered(options) => decode(bytes, options),
-        Source::RenderedPartial(options) => decode_rendered_partial(bytes, options),
+        Source::Rendered(options) => decode(bytes, options)?,
+        Source::RenderedPartial(options) => decode_rendered_partial(bytes, options)?,
     };
-    let image = rendered.map_err(|error| match error {
-        J2kError::Unsupported { .. } => match hint(bytes, source) {
-            Some(hint) => format!("{error}; {hint}"),
-            None => error.to_string(),
-        },
-        _ => error.to_string(),
-    })?;
     let color = inspect_file_color(bytes);
     // A raw codestream names no colour space.
     let srgb = matches!(
@@ -442,6 +447,18 @@ fn decode_image(bytes: &[u8], source: &Source) -> Result<(Image, bool), String> 
         ))
     );
     Ok((image, srgb))
+}
+
+/// `error`, and what serves the request instead.
+fn explained(error: &J2kError, bytes: &[u8], source: &Source) -> String {
+    let hint = match error {
+        J2kError::Unsupported { .. } => hint(bytes, source),
+        _ => None,
+    };
+    match hint {
+        Some(hint) => format!("{error}; {hint}"),
+        None => error.to_string(),
+    }
 }
 
 /// What serves a rendered request that the codec does not, as far as the

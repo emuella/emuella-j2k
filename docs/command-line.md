@@ -7,7 +7,7 @@ has three commands for a person or a script:
 |---|---|
 | [`info`](#info) | Tells what a JPEG 2000 or HTJ2K file holds, as text or JSON |
 | [`decode`](#decode) | Writes a PNM, PGX or PNG picture from one |
-| [`encode`](#encode) | Writes a codestream, or a JP2 or JPH file, from PNM, PGX or PNG pictures |
+| [`encode`](#encode) | Writes a codestream, or a JP2, JPH or JPX file, from PNM, PGX or PNG pictures |
 
 From a source checkout, run them as
 
@@ -21,7 +21,8 @@ cargo run --release -p emuella-j2k-cli -- decode image.jp2 image.png
 need the [profiles](supported-profiles.md) that the library decodes. No command
 reads a file of more than 4 GiB.
 
-They also read [JPX files](#jpx-files), when an option asks for that.
+They also read [JPX files](#jpx-files), when an option asks for that, and `encode`
+writes [such files](#several-pictures).
 
 `--help` lists the options of a command. An option takes its value as the next
 argument or after `=`, and may come before or after the paths. It is given once,
@@ -171,8 +172,11 @@ emuella-j2k decode --frame all slides.jpx picture.png  # picture_0.png and so on
 
 A JPX file can be a JP2 file too. Without one of these options it is read as that
 JP2 file: `info` and `decode` give its first image, and do not say which rules of
-JPX it breaks. Ask for the JPX file to be told. A file that is a JPX file alone is
-refused without them.
+JPX it breaks. Ask for the JPX file to be told. `decode` gives only the components
+of that image, with `--components`, when the file has several codestreams. A
+picture of such a file, and a file that is a JPX file alone, are refused without
+these options, and the message names them. It does not when they would not help,
+as when a file goes beyond a limit.
 
 ### Broken rules
 
@@ -249,9 +253,10 @@ emuella-j2k encode [options] INPUT... OUTPUT
 ```
 
 `encode` writes one picture through the library's [general
-encoder](general-encode.md). Without options it loses nothing: `decode` gives
-back the samples of the picture. The options choose the same parameters as the
-library, whose page tells which combinations it takes. The others are refused.
+encoder](general-encode.md), or [several](#several-pictures) to a JPX file.
+Without options it loses nothing: `decode` gives back the samples of the picture.
+The options choose the same parameters as the library, whose page tells which
+combinations it takes. The others are refused.
 
 ### Inputs
 
@@ -279,8 +284,8 @@ to carry.
 
 ### Formats
 
-The name of OUTPUT chooses the format, unless `--format j2k`, `jhc`, `jp2` or
-`jph` does.
+The name of OUTPUT chooses the format, unless `--format j2k`, `jhc`, `jp2`, `jph`
+or `jpx` does.
 
 | Format | Names | Holds |
 |---|---|---|
@@ -288,6 +293,7 @@ The name of OUTPUT chooses the format, unless `--format j2k`, `jhc`, `jp2` or
 | `jhc` | `.jhc` | A raw codestream, of high-throughput code-blocks unless `--coder` says otherwise |
 | `jp2` | `.jp2` | A JP2 file, which only takes classic code-blocks |
 | `jph` | `.jph` | A JPH file, which takes a codestream with high-throughput code-blocks, the default there |
+| `jpx` | `.jpx` | A JPX file of [several pictures](#several-pictures), or of one, with code-blocks of any kind, classic by default |
 
 A raw codestream has no place for a colour space, for opacity as such or for
 metadata, so the options of [files](#files) are refused for one. The components
@@ -368,13 +374,14 @@ be repeated.
 
 ### Files
 
-A JP2 or JPH file says what the components mean:
+A JP2, JPH or JPX file says what the components mean:
 
 - `--color` is `grayscale`, `srgb`, `sycc`, `icc` for an ICC profile of the
-  restricted kind, or in a JPH file only `any-icc` or `unspecified`. PNM and PNG
-  files have a colour without it: their ICC profile, or else greyscale or sRGB.
-  It is needed for PGX files, and for a PNG file that names a colour space other
-  than sRGB without a profile. It names the colours and never converts them.
+  restricted kind, `any-icc` in a JPH or JPX file, or `unspecified` in a JPH file
+  only. PNM and PNG files have a colour without it: their ICC profile, or else
+  greyscale or sRGB. It is needed for PGX files, and for a PNG file that names a
+  colour space other than sRGB without a profile. It names the colours and never
+  converts them.
 - `--icc-profile FILE` gives the profile of `icc`, which it chooses by itself,
   or of `any-icc`.
 - `--channels N=KIND[:OF],...` defines channel N, counted from 0, as `color:C`
@@ -390,11 +397,67 @@ the boxes are written in the order of the options.
   they differ.
 - `--xml FILE` and `--intellectual-property FILE` add their contents as they are.
 - `--uuid UUID=FILE` adds the data of a UUID, and `--uuid-info UUID,...=URL` tells
-  where UUIDs are explained.
+  where UUIDs are explained, though not in a JPX file.
 
-A codestream that exists already cannot be put into a file here, nor can a
-palette of other colours or an animation be made. The [library](file-writing.md)
-does more. No option chooses an [extension of Part 2](part2-encoding.md) either.
+A codestream that exists already cannot be put into a JP2 or JPH file here, nor
+can a palette of other colours be made. The [library](file-writing.md) does more.
+No option chooses an [extension of Part 2](part2-encoding.md) either.
+
+### Several pictures
+
+A [JPX file](jpx.md) holds one or more pictures. Each INPUT becomes a codestream
+and a layer that shows it, both numbered from 0 in the order given:
+
+```sh
+emuella-j2k encode first.png second.png third.png pages.jpx
+```
+
+A PGX file is thus a picture of one component here, not a component of a picture.
+An INPUT can also be a raw J2K or HTJ2K codestream, with [extensions of Part
+2](part2-encoding.md) or without them. It goes in byte for byte, and it needs
+`--color`. A layer with more channels than that colour has, such as one of four
+with `--color srgb`, also needs `--channels`, which says what every one of them
+is: `--channels 0=color:1,1=color:2,2=color:3,3=opacity`. The options of
+[quality](#quality), [coding](#coding) and [packets](#image-tiles-and-packets)
+hold for every input that is a picture.
+
+Options of [files](#files) before the first `--layer` are of every layer, except
+that metadata is then of the file as a whole. `--layer N` gives the options after
+it to layer N alone, until the next `--layer`. These can follow it as well as come
+before it, except where the table says otherwise:
+
+| Option | Meaning |
+|---|---|
+| `--codestreams N,...` | After `--layer` alone: make the layer of these inputs, whose channels follow one another. The layer is as large as the smallest of them. Every layer from 0 on then has to say its own. An input can be in several layers, or in none, which leaves it in the file without being shown |
+| `--label TEXT` | Name the layer, or before `--layer` the picture that they make together |
+| `--baseline` | Of the file: list `jpxb`, which says that a baseline reader can show the first layer, and refuse what such a reader need not know |
+
+These show the layers in turn, and `decode --frame` gives the pictures. Without
+any of them the file has layers and no such pictures.
+
+| Option | Without it |
+|---|---|
+| `--time MS`, the milliseconds until the next layer, or `--time wait` for as long as the user looks | 0, which shows the next one at once with this one |
+| `--at X,Y`, where the layer goes in the picture | `0,0` |
+| `--crop X,Y,WIDTH,HEIGHT`, the part of the layer to take | All of it |
+| `--turn 90`, `180` or `270`, to turn that part clockwise; `90,flip`, to exchange left and right afterwards; `flip`, for that alone | As it is |
+| `--scale WxH`, to which size to scale the result | Its own |
+| `--keep on` or `off`, whether the layer stays when its time is over | `on` |
+| `--canvas WxH`, the size of the picture | What holds every layer |
+| `--repeat N`, how often to play it all again after the first time, up to 254, or `--repeat forever` | 0 |
+
+`--canvas` and `--repeat` are of the file.
+
+The library's [rules](jpx.md#writing-a-file) hold, and it adds what the file
+needs, such as the list of the features that a reader must know. Each colour is
+written with a precedence of 0 and as exact, which is an approximation of 1. The
+lists of a file have at most 1,048,576 entries together, such as codestreams,
+layers, those that a layer is of, and channels: what is said of every layer
+counts for each. Other parts of a JPX file are for a
+[program](adapters.md#writing-jpx-files) to write: layer extensions, codestreams
+in pieces or in groups, opacity by a chroma key, samples that are fractions,
+codestreams on a finer or coarser grid, a layer that comes again without a second
+copy, and metadata of single codestreams.
 
 ### Limits
 
@@ -420,6 +483,18 @@ emuella-j2k encode --step 1 photo.png photo.jph
 # Layers for slow links, in tiles that a viewer can take one by one.
 emuella-j2k encode --rate 0.25,0.5,1,2 --step 0.0625 --tile-size 1024x1024 \
     --progression rpcl --plt --tlm map.ppm map.jp2
+
+# Slides of two seconds each, except the last, and again from the start.
+emuella-j2k encode --time 2000 --repeat forever --layer 2 --time 5000 \
+    one.png two.png three.png slides.jpx
+
+# A small picture in the corner of a large one, as one picture.
+emuella-j2k encode --layer 1 --at 1600,900 --scale 320x180 --label Speaker \
+    talk.png camera.png lecture.jpx
+
+# Colours and opacity that are in codestreams of their own.
+emuella-j2k encode --color srgb --channels 0=color:1,1=color:2,2=color:3,3=opacity \
+    --layer 0 --codestreams 0,1 photo.j2c mask.pgm photo.jpx
 
 # Luminance and chrominance of 4:2:0, a file for each.
 emuella-j2k encode --color sycc --separation 1x1,2x2,2x2 y.pgx cb.pgx cr.pgx frame.jp2
