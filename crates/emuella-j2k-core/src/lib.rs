@@ -9506,10 +9506,9 @@ fn htj2k_component_request_fallback(
     // A request that the domain adapter admits is answered in the codestream
     // domain or refused, never handed to the image domain.
     #[cfg(feature = "std")]
-    if matches!(
-        htj2k_full_decode_adapter_admits(input, metadata, options, general),
-        Ok(true)
-    ) {
+    if adapter_answers(htj2k_full_decode_adapter_admits(
+        input, metadata, options, general,
+    ))? {
         return Ok(None);
     }
     let admitted =
@@ -11812,11 +11811,10 @@ fn decode_partial_routed_with_stop(
         None => decode_partial_profile_scoped(input, &metadata, options, stop),
     };
     match established {
-        Err(refusal)
-            if general_part1_fallback(&refusal)
-                && (ht_refused
-                    || !part1_reduced_mct_adapter_answers(input, &metadata, options)) =>
-        {
+        Err(refusal) if general_part1_fallback(&refusal) => {
+            if !ht_refused && part1_reduced_mct_adapter_answers(input, &metadata, options)? {
+                return Err(refusal);
+            }
             let general = general_part1_partial_after_refusal(input, &metadata, general)?;
             decode_general_part1_partial(input, &metadata, options, general, stop)?
                 .map(|image| (image, DecodeRoute::GeneralPart1))
@@ -11855,23 +11853,41 @@ fn ht_partial_route<T>(
         Ok(None) => Ok(HtPartialRoute::Declined),
         // A request that the domain adapter admits is answered in the
         // codestream domain or refused, never handed to the image domain.
-        Err(refusal)
-            if general_part1_fallback(&refusal)
-                && is_raw_htj2k_codestream(input)
-                && !matches!(htj2k_partial_adapter_admits(input, options), Ok(true)) =>
-        {
-            Ok(HtPartialRoute::Refused(refusal))
+        Err(refusal) if general_part1_fallback(&refusal) => {
+            if is_raw_htj2k_codestream(input)?
+                && !adapter_answers(htj2k_partial_adapter_admits(input, options))?
+            {
+                Ok(HtPartialRoute::Refused(refusal))
+            } else {
+                Err(refusal)
+            }
         }
         Err(error) => Err(error),
     }
 }
 
 /// Whether `input` is a raw codestream that signals HTJ2K capabilities.
+/// Storage that could not be had while parsing it answers neither way.
 #[cfg(feature = "std")]
-fn is_raw_htj2k_codestream(input: &[u8]) -> bool {
-    input.starts_with(&[0xff, 0x4f])
-        && codestream::parse(input)
-            .is_ok_and(|parsed| parsed.kind == codestream::CodestreamKind::Htj2k)
+fn is_raw_htj2k_codestream(input: &[u8]) -> Result<bool> {
+    if !input.starts_with(&[0xff, 0x4f]) {
+        return Ok(false);
+    }
+    match codestream::parse(input) {
+        Ok(parsed) => Ok(parsed.kind == codestream::CodestreamKind::Htj2k),
+        Err(error) if error.is_allocation_failure() => Err(map_codestream_error(error)),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether a domain adapter answers a request, given what its admission made
+/// of it. Any error is a refusal, except of storage: the request may be the
+/// adapter's, and another domain must not answer it.
+fn adapter_answers(admitted: Result<bool>) -> Result<bool> {
+    match admitted {
+        Err(error @ J2kError::AllocationFailed { .. }) => Err(error),
+        admitted => Ok(admitted.unwrap_or(false)),
+    }
 }
 
 /// The HTJ2K admission predicates that [`decode_partial`] tests first, in
@@ -12442,11 +12458,8 @@ fn part1_reduced_mct_adapter_answers(
     input: &[u8],
     metadata: &Metadata,
     options: &PartialDecodeOptions,
-) -> bool {
-    matches!(
-        part1_reduced_mct_adapter_admits(input, metadata, options),
-        Ok(true)
-    )
+) -> Result<bool> {
+    adapter_answers(part1_reduced_mct_adapter_admits(input, metadata, options))
 }
 
 /// The domain adapter's plan for a request that
@@ -14194,11 +14207,12 @@ fn decode_partial_established_route(
     }
     match decode_partial_profile_scoped(input, metadata, options, None) {
         Ok((image, _)) => Ok(Some(image)),
-        Err(refusal)
-            if general_part1_fallback(&refusal)
-                && !part1_reduced_mct_adapter_answers(input, metadata, options) =>
-        {
-            Ok(None)
+        Err(refusal) if general_part1_fallback(&refusal) => {
+            if part1_reduced_mct_adapter_answers(input, metadata, options)? {
+                Err(refusal)
+            } else {
+                Ok(None)
+            }
         }
         Err(error) => Err(error),
     }

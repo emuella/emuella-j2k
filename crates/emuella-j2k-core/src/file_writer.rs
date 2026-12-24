@@ -462,12 +462,14 @@ impl Description {
         let encoded = codestream::parse(bytes)
             .map_err(map_codestream_error)
             .and_then(|parsed| Self::of_codestream(bytes, &parsed));
-        if encoded.as_ref() == Ok(self) {
-            return Ok(());
+        match encoded {
+            Ok(encoded) if encoded == *self => Ok(()),
+            Err(error @ J2kError::AllocationFailed { .. }) => Err(error),
+            _ => Err(J2kError::InternalInvariant {
+                message: "the encoded codestream is not the one that its file header describes"
+                    .into(),
+            }),
         }
-        Err(J2kError::InternalInvariant {
-            message: "the encoded codestream is not the one that its file header describes".into(),
-        })
     }
 
     /// The boxes that come before the codestream box of a file with

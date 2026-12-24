@@ -173,7 +173,10 @@ fn storage_that_is_refused_is_told_from_damage() {
 #[cfg(unix)]
 mod in_turn {
     use super::*;
-    use emuella_j2k::{InspectOptions, Region, decode_component_info, decode_partial, inspect};
+    use emuella_j2k::{
+        ComponentLayout, ComponentSelection, GeneralEncodePacketHeaders, InspectOptions, Region,
+        ResolutionLevel, decode_component_info, decode_partial, inspect,
+    };
     use std::process::Command;
 
     /// Holds the scenario of a child process and the allocation it refuses.
@@ -183,7 +186,7 @@ mod in_turn {
 
     /// The calls, and the fewest bytes that are refused to each. Smaller
     /// allocations are let through, to keep the processes few.
-    const SCENARIOS: [(&str, usize); 7] = [
+    const SCENARIOS: [(&str, usize); 9] = [
         ("a window of a tile above the coefficient bound", 1 << 14),
         ("the components of a large lossless HT tile", 1 << 10),
         ("inspection of a tiled HT codestream", 1 << 8),
@@ -191,6 +194,8 @@ mod in_turn {
         ("components without coefficients", 1 << 10),
         ("rendered", 1 << 10),
         ("a source", 1 << 10),
+        ("one reduced component with packed headers", 1 << 8),
+        ("a file with packed headers", 1 << 8),
     ];
 
     unsafe extern "C" {
@@ -205,6 +210,18 @@ mod in_turn {
     }
 
     fn encoded(side: u32, count: usize, flat: bool, options: &GeneralEncodeOptions) -> Vec<u8> {
+        let markers = GeneralEncodeMarkers::default();
+        with_image(side, count, flat, |image, control| {
+            encode_general_with(image, options, &markers, control).unwrap()
+        })
+    }
+
+    fn with_image<T>(
+        side: u32,
+        count: usize,
+        flat: bool,
+        call: impl FnOnce(&GeneralEncodeImage<'_>, &GeneralEncodeControl<'_>) -> T,
+    ) -> T {
         let samples: Vec<u8> = (0..side * side)
             .map(|index| (index.wrapping_mul(2_654_435_761) >> 21) as u8)
             .map(|sample| if flat { 128 } else { sample })
@@ -213,7 +230,7 @@ mod in_turn {
             vec![GeneralEncodeComponent::new(8, false, &samples, side as usize); count];
         let control = GeneralEncodeControl::default().with_max_threads(1);
         let image = GeneralEncodeImage::new(side, side, &components);
-        encode_general_with(&image, options, &GeneralEncodeMarkers::default(), &control).unwrap()
+        call(&image, &control)
     }
 
     /// One flat tile whose packets are empty, so that a larger image and tile
@@ -272,6 +289,8 @@ mod in_turn {
         let cleanup = GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Cleanup);
         let base = GeneralEncodeOptions::default();
         let ht = base.with_block_coder(cleanup);
+        let packed = GeneralEncodeMarkers::default()
+            .with_packet_headers(GeneralEncodePacketHeaders::MainHeader);
         let parts = DecodeOptions::default().with_mode(DecodeMode::Components);
         let window = |x, y, width, height| {
             PartialDecodeOptions::default().with_region(Some(Region {
@@ -314,6 +333,25 @@ mod in_turn {
                 let options = window(60, 50, 150, 140);
                 report(turn, || {
                     SourceDecoder::open(SliceSource::new(&codestream))?.decode(&options)
+                });
+            }
+            // A parse reserves storage for packet headers in the main header.
+            "one reduced component with packed headers" => {
+                let codestream = with_image(SIDE, 3, false, |image, control| {
+                    encode_general_with(image, &ht, &packed, control).unwrap()
+                });
+                let options = PartialDecodeOptions::default()
+                    .with_components(ComponentSelection::Indices(vec![0]))
+                    .with_target_layout(ComponentLayout::Planar)
+                    .with_resolution(ResolutionLevel::Reduced { discard_levels: 5 });
+                report(turn, || decode_partial(&codestream, &options));
+            }
+            "a file with packed headers" => {
+                let file = FileWriteOptions::new(FileFormat::Jp2, FileColor::Srgb);
+                with_image(SIDE, 3, false, |image, control| {
+                    report(turn, || {
+                        encode_general_file(image, &base, &packed, control, &file)
+                    });
                 });
             }
             unknown => panic!("{unknown}"),
