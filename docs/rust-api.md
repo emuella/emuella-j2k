@@ -236,10 +236,11 @@ decoders read: see [HT code-blocks in several
 layers](general-encode.md#ht-code-blocks-in-several-layers).
 
 `GeneralEncodeMarkers::with_part2` takes a `GeneralEncodePart2`: a DC offset for
-each component, and for each a point transform and a deadzone. The codestream is
-then one of ISO/IEC 15444-2, which few decoders read and which no JP2, JPH or
-Motion JPEG 2000 file holds. [Part 2 encoding](part2-encoding.md) has the
-parameters, the errors that they cause and what may stand beside them.
+each component, and for each a point transform, a deadzone and whether a trellis
+quantises it. The codestream is then one of ISO/IEC 15444-2, which few decoders
+read and which no JP2, JPH or Motion JPEG 2000 file holds. [Part 2
+encoding](part2-encoding.md) has the parameters, the errors that they cause and
+what may stand beside them.
 
 A limit that an image exceeds is `J2kError::LimitExceeded` with the field's
 name. Both limits default to unlimited. `encode_general_into` appends to a

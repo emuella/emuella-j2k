@@ -184,9 +184,9 @@ fn code_by(
             lengths[1] = refinement.sigprop_len;
             lengths[2] = refinement.segment.len() - refinement.sigprop_len;
             // What the coefficients that the significance propagation pass does
-            // not reach keep of their error.
-            // Less than nothing where a trellis put a small value on a large
-            // index. A sum of at most 4096 squares of 64 bits has room.
+            // not reach keep of their error. It is less than nothing where a
+            // trellis put a small value on a large index. An error is less than
+            // 2^90, so the sum over at most 4,096 of them has room.
             let fall = |value| error(value, plane) as i128 - error(value, next) as i128;
             let unreached: i128 = refinement
                 .unreached

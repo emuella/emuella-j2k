@@ -175,12 +175,12 @@ caller's, derived or expounded, and the codestream names them as it does without
 a trellis (Equation D-1, page 58).
 
 A code-block is quantised in the scan of Part 1 D.1 from state 0 (D.2, page 58).
-Each state has a quantiser whose values are a whole step apart, and the two
-quantisers that there are lie half a step from one another. The parity of an index
-decides the next state. The text leaves the choice of indices to the encoder and
-gives a method without requiring it (D.3, pages 59 and 60). This one keeps, for
-each of the eight states, the best way into it, and so finds the indices whose
-values have the least sum of squared errors over the code-block. It does not
+Each state has one of two quantisers. The values of either are a whole step apart,
+but for the one that is half a step from zero, and those of the two together half
+a step. The parity of an index decides the next state. The text leaves the choice
+of indices to the encoder and gives a method without requiring it (D.3, pages 59
+and 60). This one keeps, for each of the eight states, the best way into it, and
+so finds the indices whose values have the least sum of squared errors over the code-block. It does not
 weigh the bits that they take.
 
 With HT code-blocks the encoder writes the cleanup pass of the last bit-plane.
@@ -204,8 +204,8 @@ index, or an eighth of half a step nearer to zero for the smallest ones.
   would take, at the end of the range of the Part 1 quantiser, the largest that
   they have serves, and a coefficient can miss by 41/16 of a step. With the two
   or more guard bits that the encoder mostly declares by itself, no sample's
-  coefficients come near there. A coefficient that the Part 1 quantiser could not hold is refused as
-  `MagnitudeOverflow`.
+  coefficients come near there. A coefficient that the Part 1 quantiser could not
+  hold is refused as `MagnitudeOverflow`.
 - Without the last coding pass the states are lost. A decoder then reads the index
   as that of a quantiser of twice the step (D.4.2, pages 62 and 63), and a layer
   that ends there has the error of that one or worse.
@@ -245,12 +245,13 @@ So the gain is one of fine steps. At coarse ones most coefficients fall in the
 Part 1 quantiser's zero bin, which is two steps wide, and the trellis, which looks
 at errors alone, spends bits on them.
 
-A target that cuts deep into the bit-planes loses the gain as well. With the finest steps of that table's image, whose every pass took 3.6 to 3.9
-bits a sample, targets of 1 to 3 bits gave an image 0.4 to 3.7 dB worse than the
-Part 1 quantiser did with the same steps and targets. A caller who wants a trellis at some size should choose steps that
-come near to it with every coding pass, and use a target for what is left. The
-encoder does not choose steps, and the text's own method for that (D.5, pages 63
-to 66) is not implemented.
+A target that cuts deep into the bit-planes loses the gain as well. With the
+finest steps of that table's image, whose every pass took 3.6 to 3.9 bits a
+sample, targets of 1 to 3 bits gave an image 0.4 to 3.7 dB worse than the Part 1
+quantiser did with the same steps and targets. A caller who wants a trellis at
+some size should choose steps that come near to it with every coding pass, and
+use a target for what is left. The encoder does not choose steps, and the text's
+own method for that (D.5, pages 63 to 66) is not implemented.
 
 ## Signalling
 
@@ -288,10 +289,10 @@ have no parameters of their own.
 
 DC offsets and a trellis go with every kind of layer. A constant changes no error,
 and the encoder counts errors in the coefficients of the shifted samples. Other
-than a trellis with a deadzone in one component, all four
-extensions go with one another and with everything else that the encoder writes:
-any tile grid, sampling, progression, tile-parts, either kind of code-block or
-both, layers by coding passes, regions of interest, and optional markers.
+than a trellis with a deadzone in one component, all four extensions go with one
+another and with everything else that the encoder writes: any tile grid,
+sampling, progression, tile-parts, either kind of code-block or both, layers by
+coding passes, regions of interest, and optional markers.
 
 ## Readings of the text
 
