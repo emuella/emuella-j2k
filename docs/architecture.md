@@ -108,12 +108,14 @@ coder and Annex D coefficient-context model. Its standards basis, design
 boundary, and qualification record are documented in
 [`tier1-implementation.md`](tier1-implementation.md).
 
-The CLI and Python crates are adapters; they must not become alternate codec
+The CLI, Python and WebAssembly crates are adapters; they must not become alternate codec
 implementations. The [Python binding](python-binding.md) calls the facade's
 inspection, component-mode and rendered decode, positioned-source decode,
 metadata reading, general encode and file writing operations and owns only
 request translation, reads from Python file objects, array conversion and typed
-exceptions. The
+exceptions. The [WebAssembly package](wasm.md) calls its inspection and decode
+operations and owns option objects, typed arrays, canvas pixels, typed errors
+and the refusal of further calls after a trap. The
 test-support crate creates deterministic inputs through project-owned
 algorithms. External reference codecs and corpora are never runtime
 dependencies.
@@ -609,8 +611,8 @@ a codestream reconstruction input and does not acquire JP2 presentation
 semantics. JPH and HTJ2K admission are unchanged.
 
 Public native component output remains unchanged. Unequal-grid rendered decode
-is limited to sYCC, whose subsampled channels the general presentation holds on
-the image grid, for a whole image and for a part. Resolution reductions of
+is limited to sYCC and [colour code points](colour-code-points.md) with chroma,
+whose subsampled channels the general presentation holds on the image grid, for a whole image and for a part. Resolution reductions of
 `decode_partial` continue to describe native component reconstruction, and
 [rendered partial decoding](#rendered-partial-decoding) presents a reduced image;
 common-grid and JP2 default-image planning select neither.

@@ -60,6 +60,9 @@ requests remain bounded while the project prepares its first release.
   caller takes one codestream to decode, renders one compositing layer or plays
   the pictures that the layers make together, how such files are written, the
   rules that a file may break and still be described, and what is refused.
+- [Colour code points](colour-code-points.md) lists every value of Rec. ITU-T H.273
+  that a JPX or JPH file can give its colour by, whether it is rendered, and how
+  it becomes sRGB.
 - [JPIP](jpip.md) describes how regions of an image are to be served and fetched
   over a network, which package owns which part, what exists so far, every
   request field that is used, ignored or refused, the limits, and the readings
@@ -77,6 +80,9 @@ requests remain bounded while the project prepares its first release.
   inspection, decode to numpy arrays from memory or as needed from a path or
   file object, metadata reading and encode from arrays, and its typed
   exceptions.
+- [WebAssembly package](wasm.md) covers the experimental package that inspects
+  and decodes in a browser, a worker or Node: its options, typed arrays, canvas
+  pixels, errors, memory and limits.
 
 ## Integrate or contribute
 

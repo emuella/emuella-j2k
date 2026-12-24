@@ -473,7 +473,8 @@ fn metadata_among_the_groups_is_a_departure() {
         let label = input.windows(4).position(|kind| kind == b"lbl ").unwrap();
         assert_eq!(departure.rule, JpxRule::ExtensionMetadataPlace);
         assert_eq!(departure.offset, label as u64 - 4);
-        assert!(refusal(admit_samples(&found)).contains("M.11.21"));
+        assert_eq!(departure.doubt, None);
+        assert!(admit_samples(&found).is_ok());
         assert!(read(&file(at, b"free")).unwrap().departures().is_empty());
     }
 }

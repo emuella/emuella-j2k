@@ -22,20 +22,42 @@ fn outline_overflow() -> J2kError {
     }
 }
 
+/// Make room for one more item of `items`.
+fn reserve_one<T>(items: &mut Vec<T>) -> Result<()> {
+    items.try_reserve(1).map_err(|_| outline_overflow())
+}
+
+/// Bytes of the header of a box in an outline.
+const OUTLINE_HEADER: usize = 8;
+
+/// Where a box of an outline is.
+struct OutlineBox {
+    /// Its offset in the outline.
+    start: usize,
+    /// The file's offsets of the box and of its contents.
+    header: u64,
+    contents: u64,
+    box_type: container::FourCc,
+}
+
 /// The boxes of a file whose other contents are left in its source.
 struct FileOutline {
     /// The boxes in the order of the file. Those passed over are empty.
     bytes: Vec<u8>,
-    /// Where stretches of `bytes` are in the file: an offset in `bytes`, and
-    /// the file's offset of the same byte.
-    places: Vec<(usize, u64)>,
+    /// What `bytes` holds, in its order.
+    boxes: Vec<OutlineBox>,
     /// Offset and length of the contents of each contiguous codestream box.
     codestreams: Vec<(u64, u64)>,
 }
 
 impl FileOutline {
-    /// Walk the top-level boxes of `source`, reading the contents of those
+    /// Walk the top-level boxes of `source`, then read the contents of those
     /// that `keep` selects.
+    ///
+    /// Memory holds an [`OutlineBox`] of 32 bytes for each box, in a vector that
+    /// has room for at most twice as many, and then the outline, reserved once
+    /// at its length: 8 bytes for each box and the contents that are kept. The
+    /// place of a codestream takes 16 bytes more, in a vector of the same kind.
     fn read(
         source: &dyn codestream::source::CodestreamSource,
         limits: &FileMetadataLimits,
@@ -46,24 +68,24 @@ impl FileOutline {
         let end = source.len().map_err(source_error)?;
         let mut outline = Self {
             bytes: Vec::new(),
-            places: Vec::new(),
+            boxes: Vec::new(),
             codestreams: Vec::new(),
         };
         let truncated = |needed: u64, remaining: u64| J2kError::TruncatedInput {
             needed: usize::try_from(needed.saturating_sub(remaining)).unwrap_or(usize::MAX),
             remaining: usize::try_from(remaining).unwrap_or(usize::MAX),
         };
-        let (mut offset, mut boxes, mut kept) = (0_u64, 0_usize, 0_u64);
+        let (mut offset, mut kept) = (0_u64, 0_u64);
+        let mut length = 0_usize;
         while offset < end {
             let remaining = end - offset;
-            if boxes == limits.max_boxes {
+            if outline.boxes.len() >= limits.max_boxes {
                 return Err(J2kError::LimitExceeded {
                     limit: FILE_BOXES,
-                    requested: boxes as u64 + 1,
+                    requested: outline.boxes.len() as u64 + 1,
                     maximum: limits.max_boxes as u64,
                 });
             }
-            boxes += 1;
             if remaining < 8 {
                 return Err(truncated(8, remaining));
             }
@@ -105,6 +127,7 @@ impl FileOutline {
             }
             let (data_offset, data_len) = (offset + header_len, total_len - header_len);
             if box_type == container::boxes::CONTIGUOUS_CODESTREAM {
+                reserve_one(&mut outline.codestreams)?;
                 outline.codestreams.push((data_offset, data_len));
             }
             let stored = if keep(box_type) { data_len } else { 0 };
@@ -116,27 +139,38 @@ impl FileOutline {
                     maximum: limits.max_bytes,
                 });
             }
-            let start = outline.bytes.len();
-            let stored = usize::try_from(stored).map_err(|_| outline_overflow())?;
-            let length = stored
-                .checked_add(8)
-                .and_then(|length| u32::try_from(length).ok())
+            reserve_one(&mut outline.boxes)?;
+            outline.boxes.push(OutlineBox {
+                start: length,
+                header: offset,
+                contents: data_offset,
+                box_type,
+            });
+            length = usize::try_from(stored)
+                .ok()
+                .and_then(|stored| stored.checked_add(OUTLINE_HEADER))
+                .filter(|stored| u32::try_from(*stored).is_ok())
+                .and_then(|stored| length.checked_add(stored))
                 .ok_or_else(outline_overflow)?;
-            outline
-                .bytes
-                .try_reserve(length as usize)
-                .map_err(|_| outline_overflow())?;
-            outline.bytes.extend_from_slice(&length.to_be_bytes());
-            outline.bytes.extend_from_slice(&header[4..8]);
-            outline.bytes.resize(start + length as usize, 0);
-            if stored != 0 {
+            offset += total_len;
+        }
+        let bytes = &mut outline.bytes;
+        bytes
+            .try_reserve_exact(length)
+            .map_err(|_| outline_overflow())?;
+        let ends = outline.boxes.iter().skip(1).map(|next| next.start);
+        for (entry, end) in outline.boxes.iter().zip(ends.chain([length])) {
+            // Fits, as the walk checked.
+            let boxed = (end - entry.start) as u32;
+            bytes.extend_from_slice(&boxed.to_be_bytes());
+            bytes.extend_from_slice(&entry.box_type.as_bytes());
+            bytes.resize(end, 0);
+            let contents = &mut bytes[entry.start + OUTLINE_HEADER..];
+            if !contents.is_empty() {
                 source
-                    .read_exact_at(data_offset, &mut outline.bytes[start + 8..])
+                    .read_exact_at(entry.contents, contents)
                     .map_err(source_error)?;
             }
-            outline.places.push((start, offset));
-            outline.places.push((start + 8, data_offset));
-            offset += total_len;
         }
         Ok(outline)
     }
@@ -149,10 +183,16 @@ impl FileOutline {
                 message,
             } => {
                 let after = self
-                    .places
-                    .partition_point(|(start, _)| *start as u64 <= offset);
-                let offset = match after.checked_sub(1).map(|index| self.places[index]) {
-                    Some((start, place)) => place + (offset - start as u64),
+                    .boxes
+                    .partition_point(|entry| entry.start as u64 <= offset);
+                let offset = match after.checked_sub(1).map(|index| &self.boxes[index]) {
+                    Some(entry) => {
+                        let within = offset - entry.start as u64;
+                        match within.checked_sub(OUTLINE_HEADER as u64) {
+                            Some(within) => entry.contents + within,
+                            None => entry.header + within,
+                        }
+                    }
                     None => offset,
                 };
                 J2kError::InvalidInput {
@@ -172,6 +212,15 @@ pub struct SourceFileLimits {
     /// The most boxes at the top level of the file, and the most bytes in the
     /// contents of those that are read whole: the signature, File Type and
     /// JP2 Header boxes.
+    ///
+    /// Each of the boxes that are counted takes up to 240 bytes of memory
+    /// besides its contents while the file is open, and up to 400 while it is
+    /// being opened. The boxes within the JP2 Header box and the brands in the
+    /// File Type box are not counted, and each takes memory too: contents made
+    /// of nothing but empty boxes take up to 20 times their length while the
+    /// file is open, and up to 30 times while it is being opened. Set
+    /// [`FileMetadataLimits::max_bytes`] with that in mind for a file that is
+    /// not trusted.
     pub boxes: FileMetadataLimits,
     /// The most header bytes, markers and tile-parts of a codestream.
     pub codestream: Part1SourceIndexLimits,
@@ -472,6 +521,20 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
         self.partial_presentation(options)?.info()
     }
 
+    /// Bytes of tile plans and decode storage the decoder keeps for later
+    /// requests, as [`SourceDecoder::retained_bytes`] counts them and with the
+    /// same bound, [`SourceDecoder::MAX_RETAINED_BYTES`].
+    pub fn retained_bytes(&self) -> u64 {
+        let (plans, storage) = self.codestream.retained_bytes();
+        plans.saturating_add(storage)
+    }
+
+    /// Release every kept tile plan and all kept decode storage. Later
+    /// requests plan and allocate afresh, with the same results.
+    pub fn release_retained(&self) {
+        self.codestream.release_retained();
+    }
+
     fn presentation(&self, options: &DecodeOptions) -> Result<general_presentation::Plan<'_>> {
         if options.mode != DecodeMode::Rendered {
             return Err(J2kError::InvalidParameter {
@@ -656,7 +719,11 @@ impl SourceFileMetadata {
 ///
 /// `limits` bound the file's boxes at the top level as well as those that are
 /// returned, and the contents of the signature, File Type and JP2 Header boxes,
-/// which are read, as well as those of the metadata boxes.
+/// which are read, as well as those of the metadata boxes. Each box at the top
+/// level takes up to 400 bytes of memory besides its contents while the file is
+/// read, and up to 110 in the result. The contents of the JP2 Header box take up
+/// to 30 times their length while the file is read, if they are nothing but
+/// empty boxes, which `limits` bound only where they are returned.
 ///
 /// # Errors
 /// As for [`read_file_metadata`], and [`J2kError::Source`] for a read that
@@ -683,4 +750,40 @@ pub fn read_source_file_metadata(
     };
     read.boxes()?;
     Ok(read)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_outline_of_many_boxes_reserves_what_it_holds() {
+        const BOXES: usize = 5_000;
+        let mut file = Vec::new();
+        for index in 0..BOXES {
+            let contents = &[7_u8; 3][..index % 4];
+            file.extend_from_slice(&(contents.len() as u32 + 8).to_be_bytes());
+            file.extend_from_slice(if index % 2 == 0 { b"xml " } else { b"free" });
+            file.extend_from_slice(contents);
+        }
+        let limits = FileMetadataLimits::default().with_max_boxes(BOXES);
+        let source = SliceSource::new(&file);
+        let outline =
+            FileOutline::read(&source, &limits, |kind| kind == container::boxes::XML).unwrap();
+        // Two bytes in the third box of each four, and none in the first.
+        assert_eq!(outline.bytes.len(), 8 * BOXES + 2 * (BOXES / 4));
+        assert_eq!(outline.bytes.capacity(), outline.bytes.len());
+        assert_eq!(outline.boxes.len(), BOXES);
+        assert!(outline.boxes.capacity() <= 2 * BOXES);
+
+        // `SourceFileLimits::boxes` states what a box takes: this outline, and
+        // the records that the container parser keeps, each in a vector with
+        // room for at most twice as many. A box within the JP2 Header box has
+        // the same records and no place in the outline.
+        let outline = 8 + 2 * size_of::<OutlineBox>();
+        let record = 2 * size_of::<container::BoxRecord>();
+        let metadata = 2 * size_of::<container::MetadataBox>();
+        let codestream = 2 * (size_of::<(u64, u64)>() + size_of::<container::CodestreamBox>());
+        assert!(outline + record + metadata.max(codestream) <= 240);
+    }
 }

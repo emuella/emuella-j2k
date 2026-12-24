@@ -31,6 +31,7 @@ mod data_bins;
 mod file_writer;
 mod general_encode;
 mod general_presentation;
+mod h273;
 #[cfg(feature = "std")]
 mod ht_high_component;
 mod icc;
@@ -45,7 +46,8 @@ mod restricted_icc;
 mod source_file;
 
 pub use coding_info::{
-    CodingInfo, ComponentCodingInfo, FileColorInfo, inspect_coding, inspect_file_color,
+    CodingInfo, ComponentCodingInfo, FileColorInfo, inspect_coding, inspect_color_code_points,
+    inspect_file_color,
 };
 pub use data_bins::{
     DataBin, DataBinAmount, DataBinBoxAmount, DataBinBoxes, DataBinIndex, DataBinStep,
@@ -86,6 +88,7 @@ pub use general_encode::{
     GeneralEncodeVolume, encode_general, encode_general_into, encode_general_with,
     general_encode_components, general_encode_requirements,
 };
+pub use h273::ColorCodePoints;
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 pub use jpx::{
     JpxFrame, JpxFrameLimits, JpxFrames, compose_jpx, compose_jpx_thread, decode_jpx_layer,
@@ -16360,6 +16363,10 @@ fn metadata_from_container(
         general = general_presentation::classify_jp2(input, &container, bytes, codestream);
         if matches!(general, GeneralPart1Inspection::Admitted(_)) {
             support = SupportStatus::Supported;
+        } else if let Some((feature, detail)) =
+            general_presentation::code_point_refusal(input, &container, codestream)
+        {
+            support = SupportStatus::Unsupported { feature, detail };
         }
     }
     let info = container_info(&container, input)?;

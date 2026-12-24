@@ -151,12 +151,17 @@ fn at_lower_quality(input: &[u8], discard_levels: u8, layers: Option<u16>) -> Op
     if start == 0 {
         return Some(encode(&spec, &components));
     }
-    let codestream = encode(&spec, &components);
     let mut file = input[..start - 8].to_vec();
-    // The coding of the samples says nothing of how they are rendered.
-    for brand in [20, 28] {
-        file[brand..brand + 4].copy_from_slice(b"jp2 ");
+    if inspect_color_code_points(input).unwrap().is_some() {
+        // Only a JPH file has them.
+        spec.code_block_style = 0x40;
+    } else {
+        // The coding of the samples says nothing of how they are rendered.
+        for brand in [20, 28] {
+            file[brand..brand + 4].copy_from_slice(b"jp2 ");
+        }
     }
+    let codestream = encode(&spec, &components);
     let ihdr = file.windows(4).position(|name| name == b"ihdr").unwrap() + 4;
     file[ihdr..ihdr + 4].copy_from_slice(&spec.height.to_be_bytes());
     file[ihdr + 4..ihdr + 8].copy_from_slice(&spec.width.to_be_bytes());

@@ -29,7 +29,7 @@ Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 | `jplh` | M.11.7, pages 191 and 192 | A header for each compositing layer, in order | |
 | `ihdr`, `bpcc` | M.11.5.1 and M.11.5.2, pages 188 to 190; Part 1 I.5.3.2 | Size, components, depths and compression type | Whether the depths are those of the codestream |
 | `pclr`, `cmap` | Part 1 I.5.3.4 and I.5.3.5 | The palette, and what each channel is made from | |
-| `cgrp`, `colr` | M.11.7.1 to M.11.7.3, pages 192 to 199 | Every specification, by any of the five methods | What an ICC profile, a vendor's method or an enumerated colourspace holds. Whether Rec. ITU-T H.273 lists the code points of a parameterised one. Whether a `cgrp` box has a `colr` box of a method that is read |
+| `cgrp`, `colr` | M.11.7.1 to M.11.7.3, pages 192 to 199 | Every specification, by any of the five methods | What an ICC profile, a vendor's method or an enumerated colourspace holds. Whether Rec. ITU-T H.273 lists the code points of a parameterised one, until the layer is rendered. Whether a `cgrp` box has a `colr` box of a method that is read |
 | `cdef` | M.11.7.5, pages 202 and 203 | The kind and association of each channel | Whether the channels exist, until the layer is rendered |
 | `opct` | M.11.7.6, pages 203 and 204 | The kind of opacity, and the key colour | Whether the key fits the channels, until the layer is rendered |
 | `creg` | M.11.7.7, pages 204 to 206 | The codestreams of a layer, and where each lies on the layer's grid | |
@@ -147,6 +147,7 @@ time and no other layer: [the composition](#composing-the-layers) has those.
 | CIELab (14) with its parameters, for illuminant D50 | `Rgb`, by Equation M-18 (page 199), then as [ICC colour of D50](jp2-presentation.md#any-icc-profile) is converted to sRGB |
 | A restricted ICC profile | `Grayscale` or `Rgb`, as in JP2 files |
 | Any other ICC profile, when `DecodeOptions::any_icc_profile` is set | `Rgb`, as in JP2 files |
+| [Code points](#parameterised-colour) of Rec. ITU-T H.273 | `Rgb`, converted to sRGB |
 
 With an opacity, the result is `Rgba` or `RgbaPremultiplied`, and grey is
 repeated into red, green and blue.
@@ -165,25 +166,14 @@ specification gives alike.
 
 A `colr` box of the parameterised method has four code points of Rec. ITU-T H.273 |
 ISO/IEC 23091-2 (M.11.7.3.4, pages 198 and 199). `JpxColorMethod::Parameterized`
-gives them as the file has them. No layer is rendered by them, since their
-meaning is in that text, which is not at hand:
+gives them as the file has them. A layer is rendered by them as `Rgb`, with the
+colours in sRGB, or refused by the value that cannot be. [Colour code
+points](colour-code-points.md) lists every value, the conversion and the readings.
 
-- **ColourPrimaries and TransferCharacteristics.** ISO/IEC 18181-1:2024, Tables
-  E.5 and E.6 (page 31, retrieval revision
-  `58533a1f796911abd208df7cc5283a73e4d7160f`), names some values, and its notes
-  say that these are a selection of those of ISO/IEC 23091-2. It has the white
-  point apart from the primaries, in Table E.4 on the same page, and leaves most
-  transfer functions to further texts.
-- **MatrixCoefficients and VideoFullRangeFlag.** No text at hand gives the
-  meaning of any value.
-
-Without the last two, not even red, green and blue samples can be told from
-luminance and chrominance. To render them, the definitions of all four, with
-their tables and equations, are needed from Rec. ITU-T H.273 | ISO/IEC 23091-2.
-ISO/IEC 15444-2 cites it without a date, so the edition in force applies (clause
-2, pages 19 and 20). The refusal names the four values. A layer that also
-has a specification that can be rendered is rendered by that one, and
-`read_jpx_codestream` gives the codestreams without their colour.
+Such a specification takes its place among the others of the layer by its
+precedence. A file that has one of higher precedence beside, say, an enumerated
+colourspace is therefore rendered by the code points when they can be, and by the
+other when they cannot.
 
 ## Composing the layers
 
@@ -363,8 +353,10 @@ the bytes of each codestream. These are checked too:
   `xml ` box of the same length there, and add a `chck` box with a range of 0 and 0
   as the last metadata of the top level. The Reader Requirements box, which says
   that there is a signature, then has its final length, and the boxes beside the
-  signature are where they will be without the added one. No digest is computed or
-  compared, here or in reading.
+  signature are where they will be without the added one. The codestreams are not:
+  in that first file they come later by the length of the added box, so allow for
+  it in a range that covers one. No digest is computed or compared, here or in
+  reading.
 
 An error names the field of `JpxContents`, or the rule. `cref` and `dtbl` boxes
 are never written, nor pieces in other files, codestreams of another compression
@@ -381,28 +373,39 @@ are written as they are.
 Some files break a rule of Annex M in a way that leaves their structure clear.
 `read_jpx` describes such a file, and `JpxFile::departures` lists each rule that
 it breaks, once, with the position of the first box that does.
+
 `read_jpx_codestream`, `decode_jpx_layer`, `compose_jpx` and
-`compose_jpx_thread` give no samples of such a file, and refuse it by the name of
-the rule.
+`compose_jpx_thread` give the samples of a file that breaks rules when all of the
+breaks leave every picture certain. The samples are those of the same file without
+the breaks. These functions take the `JpxFile` that lists the rules, and do not
+say again that one is broken, so look at `JpxFile::departures` before using the
+samples. A break that leaves a picture in doubt sets `JpxDeparture::doubt` to the
+position of the first box that does so. The functions then refuse the whole file
+by the name of the rule.
+
+| `JpxRule` | Text | The rule | What a break leaves of the pictures |
+|---|---|---|---|
+| `MinorVersion` | M.8, page 175; Part 1 I.5.2, page 167 | The minor version is 1 when the brand is `jpx ` | Certain. A reader goes on whatever the minor version is, and no box has another meaning for another version |
+| `RequirementsAfterFileType` | M.11.1, page 182 | `rreq` follows `ftyp` immediately | Certain. There is still exactly one `rreq` box. It says what a reader needs, and nothing in it depends on where it is |
+| `FragmentsListed` | M.11.1, pages 182 to 185 | `rreq` lists feature 13 or 14 for codestreams in fragments that are in order or out of order in this file | Certain. The `flst` box gives the place, length and order of every fragment (M.11.3.1, pages 186 and 187). The feature only announces it |
+| `BaselineFragmentOrder` | M.9.2.5, page 177 | In a file that lists `jpxb`, or `jhxb`, whose rules are the same (M.9.2, page 175), the first layer's fragments are in this file and in order | Certain. The rule limits what a baseline reader has to do. The `flst` box still gives the order. A fragment in another file is refused as one |
+| `BaselineHeaderPosition` | M.9.2.7, page 177 | In such a file, `jp2h` is before the first `jp2c`, `ftbl`, `mdat`, `jpch` and `jplh` box | Certain. In any other file it can be anywhere at the top level, and its boxes are defaults for the whole file wherever it is (M.5.2.1, page 165; M.11.5, page 188) |
+| `CrossReferencePlace` | M.11.4, pages 187 and 188 | `cref` is only in `jpch`, `jplh` and `asoc` boxes | It depends on the file. In a `cgrp` box, certain: that box is in a `jplh` box, and what a header refers to is as if it were stored in it (M.5.2.2, page 165). In a `comp` box, in doubt when it refers to a `copt` or `inst` box: nothing says that a composition by reference is one. Certain when it refers to anything else, which a `comp` box gives no meaning |
+| `ExtensionMetadataPlace` | M.11.21, page 223 | In a `jclx` box, metadata is after the last group | Certain. Each group begins with a `jplh` box, and each but the last has an `inst` box, so the order of these alone says where a group ends. The counts of the `jlxi` box have to agree with it. Metadata has a place in the box, and changes no picture |
+
+The judgement of each is from the clauses that it names. No rule is passed over in
+silence, and `write_jpx` writes no file that breaks one.
 
 The existing entry points for JP2 and JPH files do not look for departures. They
 still decode a file of brand `jpx ` that also lists `jp2 `, as the JP2 file that
 it says it is, when it breaks one of these rules. That stays, so that what they
-give for a file does not change. When such a file lists `jph `, they refuse it as
-before, since a JPH file has that brand itself.
-
-| `JpxRule` | Text | The rule |
-|---|---|---|
-| `MinorVersion` | M.8, page 175 | The minor version is 1 when the brand is `jpx ` |
-| `RequirementsAfterFileType` | M.11.1, page 182 | `rreq` follows `ftyp` immediately |
-| `FragmentsListed` | M.11.1, pages 182 to 185 | `rreq` lists feature 13 or 14 for codestreams in fragments that are in order or out of order in this file |
-| `BaselineFragmentOrder` | M.9.2.5, page 177 | In a file that lists `jpxb`, or `jhxb`, whose rules are the same (M.9.2, page 175), the first layer's fragments are in this file and in order |
-| `BaselineHeaderPosition` | M.9.2.7, page 177 | In such a file, `jp2h` is before the first `jp2c`, `ftbl`, `mdat`, `jpch` and `jplh` box |
-| `CrossReferencePlace` | M.11.4, page 188 | `cref` is only in `jpch`, `jplh` and `asoc` boxes |
-| `ExtensionMetadataPlace` | M.11.21, page 223 | In a `jclx` box, metadata is after the last group |
+give for a file does not change, and `read_jpx` says which rules it breaks. When
+such a file lists `jph `, they refuse it as before, since a JPH file has that
+brand itself.
 
 The other rules of the baselines are not checked. An error of any other kind is
-an error of the reading.
+an error of the reading. A file that is damaged or cut short is one of those, and
+gives no samples.
 
 ## Readings of doubtful text
 
@@ -416,8 +419,8 @@ an error of the reading.
 | M.11.7.2, pages 194 and 195 | Table M.22 lists the parameterised method, 5, and Table M.24 has methods 1 to 4 only | It is read, as M.11.7.3.4 defines its contents |
 | M.11.7.1, pages 192 and 193 | It says which methods a layer can have once and which more than once, and does not name the parameterised one | Any number are read |
 | Table M.28bis, page 199 | The last seven bits of the parameterised method are reserved, without a value | They are ignored |
-| M.11.4, page 188 | A `cref` box in a `cgrp` box is not directly in one of the boxes that the rule names, but a `cgrp` box is itself in a `jplh` box | The strict one: it is a departure. The colour is still read |
-| M.11.4, page 188 | A `cref` box in a `comp` box is in a box that the rule does not name | It is a departure. What it refers to is still read |
+| M.11.4, page 188 | A `cref` box in a `cgrp` box is not directly in one of the boxes that the rule names, but a `cgrp` box is itself in a `jplh` box | The strict one: it is a departure. The colour is still read, and used, since the `cref` box is in a `jplh` box all the same |
+| M.11.4, page 188 | A `cref` box in a `comp` box is in a box that the rule does not name | It is a departure. What it refers to is still read, but a file that has a `copt` or `inst` box by reference there gives no samples |
 | M.11.10 and M.11.10.2, pages 208 and 209 | The figure of the Composition box labels its instruction sets otherwise than the clause that states their type | `inst`, the stated type |
 | M.11.4, page 188, and the note of M.11.25, page 227 | The note speaks of `cref` in a `grp ` box, which the rule does not name | It is read there without a departure, since a group's boxes are as if they were beside it |
 | M.11.1, pages 182 to 185 | The list of features is accurate as far as the writer knows, and a note admits an empty one | A writer knows how it fragments a codestream, so a missing 13 or 14 is a departure. No other feature is compared |
@@ -435,7 +438,7 @@ an error of the reading.
 | M.11.21, page 224 | It counts repetitions, headers and layers from 1 in places, and codestreams and layers from 0 | All of them from 0, as M.11.6 and M.11.7 number the headers of the top level (pages 191 and 192) |
 | M.11.21, pages 223 to 225 | The figure of the box names the types of some boxes otherwise than the clauses that define them | The types that those clauses and Table M.13 state |
 | M.11.21, page 224, and M.11.4, page 188 | One admits a `cref` box directly in a `jclx` box, which the rule of the other does not name | It is read there without a departure, for metadata. The headers, the instructions and `jlxi` are themselves in the box |
-| M.11.21, page 223 | Nothing is before the `jpch` boxes but `jlxi`. The groups follow those boxes, and `inst` boxes follow the `jplh` boxes of their group, immediately. No place is named for metadata, nor for a box between two `jplh` or two `inst` boxes of a group | Metadata is after the last group, and a `free` box anywhere, by M.11.20 (page 222). Metadata between the `jpch` boxes and the end of the last group is a departure. It is still read, and does not end a group |
+| M.11.21, page 223 | Nothing is before the `jpch` boxes but `jlxi`. The groups follow those boxes, and `inst` boxes follow the `jplh` boxes of their group, immediately. No place is named for metadata, nor for a box between two `jplh` or two `inst` boxes of a group | Metadata is after the last group, and a `free` box anywhere, by M.11.20 (page 222). Metadata between the `jpch` boxes and the end of the last group is a departure. It is still read, and does not end a group, so the pictures are certain |
 | M.11.21, page 224 | A `creg` box in a second `jclx` box is to name codestreams of the top level or of its own. The range that is stated for its own begins at the first of them. The mapping to a repetition takes numbers that begin after the top level | The two are the same when no box before it has `jpch` boxes. Otherwise a number of the top level is certain, and a layer with another that either admits is refused. A number that neither admits is an error |
 | M.11.21, pages 224 and 225 | The numbers of an `nlst` box follow the same mapping, with no range stated | The mapping, for every number that is not of the top level |
 
@@ -497,8 +500,9 @@ These are `J2kError::Unsupported`:
 - a file whose `ftyp` box does not list `jpx `, and a raw codestream;
 - a `cref` box to another file;
 - superboxes of one kind more than 32 deep;
-- on asking for a codestream, a layer or a composition, a file with a departure,
-  a fragment in another file, and a compression type other than JPEG 2000;
+- on asking for a codestream, a layer or a composition, a file with a
+  [departure](#departures) that leaves a picture in doubt, a fragment in another
+  file, and a compression type other than JPEG 2000;
 - on asking for a layer, what the next table lists, and whatever its codestreams
   use that is not decoded; and
 - on composing the layers, a layer in CMYK, two that are kept for one
@@ -518,7 +522,7 @@ These are `J2kError::Unsupported`:
 | CMY (11) | No conversion to another colourspace is stated, and there is no label for it |
 | CIELab without parameters, or for another illuminant than D50 | No default illuminant is stated here, and the white points of the others are not |
 | The vendor method | It has no meaning that the file states |
-| The parameterised method | Rec. ITU-T H.273 defines it. [Parameterised colour](#parameterised-colour) says what is known |
+| Some values of the parameterised method | [Colour code points](colour-code-points.md#code-points) has the reason for each. Texts that are not at hand would be needed for PQ and HLG only |
 | A signed channel of CMYK or for an ICC profile | The value of 0 is not stated for the first, and the ICC does not define the second (page 193) |
 | CMYK with an opacity | There is no colour model for the two together |
 | Premultiplied opacity with colour that is converted, or with bi-level samples where 0 is white | The conversion is not of the premultiplied values |
@@ -593,7 +597,8 @@ depth or the box limit.
 ## Evidence
 
 This is implemented from the text and self-checked, but for what
-[other programs](#as-read-by-other-programs) could read. The tests in
+[other programs](#as-read-by-other-programs) could read and for
+[three measured files](#annex-h-of-isoiec-15444-4). The tests in
 `crates/emuella-j2k-container/src/jpx/tests.rs` build files box by box and compare what is read with values worked by hand. They
 cut a file that has every kind of superbox at every byte, change each of its
 bytes, and state hostile sizes, counts, depths and references. The tests in
@@ -607,7 +612,8 @@ codestreams, and compare each layer with samples worked by hand from the clauses
 registration with scales, offsets and cut areas, palettes and definitions across
 codestreams, each kind of opacity, each pixel format, and each colourspace of the
 table above. The expected CIELab colours come from a separate calculation from
-the published primaries and white points. Files that JP2 readers open too are
+the published primaries and white points. Those of code points have [tests of their
+own](colour-code-points.md#evidence). Files that JP2 readers open too are
 compared with `decode`, which covers sYCC with and without subsampling, ICC
 profiles and opacity at 8 and 12 bits. A layer with two codestreams, a palette, definitions, pixel formats and
 registration is cut at every byte, and has each byte changed.
@@ -683,6 +689,12 @@ So other programs have checked the structure of the written files up to their
 codestreams, and the colour, palette and `cdef` boxes in `jp2h`. None of them
 reads a `jplh`, `creg`, `comp` or `jclx` box, or writes a JPX file. Registration,
 composition, threads, pieces and every reading above on the samples of a layer or
-a picture remain implemented from the text and self-checked.
+a picture remain implemented from the text and self-checked, but for what the
+files of Annex H show.
 
-No Annex H file of ISO/IEC 15444-4 has been decoded for this.
+### Annex H of ISO/IEC 15444-4
+
+The three JPX files of Annex H break rules, all of which leave their pictures
+certain, and every picture is given. [Annex H JPX files](testing.md#annex-h-jpx-files)
+has how far each is from its reference. Annex H is informative and states no
+bounds, so these are measurements and support no claim of conformance.

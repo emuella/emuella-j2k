@@ -269,6 +269,8 @@ fn decode_image(bytes: &[u8], source: &Source) -> Result<(Image, bool), String> 
                 | FileColorInfo::Sycc
                 | FileColorInfo::RestrictedIccProfile
                 | FileColorInfo::AnyIccProfile
+                // Code points of Rec. ITU-T H.273, which are rendered as sRGB.
+                | FileColorInfo::OtherMethod(5)
         ))
     );
     Ok((image, srgb))
