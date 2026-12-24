@@ -13,7 +13,7 @@ use emuella_j2k::{
 };
 use serde_json::{Value, json};
 
-use super::icc::{element, illuminant, profile};
+use super::icc_profile::{element, illuminant, profile};
 
 /// The most pictures of one presentation, some of which have no end.
 const FRAMES: usize = 12;

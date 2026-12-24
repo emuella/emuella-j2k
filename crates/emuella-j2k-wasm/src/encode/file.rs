@@ -15,14 +15,14 @@ use crate::values::{bytes, format, resolution, text, uuid};
 /// The most entries of any list here. The facade bounds each list itself.
 const MAX_ENTRIES: u32 = 65_536;
 
-enum Color {
+pub(super) enum Color {
     Enumerated(FileColor<'static>),
     Restricted(Vec<u8>),
     Any(Vec<u8>),
 }
 
 impl Color {
-    fn read(fields: &Fields) -> Result<Self, JsValue> {
+    pub(super) fn read(fields: &Fields) -> Result<Self, JsValue> {
         let color = fields.get_required("color")?;
         let path = fields.path("color");
         if color.is_string() {
@@ -49,7 +49,7 @@ impl Color {
         })
     }
 
-    fn describe(&self) -> FileColor<'_> {
+    pub(super) fn describe(&self) -> FileColor<'_> {
         match self {
             Self::Enumerated(color) => *color,
             Self::Restricted(profile) => FileColor::RestrictedIccProfile(profile),
@@ -58,13 +58,25 @@ impl Color {
     }
 }
 
-struct Palette {
+pub(super) struct Palette {
     columns: Vec<SampleFormat>,
     values: Vec<i64>,
     mapping: Vec<FileChannelSource>,
 }
 
 impl Palette {
+    /// The `palette` of a file or of a track.
+    pub(super) fn of(fields: &Fields) -> Result<Option<Self>, JsValue> {
+        fields
+            .object("palette", &["columns", "entries", "mapping"])?
+            .map(|palette| Self::read(&palette))
+            .transpose()
+    }
+
+    pub(super) fn describe(&self) -> FilePalette<'_> {
+        FilePalette::new(&self.columns, &self.values, &self.mapping)
+    }
+
     fn read(fields: &Fields) -> Result<Self, JsValue> {
         let columns = formats(fields, "columns")?;
         let mut values = Vec::new();
@@ -210,6 +222,21 @@ fn channel(path: &str, value: &JsValue) -> Result<FileChannelDefinition, JsValue
     ))
 }
 
+/// The `channels` of a file or of a track.
+pub(super) fn channels(fields: &Fields) -> Result<Vec<FileChannelDefinition>, JsValue> {
+    let channels = fields.list("channels", MAX_ENTRIES, |path, value| {
+        channel(&path.to_string(), value)
+    })?;
+    Ok(channels.unwrap_or_default())
+}
+
+/// The two resolutions of a file or of a track.
+pub(super) fn resolutions(fields: &Fields) -> Result<Option<ResolutionInfo>, JsValue> {
+    let capture = resolution(fields, "captureResolution")?;
+    let display = resolution(fields, "displayResolution")?;
+    Ok((capture.is_some() || display.is_some()).then(|| ResolutionInfo::new(capture, display)))
+}
+
 struct Header {
     width: u32,
     height: u32,
@@ -244,8 +271,6 @@ impl File {
                 "header",
             ]],
         )?;
-        let capture = resolution(&fields, "captureResolution")?;
-        let display = resolution(&fields, "displayResolution")?;
         Ok(Self {
             format: fields.choice(
                 "format",
@@ -253,17 +278,9 @@ impl File {
                 FileFormat::Jp2,
             )?,
             color: Color::read(&fields)?,
-            palette: fields
-                .object("palette", &["columns", "entries", "mapping"])?
-                .map(|palette| Palette::read(&palette))
-                .transpose()?,
-            channels: fields
-                .list("channels", MAX_ENTRIES, |path, value| {
-                    channel(&path.to_string(), value)
-                })?
-                .unwrap_or_default(),
-            resolution: (capture.is_some() || display.is_some())
-                .then(|| ResolutionInfo::new(capture, display)),
+            palette: Palette::of(&fields)?,
+            channels: channels(&fields)?,
+            resolution: resolutions(&fields)?,
             metadata: fields
                 .list("metadata", MAX_ENTRIES, |path, value| {
                     Metadata::read(&path.to_string(), value)
@@ -289,11 +306,7 @@ impl File {
             .with_channels(&self.channels)
             .with_metadata(&metadata);
         if let Some(palette) = &self.palette {
-            options = options.with_palette(FilePalette::new(
-                &palette.columns,
-                &palette.values,
-                &palette.mapping,
-            ));
+            options = options.with_palette(palette.describe());
         }
         if let Some(resolution) = self.resolution {
             options = options.with_resolution(resolution);

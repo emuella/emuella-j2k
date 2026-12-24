@@ -43,21 +43,37 @@ pub(crate) enum Request {
 impl Request {
     /// Read the options of `describe` and `decode`.
     pub(crate) fn read(options: &JsValue) -> Result<Self, JsValue> {
-        let fields = Fields::read(OPTIONS, options, &[&["mode"], &REQUEST_NAMES, &ICC_NAMES])?;
+        Self::read_with(options, &[]).map(|(request, _)| request)
+    }
+
+    /// The same, where the options may have the names `more` too.
+    pub(crate) fn read_with(options: &JsValue, more: &[&str]) -> Result<(Self, Fields), JsValue> {
+        let known: &[&[&str]] = &[&["mode"], &REQUEST_NAMES, &ICC_NAMES, more];
+        let fields = Fields::read(OPTIONS, options, known)?;
         let mode = fields.choice("mode", &[("components", false), ("rendered", true)], false)?;
         let partial = partial(&fields)?;
         let icc = icc(&fields)?;
-        if mode {
-            rendered(partial, &icc)
+        let request = if mode {
+            rendered(partial, &icc)?
         } else {
-            Ok(Self::Components(partial))
-        }
+            Self::Components(partial)
+        };
+        Ok((request, fields))
     }
 
     /// Read the options of `decodeRgba`, which always renders.
     pub(crate) fn read_rendered(options: &JsValue) -> Result<Self, JsValue> {
-        let fields = Fields::read(OPTIONS, options, &[&REQUEST_NAMES, &ICC_NAMES])?;
-        rendered(partial(&fields)?, &icc(&fields)?)
+        Self::read_rendered_with(options, &[]).map(|(request, _)| request)
+    }
+
+    /// The same, where the options may have the names `more` too.
+    pub(crate) fn read_rendered_with(
+        options: &JsValue,
+        more: &[&str],
+    ) -> Result<(Self, Fields), JsValue> {
+        let fields = Fields::read(OPTIONS, options, &[&REQUEST_NAMES, &ICC_NAMES, more])?;
+        let request = rendered(partial(&fields)?, &icc(&fields)?)?;
+        Ok((request, fields))
     }
 }
 
