@@ -21,6 +21,8 @@ pub(crate) const DEFAULT_MAX_OUTPUT_SAMPLES: u64 = 128 * 1024 * 1024;
 pub(crate) const MAX_COMPONENTS: u32 = 16_384;
 
 const ICC_NAMES: [&str; 2] = ["anyIccProfile", "iccBlackPointCompensation"];
+/// The options of what renders whole layers of a JPX file.
+pub(crate) const LAYER_NAMES: [&str; 3] = ["maxOutputSamples", ICC_NAMES[0], ICC_NAMES[1]];
 const REQUEST_NAMES: [&str; 7] = [
     "region",
     "tile",
@@ -62,6 +64,14 @@ impl Request {
 /// Read the options of `renderedShape`.
 pub(crate) fn shape_options(options: &JsValue) -> Result<DecodeOptions, JsValue> {
     icc(&Fields::read(OPTIONS, options, &[&ICC_NAMES])?)
+}
+
+/// Read the options `LAYER_NAMES`.
+pub(crate) fn layer(fields: &Fields) -> Result<DecodeOptions, JsValue> {
+    Ok(icc(fields)?
+        .with_mode(DecodeMode::Rendered)
+        .with_target_layout(ComponentLayout::Planar)
+        .with_limits(limits(fields)?))
 }
 
 /// Choose the facade's rendering for the whole image or for a part of it.
@@ -113,14 +123,6 @@ fn partial(fields: &Fields) -> Result<PartialDecodeOptions, JsValue> {
         })
         .transpose()?;
     let reduce: u8 = fields.integer("reduce")?.unwrap_or(0);
-    // One thread: a module of this package cannot start another.
-    let limits = DecodeLimits::default()
-        .with_max_threads(1)
-        .with_max_output_samples(
-            fields
-                .integer("maxOutputSamples")?
-                .unwrap_or(DEFAULT_MAX_OUTPUT_SAMPLES),
-        );
     Ok(PartialDecodeOptions::default()
         .with_region(region)
         .with_tile(tile)
@@ -138,7 +140,18 @@ fn partial(fields: &Fields) -> Result<PartialDecodeOptions, JsValue> {
             ],
             ComponentDomain::Image,
         )?)
-        .with_limits(limits))
+        .with_limits(limits(fields)?))
+}
+
+fn limits(fields: &Fields) -> Result<DecodeLimits, JsValue> {
+    // One thread: a module of this package cannot start another.
+    Ok(DecodeLimits::default()
+        .with_max_threads(1)
+        .with_max_output_samples(
+            fields
+                .integer("maxOutputSamples")?
+                .unwrap_or(DEFAULT_MAX_OUTPUT_SAMPLES),
+        ))
 }
 
 fn components(fields: &Fields) -> Result<ComponentSelection, JsValue> {

@@ -124,10 +124,12 @@ pub(crate) fn codec(failure: J2kError) -> JsValue {
     error(name, &JsValue::from_str(&message))
 }
 
-/// A count of bytes, samples or code-blocks as a number.
+/// A count of bytes, samples, code-blocks or milliseconds as a number.
 ///
 /// What an encode refuses or needs is counted from arrays that JavaScript
-/// holds, so it stays far below 2^53 and the conversion is exact.
+/// holds, so it stays far below 2^53 and the conversion is exact. So is every
+/// place in a file that the module holds. A JPX file can name a place in
+/// another file, or a time, beyond that: the nearest number then stands for it.
 pub(crate) fn number(count: u64) -> JsValue {
     JsValue::from_f64(count as f64)
 }
