@@ -417,6 +417,29 @@ fn an_image_without_an_identifier_is_fetched_again_in_each_session() {
     assert_eq!((fetched.attempts, client.cache().bin_count()), (2, 1));
 }
 
+/// Without a session either, each request starts from nothing. The second for a
+/// window that has no more than the first is an error, and one for another
+/// window is not.
+#[test]
+fn a_server_that_can_never_go_on_is_an_error() {
+    let answer = |bytes: &[u8]| {
+        let body = [&message(MAIN, 0, bytes, false)[..], &encode_end(4)].concat();
+        respond("", &body)
+    };
+    let more = [&b"abc"[..], b"xyz", b"abcd", b"abcd"].map(answer);
+    let script = Script::start(vec![more.to_vec()]);
+    let mut client = client(script.address(), |_| {});
+    let mut query = Query::default();
+    query.len = Some(50);
+    assert!(!client.fetch(&query).unwrap().is_complete());
+    query.layers = Some(1);
+    assert!(client.fetch(&query).is_ok());
+    assert!(client.fetch(&query).is_ok());
+    let error = client.fetch(&query).unwrap_err();
+    let stalled = matches!(error, ClientError::Stalled(EndReason::ByteLimit));
+    assert!(stalled, "{error}");
+}
+
 /// A picture is asked of whatever came, and is an image, an error or the bin
 /// that must come first.
 #[test]

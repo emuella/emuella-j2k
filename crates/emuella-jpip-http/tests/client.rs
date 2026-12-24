@@ -11,7 +11,7 @@ use emuella_j2k::{
 };
 use emuella_jpip::{BinKey, EndReason, FrameSize, Query, Round, StreamKind};
 use emuella_jpip_http::{Client, ClientError, ClientOptions, Fetched, Server};
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 const FORMS: [StreamKind; 2] = [StreamKind::Jpp, StreamKind::Jpt];
 
@@ -237,13 +237,13 @@ fn a_connection_breaks_after_any_byte() {
 /// The server closes connections that are idle, and keeps the session.
 #[test]
 fn an_idle_connection_is_replaced() {
-    let server = serve(|limits| limits.idle_time = Duration::from_millis(40));
+    let server = serve(|limits| limits.idle_time = Duration::from_millis(300));
     let mut client = Client::new(&url(&server), options(StreamKind::Jpp)).unwrap();
     let mut wanted = whole();
     wanted.len = Some(700);
     let first = client.fetch(&wanted).unwrap();
     assert!(first.reply.cnew.is_some());
-    std::thread::sleep(Duration::from_millis(200));
+    std::thread::sleep(Duration::from_millis(600));
     let next = client.fetch(&wanted).unwrap();
     assert_eq!((next.attempts, next.reply.cnew), (1, None));
 }
@@ -253,12 +253,12 @@ fn an_idle_connection_is_replaced() {
 #[test]
 fn a_session_that_is_over_is_replaced() {
     for form in FORMS {
-        let server = serve(|limits| limits.sessions.idle = 60);
+        let server = serve(|limits| limits.sessions.idle = 300);
         let mut client = Client::new(&url(&server), options(form)).unwrap();
         let mut wanted = whole();
         wanted.len = Some(2500);
         let first = client.fetch(&wanted).unwrap().reply.cnew.unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(600));
         let next = client.fetch(&whole()).unwrap();
         assert!(next.is_complete());
         // The channel is gone, and so is the one to close.
@@ -307,6 +307,50 @@ fn what_is_forgotten_comes_again() {
     finish(&mut client, &whole());
     assert_eq!(client.bytes_received(), 2 * all);
     assert!(picture(&client).is_complete());
+}
+
+/// Asks until there is an error.
+fn stall(client: &mut Client, wanted: &Query) -> EndReason {
+    for _ in 0..200 {
+        match client.fetch(wanted) {
+            Ok(fetched) => assert!(!fetched.is_complete()),
+            Err(ClientError::Stalled(reason)) => return reason,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    panic!("no end after 200 calls");
+}
+
+/// Calls until a window is complete come to an end, even when it never is.
+#[test]
+fn a_window_that_never_completes_is_an_error() {
+    // The server forgets what it has sent, and starts from the front.
+    let server = serve(|limits| limits.sessions.bins = 40);
+    let mut client = Client::new(&url(&server), options(StreamKind::Jpp)).unwrap();
+    let mut wanted = whole();
+    wanted.len = Some(3000);
+    assert_eq!(stall(&mut client, &wanted), EndReason::ByteLimit);
+    let held = client.cache().bin_count();
+    // A part of the same window is still to be had.
+    assert!(finish(&mut client, &window([WIDTH, HEIGHT], [0, 0], [9, 9])) > 0);
+    assert!(held > 40 && client.cache().bin_count() >= held);
+    // Nor does room for a message come.
+    let mut client = Client::new(&url(&server), options(StreamKind::Jpp)).unwrap();
+    wanted.len = Some(1);
+    assert_eq!(stall(&mut client, &wanted), EndReason::ByteLimit);
+
+    // An image that cannot be read any more, and then can.
+    let shelf = Shelf::new(file());
+    let broken = shelf.broken.clone();
+    let server = serve_shelf(shelf, |_| {});
+    let mut client = Client::new(&url(&server), options(StreamKind::Jpp)).unwrap();
+    wanted.len = Some(3000);
+    assert!(!client.fetch(&wanted).unwrap().is_complete());
+    broken.store(true, Ordering::SeqCst);
+    assert_eq!(stall(&mut client, &wanted), EndReason::Unspecified);
+    broken.store(false, Ordering::SeqCst);
+    finish(&mut client, &wanted);
+    assert_eq!(decode(&picture(&client).bytes, None), decode(&file(), None));
 }
 
 /// A cache that is full says so, and keeps what it has.

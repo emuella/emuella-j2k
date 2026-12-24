@@ -412,19 +412,20 @@ headers (C.7.3, pages 61 and 62).
 | 202 | A later request on the channel took over before this one had its turn |
 | 404 | The catalogue has no such target |
 | 415 | None of the types asked for can be given, or the channel has the other form |
-| 500 | The image cannot be read, or the memory for packets and plans is too small for the request. Not on a channel that exists |
+| 500 | The image cannot be read, or the memory for packets and plans is too small for the request. This is so before the request has its turn on a channel |
 | 501 | A field that is refused, or a preference with `/r` that cannot be met, which `JPIP-pref` names |
-| 503 | The channel does not exist or has ended, there are too many connections, or time ran out before there was any data for a request that has no channel yet |
+| 503 | The channel does not exist or has ended, there are too many connections, the request waited too long for its turn, or time ran out before there was any data |
 
 HTTP's own faults have the statuses that HTTP gives them: 400, 405, 408, 411, 413,
 414, 415, 417, 421, 431, 501 and 505.
 
 A request that gets status 400 or above changes nothing that the server keeps, but
 for its `qid` (D.1.4, page 78). What it says of the client's cache is not taken in,
-and no channel is closed or opened. A request on a channel has made its changes by
-the time that the image is read, so when that fails it gets status 200 and a
-response without data, with reason 7 for a limit or 0 for an image that cannot be
-read.
+and no channel is closed or opened. So the plan of a window is made before the
+request has its turn on a channel, or closes any. After that it is not refused. When
+the image cannot be read then, or time runs out, it gets status 200 and a response
+that may have no data, with reason 255 for an image that cannot be read or 7 for a
+limit.
 
 ### A response
 
@@ -460,8 +461,9 @@ that has lost an earlier response must.
 
 A response that reaches a limit of time, bytes or steps ends with reason 7, and the
 same request on the channel goes on from there. Steps over what the client holds
-count too, so a window with more steps than the limit never ends with reason 2. It must be asked for in smaller parts. So must one with more data-bins than the
-model of a session has room for, as those over it are forgotten and sent again.
+count too, so a window with more steps than the limit never ends with reason 2. It
+must be asked for in smaller parts. So must one with more data-bins than the model
+of a session has room for, as those over it are forgotten and sent again.
 
 Packets of tiles are kept for as long as there is room, and those used longest ago
 go first. The tile with the most packets must fit in its half, with 16 bytes for
@@ -496,6 +498,14 @@ client refuses those that are its own work: the target, `tid`, channels, `qid`,
 than the one asked for, why the response ended, and how many bytes came. A server
 may end a response before the window is complete. The same call then goes on from
 there. With `len` the caller chooses how large a step is.
+
+Not every window can be completed. This project's server, for one, forgets data-bins
+that its [model of a session](#limits-of-the-server) has no room for, and sends them
+again. So `fetch` ends with `ClientError::Stalled` when a response ends early and
+brings no data, when as much has come again as the client holds and nothing new was
+in it, or when each call for a window starts from nothing and gets no further. A loop
+that calls `fetch` until the window is complete therefore ends. What has come is
+kept, and smaller windows may still be complete.
 
 A client that knows nothing of an image can fetch a query without a window. That
 brings the headers, after which `Client::image_size` has the size.
@@ -532,7 +542,8 @@ The client binds what it holds to the server's `tid`. A response with another `t
 is not read. The call returns `ClientError::Changed`, everything held is dropped,
 and the next call is for the new image. A server that gives `0`, or no `tid`, makes
 no promise beyond a session (C.2.4, page 40), so with such a server a new session
-starts from nothing.
+starts from nothing. Without sessions every request does, and only a window that fits
+in one response can be completed.
 
 ### Safety
 
@@ -561,8 +572,8 @@ without a reason, has bytes after its last message, or contradicts what is held.
 
 Finding the address of a host is the system's work, and the client cannot limit its
 time. When the cache is full, `fetch` ends with an error and drops nothing.
-`Client::forget` empties it. The memory behind a data-bin that is still coming may
-be up to twice its bytes.
+`Client::forget` empties it. The memory behind a data-bin that came in several
+messages may be up to twice its bytes.
 
 ## Limits
 
@@ -757,7 +768,7 @@ breaks connections, and servers with a script:
 - a connection that breaks after each byte of a response, after which nothing that
   came is sent again but headers;
 - sessions that expire, idle connections that are closed, servers without sessions,
-  an image that changes, and channels at other places;
+  an image that changes, channels at other places, and windows that never complete;
 - responses in every framing that are right, and in many that are not, servers that
   stop or send a byte now and then, and each limit;
 - a sound response with one bit changed, at places all over it, which gives a

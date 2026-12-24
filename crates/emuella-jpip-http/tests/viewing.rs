@@ -302,7 +302,15 @@ fn an_image_that_cannot_be_read_is_an_error_of_the_server() {
         nothing.messages(StreamKind::Jpp),
         (vec![], EndReason::Unspecified)
     );
+    // So is that of a request on its own which has closed a channel.
+    let other = channel(&client.get("cnew=http&len=0"));
+    let nothing = client.get(&format!("cclose={other}&{WHOLE}"));
+    assert_eq!(
+        nothing.messages(StreamKind::Jpp),
+        (vec![], EndReason::Unspecified)
+    );
     broken.store(false, Ordering::SeqCst);
+    assert_eq!(client.get(&format!("cid={other}&len=0")).status, 503);
 
     let rest = client.get(&format!("cid={cid}&qid=4&{WHOLE}"));
     assert_eq!(
@@ -341,7 +349,7 @@ fn a_response_ends_when_its_time_is_up() {
     for (kind, name) in KINDS {
         let shelf = Shelf::new(file());
         let slow = shelf.slow.clone();
-        let time = Duration::from_millis(80);
+        let time = Duration::from_millis(250);
         let server = serve_shelf(shelf, |limits| limits.response_time = time);
         let mut client = Client::new(&server);
         let opened = client.get(&format!("cnew=http&type={name}"));

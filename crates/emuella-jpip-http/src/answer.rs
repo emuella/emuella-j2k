@@ -351,7 +351,11 @@ impl<'a> Place<'a, '_> {
 /// Where the server keeps what the client has.
 enum Knowledge<'a, 't> {
     /// The request says it all.
-    Own(ServerModel),
+    Own {
+        model: ServerModel,
+        /// It has closed channels.
+        closed: bool,
+    },
     Session(Place<'a, 't>),
 }
 
@@ -359,7 +363,7 @@ impl Knowledge<'_, '_> {
     /// Use the model, or give a reason to end the response.
     fn with<T>(&mut self, act: impl FnOnce(&mut ServerModel) -> T) -> Result<T, EndReason> {
         match self {
-            Self::Own(model) => Ok(act(model)),
+            Self::Own { model, .. } => Ok(act(model)),
             Self::Session(place) => {
                 let mut sessions = place.shared.sessions();
                 if let Some(reason) = sessions.interruption(&place.ticket, place.shared.now()) {
@@ -371,11 +375,12 @@ impl Knowledge<'_, '_> {
         }
     }
 
-    /// Whether the request can still be refused. One that has had its turn in a
-    /// session has changed what the server knows, and a refusal must not (D.1.4).
+    /// Whether the request can still be refused. One that has closed channels, or
+    /// had its turn in a session, has changed what the server knows, and a refusal
+    /// must not (D.1.4).
     fn can_be_refused(&self) -> bool {
         match self {
-            Self::Own(_) => true,
+            Self::Own { closed, .. } => !closed,
             Self::Session(place) => place.fresh,
         }
     }
@@ -396,7 +401,7 @@ impl Knowledge<'_, '_> {
             }
         };
         match self {
-            Self::Own(model) => act(model),
+            Self::Own { model, .. } => act(model),
             // Whether the response goes on does not matter to this.
             Self::Session(place) => {
                 if let Some(model) = place.shared.sessions().model(&place.ticket) {
@@ -449,10 +454,11 @@ fn serve(shared: &Shared<'_>, head: &Head, query: &Query, out: &Outlet<'_>) -> R
         let model = ServerModel::for_request(query, &survey, same, most);
         survey.finish()?;
         let model = model.map_err(|_| Stop::status(501_u16))?;
-        Ok::<_, Stop>((Knowledge::Own(model), make_plan()?))
+        let closed = query.cclose.is_some();
+        Ok::<_, Stop>((Knowledge::Own { model, closed }, make_plan()?))
     };
     // The channels that a request on its own closes are gone when it arrives, so
-    // it must not be refused after that (D.1.4).
+    // it must not be refused after that (D.1.4). What fails later ends a response.
     let prepared = match query {
         Query {
             cid: None,

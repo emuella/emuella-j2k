@@ -80,7 +80,7 @@ impl CodestreamSource for Shelf {
     }
     fn read_exact_at(&self, offset: u64, destination: &mut [u8]) -> Result<(), SourceError> {
         if self.slow.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(Duration::from_millis(6));
         }
         let start = offset as usize;
         let bytes = self.bytes.get(start..start + destination.len());

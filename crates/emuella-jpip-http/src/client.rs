@@ -131,6 +131,11 @@ pub enum ClientError {
     Changed,
     /// The cache has no room for more. [`Client::forget`] empties it.
     CacheFull,
+    /// The server ended its response before the window was complete, and has
+    /// brought nothing that was not held already. The same request would go on
+    /// like that. A window with fewer data-bins may do, or, if the reason is no
+    /// limit, another try after some time.
+    Stalled(EndReason),
     /// A limit of [`ClientLimits`] on this was reached.
     Limit(&'static str),
     /// What the server sent makes no image, or one that is not supported.
@@ -149,6 +154,7 @@ impl fmt::Display for ClientError {
             Self::Message(error) => write!(f, "JPIP client: response: {error}"),
             Self::Changed => f.write_str("JPIP client: the image on the server has changed"),
             Self::CacheFull => f.write_str("JPIP client: the cache is full"),
+            Self::Stalled(reason) => write!(f, "JPIP client: nothing new comes: {reason:?}"),
             Self::Limit(what) => write!(f, "JPIP client: {what} went over the limit"),
             Self::Image(error) => write!(f, "JPIP client: image: {error}"),
         }
@@ -189,11 +195,49 @@ pub struct Fetched {
 }
 
 impl Fetched {
-    /// Whether the client now has all that the server has for the window. If
-    /// not, the same request goes on from here.
+    /// Whether the client now has all that the server has for the window, or as
+    /// much as its `quality` asks for. If not, the same request brings more, or
+    /// ends with [`ClientError::Stalled`].
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        matches!(self.end, EndReason::WindowDone | EndReason::ImageDone)
+        is_complete(self.end)
+    }
+}
+
+fn is_complete(end: EndReason) -> bool {
+    matches!(
+        end,
+        EndReason::WindowDone | EndReason::ImageDone | EndReason::QualityLimit
+    )
+}
+
+/// Whether the calls for one window get anywhere.
+#[derive(Debug, Default)]
+struct Progress {
+    wanted: Option<Query>,
+    /// The last call was for the same window.
+    again: bool,
+    /// This call brought something new.
+    grew: bool,
+    /// What came since then and was held already, with one for each message that
+    /// had no bytes.
+    repeated: usize,
+    /// The last response had messages.
+    any: bool,
+    /// The bytes that were held when this call had to start from nothing.
+    emptied: usize,
+}
+
+impl Progress {
+    fn start(&mut self, wanted: &Query) {
+        if self.wanted.as_ref() != Some(wanted) {
+            *self = Self {
+                wanted: Some(wanted.clone()),
+                ..Self::default()
+            };
+        } else {
+            (self.again, self.grew, self.emptied) = (true, false, 0);
+        }
     }
 }
 
@@ -225,6 +269,7 @@ pub struct Client {
     alone: bool,
     cache: Cache,
     received: u64,
+    progress: Progress,
 }
 
 impl fmt::Debug for Client {
@@ -256,6 +301,7 @@ impl Client {
             alone: false,
             cache: Cache::for_stream(form, limits.cache),
             received: 0,
+            progress: Progress::default(),
         })
     }
 
@@ -266,7 +312,9 @@ impl Client {
     /// and `pref`. The rest are the client's own work.
     ///
     /// A server may end a response before the window is complete, and does so
-    /// after `len` bytes. The same call then goes on from there.
+    /// after `len` bytes. The same call then goes on from there. When nothing new
+    /// comes any more it is an error, so calls until the window is complete come
+    /// to an end.
     ///
     /// # Errors
     /// Every kind but `Url` and `Image`. The client can be used again after any
@@ -276,8 +324,12 @@ impl Client {
         let deadline = Instant::now() + self.limits.fetch_time;
         let before = self.received;
         let mut attempts = 1;
+        self.progress.start(wanted);
         loop {
             let (error, again) = match self.attempt(wanted, deadline) {
+                Ok((_, end)) if self.is_stalled(end, wanted.len) => {
+                    return Err(ClientError::Stalled(end));
+                }
                 Ok((reply, end)) => {
                     return Ok(Fetched {
                         reply,
@@ -297,6 +349,25 @@ impl Client {
             }
             attempts += 1;
         }
+    }
+
+    /// Whether the same request would bring nothing new after a response that ended
+    /// like this.
+    fn is_stalled(&mut self, end: EndReason, len: Option<u64>) -> bool {
+        let progress = &mut self.progress;
+        if is_complete(end) || progress.grew {
+            progress.repeated = 0;
+        }
+        if is_complete(end) || len == Some(0) {
+            return false;
+        }
+        // Without a session or an identifier, each call starts from nothing.
+        if progress.emptied > 0 && self.channel.is_none() {
+            return progress.again && self.cache.bytes() <= progress.emptied;
+        }
+        // A server that was not told of everything may send all of it once more.
+        let held = self.cache.bytes() + self.cache.bin_count();
+        !progress.grew && (!progress.any || progress.repeated >= held)
     }
 
     /// The picture in what has come so far, as a file or codestream that every
@@ -355,6 +426,7 @@ impl Client {
     /// Drop all that is held. The next request starts a new session.
     pub fn forget(&mut self) {
         self.cache = Cache::for_stream(self.form, self.limits.cache);
+        self.progress = Progress::default();
         self.give_up();
     }
 
@@ -517,6 +589,7 @@ impl Client {
             return Err(ClientError::Http("a body that is not the stream asked for"));
         }
 
+        let held = self.cache.bytes();
         if !is_same(
             &mut self.cache,
             reply.tid.as_deref(),
@@ -524,7 +597,13 @@ impl Client {
         )
         .map_err(ClientError::Message)?
         {
+            self.progress = Progress::default();
             return Err(ClientError::Changed);
+        }
+        let progress = &mut self.progress;
+        progress.any = false;
+        if self.cache.bytes() < held {
+            progress.emptied = progress.emptied.max(held);
         }
         if let Some(new) = reply.cnew.as_ref().filter(|_| self.channel.is_none()) {
             self.channel = reachable(new, url);
@@ -544,7 +623,20 @@ impl Client {
                         why = Some(ClientError::CacheFull);
                     }
                     Event::Data(data) => {
+                        let (key, size) = (data.key, data.bytes.len());
+                        let known = |cache: &Cache| {
+                            let held = cache.held(key);
+                            let held = held.map(|(bytes, whole)| (bytes.len(), whole));
+                            (held, cache.bytes())
+                        };
+                        let before = known(cache);
                         let result = cache.insert(data);
+                        progress.any = true;
+                        if known(cache) != before {
+                            progress.grew = true;
+                        } else {
+                            progress.repeated = progress.repeated.saturating_add(size.max(1));
+                        }
                         if result == Err(emuella_jpip::Error::Limit) {
                             why = Some(ClientError::CacheFull);
                         }
@@ -688,9 +780,13 @@ fn reachable(new: &NewChannel, url: &Url) -> Option<Channel> {
     })
 }
 
-/// Whether the cache takes this in without dropping something else.
+/// Whether the cache takes this in without dropping something else. What it has
+/// of these bytes already needs no room.
 fn has_room(cache: &Cache, limits: &CacheLimits, data: &DataMessage<'_>) -> bool {
-    let bytes = cache.bytes().saturating_add(data.bytes.len());
-    let is_new = cache.held(data.key).is_none();
-    bytes <= limits.bytes && (!is_new || cache.bin_count() < limits.bins)
+    let held = cache.held(data.key);
+    let start = held.map_or(0, |(bytes, _)| bytes.len() as u64);
+    let again = start.saturating_sub(data.offset);
+    let new = (data.bytes.len() as u64).saturating_sub(again);
+    let bytes = (cache.bytes() as u64).saturating_add(new);
+    bytes <= limits.bytes as u64 && (held.is_some() || cache.bin_count() < limits.bins)
 }
