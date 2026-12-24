@@ -1107,18 +1107,42 @@ pub fn decode_general_part1_request(
     )
 }
 
-/// The fewest decomposition levels among the tile-components `request`
-/// reconstructs: the largest `discard_levels` it may ask for. Without a
-/// region every tile counts. With one, only the tiles that hold a sample of a
-/// selected component inside the region at full resolution count, since a
-/// request reads no other tile at any reduction; when no tile does, every
-/// tile counts. The request's own `discard_levels` is ignored.
+/// The largest `discard_levels` that `request` may ask for:
+/// [`levels`](GeneralPart1ReductionLimit::levels) of
+/// [`general_part1_reduction_limit`].
 pub fn general_part1_decomposition_levels(
     input: &[u8],
     codestream: &Codestream,
     admission: &GeneralPart1Admission,
     request: GeneralPart1Request<'_>,
 ) -> Result<u8> {
+    general_part1_reduction_limit(input, codestream, admission, request).map(|limit| limit.levels)
+}
+
+/// How far a request can reduce, and why no further.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GeneralPart1ReductionLimit {
+    /// The most levels that the request can discard.
+    pub levels: u8,
+    /// The fewest decomposition levels that a tile-component has. There are
+    /// more of them than `levels` only where a decomposition level of ISO/IEC
+    /// 15444-2 Annex F splits one direction alone, which no reduction passes.
+    pub decomposition_levels: u8,
+}
+
+/// Find the limit of a reduction among the tile-components `request`
+/// reconstructs. Without a region every tile counts. With one, only the tiles
+/// that hold a sample of a selected component inside the region at full
+/// resolution count, since a request reads no other tile at any reduction;
+/// when no tile does, every tile counts. The request's own `discard_levels` is
+/// ignored.
+pub fn general_part1_reduction_limit(
+    input: &[u8],
+    codestream: &Codestream,
+    admission: &GeneralPart1Admission,
+    request: GeneralPart1Request<'_>,
+) -> Result<GeneralPart1ReductionLimit> {
     check_admission_owner(input, codestream, admission)?;
     let siz = &codestream.siz;
     let tiles = admission.admitted_tiles();
@@ -1141,12 +1165,22 @@ pub fn general_part1_decomposition_levels(
     };
     let selections = tiles.select(&admission.tiles, &selected)?;
     // A tile whose transform reads no codestream component limits nothing.
-    let mut fewest = MAX_DECOMPOSITION_LEVELS;
-    let mut fewest_touched: Option<u8> = None;
+    let unlimited = GeneralPart1ReductionLimit {
+        levels: MAX_DECOMPOSITION_LEVELS,
+        decomposition_levels: MAX_DECOMPOSITION_LEVELS,
+    };
+    let fewer = |one: GeneralPart1ReductionLimit, other: GeneralPart1ReductionLimit| {
+        GeneralPart1ReductionLimit {
+            levels: one.levels.min(other.levels),
+            decomposition_levels: one.decomposition_levels.min(other.decomposition_levels),
+        }
+    };
+    let mut fewest = unlimited;
+    let mut fewest_touched: Option<GeneralPart1ReductionLimit> = None;
     for tile in &admission.tiles {
         let styles =
             tile_component_styles(&headers.state, siz.component_count(), tile.rect.tile_index)?;
-        let mut tile_fewest = MAX_DECOMPOSITION_LEVELS;
+        let mut tile_fewest = unlimited;
         for index in tile_decode_set(
             *tile,
             &selections,
@@ -1164,14 +1198,18 @@ pub fn general_part1_decomposition_levels(
                 .map_or(style.decomposition_levels, |structure| {
                     structure.reducible_levels()
                 });
-            tile_fewest = tile_fewest.min(levels);
+            let limit = GeneralPart1ReductionLimit {
+                levels,
+                decomposition_levels: style.decomposition_levels,
+            };
+            tile_fewest = fewer(tile_fewest, limit);
         }
-        fewest = fewest.min(tile_fewest);
+        fewest = fewer(fewest, tile_fewest);
         if let Some((outputs, windows)) = &projections
             && tile_meets_region(image_siz, tile.rect, outputs, windows, 0)?
         {
             fewest_touched =
-                Some(fewest_touched.map_or(tile_fewest, |touched| touched.min(tile_fewest)));
+                Some(fewest_touched.map_or(tile_fewest, |touched| fewer(touched, tile_fewest)));
         }
     }
     Ok(fewest_touched.unwrap_or(fewest))

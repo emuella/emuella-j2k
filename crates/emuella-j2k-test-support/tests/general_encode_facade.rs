@@ -17,8 +17,9 @@ use emuella_j2k::{
     GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeReversibleKernel,
     GeneralEncodeReversibleStep, GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeTileParts,
     GeneralEncodeVolume, ImageData, ImageInfo, ImageView, InspectOptions, J2kError, Part2Extension,
-    Plane, ProgressionOrder, SampleEndian, SampleFormat, decode, encode_general,
-    encode_general_file, encode_general_file_into, encode_general_into, encode_general_with,
+    PartialDecodeOptions, Plane, ProgressionOrder, ResolutionLevel, SampleEndian, SampleFormat,
+    UnsupportedFeature, decode, decode_partial, encode_general, encode_general_file,
+    encode_general_file_into, encode_general_into, encode_general_with,
     general_encode_component_depths, general_encode_components, general_encode_decorrelation,
     general_encode_requirements, inspect, wrap_codestream,
 };
@@ -937,6 +938,18 @@ fn decompositions_and_kernels_come_through_the_facade() {
         codestream
     );
     assert_eq!(decoded(&codestream), planes);
+    // The finest level splits one direction, and there are three.
+    for (discard_levels, reason) in [(1, "unequally"), (3, "unequally"), (4, "fewest")] {
+        let mut options = PartialDecodeOptions::default();
+        options.resolution = ResolutionLevel::Reduced { discard_levels };
+        match decode_partial(&codestream, &options) {
+            Err(J2kError::Unsupported { feature, detail }) => {
+                assert_eq!(feature, UnsupportedFeature::PartialDecodeMode);
+                assert!(detail.contains(reason), "{discard_levels}: {detail}");
+            }
+            other => panic!("{discard_levels}: {other:?}"),
+        }
+    }
     let unfinished = GeneralEncodeDecomposition::new(&splits[..2]);
     assert!(matches!(
         encode(unfinished, &control),
