@@ -267,6 +267,19 @@ class Sources(Fixtures):
         for source in (None, 7, [data]):
             self.assertRaises(TypeError, emuella_j2k.Mj2Movie, source)
 
+    def test_storage_for_a_file_is_told_from_a_limit(self):
+        class Vast(io.BytesIO):
+            def seek(self, *_):
+                return 1 << 60
+
+            tell = seek
+
+        with self.assertRaises(emuella_j2k.ResourceLimitError) as raised:
+            emuella_j2k.Mj2Movie(Vast(), max_file_bytes=(1 << 60) - 1)
+        self.assertIs(type(raised.exception), emuella_j2k.ResourceLimitError)
+        with self.assertRaises(emuella_j2k.AllocationFailedError):
+            emuella_j2k.Mj2Movie(Vast(), max_file_bytes=1 << 60)
+
 
 class Ownership(Fixtures):
     def test_answers_outlive_the_movie(self):

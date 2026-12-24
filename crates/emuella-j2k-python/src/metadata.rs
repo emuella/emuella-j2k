@@ -9,8 +9,9 @@ use emuella_j2k_core::{
     read_file_metadata as read, read_source_file_metadata as read_source,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList};
+use pyo3::types::{PyDict, PyList};
 
+use crate::dict::copied;
 use crate::general::{codec_error, internal};
 use crate::source::Source;
 
@@ -94,17 +95,17 @@ fn metadata_box<'py>(py: Python<'py>, found: &FileMetadataBox<'_>) -> PyResult<B
         FileMetadataPlace::Jp2Header => "jp2_header",
         _ => return Err(internal("the facade found metadata in an unknown place")),
     };
-    let contents = |bytes: &[u8]| PyBytes::new(py, bytes);
+    let contents = |bytes: &[u8]| copied(py, bytes);
     let metadata = match found.metadata {
-        FileMetadata::Xml(document) => ("xml", contents(document)).into_pyobject(py)?.into_any(),
-        FileMetadata::Uuid { id, data } => ("uuid", contents(&id), contents(data))
+        FileMetadata::Xml(document) => ("xml", contents(document)?).into_pyobject(py)?.into_any(),
+        FileMetadata::Uuid { id, data } => ("uuid", contents(&id)?, contents(data)?)
             .into_pyobject(py)?
             .into_any(),
         FileMetadata::UuidInfo { ids, url } => {
-            let ids: Vec<_> = ids.iter().map(|id| contents(id)).collect();
+            let ids: Vec<_> = ids.iter().map(|id| contents(id)).collect::<PyResult<_>>()?;
             ("uuid_info", ids, url).into_pyobject(py)?.into_any()
         }
-        FileMetadata::IntellectualProperty(data) => ("intellectual_property", contents(data))
+        FileMetadata::IntellectualProperty(data) => ("intellectual_property", contents(data)?)
             .into_pyobject(py)?
             .into_any(),
         _ => return Err(internal("the facade found metadata of an unknown kind")),

@@ -11,6 +11,7 @@ use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 use super::parameters::choice;
+use crate::dict::copied;
 use crate::general::{codec_error, invalid};
 
 /// `"grayscale"` or another name, or a way to use an ICC profile and the
@@ -351,5 +352,5 @@ pub(super) fn wrap_codestream<'py>(
     let bytes = py
         .detach(|| file.with(|file| emuella_j2k_core::wrap_codestream(codestream, file)))
         .map_err(|error| codec_error(py, error))?;
-    Ok(PyBytes::new(py, &bytes))
+    copied(py, &bytes)
 }

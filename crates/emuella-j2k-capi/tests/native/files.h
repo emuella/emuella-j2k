@@ -248,6 +248,28 @@ static void test_files_without_storage(void) {
   assert(emuella_j2k_error_allocation_failed(error, &failed) == EMUELLA_J2K_STATUS_OK);
   assert(failed == (sizeof(size_t) == 8));
   emuella_j2k_error_destroy(error);
+
+  /* And those of a movie and of a JPX file. */
+  EmuellaJ2kMj2Movie *movie = NULL;
+  error = NULL;
+  assert(emuella_j2k_mj2_movie_create_positioned(&source, &options, &movie, &error) ==
+         EMUELLA_J2K_STATUS_RESOURCE_LIMIT);
+  assert(movie == NULL && error != NULL);
+  assert(emuella_j2k_error_allocation_failed(error, &failed) == EMUELLA_J2K_STATUS_OK);
+  assert(failed == (sizeof(size_t) == 8));
+  emuella_j2k_error_destroy(error);
+  EmuellaJ2kJpxFileOptionsV0 jpx_options;
+  ENCODE_INIT(jpx_options);
+  jpx_options.max_file_bytes = UINT64_MAX;
+  EmuellaJ2kJpxFile *jpx = NULL;
+  EmuellaJ2kJpxFileInfoV0 info;
+  error = NULL;
+  assert(emuella_j2k_jpx_file_create_positioned(&source, &jpx_options, &jpx, &info, &error) ==
+         EMUELLA_J2K_STATUS_RESOURCE_LIMIT);
+  assert(jpx == NULL && error != NULL);
+  assert(emuella_j2k_error_allocation_failed(error, &failed) == EMUELLA_J2K_STATUS_OK);
+  assert(failed == (sizeof(size_t) == 8));
+  emuella_j2k_error_destroy(error);
   assert(emuella_j2k_error_allocation_failed(NULL, &failed) ==
          EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
 }

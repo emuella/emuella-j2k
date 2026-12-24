@@ -9,7 +9,7 @@ use emuella_j2k_core::{
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-use crate::dict::{dict, list};
+use crate::dict::{copied, dict, list};
 
 type Matrix = (i32, i32, i32, i32, i32, i32);
 
@@ -179,8 +179,8 @@ fn frames<'py>(py: Python<'py>, one: &Mj2FrameDescription<'_>) -> PyResult<Bound
         "clean_aperture": aperture.transpose()?,
         "subsampling": subsampling.transpose()?,
         "profiles": profiles,
-        "jp2_header": PyBytes::new(py, one.jp2_header),
-        "prefix": PyBytes::new(py, one.prefix),
+        "jp2_header": copied(py, one.jp2_header)?,
+        "prefix": copied(py, one.prefix)?,
     })
     .into_any())
 }

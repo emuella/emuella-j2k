@@ -110,20 +110,25 @@ reason for the failure.
 The codec checks the allocations that hold a decoded picture: its samples and
 coefficients, the state of its precincts and code-blocks, and the coded data
 that it copies. The [general encoder](general-encode.md) checks those for its
-samples, coefficients and output. The main allocations that are not checked are:
+samples, coefficients and output, and the writers of JPX files and movies check
+those for the file. The main allocations that are not checked are:
 
 - the working storage of one code-block or of one line of a transform;
 - the lists of the markers, tiles and tile-parts of a header, which grow with
   the number of tiles;
+- the lists that describe the boxes of a file, which grow with the number of
+  its boxes, tracks, edits and other entries, and which are all that opening a
+  movie in Rust allocates;
 - a request to the allocator to make an allocation smaller;
-- small ones, such as those of a message or a plan; and
+- small ones, such as those of a message, a plan or a caller's options; and
 - some for the samples and coded data of the other encoders, `encode` among
   them.
 
 Where storage for one of these cannot be had, the Rust runtime ends the
 process, or in WebAssembly the module. On a system that promises more memory
-than it has, no allocation may be refused, and the system may end the process
-later.
+than it has, as Linux commonly does, no allocation may be refused, and the system
+may end the process later. Windows promises no more than it has, so there an
+allocation is refused instead.
 
 To keep an untrusted file from asking for much, set budgets; do not wait for
 `AllocationFailed`.
@@ -146,6 +151,13 @@ failure changes from `EMUELLA_J2K_STATUS_INVALID_INPUT` to
 `AllocationFailedError`, and in JavaScript from `InvalidInputError` to
 `ResourceLimitError`. Sizes that overflow and damaged input are reported as
 before.
+
+Where Python's `Mj2Movie` could not have storage for its file, it raised
+`ResourceLimitError`; `AllocationFailedError` is one, so a handler for the former
+still catches it. A few failures in JavaScript were `ResourceLimitError` already,
+and now have an `allocationFailed` of `true`. Some copies of a file and of results
+in Python, and of a list of edits in C, ended the process or raised pyo3's
+`PanicException`. They now fail as other storage does.
 
 The following requests also failed before and still fail, but now return a
 different variant. Each passes `decode_into` or `decode_into_with_workspace` a planar

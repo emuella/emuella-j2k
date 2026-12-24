@@ -10,11 +10,16 @@
 #![allow(unsafe_code)]
 
 use emuella_j2k::{
-    ColorModel, ComponentLayout, DecodeMode, DecodeOptions, EncodeOptions, FileColor, FileFormat,
-    FileWriteOptions, GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeControl,
-    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions,
-    ImageInfo, ImageView, J2kError, PartialDecodeOptions, SampleFormat, SliceSource, SourceDecoder,
-    SourceFileDecoder, decode, encode, encode_general_file, encode_general_with,
+    ColorModel, ComponentLayout, DecodeMode, DecodeOptions, EncodeOptions, FileChannelSource,
+    FileColor, FileFormat, FilePalette, FileWriteOptions, GeneralEncodeBlockCoder,
+    GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage,
+    GeneralEncodeMarkers, GeneralEncodeOptions, Image, ImageInfo, ImageView, J2kError,
+    JpxCodestreamSource, JpxColorSpecification, JpxComposition, JpxContents, JpxInstruction,
+    JpxInstructionSet, JpxMetadata, JpxMetadataBox, JpxMetadataPlace, Mj2AudioEncoding,
+    Mj2AudioOptions, Mj2Edit, Mj2EditContent, Mj2FieldCoding, Mj2FieldOrder, Mj2Movie, Mj2Picture,
+    Mj2VideoOptions, Mj2WriteOptions, Mj2Writer, PartialDecodeOptions, SampleFormat, SliceSource,
+    SourceDecoder, SourceFileDecoder, decode, encode, encode_general_file, encode_general_with,
+    write_jpx,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -93,6 +98,86 @@ fn refused<T: PartialEq>(name: &str, call: impl Fn() -> Result<T, J2kError>) -> 
     expected
 }
 
+/// The samples of one component. Not allocated, so that a call may use them.
+static PLANE: [u8; (SIDE * SIDE) as usize] = {
+    let mut samples = [0; (SIDE * SIDE) as usize];
+    let mut index = 0;
+    while index < samples.len() {
+        samples[index] = (index % 251) as u8;
+        index += 1;
+    }
+    samples
+};
+
+/// A JPX file of two pictures that are shown in turn, with an XML box.
+fn jpx(codestream: &[u8]) -> Result<Vec<u8>, J2kError> {
+    let source = || JpxCodestreamSource::new(codestream);
+    let color = JpxColorSpecification::enumerated(16);
+    let mut contents = JpxContents::new(vec![source(), source()], color);
+    let shown = JpxInstruction::default()
+        .with_offset((0, 0))
+        .with_size((SIDE, SIDE))
+        .with_life(Some(5));
+    let set = JpxInstructionSet::new(&[shown]).unwrap().with_repeats(None);
+    contents.composition = Some(JpxComposition::new(SIDE, SIDE, vec![set]));
+    let document = vec![b' '; 3000];
+    let document = JpxMetadata::Contents(document.into());
+    contents.metadata = vec![JpxMetadataBox::new(
+        JpxMetadataPlace::File,
+        *b"xml ",
+        document,
+    )];
+    write_jpx(&contents)
+}
+
+/// A movie of a track of frames in two fields, with a palette and edits, one of
+/// whole frames and one of audio.
+fn movie(codestream: &[u8]) -> Result<Vec<u8>, J2kError> {
+    let mut file = Vec::new();
+    let mut writer = Mj2Writer::new(&mut file, &Mj2WriteOptions::new(600))?;
+    let grey = [GeneralEncodeComponent::new(8, false, &PLANE, SIDE as usize)];
+    let grey = GeneralEncodeImage::new(SIDE, SIDE, &grey);
+
+    let columns = [SampleFormat::U8; 3];
+    let values: Vec<i64> = (0..256 * 3).map(|index| index / 3).collect();
+    let mapping = [0, 1, 2].map(|column| FileChannelSource::Palette {
+        component: 0,
+        column,
+    });
+    let fields = Mj2VideoOptions::new(24_000, FileColor::Srgb)
+        .with_palette(FilePalette::new(&columns, &values, &mapping))
+        .with_fields(Mj2FieldCoding::TwoFields(Mj2FieldOrder::TopFirst));
+    let fields = writer.add_video_track_owned(&fields)?;
+    let whole = writer.add_video_track(&Mj2VideoOptions::new(24_000, FileColor::Srgb))?;
+    let audio = Mj2AudioOptions::new(Mj2AudioEncoding::TwosComplement, 2, 16, 32_000);
+    let audio = writer.add_audio_track(&audio)?;
+    for _ in 0..2 {
+        writer.encode_frame(
+            &mut file,
+            fields,
+            &grey,
+            &GeneralEncodeOptions::default(),
+            &GeneralEncodeMarkers::default(),
+            &GeneralEncodeControl::default().with_max_threads(1),
+            1001,
+        )?;
+        writer.write_frame(&mut file, whole, &[codestream], 1001)?;
+        writer.write_audio(&mut file, audio, &PLANE[..4096])?;
+    }
+    let edits = [Mj2Edit::new(10, Mj2EditContent::Media(0)); 200];
+    writer.set_edits(fields, &edits)?;
+    writer.finish(&mut file)?;
+    Ok(file)
+}
+
+/// The second frame of a track of a movie.
+fn frame(file: &[u8], track: u32, options: &DecodeOptions) -> Result<Image, J2kError> {
+    let movie = Mj2Movie::read(file)?;
+    let track = movie.track(track).unwrap();
+    let frame = track.frame(1)?.unwrap();
+    frame.decode(Mj2Picture::Frame, options)
+}
+
 // One test, because the allocator serves the whole process.
 #[test]
 fn storage_that_is_refused_is_told_from_damage() {
@@ -136,10 +221,19 @@ fn storage_that_is_refused_is_told_from_damage() {
             SourceFileDecoder::open(SliceSource::new(&file))?.decode_rendered(&rendered)
         });
 
+        refused(&format!("{name}: JPX"), || jpx(&codestream));
+        let film = refused(&format!("{name}: movie"), || movie(&codestream));
+        refused(&format!("{name}: fields"), || frame(&film, 1, &rendered));
+        refused(&format!("{name}: frame"), || frame(&film, 2, &rendered));
+
         // Damage of the same file is another error.
-        for bytes in [&codestream[..60], &file[..60]] {
+        for result in [
+            decode(&codestream[..60], &parts),
+            decode(&file[..60], &parts),
+            frame(&film[..film.len() - 60], 1, &rendered),
+        ] {
             assert!(matches!(
-                decode(bytes, &parts),
+                result,
                 Err(J2kError::InvalidInput { .. } | J2kError::TruncatedInput { .. })
             ));
         }
@@ -181,12 +275,9 @@ mod in_turn {
 
     /// Holds the scenario of a child process and the allocation it refuses.
     pub(super) const VARIABLE: &str = "EMUELLA_TEST_REFUSED_ALLOCATION";
-    /// The bytes of one component's samples in the smaller images.
-    const PLANE: usize = (SIDE * SIDE) as usize;
-
     /// The calls, and the fewest bytes that are refused to each. Smaller
     /// allocations are let through, to keep the processes few.
-    const SCENARIOS: [(&str, usize); 9] = [
+    const SCENARIOS: [(&str, usize); 13] = [
         ("a window of a tile above the coefficient bound", 1 << 14),
         ("the components of a large lossless HT tile", 1 << 10),
         ("inspection of a tiled HT codestream", 1 << 8),
@@ -196,6 +287,10 @@ mod in_turn {
         ("a source", 1 << 10),
         ("one reduced component with packed headers", 1 << 8),
         ("a file with packed headers", 1 << 8),
+        ("writing a JPX file", 1 << 8),
+        ("writing a movie", 1 << 9),
+        ("opening a movie", 0),
+        ("a frame of two fields", 1 << 10),
     ];
 
     unsafe extern "C" {
@@ -354,6 +449,22 @@ mod in_turn {
                     });
                 });
             }
+            "writing a JPX file" => {
+                let codestream = encoded(SIDE, 3, false, &base);
+                report(turn, || jpx(&codestream));
+            }
+            "writing a movie" => {
+                let codestream = encoded(SIDE, 3, false, &base);
+                report(turn, || movie(&codestream));
+            }
+            "opening a movie" => {
+                let file = movie(&encoded(SIDE, 3, false, &base)).unwrap();
+                report(turn, || Mj2Movie::read(&file));
+            }
+            "a frame of two fields" => {
+                let file = movie(&encoded(SIDE, 3, false, &base)).unwrap();
+                report(turn, || frame(&file, 1, &DecodeOptions::default()));
+            }
             unknown => panic!("{unknown}"),
         }
     }
@@ -415,9 +526,9 @@ mod in_turn {
                                 Ok((_, outcome)) => {
                                     assert_eq!(outcome, whole, "{name}, allocation {turn}");
                                 }
-                                // Those of the headers and of one block.
+                                // Those of the headers and boxes, and of one block.
                                 Err(size) => assert!(
-                                    size < PLANE || name.starts_with("a window"),
+                                    size < PLANE.len() || name.starts_with("a window"),
                                     "{name}, allocation {turn}: {size} bytes"
                                 ),
                             }
@@ -425,7 +536,9 @@ mod in_turn {
                     });
                 }
             });
-            assert_ne!(refused.into_inner(), 0, "{name}: {count}");
+            // A file's description is a list for each kind of box, none checked.
+            let checked = name != "opening a movie";
+            assert_eq!(refused.into_inner() != 0, checked, "{name}: {count}");
         }
     }
 }

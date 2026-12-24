@@ -20,6 +20,7 @@ use pyo3::exceptions::PyUserWarning;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
+use crate::dict::{copied, kept};
 use crate::general::{DecodedImage, codec_error, invalid, rendered_options};
 
 pyo3::create_exception!(
@@ -125,7 +126,7 @@ impl JpxFile {
         }
         let one = Self {
             contents: Arc::new(Contents {
-                bytes: data.to_vec(),
+                bytes: kept(data).map_err(|error| codec_error(py, error))?,
                 limits,
             }),
         };
@@ -227,7 +228,7 @@ impl JpxFile {
         let bytes = py
             .detach(|| Ok(read_jpx_codestream(&self.contents.read()?, index)?.into_owned()))
             .map_err(|error| codec_error(py, error))?;
-        Ok(PyBytes::new(py, &bytes))
+        copied(py, &bytes)
     }
 
     /// Render layer `index`, with its palette, channels, opacity, registration

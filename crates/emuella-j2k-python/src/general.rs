@@ -23,6 +23,8 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
+use crate::dict::kept;
+
 pyo3::create_exception!(
     emuella_j2k,
     J2kError,
@@ -638,7 +640,7 @@ struct Decoder {
 impl Decoder {
     #[new]
     fn new(py: Python<'_>, data: &[u8]) -> PyResult<Self> {
-        let bytes = data.to_vec();
+        let bytes = kept(data).map_err(|error| codec_error(py, error))?;
         let metadata = py
             .detach(|| inspect(&bytes, &InspectOptions::default()))
             .map_err(|error| codec_error(py, error))?;
