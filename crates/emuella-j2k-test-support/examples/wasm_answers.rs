@@ -1,0 +1,266 @@
+//! Write the facade's native answers that the WebAssembly package repeats.
+//!
+//! The one argument is a directory that the example `python_binding_fixtures`
+//! has filled. Its `manifest.json` already holds full answers for some
+//! streams. This program adds `wasm.json` for the breadth: every stream and
+//! file there, those that the encoder's cases made included, decoded whole, in
+//! part and rendered, and damaged copies of a few of them. An answer is the
+//! image's size and colour model, each component's format and size, and a hash
+//! of the samples, or the refusal. It also writes two larger images, on which
+//! the package's memory is measured.
+
+use std::path::{Path, PathBuf};
+
+use emuella_j2k::{
+    ColorModel, DecodeLimits, DecodeOptions, FileColor, FileFormat, FileWriteOptions,
+    GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, Image, ImageData, J2kError,
+    PartialDecodeOptions, Region, ResolutionLevel, Result, UnsupportedFeature, decode,
+    decode_partial, decode_rendered_partial, encode_general_file, inspect,
+};
+use serde_json::{Value, json};
+
+/// The limit of every request here, which keeps damaged sizes small too.
+const MAX_OUTPUT_SAMPLES: u64 = 1 << 22;
+
+fn main() {
+    let directory = PathBuf::from(std::env::args_os().nth(1).expect("fixture directory"));
+    let mut files = Vec::new();
+    for fixture in read(&directory, "manifest.json")["fixtures"]
+        .as_array()
+        .unwrap()
+    {
+        files.push(file_name(&fixture["file"]));
+    }
+    for case in read(&directory, "encode.json")["cases"].as_array().unwrap() {
+        if case["result"]["file"].is_string() {
+            files.push(file_name(&case["result"]["file"]));
+        }
+    }
+    let streams: Vec<Value> = files.iter().map(|file| answers(&directory, file)).collect();
+    let damaged: Vec<Value> = [
+        "general-part1.j2k",
+        "general-ht.j2k",
+        "container-palette.jp2",
+        "container-jph.jph",
+    ]
+    .iter()
+    .map(|file| damaged(&directory, file))
+    .collect();
+    let large = large(&directory);
+    std::fs::write(
+        directory.join("wasm.json"),
+        serde_json::to_string(&json!({
+            "maxOutputSamples": MAX_OUTPUT_SAMPLES,
+            "streams": streams,
+            "damaged": damaged,
+            "large": large,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+fn read(directory: &Path, name: &str) -> Value {
+    serde_json::from_slice(&std::fs::read(directory.join(name)).unwrap()).unwrap()
+}
+
+fn file_name(value: &Value) -> String {
+    value.as_str().unwrap().to_owned()
+}
+
+/// The answers for one stream: whole, at half size, a window, and rendered
+/// whole and in part.
+fn answers(directory: &Path, file: &str) -> Value {
+    let bytes = std::fs::read(directory.join(file)).unwrap();
+    let limits = limits();
+    let window = Region {
+        x: 1,
+        y: 2,
+        width: 9,
+        height: 5,
+    };
+    let partial = PartialDecodeOptions::default().with_limits(limits);
+    let half = partial
+        .clone()
+        .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 });
+    let windowed = partial.clone().with_region(Some(window));
+    let rendered = DecodeOptions::default().with_limits(limits);
+    let window = json!({"x": 1, "y": 2, "width": 9, "height": 5});
+    json!({
+        "file": file,
+        "cases": [
+            {"options": {}, "answer": answer(decode_partial(&bytes, &partial))},
+            {"options": {"reduce": 1}, "answer": answer(decode_partial(&bytes, &half))},
+            {
+                "options": {"region": window},
+                "answer": answer(decode_partial(&bytes, &windowed)),
+            },
+            {
+                "options": {"mode": "rendered"},
+                "answer": answer(decode(&bytes, &rendered)),
+            },
+            {
+                "options": {"mode": "rendered", "reduce": 1},
+                "answer": answer(decode_rendered_partial(&bytes, &half)),
+            },
+            {
+                "options": {"mode": "rendered", "region": window},
+                "answer": answer(decode_rendered_partial(&bytes, &windowed)),
+            },
+        ],
+    })
+}
+
+fn limits() -> DecodeLimits {
+    DecodeLimits::default()
+        .with_max_threads(1)
+        .with_max_output_samples(MAX_OUTPUT_SAMPLES)
+}
+
+/// Copies of one stream cut short, and with one byte changed.
+fn damaged(directory: &Path, file: &str) -> Value {
+    let whole = std::fs::read(directory.join(file)).unwrap();
+    let mut cases = Vec::new();
+    for part in 0..24 {
+        let length = whole.len() * part / 24;
+        cases.push(json!({"length": length, "answer": inspected(&whole[..length])}));
+    }
+    // A linear congruential sequence chooses the bytes and their values.
+    let mut state = 0x2545_f491_u32;
+    let mut next = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) as usize
+    };
+    for _ in 0..160 {
+        let offset = next() % whole.len();
+        let value = whole[offset] ^ (1 + next() % 255) as u8;
+        let mut bytes = whole.clone();
+        bytes[offset] = value;
+        cases.push(json!({"offset": offset, "value": value, "answer": inspected(&bytes)}));
+    }
+    json!({"file": file, "cases": cases})
+}
+
+/// What the package does with bytes: it inspects them, then decodes.
+fn inspected(bytes: &[u8]) -> Value {
+    if let Err(error) = inspect(bytes, &Default::default()) {
+        return refusal(&error);
+    }
+    let partial = PartialDecodeOptions::default().with_limits(limits());
+    answer(decode_partial(bytes, &partial))
+}
+
+fn answer(result: Result<Image>) -> Value {
+    let image = match result {
+        Ok(image) => image,
+        Err(error) => return refusal(&error),
+    };
+    let ImageData::Planes(planes) = &image.data else {
+        panic!("the facade's output is not in planes");
+    };
+    let mut hash = 0x811c_9dc5_u32;
+    for (plane, info) in planes.iter().zip(&image.component_info) {
+        let size = info.sample_format.bytes_per_sample();
+        for sample in plane.chunks_exact(size) {
+            let extension = if info.sample_format.signed && sample[size - 1] >= 0x80 {
+                0xff
+            } else {
+                0
+            };
+            let mut word = [extension; 4];
+            word[..size].copy_from_slice(sample);
+            hash = (hash ^ u32::from_le_bytes(word)).wrapping_mul(0x0100_0193);
+        }
+    }
+    json!({
+        "width": image.info.width,
+        "height": image.info.height,
+        "colorModel": color_model(image.info.color_model),
+        "components": image
+            .component_info
+            .iter()
+            .map(|info| {
+                let format = info.sample_format;
+                json!([format.bits_per_sample, format.signed, info.width, info.height])
+            })
+            .collect::<Vec<_>>(),
+        "hash": hash,
+    })
+}
+
+fn color_model(model: ColorModel) -> &'static str {
+    match model {
+        ColorModel::Grayscale => "grayscale",
+        ColorModel::Rgb => "rgb",
+        ColorModel::Rgba => "rgba",
+        ColorModel::RgbaPremultiplied => "rgba_premultiplied",
+        ColorModel::Unknown => "unknown",
+        model => panic!("no name for {model:?}"),
+    }
+}
+
+fn refusal(error: &J2kError) -> Value {
+    let (name, feature) = match error {
+        J2kError::InvalidParameter { .. } => ("InvalidArgumentError", None),
+        J2kError::InvalidInput { .. } | J2kError::TruncatedInput { .. } => {
+            ("InvalidInputError", None)
+        }
+        J2kError::Unsupported { feature, .. } => ("UnsupportedError", Some(feature_name(*feature))),
+        J2kError::LimitExceeded { .. } => ("ResourceLimitError", None),
+        error => panic!("no name for {error}"),
+    };
+    json!({"error": name, "feature": feature, "message": error.to_string()})
+}
+
+fn feature_name(feature: UnsupportedFeature) -> &'static str {
+    match feature {
+        UnsupportedFeature::InputFormat => "input_format",
+        UnsupportedFeature::ContainerBox => "container_box",
+        UnsupportedFeature::MarkerSegment => "marker_segment",
+        UnsupportedFeature::ProgressionOrder => "progression_order",
+        UnsupportedFeature::WaveletTransform => "wavelet_transform",
+        UnsupportedFeature::EntropyCoder => "entropy_coder",
+        UnsupportedFeature::ColorModel => "color_model",
+        UnsupportedFeature::ComponentLayout => "component_layout",
+        UnsupportedFeature::PartialDecodeMode => "partial_decode_mode",
+        feature => panic!("no name for {feature:?}"),
+    }
+}
+
+/// Two images of 640 by 480 pixels, in JP2 and JPH files.
+fn large(directory: &Path) -> Value {
+    let (width, height) = (640_u32, 480_u32);
+    let planes = [1_u32, 2, 3].map(|seed| {
+        (0..height)
+            .flat_map(|y| (0..width).map(move |x| ((x * seed + y * 2) / 5 + (x * y) % 7) as u8))
+            .collect::<Vec<_>>()
+    });
+    let components = planes
+        .each_ref()
+        .map(|plane| GeneralEncodeComponent::new(8, false, plane, width as usize));
+    let options = GeneralEncodeOptions::default().with_component_transform(true);
+    let mut files = Vec::new();
+    for (name, format, options) in [
+        ("large.jp2", FileFormat::Jp2, options),
+        (
+            "large.jph",
+            FileFormat::Jph,
+            options.with_block_coder(GeneralEncodeBlockCoder::HighThroughput(
+                GeneralEncodeHtPasses::Cleanup,
+            )),
+        ),
+    ] {
+        let bytes = encode_general_file(
+            &GeneralEncodeImage::new(width, height, &components),
+            &options,
+            &GeneralEncodeMarkers::default(),
+            &GeneralEncodeControl::default(),
+            &FileWriteOptions::new(format, FileColor::Srgb),
+        )
+        .unwrap();
+        std::fs::write(directory.join(name), &bytes).unwrap();
+        files.push(json!({"file": name, "answer": inspected(&bytes)}));
+    }
+    Value::Array(files)
+}
