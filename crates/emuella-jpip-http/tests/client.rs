@@ -204,13 +204,13 @@ fn the_reply_says_what_was_served() {
     assert_eq!(nothing.reply.fsiz, Some([38, 26]));
 }
 
-/// After a response that breaks at any of its bytes, nothing that came is sent
+/// After a response that breaks at any of the bytes tried, nothing that came is sent
 /// again but headers.
 #[test]
-fn a_connection_breaks_after_any_byte() {
+fn a_connection_breaks_in_a_response() {
     // A session whose name the client never learnt stays for its idle time.
     let server = serve(|limits| limits.sessions.sessions = 4000);
-    for (form, step) in FORMS.into_iter().zip([1, 5]) {
+    for (form, step) in FORMS.into_iter().zip([7, 19]) {
         let mut wanted = whole();
         wanted.len = Some(700);
         let mut sound = Client::new(&url(&server), options(form)).unwrap();

@@ -335,7 +335,8 @@ impl Unchanged {
         if !metadata.is_file() {
             return Err(not_a_file());
         }
-        // A link may have taken the place of the file since then.
+        // A link may have taken the place of the file since then. Only Unix tells
+        // one file from another here.
         if seen.is_some_and(|seen| place(seen)[2..] != place(&metadata)[2..]) {
             return Err(Fault::File("another has just taken its place".to_owned()));
         }

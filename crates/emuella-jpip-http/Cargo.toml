@@ -13,5 +13,9 @@ readme = "README.md"
 emuella-j2k = { workspace = true, features = ["std"] }
 emuella-jpip = { workspace = true, features = ["std"] }
 
+[features]
+# The readers of HTTP heads and URLs alone, for the fuzz targets.
+test-support = []
+
 [lints]
 workspace = true

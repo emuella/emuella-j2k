@@ -345,7 +345,8 @@ impl Client {
     /// Let no call of [`fetch`](Self::fetch) or [`close`](Self::close) from now on
     /// last longer than until `end`, or than the limits alone say without one.
     /// Several calls then have one limit together. One that is over it ends with
-    /// an [`Io`](ClientError::Io) of the kind `TimedOut`.
+    /// an [`Io`](ClientError::Io) of the kind `TimedOut`. The system may take longer
+    /// to look up the name of a host, which nothing here can cut short.
     pub fn finish_by(&mut self, end: Option<Instant>) {
         self.end = end;
     }

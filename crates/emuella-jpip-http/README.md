@@ -20,8 +20,11 @@ println!("http://{}/maps/harbour", server.address());
 - **It listens on the local machine** unless told otherwise. It has no encryption
   and does not ask who a client is. To serve others, put a reverse proxy in front
   of it that does both.
-- **Everything that a client can ask for has a limit**, in `ServerLimits`.
-- **It stops when it is dropped**, and leaves no thread or connection behind.
+- **Everything that a client can ask for has a limit**, nearly always one in
+  `ServerLimits`.
+- **It stops when it is dropped**, and leaves no thread or connection behind. If
+  its address has left the machine, some systems other than Linux let one thread
+  stay.
 
 ## The client
 
@@ -46,10 +49,12 @@ client.close();
 
 - **It gets what the window needs**, in as many steps as the caller likes, and
   makes a file or codestream of what has come after any of them.
-- **It goes on after a lost connection** from what it holds, and nothing that came
-  is sent again.
+- **It goes on after a lost connection** from what it holds. What came is not sent
+  again by a server whose identifiers last, as this one's do, unless it is too
+  much to list in a request.
 - **It trusts no server.** What one can make it keep, wait for and work on has a
-  limit, in `ClientLimits`, and it goes to no other host for a server.
+  limit, in `ClientLimits`, and `finish_by` limits several calls together.
+  It goes to no other host for a server.
 - **It blocks**, and sends one request at a time.
 
 [`docs/jpip.md`](../../docs/jpip.md#the-server) describes the server and the

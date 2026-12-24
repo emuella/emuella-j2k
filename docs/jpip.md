@@ -118,10 +118,11 @@ Also outside JPIP in Emuella are:
 
 ### Requests and replies
 
-`Query::parse` reads a request within `QueryLimits`, and `Query::encode` writes
-one. A `Query` that `parse` would refuse cannot be written. A `FieldError` names
-the field, says whether it is malformed, not supported or over a limit, and has
-the status that answers it.
+`Query::parse` reads a request within `QueryLimits`, and `Query::encode` writes one.
+Limits apart, a `Query` that `parse` would refuse cannot be written, and the fields
+that `parse` passed over are not written again. A `FieldError` names the field, says
+whether it is malformed, not supported or over a limit, and has the status that
+answers it.
 
 `Window::for_query` finds the resolution and the region that serve a request, by
 the equations of C.4.1 (pages 42 and 43). It works in integers of 128 bits, so no
@@ -359,9 +360,12 @@ held (A.3.6.3, pages 31 to 33).
   leave it out. The same is done in the Colour Group box of a JPX file, though a
   JPX reader may choose among its colour specifications, so `absent_boxes` counts
   each one that is left out.
+- A Fragment Table box is waited for too, and a file with one is then not supported.
 - Any other box at the top level that is not held whole is left out and counted.
-- So are the cross-references and indexes that name places in the original file
-  (ISO/IEC 15444-2, and Annex I of this part), since they would be false.
+- So is one that has a cross-reference or an index in it, or is one, since what
+  these say of places in the original file (ISO/IEC 15444-2, and Annex I of this
+  part) would be false. `is_complete` is then never true. When one is in a box that
+  is waited for, the file is not supported.
 - A file with no codestream, or with two, is not supported.
 
 ## The server
@@ -372,15 +376,19 @@ connection has a thread of its own.
 
 ### Targets
 
-The caller adds each image with a name, an identifier and a `CodestreamSource`.
-The server never opens a file, and a name from a request is only looked up. A name
-may have `/` in it, but does not start with one.
+The caller adds each image with a name, an identifier and a `CodestreamSource`. The
+server never opens a file, and a name from a request is only looked up. A name may
+have `/` in it, but does not start with one, is not empty and has no control
+characters. An identifier has 1 to 255 ASCII letters, digits, `-`, `.` and `_`, and
+is not `0`. No two images share either.
 
 A request names its target by `target`, or else by the channel in `cid`, by the
 path of the URL, or by `tid`, in that order (C.2.1, pages 38 and 39). The identifier
 is the server's `tid`. Clients keep what they have received under it, so it must
 change when the image does. The source must give the same bytes for as long as the
-server runs.
+server runs. The server does not check that they are the same, and only a source
+can tell. How the `serve` command does so, and what it cannot see, is told
+[there](command-line.md#serve).
 
 ### Whom it answers
 
@@ -404,17 +412,19 @@ request whose length could be read in two ways is refused.
 
 `type` chooses the form of the response. Without it, an `Accept` header that lists
 `image/jpt-stream` and not `image/jpp-stream` gets that form, and all others get
-JPP. The parameter `ptype=ext` or `ttype=ext` of a type gets the longer message
-headers (C.7.3, pages 61 and 62).
+JPP. On a channel, a request without `type` gets the form that the channel has. The
+parameter `ptype=ext` or `ttype=ext` of a type gets the longer message headers
+(C.7.3, pages 61 and 62).
 
 | Status | When, besides a query that cannot be read |
 |---|---|
 | 202 | A later request on the channel took over before this one had its turn |
+| 400 | A `qid` that has been used, a channel of another target, `cclose` for channels of several sessions, or fields both in the URL and in the body |
 | 404 | The catalogue has no such target |
 | 415 | None of the types asked for can be given, or the channel has the other form |
 | 500 | The image cannot be read, or the memory for packets and plans is too small for the request. This is so before the request has its turn on a channel |
-| 501 | A field that is refused, or a preference with `/r` that cannot be met, which `JPIP-pref` names |
-| 503 | The channel does not exist or has ended, there are too many connections, the request waited too long for its turn, or time ran out before there was any data |
+| 501 | A field that is refused, a request over a limit on fields, statements, capabilities or kinds of box, or a preference with `/r` that cannot be met, which `JPIP-pref` names |
+| 503 | The channel does not exist or has ended, there are too many connections or requests waiting, the request waited too long for its turn, the server stops, or time ran out before there was any data |
 
 HTTP's own faults have the statuses that HTTP gives them: 400, 405, 408, 411, 413,
 414, 415, 417, 421, 431, 501 and 505.
@@ -422,17 +432,19 @@ HTTP's own faults have the statuses that HTTP gives them: 400, 405, 408, 411, 41
 A request that gets status 400 or above changes nothing that the server keeps, but
 for its `qid` (D.1.4, page 78). What it says of the client's cache is not taken in,
 and no channel is closed or opened. So the plan of a window is made before the
-request has its turn on a channel, or closes any. After that it is not refused. When
-the image cannot be read then, or time runs out, it gets status 200 and a response
-that may have no data, with reason 255 for an image that cannot be read or 7 for a
-limit.
+request has its turn on a channel, or closes any. After that it is not refused,
+unless nothing has been sent, no channel is closed, and it is on its own or opens
+the first channel of a session. When the image cannot be read then, or time runs
+out, it gets status 200 and a response that may have no data, with reason 255 for an
+image that cannot be read or 7 for a limit.
 
 ### A response
 
-The boxes that every window needs come first, then boxes asked for with priority,
-the main header and the image in the order of the window's plan, and at the end the
-other boxes. The packets of a tile are looked up when the response comes to the
-tile. Not more than 32 KiB and one message are put together before they go out.
+Boxes asked for with priority come first, then those that every window needs, the
+main header and the image in the order of the window's plan, and at the end the
+other boxes asked for. A request for metadata alone gets only the boxes it asks for.
+The packets of a tile are looked up when the response comes to the tile. Not more
+than 32 KiB and one message are put together before they go out.
 
 What a session holds as sent follows what went out. When a source fails, the
 messages that could not be made are taken back. When a connection breaks in the
@@ -442,7 +454,7 @@ that has lost an earlier response must.
 
 ### Limits of the server
 
-`ServerLimits` has them all, with these defaults:
+`ServerLimits` has these, with these defaults:
 
 | Quantity | Default |
 |---|---|
@@ -452,12 +464,17 @@ that has lost an earlier response must.
 | Time for the client to take one part of a response, and for all of it | 20 s and 60 s |
 | Time for responses to end when the server stops | 2 s |
 | Sessions, channels of one, requests waiting on a channel | 32, 4 and 8 |
-| Bins in the model of a session | 16,384 |
+| Length of a query, and entries of any list in it | 64 KiB and 4,096 |
+| Bins in the model of a session, or of a request on its own | 16,384 |
+| Capabilities remembered for a channel | 64 |
 | Idle time and lifetime of a session | 5 minutes and 12 hours |
 | Body of one message, and bytes of a response | 64 KiB and 256 MiB |
 | Steps of a response: data-bins, and layers of them, that it looks at | 262,144 |
 | Memory for the packets of tiles and the plans of windows | 256 MiB, with a half for each |
 | Tiles whose packets are found at the same time | 1 |
+
+One request may ask for 64 kinds of box, which is fixed. The time for a response
+counts from when its request has arrived, so it includes the wait for its turn.
 
 A response that reaches a limit of time, bytes or steps ends with reason 7, and the
 same request on the channel goes on from there. Steps over what the client holds
@@ -471,7 +488,9 @@ each packet. Finding them takes more memory for a while, which is why few tiles
 may be at it together. A request that says what it holds of a tile, in layers or by
 place, has the packets of that tile looked up as well, and no request holds on to
 packets while it waits for others or for its client. There is no limit for each
-client: one that keeps asking for tiles that are not at hand slows the others down.
+client and no order among requests that wait for packets. So a client that keeps
+asking for tiles that are not at hand slows down the others that need such tiles,
+and more of its connections slow them down more.
 
 The model of a session stays in memory until the first request after the session
 has expired.
@@ -481,6 +500,10 @@ time above and then cuts them off. A response that needs the packets of another
 tile, and does not find them at hand, ends with reason 7 before that. It returns
 when every thread has ended, and one that is in the middle of finding the packets
 of a tile finishes that first.
+
+There is one exception. If the address has left the machine, some systems other than
+Linux do not let the server wake its own thread that waits for connections. It tries
+for 5 seconds, ends everything else and leaves that thread.
 
 ## The client
 
@@ -492,7 +515,8 @@ response ends, and keeps what came. It blocks, and no thread stays behind.
 
 The caller gives the window as a `Query` with the fields that say what to send. The
 client refuses those that are its own work: the target, `tid`, channels, `qid`,
-`type`, `wait` and everything that states a cache. `stream` is refused too.
+`type`, `wait`, `twait`, `handled` and everything that states a cache. `stream` is
+refused too.
 
 `Fetched` has the server's reply, which says where the window served is another
 than the one asked for, why the response ended, and how many bytes came. A server
@@ -546,8 +570,10 @@ request what the client holds. A query over 4 KiB goes in the body of a POST. On
 over 60 KiB, or with more than 4,096 data-bins, leaves some of them out, headers
 last, and those are sent again.
 
-`Client::close` ends the session. A client that is dropped says nothing, and the
-server ends its session after a time.
+`Client::close` ends the session, for which it waits no longer than for a
+connection. A client that is dropped says nothing, and the server ends its session
+after a time. So it does with a session that the client gave up after a lost
+connection and had no chance to name again.
 
 ### When the image changes
 
@@ -566,7 +592,8 @@ its status, and a channel on another host, port or transport is not used. It
 follows a channel to another path on the same host and port.
 
 A response whose length could be read in two ways is refused. So is one that ends
-without a reason, has bytes after its last message, or contradicts what is held.
+without a reason, or contradicts what is held, and one that has bytes after its last
+message, except where only the end of the connection would show them.
 
 `ClientLimits` has these limits, with these defaults:
 
@@ -583,11 +610,16 @@ without a reason, has bytes after its last message, or contradicts what is held.
 | Packets of a picture, and bytes of packet state for them | 4,194,304 and 1 GiB |
 | Boxes read for a picture | 4,096 |
 
+`Client::finish_by` sets a time at which every call of `fetch` or `close` ends, so
+that several have one limit together. A server that sends a little at a time could
+otherwise make each of them take as long as it may.
+
 Finding the address of a host is the system's work, and the client cannot limit its
 time. When the cache is full, `fetch` ends with an error and drops nothing.
 `Client::forget` empties it. A data-bin that is too long, or in too many separate
-runs, is an error of its own, since an empty cache would not change that. The memory behind a data-bin that came in several
-messages may be up to twice its bytes.
+runs, is an error of its own, `Limit` or `Message`, since an empty cache would not
+change that. The memory behind a data-bin that came in several messages may be up to
+twice its bytes.
 
 ## Limits
 
@@ -624,10 +656,13 @@ never cut short.
 The server over HTTP adds [limits of its own](#limits-of-the-server), and so does
 [the client](#safety).
 
-Names of channels are the only thing that keeps one client out of another's
-session, so a server must choose them so that they cannot be guessed. `emuella-jpip`
-checks their syntax and that they are not in use, and makes none. Those of
-`emuella-jpip-http` have 128 random bits.
+Names of channels are the only thing that keeps one client out of another's session,
+so a server must choose them so that they cannot be guessed. `emuella-jpip` checks
+their syntax and that they are not in use, and makes none. Those of
+`emuella-jpip-http` have 128 random bits from the `/dev/urandom` of the system.
+Where there is none, as on Windows, they are keyed hashes with the random keys that
+the standard library gives its hash maps, which it does not promise to be fit for
+this.
 
 ## Readings chosen
 
@@ -694,18 +729,20 @@ Where the text leaves something open, or could be read in two ways:
   tiles with PPM is refused as not supported in reconstruction, though a server can
   serve it.
 - **An SOP marker segment** that COD allows and a packet does not have is no fault
-  (ISO/IEC 15444-1 A.8.1). One that is there must have the packet's number.
+  (ISO/IEC 15444-1 A.8.1). One that is there must have the packet's number, except
+  in a precinct data-bin, where nothing tells what the number should be.
 - **A placeholder that offers both** a metadata-bin and a codestream for a box, as
   A.3.6.3 allows, is taken to stand for the codestream.
 - **Components sent for others.** `JPIP-comps` lists the components of the request
-  that exist, when some do not (D.2.11). It does not name those that come with
-  them because a transform joins them, as the client asked for none of these.
+  that exist, when some do not (D.2.11), and is not sent when none does. It does not
+  name those that come with them because a transform joins them, as the client asked
+  for none of these.
 - **A window without a frame size** gets the main header and the boxes that every
   window needs, as C.4.2 (page 45) gives it no part of the image.
-- **Preferences that are met.** Every response is a start of the whole window at a
-  rising quality, so any preference about windows is met, and so is any on data
-  that a window does not need, since none is sent. Placeholders are those of
-  metadata-bins. The rest cannot be met.
+- **Preferences that are met.** The server does not make a window smaller to suit
+  itself, so any preference about windows is met, and so is any on data that a
+  window does not need, since none is sent. Placeholders are those of metadata-bins.
+  The rest cannot be met.
 - **The end of a window** has reason 2 even when the window is the whole image,
   since the server does not look at whether more could be asked for.
 - **A placeholder in another box** is refused, unless the contents of that box are
@@ -753,8 +790,9 @@ expected picture:
   needs gives what the decoder gives for that part of the original;
 - a cache with any other packets gives, byte by byte, the codestream put together
   from those packets and empty ones;
-- a cut after every byte of a tile data-bin, and after bytes all over the others,
-  gives a codestream that the decoder reads;
+- a cut after every byte of a tile data-bin gives the codestream put together in the
+  same way, and one after bytes all over the others gives a codestream that the
+  decoder reads, or the main header is waited for;
 - data-bins worked by hand give a codestream worked by hand, and damage to them is
   refused;
 - a file goes through the messages of `emuella-jpip` a few hundred bytes at a time,
@@ -766,10 +804,10 @@ interface:
 - an image that is fetched whole, or a few hundred bytes at a time in a session,
   in both forms, decodes to the samples of the original, and a window to those of
   its region;
-- each response header, status and refusal, and requests of a channel that arrive
+- the response headers, statuses and refusals, and requests of a channel that arrive
   out of order over several connections;
-- malformed and slow requests, clients that take nothing in, sources that fail,
-  and each limit;
+- malformed and slow requests, clients that take nothing in, sources that fail, and
+  the limits. Those of a session are tested with `emuella-jpip`;
 - random changes to a request, after which the server still answers;
 - a stop while clients are idle, are half-way through a request, wait or do not
   read, and while the packets of many tiles are looked up;
@@ -782,13 +820,13 @@ breaks connections, and servers with a script:
   break: there is a picture at each step after the headers, the last has the samples
   of the original in the region, and all that came, with headers and framing, is
   less than an eighth of the size of the file;
-- a connection that breaks after each byte of a response, after which nothing that
+- a connection that breaks at bytes all over a response, after which nothing that
   came is sent again but headers;
 - sessions that expire, idle connections that are closed, servers without sessions,
   an image that changes, channels at other places, windows that never complete, and
   sessions without an identifier that end again and again;
 - responses in every framing that are right, and in many that are not, servers that
-  stop or send a byte now and then, and each limit;
+  stop or send a byte now and then, and the limits on what they send;
 - a sound response with one bit changed, at places all over it, which gives a
   picture or an error.
 
@@ -802,10 +840,36 @@ loopback interface:
 - names that a request has no right to, and directories with links, hidden files and
   files that cannot be served;
 - each signal, the end of standard input, a server that sends a byte at a time, and
-  every refusal of both commands;
+  the refusals of both commands;
 - servers that break off after so many bytes or are something else, a file that
   changes while it is served, a disk that is full, and one interrupt or two in the
   middle of writing, after which no file is new or changed.
+
+The fuzz workspace of the codestream crate has a target for each side, and
+`scripts/soak-jpip-server.sh` runs the server among many clients for as long as it
+is told. A run of two seconds is one of the tests:
+
+| Fuzz target | What it does |
+|---|---|
+| `jpip_request` | Reads requests and response headers, writes them again and works out their windows |
+| `jpip_sessions` | Gives requests on many channels to the sessions, in any order, and checks their limits |
+| `jpip_stream` | Reads messages in pieces, against the same messages read at once, and keeps them in a cache |
+| `jpip_data_bins` | Damages an image, indexes it, plans windows of it, and rebuilds it from the data-bins planned |
+| `jpip_rebuild` | Rebuilds images from data-bins with gaps and damage, metadata-bins among them |
+| `jpip_http` | Reads the heads of requests and responses, in pieces and at once |
+| `jpip_server` | Sends whole connections to a server |
+| `jpip_client` | Answers a client with anything, over connections that break |
+
+- In the soak run, clients that keep to the rules compare every window that they get
+  with the image. The server has low limits, so that they are reached. First they
+  are alone, then next to a client that keeps asking for tiles that are not at hand,
+  and then next to many of every kind that does harm: noise, slow requests,
+  responses that are not read, sessions that are left, connections that break off or
+  say nothing, costly statements and crowds on one channel.
+- Afterwards the server must serve as before and stop in time, and leave no thread
+  or open file. In a run of some minutes, the memory of the process must stay within
+  64 MiB of what it was after the first. These are looked at only where the system
+  has `/proc`.
 
 No other JPIP program has read these data-bins, or talked to this server or this
 client.

@@ -451,9 +451,7 @@ fn needed(box_type: FourCc) -> bool {
         SIGNATURE | FILE_TYPE | JP2_HEADER | CONTIGUOUS_CODESTREAM
     ) || is_any(
         box_type,
-        &[
-            b"rreq", b"jpch", b"jplh", b"comp", b"jclx", b"ftbl", b"mdef",
-        ],
+        &[b"rreq", b"jpch", b"jplh", b"comp", b"jclx", b"ftbl"],
     )
 }
 

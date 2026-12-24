@@ -466,8 +466,10 @@ Clients know an image by the name of its file, without its directory, so two
 files of one name are refused. No request can name anything else: what is served
 is chosen when the program starts, and a file that comes later is not. When a
 served file is written to, requests for it fail until the program is started
-again. To change an image, put a new file in the place of the old one, and start
-the program again.
+again. The program sees that by the length of the file and the time of its last
+change. If both are put back as they were, it does not see it, and clients may get
+parts of two images as one. To change an image, put a new file in the place of the
+old one, and start the program again.
 
 Standard error gives the URL of each image, and then the address where the
 server listens:
@@ -479,16 +481,18 @@ emuella-j2k: listening on 127.0.0.1:8080 until a signal comes or standard input 
 ```
 
 - **Only programs on the same machine can reach it**, unless `--address IP`
-  gives another address to listen on. There is no encryption, and it does not
-  ask who a client is, so to serve others put a reverse proxy in front of it
-  that does both. `--host NAME`, which may be repeated, is needed when clients
-  know the machine by a name: a request for any other host is refused, except
-  for `localhost` and addresses.
+  gives another address to listen on, which a warning then points out. There is
+  no encryption, and it does not ask who a client is, so to serve others put a
+  reverse proxy in front of it that does both. `--host NAME`, which may be
+  repeated, is needed when clients know the machine by a name: a request for any
+  other host is refused, except for `localhost` and addresses.
 - `--port N` gives the port, which is otherwise a free one of the system's
   choice.
 - `--max-connections N`, `--max-sessions N` and `--max-index-bytes N` change
   three of the [limits](jpip.md#limits-of-the-server) on what clients can use.
-  The last must have room for the tile with the most packets.
+  The last must have room for the tile with the most packets. Each image and
+  each connection takes an open file, and the program does not start when the
+  system allows too few of them.
 
 It stops in good order, with status 0, when an interrupt, termination or hang-up
 signal comes, or when standard input ends, so that a program that starts it can
@@ -527,7 +531,8 @@ emuella-j2k fetch http://127.0.0.1:8080/harbour.jp2 mole.png \
 - `--max-bytes N` stops when about N bytes have come, headers included, and
   makes what it can of them. The server sends the whole window first at a low
   quality and then better, so that is a picture of lower quality and not a part
-  of one. The headers of the image come in any case.
+  of one. With `--stream jpt` it sends one tile after another, so the later
+  tiles are missing instead. The headers of the image come in any case.
 - `--step N` is the number of bytes that one request asks for, of 1,024 to
   134,217,728, and 1,048,576 without it. Standard error tells how much has come
   after each.
@@ -536,17 +541,24 @@ emuella-j2k fetch http://127.0.0.1:8080/harbour.jp2 mole.png \
   this way, since a server and a client keep account of only so many.
 - `--max-cache-bytes N` is the most that is held at a time, 134,217,728 without
   it. An image or window that needs more is refused.
+- `--max-time N` gives up when everything has not come after N seconds. Without it
+  only [each request](jpip.md#safety) has a limit, so a slow server can take long.
+  The time to find the address of the host may come on top of it, and so does the
+  time to decode the picture and write the files.
 
-The headers come first, and an option that the image cannot meet, such as a
-region outside it, is refused before the rest is fetched. The number of
-components for a PNM file is not looked at until the end.
+The headers come first. An option that the image cannot meet is refused before
+the rest is fetched, such as a region outside it or a PNM file for a number of
+components that it cannot hold. So is a file that exists already. For a few
+images the headers alone do not tell enough, and such options are then refused
+at the end.
 
-Nothing is written before everything has come and is decoded. When the server or
-the connection fails for good, when the image on the server changes, or when an
-interrupt, termination or hang-up signal comes, no file is made or replaced.
-While files are written, more signals do not end the program sooner, but it ends
-within a few seconds of the first, even when a pipe has no reader. On systems
-other than Unix, an interrupt then can leave files that are not whole.
+Nothing is written before all that was asked for has come and the picture is
+decoded. When the server or the connection fails for good, when the image on the
+server changes, or when an interrupt, termination or hang-up signal comes, no
+file is made or replaced. While files are written, more signals do not end the
+program sooner, but it ends within a few seconds of the first, even when a pipe
+has no reader. On systems other than Unix, an interrupt then can leave files
+that are not whole.
 
 [The client](jpip.md#safety) trusts no server, and has its limits. A server that
 sends only a few bytes for each of a thousand requests is given up. The
