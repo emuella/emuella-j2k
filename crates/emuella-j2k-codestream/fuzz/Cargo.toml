@@ -133,6 +133,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "cli_encode"
+path = "fuzz_targets/cli_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "jpip_request"
 path = "fuzz_targets/jpip_request.rs"
 test = false

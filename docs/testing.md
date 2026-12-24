@@ -1965,6 +1965,10 @@ coefficients and refusals unchanged:
   arbitrary bytes as each format of picture that the command line takes: PNM,
   PGX, PNG and the TIFF and PGM files that its comparisons and measurements take.
   It also gives the descriptions of `info` for bytes that are a codestream or a file.
+- The `cli_encode` fuzz target of the codestream fuzz workspace runs
+  [`encode`](command-line.md) with the text of `--part2` for small pictures, and with
+  raw codestreams that go into a JPX file or a movie, and reads back what it writes.
+  It keeps its files in the system's temporary directory while it runs a command.
 - Eight fuzz targets of the codestream fuzz workspace, `jpip_request` to
   `jpip_client`, cover [JPIP](jpip.md#checks) from the text of a request to a client
   and a server over connections. `jpip_server` and `jpip_client` open hundreds of
