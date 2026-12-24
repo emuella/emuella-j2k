@@ -2889,7 +2889,10 @@ fn jph_code_points_follow_channel_definitions_and_palettes() {
 
     // One component gives the three through a palette.
     let index = component(2, false, 100);
-    let codestream = encode(&ht_spec(), std::slice::from_ref(&index));
+    let mut coding = ht_spec();
+    // The fixture's HT blocks have two bit-planes at least.
+    coding.finer_steps = 1;
+    let codestream = encode(&coding, std::slice::from_ref(&index));
     let columns = [101, 102, 103].map(|seed| column(4, 8, false, seed));
     let extra = [
         pclr(&[(8, false); 3], &columns),

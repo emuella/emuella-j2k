@@ -202,7 +202,7 @@ blue, at 12 bits. Differences are in steps of 4095.
 
 | Code points | Greatest difference |
 |---|---|
-| `zscale`: primaries 1, 4, 7, 8, 9, 11, 12 and 22 with transfer 13 and one each of matrices 1, 4, 5, 6, 7, 8 and 9 | 1 |
+| `zscale`: primaries 1, 4 to 9, 11, 12 and 22 with transfer 13, over matrices 1 and 4 to 9 | 2 |
 | `zscale`: primaries 10 with transfer 13 and matrix 0, and primaries 4 with transfer 4 | 4 |
 | `zscale`: transfers 5 and 8 | 2 |
 | `zscale`: matrix 10 with transfers 14 and 15, and 12 and 13 with primaries 9 and 12 | 1 |
