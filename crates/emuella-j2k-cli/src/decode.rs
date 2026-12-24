@@ -5,10 +5,10 @@ use crate::picture::{self, Channel, Color, Format, Picture};
 use crate::{jpx, output, parse_max_threads, print_text, read_input};
 use emuella_j2k_core::{
     ColorModel, ComponentLayout, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions,
-    FileColorInfo, IccRenderingIntent, Image, ImageData, J2kError, JpxColorMethod, JpxFile,
-    JpxLimits, PartialDecodeOptions, Region, ResolutionLevel, TileSelection, decode,
+    FileColorInfo, IccRenderingIntent, Image, ImageData, InspectOptions, J2kError, JpxColorMethod,
+    JpxFile, JpxLimits, PartialDecodeOptions, Region, ResolutionLevel, TileSelection, decode,
     decode_jpx_layer, decode_partial, decode_partial_component_info, decode_rendered_partial,
-    decode_rendered_partial_info, decode_shape, inspect_file_color, read_jpx_codestream,
+    decode_rendered_partial_info, decode_shape, inspect, inspect_file_color, read_jpx_codestream,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -84,8 +84,16 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     let failed = |error: String| format!("cannot decode {}: {error}", request.input.display());
     let (image, srgb) = match &request.jpx {
         None => decode_image(&bytes, &request.source).map_err(|error| {
-            let advice = "--codestream, --layer or --frame decodes a JPX file";
-            failed(format!("{error}{}", jpx::hint(&bytes, advice)))
+            // Those options do not help with the refusal of a file that can be
+            // read without them.
+            let hint = match inspect(&bytes, &InspectOptions::default()) {
+                Ok(_) => String::new(),
+                Err(_) => {
+                    let advice = "--codestream, --layer or --frame decodes a JPX file";
+                    jpx::hint(&bytes, advice)
+                }
+            };
+            failed(format!("{error}{hint}"))
         })?,
         Some(from) => {
             let file = jpx::read(&bytes, &from.limits, &request.input).map_err(failed)?;

@@ -14,11 +14,13 @@ import init, {
   initSync,
   profileLimits,
   wrapCodestream,
+  writeJpx,
 } from "../package/emuella_j2k_wasm.js";
 
 /** @typedef {import("../package/emuella_j2k_wasm.js").EncodeOptions} EncodeOptions */
 /** @typedef {import("../package/emuella_j2k_wasm.js").FileOptions} FileOptions */
 /** @typedef {import("../package/emuella_j2k_wasm.js").J2kError} J2kError */
+/** @typedef {import("../package/emuella_j2k_wasm.js").JpxContents} JpxContents */
 
 const { memory } = await init();
 initSync({ module: new Uint8Array(8) });
@@ -85,6 +87,36 @@ export function presenting(/** @type {ArrayBuffer} */ data) {
   // @ts-expect-error: no number
   file.codestream();
   return new Decoder(file.readCodestream(0));
+}
+
+export function rewriting(/** @type {ArrayBuffer} */ data) {
+  using file = new JpxFile(data);
+  const { imageHeader, palette, componentMapping } = file.codestream(0);
+  const { codestreams: _, ...layer } = file.layer(0);
+  /** @type {JpxContents} */
+  const contents = {
+    codestreams: [{ data: file.readCodestream(0), pieces: [40, 100n] }],
+    codestreamGroups: [[{ data }, [{ data }]]],
+    defaultLayerHeader: { colorSpecifications: [{ method: "enumerated", space: 17 }] },
+    codestreamHeaders: [{ imageHeader, palette, componentMapping }],
+    layerHeaders: [layer],
+    composition: {
+      width: 4,
+      height: 3,
+      repeats: null,
+      instructionSets: [{ tick: 40, instructions: file.instructions(0) }, { instructions: [{}] }],
+    },
+    metadata: [...file.metadata(), { kind: "contents", type: "xml ", data }],
+  };
+  /** @type {Uint8Array<ArrayBuffer>} */
+  const written = writeJpx(contents);
+  // @ts-expect-error: no colour
+  writeJpx({ codestreams: [{ data }] });
+  // @ts-expect-error: a codestream without its object
+  writeJpx({ ...contents, codestreams: [data] });
+  // @ts-expect-error: a kind of metadata without its type
+  writeJpx({ ...contents, metadata: [{ kind: "contents", data }] });
+  return written;
 }
 
 export function encoding(/** @type {ImageData} */ picture, /** @type {Uint16Array} */ plane) {

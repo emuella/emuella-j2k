@@ -108,6 +108,26 @@ impl Fields {
             .transpose()
     }
 
+    /// An integer, or `None` for a `null`, which is an answer here. The option
+    /// is absent only where it is `undefined`, and `default` then stands.
+    pub(crate) fn integer_or_none<T: TryFrom<u64>>(
+        &self,
+        name: &str,
+        default: Option<T>,
+    ) -> Result<Option<T>, JsValue> {
+        let Some(object) = &self.object else {
+            return Ok(default);
+        };
+        let value = Reflect::get(object, &JsValue::from_str(name))?;
+        if value.is_undefined() {
+            Ok(default)
+        } else if value.is_null() {
+            Ok(None)
+        } else {
+            narrow(self.path(name), &value).map(Some)
+        }
+    }
+
     pub(crate) fn required<T: TryFrom<u64>>(&self, name: &str) -> Result<T, JsValue> {
         narrow(self.path(name), &self.get_required(name)?)
     }

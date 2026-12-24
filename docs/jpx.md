@@ -361,8 +361,9 @@ the bytes of each codestream. These are checked too:
   that there is a signature, then has its final length, and the boxes beside the
   signature are where they will be without the added one. The codestreams are not:
   in that first file they come later by the length of the added box, so allow for
-  it in a range that covers one. No digest is computed or compared, here or in
-  reading.
+  it in a range that covers one. The `ftbl` boxes of codestreams in pieces, and
+  the offsets in them, move in the same way. No digest is computed or compared,
+  here or in reading.
 
 An error names the field of `JpxContents`, or the rule. `cref` and `dtbl` boxes
 are never written, nor pieces in other files, codestreams of another compression

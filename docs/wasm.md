@@ -8,7 +8,8 @@ compatibility promise before the first release.
 The package is an adapter over the [Rust facade](rust-api.md). It calls the
 facade and adds no codec behaviour: admission, sample values, descriptions and
 refusals are the facade's. It inspects, decodes and encodes raw J2K and HTJ2K
-codestreams, and JP2 and JPH files, and it reads [JPX files](#jpx-files).
+codestreams, and JP2 and JPH files, and it reads and writes [JPX
+files](#jpx-files).
 
 ## Build and load
 
@@ -45,8 +46,8 @@ In Node, give the module's bytes instead:
 Each call runs to its end on the thread that makes it, and a large image takes
 seconds. Work in a worker to keep a page responsive.
 
-The module is 4.1 MB, or 1.2 MB with gzip, and holds the whole codec. Its
-JavaScript is 29 kB. Serve the module as `application/wasm`, so that a browser
+The module is 4.4 MB, or 1.3 MB with gzip, and holds the whole codec. Its
+JavaScript is 30 kB. Serve the module as `application/wasm`, so that a browser
 compiles it while it arrives.
 
 ### Example
@@ -85,6 +86,9 @@ bytes. The constructor copies the data and inspects it once.
 the facade's refusal, if any, and otherwise an `UnsupportedError` with feature
 `"component_layout"`, because rendered channels are described only by the
 decoded image.
+
+A raw codestream that uses the [extensions of Part 2](part2-encoding.md) decodes
+as it does natively, but this page makes no promise of it.
 
 ### Options
 
@@ -221,6 +225,51 @@ holds the last picture and the layers that a later one uses again. It releases a
 of this after the last picture or an error, or when a `for` loop is left early. If
 you call `next()` yourself and stop before the end, call `return()` or `free()`.
 
+### Writing one
+
+`writeJpx(contents)` is the facade's `write_jpx`. It gives a `Uint8Array` with the
+same bytes for the same contents, and decodes and codes nothing: codestreams go in
+as they are. [Writing a file](jpx.md#writing-a-file) says what the facade fills in
+and what it refuses.
+
+```js
+const slides = pictures.map((picture) => ({ data: encode(picture) }));
+const file = writeJpx({
+  codestreams: slides,
+  defaultLayerHeader: { colorSpecifications: [{ method: "enumerated", space: 16 }] },
+  composition: {
+    width: 640,
+    height: 480,
+    repeats: null, // without end
+    instructionSets: [{ tick: 1, instructions: slides.map(() => ({ life: 2000 })) }],
+  },
+});
+```
+
+| Property | Value |
+| --- | --- |
+| `codestreams` | required: `{data, pieces}` for each, where `pieces` has the length of each fragment, or is absent for a codestream in one |
+| `defaultLayerHeader` | required, with `colorSpecifications`: what a layer has without its own. The other properties are those of `layer(index)` |
+| `defaultCodestreamHeader` | what a codestream has without its own: `palette` and `componentMapping` of `codestream(index)`, and an `imageHeader` or `componentFormats` |
+| `codestreamHeaders`, `layerHeaders` | a header, or `{}`, for each codestream and layer, or an empty list |
+| `codestreamGroups` | codestreams that are kept together after the others, as lists of `{data, pieces}` and of such lists |
+| `pieceOrder` | `{codestream, piece}` for every piece, in the order in which they are to be in the file |
+| `composition` | `width`, `height`, `repeats` and `instructionSets`, each with its `instructions`, `repeats` and `tick` |
+| `extensions` | layer extensions: `repetitions`, `codestreamHeaders`, `groups` of `layerHeaders` and `instructionSets`, `start` and `frames` |
+| `metadata` | boxes as `metadata()` lists them. Only a `kind` of `"contents"` needs its `type`, and `place` is the file's top level by default |
+| `statedFeatures`, `vendorFeatures` | the standard features that only the caller knows of, and `{id, display}` for those of a vendor |
+| `baseline` | `true` for a file that every baseline reader shows |
+
+The [rules for options](#options) hold for these objects, with one exception: a
+`repeats` or a `life` of `null` is what it is in reading, without end and until the
+user goes on. Leave the property out for its default, 0. An instruction persists
+unless `persist` is `false`.
+
+What reading gives can be written again: a header, a set's `repeats` and `tick`
+with its `instructions(set)`, and the metadata. Leave out the properties that only
+tell of the file, such as the `codestreams` of a layer. They are refused as
+unknown names, as every other is.
+
 ## Encoding
 
 | Function | Facade operation | Result |
@@ -229,6 +278,7 @@ you call `next()` yourself and stop before the end, call `return()` or `free()`.
 | `encodeFile(image, file, options)` | `encode_general_file` | a JP2 or JPH file |
 | `encodeRequirements(image, options)` | `general_encode_requirements` | `componentSamples`, `codeBlocks` and `workingBytes`, with every check that comes before the samples |
 | `wrapCodestream(codestream, file)` | `wrap_codestream` | a file that holds the codestream's bytes unchanged |
+| `writeJpx(contents)` | `write_jpx` | a [JPX file](#writing-one) of codestreams, layers and pictures that they make |
 | `profileLimits(profile)` | the methods of `GeneralEncodeProfile` | `maxFrameBytes` and `maxComponentBytes`, or `null` for either without a limit, with one above 2^53 − 1, or with a zero in the frame rate, which encoding refuses |
 
 Encoded data is a `Uint8Array` of its own. It has the same bytes as the native
@@ -452,11 +502,10 @@ are half as long here.
   boxes of a JP2 or JPH file. `JpxFile.metadata()` has those of a JPX file.
 - Reading the [code points](colour-code-points.md) of a JPH file's colour as
   values, and writing them. Such a file is still rendered.
-- Writing JPX files, and Motion JPEG 2000 files, whose [names here](adapters.md)
-  are settled and not built, and JPIP.
+- Motion JPEG 2000 files, whose [names here](adapters.md) are settled and not
+  built, and JPIP.
 - Encoding with the [extensions of Part 2](part2-encoding.md): no option chooses
-  one. Raw codestreams that use them decode as they do natively, but this page
-  makes no promise of them.
+  one.
 
 ## Tests
 
@@ -473,6 +522,9 @@ fixtures of the Python binding are its inputs.
   fixtures that the Python binding uses, on truncated and altered copies of them,
   and on files that say that they hold far more than they do. It also covers who
   owns a file and its pictures.
+- `tests/jpx_write.mjs` compares written JPX files with those of the native facade,
+  writes again what is read of one, and covers codestreams in pieces and groups,
+  animation, every refusal of this package and who owns the contents.
 - `tests/encode.mjs` compares encoded bytes, refusals and requirements with the
   native facade's, on the binding's own cases and on more regions of interest. It
   also covers the forms of images and options, and sizes beyond 32 bits.
