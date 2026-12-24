@@ -1,7 +1,9 @@
 # emuella-jpip
 
-This dependency-free Rust package implements a selected stateless HTTP JPP
-profile. It builds with `std` or `no_std` plus `alloc`; it contains no HTTP
+This dependency-free Rust package implements the protocol of JPIP (ISO/IEC
+15444-9) for targets with one codestream: requests and response headers,
+sessions and channels, cache models, and the messages of JPP- and JPT-streams.
+It builds with `std` or `no_std` plus `alloc`; it contains no HTTP
 client/server, operating-system calls, codec dependency, image renderer or
 whole-codestream buffer. Applications own HTTP transport and immutable target
 resolution. Codec adapters own window selection, dependency planning and bin
@@ -9,6 +11,14 @@ assembly from positioned source ranges.
 
 The implementation is a protocol/cache foundation. Package tests do not claim a
 composed viewer, general JPIP conformance or external-server interoperability.
+
+[`docs/jpip.md`](../../docs/jpip.md) describes the package: the request fields
+that it uses, ignores and refuses, its types, the limits, and the readings
+chosen. Its types are `Query`, `Reply`, `Window`, `Sessions`, `ServerModel`,
+`Responder`, `Decoder::for_stream` and `Cache::for_stream`.
+
+The rest of this file describes an older and narrower interface for stateless
+JPP requests, `Request`, `ResponseFields` and `deliver`, which behaves as before.
 
 ## Selected profile
 
@@ -121,7 +131,9 @@ cargo clippy -p emuella-jpip --all-targets -- -D warnings
 cargo check -p emuella-jpip --no-default-features --target wasm32-unknown-unknown
 ```
 
-The authored tests exercise every fragmentation size across integer boundaries,
+[`docs/jpip.md`](../../docs/jpip.md#checks) lists what the tests of the wider
+interface check. Those of the older one exercise every fragmentation size across
+integer boundaries,
 independent small wire layouts, inherited and skipped classes, extended fields,
 EOR bodies, truncation at every byte, invalid/overflowing headers, body limits,
 sparse/final holes, agreeing/conflicting duplicates, empty mandatory bins,
