@@ -55,7 +55,11 @@ sanitised build --lib "$@"
 sanitised test --lib "$@"
 sanitised run --example generate-native-fixture "$@" -- "$output"
 fixture="$output/rgb-mct-256x192.j2k"
-unset ASAN_OPTIONS
+# The consumers ask for storage that no allocator has, which the sanitisers stop
+# at unless they are told to refuse it.
+ASAN_OPTIONS=allocator_may_return_null=1
+TSAN_OPTIONS=allocator_may_return_null=1
+export TSAN_OPTIONS
 library="$CARGO_TARGET_DIR/$host/release/libemuella_j2k_capi.a"
 for language in c cc; do
   case "$language" in
