@@ -99,8 +99,8 @@ fn measure(
     })
 }
 
-/// Measure every case, print it, and return the fewest bytes to spare.
-/// Measure one in `parts` of the images, from number `part` on.
+/// Measure one in `parts` of the cases, from number `part` on, print each, and
+/// return the fewest bytes to spare.
 fn run(part: usize, parts: usize) -> Result<u64, J2kError> {
     let every = Style::BYPASS
         .with(Style::RESET_CONTEXTS)
