@@ -75,6 +75,10 @@ comparisons of numpy arrays are skipped, with a printed notice, when the
 interpreter lacks numpy. See the
 [Python binding](python-binding.md#tests) for the test design.
 
+It runs `sh scripts/check-wasm.sh` as well, which builds the
+[WebAssembly package](wasm.md#tests) and compares it with the native facade in
+Node.
+
 ## Nextest configurations and reports
 
 Ordinary Rust tests use `cargo-nextest` 0.9.146 or later, with 0.9.146 pinned in

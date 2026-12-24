@@ -75,6 +75,9 @@ Python 3.11 or later, Git, the pinned Rust toolchain, `cargo-deny` and
 `cargo-nextest` 0.9.146 or later must be available. Use the
 [pre-built Nextest release](https://nexte.st/docs/installation/pre-built-binaries/);
 hosted CI pins 0.9.146 with checksum verification and no source-build fallback.
+The [WebAssembly package](docs/wasm.md) also needs Node 22 or later, the
+toolchain's `wasm32-unknown-unknown` target and the `wasm-bindgen` command of
+the exact version in `Cargo.lock`; hosted CI installs that in the same way.
 By default, the wrapper allocates a disposable child in the system
 temporary directory. To choose an existing parent outside the checkout:
 

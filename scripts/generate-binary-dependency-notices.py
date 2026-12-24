@@ -27,6 +27,10 @@ TARGETS = {
         "emuella-j2k-python",
         ROOT / "crates/emuella-j2k-python",
     ),
+    "wasm": (
+        "emuella-j2k-wasm",
+        ROOT / "crates/emuella-j2k-wasm",
+    ),
     "cli": (
         "emuella-j2k-cli",
         ROOT / "crates/emuella-j2k-cli",

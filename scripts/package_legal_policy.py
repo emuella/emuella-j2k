@@ -149,6 +149,27 @@ PACKAGE_POLICY: Mapping[str, PackageLegalPolicy] = {
     "emuella-j2k-tier1": apache_only_policy(),
     "emuella-j2k-transform": apache_only_policy(),
     "emuella-j2k-icc": apache_only_policy(),
+    "emuella-j2k-wasm": PackageLegalPolicy(
+        license_expression=COMBINED,
+        legal_file_sha256={
+            "LICENSE-APACHE-2.0": APACHE_2_0_SHA256,
+            "LICENSE-OPENJPH-BSD-2-CLAUSE": "cf85d9844ce5b731dc74042dd26339c2a910e1c4063c059059eb2cac0620b08d",
+            "NOTICE": "51bfe1e677e0f42dcf49941c6d9e1b0987361653ff56eb0235847949eecb84fc",
+            "THIRD_PARTY.md": "8d1b2fd4023cb1a587e26a033eeee8db48062d25d7c1ce5379bdf91137276fe8",
+        },
+        openjph=OpenJphRequirements(
+            licence_file="LICENSE-OPENJPH-BSD-2-CLAUSE",
+            required_upstream_paths=HT_UPSTREAM_PATHS,
+            required_holders=EXTENDED_OPENJPH_HOLDERS,
+        ),
+        removed_openjph=RemovedOpenJphHistory(
+            upstream_sha256={
+                "src/core/codestream/ojph_codestream_gen.cpp": (
+                    "7a0a33d9cc5f9d52404ba4be3104c1c6a4b28d9f7e267e889d58450ba40afeb9"
+                ),
+            },
+        ),
+    ),
     "emuella-jpip": apache_only_policy(),
 }
 
