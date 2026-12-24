@@ -16,6 +16,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::fmt;
 use core::mem::size_of;
 
@@ -30,6 +31,7 @@ pub mod general_part1_fixture;
 mod general_source;
 #[doc(hidden)]
 pub mod geometry;
+mod header_overrides;
 mod ht_high_component;
 #[cfg(feature = "std")]
 #[doc(hidden)]
@@ -107,6 +109,7 @@ pub use packet_index::{
 pub mod source;
 
 use geometry::{ReferenceGridRect, TileReferenceRect};
+use header_overrides::{ComponentOverrides, InheritedComponents, Served};
 use part2::block_coder::{self, BypassStarts, PART1_BYPASS_BITPLANE};
 use part2::decomposition::{self, Decomposition, Decompositions, Path, TileDecompositions};
 use part2::kernel::{self, Kernels};
@@ -439,10 +442,29 @@ impl Codestream {
     /// use this boundary so classification, planning, and reconstruction
     /// cannot accidentally mix raw COD defaults with resolved COC fields.
     pub fn uniform_effective_coding_style(&self) -> Option<CodingStyleMarker> {
-        let first = self.effective_coding_style(0)?;
-        (1..self.siz.component_count())
-            .all(|component_index| self.effective_coding_style(component_index) == Some(first))
-            .then_some(first)
+        if self.component_coding_styles.is_empty() {
+            return self.effective_coding_style(0);
+        }
+        let styles = self.effective_coding_styles()?;
+        let first = *styles.first()?;
+        styles.iter().all(|style| *style == first).then_some(first)
+    }
+
+    /// Return the effective main-header coding style of every component, or
+    /// `None` when one has none.
+    ///
+    /// Each is that of [`Self::effective_coding_style`]. The overrides are
+    /// read once, and not once for each component.
+    pub fn effective_coding_styles(&self) -> Option<Vec<CodingStyleMarker>> {
+        let count = usize::from(self.siz.component_count());
+        let mut styles = alloc::vec![self.coding_style; count];
+        // From the last to the first, so that the first for a component stands.
+        for component in self.component_coding_styles.iter().rev() {
+            if let Some(style) = styles.get_mut(usize::from(component.component_index)) {
+                *style = Some(component.coding_style);
+            }
+        }
+        styles.into_iter().collect()
     }
 }
 
@@ -657,18 +679,18 @@ struct EffectiveHeaderState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MainHeaderState {
     cod: CodingStyleMarker,
-    coc: Vec<ComponentCodingStyleMarker>,
+    coc: ComponentOverrides<ComponentCodingStyleMarker>,
     qcd: QuantizationDeclaration,
-    qcc: Vec<ComponentQuantizationDeclaration>,
+    qcc: ComponentOverrides<ComponentQuantizationDeclaration>,
     poc: Option<ProgressionChangeSegment>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct TileHeaderState {
     cod: Option<CodingStyleMarker>,
-    coc: Vec<ComponentCodingStyleMarker>,
+    coc: ComponentOverrides<ComponentCodingStyleMarker>,
     qcd: Option<QuantizationDeclaration>,
-    qcc: Vec<ComponentQuantizationDeclaration>,
+    qcc: ComponentOverrides<ComponentQuantizationDeclaration>,
     poc: Vec<ProgressionChangeSegment>,
 }
 
@@ -2443,7 +2465,7 @@ fn scan_part1_source_headers_with_limits(
             // The level counts of these styles are those of their structures, and
             // their transforms those that their kernels stand for.
             coding_style = Some(header_state.main.cod);
-            header_state.main.coc.clone()
+            header_state.main.coc.to_vec()
         } else {
             parse_main_component_coding_styles(
                 &marker_bytes,
@@ -15296,10 +15318,10 @@ fn validate_part1_p0_13_high_component_progression_profile(
     })?;
     if codestream.component_coding_styles.len() != 1
         || codestream.component_coding_styles[0].component_index != 2
-        || (0..codestream.siz.component_count()).any(|component_index| {
-            codestream
-                .effective_coding_style(component_index)
-                .is_none_or(|style| !p0_13_effective_style_matches(style, component_index))
+        || !codestream.effective_coding_styles().is_some_and(|styles| {
+            (0..).zip(styles).all(|(component_index, style)| {
+                p0_13_effective_style_matches(style, component_index)
+            })
         })
     {
         return Err(unsupported(
@@ -15309,17 +15331,12 @@ fn validate_part1_p0_13_high_component_progression_profile(
             "the qualified Profile-0 P0.13 path requires only the exact component-two COC override",
         ));
     }
-    for component_index in 0..codestream.siz.component_count() {
-        let component = codestream
-            .siz
-            .components
-            .get(usize::from(component_index))
-            .ok_or(CodestreamError::SizeOverflow)?;
+    let component_styles = codestream
+        .effective_coding_styles()
+        .ok_or(CodestreamError::SizeOverflow)?;
+    for (component, style) in codestream.siz.components.iter().zip(&component_styles) {
         let component_tile = component_tile_rect(codestream, tiles[0], component)?;
-        let style = codestream
-            .effective_coding_style(component_index)
-            .ok_or(CodestreamError::SizeOverflow)?;
-        if !coding_style_has_single_precinct(style, component_tile.width, component_tile.height) {
+        if !coding_style_has_single_precinct(*style, component_tile.width, component_tile.height) {
             return Err(unsupported(
                 None,
                 Some(Marker::Cod),
@@ -15329,13 +15346,6 @@ fn validate_part1_p0_13_high_component_progression_profile(
         }
     }
 
-    let component_styles = (0..codestream.siz.component_count())
-        .map(|component_index| {
-            codestream
-                .effective_coding_style(component_index)
-                .ok_or(CodestreamError::SizeOverflow)
-        })
-        .collect::<Result<Vec<_>>>()?;
     let subband_counts = alloc::vec![4_usize; component_styles.len()];
     let quantization = parse_component_quantization_for_styles(
         input,
@@ -18293,19 +18303,13 @@ fn packet_component_styles(
         let uniform = uniform_effective_coding_style(codestream)?;
         return Ok(alloc::vec![uniform; component_count]);
     }
-    (0..codestream.siz.component_count())
-        .map(|component_index| {
-            codestream
-                .effective_coding_style(component_index)
-                .ok_or_else(|| {
-                    invalid(
-                        None,
-                        Some(Marker::Cod),
-                        "packet parsing requires an effective coding style for every component",
-                    )
-                })
-        })
-        .collect()
+    codestream.effective_coding_styles().ok_or_else(|| {
+        invalid(
+            None,
+            Some(Marker::Cod),
+            "packet parsing requires an effective coding style for every component",
+        )
+    })
 }
 
 fn ht_native_components_single_precinct_grid(
@@ -26683,7 +26687,14 @@ fn parse_component_quantization_for_styles_with_markers(
             Ok(quantization)
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut overridden = alloc::vec![false; component_count];
+    let mut selected = alloc::vec![selected_components.is_none(); component_count];
+    for component_index in selected_components.unwrap_or_default() {
+        if let Some(selected) = selected.get_mut(usize::from(*component_index)) {
+            *selected = true;
+        }
+    }
+    // The offset of each component's QCC.
+    let mut overridden = alloc::vec![None; component_count];
 
     for qcc in main_markers.qcc.iter().copied() {
         let segment = checked_slice(input, qcc.data_offset, qcc.data_len)?;
@@ -26706,7 +26717,7 @@ fn parse_component_quantization_for_styles_with_markers(
                 "QCC component index exceeds the SIZ component count",
             ));
         }
-        if overridden[component_index] {
+        if overridden[component_index].is_some() {
             return Err(invalid(
                 Some(qcc.offset),
                 Some(Marker::Qcc),
@@ -26721,11 +26732,9 @@ fn parse_component_quantization_for_styles_with_markers(
             coding_style.entropy_coder,
             Marker::Qcc,
             qcc.offset,
-            selected_components.is_none_or(|selected| {
-                selected.contains(&u16::try_from(component_index).unwrap_or(u16::MAX))
-            }),
+            selected[component_index],
         )?;
-        overridden[component_index] = true;
+        overridden[component_index] = Some(qcc.offset);
     }
 
     if let Some(selected_components) = selected_components {
@@ -26737,24 +26746,8 @@ fn parse_component_quantization_for_styles_with_markers(
             let coding_style = component_styles
                 .get(component_index)
                 .ok_or(CodestreamError::SizeOverflow)?;
-            let (marker, marker_offset) = main_markers
-                .qcc
-                .iter()
-                .find(|marker| {
-                    checked_slice(input, marker.data_offset, marker.data_len)
-                        .ok()
-                        .and_then(|data| {
-                            if component_index_bytes == 1 {
-                                data.first().copied().map(usize::from)
-                            } else {
-                                read_u16(data, 0).ok().map(usize::from)
-                            }
-                        })
-                        == Some(component_index)
-                })
-                .map_or((Marker::Qcd, qcd.offset), |marker| {
-                    (Marker::Qcc, marker.offset)
-                });
+            let (marker, marker_offset) = overridden[component_index]
+                .map_or((Marker::Qcd, qcd.offset), |offset| (Marker::Qcc, offset));
             validate_quantization_transform_compatibility(
                 quantization.style,
                 coding_style.transform,
@@ -33471,22 +33464,19 @@ fn parse_main_component_coding_styles(
             "COC component overrides require the main-header COD default",
         )
     })?;
-    let mut styles = Vec::with_capacity(coc_markers.len());
+    let mut styles = ComponentOverrides::default();
     for marker in coc_markers {
         let segment = checked_slice(input, marker.data_offset, marker.data_len)?;
         let parsed = parse_coc(segment, marker.offset, siz, default)?;
-        if styles.iter().any(|style: &ComponentCodingStyleMarker| {
-            style.component_index == parsed.component_index
-        }) {
+        if !styles.insert(parsed) {
             return Err(invalid(
                 Some(marker.offset),
                 Some(Marker::Coc),
                 "main header repeats a COC override for one component",
             ));
         }
-        styles.push(parsed);
     }
-    Ok(styles)
+    Ok(styles.into_segments())
 }
 
 fn parse_coc(
@@ -33651,15 +33641,13 @@ fn parse_coc(
 impl MainHeaderState {
     fn coding_style(&self, component_index: u16) -> CodingStyleMarker {
         self.coc
-            .iter()
-            .find(|style| style.component_index == component_index)
+            .get(component_index)
             .map_or(self.cod, |style| style.coding_style)
     }
 
     fn quantization(&self, component_index: u16) -> &QuantizationDeclaration {
         self.qcc
-            .iter()
-            .find(|quantization| quantization.component_index == component_index)
+            .get(component_index)
             .map_or(&self.qcd, |quantization| &quantization.declaration)
     }
 }
@@ -33688,8 +33676,7 @@ impl EffectiveHeaderState {
             return self.main.coding_style(component_index);
         };
         tile.coc
-            .iter()
-            .find(|style| style.component_index == component_index)
+            .get(component_index)
             .map(|style| style.coding_style)
             .or(tile.cod)
             .unwrap_or_else(|| self.main.coding_style(component_index))
@@ -33700,8 +33687,7 @@ impl EffectiveHeaderState {
             return self.main.quantization(component_index);
         };
         tile.qcc
-            .iter()
-            .find(|quantization| quantization.component_index == component_index)
+            .get(component_index)
             .map(|quantization| &quantization.declaration)
             .or(tile.qcd.as_ref())
             .unwrap_or_else(|| self.main.quantization(component_index))
@@ -33951,18 +33937,17 @@ fn parse_component_quantization_declarations(
     subbands_of_component: impl Fn(u16) -> Result<usize>,
     declared: DeclaredSubbands,
     scope: &'static str,
-) -> Result<Vec<ComponentQuantizationDeclaration>> {
-    let mut seen = alloc::vec![false; usize::from(siz.component_count())];
-    let mut declarations = Vec::with_capacity(markers.len());
+) -> Result<ComponentOverrides<ComponentQuantizationDeclaration>> {
+    let mut declarations = ComponentOverrides::default();
     for segment in markers {
         let data = checked_slice(input, segment.data_offset, segment.data_len)?;
         let (component_index, selector_len) =
             component_selector(data, segment.offset, Marker::Qcc, siz)?;
-        if core::mem::replace(&mut seen[usize::from(component_index)], true) {
+        if declarations.overrides(component_index) {
             return Err(invalid(Some(segment.offset), Some(Marker::Qcc), scope));
         }
         let style = style_for_component(component_index);
-        declarations.push(ComponentQuantizationDeclaration {
+        declarations.insert(ComponentQuantizationDeclaration {
             component_index,
             declaration: parse_quantization_declaration(
                 input,
@@ -34025,8 +34010,7 @@ fn resolve_effective_header_state(
         (DeclaredSubbands::Part1, DeclaredSubbands::Part1)
     };
 
-    let mut seen_coc = alloc::vec![false; usize::from(siz.component_count())];
-    let mut main_coc = Vec::new();
+    let mut main_coc = ComponentOverrides::default();
     for segment in main_markers
         .iter()
         .filter(|segment| segment.marker == Marker::Coc)
@@ -34044,23 +34028,26 @@ fn resolve_effective_header_state(
         if let Some(kernels) = &kernels {
             kernels.apply_main(Some(parsed.component_index), &mut parsed.coding_style);
         }
-        if core::mem::replace(&mut seen_coc[usize::from(parsed.component_index)], true) {
+        if !main_coc.insert(parsed) {
             return Err(invalid(
                 Some(segment.offset),
                 Some(Marker::Coc),
                 "main header repeats a COC override for one component",
             ));
         }
-        main_coc.push(parsed);
     }
     let main_style = |component_index| {
         main_coc
-            .iter()
-            .find(|style| style.component_index == component_index)
+            .get(component_index)
             .map_or(main_cod, |style| style.coding_style)
     };
-    let main_subbands =
-        |component_index| counter.subbands(None, component_index, main_style(component_index));
+    // Every component's is found once, with its QCC or for the QCD.
+    let main_counts = alloc::vec![Cell::new(0); usize::from(siz.component_count())];
+    let main_subbands = |component_index: u16| {
+        let count = counter.subbands(None, component_index, main_style(component_index))?;
+        main_counts[usize::from(component_index)].set(count);
+        Ok(count)
+    };
     let main_qcc_markers = main_markers
         .iter()
         .filter(|segment| segment.marker == Marker::Qcc)
@@ -34082,11 +34069,7 @@ fn resolve_effective_header_state(
     )?
     .ok_or(CodestreamError::SizeOverflow)?;
     let main_qcd_expected = (0..siz.component_count())
-        .filter(|component_index| {
-            !main_qcc
-                .iter()
-                .any(|qcc| qcc.component_index == *component_index)
-        })
+        .filter(|component_index| !main_qcc.overrides(*component_index))
         .map(main_subbands)
         .collect::<Result<Vec<_>>>()?
         .into_iter()
@@ -34117,6 +34100,8 @@ fn resolve_effective_header_state(
         qcc: main_qcc,
         poc: main_poc,
     };
+    let main_counts = main_counts.into_iter().map(Cell::into_inner).collect();
+    let inherited = InheritedComponents::new(&main, &counter, main_counts);
 
     let mut state = EffectiveHeaderState {
         decompositions: None,
@@ -34127,6 +34112,7 @@ fn resolve_effective_header_state(
         tiles: BTreeMap::new(),
         tile_parts: Vec::new(),
     };
+    let mut begun = BTreeSet::new();
     let mut marker_index = first_sot_index;
     while marker_index < markers.len() {
         if markers[marker_index].marker != Marker::Sot {
@@ -34159,6 +34145,13 @@ fn resolve_effective_header_state(
             ));
         }
 
+        if tile_part.tile_part_index == 0 && !begun.insert(tile_part.tile_index) {
+            return Err(invalid(
+                Some(sot_segment.offset),
+                Some(Marker::Sot),
+                "SOT tile parts require dense TPsot values per tile",
+            ));
+        }
         let tile_state = state.tiles.entry(tile_part.tile_index).or_default();
         if tile_part.tile_part_index == 0 {
             // Give a style the transform of the tile's kernel for it, which
@@ -34196,7 +34189,6 @@ fn resolve_effective_header_state(
             if let Some(cod) = &mut tile_state.cod {
                 *cod = coc_default;
             }
-            let mut seen = alloc::vec![false; usize::from(siz.component_count())];
             for segment in header_markers
                 .iter()
                 .filter(|segment| segment.marker == Marker::Coc)
@@ -34213,20 +34205,18 @@ fn resolve_effective_header_state(
                 )?;
                 parsed.coding_style =
                     with_kernel(Some(parsed.component_index), parsed.coding_style)?;
-                if core::mem::replace(&mut seen[usize::from(parsed.component_index)], true) {
+                if !tile_state.coc.insert(parsed) {
                     return Err(invalid(
                         Some(segment.offset),
                         Some(Marker::Coc),
                         "tile part zero repeats a COC override for one component",
                     ));
                 }
-                tile_state.coc.push(parsed);
             }
             let effective_style = |component_index| {
                 let style = tile_state
                     .coc
-                    .iter()
-                    .find(|style| style.component_index == component_index)
+                    .get(component_index)
                     .map(|style| style.coding_style)
                     .or(tile_state.cod)
                     .unwrap_or_else(|| state.main.coding_style(component_index));
@@ -34259,17 +34249,13 @@ fn resolve_effective_header_state(
                 "tile part zero contains more than one QCD marker",
             )?;
             if let Some(segment) = tile_qcd_segment {
-                let expected_subbands = (0..siz.component_count())
-                    .filter(|component_index| {
-                        !tile_state
-                            .qcc
-                            .iter()
-                            .any(|qcc| qcc.component_index == *component_index)
-                    })
-                    .map(effective_subbands)
-                    .collect::<Result<Vec<_>>>()?
-                    .into_iter()
-                    .max()
+                let expected_subbands = inherited
+                    .most_subbands_without_qcc(
+                        tile_part.tile_index,
+                        tile_state,
+                        &counter,
+                        effective_subbands,
+                    )?
                     .map_or_else(
                         || counter.default_subbands(Some(tile_part.tile_index), coc_default),
                         Ok,
@@ -34317,35 +34303,14 @@ fn resolve_effective_header_state(
         };
     }
 
-    // The most sub-bands of a tile-component that uses each main-header
-    // declaration with steps for one, by the offset of its marker segment.
-    let mut served = BTreeMap::new();
+    let mut served = Served::default();
     for tile_part in &state.tile_parts {
-        if tile_part.tile_part_index != 0 {
-            continue;
-        }
-        for component_index in 0..siz.component_count() {
-            let mut style = state.coding_style(tile_part.tile_index, component_index);
-            let structure = counter.structure(Some(tile_part.tile_index), Some(component_index));
-            counter.apply(structure, &mut style)?;
-            let expected = counter.subbands(Some(tile_part.tile_index), component_index, style)?;
-            let quantization = state.quantization(tile_part.tile_index, component_index);
-            let derived = structure.is_some()
-                && quantization.quantization.style == transform::QuantizationStyle::ScalarDerived;
-            if !derived && quantization.quantization.steps.len() < expected {
-                return Err(invalid(
-                    Some(quantization.marker_offset),
-                    Some(quantization.marker),
-                    "effective quantization declaration does not provide every tile-component subband",
-                ));
-            }
-            if quantization.serves_tiles {
-                let most = served.entry(quantization.marker_offset).or_insert(0);
-                *most = expected.max(*most);
-            }
+        if tile_part.tile_part_index == 0 {
+            inherited.check_tile(&state, &counter, tile_part.tile_index, &mut served)?;
         }
     }
     let main = &state.main;
+    let served = served.finish(main, &inherited);
     let declarations = main.qcc.iter().map(|qcc| &qcc.declaration);
     for quantization in declarations.chain([&main.qcd]) {
         let steps = quantization.quantization.steps.len();
@@ -35537,14 +35502,14 @@ fn validate_part15_capability_constraints(
     }
 
     validate_part15_coding_style(header_state.main.cod, Marker::Cod, part15)?;
-    for style in &header_state.main.coc {
+    for style in header_state.main.coc.iter() {
         validate_part15_coding_style(style.coding_style, Marker::Coc, part15)?;
     }
     for tile in header_state.tiles.values() {
         if let Some(style) = tile.cod {
             validate_part15_coding_style(style, Marker::Cod, part15)?;
         }
-        for style in &tile.coc {
+        for style in tile.coc.iter() {
             validate_part15_coding_style(style.coding_style, Marker::Coc, part15)?;
         }
     }
