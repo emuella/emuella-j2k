@@ -361,7 +361,9 @@ the bytes of each codestream. These are checked too:
   that there is a signature, then has its final length, and the boxes beside the
   signature are where they will be without the added one. The codestreams are not:
   in that first file they come later by the length of the added box, so allow for
-  it in a range that covers one. No digest is computed or compared, here or in
+  it in a range that covers one. A codestream in pieces has a `ftbl` box, which
+  comes later as well, and the offsets that it states are those of the pieces in
+  each file, so compute a digest that covers one from the finished file. No digest is computed or compared, here or in
   reading.
 
 An error names the field of `JpxContents`, or the rule. `cref` and `dtbl` boxes
@@ -654,7 +656,13 @@ composition with two extensions and metadata in every place, codestreams in piec
 and in nested groups, and the baseline. Each file is then read, and some are
 rendered and composed. Those in `tests/refusals.rs` make one change at a time to
 a description that is written, and check that the rule it breaks is the one that
-is named. They cut a codestream at every byte and change each of its bits.
+is named. They cut a codestream at every byte and change each of its bits. Those in
+`tests/part_2.rs` write codestreams with component stages, and compare each layer
+that is read back with the samples that were encoded.
+
+The C and Python adapters write by the same function. Their tests describe files
+that the facade wrote, by hand and from what reading them gives, and require the
+same bytes, and the same refusals of descriptions that are changed.
 
 Two fuzz targets are in the codestream fuzz workspace:
 

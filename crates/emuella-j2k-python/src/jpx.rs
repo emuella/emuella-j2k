@@ -1,11 +1,12 @@
 //! JPX files for Python: what they have, their codestreams, their layers and
-//! the pictures that the layers make.
+//! the pictures that the layers make, and writing them.
 //!
 //! The facade's description borrows the bytes of the file, which a Python
 //! object cannot do. The objects here share a copy of the bytes, and read the
 //! boxes again for each request, within the same limits.
 
 mod describe;
+mod write;
 
 use std::ffi::CString;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,6 +34,8 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<JpxFile>()?;
     module.add_class::<JpxFrames>()?;
     module.add_class::<JpxFrame>()?;
+    module.add_class::<write::JpxContents>()?;
+    module.add_function(wrap_pyfunction!(write::write_jpx, module)?)?;
     module.add(
         "JpxDepartureWarning",
         module.py().get_type::<JpxDepartureWarning>(),

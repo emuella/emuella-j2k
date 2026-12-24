@@ -14,7 +14,7 @@ import uuid
 
 import emuella_j2k
 
-ID = uuid.UUID("f81d4fae-7dec-11d0-a765-00a0c91e6bf6")
+ID = uuid.UUID(bytes=b"project-metadata")
 METADATA = [
     ("xml", b"<title>An example</title>"),
     ("uuid", ID.bytes, b"\x00\x01\xff"),

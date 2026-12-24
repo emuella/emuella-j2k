@@ -9,6 +9,7 @@ use crate::part2_decode_tests as part2;
 use JpxMetadataPlace as Place;
 use alloc::vec;
 
+mod part_2;
 mod refusals;
 
 fn long(fields: &[u32]) -> Vec<u8> {
@@ -138,40 +139,33 @@ fn a_codestream_alone_has_the_least_that_a_file_can() {
     }
 }
 
-/// One layer of two codestreams, with every box that describes a codestream or
-/// a layer (M.11.5 to M.11.7, pages 187 to 207).
+/// One layer of two codestreams of unlike size, the second of which has a
+/// palette for two of the colours and the opacity (M.11.5 to M.11.7, pages 187
+/// to 207).
 #[test]
-fn a_layer_has_every_box_that_describes_it() {
+fn a_layer_of_two_codestreams_is_described() {
+    let red = Stream::new((4, 4), &[plane(4, &[9; 16])]);
     let indexes = grey((2, 2), &[0, 1, 1, 0]);
-    let mask = Stream::new((4, 4), &[plane(4, &[9; 16])]);
     let formats_of_palette = vec![
         JpxSampleFormat::new(8, false),
         JpxSampleFormat::new(12, true),
         JpxSampleFormat::new(8, false),
     ];
-    let mut contents = JpxContents::new(vec![source(&indexes), source(&mask)], color(16));
+    let mut contents = JpxContents::new(vec![source(&red), source(&indexes)], color(16));
     contents.codestream_headers = vec![JpxCodestreamHeader::default(); 2];
-    contents.codestream_headers[0].palette = Some(JpxPalette::new(
+    contents.codestream_headers[1].palette = Some(JpxPalette::new(
         2,
         formats_of_palette,
         &[1, 0x0f, 0xfe, 3, 4, 0, 5, 6][..],
     ));
-    contents.codestream_headers[0].component_mapping = Some(
-        (0..3)
+    contents.codestream_headers[1].component_mapping = Some(
+        [1, 2, 0]
             .map(|column| JpxChannelSource::Palette {
                 component: 0,
                 column,
             })
-            .collect(),
+            .to_vec(),
     );
-    let grid = |vertical| container::GridResolution {
-        vertical_numerator: vertical,
-        vertical_denominator: 1,
-        horizontal_numerator: 30,
-        horizontal_denominator: 1,
-        vertical_exponent: 0,
-        horizontal_exponent: 1,
-    };
     let profile = part2::icc_profile();
     let mut layer = JpxLayerHeader::default();
     layer.color_specifications = Some(vec![
@@ -183,14 +177,10 @@ fn a_layer_has_every_box_that_describes_it() {
     layer.registration = Some(JpxRegistration::new(
         (2, 2),
         vec![
-            JpxRegisteredCodestream::new(0, (2, 2), (0, 0)),
-            JpxRegisteredCodestream::new(1, (1, 1), (0, 1)),
+            JpxRegisteredCodestream::new(0, (1, 1), (0, 1)),
+            JpxRegisteredCodestream::new(1, (2, 2), (0, 0)),
         ],
     ));
-    layer.resolution = Some(container::ResolutionBox {
-        capture: Some(grid(300)),
-        default_display: Some(grid(301)),
-    });
     layer.pixel_formats = Some(vec![
         JpxPixelFormat::new(0, JpxChannelFormat::Integer),
         JpxPixelFormat::new(1, JpxChannelFormat::FixedPoint { fraction_bits: 11 }),
@@ -200,48 +190,44 @@ fn a_layer_has_every_box_that_describes_it() {
     contents.layer_headers = vec![layer];
     contents.metadata = vec![
         metadata(Place::CodestreamHeader(0), b"roid", &REGION),
-        label(Place::CodestreamHeader(0), "indexes"),
+        label(Place::CodestreamHeader(0), "red"),
         metadata(Place::LayerHeader(0), b"xml ", b"<a/>"),
-        label(Place::LayerHeader(0), "colours"),
     ];
 
-    // Each of the features 5, 9, 21, 32, 34, 44, 61, 62 and 80 is a
-    // subexpression, and the tenth is of the two colourspaces, either of which
+    // Each of the features 5, 9, 21, 32, 34, 44, 61 and 80 is a
+    // subexpression, and the ninth is of the two colourspaces, either of which
     // is enough to display the layer: two bytes a mask. Neither 34, that there
     // is a region of interest, nor 44 or 61 alone is for display.
     let requirements = [
-        &[2, 0xff, 0x80, 0b1111_0001, 0b1100_0000][..],
-        &words(&[9]),
+        &[2, 0xff, 0, 0b1111_0001, 0b1000_0000][..],
+        &words(&[8]),
         &words(&[5, 0x8000, 9, 0x4000, 21, 0x2000, 32, 0x1000, 34, 0x0800]),
-        &words(&[44, 0x0440, 61, 0x0240, 62, 0x0100, 80, 0x0080]),
+        &words(&[44, 0x0480, 61, 0x0280, 80, 0x0100]),
         &words(&[0]),
     ]
     .concat();
-    let mapping = [0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 2];
+    let mapping = [0, 0, 1, 1, 0, 0, 1, 2, 0, 0, 1, 0];
     let palette = [&[0, 2, 3, 7, 0x8b, 7][..], &[1, 0x0f, 0xfe, 3, 4, 0, 5, 6]].concat();
     let specification = |method: &[u8]| boxed(b"colr", method);
-    let resolutions = [
-        boxed(b"resc", &[&words(&[300, 1, 30, 1])[..], &[0, 1]].concat()),
-        boxed(b"resd", &[&words(&[301, 1, 30, 1])[..], &[0, 1]].concat()),
-    ];
     let expected = [
         start(&[], &requirements),
-        boxed(b"jp2h", &[&indexes.image[..], &space(16)].concat()),
+        boxed(b"jp2h", &[&red.image[..], &space(16)].concat()),
+        boxed(
+            b"jpch",
+            &[boxed(b"lbl ", b"red"), boxed(b"roid", &REGION)].concat(),
+        ),
         boxed(
             b"jpch",
             &[
-                boxed(b"lbl ", b"indexes"),
+                indexes.image.clone(),
                 boxed(b"pclr", &palette),
                 boxed(b"cmap", &mapping),
-                boxed(b"roid", &REGION),
             ]
             .concat(),
         ),
-        boxed(b"jpch", &mask.image),
         boxed(
             b"jplh",
             &[
-                boxed(b"lbl ", b"colours"),
                 boxed(
                     b"cgrp",
                     &[
@@ -251,15 +237,14 @@ fn a_layer_has_every_box_that_describes_it() {
                     .concat(),
                 ),
                 boxed(b"opct", &[0]),
-                registration((2, 2), &[(0, [2, 2, 0, 0]), (1, [1, 1, 0, 1])]),
-                boxed(b"res ", &resolutions.concat()),
+                registration((2, 2), &[(0, [1, 1, 0, 1]), (1, [2, 2, 0, 0])]),
                 formats(&[[0, 0], [1, 0x300b], [2, 0], [3, 0]]),
                 boxed(b"xml ", b"<a/>"),
             ]
             .concat(),
         ),
+        boxed(b"jp2c", &red.bytes),
         boxed(b"jp2c", &indexes.bytes),
-        boxed(b"jp2c", &mask.bytes),
     ];
     let file = writes(&contents, &expected);
     assert_eq!(read(&file).layer_headers, contents.layer_headers);
@@ -320,7 +305,7 @@ fn a_colour_is_of_any_method() {
     // Lab with its parameters is feature 57, and one of it and 44 is enough.
     // Every reader of JP2 files reads a restricted profile, and then neither is
     // needed.
-    let parameters = long(&[100, 0, 255, 128, 255, 96, 0x4435_3000]);
+    let parameters = long(&[100, 5, 190, 120, 210, 90, 0x0044_3530]);
     let lab = JpxColorMethod::Enumerated {
         space: 14,
         parameters: parameters.clone().into(),
@@ -365,7 +350,8 @@ fn a_colour_is_of_any_method() {
 }
 
 /// Channels that are defined, and values outside of the picture that a chroma
-/// key has (M.11.7.5 and M.11.7.6, pages 202 to 204).
+/// key has (M.11.7.5 and M.11.7.6, pages 202 to 204), with samples that are not
+/// square.
 #[test]
 fn channels_have_their_meaning_and_a_colour_can_be_transparent() {
     let stream = Stream::new((2, 1), &[plane(8, &[30, 40]), signed(12, &[-1, 7])]);
@@ -397,15 +383,40 @@ fn channels_have_their_meaning_and_a_colour_can_be_transparent() {
         channels: 3,
         values: vec![1, 0, 2, 3].into(),
     });
+    // 300 and 301 to 30 times ten: the samples are not square as displayed,
+    // which is feature 62.
+    let grid = |vertical| container::GridResolution {
+        vertical_numerator: vertical,
+        vertical_denominator: 1,
+        horizontal_numerator: 30,
+        horizontal_denominator: 1,
+        vertical_exponent: 0,
+        horizontal_exponent: 1,
+    };
+    layer.resolution = Some(container::ResolutionBox {
+        capture: Some(grid(300)),
+        default_display: Some(grid(301)),
+    });
     contents.layer_headers = vec![layer];
+    let resolutions = [
+        boxed(b"resc", &[&words(&[300, 1, 30, 1])[..], &[0, 1]].concat()),
+        boxed(b"resd", &[&words(&[301, 1, 30, 1])[..], &[0, 1]].concat()),
+    ];
     #[rustfmt::skip]
     let requirements = [
-        1, 0xe0, 0xe0, 0, 3, 0, 5, 0x80, 0, 11, 0x40, 0, 51, 0x20, 0, 0,
+        1, 0xf0, 0xf0, 0, 4, 0, 5, 0x80, 0, 11, 0x40, 0, 51, 0x20, 0, 62, 0x10, 0, 0,
     ];
     let file = [
         start(&[], &requirements),
         boxed(b"jp2h", &[&three.image[..], &space(4)].concat()),
-        boxed(b"jplh", &boxed(b"opct", &[2, 3, 1, 0, 2, 3])),
+        boxed(
+            b"jplh",
+            &[
+                boxed(b"opct", &[2, 3, 1, 0, 2, 3]),
+                boxed(b"res ", &resolutions.concat()),
+            ]
+            .concat(),
+        ),
         boxed(b"jp2c", &three.bytes),
     ];
     writes(&contents, &file);
@@ -486,18 +497,19 @@ fn presented(streams: &[Stream]) -> JpxContents<'_> {
     };
     contents.metadata = vec![
         asoc(Place::File),
+        label(Place::File, "with a group").with_parent(0),
+        JpxMetadataBox::new(Place::File, *b"grp ", JpxMetadata::Group).with_parent(0),
+        metadata(Place::File, b"xml ", b"<b/>").with_parent(2),
+        metadata(Place::File, b"xml ", b"<d/>").with_parent(2),
         numbers(
             Place::File,
             &[
+                JpxEntity::Layer(4),
                 JpxEntity::RenderedResult,
                 JpxEntity::Codestream(6),
-                JpxEntity::Layer(4),
             ],
         )
         .with_parent(0),
-        JpxMetadataBox::new(Place::File, *b"grp ", JpxMetadata::Group).with_parent(0),
-        metadata(Place::File, b"xml ", b"<b/>").with_parent(2),
-        label(Place::File, "in a group").with_parent(2),
         JpxMetadataBox::new(
             Place::File,
             *b"bfil",
@@ -517,8 +529,17 @@ fn presented(streams: &[Stream]) -> JpxContents<'_> {
         label(Place::CodestreamHeader(1), "c1"),
         label(Place::LayerHeader(0), "l0"),
         asoc(extended),
-        numbers(extended, &[JpxEntity::Codestream(3), JpxEntity::Layer(2)]).with_parent(9),
-        label(extended, "again").with_parent(9),
+        numbers(extended, &[JpxEntity::Codestream(3), JpxEntity::Layer(2)]).with_parent(10),
+        JpxMetadataBox::new(
+            extended,
+            *b"uuid",
+            JpxMetadata::Identified {
+                id: [5; 16],
+                data: vec![6].into(),
+            },
+        )
+        .with_parent(10),
+        label(extended, "again").with_parent(10),
         metadata(of_codestream, b"xml ", b"<c/>"),
         label(of_layer, "a thread"),
     ];
@@ -590,7 +611,12 @@ fn layers_are_composed_and_extended_with_metadata_everywhere() {
                 inst(0, 2, &[2, 0, PERSIST | 7, 0]),
                 boxed(
                     b"asoc",
-                    &[numbered(&[0x0100_0003, 0x0200_0002]), label(b"again")].concat(),
+                    &[
+                        numbered(&[0x0100_0003, 0x0200_0002]),
+                        boxed(b"uuid", &[&[5; 16][..], &[6]].concat()),
+                        label(b"again"),
+                    ]
+                    .concat(),
                 ),
             ]
             .concat(),
@@ -608,11 +634,12 @@ fn layers_are_composed_and_extended_with_metadata_everywhere() {
         boxed(
             b"asoc",
             &[
-                numbered(&[0, 0x0100_0006, 0x0200_0004]),
+                label(b"with a group"),
                 boxed(
                     b"grp ",
-                    &[boxed(b"xml ", b"<b/>"), label(b"in a group")].concat(),
+                    &[boxed(b"xml ", b"<b/>"), boxed(b"xml ", b"<d/>")].concat(),
                 ),
+                numbered(&[0x0200_0004, 0, 0x0100_0006]),
             ]
             .concat(),
         ),
