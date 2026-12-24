@@ -2,6 +2,7 @@ mod encode;
 mod general;
 mod metadata;
 mod source;
+mod source_file;
 
 use bytemuck::cast_slice;
 #[cfg(target_endian = "little")]
@@ -507,6 +508,7 @@ fn emuella_j2k(module: &Bound<'_, PyModule>) -> PyResult<()> {
     general::register(module)?;
     metadata::register(module)?;
     source::register(module)?;
+    source_file::register(module)?;
     encode::register(module)?;
     Ok(())
 }

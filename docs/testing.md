@@ -1634,11 +1634,12 @@ damaged multi-tile requests; see
 | R12 | equal | none | none needed |
 | R23 | equal | the Q6 description through `prepare_part1_decode`; the source-backed items describe colour model `Unknown` on exactly the 18 fixtures the test names, where the general path gives `Grayscale` or `RGB` | decision 19 (Q5 and Q6) |
 | C ABI decoder | equal | none; the C ABI publishes no colour model | none needed |
-| R4 | equal on all 384 window and layout cases | its codestream-domain, reduced and irreversible refusals, where the general presentation renders the irreversible image | R4's admission is kept; decision 10 |
+| R4 | equal on all 384 window and layout cases | R4 refused reduced windows and windows of an irreversible file, which are now those of the whole image rendered in the same way; the codestream domain is still refused, since it has no rendered form | decision 10 |
 
-R4 keeps its admission and renders each window from the general Part 1 path
-and the general presentation's sample and hold and sYCC conversion. Its
-windows include every window of two 5 by 3 files, so chroma at every odd and
+Every window is now rendered from the general Part 1 path and the general
+presentation's sample and hold and sYCC conversion, and R4's admission is gone
+([parts of an image](jp2-presentation.md#parts-of-an-image)). The windows
+compared include every window of two 5 by 3 files, so chroma at every odd and
 even window edge is compared.
 
 The realistic-input probe reads the RarePlanes streams and P0.09 from the
