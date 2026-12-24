@@ -100,15 +100,8 @@ fn every_decode_route_refuses_each_extension_by_name() {
         named(refusal(decode_partial_info(&input, &partial)));
         named(refusal(decode_partial_component_info(&input, &partial)));
         named(refusal(decode_partial_into(&input, &mut target, &partial)));
-        // A rendered part of a raw codestream is of Part 1 only.
-        assert!(matches!(
-            decode_rendered_partial(&input, &partial),
-            Err(J2kError::Unsupported { .. })
-        ));
-        assert!(matches!(
-            decode_rendered_partial_info(&input, &partial),
-            Err(J2kError::Unsupported { .. })
-        ));
+        named(refusal(decode_rendered_partial(&input, &partial)));
+        named(refusal(decode_rendered_partial_info(&input, &partial)));
         let source = || SliceSource::new(&input);
         assert_eq!(
             refusal(prepare_part1_decode(&input, &partial).map(drop)),

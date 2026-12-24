@@ -88,9 +88,7 @@ the facade's refusal, if any, and otherwise an `UnsupportedError` with feature
 decoded image.
 
 A raw codestream that uses [extensions of Part 2](part2-signalling.md) decodes as
-it does natively: its components with every option, and the whole image rendered.
-Rendering a `region` of it, or with `reduce`, throws an `UnsupportedError` that
-names the extension.
+it does natively, with every option.
 
 ### Options
 

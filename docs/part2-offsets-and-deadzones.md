@@ -54,7 +54,6 @@ reconstructs.
 | Another Part 2 extension that is [not decoded](part2-signalling.md#not-decoded) | Not implemented; the refusal names the other extension |
 | A CAP marker segment, unless it declares no part but 2 and 15 | The general path admits no other capability declaration |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
-| `decode_rendered_partial` and `decode_rendered_partial_into` | Not implemented for a codestream that needs Part 2; `decode` renders the whole image |
 
 These are invalid input:
 

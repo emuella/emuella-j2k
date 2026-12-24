@@ -129,8 +129,7 @@ picture, and only what it needs is decoded.
 
 A picture with a palette holds numbers of colours rather than colours. At a lower
 resolution, or from fewer layers, those numbers can name colours that have
-nothing to do with the picture, or none, which is refused. A raw codestream that
-needs Part 2 extensions gives a part of its picture only with `--components`. See
+nothing to do with the picture, or none, which is refused. See
 [parts of an image](jp2-presentation.md#parts-of-an-image).
 
 ### Formats

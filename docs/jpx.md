@@ -288,7 +288,7 @@ The features (Table M.14, pages 183 to 185) are found from the contents:
 |---|---|
 | 2 | There is more than one layer |
 | 4, 5 | A codestream is of Profile 1; or of neither Profile 0 nor Profile 1 |
-| 6, 72, 84 | A codestream uses Part 2, other than for a nonlinear point transformation alone; for that alone; with extended block coding, such as another start of the arithmetic coding bypass |
+| 6, 72, 84 | A codestream uses Part 2, other than for a nonlinear point transformation or the lengths of precincts, which a reader can pass over; for those alone; with extended block coding, such as another start of the arithmetic coding bypass |
 | 86 | A codestream has high-throughput code-blocks |
 | 9, 10, 11 | A layer has opacity, premultiplied opacity or a chroma key |
 | 13, 14 | A codestream is in pieces, in order or out of order |

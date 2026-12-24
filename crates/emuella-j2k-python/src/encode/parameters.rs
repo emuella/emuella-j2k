@@ -6,12 +6,35 @@ use emuella_j2k_core::{
     GeneralEncodePacketHeaders, GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeStep,
     GeneralEncodeTileParts, GeneralEncodeVolume, ProgressionOrder,
 };
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyString};
 
 use crate::general::invalid;
+
+/// `value` as a `T`, or a refusal that says what of `parameter` it is.
+pub(crate) fn as_type<'py, T>(parameter: &str, what: &str, value: &Bound<'py, PyAny>) -> PyResult<T>
+where
+    T: for<'a> FromPyObject<'a, 'py>,
+{
+    value.extract::<T>().map_err(|error| {
+        let error: PyErr = error.into();
+        let kind = error.get_type(value.py());
+        // Not of another class, such as one whose number is too large.
+        if !kind.is(value.py().get_type::<PyTypeError>())
+            && !kind.is(value.py().get_type::<PyValueError>())
+        {
+            return error;
+        }
+        let message = format!("`{parameter}`: {what}: {}", error.value(value.py()));
+        PyErr::from_type(kind, message)
+    })
+}
+
+pub(crate) fn refused(parameter: &str, message: &str) -> PyErr {
+    invalid(&format!("invalid parameter `{parameter}`: {message}"))
+}
 
 /// The value that `name` stands for, or a refusal that lists the names.
 pub(crate) fn choice<T: Copy>(parameter: &str, name: &str, choices: &[(&str, T)]) -> PyResult<T> {

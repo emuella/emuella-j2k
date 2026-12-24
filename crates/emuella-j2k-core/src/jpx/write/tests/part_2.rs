@@ -237,3 +237,44 @@ fn a_start_of_the_bypass_is_required_of_a_reader() {
     contents.baseline = true;
     refused(&contents, "as its one extension");
 }
+
+/// The lengths of precincts only help a reader to find them (A.3.14, page 51),
+/// so the baseline admits them (M.9.2.3, page 176): feature 72.
+#[test]
+fn lengths_of_precincts_are_in_the_baseline() {
+    let plane: Vec<u8> = (0..63).collect();
+    let components = [GeneralEncodeComponent::new(8, false, &plane, 9)];
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(0)
+        .with_progression(ProgressionOrder::Rpcl);
+    let plain = encode_general_with(
+        &GeneralEncodeImage::new(SIZE.0, SIZE.1, &components),
+        &options,
+        &GeneralEncodeMarkers::default(),
+        &GeneralEncodeControl::default(),
+    )
+    .unwrap();
+    // One tile-part of one precinct, whose packets are all between SOD and EOC.
+    let after = |marker: [u8; 2]| 2 + plain.windows(2).position(|two| two == marker).unwrap();
+    let (header, data) = (after([0xff, 0x90]) + 10, after([0xff, 0x93]));
+    assert_eq!(data, header + 2);
+    let length = u32::try_from(plain.len() - 2 - data).unwrap();
+    let mut lengths = vec![0xff, 0x95, 0, 10, 0x80, 0, 0, 1];
+    lengths.extend(length.to_be_bytes());
+    let mut codestream = plain;
+    codestream[6..8].copy_from_slice(&[0x80, 0]);
+    let part = header - 6;
+    let size = u32::from_be_bytes(*codestream[part..].first_chunk().unwrap());
+    codestream[part..part + 4].copy_from_slice(&(size + 12).to_be_bytes());
+    codestream.splice(header..header, lengths);
+
+    let mut contents = JpxContents::new(vec![JpxCodestreamSource::new(codestream)], color(17));
+    contents.baseline = true;
+    let file = write_jpx(&contents).unwrap();
+    let read = read(&file);
+    assert!(read.departures().is_empty());
+    let listed = read.requirements.standard.iter().map(|one| one.feature);
+    assert_eq!(listed.collect::<Vec<_>>(), [72]);
+    let layer = decode_jpx_layer(&read, 0, &DecodeOptions::default()).unwrap();
+    assert_eq!(part2::planes(&layer), [&plane[..]]);
+}

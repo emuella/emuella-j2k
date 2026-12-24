@@ -118,11 +118,16 @@ impl Coded {
                 // Those that Rsiz declares, and those that the headers use:
                 // Rsiz has no bit for some, such as a start of the bypass.
                 let mut extensions = part2.declared.iter().chain(&part2.used);
-                // The baseline has a nonlinear transformation (M.9.2.3, page
-                // 176), and nothing else that is told apart here.
-                let baseline = extensions
-                    .clone()
-                    .all(|one| *one == Part2Extension::NonLinearPointTransform);
+                // The baseline has a nonlinear transformation, and what a
+                // reader need not know of to decode (M.9.2.3, page 176), as
+                // the lengths of precincts are (A.3.14, page 51). Nothing
+                // else is told apart here.
+                let baseline = extensions.clone().all(|one| {
+                    matches!(
+                        one,
+                        Part2Extension::NonLinearPointTransform | Part2Extension::PrecinctLengths
+                    )
+                });
                 features.push(if baseline { 72 } else { 6 });
                 if extensions.any(|one| *one == Part2Extension::BlockCoderExtensions) {
                     features.push(84);
