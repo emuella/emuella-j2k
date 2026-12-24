@@ -164,7 +164,7 @@ cost bit-planes.
 | Packet headers | In the bit stream, or all in PPM or all in PPT marker segments |
 | Comments | Any number of 1 to 65531 bytes, binary or ISO/IEC 8859-15, in the main header |
 | Region of interest | Maximum shift, of any samples of any component, in the main header; at most 15 magnitude bit-planes in each sub-band of that component |
-| Extensions of Part 2 | [Point transforms, component stages of arrays, DC offsets, deadzones, trellis coded quantisation, arbitrary decomposition and symmetric kernels](part2-encoding.md) |
+| Extensions of Part 2 | [Point transforms, component stages of arrays, DC offsets, deadzones, trellis coded quantisation, arbitrary decomposition, symmetric kernels and the bypass start](part2-encoding.md) |
 | Layers | 1 to 65535, each by the number of coding passes it holds, by size or by quality, over code-blocks of any kind |
 
 The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
@@ -231,7 +231,7 @@ its own in the packet header (B.10.7.2, page 93):
 | Styles | Segments of a code-block |
 |---|---|
 | Neither bypass nor termination on each pass | One |
-| Bypass | The first ten passes, then by turns a raw significance and refinement pair and a cleanup pass |
+| Bypass | The first ten passes, then by turns a raw significance and refinement pair and a cleanup pass. A [bypass start](part2-encoding.md#bypass-start) of Part 2 shortens the first |
 | Termination on each pass, with or without bypass | One for each pass |
 
 A raw pass that has nothing to say leaves a segment of no bytes. Raw bits fill
@@ -1006,10 +1006,11 @@ an error in the caller's description, and would not round trip.
 All parameters, plane sizes and counts are checked before any working storage
 is reserved, apart from what the checks need, which is reserved within the
 limit: the matrices of component stages, the sub-bands and weights of
-decompositions and kernels, and the packet list of one tile at a time when tiles
-divide into tile-parts. The counted limits are the codestream's or the decoder's
-own, so the decoder admits what the encoder writes, at least region by region,
-but for bounds on the storage of a tile that the encoder does not check. The
+decompositions and kernels, the packet schedules of [progression order
+changes](#progression-order-changes), and the packet list of one tile at a time
+when tiles divide into tile-parts. The counted limits are the codestream's or the
+decoder's own, so the decoder admits what the encoder writes, at least region by
+region, but for bounds on the storage of a tile that the encoder does not check. The
 decoder bounds the packet state of a tile in bytes, so the encoder can write a
 tile of very many small precincts that the decoder refuses, for a region too.
 Nor does the decoder hold more than 256 Mi coefficients of a tile's whole

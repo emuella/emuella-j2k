@@ -22,6 +22,9 @@ mod arrays;
 /// Part 2 beside everything above.
 #[path = "general_encode/part2.rs"]
 mod part2;
+/// The bypass start of Part 2, and every extension beside every other.
+#[path = "general_encode/together.rs"]
+mod together;
 /// Decompositions and kernels of Part 2.
 #[path = "general_encode/wavelet.rs"]
 mod wavelet;

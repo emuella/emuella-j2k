@@ -605,7 +605,10 @@ naming `plane.sample_format` when a selected component differs.
   tile. The core partial plan passes the request's region or tile, so a
   reduction is bounded by the fewest decomposition levels of the selected
   tile-components in the tiles the request reads, and a whole-image request
-  by those in every tile.
+  by those in every tile. `general_part1_reduction_limit` counts alike, and
+  tells those levels apart from the ones that a reduction can discard, which are
+  fewer where [a level splits one
+  direction](part2-arbitrary-decomposition.md#what-callers-see).
 - Threads are bounded by the budget `DecodeLimits::decode_threads` reports,
   at most `DecodeLimits::BUILT_IN_MAX_THREADS`, and by the needed tiles. Each worker
   holds one needed tile's working set at a time and no two hold the same

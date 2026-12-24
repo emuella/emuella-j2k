@@ -64,9 +64,8 @@ fn values_of_the_quantisers_have_their_own_indices() {
     assert_eq!(quantised(&[-2.0, 1.0, 2.0], 1, 4).indices(), [-1, 1, -1]);
 }
 
-/// One coefficient alone starts from state 0, so A0 codes it: -4, -2, 0, 1, 3
-/// and 5 are its values nearest to zero, and the bounds between them lie
-/// halfway.
+/// One coefficient alone starts from state 0, so A0 codes it, and the bounds
+/// between the values of its indices lie halfway.
 #[test]
 fn the_first_coefficient_has_the_first_quantiser() {
     for (value, index) in [

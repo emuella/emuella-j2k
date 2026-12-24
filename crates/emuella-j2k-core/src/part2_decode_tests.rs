@@ -975,7 +975,7 @@ fn every_entry_point_decodes_symmetric_kernels() {
         scale: None,
         steps,
     };
-    let steps = vec![step(&[-5.0, 1.0], 4.0, 3), step(&[1.0], 2.0, 2)];
+    let steps = vec![step(&[-7.0, 3.0], 3.0, 3), step(&[3.0], 1.0, 2)];
     let main = kernel(2, false, steps);
     let steps = vec![step(&[1.0, -1.0], 1.0, 1), step(&[-3.0], 1.0, 2)];
     let own = kernel(255, true, steps);

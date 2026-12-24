@@ -756,6 +756,20 @@ impl core::marker::Sync for emuella_j2k::GeneralEncodeBlockCoder
 impl core::marker::Unpin for emuella_j2k::GeneralEncodeBlockCoder
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeBlockCoder
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeBlockCoder
+#[non_exhaustive] pub enum emuella_j2k::GeneralEncodeBypassStart
+emuella_j2k::GeneralEncodeBypassStart::SecondBitplane
+emuella_j2k::GeneralEncodeBypassStart::ThirdBitplane
+emuella_j2k::GeneralEncodeBypassStart::FourthBitplane
+impl core::clone::Clone for emuella_j2k::GeneralEncodeBypassStart
+impl core::cmp::Eq for emuella_j2k::GeneralEncodeBypassStart
+impl core::cmp::PartialEq for emuella_j2k::GeneralEncodeBypassStart
+impl core::fmt::Debug for emuella_j2k::GeneralEncodeBypassStart
+impl core::marker::Copy for emuella_j2k::GeneralEncodeBypassStart
+impl core::marker::Send for emuella_j2k::GeneralEncodeBypassStart
+impl core::marker::Sync for emuella_j2k::GeneralEncodeBypassStart
+impl core::marker::Unpin for emuella_j2k::GeneralEncodeBypassStart
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeBypassStart
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeBypassStart
 pub struct emuella_j2k::GeneralEncodeCodeBlockStyle
 emuella_j2k::GeneralEncodeCodeBlockStyle::0: private
 impl core::clone::Clone for emuella_j2k::GeneralEncodeCodeBlockStyle
@@ -1164,6 +1178,7 @@ impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodePacketHe
 pub emuella_j2k::GeneralEncodePart2::dc_offsets: core::option::Option<emuella_j2k::GeneralEncodeDcOffsets<'a>>
 pub emuella_j2k::GeneralEncodePart2::components: &'a [emuella_j2k::GeneralEncodePart2Component<'a>]
 pub emuella_j2k::GeneralEncodePart2::component_stages: &'a [emuella_j2k::GeneralEncodeComponentStage<'a>]
+pub emuella_j2k::GeneralEncodePart2::bypass_start: core::option::Option<emuella_j2k::GeneralEncodeBypassStart>
 impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodePart2<'a>
 impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodePart2<'a>
 impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodePart2<'a>
@@ -1175,6 +1190,7 @@ impl<'a> core::marker::Sync for emuella_j2k::GeneralEncodePart2<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::GeneralEncodePart2<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodePart2<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodePart2<'a>
+impl<'a> pub const fn emuella_j2k::GeneralEncodePart2<'a>::with_bypass_start(self, bypass_start: emuella_j2k::GeneralEncodeBypassStart) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodePart2<'a>::with_component_stages(self, component_stages: &'a [emuella_j2k::GeneralEncodeComponentStage<'a>]) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodePart2<'a>::with_components(self, components: &'a [emuella_j2k::GeneralEncodePart2Component<'a>]) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodePart2<'a>::with_dc_offsets(self, dc_offsets: emuella_j2k::GeneralEncodeDcOffsets<'a>) -> Self

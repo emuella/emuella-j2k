@@ -1,21 +1,24 @@
 #![no_main]
 
 use emuella_j2k_codestream::general_encode::{
-    GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeComponentCollection,
-    GeneralEncodeComponentStage, GeneralEncodeControl, GeneralEncodeDecomposition,
-    GeneralEncodeError, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeIrreversibleKernel,
+    GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeBypassStart,
+    GeneralEncodeCodeBlockStyle, GeneralEncodeCoding, GeneralEncodeComment, GeneralEncodeComponent,
+    GeneralEncodeComponentCollection, GeneralEncodeComponentStage, GeneralEncodeControl,
+    GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeDecomposition, GeneralEncodeError,
+    GeneralEncodeGamma, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeIrreversibleKernel,
     GeneralEncodeKernel, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
     GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
-    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeReversibleKernel,
-    GeneralEncodeReversibleStep, GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeTileParts,
-    GeneralEncodeVolume, encode_with_control, requirements,
+    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeQuantization,
+    GeneralEncodeRegion, GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep,
+    GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
+    encode_with_control, requirements,
 };
 use emuella_j2k_codestream::source::SliceSource;
 use emuella_j2k_codestream::{
     CodestreamError, DecodedImage, GeneralPart1Request, GeneralPart1Source, Part1SourceIndexLimits,
     ProgressionOrder, UnsupportedConstruct,
 };
+use emuella_j2k_core::{DecodeLimits, DecodeOptions};
 use libfuzzer_sys::fuzz_target;
 
 /// What an encode may use unless the input sets less. Neither is met by an image
@@ -147,6 +150,17 @@ struct Kernel {
     real: [f64; 2],
 }
 
+/// How a component's samples are bent before they are coded.
+#[derive(Clone, Copy)]
+enum Point {
+    None,
+    SignMagnitude,
+    /// Three entries of eight bits, and the depth that is coded.
+    Table([u32; 3], u8),
+    /// A power function without a linear piece, and the depth that is coded.
+    Gamma(u32, u8),
+}
+
 /// One component's choices, which its description borrows.
 struct Described {
     bits: u8,
@@ -158,11 +172,41 @@ struct Described {
     /// Where a rectangle starts and its size, before they are fitted.
     region: Option<[u32; 4]>,
     trellis: bool,
+    deadzone: Option<i16>,
+    point: Point,
     structure: Option<Structure>,
     kernel: Option<Kernel>,
     /// One for each sub-band, with a structure.
     steps: Vec<GeneralEncodeStep>,
     samples: Vec<u8>,
+}
+
+/// Decode a codestream with a byte changed, the end cut off, or bytes copied
+/// over others. That may fail, but only with an error.
+fn decode_damaged(mut codestream: Vec<u8>, [kind, at, further, value, length, to]: [u8; 6]) {
+    if kind % 4 == 0 {
+        return;
+    }
+    // Half of the time in the headers, which are short.
+    let whole = codestream.len();
+    let reach = if kind & 16 != 0 {
+        whole
+    } else {
+        whole.min(256)
+    };
+    let at = (usize::from(at) << 8 | usize::from(further)) % reach;
+    match kind % 4 {
+        1 => codestream[at] = value,
+        2 => codestream.truncate(at),
+        _ => {
+            let length = usize::from(length).min(whole - at);
+            codestream.copy_within(at..at + length, usize::from(to) % (whole - length + 1));
+        }
+    }
+    // A changed SIZ may ask for an image of any size.
+    let mut limits = DecodeLimits::default().with_max_threads(1);
+    limits.max_output_samples = 1 << 18;
+    let _ = emuella_j2k_core::decode(&codestream, &DecodeOptions::default().with_limits(limits));
 }
 
 /// Decode the first layers of a codestream that may use Part 2. Nothing comes
@@ -200,7 +244,8 @@ fn decode(codestream: &[u8], max_layers: Option<u16>) -> Option<DecodedImage> {
 // size must keep it. Those of a target quality must decode. A component stage
 // may make the image of as many codestream components or fewer; the image that
 // comes back is then one of its size, near or not. Any structure of sub-bands
-// and any kernel that it admits must come back as Part 1's do.
+// and any kernel that it admits must come back as Part 1's do. A damaged copy
+// of the codestream must decode or fail with an error.
 fuzz_target!(|data: &[u8]| {
     let mut choices = Choices(data);
     let size = [1, 1].map(|least| least + u32::from(choices.below(48)));
@@ -301,6 +346,8 @@ fuzz_target!(|data: &[u8]| {
                 .flag()
                 .then(|| [(); 4].map(|()| u32::from(choices.byte()))),
             trellis: choices.flag(),
+            deadzone: None,
+            point: Point::None,
             structure: None,
             kernel: None,
             steps: Vec::new(),
@@ -372,6 +419,37 @@ fuzz_target!(|data: &[u8]| {
             component.steps = vec![step; bands.len()];
         }
     }
+
+    let start = [
+        None,
+        Some(GeneralEncodeBypassStart::SecondBitplane),
+        Some(GeneralEncodeBypassStart::ThirdBitplane),
+        Some(GeneralEncodeBypassStart::FourthBitplane),
+    ][usize::from(choices.below(4))];
+    let shifts = [(); 4].map(|()| i16::from(choices.byte().cast_signed()));
+    let shifted = choices.flag() && !staged && !options.component_transform;
+    for component in &mut described {
+        if component.step.is_some() && choices.flag() {
+            component.deadzone = Some(i16::from(choices.byte().cast_signed()) << 8);
+            component.trellis = false;
+        }
+        let coded = if staged || options.component_transform {
+            component.bits
+        } else {
+            1 + choices.below(27)
+        };
+        component.point = match choices.below(8) {
+            0 if component.signed => Point::SignMagnitude,
+            1 => {
+                let mut values = [(); 3].map(|()| u32::from(choices.byte()));
+                values.sort_unstable();
+                Point::Table(values, coded)
+            }
+            2 if !component.signed => Point::Gamma(u32::from(choices.byte()) << 10, coded),
+            _ => Point::None,
+        };
+    }
+    let damage = [(); 6].map(|()| choices.byte());
 
     // The planes that the decoder must return, in its form.
     let mut noise = choices.0.iter().copied().cycle();
@@ -478,6 +556,19 @@ fuzz_target!(|data: &[u8]| {
         .map(|from| {
             let mut own = GeneralEncodePart2Component::default()
                 .with_trellis(from.trellis && from.step.is_some());
+            if let Some(adjustment) = from.deadzone {
+                own = own.with_deadzone(GeneralEncodeDeadzone::Derived(adjustment));
+            }
+            own = own.with_point_transform(match &from.point {
+                Point::None => GeneralEncodePointTransform::None,
+                Point::SignMagnitude => GeneralEncodePointTransform::SignMagnitude,
+                Point::Table(values, bits) => GeneralEncodePointTransform::Table(
+                    GeneralEncodePointTable::new(8, values, *bits),
+                ),
+                Point::Gamma(exponent, bits) => GeneralEncodePointTransform::Gamma(
+                    GeneralEncodeGamma::new([*exponent, 65535, 0, 65535, 0], *bits),
+                ),
+            });
             if let Some(structure) = &from.structure {
                 own = own.with_decomposition(structure.of());
             }
@@ -499,6 +590,13 @@ fuzz_target!(|data: &[u8]| {
     let mut part2 = GeneralEncodePart2::default().with_components(&own);
     if staged {
         part2 = part2.with_component_stages(&stages);
+    }
+    if let Some(start) = start {
+        part2 = part2.with_bypass_start(start);
+    }
+    if shifted {
+        let shifts = &shifts[..usize::from(count)];
+        part2 = part2.with_dc_offsets(GeneralEncodeDcOffsets::Signed16(shifts));
     }
     let markers = markers.with_part2(part2);
     let encode = |markers: &GeneralEncodeMarkers<'_>, threads| {
@@ -573,6 +671,7 @@ fuzz_target!(|data: &[u8]| {
         GeneralEncodeLayers::PsnrMillidecibels(_) => qualities.last() == Some(&u32::MAX),
         _ => layers.last().is_none_or(|&passes| passes == u8::MAX),
     };
+    decode_damaged(codestream.clone(), damage);
     let decoded = decode(&codestream, None);
     assert!(decoded.is_some() || !whole, "the whole codestream decodes");
     if let Some(decoded) = &decoded {
@@ -581,7 +680,9 @@ fuzz_target!(|data: &[u8]| {
     let components = decoded.iter().flat_map(|decoded| &decoded.components);
     for (index, (component, (_, plane))) in components.zip(&native).enumerate() {
         assert_eq!(component.samples.len(), plane.len(), "component {index}");
-        if whole && described[index].step.is_none() {
+        let described = &described[index];
+        let bent = matches!(described.point, Point::Table(..) | Point::Gamma(..));
+        if whole && described.step.is_none() && !bent {
             assert!(component.samples == *plane, "component {index} differs");
         }
     }

@@ -25,10 +25,10 @@ const CODERS: [GeneralEncodeBlockCoder; 2] = [
 ];
 
 /// A sequence of numbers that looks random.
-struct Numbers(u64);
+pub(super) struct Numbers(pub(super) u64);
 
 impl Numbers {
-    fn below(&mut self, limit: u32) -> u32 {
+    pub(super) fn below(&mut self, limit: u32) -> u32 {
         self.0 = self
             .0
             .wrapping_mul(0x5851_f42d_4c95_7f2d)
@@ -37,17 +37,17 @@ impl Numbers {
         (((mixed >> 32) * u64::from(limit)) >> 32) as u32
     }
 
-    fn one_in(&mut self, count: u32) -> bool {
+    pub(super) fn one_in(&mut self, count: u32) -> bool {
         self.below(count) == 0
     }
 
-    fn among<T: Copy>(&mut self, list: &[T]) -> T {
+    pub(super) fn among<T: Copy>(&mut self, list: &[T]) -> T {
         list[self.below(list.len() as u32) as usize]
     }
 }
 
 /// The halvings of one axis, finest first, by whether each is high-pass.
-type Halvings = Vec<bool>;
+pub(super) type Halvings = Vec<bool>;
 
 /// A split, and what becomes of its parts, the low-pass one first.
 #[derive(Clone, Debug, PartialEq)]
@@ -142,20 +142,20 @@ impl Node {
 
 /// Lifting steps as the decoder has them.
 #[derive(Clone, Debug)]
-enum Steps {
+pub(super) enum Steps {
     Rounded(Vec<(u8, i16, Vec<i16>)>),
     Real(f64, Vec<Vec<f64>>),
 }
 
 /// What is asked of a component's wavelet transform, and what that means.
 #[derive(Clone, Debug)]
-struct Request {
+pub(super) struct Request {
     splits: Vec<Split>,
     depths: Vec<u8>,
     structure: Vec<Split>,
     /// The halvings of each sub-band, in codestream order.
-    bands: Vec<(Halvings, Halvings)>,
-    kernel: Option<(bool, Steps)>,
+    pub(super) bands: Vec<(Halvings, Halvings)>,
+    pub(super) kernel: Option<(bool, Steps)>,
 }
 
 impl Request {
@@ -213,7 +213,13 @@ impl Request {
         }
     }
 
-    fn random(numbers: &mut Numbers, levels: u8) -> Self {
+    /// The decomposition of Part 1.
+    pub(super) fn plain(levels: u8) -> Self {
+        let level = Node::new(Split::Both, &mut |_| Node::leaf());
+        Self::new(&vec![level; levels.into()], 0)
+    }
+
+    pub(super) fn random(numbers: &mut Numbers, levels: u8) -> Self {
         let mut list = Vec::new();
         for _ in 0..levels {
             let depth = 1 + numbers.below(3) as u8;
@@ -226,13 +232,13 @@ impl Request {
         Self::new(&list, numbers.below(2) as u8)
     }
 
-    fn with_kernel(mut self, kernel: (bool, Steps)) -> Self {
+    pub(super) fn with_kernel(mut self, kernel: (bool, Steps)) -> Self {
         self.kernel = Some(kernel);
         self
     }
 
     /// The parts of its kernel, for [`own`](Self::own).
-    fn steps(&self) -> (Vec<RoundedStep<'_>>, Vec<&[f64]>) {
+    pub(super) fn steps(&self) -> (Vec<RoundedStep<'_>>, Vec<&[f64]>) {
         match &self.kernel {
             Some((_, Steps::Rounded(steps))) => (
                 steps
@@ -249,7 +255,7 @@ impl Request {
     }
 
     /// What the encoder is asked for, beside `own`.
-    fn own<'a>(
+    pub(super) fn own<'a>(
         &'a self,
         (rounded, real): &'a (Vec<RoundedStep<'a>>, Vec<&'a [f64]>),
         own: Own<'a>,
@@ -371,7 +377,7 @@ impl Request {
     }
 
     /// The most by which a plane can miss its samples in the worst tile.
-    fn error(&self, area: Area, plane: &Plane, options: &GeneralEncodeOptions) -> f64 {
+    pub(super) fn error(&self, area: Area, plane: &Plane, options: &GeneralEncodeOptions) -> f64 {
         let steps = match &plane.coding {
             Coding::Reversible => return 0.0,
             Coding::Expounded(steps) => steps.clone(),
@@ -448,7 +454,7 @@ impl Request {
 }
 
 /// Kernels made up for these tests. None is from the standard.
-fn rounded_kernels() -> Vec<(bool, Steps)> {
+pub(super) fn rounded_kernels() -> Vec<(bool, Steps)> {
     vec![
         // One step below a wide one that gives the high-pass band no constant.
         (
@@ -497,7 +503,7 @@ fn real_kernel(starts_odd: bool, steps: Vec<Vec<f64>>) -> (bool, Steps) {
     (starts_odd, Steps::Real(gains[0], steps))
 }
 
-fn real_kernels() -> Vec<(bool, Steps)> {
+pub(super) fn real_kernels() -> Vec<(bool, Steps)> {
     vec![
         // Coefficients of 32 bits.
         real_kernel(false, vec![vec![-0.625], vec![0.375]]),
@@ -517,7 +523,7 @@ fn real_kernels() -> Vec<(bool, Steps)> {
 
 /// Steps for the sub-bands of a request, from `fine` more bits than the
 /// samples have on.
-fn steps(numbers: &mut Numbers, request: &Request, bits: u8, fine: i8) -> Vec<Step> {
+pub(super) fn steps(numbers: &mut Numbers, request: &Request, bits: u8, fine: i8) -> Vec<Step> {
     request
         .bands
         .iter()
@@ -654,6 +660,88 @@ fn any_structure_and_kernel_comes_back() {
     }
     assert!(exact * 3 > CASES && lossy * 5 > CASES, "{exact} {lossy}");
     assert!(unfit * 20 < CASES, "{unfit}");
+}
+
+/// Irreversible kernels with numbers of any size: whatever the encoder admits
+/// this project's decoder reads, with every coding pass and with few, on a flat
+/// image too, whose coefficients are all zero.
+#[test]
+fn kernels_of_any_size_decode_or_are_refused() {
+    const CASES: u64 = 1000;
+    let area = Area::from((37, 26));
+    let (mut admitted, mut refused, mut unfit) = (0_u64, 0, 0);
+    for seed in 0..CASES {
+        let mut numbers = Numbers(seed);
+        let number = |numbers: &mut Numbers| {
+            let size = numbers.among(&[1, 3, 7, 40, 308]);
+            let exponent = numbers.below(2 * size + 1) as i32 - size as i32;
+            let sign = numbers.among(&[1.0, -1.0]);
+            sign * (1.0 + f64::from(numbers.below(1000)) / 1000.0) * 10_f64.powi(exponent)
+        };
+        let mut lifts = vec![vec![-0.875, 0.375]];
+        for _ in 0..numbers.below(4) {
+            let factor = number(&mut numbers);
+            lifts.push(match numbers.below(3) {
+                0 => vec![factor, -factor],
+                1 => vec![factor, 0.3, -factor],
+                _ => vec![factor],
+            });
+        }
+        if numbers.one_in(3) {
+            lifts.remove(0);
+        }
+        // G.2.1 as the encoder has it, if it can be met.
+        let kernel = real_kernel(false, lifts);
+        let levels = numbers.among(&[1_u8, 2, 5, 32]);
+        let request = if levels < 5 && numbers.one_in(2) {
+            Request::random(&mut numbers, levels)
+        } else {
+            Request::plain(levels)
+        };
+        let request = request.with_kernel(kernel);
+        let bits = numbers.among(&[1_u8, 8, 16, 17, 27]);
+        let content = numbers.among(&[Content::Noise, Content::Extremes, Content::Smooth]);
+        let mut plane = Plane::new(area, bits, false, (1, 1), content, 5);
+        if numbers.one_in(2) {
+            plane.samples.fill(0);
+        }
+        let fine = numbers.among(&[-6_i8, 0, 3]);
+        plane.coding = Coding::Expounded(steps(&mut numbers, &request, bits, fine));
+        let planes = [plane];
+        let requests = [request];
+        for layers in [
+            GeneralEncodeLayers::One,
+            GeneralEncodeLayers::Passes(&[2]),
+            GeneralEncodeLayers::MillibitsPerSample(&[1500]),
+        ] {
+            let markers = GeneralEncodeMarkers::default().with_quality_layers(layers);
+            let options = options(levels);
+            match Request::encode(&requests, area, &planes, &options, &markers, &[]) {
+                Ok(codestream) => {
+                    admitted += 1;
+                    decoded(area, &planes, &codestream)
+                        .unwrap_or_else(|error| panic!("seed {seed}: {error}: {requests:?}"));
+                }
+                Err(Error::InvalidParameter {
+                    parameter: "kernel",
+                    ..
+                }) => refused += 1,
+                Err(
+                    Error::MagnitudeOverflow { .. }
+                    | Error::LayerTargetTooSmall { .. }
+                    | Error::InvalidParameter {
+                        parameter: "guard_bits" | "quantization",
+                        ..
+                    },
+                ) => unfit += 1,
+                Err(error) => panic!("seed {seed}: {error}: {requests:?}"),
+            }
+        }
+    }
+    assert!(
+        admitted > CASES / 2 && refused > CASES / 2,
+        "{admitted} {refused} {unfit}"
+    );
 }
 
 /// Two levels: one split across alone with its high-pass part split down and

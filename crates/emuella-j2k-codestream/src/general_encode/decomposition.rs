@@ -823,7 +823,10 @@ pub(super) struct Shapes<'e> {
     /// The shape of each component, or [`NONE`]. Empty if none has any.
     of: Store<'e, u8>,
     requests: &'e [super::GeneralEncodePart2Component<'e>],
-    /// Working bytes held while these were made, beyond those kept.
+    /// Working bytes that finding one filter takes at most, and frees again:
+    /// no more than [`wavelet::MOST_PEAK`](super::wavelet::MOST_PEAK). The
+    /// shapes made before it are held too and not counted here. They are part
+    /// of what is kept.
     pub(super) peak: usize,
     pub(super) kept: usize,
 }
@@ -965,6 +968,16 @@ impl<'e> Shapes<'e> {
                     filter
                 }
             };
+            // The inverse of a reversible kernel passes the integers that its
+            // forward direction did, so nothing of it can overflow.
+            let is_real = own.kernel.is_some_and(|kernel| !kernel.is_reversible());
+            if is_real && !shape.filter.is_bounded(&shape.bands) {
+                return Err(GeneralEncodeError::InvalidParameter {
+                    parameter: "kernel",
+                    component: Some(*index),
+                    message: "the lifting steps and the scale of a kernel must not make numbers far beyond the samples",
+                });
+            }
             shape.excess = shape
                 .bands
                 .iter()
