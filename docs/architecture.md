@@ -98,6 +98,10 @@ same power and sRGB encoding functions.
 The dependency-free [`emuella-jpip`](../crates/emuella-jpip/README.md) crate owns
 the protocol of [JPIP](jpip.md): messages, requests, sessions and cache models.
 It has no transport and does not read codestreams. No other crate uses it yet.
+Core's `data_bins` module finds the [data-bins](jpip.md#the-data-bins) of a
+codestream and of the file around it, and knows nothing of the protocol. The
+packets come from the codestream crate's `packet_index`, which makes the walk of
+the general decoder and keeps the place of each packet instead of its contents.
 
 Classic block coding in `emuella-j2k-tier1` uses a project-authored Annex C MQ
 coder and Annex D coefficient-context model. Its standards basis, design
