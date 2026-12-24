@@ -1919,6 +1919,21 @@ coefficients and refusals unchanged:
   presentation threads. `jpx_write_round_trip` writes files of codestreams,
   headers, compositions, extensions and metadata, reads them back, and reads them
   again when damaged.
+- The `c_api_read` and `c_api_write` fuzz targets of the codestream fuzz
+  workspace call the [C interface](c-abi-safety-contract.md): the first with a
+  file and a source that may fail or be longer than it says, the second with
+  pictures, options and a writer of their input's choosing, and with the parts of
+  a file that it reads. They cover ranges past the end of lists, copies that do
+  not fit, cancellation from a callback, calls from two threads, and handles that
+  outlive one another in either order. What is written is read again and compared.
+- The `cli_picture_read` fuzz target of the codestream fuzz workspace reads
+  arbitrary bytes as each format of picture that the command line takes: PNM,
+  PGX, PNG and the TIFF and PGM files that it compares with.
+- `scripts/check-c-api-sanitised.sh` runs the C interface's Rust tests, and its C
+  and C++ consumers, with the Rust code instrumented by AddressSanitizer, or by
+  ThreadSanitizer with the argument `thread`. The consumers are checked by
+  UndefinedBehaviorSanitizer too. It needs a nightly toolchain and Clang, so it
+  is run by hand and is not part of the canonical check.
 - The `ht_set_decode` fuzz target of the codestream fuzz workspace decodes
   arbitrary segments as HT sets of every code-block shape up to 64 by 64,
   every `S_blk` below 32, including the values of 18 or more where the set

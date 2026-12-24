@@ -648,9 +648,9 @@ aliasing and failure-atomicity contract.
 
 The source callback family mirrors `CodestreamSource`: report a stable length
 and fill an exact range at a logical unsigned 64-bit offset. The implementation
-passes Rust-owned writable storage to the read callback. A callback must either
-fill the complete requested range or return a failure; a short successful read
-is not representable.
+passes Rust-owned writable storage to the read callback, and does not call it for
+a range without bytes. A callback must either fill the complete requested range
+or return a failure; a short successful read is not representable.
 
 For the decoder's complete lifetime, the consumer guarantees that:
 
@@ -837,14 +837,15 @@ separate binary ABI.
 
 All existing codec, parser, container, transform, entropy, facade and CLI crates
 retain `unsafe_code = "deny"`. Among library and application crates, two
-contain project-authored unsafe code; the only other occurrence is in the
-test-only allocation-meter examples of `emuella-j2k-test-support`, which are
-never linked into codec libraries. `emuella-j2k-capi` holds the C boundary that
-this budget governs. The internal `emuella-j2k-accel` crate predates this
-record and holds acceleration kernels behind checked safe wrappers; the
-[architecture](architecture.md) describes it. That crate is outside this
-budget, its inventory and its audit. Generated code and dependency unsafe code
-are reported separately and never represented as eliminating risk.
+contain project-authored unsafe code; the only other occurrences are in the
+test-only allocation-meter examples of `emuella-j2k-test-support` and the fuzz
+targets that call the C interface, which are never linked into codec libraries.
+`emuella-j2k-capi` holds the C boundary that this budget governs. The internal
+`emuella-j2k-accel` crate predates this record and holds acceleration kernels
+behind checked safe wrappers; the [architecture](architecture.md) describes it.
+That crate is outside this budget, its inventory and its audit. Generated code
+and dependency unsafe code are reported separately and never represented as
+eliminating risk.
 
 The initial C API permits only these unsafe categories:
 
@@ -975,9 +976,11 @@ Compile-fail Rust consumer tests independently require unsafe calls for each
 pointer-dependent export, with safe version queries as positive controls. The
 reversible-MCT regional regression also checks exact one-plane output through
 the existing request, image-descriptor and copy calls. The
-remaining major-one gates include the full Miri, sanitiser, concurrent native
-callback and operation-sequence fuzzing campaigns below; until those are
-complete the version remains experimental major zero.
+sanitiser runs and the fuzzing of operation sequences below are made by
+[`scripts/check-c-api-sanitised.sh` and two fuzz targets](testing.md).
+The remaining major-one gates include the full Miri campaign and those runs on
+every claimed platform; until those are complete the version remains experimental
+major zero.
 
 Publishing ABI major 1 requires all of the following:
 
