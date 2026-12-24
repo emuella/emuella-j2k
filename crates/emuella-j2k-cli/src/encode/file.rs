@@ -367,6 +367,13 @@ impl Description<'_> {
         let colors = match self.color {
             FileColor::Grayscale => 1,
             FileColor::Srgb | FileColor::Sycc => 3,
+            FileColor::RestrictedIccProfile(profile) | FileColor::AnyIccProfile(profile) => {
+                match profile_colors(profile) {
+                    Some(colors) => colors,
+                    // The library, or a reader, says what is wrong with it.
+                    None => return Ok(()),
+                }
+            }
             // The others do not say how many they have.
             _ => return Ok(()),
         };
@@ -381,6 +388,23 @@ impl Description<'_> {
     /// Whether another picture has the same colours, palette and channels.
     pub(super) fn is_like(&self, other: &Description<'_>) -> bool {
         (self.color, self.palette, &self.channels) == (other.color, other.palette, &other.channels)
+    }
+}
+
+/// How many colours the data colour space in the header of an ICC profile has,
+/// if it is one that the specification of profiles names.
+fn profile_colors(profile: &[u8]) -> Option<usize> {
+    match profile.get(16..20)? {
+        b"GRAY" => Some(1),
+        b"CMYK" => Some(4),
+        b"XYZ " | b"Lab " | b"Luv " | b"YCbr" | b"Yxy " | b"RGB " | b"HSV " | b"HLS " | b"CMY " => {
+            Some(3)
+        }
+        [digit, b'C', b'L', b'R'] => char::from(*digit)
+            .to_digit(16)
+            .filter(|count| *count > 1 && !digit.is_ascii_lowercase())
+            .map(|count| count as usize),
+        _ => None,
     }
 }
 

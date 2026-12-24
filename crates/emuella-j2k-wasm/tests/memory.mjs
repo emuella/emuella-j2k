@@ -70,6 +70,9 @@ const everyCall = (codec, decoder, jpx, frames, movie, writer) => [
   () => codec.encode(grey),
   () => codec.encodeFile(grey, { color: "grayscale" }),
   () => codec.encodeRequirements(grey),
+  () => codec.subBandGains({ splits: ["both"] }),
+  () => codec.componentDepths(grey),
+  () => codec.decorrelation(grey, [0], 1),
   () => codec.wrapCodestream(damaged, file),
   () => codec.writeJpx({}),
   () => codec.profileLimits({ name: "cinema_2k", frameRate: { frames: 24, seconds: 1 } }),
@@ -210,6 +213,11 @@ await run({
         layers: { kind: "psnr_millidecibels", values: [40_000, null] },
         comments: ["one", new Uint8Array(5)],
       });
+      const { array, offsets } = codec.decorrelation(picture, [0, 1, 2], 2);
+      const stage = [{ inputs: [0, 1], outputs: [0, 1, 2], array, offsets }];
+      const lossy = { quantization: { exponent: 16, mantissa: 0 } };
+      codec.encode(picture, { ...lossy, part2: { componentStages: [stage] } });
+      assert.throws(() => codec.encode(picture, { ...lossy, part2: { componentStages: [[{}]] } }));
       codec.encodeRequirements(picture);
       assert.throws(() => codec.encode(picture, { maxOutputBytes: 1000 }));
       assert.throws(() => codec.encode(picture, { maxWorkingBytes: 1000 }));
@@ -349,6 +357,10 @@ await run({
     const { memory } = codec;
     memory.grow(MOST_PAGES - memory.buffer.byteLength / PAGE - 16);
     assert.deepEqual(kinds(codec, bytes), ["ResourceLimitError", true]);
+    // Nor for these numbers of 8 bytes.
+    const dcOffsets = { kind: "float_64", values: Array.from({ length: 2 ** 18 }, () => 0) };
+    const error = thrown(() => codec.encode(grey, { part2: { dcOffsets } }));
+    assert.deepEqual([error.name, error.allocationFailed], ["ResourceLimitError", true]);
   },
 
   async "a panic stops the module and says so"() {

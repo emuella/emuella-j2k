@@ -6,7 +6,7 @@ mod common;
 
 use common::{
     HEIGHT, HT, WIDTH, components, fail, folder, grey_profile, interleaved, names, pixmap, plane,
-    planes, program, succeed,
+    planes, program, succeed, unlike,
 };
 use emuella_j2k_core::{
     ComponentLayout, DecodeMode, DecodeOptions, FileChannelDefinition, FileColor,
@@ -687,6 +687,28 @@ fn pictures_make_the_movie_that_the_library_makes() {
         assert!(fs::read(&path).unwrap() == expected, "{line}");
         fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn a_frame_may_have_components_that_are_not_alike() {
+    let folder = with_pictures("mj2-writing-unlike");
+    let codestream = unlike();
+    fs::write(folder.join("unlike.j2k"), &codestream).unwrap();
+    succeed(
+        &folder,
+        "encode unlike.j2k unlike.j2k x.mj2 --frame-rate 10 --color srgb",
+    );
+    let mut expected = Vec::new();
+    let mut writer = Mj2Writer::new(&mut expected, &Mj2WriteOptions::new(10)).unwrap();
+    let video = Mj2VideoOptions::new(10, FileColor::Srgb);
+    let track = writer.add_video_track(&video).unwrap();
+    for _ in 0..2 {
+        writer
+            .write_frame(&mut expected, track, &[&codestream], 1)
+            .unwrap();
+    }
+    writer.finish(&mut expected).unwrap();
+    assert!(fs::read(folder.join("x.mj2")).unwrap() == expected);
 }
 
 /// The program's own reading of what it wrote.

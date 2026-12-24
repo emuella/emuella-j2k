@@ -105,6 +105,52 @@ await run({
       Object.keys(codec.encodeRequirements(image)),
       optionNames("EncodeRequirements"),
     );
+    const decomposition = nothing("Decomposition", { splits: ["both"] });
+    const lossy = { coding: { decompositionLevels: 1 }, quantization: step };
+    const part2 = (given) => nothing("Part2Options", given);
+    const component = (given) => nothing("Part2Component", given);
+    const gamma = nothing("GammaTransform", {
+      kind: "gamma",
+      exponent: 0,
+      toeSlope: 65535,
+      threshold: 0,
+      continuityA: 65535,
+      continuityB: 0,
+      codedBits: 8,
+    });
+    const pointTransform = nothing("TableTransform", {
+      kind: "table",
+      precision: 8,
+      values: [0, 255],
+      codedBits: 8,
+    });
+    const reversible = { exponent: 0, residue: 0, coefficients: [0] };
+    const kernels = [
+      nothing("ReversibleKernel", { kind: "reversible", steps: [reversible] }),
+      nothing("IrreversibleKernel", { kind: "irreversible", steps: [[0]], scale: 1 }),
+    ];
+    const collection = nothing("ComponentCollection", { inputs: [0], outputs: [0] });
+    const all = [
+      component({ pointTransform, decomposition }),
+      component({ pointTransform: gamma }),
+      ...kernels.map((kernel) => component({ kernel })),
+    ];
+    // One component is asked for four times, which only the facade refuses.
+    assert.throws(() => codec.encode(image, { ...lossy, part2: part2({ components: all }) }), {
+      message: /`part2`/,
+    });
+    codec.encode(image, { ...lossy, part2: part2({ componentStages: [[collection]] }) });
+    codec.subBandGains(decomposition);
+    const found = codec.decorrelation(image, [0], 1);
+    assert.deepEqual(Object.keys(found), optionNames("Decorrelation"));
+    codec.encodeFile(
+      { ...image, height: 2, data: samples.subarray(0, 48) },
+      {
+        format: "jph",
+        color: { kind: "parameterized", primaries: 1, transfer: 13, matrix: 0, fullRange: null },
+      },
+      { coding: { blockCoder: "high_throughput" } },
+    );
     const at = { x: 1, y: 1 };
     const header = nothing("JpxCodestreamHeader");
     const set = nothing("JpxInstructionSetSource", { instructions: [nothing("JpxInstructionSource")] });

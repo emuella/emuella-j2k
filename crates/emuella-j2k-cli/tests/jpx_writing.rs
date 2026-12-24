@@ -6,7 +6,7 @@ mod common;
 
 use common::{
     HEIGHT, HT, WIDTH, components, fail, folder, grey_profile, interleaved, names, plane, planes,
-    succeed,
+    succeed, unlike,
 };
 use emuella_j2k_core::{
     GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeDcOffsets, GeneralEncodeImage,
@@ -175,6 +175,13 @@ fn codestreams_are_kept_as_they_are() {
         let read = fs::read(folder.join(format!("{layer}.pgm"))).unwrap();
         assert!(read == pnm("P5", WIDTH, HEIGHT, &samples), "{layer}");
     }
+    let codestream = unlike();
+    fs::write(folder.join("unlike.j2k"), &codestream).unwrap();
+    check(
+        &folder,
+        "--color srgb unlike.j2k unlike.jpx",
+        &contents(vec![codestream], SRGB),
+    );
     // In a raw codestream or a file of one picture, it is not a picture.
     for name in ["b.jp2", "b.jph"] {
         let error = fail(
@@ -387,6 +394,14 @@ fn channels_beyond_the_colours_are_defined() {
         assert!(error.contains(message), "{line}: {error}");
         assert_eq!(names(&folder), before, "{line}");
     }
+    // A list may leave out a channel, which is then not shown, but no colour.
+    let line = "encode --force --color srgb --channels 0=color:1,1=color:2";
+    succeed(&folder, &format!("{line},2=color:3 four.j2k a.jpx"));
+    succeed(&folder, "decode --force --layer 0 a.jpx a.ppm");
+    let error = fail(&folder, &format!("{line},3=opacity four.j2k b.jpx"));
+    assert!(error.contains("no channel for a colour"), "{error}");
+    assert!(!folder.join("b.jpx").exists());
+
     let channels = "0=color:1,1=color:2,2=color:3,3=";
     for kind in ["opacity", "unspecified"] {
         succeed(
@@ -671,6 +686,9 @@ fn a_file_has_a_bounded_number_of_entries() {
         &GeneralEncodeMarkers::default(),
     );
     fs::write(folder.join("many.j2k"), many).unwrap();
+    let mut profile = grey_profile();
+    profile[16..20].copy_from_slice(b"none");
+    fs::write(folder.join("none.icc"), profile).unwrap();
     let before = names(&folder);
     let refused = |options: &str, picture: &str, count: usize| {
         let pictures = format!("{picture} ").repeat(count);
@@ -683,8 +701,8 @@ fn a_file_has_a_bounded_number_of_entries() {
     assert!(refused(&channels, "small.pgm", 1100));
     assert!(!refused(&channels, "small.pgm", 1000));
     // 1000 channels of a layer, defined since the first layer's are. The
-    // command does not look for how many colours a profile has.
-    let first = "--color icc --icc-profile grey.icc --layer 0 --channels 0=opacity";
+    // command does not know how many colours this profile has.
+    let first = "--color icc --icc-profile none.icc --layer 0 --channels 0=opacity";
     assert!(refused(first, "many.j2k", 1100));
     assert!(!refused(first, "many.j2k", 1000));
     assert_eq!(names(&folder), before);

@@ -375,6 +375,11 @@ codestream writes them, an exponent and a mantissa: `--derived-step E:M` for the
 lowest sub-band, from which the others follow, and `--steps E:M,...` for every
 sub-band, from the lowest resolution up and in the order HL, LH, HH.
 
+`--step` and `--derived-step` both write derived quantisation, that of the lowest
+sub-band alone, which some decoders do not take, [OpenJPH among
+them](general-encode.md#independent-readers). `--steps` writes a step for each
+sub-band, which OpenJPH does take.
+
 One of these options makes quality layers, each of which a decoder can stop
 after. Each has one value for every layer, and a value says what the layers up
 to its own hold together, so the values never fall. The last limits the whole.
@@ -449,7 +454,8 @@ A JP2, JPH, JPX or Motion JPEG 2000 file says what the components mean:
   colour space other than sRGB without a profile. It names the colours and never
   converts them.
 - `--icc-profile FILE` gives the profile of `icc`, which it chooses by itself,
-  or of `any-icc`.
+  or of `any-icc`. A picture of more channels than the profile has
+  colours needs `--channels`.
 - `--channels N=KIND[:OF],...` defines channel N, counted from 0, as `color:C`
   with C from 1, `opacity`, `premultiplied-opacity`, `application` or
   `unspecified`. Opacity is of the whole image, or `:C` of one colour. The
@@ -467,7 +473,86 @@ the boxes are written in the order of the options.
 
 A codestream that exists already cannot be put into a JP2 or JPH file here, nor
 can a palette of other colours be made. The [library](file-writing.md) does more.
-No option chooses an [extension of Part 2](part2-encoding.md) either.
+
+### Extensions of Part 2
+
+These options use the extensions of ISO/IEC 15444-2 that the library [can
+write](part2-encoding.md), whose page says what each does and which combinations
+are refused. Many readers do not know them. They go into a raw codestream or a
+[JPX file](#several-pictures), and a JP2, JPH or Motion JPEG 2000 file is refused
+them. Without them nothing of Part 2 is written.
+
+| Option | Meaning |
+|---|---|
+| `--bypass-start N` | With `--style bypass`, write raw bits from the bit-plane N on, 2 to 4, in place of the fifth |
+| `--dc-offsets TYPE:N,...` | What a decoder adds to each component in place of the usual level shift. TYPE is `unsigned-8`, `signed-16`, `float-32` or `float-64` |
+| `--deadzone N` or `N,...` | Quantise to zero what is below 1 - N/32768 steps. N is from -32768 to 32767, one for every sub-band or one for each |
+| `--trellis on` or `off` | Choose the quantiser indices that give the least error together |
+| `--point-transform WHAT` | Code other values than the samples: `sign-magnitude`, or `gamma:E,S,T,A,B:BITS` with the five numbers of the codestream's curve and the bits of what is coded. `none` leaves out one component |
+| `--part2 FILE` | Everything that FILE asks for |
+
+`--deadzone`, `--trellis` and `--point-transform` are [options of a
+component](#coding) and can follow `--component N`. With a point transform the
+size of `--step` is in the values that are coded.
+
+FILE is a text of settings, each a name with its values after it. Blanks, commas
+and ends of lines part them, and `#` begins a comment. All that the options above
+ask for can be asked for here instead, and some things only here:
+
+```text
+# What a decoder makes of the three components of the codestream.
+stage
+  collection inputs 0 1 2 outputs 0 1 2
+    array float-64
+      0.6  0.8  0
+     -0.8  0.6  0
+      0    0    1
+    offsets signed-16 100 120 140
+
+# Of every component of the codestream.
+splits both both both
+depths 1 2
+trellis on
+
+# Of the component 2 alone.
+component 2
+  trellis off
+```
+
+```sh
+emuella-j2k encode --levels 3 --step 0.5 --part2 settings.txt photo.png photo.j2k
+```
+
+| Setting | Values |
+|---|---|
+| `component` | The number of a component, from 0. The settings of a component after it are of that one alone |
+| `bypass-start`, `trellis` | As the options have them |
+| `dc-offsets` | The type, and an offset for each component |
+| `deadzone` | One number, or one for each sub-band |
+| `point-transform` | `none`; `sign-magnitude`; `gamma` with five numbers and the bits; or `table`, and after it the settings of a table |
+| `splits` | The first split of each level from the finest on: `both`, `horizontal` or `vertical`. After it may stand `depths`, with numbers from 1 to 3, and `structure`, with the splits below the first ones, where `none` is one too |
+| `kernel` | `none`; or `reversible` or `irreversible`, and after it the settings of a kernel |
+| `stage` | Nothing. After it stand the collections of a component stage. A decoder runs the stages in the order given |
+
+| After | Setting | Values |
+|---|---|---|
+| `table` | `values` | What the decoder makes of coded values an equal distance apart. Needed |
+| | `precision` | The bits of those values. Needed |
+| | `coded-bits`, `coded-signed` | The bits of what is coded, which is needed, and that it has a sign |
+| | `range` | Where the first and the last value lie, if not at 0 and 4294967295, the ends of what is coded |
+| `reversible` | `step` | An exponent, a residue and the coefficients, for each lifting step |
+| `irreversible` | `step` | The coefficients, for each lifting step |
+| | `scale` | The factor K. Needed |
+| Either kernel | `starts-odd` | Nothing. The decoder's last step changes the samples at odd positions |
+| `stage` | `collection` | Nothing. After it stand the settings of a collection, and the next `collection` |
+| `collection` | `inputs`, `outputs` | The numbers of the components that go in and that come out. Needed |
+| | `array` | A type, and the weight of each input for each output, row by row. Without it the inputs stay as they are |
+| | `offsets` | A type, and what is added to each output |
+
+The types of an array and of its offsets are `signed-16`, `signed-32`, `float-32`
+and `float-64`. A number of the first two is whole, and one of the others may be
+written as `0.25` or `2.5e-1`. An error names the line of FILE. What an option
+and FILE both ask for is refused, and so is what is asked for twice.
 
 ### Several pictures
 
@@ -482,8 +567,10 @@ A PGX file is thus a picture of one component here, not a component of a picture
 An INPUT can also be a raw J2K or HTJ2K codestream, with [extensions of Part
 2](part2-encoding.md) or without them. It goes in byte for byte, and it needs
 `--color`. A layer with more channels than that colour has, such as one of four
-with `--color srgb`, also needs `--channels`, which says what every one of them
-is: `--channels 0=color:1,1=color:2,2=color:3,3=opacity`. The options of
+with `--color srgb`, also needs `--channels`, which says what they are:
+`--channels 0=color:1,1=color:2,2=color:3,3=opacity`. A channel that the list
+leaves out is in the file without a meaning, and `decode` does not show it.
+Every colour needs a channel, or the layer is refused. The options of
 [quality](#quality), [coding](#coding) and [packets](#image-tiles-and-packets)
 hold for every input that is a picture.
 
@@ -557,9 +644,7 @@ channels. The file has these once, so a frame that differs is refused. A movie
 has no place for metadata, and is refused the options for it.
 
 Each frame is written before the next is read, so a movie may be longer than
-memory is large. No part of one can be read before its end is written: a command
-that is killed without `--force` can leave an OUTPUT that is not complete, which
-may be deleted.
+memory is large. No part of one can be read before its end is written.
 
 Sound, edits, a second track and what else such a file can tell, such as its
 date, its language or the size to show it at, are for a
@@ -574,7 +659,8 @@ file](motion-jpeg-2000.md#writing).
 `--max-input-samples N` refuses a picture of more samples before their storage is
 taken; without it, the limit is 268,435,456. `--max-working-bytes N` and
 `--max-output-bytes N` bound the storage and the codestream of the encoder, its
-comments included.
+comments included. The second is for each codestream and not for the file, which
+may have several and more besides.
 `--max-threads N` bounds the threads of a program that was built with the
 `parallel` feature, which otherwise uses as many as the machine runs at once. The
 result does not depend on it.
@@ -768,7 +854,9 @@ it.
 
 `decode`, `encode` and `fetch` never replace a file unless `--force` is given.
 When any of their files exists, they write none. They refuse an OUTPUT that names
-a file that they read, or that is a symbolic link to one.
+a file that they read, or that is a symbolic link to one. When a command without
+`--force` is killed, it can leave an OUTPUT that is not complete, in any format,
+which may be deleted.
 
 The contents of every file that they make are in storage, and not only accepted
 by the system, before they succeed or replace another file. That takes the

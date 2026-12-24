@@ -10,20 +10,25 @@ import init, {
   JpxFile,
   Mj2Movie,
   Mj2Writer,
+  componentDepths,
+  decorrelation,
   encode,
   encodeFile,
   encodeRequirements,
   initSync,
   profileLimits,
+  subBandGains,
   wrapCodestream,
   writeJpx,
 } from "../package/emuella_j2k_wasm.js";
 
+/** @typedef {import("../package/emuella_j2k_wasm.js").Decomposition} Decomposition */
 /** @typedef {import("../package/emuella_j2k_wasm.js").EncodeOptions} EncodeOptions */
 /** @typedef {import("../package/emuella_j2k_wasm.js").FileOptions} FileOptions */
 /** @typedef {import("../package/emuella_j2k_wasm.js").J2kError} J2kError */
 /** @typedef {import("../package/emuella_j2k_wasm.js").JpxContents} JpxContents */
 /** @typedef {import("../package/emuella_j2k_wasm.js").Mj2VideoOptions} Mj2VideoOptions */
+/** @typedef {import("../package/emuella_j2k_wasm.js").Part2Options} Part2Options */
 
 const { memory } = await init();
 initSync({ module: new Uint8Array(8) });
@@ -253,6 +258,49 @@ export function encoding(/** @type {ImageData} */ picture, /** @type {Uint16Arra
   // @ts-expect-error: a kind of metadata without its data
   wrapCodestream(plane, { color: "srgb", metadata: [{ kind: "uuid", id: plane }] });
   return files;
+}
+
+export function extensions(/** @type {ImageData} */ picture) {
+  /** @type {Decomposition} */
+  const decomposition = { splits: ["both", "horizontal"], depths: [1, 2], structure: ["none"] };
+  const { array, offsets, variances } = decorrelation(picture, [0, 1n], 1);
+  /** @type {Part2Options} */
+  const part2 = {
+    bypassStart: 2,
+    components: [
+      { pointTransform: "sign_magnitude", trellis: true, decomposition },
+      {
+        pointTransform: { kind: "table", precision: 8, values: [0, 255n], codedBits: 8 },
+        deadzone: [1, 2n],
+        kernel: { kind: "irreversible", steps: [[0.5]], scale: 1, startsOdd: true },
+      },
+    ],
+    componentStages: [
+      [
+        { inputs: [0], outputs: [0, 1], array, offsets },
+        { inputs: [2], outputs: [2], offsets: { kind: "signed_32", values: [3n] } },
+      ],
+    ],
+  };
+  /** @type {number[]} */
+  const numbers = [
+    ...variances,
+    ...subBandGains(decomposition),
+    ...componentDepths(picture, { part2 }),
+  ];
+  // @ts-expect-error: a type that offsets of the image have not
+  encode(picture, { part2: { dcOffsets: { kind: "signed_32", values: [1] } } });
+  // @ts-expect-error: a fraction as a `bigint`
+  encode(picture, { part2: { dcOffsets: { kind: "float_32", values: [1n] } } });
+  // @ts-expect-error: a type that arrays have not
+  encode(picture, { part2: { componentStages: [[{ ...part2, array: { kind: "unsigned_8" } }]] } });
+  // @ts-expect-error: a bit-plane without a start
+  encode(picture, { part2: { bypassStart: 5 } });
+  // @ts-expect-error: a scale of a kernel that has none
+  encode(picture, { part2: { components: [{ kernel: { kind: "reversible", scale: 1 } }] } });
+  // @ts-expect-error: a gamma curve without its parameters
+  encode(picture, { part2: { components: [{ pointTransform: { kind: "gamma" } }] } });
+  return numbers;
 }
 
 export function refusal(/** @type {J2kError} */ error) {

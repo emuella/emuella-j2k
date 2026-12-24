@@ -1,7 +1,10 @@
 //! What the tests of reading and of writing share: folders, runs of the
 //! program and a picture.
 
-use emuella_j2k_core::{GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeHtPasses};
+use emuella_j2k_core::{
+    GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeHtPasses, GeneralEncodeImage,
+    GeneralEncodeOptions, encode_general,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -72,6 +75,25 @@ pub fn components(planes: &[Vec<u8>]) -> Vec<GeneralEncodeComponent<'_>> {
         .iter()
         .map(|plane| GeneralEncodeComponent::new(8, false, plane, WIDTH))
         .collect()
+}
+
+/// A codestream of three components, of which the last two have fewer samples
+/// and bits than the first.
+#[allow(dead_code, reason = "only files that are written need it")]
+pub fn unlike() -> Vec<u8> {
+    let half = |seed| {
+        let samples = plane(seed).into_iter().step_by(2);
+        samples.take(20 * 12).map(|sample| sample >> 3).collect()
+    };
+    let planes: [Vec<u8>; 3] = [plane(0), half(1), half(2)];
+    let less = |plane| GeneralEncodeComponent::new(5, false, plane, 20).with_separation(2, 2);
+    let components = [
+        GeneralEncodeComponent::new(8, false, &planes[0], WIDTH),
+        less(&planes[1]),
+        less(&planes[2]),
+    ];
+    let image = GeneralEncodeImage::new(WIDTH as u32, HEIGHT as u32, &components);
+    encode_general(&image, &GeneralEncodeOptions::default()).unwrap()
 }
 
 /// The block coder of a JPH file.

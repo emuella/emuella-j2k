@@ -4,6 +4,7 @@ mod coding;
 mod file;
 mod jpx;
 mod movie;
+mod part2;
 mod region;
 mod stream;
 mod values;
@@ -15,11 +16,12 @@ use coding::CodingOptions;
 use emuella_j2k_core::{
     DecodeLimits, FileFormat, FileWriteOptions, GeneralEncodeComponent, GeneralEncodeControl,
     GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, J2kError, encode_general_file,
-    encode_general_with,
+    encode_general_with, general_encode_component_depths,
 };
 use file::FileOptions;
 use jpx::{Input, JpxOptions};
 use movie::Movie;
+use part2::{Extensions, Part2Options};
 use region::Masks;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -73,6 +75,21 @@ coding, of every component, or after --component of that one alone:
   --guard-bits N               guard bits, 0 to 7
   --roi X,Y,WIDTH,HEIGHT       code this part of the component first; or none
   --roi-mask FILE              ... the samples that are not 0 in this picture
+
+extensions of Part 2, which many readers do not know, in a raw codestream or a
+JPX file; those marked * also after --component of that one alone:
+  --part2 FILE                 all that this file asks for; docs/command-line.md
+                               has its words
+  --bypass-start N             start --style bypass N bit-planes below the first,
+                               2 to 4, not 5
+  --dc-offsets TYPE:N,...      an offset for each component; TYPE is
+                               unsigned-8, signed-16, float-32 or float-64
+  --deadzone N|N,...         * quantise to zero below 1 - N/32768 steps, with one N
+                               for every sub-band or one for each
+  --trellis on|off           * choose the indices that together give the least
+                               error
+  --point-transform WHAT     * code other values than the samples: sign-magnitude,
+                               gamma:E,S,T,A,B:BITS or none
 
 image and tiles:
   --image-size WxH             size on the reference grid
@@ -137,7 +154,8 @@ Motion JPEG 2000 files, which have the options of files above but metadata:
 limits:
   --max-threads N              use at most N threads
   --max-working-bytes N        use at most N bytes of working storage
-  --max-output-bytes N         refuse a larger codestream
+  --max-output-bytes N         refuse a larger codestream, of any picture; the
+                               rest of a file is not counted
   --help                       show this help
 ";
 
@@ -189,6 +207,7 @@ struct Request {
     components: BTreeMap<usize, CodingOptions>,
     component_transform: Option<bool>,
     stream: StreamOptions,
+    part2: Part2Options,
     file: FileOptions,
     jpx: JpxOptions,
     /// What a Motion JPEG 2000 file needs, when it is one.
@@ -227,6 +246,7 @@ impl Request {
         self.coding != CodingOptions::default()
             || !self.components.is_empty()
             || self.stream != StreamOptions::default()
+            || self.part2 != Part2Options::default()
             || self.grid != Grid::default()
             || self.component_transform.is_some()
             || self.read.significant_bits
@@ -254,6 +274,7 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
         .iter()
         .map(PathBuf::as_path)
         .chain(request.stream.files())
+        .chain(request.part2.file())
         .chain(request.file.files())
         .chain(request.jpx.files())
         .chain(request.masks())
@@ -293,6 +314,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
     let mut component = None;
     let mut component_transform = None;
     let mut stream = StreamOptions::default();
+    let mut part2 = Part2Options::default();
     let mut file = FileOptions::default();
     let mut jpx = JpxOptions::default();
     let mut fields = None;
@@ -313,6 +335,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
         };
         if scope.take(&name, &mut arguments)?
             || stream.take(&name, &mut arguments)?
+            || part2.take(component, &name, &mut arguments)?
             || jpx.take(&name, &mut arguments)?
             || file.take(&name, &mut arguments)?
         {
@@ -430,6 +453,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
         components,
         component_transform,
         stream,
+        part2,
         file,
         jpx,
         movie,
@@ -484,6 +508,7 @@ fn read_sources(paths: &[PathBuf], options: &ReadOptions) -> Result<Vec<Source>,
 /// The JPX file of a request, each of whose inputs is a codestream.
 fn encode_jpx(request: &Request) -> Result<Vec<u8>, String> {
     let comments = request.stream.read_files()?;
+    let extensions = request.part2.read()?;
     let mut files = BTreeMap::new();
     for path in request.file.files().chain(request.jpx.files()) {
         // Once, since a pipe has its contents once.
@@ -501,9 +526,9 @@ fn encode_jpx(request: &Request) -> Result<Vec<u8>, String> {
             let source = source::read(bytes, &request.read)
                 .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
             let rgb = request.jpx.rgb(index, &request.file, source.kind);
-            let codestream =
-                encode_stream(request, std::slice::from_ref(&source), rgb, &comments, None)
-                    .map_err(|error| format!("cannot encode {}: {error}", path.display()))?;
+            let sources = std::slice::from_ref(&source);
+            let codestream = encode_stream(request, sources, rgb, &comments, &extensions, None)
+                .map_err(|error| format!("cannot encode {}: {error}", path.display()))?;
             encoded = true;
             (codestream, source.without_planes())
         };
@@ -522,15 +547,17 @@ fn encode_jpx(request: &Request) -> Result<Vec<u8>, String> {
 fn encode(request: &Request, sources: &[Source]) -> Result<Vec<u8>, String> {
     let first = sources.first().ok_or("there is no picture")?;
     let comments = request.stream.read_files()?;
+    let extensions = request.part2.read()?;
     let rgb = request.file.rgb(first.kind);
     let Some(format) = request.format.file() else {
-        return encode_stream(request, sources, rgb, &comments, None);
+        return encode_stream(request, sources, rgb, &comments, &extensions, None);
     };
     let files = request.file.read_files()?;
     let files = files.iter().map(Vec::as_slice);
     let description = request.file.describe(first, files)?;
     let options = description.options(format);
-    encode_stream(request, sources, rgb, &comments, Some(&options))
+    let file = Some(&options);
+    encode_stream(request, sources, rgb, &comments, &extensions, file)
 }
 
 /// The codestream of one picture, or the file round it that `file` describes.
@@ -539,6 +566,7 @@ fn encode_stream(
     sources: &[Source],
     rgb: bool,
     comments: &[Vec<u8>],
+    extensions: &Extensions,
     file: Option<&FileWriteOptions<'_>>,
 ) -> Result<Vec<u8>, String> {
     encode_picture(
@@ -546,6 +574,7 @@ fn encode_stream(
         sources,
         rgb,
         comments,
+        extensions,
         |image, options, markers, control| match file {
             None => encode_general_with(image, options, markers, control),
             Some(file) => encode_general_file(image, options, markers, control, file),
@@ -560,6 +589,7 @@ fn encode_picture<T>(
     sources: &[Source],
     rgb: bool,
     comments: &[Vec<u8>],
+    extensions: &Extensions,
     encode: impl FnOnce(
         &GeneralEncodeImage<'_>,
         &GeneralEncodeOptions,
@@ -572,26 +602,64 @@ fn encode_picture<T>(
         .iter()
         .flat_map(|source| source.planes.iter().map(move |plane| (source, plane)))
         .collect::<Vec<_>>();
-    if let Some(component) = request.components.keys().find(|key| **key >= planes.len()) {
+    let last = request.components.keys().next_back().copied();
+    if let Some(component) = last.max(extensions.last_component())
+        && component >= planes.len()
+    {
         return Err(format!(
-            "--component {component}: the picture has components 0 to {}",
+            "component {component}: the picture has components 0 to {}",
             planes.len() - 1
         ));
     }
 
+    let (size, separations) = grid(&request.grid, &planes)?;
+    let (x, y) = request.grid.origin.unwrap_or((0, 0));
+    let components = planes
+        .iter()
+        .zip(&separations)
+        .map(|((source, plane), separation)| {
+            GeneralEncodeComponent::new(
+                plane.bits,
+                plane.signed,
+                source.samples(plane),
+                plane.stride,
+            )
+            .with_step_bytes(plane.step)
+            .with_big_endian(plane.big_endian)
+            .with_separation(separation.0, separation.1)
+        })
+        .collect::<Vec<_>>();
+    let lent = extensions.lent(planes.len());
+    let lists = lent.lists();
+    let part2 = lists.part2();
+    // The depths that are coded, by which steps are measured.
+    let depths = if part2.is_used() {
+        let image = GeneralEncodeImage::new(size.0, size.1, &components).with_origin(x, y);
+        general_encode_component_depths(&image, &part2).map_err(|error| error.to_string())?
+    } else {
+        planes.iter().map(|(_, plane)| plane.bits).collect()
+    };
+    // With component stages, these are options of the codestream's components.
+    let coded = extensions.coded_components(planes.len());
+    let depth = |index: usize| depths.get(index).or(depths.first()).copied();
+    let depth = |index| depth(index).unwrap_or(first.planes[0].bits);
+
     let high_throughput = request.format.high_throughput();
-    let image_coding = request
-        .coding
-        .resolve(first.planes[0].bits, high_throughput)?;
+    let image_coding = request.coding.resolve(depth(0), high_throughput)?;
     request.coding.check(&image_coding.coding)?;
     let mut codings = Vec::new();
     let mut regions = Vec::new();
     let mut masks = Masks::default();
-    for (index, (source, plane)) in planes.iter().enumerate() {
-        let options = request.coding_of(index);
-        let coding = options.resolve(plane.bits, high_throughput)?;
-        if let Some(own) = request.components.get(&index) {
+    for (index, (source, _)) in planes.iter().enumerate() {
+        let mut options = request.coding_of(index);
+        let own = request.components.get(&index);
+        let coding = options.resolve(depth(index), high_throughput)?;
+        if let Some(own) = own {
             own.check(&coding.coding)?;
+        }
+        if index >= coded {
+            // The region of all is not of a component that nothing codes.
+            options.region = own.and_then(|own| own.region.clone());
         }
         codings.push(coding);
         if let Some(region) = &options.region {
@@ -601,23 +669,12 @@ fn encode_picture<T>(
         regions.push(options.region);
     }
 
-    let (size, separations) = grid(&request.grid, &planes)?;
-    let components = planes
-        .iter()
+    let components = components
+        .into_iter()
         .zip(&codings)
         .zip(&regions)
-        .zip(&separations)
-        .map(|((((source, plane), coding), region), separation)| {
-            let component = GeneralEncodeComponent::new(
-                plane.bits,
-                plane.signed,
-                source.samples(plane),
-                plane.stride,
-            )
-            .with_step_bytes(plane.step)
-            .with_big_endian(plane.big_endian)
-            .with_separation(separation.0, separation.1)
-            .with_quantization(coding.quantization());
+        .map(|((component, coding), region)| {
+            let component = component.with_quantization(coding.quantization());
             let component = match coding.guard_bits {
                 Some(guard_bits) => component.with_guard_bits(guard_bits),
                 None => component,
@@ -634,15 +691,17 @@ fn encode_picture<T>(
             }
         })
         .collect::<Vec<_>>();
-    let (x, y) = request.grid.origin.unwrap_or((0, 0));
     let image = GeneralEncodeImage::new(size.0, size.1, &components).with_origin(x, y);
 
-    // The transform takes three components alike.
+    // The transform takes three components that are coded alike.
+    let coded_signed = |index: usize| extensions.coded_signed(index, planes[index].1.signed);
     let alike = planes.len() >= 3
         && first.palette.is_none()
         && rgb
+        && !extensions.has_stages()
         && (1..3).all(|index| {
-            planes[index].1.bits == planes[0].1.bits
+            depth(index) == depth(0)
+                && coded_signed(index) == coded_signed(0)
                 && separations[index] == separations[0]
                 && codings[index].reversible() == codings[0].reversible()
         });
@@ -657,7 +716,7 @@ fn encode_picture<T>(
     let options = request.stream.apply(options);
 
     let borrowed = request.stream.borrowed(comments);
-    let markers = request.stream.markers(&borrowed);
+    let markers = request.stream.markers(&borrowed).with_part2(part2);
     let mut control = GeneralEncodeControl::default();
     if let Some(threads) = request.max_threads {
         control = control.with_max_threads(threads);
