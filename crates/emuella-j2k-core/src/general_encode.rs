@@ -10,12 +10,14 @@ pub use emuella_j2k_codestream::general_encode::{
     GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeComponentCollection,
     GeneralEncodeComponentStage, GeneralEncodeControl, GeneralEncodeDcOffsets,
-    GeneralEncodeDeadzone, GeneralEncodeDecorrelation, GeneralEncodeFrameRate, GeneralEncodeGamma,
-    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
+    GeneralEncodeDeadzone, GeneralEncodeDecomposition, GeneralEncodeDecorrelation,
+    GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses, GeneralEncodeImage,
+    GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
     GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
     GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeRegion,
-    GeneralEncodeRequirements, GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
+    GeneralEncodeRequirements, GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep,
+    GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
     GeneralEncodeTileProgression, GeneralEncodeVolume,
 };
 
@@ -88,10 +90,10 @@ pub fn encode_general(
 /// As [`encode_general`], and [`J2kError::Cancelled`] when stopped. An image
 /// that needs more than a limit of `control` is refused as
 /// [`J2kError::LimitExceeded`] with that field's name: before any working
-/// storage but the matrices of component stages is reserved when
-/// [`general_encode_requirements`] already exceed it, and otherwise when its
-/// main header or coded data reach it. A quality layer that cannot meet
-/// its target is [`J2kError::LayerTargetTooSmall`] or
+/// storage but the matrices of component stages and what decompositions and
+/// kernels come to is reserved when [`general_encode_requirements`] already
+/// exceed it, and otherwise when its main header or coded data reach it. A
+/// quality layer that cannot meet its target is [`J2kError::LayerTargetTooSmall`] or
 /// [`J2kError::LayerTargetTooHigh`].
 pub fn encode_general_with(
     image: &GeneralEncodeImage<'_>,

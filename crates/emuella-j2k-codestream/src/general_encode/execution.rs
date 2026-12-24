@@ -40,7 +40,8 @@ pub struct GeneralEncodeControl<'a> {
     /// The most bytes of working storage held at once, besides the image and
     /// the codestream. [`requirements`](super::requirements) tells what an
     /// image needs at least, which is checked before any of it is reserved
-    /// but the matrices of component stages.
+    /// but the matrices of component stages and what decompositions and
+    /// kernels come to. The main header counts too, without its comments.
     /// The coded data of a tile, whose size depends on the samples, is
     /// counted as its storage grows, and so is the old storage of the
     /// codestream while a larger one takes its place. Quality layers of a

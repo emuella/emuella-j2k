@@ -141,7 +141,7 @@ fn with_frame(
         .with_packet_lengths(packet_lengths)
         .with_progression_volumes(if divided { &volumes } else { &[] })
         .with_quality_layers(GeneralEncodeLayers::Bytes(&targets));
-    super::super::check_image(&image, &options, &markers).unwrap();
+    super::super::check_image(&image, &super::super::Settings::plain(&options), &markers).unwrap();
     with_encoder(&image, &options, &markers, each);
 }
 
@@ -211,14 +211,13 @@ fn slopes(
             let bands = super::super::tile_component(
                 encoder.grid.image,
                 encoder.options,
+                packet.component,
                 &encoder.image.components[usize::from(packet.component)],
             );
             let count: u64 = bands
                 .bands(packet.resolution)
                 .map(|band| {
-                    let cells = bands
-                        .code_blocks(packet.resolution, packet.precinct, &band)
-                        .cells;
+                    let cells = bands.code_blocks(packet.precinct, &band).cells;
                     cells.width() * cells.height()
                 })
                 .sum();

@@ -312,22 +312,27 @@ impl TileGrid {
         })
     }
 
-    /// Whether `window` takes this component, itself or for the component
+    /// Which components `window` takes, themselves or for the component
     /// transform of another.
-    fn wants(&self, window: &DataBinWindow, component: u16) -> bool {
+    fn wanted(&self, window: &DataBinWindow) -> Vec<bool> {
         let Some(components) = &window.components else {
-            return true;
+            return alloc::vec![true; self.components.len()];
         };
-        components.contains(&component)
-            || match self.joined {
-                Joined::None => false,
-                Joined::FirstThree => {
-                    component < 3 && components.iter().any(|&component| component < 3)
-                }
-                Joined::All => components
-                    .iter()
-                    .any(|&component| usize::from(component) < self.components.len()),
+        let mut wanted = alloc::vec![false; self.components.len()];
+        for &component in components {
+            if let Some(wanted) = wanted.get_mut(usize::from(component)) {
+                *wanted = true;
             }
+        }
+        let joined = match self.joined {
+            Joined::None => 0,
+            Joined::FirstThree => 3.min(wanted.len()),
+            Joined::All => wanted.len(),
+        };
+        if wanted[..joined].contains(&true) {
+            wanted[..joined].fill(true);
+        }
+        wanted
     }
 
     /// The precincts that `window` needs, by component and from the highest
@@ -337,9 +342,10 @@ impl TileGrid {
         window: &DataBinWindow,
         mut found: impl FnMut(PrecinctRun) -> Result<()>,
     ) -> Result<()> {
+        let wanted = self.wanted(window);
         for (index, component) in self.components.iter().enumerate() {
             let number = index as u16;
-            if !self.wants(window, number) {
+            if !wanted[index] {
                 continue;
             }
             let kept = component.levels().saturating_sub(window.discard_levels);
@@ -552,6 +558,13 @@ impl TileBins {
         })
     }
 
+    /// How many packets the tile has. The memory that this takes is in
+    /// proportion to them.
+    #[must_use]
+    pub fn packet_count(&self) -> usize {
+        self.packets.len()
+    }
+
     /// How many layers the first `bytes` bytes of a precinct's data-bin
     /// complete, which is the auxiliary value of a message that ends there
     /// (A.2.2).
@@ -680,6 +693,20 @@ impl WindowPlan {
     #[must_use]
     pub fn tiles(&self) -> &[u32] {
         &self.tiles
+    }
+
+    /// How many quality layers the plan takes: those of the tile with the most,
+    /// or as many as the window wants if that is fewer. 0 without a tile.
+    #[must_use]
+    pub const fn layers(&self) -> u16 {
+        self.layers
+    }
+
+    /// How many resolutions of tile-components the plan takes, which
+    /// [`Self::MAX_RUNS`] limits. Its memory is in proportion to them.
+    #[must_use]
+    pub fn run_count(&self) -> usize {
+        self.runs.len()
     }
 
     /// The plan for a JPP-stream: the main header, the header of each tile, and

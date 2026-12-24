@@ -10,7 +10,8 @@ segment holds the steps, and COD and COC name it by index where Part 1 gives the
 transform. `crates/emuella-j2k-codestream/src/part2/kernel.rs` checks each
 kernel and gives each tile-component its own. The general decoding path, in
 `general_part1/kernel_synthesis.rs`, then uses the kernel in place of the 5-3 or
-the 9-7 filter.
+the 9-7 filter. The encoder [writes](part2-encoding.md#kernels) such codestreams
+too.
 
 ## What is decoded
 
