@@ -29,6 +29,7 @@ pub struct Server {
     address: SocketAddr,
     control: Arc<Control>,
     thread: Option<JoinHandle<()>>,
+    handle: wake::Handle,
 }
 
 impl Server {
@@ -39,6 +40,7 @@ impl Server {
     pub fn start(catalogue: Catalogue, options: ServerOptions) -> io::Result<Self> {
         let listener = TcpListener::bind(options.address)?;
         let address = listener.local_addr()?;
+        let handle = wake::of(&listener)?;
         let control = Arc::new(Control::default());
         let ours = Arc::clone(&control);
         let thread = thread::Builder::new()
@@ -48,6 +50,7 @@ impl Server {
             address,
             control,
             thread: Some(thread),
+            handle,
         })
     }
 
@@ -63,7 +66,9 @@ impl Server {
     /// [`ServerLimits::stop_time`] to end, and are cut off then. They end sooner
     /// where they need the packets of a tile that are not at hand. All threads
     /// and connections are gone when this returns. It waits longer for a thread
-    /// that is in the middle of finding the packets of a tile.
+    /// that is in the middle of finding the packets of a tile. If the address has
+    /// left this machine, some systems do not let the server stop its thread that
+    /// accepts connections. It then ends the others and leaves that one.
     pub fn stop(self) {
         drop(self);
     }
@@ -75,7 +80,9 @@ impl Drop for Server {
             return;
         };
         self.control.stopping.store(true, Ordering::SeqCst);
-        // The thread that accepts connections wakes up for one.
+        wake::wake(&self.handle);
+        // Where that does not wake the thread that accepts connections, it wakes
+        // up for one.
         let mut address = self.address;
         if address.ip().is_unspecified() {
             address.set_ip(match address.ip() {
@@ -83,13 +90,56 @@ impl Drop for Server {
                 IpAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
             });
         }
+        let deadline = Instant::now() + WAKING;
         while !self.control.closed.load(Ordering::SeqCst) && !thread.is_finished() {
-            let _ = TcpStream::connect_timeout(&address, Duration::from_millis(100));
+            if Instant::now() >= deadline {
+                self.control.shut(Shutdown::Both);
+                return;
+            }
             thread::sleep(Duration::from_millis(1));
+            let _ = TcpStream::connect_timeout(&address, Duration::from_millis(100));
         }
         // A panic has been reported where it happened.
         let _ = thread.join();
     }
+}
+
+/// How long to go on waking the thread that accepts connections.
+const WAKING: Duration = Duration::from_secs(5);
+
+/// A second handle of the socket that listens. Shutting that down ends the wait
+/// for a connection on Linux, whatever became of the address. Other systems may
+/// not let a socket that listens be shut down.
+#[cfg(unix)]
+mod wake {
+    use std::{
+        io,
+        net::{Shutdown, TcpListener, TcpStream},
+        os::fd::OwnedFd,
+    };
+
+    pub type Handle = TcpStream;
+
+    pub fn of(listener: &TcpListener) -> io::Result<Handle> {
+        Ok(OwnedFd::from(listener.try_clone()?).into())
+    }
+
+    pub fn wake(handle: &Handle) {
+        let _ = handle.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(not(unix))]
+mod wake {
+    use std::{io, net::TcpListener};
+
+    pub type Handle = ();
+
+    pub fn of(_: &TcpListener) -> io::Result<Handle> {
+        Ok(())
+    }
+
+    pub fn wake((): &Handle) {}
 }
 
 impl fmt::Debug for Server {
@@ -362,4 +412,25 @@ fn let_go(stream: &TcpStream) {
     let deadline = Instant::now() + TIME;
     let mut rest = Vec::new();
     while rest.len() < BYTES && read_more(stream, &mut rest, deadline).is_ok() {}
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// As when the address has left the machine.
+    #[test]
+    fn a_server_stops_though_its_address_leads_nowhere() {
+        let options = ServerOptions::default();
+        let mut server = Server::start(Catalogue::new(), options).unwrap();
+        let address = server.address;
+        let mut open = TcpStream::connect(address).unwrap();
+        // Nobody listens there.
+        server.address.set_port(1);
+        let start = Instant::now();
+        server.stop();
+        assert!(start.elapsed() < WAKING);
+        assert!(!matches!(open.read(&mut [0]), Ok(1)));
+        assert!(TcpStream::connect(address).is_err());
+    }
 }

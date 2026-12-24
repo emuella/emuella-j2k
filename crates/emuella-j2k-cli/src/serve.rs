@@ -217,7 +217,7 @@ impl Shelf {
             // A pipe would wait for a writer when it is opened.
             let metadata = fs::metadata(path).map_err(|error| failed(&error))?;
             if !metadata.is_dir() {
-                match shelf.add(path) {
+                match shelf.add(path, None) {
                     Ok(()) => continue,
                     Err(Fault::File(error) | Fault::All(error)) => return Err(failed(&error)),
                 }
@@ -228,7 +228,7 @@ impl Shelf {
                         "it is a link; name it to offer what it leads to".to_owned()
                     }
                     Ok(metadata) if metadata.is_dir() => continue,
-                    Ok(_) => match shelf.add(&file) {
+                    Ok(metadata) => match shelf.add(&file, Some(&metadata)) {
                         Ok(()) => continue,
                         Err(Fault::File(error)) => error,
                         Err(Fault::All(error)) => {
@@ -247,14 +247,15 @@ impl Shelf {
         Ok(shelf)
     }
 
-    fn add(&mut self, path: &Path) -> Result<(), Fault> {
+    /// `seen` is what a directory had under this name.
+    fn add(&mut self, path: &Path, seen: Option<&Metadata>) -> Result<(), Fault> {
         let own = |error: String| Fault::File(error);
         let name = path
             .file_name()
             .ok_or_else(|| own("it has no name".to_owned()))?
             .to_str()
             .ok_or_else(|| own("its name is not UTF-8".to_owned()))?;
-        let source = Unchanged::open(path, name)?;
+        let source = Unchanged::open(path, name, seen)?;
         let id = source.id.clone();
         self.catalogue
             .add(name, &id, source)
@@ -319,7 +320,7 @@ struct Unchanged {
 }
 
 impl Unchanged {
-    fn open(path: &Path, name: &str) -> Result<Self, Fault> {
+    fn open(path: &Path, name: &str, seen: Option<&Metadata>) -> Result<Self, Fault> {
         let own = |error: io::Error| Fault::File(error.to_string());
         let not_a_file = || Fault::File("it is not a file".to_owned());
         if !fs::metadata(path).map_err(own)?.is_file() {
@@ -333,6 +334,10 @@ impl Unchanged {
         let metadata = file.metadata().map_err(own)?;
         if !metadata.is_file() {
             return Err(not_a_file());
+        }
+        // A link may have taken the place of the file since then.
+        if seen.is_some_and(|seen| place(seen)[2..] != place(&metadata)[2..]) {
+            return Err(Fault::File("another has just taken its place".to_owned()));
         }
         let modified = metadata.modified().map_err(own)?;
         let mut hasher = DefaultHasher::new();
@@ -439,6 +444,24 @@ mod tests {
         );
         assert!(ignore_input);
         assert!(read("--help").unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_takes_the_place_of_a_file_is_not_followed() {
+        let folder = std::env::temp_dir().join(format!("emuella-serve-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let [file, secret] = ["a.jp2", "secret"].map(|name| folder.join(name));
+        for path in [&file, &secret] {
+            fs::write(path, "same").unwrap();
+        }
+        let seen = fs::symlink_metadata(&file).unwrap();
+        assert!(Unchanged::open(&file, "a.jp2", Some(&seen)).is_ok());
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&secret, &file).unwrap();
+        let opened = Unchanged::open(&file, "a.jp2", Some(&seen));
+        assert!(matches!(opened, Err(Fault::File(_))));
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

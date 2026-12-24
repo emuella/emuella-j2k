@@ -304,6 +304,8 @@ pub struct Client {
     cache: Cache,
     received: u64,
     progress: Progress,
+    /// When all calls must have ended.
+    end: Option<Instant>,
 }
 
 impl fmt::Debug for Client {
@@ -336,7 +338,22 @@ impl Client {
             cache: Cache::for_stream(form, limits.cache),
             received: 0,
             progress: Progress::default(),
+            end: None,
         })
+    }
+
+    /// Let no call of [`fetch`](Self::fetch) or [`close`](Self::close) from now on
+    /// last longer than until `end`, or than the limits alone say without one.
+    /// Several calls then have one limit together. One that is over it ends with
+    /// an [`Io`](ClientError::Io) of the kind `TimedOut`.
+    pub fn finish_by(&mut self, end: Option<Instant>) {
+        self.end = end;
+    }
+
+    /// `time` from now, or the end of all calls when that is sooner.
+    fn deadline(&self, time: Duration) -> Instant {
+        let deadline = Instant::now() + time;
+        self.end.map_or(deadline, |end| end.min(deadline))
     }
 
     /// Ask for a window, and take in what comes until the response ends.
@@ -360,7 +377,7 @@ impl Client {
     /// of them.
     pub fn fetch(&mut self, wanted: &Query) -> Result<Fetched, ClientError> {
         check(wanted).map_err(ClientError::Request)?;
-        let deadline = Instant::now() + self.limits.fetch_time;
+        let deadline = self.deadline(self.limits.fetch_time);
         let before = self.received;
         let (mut attempts, mut counted) = (1, 1);
         self.progress.start(wanted);
@@ -488,7 +505,7 @@ impl Client {
     /// lost when that does not reach it, as it ends the session by itself after
     /// a time.
     pub fn close(mut self) {
-        let deadline = Instant::now() + self.limits.connect_time;
+        let deadline = self.deadline(self.limits.connect_time);
         if let Some(Channel { cid, path }) = self.channel.take() {
             let mut query = Query::default();
             query.cid = Some(cid);

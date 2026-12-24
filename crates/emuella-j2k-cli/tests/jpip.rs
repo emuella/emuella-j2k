@@ -567,6 +567,8 @@ fn fetch_refuses_before_it_asks_a_server() {
         ("U a.png --step 1023", "--step takes 1024 to 134217728"),
         ("U a.png --step 134217729", "--step takes 1024 to"),
         ("U a.png --max-bytes many", "--max-bytes: \"many\" is not"),
+        ("U a.png --max-time 0", "--max-time must be at least 1"),
+        ("U a.png --max-time 1.5", "--max-time: \"1.5\" is not"),
         ("U a.png --max-cache-bytes -5", "--max-cache-bytes: \"-5\""),
         ("U --save", "--save needs a value"),
         ("U --save a.jp2 --format png", "--format needs a PICTURE"),
@@ -605,6 +607,7 @@ fn fetch_refuses_a_window_that_the_image_has_not() {
     image(&folder);
     let server = Served::start(&folder, "image.jp2");
     let url = server.url();
+    fs::write(folder.join("taken_2.pgx"), "old").unwrap();
     let before = names(&folder);
     for (options, requests) in [
         ("x.png --region 90,0,1,1", 1),
@@ -619,7 +622,12 @@ fn fetch_refuses_a_window_that_the_image_has_not() {
         ("x.png --max-output-samples 100", 1),
         ("x.png --max-cache-bytes 100", 0),
         ("x.png --max-cache-bytes 3000", 1),
-        ("x.pgm", 2),
+        ("x.pgm", 1),
+        ("x.pgm --components 0,1,2", 1),
+        ("x.ppm --components 2 --reduce 3 --region 60,60,30,10", 1),
+        ("x.png --components 0,1", 1),
+        ("x.pgx --save x_1.pgx", 1),
+        ("taken.pgx --reduce 1", 1),
     ] {
         let errors = fail(&folder, &format!("fetch {url} {options}"));
         let answered = errors.matches(" received ").count();
@@ -907,5 +915,40 @@ fn a_server_that_sends_a_byte_at_a_time_is_given_up() {
     let errors = fail(&folder, &format!("fetch {url} x.png"));
     assert!(errors.contains("too little at a time"), "{errors}");
     assert_eq!(server.join().unwrap(), 1000);
+    assert!(names(&folder).is_empty());
+}
+
+/// Each request is answered in time, and all of them together are not.
+#[test]
+fn a_fetch_ends_when_its_time_is_over() {
+    let folder = folder("jpip-time");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/a.jp2", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        // The program has ended when its connection closes.
+        let (mut client, _) = listener.accept().unwrap();
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: image/jpp-stream\r\nJPIP-tid: a\r\n\
+                    Transfer-Encoding: chunked\r\n\r\n";
+        let _ = client.write_all(head.as_bytes());
+        let message = encode_message(DataMessage {
+            key: BinKey { class: 6, id: 0 },
+            offset: 0,
+            final_bin: true,
+            auxiliary: None,
+            bytes: &[0; 5000],
+        });
+        for byte in message.unwrap() {
+            if client.write_all(&[b'1', 13, 10, byte, 13, 10]).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let start = Instant::now();
+    let errors = fail(&folder, &format!("fetch {url} x.png --max-time 1"));
+    assert!(errors.contains("--max-time is over"), "{errors}");
+    let took = start.elapsed();
+    assert!((Duration::from_secs(1)..Duration::from_secs(20)).contains(&took));
+    server.join().unwrap();
     assert!(names(&folder).is_empty());
 }

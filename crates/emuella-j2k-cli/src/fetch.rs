@@ -6,7 +6,7 @@ use crate::picture::{self, Format};
 use crate::{decode, output, print_text, say, signals};
 use decode::Source;
 use emuella_j2k_core::{
-    ComponentSelection, DataBinRebuild, DecodeLimits, PartialDecodeOptions, RebuiltImage,
+    ComponentSelection, DataBinRebuild, DecodeLimits, PartialDecodeOptions, RebuiltImage, Region,
     ResolutionLevel, component_domains_differ, decode_partial_component_info,
     decode_rendered_partial_info, decode_shape,
 };
@@ -14,6 +14,7 @@ use emuella_jpip::{FrameSize, ImageArea, IndexRange, Query, Reply, Round, Stream
 use emuella_jpip_http::{Client, ClientError, ClientOptions};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub(crate) const HELP: &str = "\
 usage: emuella-j2k fetch [options] URL [PICTURE]
@@ -34,6 +35,7 @@ options:
   --layers N                   get the first N quality layers only
   --components all|N,N,...     get stored components, counted from 0
   --max-bytes N                stop after some N bytes, with what has come then
+  --max-time N                 give up after N seconds
   --stream jpp|jpt             ask for data by precincts, or by tiles; not jpp
   --step N                     ask for N bytes at a time, not 1048576
   --max-cache-bytes N          hold at most N bytes, not 134217728
@@ -72,6 +74,7 @@ struct Request {
     client: ClientOptions,
     step: u64,
     most: Option<u64>,
+    time: Option<Duration>,
 }
 
 pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
@@ -80,7 +83,15 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     };
     request.check_names()?;
     let mut client = Client::new(&request.url, request.client.clone()).map_err(failed)?;
-    let result = get(&mut client, &request);
+    // What is past the end of all time is as good as no limit.
+    let end = request
+        .time
+        .and_then(|time| Instant::now().checked_add(time));
+    client.finish_by(end);
+    let result = get(&mut client, &request).map_err(|error| match end {
+        Some(end) if Instant::now() >= end => format!("{error}; --max-time is over"),
+        _ => error,
+    });
     // The server ends the session by itself, but only after a time.
     client.close();
     let rebuilt = result?;
@@ -164,6 +175,7 @@ fn get(client: &mut Client, request: &Request) -> Result<RebuiltImage, String> {
     };
     if let Some(headers) = &headers {
         check(headers, request)?;
+        check_picture(headers, area, request)?;
     }
     let query = window(area, &request.decode.source, headers.as_deref())?;
     let most = request
@@ -266,6 +278,67 @@ fn check(headers: &[u8], request: &Request) -> Result<(), String> {
     picture_of(headers, request).map(drop)
 }
 
+/// Refuse what the picture could not be written as, and names that are taken, as
+/// far as a corner of it tells.
+fn check_picture(headers: &[u8], area: ImageArea, request: &Request) -> Result<(), String> {
+    let Some(output) = &request.picture else {
+        return Ok(());
+    };
+    let (mut part, components) = match &request.decode.source {
+        Source::Components(options) => (options.clone(), true),
+        Source::RenderedPartial(options) => (options.clone(), false),
+        Source::Rendered(options) => {
+            let part = PartialDecodeOptions::default()
+                .with_target_layout(options.target_layout)
+                .with_limits(options.limits)
+                .with_any_icc_profile(options.any_icc_profile)
+                .with_icc_black_point_compensation(options.icc_black_point_compensation);
+            (part, false)
+        }
+    };
+    let reduce = match part.resolution {
+        ResolutionLevel::Reduced { discard_levels } => discard_levels,
+        _ => 0,
+    };
+    // Every component of the usual samplings has a sample in it.
+    let side = 8_u32.checked_shl(reduce.into()).unwrap_or(u32::MAX);
+    let mut corner = part.region.unwrap_or(Region {
+        x: 0,
+        y: 0,
+        width: area.end[0] - area.start[0],
+        height: area.end[1] - area.start[1],
+    });
+    corner.width = corner.width.min(side);
+    corner.height = corner.height.min(side);
+    part.region = Some(corner);
+    let corner = if components {
+        Source::Components(part)
+    } else {
+        Source::RenderedPartial(part)
+    };
+    // What fails here has a better message once everything has come.
+    let Ok((image, srgb)) = decode::decode_image(headers, &corner) else {
+        return Ok(());
+    };
+    let pictures = decode::pictures(&image, srgb, &request.decode, output)?;
+    check_pictures(&pictures, request)
+}
+
+/// Refuse pictures that the format does not hold, and names that are taken.
+fn check_pictures(
+    pictures: &[(PathBuf, picture::Picture<'_>)],
+    request: &Request,
+) -> Result<(), String> {
+    for (path, picture) in pictures {
+        picture::check(picture, request.decode.format)?;
+        output::check(path, &[], request.force)?;
+        if let Some(save) = &request.save {
+            differ(save, path)?;
+        }
+    }
+    Ok(())
+}
+
 fn picture_of(bytes: &[u8], request: &Request) -> Result<(emuella_j2k_core::Image, bool), String> {
     decode::decode_image(bytes, &request.decode.source)
         .map_err(|error| format!("cannot decode what was fetched: {error}"))
@@ -364,13 +437,7 @@ fn write(request: &Request, rebuilt: &RebuiltImage) -> Result<(), String> {
         }
         _ => Vec::new(),
     };
-    for (path, picture) in &pictures {
-        picture::check(picture, request.decode.format)?;
-        output::check(path, &[], request.force)?;
-        if let Some(save) = &request.save {
-            differ(save, path)?;
-        }
-    }
+    check_pictures(&pictures, request)?;
     // An interrupted write must not leave half a file.
     let mut files = output::Files::new(&[], request.force);
     files.stop_at_a_signal()?;
@@ -418,7 +485,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
     // What `decode` parses, and the first of these that only a picture has.
     let (mut passed, mut only_picture) = (Vec::<OsString>::new(), None);
     let (mut save, mut force, mut form, mut step) = (None, None, None, None);
-    let (mut most, mut cache) = (None, None);
+    let (mut most, mut cache, mut time) = (None, None, None);
     while let Some(argument) = arguments.next()? {
         let name = match argument {
             Argument::Option(name) => name,
@@ -448,6 +515,13 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
                 set(&mut step, &name, value)?;
             }
             "--max-bytes" => set(&mut most, &name, arguments.number::<u64>(&name)?)?,
+            "--max-time" => {
+                let seconds = arguments.number::<u64>(&name)?;
+                if seconds == 0 {
+                    return Err(format!("{name} must be at least 1"));
+                }
+                set(&mut time, &name, Duration::from_secs(seconds))?;
+            }
             "--max-cache-bytes" => set(&mut cache, &name, arguments.number::<usize>(&name)?)?,
             "--region" | "--reduce" | "--layers" | "--components" => {
                 passed.push(format!("{name}={}", arguments.value(&name)?).into());
@@ -503,13 +577,13 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
         client,
         step: step.unwrap_or(1 << 20),
         most,
+        time,
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use emuella_j2k_core::Region;
 
     fn read(line: &str) -> Result<Option<Request>, String> {
         parse(line.split_whitespace().map(OsString::from).collect())
@@ -524,7 +598,7 @@ mod tests {
     fn options_go_to_the_fetch_and_to_the_decode() {
         let request = read(
             "--region 1,2,3,4 --save=a.jp2 http://a/b --force --stream jpt --step 2048 \
-             --max-bytes 9 --max-cache-bytes 5000 --format pnm out",
+             --max-bytes 9 --max-time 7 --max-cache-bytes 5000 --format pnm out",
         )
         .unwrap()
         .unwrap();
@@ -534,6 +608,7 @@ mod tests {
         assert_eq!(request.decode.format, Format::Pnm);
         assert!(request.force);
         assert_eq!((request.step, request.most), (2048, Some(9)));
+        assert_eq!(request.time, Some(Duration::from_secs(7)));
         assert_eq!(request.client.form, StreamKind::Jpt);
         assert_eq!(request.client.limits.cache.bytes, 5000);
         let region = Region {
