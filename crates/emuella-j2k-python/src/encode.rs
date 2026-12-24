@@ -9,6 +9,7 @@
 
 pub(crate) mod file;
 pub(crate) mod parameters;
+mod part2;
 pub(crate) mod samples;
 
 use std::sync::Arc;
@@ -17,11 +18,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use emuella_j2k_core::J2kError as CodecError;
 use emuella_j2k_core::{
     GeneralEncodeControl, GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodeRequirements, GeneralEncodeTileProgression, encode_general_file,
-    encode_general_with, general_encode_requirements,
+    GeneralEncodePart2, GeneralEncodeRequirements, GeneralEncodeTileProgression,
+    encode_general_file, encode_general_with, general_encode_component_depths,
+    general_encode_decorrelation, general_encode_requirements,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PyList};
 
 use crate::dict::copied;
 use crate::general::codec_error;
@@ -30,6 +32,7 @@ use parameters::{
     Coding, Comment, Layers, ProgressionVolume, Quantization, QuantizationArgument, packet_headers,
     profile, progression, tile_parts,
 };
+use part2::Part2;
 use samples::{Component, Defaults, Picture};
 
 /// Register the encoding classes and functions on the module.
@@ -41,6 +44,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<CancelFlag>()?;
     module.add_class::<FileOptions>()?;
     module.add_class::<file::Palette>()?;
+    part2::register(module)?;
     module.add_function(wrap_pyfunction!(file::wrap_codestream, module)?)?;
     Ok(())
 }
@@ -87,6 +91,7 @@ pub(crate) struct Encoder {
     volumes: Vec<ProgressionVolume>,
     tile_volumes: Vec<(u16, Vec<ProgressionVolume>)>,
     layers: Layers,
+    part2: Option<Py<Part2>>,
     /// The limits, without a stop flag.
     limits: GeneralEncodeControl<'static>,
 }
@@ -133,12 +138,19 @@ impl Encoder {
             .with_tile_progressions(&tile_progressions)
             .with_comments(&comments)
             .with_quality_layers(self.layers.describe());
-        py.detach(|| {
-            // An item may be wider than the facade's samples are, which it
-            // then never sees whole.
-            components.check_spare_bytes()?;
-            code(&image, &self.options, &markers)
-        })
+        let encode = |part2: GeneralEncodePart2<'_>| {
+            let markers = markers.with_part2(part2);
+            py.detach(|| {
+                // An item may be wider than the facade's samples are, which it
+                // then never sees whole.
+                components.check_spare_bytes()?;
+                code(&image, &self.options, &markers)
+            })
+        };
+        match &self.part2 {
+            Some(part2) => part2.get().with(encode),
+            None => encode(GeneralEncodePart2::default()),
+        }
         .map_err(|error| codec_error(py, error))
     }
 
@@ -237,7 +249,7 @@ impl Encoder {
         progression_volumes=Vec::new(), tile_progressions=Vec::new(), start_of_packet=false,
         end_of_packet_header=false, tile_part_lengths=false, packet_lengths=false,
         packet_headers="bit_stream", comments=Vec::new(), layers=None, profile=None,
-        max_threads=None, max_working_bytes=None, max_output_bytes=None))]
+        part2=None, max_threads=None, max_working_bytes=None, max_output_bytes=None))]
     fn new(
         coding: Option<Coding>,
         quantization: Option<QuantizationArgument>,
@@ -257,6 +269,7 @@ impl Encoder {
         comments: Vec<Bound<'_, PyAny>>,
         layers: Option<(String, Vec<Option<u64>>)>,
         profile: Option<(String, (u32, u32))>,
+        part2: Option<Py<Part2>>,
         max_threads: Option<usize>,
         max_working_bytes: Option<u64>,
         max_output_bytes: Option<u64>,
@@ -310,6 +323,7 @@ impl Encoder {
             volumes: progression_volumes,
             tile_volumes: tile_progressions,
             layers: Layers::new(layers)?,
+            part2,
             limits,
         })
     }
@@ -403,5 +417,57 @@ impl Encoder {
         dict.set_item("code_blocks", requirements.code_blocks)?;
         dict.set_item("working_bytes", requirements.working_bytes)?;
         Ok(dict)
+    }
+
+    /// The bits of each component that the codestream of an image has, under the
+    /// encoder's `part2`. The steps of a quantisation are relative to them. No
+    /// sample is read.
+    #[pyo3(signature = (image, *, layout="HWC", precision=None, size=None, origin=(0, 0)))]
+    fn component_depths<'py>(
+        &self,
+        py: Python<'py>,
+        image: &Bound<'py, PyAny>,
+        layout: &str,
+        precision: Option<u8>,
+        size: Option<(u32, u32)>,
+        origin: (u32, u32),
+    ) -> PyResult<Bound<'py, PyList>> {
+        let picture = Picture::new(image, layout, precision, size, origin)?;
+        picture.check_shapes()?;
+        let depths = self.call(py, &picture, None, |image, _, markers| {
+            general_encode_component_depths(image, &markers.part2)
+        })?;
+        PyList::new(py, depths)
+    }
+
+    /// Derive the arrays that make `components` of an image, up to 256 numbers
+    /// of them, from the `kept` components without correlation that vary most: a
+    /// dictionary of the `array` and `offsets` of a `ComponentCollection`, and
+    /// of the `variances` of the decorrelated components, those left out too.
+    /// The samples count as a point transform of the encoder's `part2` makes
+    /// them. Nothing else of that has any effect.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (image, components, kept, *, layout="HWC", precision=None, size=None,
+        origin=(0, 0), cancel=None))]
+    fn decorrelation<'py>(
+        &self,
+        py: Python<'py>,
+        image: &Bound<'py, PyAny>,
+        components: &Bound<'py, PyAny>,
+        kept: usize,
+        layout: &str,
+        precision: Option<u8>,
+        size: Option<(u32, u32)>,
+        origin: (u32, u32),
+        cancel: Option<Bound<'py, CancelFlag>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let components = part2::indices(components)?;
+        let picture = Picture::new(image, layout, precision, size, origin)?;
+        picture.check_shapes()?;
+        let cancel = cancel.as_ref().map(Bound::get);
+        let found = self.on_copies(py, &picture, cancel, |image, _, markers, control| {
+            general_encode_decorrelation(image, &markers.part2, &components, kept, control)
+        })?;
+        part2::decorrelation(py, &found, components.len())
     }
 }

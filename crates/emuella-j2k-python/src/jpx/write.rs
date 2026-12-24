@@ -23,8 +23,8 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
 use crate::dict::copied;
 use crate::encode::file::{resolution, uuid};
-use crate::encode::parameters::choice;
-use crate::general::{codec_error, invalid};
+use crate::encode::parameters::{as_type, choice, refused};
+use crate::general::codec_error;
 
 /// Most entries of all lists of a file to write, each counted as often as
 /// something names it. A list of codestream groups may be in itself.
@@ -33,25 +33,6 @@ const MAX_ENTRIES: usize = 1 << 20;
 /// How many groups of codestreams may be in each other, which is the facade's
 /// rule. It is kept here too, as a list may be in itself.
 const MAX_GROUPS: usize = 32;
-
-/// `value` as a `T`, or a refusal that says what of `parameter` it is.
-fn as_type<'py, T>(parameter: &str, what: &str, value: &Bound<'py, PyAny>) -> PyResult<T>
-where
-    T: for<'a> FromPyObject<'a, 'py>,
-{
-    value.extract::<T>().map_err(|error| {
-        let error: PyErr = error.into();
-        if error.is_instance_of::<PyTypeError>(value.py()) {
-            let error = error.value(value.py());
-            return PyTypeError::new_err(format!("`{parameter}`: {what}: {error}"));
-        }
-        error
-    })
-}
-
-fn refused(parameter: &str, message: &str) -> PyErr {
-    invalid(&format!("invalid parameter `{parameter}`: {message}"))
-}
 
 /// A dictionary of `parameter`, whose keys are all known.
 struct Fields<'py> {
@@ -473,14 +454,19 @@ impl Reader {
                 "`{parameter}`: {what} is a list, and not {kind}"
             )));
         }
-        let left = self.entries_left.get().checked_sub(value.len()?);
-        self.entries_left.set(left.ok_or_else(|| {
-            refused(
-                parameter,
-                &format!("the lists of a file have at most {MAX_ENTRIES} entries together"),
-            )
-        })?);
-        value.try_iter()?.map(|item| read(&item?)).collect()
+        // They are counted as they come, for a list may say that it has fewer.
+        let one = |item: PyResult<Bound<'py, PyAny>>| {
+            let item = item?;
+            let left = self.entries_left.get().checked_sub(1);
+            self.entries_left.set(left.ok_or_else(|| {
+                refused(
+                    parameter,
+                    &format!("the lists of a file have at most {MAX_ENTRIES} entries together"),
+                )
+            })?);
+            read(&item)
+        };
+        value.try_iter()?.map(one).collect()
     }
 
     /// The list `key` of `fields`, unless it is absent or `None`.

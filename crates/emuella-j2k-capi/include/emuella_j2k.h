@@ -58,6 +58,26 @@
 #define EMUELLA_J2K_BLOCK_CODER_MIXED 2
 
 /**
+ * Bit-plane bypass from the fourth bit-plane of a code-block.
+ */
+#define EMUELLA_J2K_BYPASS_START_FOURTH_BIT_PLANE 4
+
+/**
+ * Bit-plane bypass from where Part 1 starts it.
+ */
+#define EMUELLA_J2K_BYPASS_START_PART_1 0
+
+/**
+ * Bit-plane bypass from the second bit-plane of a code-block.
+ */
+#define EMUELLA_J2K_BYPASS_START_SECOND_BIT_PLANE 2
+
+/**
+ * Bit-plane bypass from the third bit-plane of a code-block.
+ */
+#define EMUELLA_J2K_BYPASS_START_THIRD_BIT_PLANE 3
+
+/**
  * Channel association: the whole image. Others are the number of a colour,
  * from 1, or `EMUELLA_J2K_CHANNEL_ASSOCIATION_NONE`.
  */
@@ -182,6 +202,21 @@
 #define EMUELLA_J2K_CONTAINER_DEFAULT_MAX_FILE_BYTES (256 << 20)
 
 /**
+ * One adjustment for every sub-band.
+ */
+#define EMUELLA_J2K_DEADZONE_DERIVED 1
+
+/**
+ * An adjustment for each sub-band, in the order of the steps.
+ */
+#define EMUELLA_J2K_DEADZONE_EXPOUNDED 2
+
+/**
+ * Deadzones as wide as those of Part 1. No adjustments.
+ */
+#define EMUELLA_J2K_DEADZONE_STANDARD 0
+
+/**
  * Native codestream components, without the container's presentation boxes.
  */
 #define EMUELLA_J2K_DECODE_MODE_COMPONENTS 1
@@ -198,9 +233,20 @@
 #define EMUELLA_J2K_ENCODED_DEFAULT_PIECE_BYTES (1 << 20)
 
 /**
+ * Most collections of components in all stages of one encode together; a C
+ * request limit, above what the encoder admits.
+ */
+#define EMUELLA_J2K_ENCODE_MAX_COLLECTIONS (1 << 20)
+
+/**
  * Most components of an image to encode, and of an image header.
  */
 #define EMUELLA_J2K_ENCODE_MAX_COMPONENTS 16384
+
+/**
+ * Most sub-bands of a component, under any decomposition.
+ */
+#define EMUELLA_J2K_ENCODE_MAX_SUB_BANDS 1537
 
 /**
  * Most progression order volumes of one encode, in the image and all its
@@ -256,6 +302,12 @@
  * Greyscale.
  */
 #define EMUELLA_J2K_FILE_COLOR_GRAYSCALE 0
+
+/**
+ * The code points of Rec. ITU-T H.273 | ISO/IEC 23091-2 given, which only a
+ * JPH file may hold.
+ */
+#define EMUELLA_J2K_FILE_COLOR_PARAMETERIZED 6
 
 /**
  * The restricted ICC profile given, which a JP2 or JPH file may hold.
@@ -557,6 +609,18 @@
 #define EMUELLA_J2K_JPX_WRITE_MAX_ENTRIES (1 << 20)
 
 /**
+ * A kernel of real numbers, for a component with quantisation. Its steps have
+ * `reals`.
+ */
+#define EMUELLA_J2K_KERNEL_IRREVERSIBLE 1
+
+/**
+ * A kernel of whole numbers, for a component without quantisation. Its steps
+ * have `integers`.
+ */
+#define EMUELLA_J2K_KERNEL_REVERSIBLE 0
+
+/**
  * Each layer value is the bytes of the codestream up to the layer.
  */
 #define EMUELLA_J2K_LAYERS_BYTES 2
@@ -760,6 +824,36 @@
 #define EMUELLA_J2K_MJ2_PICTURE_TOP_FIELD 3
 
 /**
+ * Numbers of type `float`, in the IEEE 754 format of 32 bits.
+ */
+#define EMUELLA_J2K_NUMBERS_FLOAT_32 4
+
+/**
+ * Numbers of type `double`, in the IEEE 754 format of 64 bits.
+ */
+#define EMUELLA_J2K_NUMBERS_FLOAT_64 5
+
+/**
+ * No numbers.
+ */
+#define EMUELLA_J2K_NUMBERS_NONE 0
+
+/**
+ * Numbers of type `int16_t`.
+ */
+#define EMUELLA_J2K_NUMBERS_SIGNED_16 2
+
+/**
+ * Numbers of type `int32_t`.
+ */
+#define EMUELLA_J2K_NUMBERS_SIGNED_32 3
+
+/**
+ * Numbers of type `uint8_t`.
+ */
+#define EMUELLA_J2K_NUMBERS_UNSIGNED_8 1
+
+/**
  * Packet headers in the bit stream, each before its packet's data.
  */
 #define EMUELLA_J2K_PACKET_HEADERS_BIT_STREAM 0
@@ -773,6 +867,26 @@
  * Packet headers packed in the tile-part headers.
  */
 #define EMUELLA_J2K_PACKET_HEADERS_TILE_PART_HEADERS 2
+
+/**
+ * The decoder applies the curve of `gamma`.
+ */
+#define EMUELLA_J2K_POINT_TRANSFORM_GAMMA 1
+
+/**
+ * The coded values are the samples.
+ */
+#define EMUELLA_J2K_POINT_TRANSFORM_NONE 0
+
+/**
+ * The decoder takes the coded values for signs and magnitudes.
+ */
+#define EMUELLA_J2K_POINT_TRANSFORM_SIGN_MAGNITUDE 3
+
+/**
+ * The decoder looks the coded values up in `table`.
+ */
+#define EMUELLA_J2K_POINT_TRANSFORM_TABLE 2
 
 /**
  * The 2K digital cinema profile: up to 2048 by 1080 samples, and up to 60
@@ -852,6 +966,26 @@
  * has no single source component. No codestream component has this index.
  */
 #define EMUELLA_J2K_SOURCE_COMPONENT_NONE 65535
+
+/**
+ * Split in both directions, as every level of Part 1 is.
+ */
+#define EMUELLA_J2K_SPLIT_BOTH 1
+
+/**
+ * Split along its rows alone.
+ */
+#define EMUELLA_J2K_SPLIT_HORIZONTAL 2
+
+/**
+ * Not split.
+ */
+#define EMUELLA_J2K_SPLIT_NONE 0
+
+/**
+ * Split along its columns alone.
+ */
+#define EMUELLA_J2K_SPLIT_VERTICAL 3
 
 /**
  * Inspection admits rendering of the whole file.
@@ -1514,6 +1648,296 @@ typedef struct EmuellaJ2kEncodeCommentV0 {
 } EmuellaJ2kEncodeCommentV0;
 
 /**
+ * The curve that a decoder applies as a point transform, as the codestream
+ * states it. `docs/part2-encoding.md` has the scale of each parameter.
+ */
+typedef struct EmuellaJ2kEncodeGammaV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  uint32_t exponent;
+  uint32_t toe_slope;
+  uint32_t threshold;
+  uint32_t continuity_a;
+  uint32_t continuity_b;
+  /**
+   * Bits of the coded values, which are unsigned.
+   */
+  uint8_t coded_bits;
+  uint8_t reserved_bytes[3];
+} EmuellaJ2kEncodeGammaV0;
+
+/**
+ * The table that a decoder looks coded values up in, as a point transform.
+ */
+typedef struct EmuellaJ2kEncodePointTableV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * 2 to 8192 entries that never fall, at equal distances from `minimum` to
+   * `maximum` of the coded range.
+   */
+  const uint32_t *values;
+  uint32_t value_count;
+  /**
+   * The coded value of the first entry, in units of 1 / (2^32 - 1) of the
+   * coded range.
+   */
+  uint32_t minimum;
+  /**
+   * The coded value of the last entry, above `minimum`. A table over the
+   * whole range goes from 0 to 2^32 - 1.
+   */
+  uint32_t maximum;
+  /**
+   * Bits of the entries, 1 to 32.
+   */
+  uint8_t precision;
+  /**
+   * Bits of the coded values.
+   */
+  uint8_t coded_bits;
+  /**
+   * One for signed coded values, or zero.
+   */
+  uint8_t coded_signed;
+  uint8_t reserved_byte;
+} EmuellaJ2kEncodePointTableV0;
+
+/**
+ * How the wavelet transform divides a component into sub-bands.
+ */
+typedef struct EmuellaJ2kEncodeDecompositionV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The first split of each decomposition level, the finest level first:
+   * `EMUELLA_J2K_SPLIT_*` values other than `NONE`.
+   */
+  const uint8_t *splits;
+  /**
+   * How many times each level splits at most, 1 to 3. The last one holds for
+   * the levels after it, and none at all means 1.
+   */
+  const uint8_t *depths;
+  /**
+   * The splits below the first ones, as `EMUELLA_J2K_SPLIT_*` values, or none
+   * to split every part in both directions as deep as its level goes.
+   */
+  const uint8_t *structure;
+  uint32_t split_count;
+  uint32_t depth_count;
+  uint32_t structure_count;
+  uint32_t reserved_word;
+} EmuellaJ2kEncodeDecompositionV0;
+
+/**
+ * One lifting step of a wavelet kernel. The array that the kernel's kind does
+ * not have is null.
+ */
+typedef struct EmuellaJ2kEncodeKernelStepV0 {
+  /**
+   * The coefficients of a reversible kernel, from the nearest samples
+   * outwards, or null.
+   */
+  const int16_t *integers;
+  /**
+   * The coefficients of an irreversible kernel, in the same order, or null.
+   */
+  const double *reals;
+  uint32_t coefficient_count;
+  /**
+   * What a reversible kernel adds before it divides, and otherwise zero.
+   */
+  int16_t residue;
+  /**
+   * The power of two that a reversible kernel divides by, and otherwise
+   * zero.
+   */
+  uint8_t exponent;
+  uint8_t reserved_byte;
+} EmuellaJ2kEncodeKernelStepV0;
+
+/**
+ * A symmetric wavelet kernel in place of the 5-3 or 9-7 transform.
+ */
+typedef struct EmuellaJ2kEncodeKernelV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The scale of an irreversible kernel, and otherwise zero.
+   */
+  double scale;
+  /**
+   * The lifting steps in the order of the codestream, of which a decoder
+   * applies the last first.
+   */
+  const struct EmuellaJ2kEncodeKernelStepV0 *steps;
+  uint32_t step_count;
+  /**
+   * An `EMUELLA_J2K_KERNEL_*` value.
+   */
+  uint8_t kind;
+  /**
+   * One where a decoder's first step changes the samples at odd positions,
+   * or zero.
+   */
+  uint8_t starts_odd;
+  uint8_t reserved_bytes[2];
+} EmuellaJ2kEncodeKernelV0;
+
+/**
+ * The extensions that one component uses. Those of a null pointer or a zero
+ * field are not used.
+ *
+ * The point transform is of a component of the image. Under component stages
+ * everything else is of the component of the codestream in the same place.
+ */
+typedef struct EmuellaJ2kEncodePart2ComponentV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * For `EMUELLA_J2K_POINT_TRANSFORM_GAMMA`, and otherwise null.
+   */
+  const struct EmuellaJ2kEncodeGammaV0 *gamma;
+  /**
+   * For `EMUELLA_J2K_POINT_TRANSFORM_TABLE`, and otherwise null.
+   */
+  const struct EmuellaJ2kEncodePointTableV0 *table;
+  /**
+   * What to take from the reach of a deadzone, one step to either side, in
+   * units of 2^-15 of a step.
+   */
+  const int16_t *deadzone_adjustments;
+  /**
+   * How the component is divided into sub-bands, or null for as Part 1 does.
+   */
+  const struct EmuellaJ2kEncodeDecompositionV0 *decomposition;
+  /**
+   * The wavelet kernel, or null for the 5-3 or 9-7 transform.
+   */
+  const struct EmuellaJ2kEncodeKernelV0 *kernel;
+  /**
+   * One for `EMUELLA_J2K_DEADZONE_DERIVED` and one for each sub-band for
+   * `EMUELLA_J2K_DEADZONE_EXPOUNDED`.
+   */
+  uint32_t deadzone_count;
+  /**
+   * An `EMUELLA_J2K_POINT_TRANSFORM_*` value.
+   */
+  uint8_t point_transform;
+  /**
+   * An `EMUELLA_J2K_DEADZONE_*` value.
+   */
+  uint8_t deadzone;
+  /**
+   * One for trellis coded quantisation, or zero.
+   */
+  uint8_t trellis;
+  uint8_t reserved_byte;
+} EmuellaJ2kEncodePart2ComponentV0;
+
+/**
+ * Numbers of one type, which is also the type that the codestream holds.
+ */
+typedef struct EmuellaJ2kEncodeNumbersV0 {
+  /**
+   * `count` numbers of the type that `kind` names, aligned for it.
+   */
+  const void *values;
+  uint32_t count;
+  /**
+   * An `EMUELLA_J2K_NUMBERS_*` value. `NONE` has no numbers.
+   */
+  uint8_t kind;
+  uint8_t reserved_bytes[3];
+} EmuellaJ2kEncodeNumbersV0;
+
+/**
+ * Components that a decoder makes others from, in one stage.
+ */
+typedef struct EmuellaJ2kEncodeComponentCollectionV0 {
+  /**
+   * The components that go in: those of the codestream for the first stage,
+   * and those that the stage before makes for each later one.
+   */
+  const uint16_t *inputs;
+  /**
+   * The components that come out.
+   */
+  const uint16_t *outputs;
+  uint32_t input_count;
+  uint32_t output_count;
+  /**
+   * A row for each output of a number for each input, or `NONE` where each
+   * output is the input in its place, or zero where there is none.
+   * `SIGNED_16`, `SIGNED_32`, `FLOAT_32` or `FLOAT_64`.
+   */
+  struct EmuellaJ2kEncodeNumbersV0 array;
+  /**
+   * A number for each output, which is added to it, or `NONE`, in the types
+   * of `array`.
+   */
+  struct EmuellaJ2kEncodeNumbersV0 offsets;
+} EmuellaJ2kEncodeComponentCollectionV0;
+
+/**
+ * One stage of the component transform. A decoder applies the stages in order.
+ */
+typedef struct EmuellaJ2kEncodeComponentStageV0 {
+  const struct EmuellaJ2kEncodeComponentCollectionV0 *collections;
+  uint32_t collection_count;
+  uint32_t reserved_word;
+} EmuellaJ2kEncodeComponentStageV0;
+
+/**
+ * The extensions of Part 2 that an encode uses. A structure with every field
+ * after `reserved` zero uses none.
+ *
+ * Each parameter is of what a decoder does, because that is what a codestream
+ * holds. `docs/part2-encoding.md` says what each means and which an encode
+ * refuses. A codestream with an extension is not one of Part 1 or Part 15, and
+ * a JP2, JPH or Motion JPEG 2000 file does not take it. A JPX file does.
+ *
+ * `working_bytes` of `EmuellaJ2kEncodeRequirementsV0` leaves out the marker
+ * segments that hold component stages, which are held beside it while the
+ * encode runs and count towards `max_working_bytes`.
+ */
+typedef struct EmuellaJ2kEncodePart2V0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * What each component uses, in the order of the image's, or null.
+   */
+  const struct EmuellaJ2kEncodePart2ComponentV0 *components;
+  /**
+   * The stages of the component transform, or null.
+   */
+  const struct EmuellaJ2kEncodeComponentStageV0 *component_stages;
+  /**
+   * The offset that a decoder adds to each component, or `NONE` for those of
+   * Part 1. `UNSIGNED_8`, `SIGNED_16`, `FLOAT_32` or `FLOAT_64`.
+   */
+  struct EmuellaJ2kEncodeNumbersV0 dc_offsets;
+  /**
+   * As many as the image has components, or zero.
+   */
+  uint32_t component_count;
+  uint32_t component_stage_count;
+  /**
+   * An `EMUELLA_J2K_BYPASS_START_*` value, for a component whose code-block
+   * style has the bypass.
+   */
+  uint8_t bypass_start;
+  uint8_t reserved_bytes[7];
+} EmuellaJ2kEncodePart2V0;
+
+/**
  * Optional markers and quality layers. A null pointer to this structure is as
  * one with every field after `reserved` zero.
  */
@@ -1567,6 +1991,11 @@ typedef struct EmuellaJ2kEncodeMarkersV0 {
    */
   uint8_t packet_headers;
   uint8_t reserved_bytes[2];
+  /**
+   * The extensions of Part 2, or null for none. A structure that ends before
+   * this field, as the first version did, is accepted and has none.
+   */
+  const struct EmuellaJ2kEncodePart2V0 *part2;
 } EmuellaJ2kEncodeMarkersV0;
 
 /**
@@ -1763,6 +2192,24 @@ typedef struct EmuellaJ2kFileOptionsV0 {
    * The display resolution; all zero without `has_display_resolution`.
    */
   struct EmuellaJ2kGridResolutionV0 display;
+  /**
+   * ColourPrimaries, for a colour of code points. This and the fields after
+   * it are zero for any other.
+   */
+  uint16_t primaries;
+  /**
+   * TransferCharacteristics, for a colour of code points.
+   */
+  uint16_t transfer;
+  /**
+   * MatrixCoefficients, for a colour of code points.
+   */
+  uint16_t matrix;
+  /**
+   * VideoFullRangeFlag, zero or one, for a colour of code points.
+   */
+  uint8_t full_range;
+  uint8_t color_reserved_byte;
 } EmuellaJ2kFileOptionsV0;
 
 /**
@@ -4163,6 +4610,74 @@ EmuellaJ2kStatus emuella_j2k_encode_cancellable(const struct EmuellaJ2kEncodeIma
                                                 struct EmuellaJ2kError **error_output);
 
 /**
+ * Tell the depth, in bits, of each component that the codestream has for an
+ * image under `part2`.
+ *
+ * Component stages give the codestream signed components of depths of their
+ * own. A quantiser step is relative to the depth, so steps of one size need an
+ * exponent higher by one for each bit that a component is deeper. `samples` and
+ * `sample_bytes` of each component are not read. A null `part2` uses no
+ * extension.
+ *
+ * `count_output` receives how many the codestream has, which is at most as many
+ * as the image has, and `depths` one byte for each. A `capacity` below the count
+ * is `INVALID_ARGUMENT` and writes no depth. The count is zero after any other
+ * failure. Null `depths` with a zero `capacity` ask for the count alone. Stages
+ * that an encode refuses are refused here.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_encode` for `image`, for `part2` as its
+ * markers name it and for `error_output` apply, but for the samples. `depths`
+ * must provide `capacity` writable bytes and `count_output` storage for one
+ * count, disjoint from every input and from each other.
+ */
+EmuellaJ2kStatus emuella_j2k_encode_component_depths(const struct EmuellaJ2kEncodeImageV0 *image,
+                                                     const struct EmuellaJ2kEncodePart2V0 *part2,
+                                                     uint8_t *depths,
+                                                     size_t capacity,
+                                                     size_t *count_output,
+                                                     struct EmuellaJ2kError **error_output);
+
+/**
+ * Derive the arrays that decorrelate components of an image, for a collection
+ * of a component stage.
+ *
+ * `components` are `component_count` indices, at most 256, of components that
+ * share their sampling, each once. The `kept` decorrelated ones of most
+ * variance are kept. The samples count as `part2` makes them, after any point
+ * transform, and all of them are read. A null `part2` uses no extension. The
+ * limits of `control` hold as in an encode, and `cancel` stops it as it stops
+ * `emuella_j2k_encode_cancellable`. Either may be null.
+ *
+ * `array` takes `array_count` numbers, which is `component_count` times `kept`:
+ * a row for each of `components` of a number for each kept one. `offsets` takes
+ * a number for each of `components`. Both are of the kind `FLOAT_32`, for a
+ * collection whose `inputs` are the kept components of the codestream, in the
+ * order of the columns, and whose `outputs` are `components`. `variances` takes
+ * the variance of every decorrelated component, the largest first and
+ * `component_count` in all. Failure writes none of them.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_encode_cancellable` for `image`, `control`,
+ * `cancel` and `error_output`, and for `part2` as its markers name it, apply.
+ * `components` must name `component_count` readable, initialised indices. The
+ * three outputs must provide writable storage for the numbers above, disjoint
+ * from every input and from each other.
+ */
+EmuellaJ2kStatus emuella_j2k_encode_decorrelation(const struct EmuellaJ2kEncodeImageV0 *image,
+                                                  const struct EmuellaJ2kEncodePart2V0 *part2,
+                                                  const uint16_t *components,
+                                                  uint32_t component_count,
+                                                  uint32_t kept,
+                                                  const struct EmuellaJ2kEncodeControlV0 *control,
+                                                  const struct EmuellaJ2kCancel *cancel,
+                                                  float *array,
+                                                  size_t array_count,
+                                                  float *offsets,
+                                                  double *variances,
+                                                  struct EmuellaJ2kError **error_output);
+
+/**
  * Tell what an image needs to be encoded, making every check of
  * `emuella_j2k_encode` that comes before the samples.
  *
@@ -4179,6 +4694,28 @@ EmuellaJ2kStatus emuella_j2k_encode_requirements(const struct EmuellaJ2kEncodeIm
                                                  const struct EmuellaJ2kEncodeMarkersV0 *markers,
                                                  struct EmuellaJ2kEncodeRequirementsV0 *output,
                                                  struct EmuellaJ2kError **error_output);
+
+/**
+ * Tell the base-2 logarithm of the gain of every sub-band of a decomposition,
+ * in the order of the codestream, in which expounded steps and deadzones are.
+ *
+ * The size of a step doubles for each. `count_output` receives how many there
+ * are, which is at most `EMUELLA_J2K_ENCODE_MAX_SUB_BANDS`, and `gains` one byte
+ * for each. `capacity`, null `gains` and a failure are as
+ * `emuella_j2k_encode_component_depths` has them for its depths. A
+ * decomposition that an encode refuses is `INVALID_ARGUMENT`.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_encode` for `decomposition`, as its markers
+ * name it, and for `error_output` apply. `gains` must provide `capacity`
+ * writable bytes and `count_output` storage for one count, disjoint from every
+ * input and from each other.
+ */
+EmuellaJ2kStatus emuella_j2k_encode_sub_band_gains(const struct EmuellaJ2kEncodeDecompositionV0 *decomposition,
+                                                   uint8_t *gains,
+                                                   size_t capacity,
+                                                   size_t *count_output,
+                                                   struct EmuellaJ2kError **error_output);
 
 /**
  * Copy an encoded codestream or file to caller-owned memory.

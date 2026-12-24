@@ -473,6 +473,42 @@ unsafe {
 ```
 
 ```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_encode_sub_band_gains;
+emuella_j2k_encode_sub_band_gains(std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_encode_sub_band_gains;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_encode_sub_band_gains(std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_encode_component_depths;
+emuella_j2k_encode_component_depths(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_encode_component_depths;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_encode_component_depths(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_encode_decorrelation;
+emuella_j2k_encode_decorrelation(std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, 0, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_encode_decorrelation;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_encode_decorrelation(std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, 0, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
 use emuella_j2k_capi::emuella_j2k_encoded_copy;
 emuella_j2k_encoded_copy(std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut());
 ```

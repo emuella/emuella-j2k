@@ -1,12 +1,15 @@
-# JPX and Motion JPEG 2000 in the adapters
+# JPX, Motion JPEG 2000 and Part 2 in the adapters
 
 The [Rust facade](rust-api.md) reads and writes [JPX](jpx.md) and
-[Motion JPEG 2000](motion-jpeg-2000.md) files. This page gives the name that each
+[Motion JPEG 2000](motion-jpeg-2000.md) files, and [encodes with the extensions
+of Part 2](part2-encoding.md). This page gives the name that each
 of its operations has in the [C interface](c-abi-safety-contract.md), the
 [Python binding](python-binding.md), the [command line](command-line.md) and the
 [WebAssembly package](wasm.md), and what each leaves out.
 
-A dash is what an adapter leaves out, for the reason that follows the table.
+A name in *italics* is settled and not built yet: calling it is not possible.
+Everything else is there now. A dash is what an adapter leaves out, for the
+reason that follows the table.
 
 All four call the facade and add no codec behaviour. A default, a limit and a
 refusal is that of the facade, whichever way it is asked for.
@@ -15,10 +18,10 @@ refusal is that of the facade, whichever way it is asked for.
 
 A JPX file can also be a JP2 file: its File Type box then lists both `jpx ` and
 `jp2 `. The entry points for JP2 and JPH files read it as the JP2 file that it
-is. They give its first image, and they do not say when it
-[breaks a rule](jpx.md#departures) of JPX. The JPX reader gives everything in it,
-with the list of rules that it breaks. No adapter chooses for its caller: the
-JPX reader is always asked for by name.
+is. They give its first image, and only as components where the file has several
+codestreams. They do not say when it [breaks a rule](jpx.md#departures) of JPX.
+The JPX reader gives everything in it, with the list of rules that it breaks. No
+adapter chooses for its caller: the JPX reader is always asked for by name.
 
 A file that breaks a rule can still be read, and its samples are then given with
 the list. An adapter tells of the list without being asked:
@@ -121,3 +124,51 @@ What is left out:
 - **Audio and edits from the command line.** It has no audio input, and a list of
   edits is for a program to write.
 - **Decoding of audio.** The facade gives and takes the samples as they are.
+
+## Part 2 encoding
+
+An encode takes the extensions beside its markers, as the facade does. Without
+them it is an encode of Part 1 or Part 15, byte for byte. [Part 2
+encoding](part2-encoding.md) says what each parameter means and which are
+refused, and an adapter gives the facade's refusal with the parameter's name.
+
+| Facade | C, `EmuellaJ2k…V0` or `emuella_j2k_` | Python | Command line | WebAssembly |
+|---|---|---|---|---|
+| `GeneralEncodeMarkers::part2`, `GeneralEncodePart2` | `part2` of `EncodeMarkers`, `EncodePart2` | `Encoder(part2=Part2(...))` | *options of `encode`, and `--part2 FILE`* | *`part2` of the options* |
+| `bypass_start` | `bypass_start`, `BYPASS_START_…` | `bypass_start=2`, `3` or `4` | *`--bypass-start 2`, `3` or `4`* | *`bypassStart: 2`, `3` or `4`* |
+| `dc_offsets` | `dc_offsets`, an `EncodeNumbers` | `dc_offsets`, a kind and numbers | *`--dc-offsets KIND:N,...`* | *`dcOffsets`, `{kind, values}`* |
+| `components`, `GeneralEncodePart2Component` | `components`, `EncodePart2Component` | `components=[Part2Component(...)]` | *options after `--component N`, and the file* | *`components: [{...}]`* |
+| `trellis` | `trellis` | `trellis=True` | *`--trellis on` or `off`* | *`trellis: true`* |
+| `deadzone`, `Derived` and `Expounded` | `deadzone`, `DEADZONE_…` | `deadzone=n` or `[n, ...]` | *`--deadzone N` or `N,...`* | *`deadzone: n` or `[n, ...]`* |
+| `point_transform`, `SignMagnitude` | `point_transform`, `POINT_TRANSFORM_…` | `point_transform="sign_magnitude"` | *`--point-transform sign-magnitude`* | *`pointTransform: "sign_magnitude"`* |
+| `GeneralEncodeGamma` | `EncodeGamma` | `GammaTransform(...)` | *`--point-transform gamma:E,S,T,A,B:BITS`* | *`pointTransform: {kind: "gamma", ...}`* |
+| `GeneralEncodePointTable` | `EncodePointTable` | `TableTransform(...)` | *the file* | *`pointTransform: {kind: "table", ...}`* |
+| `GeneralEncodeDecomposition` | `EncodeDecomposition`, `SPLIT_…` | `Decomposition(splits, depths, structure)` | *the file* | *`decomposition: {splits, depths, structure}`* |
+| `sub_band_gains` | `encode_sub_band_gains` | `Decomposition.sub_band_gains` | – | *`subBandGains(decomposition)`* |
+| `GeneralEncodeReversibleKernel` and its steps | `EncodeKernel`, `EncodeKernelStep` | `ReversibleKernel(steps, starts_odd=...)` | *the file* | *`kernel: {kind: "reversible", ...}`* |
+| `GeneralEncodeIrreversibleKernel` | the same | `IrreversibleKernel(steps, scale=..., starts_odd=...)` | *the file* | *`kernel: {kind: "irreversible", ...}`* |
+| `component_stages`, `GeneralEncodeComponentCollection` | `component_stages`, `EncodeComponentStage`, `EncodeComponentCollection` | `component_stages=[[ComponentCollection(...)]]` | *the file* | *`componentStages: [[{...}]]`* |
+| `general_encode_component_depths` | `encode_component_depths` | `Encoder.component_depths(image)` | – | *`componentDepths(image, options)`* |
+| `general_encode_decorrelation` | `encode_decorrelation` | `Encoder.decorrelation(image, components, kept)` | – | *`decorrelation(image, components, kept, options)`* |
+
+These hold in all four:
+
+- **Numbers with a type.** DC offsets, arrays and the offsets of a collection are
+  written in the type that the caller names, which is `unsigned_8`, `signed_16`,
+  `signed_32`, `float_32` or `float_64`. DC offsets have no `signed_32`, and the
+  others no `unsigned_8`. A whole number outside its type is refused. The nearest
+  number of 32 bits stands for a fraction given as `float_32`.
+- **Splits** are `none`, `both`, `horizontal` and `vertical`.
+- **A bypass start** is the number of the bit-plane, 2 to 4. Without one the place
+  is that of Part 1.
+- **`components`** has one entry for each component of the image, in order, or
+  none at all.
+
+What is left out of Part 2 encoding:
+
+- **Arrays and depths on the command line.** `encode` does not derive arrays from
+  its image, nor say how deep the components of the codestream are. They are for a
+  program to ask, which can write the file that the command reads.
+- **JP2, JPH and Motion JPEG 2000 files.** The facade refuses the extensions
+  there. A [JPX file](#writing-jpx-files) can hold a codestream with them, which is
+  encoded by itself first.
