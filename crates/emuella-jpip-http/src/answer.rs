@@ -6,14 +6,14 @@ use crate::{
     limits::ServerLimits,
     names::channel_name,
     plan::{Parts, Wanted},
-    store::{Failure, Store},
+    store::{Failure, Planned, Store},
     view::{Answers, Survey, View},
 };
 use emuella_j2k::DataBinTiles;
 use emuella_jpip::{
     Arrival, BinKey, EndReason, NewChannel, Next, Piece, PlaceholderChoice, Preference, Query,
-    Reply, Responder, ResponseLimits, ServerModel, Sessions, Status, StreamKind, Ticket, Turn,
-    encode_end,
+    Reply, Responder, ResponseLimits, ServerModel, SessionError, Sessions, Status, StreamKind,
+    Ticket, Turn, encode_end,
 };
 use std::{
     collections::BTreeMap,
@@ -263,7 +263,7 @@ fn stream_type(
     Some((of_channel.unwrap_or(free), false))
 }
 
-fn media_type(kind: StreamKind) -> &'static str {
+pub(crate) fn media_type(kind: StreamKind) -> &'static str {
     match kind {
         StreamKind::Jpp => "image/jpp-stream",
         StreamKind::Jpt => "image/jpt-stream",
@@ -287,6 +287,8 @@ struct Place<'a, 't> {
     ticket: Ticket,
     /// A channel that the client does not know of yet.
     untold: bool,
+    /// The turn has changed nothing that outlives such a channel.
+    fresh: bool,
 }
 
 impl Drop for Place<'_, '_> {
@@ -301,20 +303,40 @@ impl Drop for Place<'_, '_> {
     }
 }
 
-impl Place<'_, '_> {
-    /// Wait for the turn of the request. False when a later one has taken over.
-    fn wait(&self, query: &Query, answers: &Answers<'_, '_>) -> Result<bool, Stop> {
+impl<'a> Place<'a, '_> {
+    /// Wait for the turn of the request, make its plan and only then take the
+    /// turn: a request that is refused changes nothing of what the session knows
+    /// (D.1.4). None when a later one has taken over.
+    fn wait(
+        &self,
+        query: &Query,
+        answers: &Answers<'_, '_>,
+        plan: impl FnOnce() -> Result<Planned<'a>, Failure>,
+    ) -> Result<Option<Planned<'a>>, Stop> {
         // A session may end without a word to those that wait in it.
         const LOOK_AGAIN: Duration = Duration::from_secs(1);
         let shared = self.shared;
         let deadline = Instant::now() + shared.limits.queue_time;
+        let refused = |error: SessionError| Stop::status(error.status().code());
+        let (mut plan, mut planned) = (Some(plan), None);
         let mut sessions = shared.sessions();
         loop {
-            match sessions.turn(&self.ticket, query, answers, shared.now()) {
-                Ok(Turn::Start) => return Ok(true),
-                Ok(Turn::Superseded) => return Ok(false),
-                Ok(Turn::Wait) => {}
-                Err(error) => return Err(Stop::status(error.status().code())),
+            let turn = sessions.due(&self.ticket, shared.now()).map_err(refused)?;
+            if turn == Turn::Start
+                && let Some(plan) = plan.take()
+            {
+                // Others go on while it is made, and may take over.
+                drop(sessions);
+                planned = Some(plan()?);
+                sessions = shared.sessions();
+                continue;
+            }
+            if turn != Turn::Wait {
+                let turn = sessions.turn(&self.ticket, query, answers, shared.now());
+                return Ok(match turn.map_err(refused)? {
+                    Turn::Start => planned,
+                    _ => None,
+                });
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() || shared.is_stopping() {
@@ -329,7 +351,11 @@ impl Place<'_, '_> {
 /// Where the server keeps what the client has.
 enum Knowledge<'a, 't> {
     /// The request says it all.
-    Own(ServerModel),
+    Own {
+        model: ServerModel,
+        /// It has closed channels.
+        closed: bool,
+    },
     Session(Place<'a, 't>),
 }
 
@@ -337,7 +363,7 @@ impl Knowledge<'_, '_> {
     /// Use the model, or give a reason to end the response.
     fn with<T>(&mut self, act: impl FnOnce(&mut ServerModel) -> T) -> Result<T, EndReason> {
         match self {
-            Self::Own(model) => Ok(act(model)),
+            Self::Own { model, .. } => Ok(act(model)),
             Self::Session(place) => {
                 let mut sessions = place.shared.sessions();
                 if let Some(reason) = sessions.interruption(&place.ticket, place.shared.now()) {
@@ -346,6 +372,16 @@ impl Knowledge<'_, '_> {
                 let model = sessions.model(&place.ticket);
                 model.map(act).ok_or(EndReason::SessionLimit)
             }
+        }
+    }
+
+    /// Whether the request can still be refused. One that has closed channels, or
+    /// had its turn in a session, has changed what the server knows, and a refusal
+    /// must not (D.1.4).
+    fn can_be_refused(&self) -> bool {
+        match self {
+            Self::Own { closed, .. } => !closed,
+            Self::Session(place) => place.fresh,
         }
     }
 
@@ -365,7 +401,7 @@ impl Knowledge<'_, '_> {
             }
         };
         match self {
-            Self::Own(model) => act(model),
+            Self::Own { model, .. } => act(model),
             // Whether the response goes on does not matter to this.
             Self::Session(place) => {
                 if let Some(model) = place.shared.sessions().model(&place.ticket) {
@@ -407,20 +443,43 @@ fn serve(shared: &Shared<'_>, head: &Head, query: &Query, out: &Outlet<'_>) -> R
         .iter()
         .any(|transport| transport == "http")
         .then(channel_name);
+    let make_plan = || {
+        shared
+            .store
+            .plan(deadline, || shared.tiles[number].plan(&wanted.region))
+    };
+    let alone = || {
+        let same = query.tid.as_ref().is_none_or(|tid| *tid == target.id);
+        let most = shared.limits.sessions.bins;
+        let model = ServerModel::for_request(query, &survey, same, most);
+        survey.finish()?;
+        let model = model.map_err(|_| Stop::status(501_u16))?;
+        let closed = query.cclose.is_some();
+        Ok::<_, Stop>((Knowledge::Own { model, closed }, make_plan()?))
+    };
+    // The channels that a request on its own closes are gone when it arrives, so
+    // it must not be refused after that (D.1.4). What fails later ends a response.
+    let prepared = match query {
+        Query {
+            cid: None,
+            cclose: Some(_),
+            ..
+        } => Some(alone()?),
+        _ => None,
+    };
     let arrival = shared
         .sessions()
         .arrive(query, &target.id, kind, offer.as_deref(), shared.now());
     let mut reply = Reply::to(query, &target.id, &["http"]);
-    let mut knowledge = match arrival {
+    let (mut knowledge, plan) = match arrival {
         Err(error) => return Err(refused(Stop::status(error.status().code()))),
         Ok(Arrival::Alone) => {
             // Channels may have closed.
             shared.turns.notify_all();
-            let same = query.tid.as_ref().is_none_or(|tid| *tid == target.id);
-            let most = shared.limits.sessions.bins;
-            let model = ServerModel::for_request(query, &survey, same, most);
-            survey.finish()?;
-            Knowledge::Own(model.map_err(|_| Stop::status(501_u16))?)
+            match prepared {
+                Some(prepared) => prepared,
+                None => alone()?,
+            }
         }
         Ok(Arrival::Queued {
             ticket,
@@ -436,21 +495,19 @@ fn serve(shared: &Shared<'_>, head: &Head, query: &Query, out: &Outlet<'_>) -> R
                 shared,
                 ticket,
                 untold: new_channel,
+                fresh: new_channel && query.cid.is_none() && query.cclose.is_none(),
             };
             let answers = Answers::new(&survey, |answers| {
                 ServerModel::new(1).update(query, answers);
             })?;
-            if !place.wait(query, &answers)? {
+            let Some(plan) = place.wait(query, &answers, make_plan)? else {
                 let headers = reply.headers().unwrap_or_default();
                 return Ok(out.empty(202, &headers)?);
-            }
-            Knowledge::Session(place)
+            };
+            (Knowledge::Session(place), plan)
         }
     };
 
-    let plan = shared
-        .store
-        .plan(deadline, || shared.tiles[number].plan(&wanted.region))?;
     if let Some(window) = &wanted.window {
         reply.set_window(query, window);
         reply.comps = wanted.fewer_components.clone();
@@ -526,7 +583,9 @@ fn respond(
         };
         let bins = match tile.map(|tile| survey.bins(tile)).transpose() {
             Ok(bins) => bins.flatten(),
-            Err(failure) if !started && bytes.is_empty() => return Err(failure.into()),
+            Err(failure) if !started && bytes.is_empty() && knowledge.can_be_refused() => {
+                return Err(failure.into());
+            }
             Err(failure) => {
                 end = Some(match failure {
                     Failure::Busy => EndReason::ResponseLimit,
@@ -572,7 +631,7 @@ fn respond(
             }
             if read < all {
                 knowledge.unsent(starts, &view);
-                if !started && bytes.is_empty() {
+                if !started && bytes.is_empty() && knowledge.can_be_refused() {
                     return Err(Failure::Broken.into());
                 }
                 end = Some(EndReason::Unspecified);
