@@ -2740,6 +2740,8 @@ pub emuella_j2k::PartialDecodeOptions::max_quality_layers: core::option::Option<
 pub emuella_j2k::PartialDecodeOptions::target_layout: emuella_j2k::ComponentLayout
 pub emuella_j2k::PartialDecodeOptions::limits: emuella_j2k::DecodeLimits
 pub emuella_j2k::PartialDecodeOptions::component_domain: emuella_j2k::ComponentDomain
+pub emuella_j2k::PartialDecodeOptions::any_icc_profile: core::option::Option<emuella_j2k::IccRenderingIntent>
+pub emuella_j2k::PartialDecodeOptions::icc_black_point_compensation: bool
 impl core::clone::Clone for emuella_j2k::PartialDecodeOptions
 impl core::cmp::Eq for emuella_j2k::PartialDecodeOptions
 impl core::cmp::PartialEq for emuella_j2k::PartialDecodeOptions
@@ -2750,8 +2752,10 @@ impl core::marker::Sync for emuella_j2k::PartialDecodeOptions
 impl core::marker::Unpin for emuella_j2k::PartialDecodeOptions
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::PartialDecodeOptions
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::PartialDecodeOptions
+pub fn emuella_j2k::PartialDecodeOptions::with_any_icc_profile(self, any_icc_profile: core::option::Option<emuella_j2k::IccRenderingIntent>) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_component_domain(self, component_domain: emuella_j2k::ComponentDomain) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_components(self, components: emuella_j2k::ComponentSelection) -> Self
+pub fn emuella_j2k::PartialDecodeOptions::with_icc_black_point_compensation(self, icc_black_point_compensation: bool) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_limits(self, limits: emuella_j2k::DecodeLimits) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_max_quality_layers(self, max_quality_layers: core::option::Option<u16>) -> Self
 pub fn emuella_j2k::PartialDecodeOptions::with_region(self, region: core::option::Option<emuella_j2k::Region>) -> Self
