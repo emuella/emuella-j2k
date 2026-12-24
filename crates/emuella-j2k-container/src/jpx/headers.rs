@@ -9,7 +9,8 @@ use super::{
     JpxVendorRequirement, Result,
 };
 use crate::{
-    ComponentSampleFormat, boxes, parse_bits_per_component, parse_image_header, validate_palette,
+    ComponentSampleFormat, boxes, check_bits_per_component, parse_bits_per_component,
+    parse_image_header, validate_palette,
 };
 use alloc::format;
 use alloc::vec::Vec;
@@ -18,6 +19,8 @@ use alloc::vec::Vec;
 pub(super) const JPEG_2000: u8 = 7;
 /// The `BPC` of components that differ (M.11.5.1, page 189).
 const DIFFERING: u8 = 255;
+/// The most components that an ihdr box may describe.
+const MAX_COMPONENTS: usize = 16_384;
 impl JpxSampleFormat {
     fn of(format: ComponentSampleFormat) -> Self {
         Self {
@@ -47,7 +50,12 @@ pub(super) fn codestream_box<'a>(
     match item.kind() {
         boxes::IMAGE_HEADER => once(&mut header.image, item, image_header(item)?)?,
         boxes::BITS_PER_COMPONENT => {
-            let formats = parse_bits_per_component(&item.data, &item.record, true)?;
+            check_bits_per_component(&item.data, &item.record)?;
+            // No ihdr box describes more, and it may still be to come.
+            if item.len() > MAX_COMPONENTS {
+                return Err(item.error("the bpcc box describes more than 16384 components"));
+            }
+            let formats = parse_bits_per_component(&item.data, &item.record)?;
             once(
                 &mut header.component_formats,
                 item,
@@ -102,7 +110,7 @@ fn image_header(item: &Item<'_>) -> Result<JpxImageHeader> {
     let fields = parse_image_header(&item.data, &item.record, false)?;
     let reserved =
         |field: &str| item.error(format!("the {field} field of an ihdr box is reserved"));
-    if fields.components > 16_384 {
+    if usize::from(fields.components) > MAX_COMPONENTS {
         return Err(item.error("the ihdr box has more than 16384 components"));
     }
     if fields.bits_per_component != DIFFERING && fields.bits_per_component & 0x7f > 37 {

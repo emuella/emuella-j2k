@@ -376,7 +376,7 @@ quantity that the other side chooses has a limit that applies before it is used.
 | Body of a message, number of messages, bytes and steps of a response | `ResponseLimits` | Caller |
 | Body of a message that is received | The argument of `Decoder::for_stream` | Caller |
 | Bytes, bins, runs in a bin and length of a bin in a client's cache | `CacheLimits` | Caller |
-| Headers, markers and tile-parts of an indexed codestream, and boxes of its file at every depth | `SourceFileLimits` | Caller |
+| Headers, markers and tile-parts of an indexed codestream, and boxes of its file at every depth, with the compatible brands of its File Type box | `SourceFileLimits` | Caller |
 | Packets of a tile | 4,194,304, as in the decoder | Fixed |
 | Bytes of a rebuilt codestream or file, and bytes copied to make its boxes | `DataBinRebuildLimits`: 256 MiB | Caller |
 | Packets of a rebuilt codestream, held or not | `DataBinRebuildLimits`: 2^25 | Caller |

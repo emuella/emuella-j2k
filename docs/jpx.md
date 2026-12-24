@@ -560,7 +560,8 @@ opacity, and components of another format than the file states.
 
 ## Bounds
 
-A count is compared with the bytes that state it before anything is stored.
+A count is compared with the bytes that state it before anything is stored, and
+a `bpcc` box with the 16,384 components that a codestream can have at most.
 Everything borrows from the file unless a reference joins pieces of it. A small
 file can refer to the same bytes many times, so `JpxLimits` bounds the work:
 
