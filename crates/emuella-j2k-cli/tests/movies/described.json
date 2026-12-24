@@ -1,0 +1,452 @@
+{
+  "format": "mj2",
+  "bytes": SIZE,
+  "compatible_brands": [
+    "mjp2"
+  ],
+  "timescale": 600,
+  "duration": 410,
+  "creation_time": 3000000000,
+  "modification_time": 3000000000,
+  "rate": 65536,
+  "volume": 256,
+  "matrix": [
+    65536,
+    0,
+    0,
+    65536,
+    0,
+    0
+  ],
+  "tracks": [
+    {
+      "id": 1,
+      "enabled": true,
+      "in_movie": true,
+      "in_preview": true,
+      "size_is_aspect_ratio": false,
+      "creation_time": 3000000000,
+      "modification_time": 3000000000,
+      "duration": 410,
+      "layer": 0,
+      "alternate_group": 0,
+      "volume": 0,
+      "matrix": [
+        65536,
+        0,
+        0,
+        65536,
+        0,
+        0
+      ],
+      "width": 1572864,
+      "height": 1179648,
+      "edits": [
+        {
+          "duration": 60,
+          "content": "empty",
+          "time": null
+        },
+        {
+          "duration": 50,
+          "content": "media",
+          "time": 1001
+        },
+        {
+          "duration": 300,
+          "content": "dwell",
+          "time": 500
+        }
+      ],
+      "timescale": 24000,
+      "media_duration": 4004,
+      "language": "und",
+      "handler": "vide",
+      "sample_count": 3,
+      "sample_duration": 4004,
+      "media": {
+        "kind": "video",
+        "graphics_mode": "copy",
+        "graphics_mode_code": 0,
+        "opcolor": [
+          0,
+          0,
+          0
+        ],
+        "descriptions": [
+          {
+            "format": "mjp2",
+            "width": 24,
+            "height": 18,
+            "components": 3,
+            "horizontal_resolution": 4718592,
+            "vertical_resolution": 4718592,
+            "depth": 24,
+            "jp2_header_bytes": 37,
+            "fields": "whole",
+            "original_format": null,
+            "profiles": null,
+            "prefix_bytes": 0,
+            "subsampling": null,
+            "pixel_aspect_ratio": null,
+            "clean_aperture": null
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "enabled": true,
+      "in_movie": true,
+      "in_preview": true,
+      "size_is_aspect_ratio": false,
+      "creation_time": 3000000000,
+      "modification_time": 3000000000,
+      "duration": 75,
+      "layer": 0,
+      "alternate_group": 1,
+      "volume": 256,
+      "matrix": [
+        65536,
+        0,
+        0,
+        65536,
+        0,
+        0
+      ],
+      "width": 0,
+      "height": 0,
+      "edits": [],
+      "timescale": 8000,
+      "media_duration": 1000,
+      "language": "eng",
+      "handler": "soun",
+      "sample_count": 1000,
+      "sample_duration": 1000,
+      "media": {
+        "kind": "audio",
+        "balance": 0,
+        "descriptions": [
+          {
+            "format": "twos",
+            "channels": 1,
+            "bits_per_sample": 16,
+            "sample_rate": 524288000,
+            "sampling_rate": null
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "enabled": false,
+      "in_movie": true,
+      "in_preview": true,
+      "size_is_aspect_ratio": false,
+      "creation_time": 3000000000,
+      "modification_time": 3000000000,
+      "duration": 39,
+      "layer": 0,
+      "alternate_group": 1,
+      "volume": 128,
+      "matrix": [
+        65536,
+        0,
+        0,
+        65536,
+        0,
+        0
+      ],
+      "width": 0,
+      "height": 0,
+      "edits": [],
+      "timescale": 11025,
+      "media_duration": 700,
+      "language": "eng",
+      "handler": "soun",
+      "sample_count": 700,
+      "sample_duration": 700,
+      "media": {
+        "kind": "audio",
+        "balance": -128,
+        "descriptions": [
+          {
+            "format": "raw ",
+            "channels": 2,
+            "bits_per_sample": 8,
+            "sample_rate": 722534400,
+            "sampling_rate": null
+          }
+        ]
+      }
+    }
+  ]
+}
+{
+  "format": "mj2",
+  "bytes": SIZE,
+  "compatible_brands": [
+    "mjp2"
+  ],
+  "timescale": 25,
+  "duration": 2,
+  "creation_time": 0,
+  "modification_time": 0,
+  "rate": 65536,
+  "volume": 256,
+  "matrix": [
+    65536,
+    0,
+    0,
+    65536,
+    0,
+    0
+  ],
+  "tracks": [
+    {
+      "id": 1,
+      "enabled": true,
+      "in_movie": false,
+      "in_preview": false,
+      "size_is_aspect_ratio": false,
+      "creation_time": 0,
+      "modification_time": 0,
+      "duration": 2,
+      "layer": -3,
+      "alternate_group": 0,
+      "volume": 0,
+      "matrix": [
+        0,
+        65536,
+        -65536,
+        0,
+        1179648,
+        0
+      ],
+      "width": 3145728,
+      "height": 1212416,
+      "edits": [],
+      "timescale": 25,
+      "media_duration": 2,
+      "language": "und",
+      "handler": "vide",
+      "sample_count": 2,
+      "sample_duration": 2,
+      "media": {
+        "kind": "video",
+        "graphics_mode": "transparent",
+        "graphics_mode_code": 36,
+        "opcolor": [
+          1,
+          2,
+          65535
+        ],
+        "descriptions": [
+          {
+            "format": "mjp2",
+            "width": 24,
+            "height": 18,
+            "components": 1,
+            "horizontal_resolution": 4718592,
+            "vertical_resolution": 4718592,
+            "depth": 40,
+            "jp2_header_bytes": 37,
+            "fields": "bottom_first",
+            "original_format": "top_later",
+            "profiles": null,
+            "prefix_bytes": 0,
+            "subsampling": null,
+            "pixel_aspect_ratio": {
+              "horizontal_spacing": 12,
+              "vertical_spacing": 11
+            },
+            "clean_aperture": {
+              "width": [
+                20,
+                1
+              ],
+              "height": [
+                31,
+                2
+              ],
+              "horizontal_offset": [
+                -1,
+                2
+              ],
+              "vertical_offset": [
+                3,
+                4
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
+{
+  "format": "mj2",
+  "bytes": SIZE,
+  "compatible_brands": [
+    "mjp2"
+  ],
+  "timescale": 600,
+  "duration": 410,
+  "creation_time": 3000000000,
+  "modification_time": 3000000000,
+  "rate": 65536,
+  "volume": 256,
+  "matrix": [
+    65536,
+    0,
+    0,
+    65536,
+    0,
+    0
+  ],
+  "tracks": [
+    {
+      "id": 1,
+      "enabled": true,
+      "in_movie": true,
+      "in_preview": true,
+      "size_is_aspect_ratio": false,
+      "creation_time": 3000000000,
+      "modification_time": 3000000000,
+      "duration": 410,
+      "layer": 0,
+      "alternate_group": 0,
+      "volume": 0,
+      "matrix": [
+        65536,
+        0,
+        0,
+        65536,
+        0,
+        0
+      ],
+      "width": 1572864,
+      "height": 1179648,
+      "edits": [
+        {
+          "duration": 60,
+          "content": "empty",
+          "time": null
+        },
+        {
+          "duration": 50,
+          "content": "media",
+          "time": 1001
+        },
+        {
+          "duration": 300,
+          "content": "dwell",
+          "time": 500
+        }
+      ],
+      "timescale": 24000,
+      "media_duration": 4004,
+      "language": "und",
+      "handler": "vide",
+      "sample_count": 3,
+      "sample_duration": 4004,
+      "media": {
+        "kind": "video",
+        "graphics_mode": "copy",
+        "graphics_mode_code": 0,
+        "opcolor": [
+          0,
+          0,
+          0
+        ],
+        "descriptions": [
+          {
+            "format": "mjp2",
+            "width": 24,
+            "height": 18,
+            "components": 3,
+            "horizontal_resolution": 4718592,
+            "vertical_resolution": 4718592,
+            "depth": 24,
+            "jp2_header_bytes": 37,
+            "fields": "whole",
+            "original_format": null,
+            "profiles": null,
+            "prefix_bytes": 0,
+            "subsampling": null,
+            "pixel_aspect_ratio": null,
+            "clean_aperture": null
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "enabled": true,
+      "in_movie": true,
+      "in_preview": true,
+      "size_is_aspect_ratio": false,
+      "creation_time": 3000000000,
+      "modification_time": 3000000000,
+      "duration": 75,
+      "layer": 0,
+      "alternate_group": 1,
+      "volume": 256,
+      "matrix": [
+        65536,
+        0,
+        0,
+        65536,
+        0,
+        0
+      ],
+      "width": 0,
+      "height": 0,
+      "edits": [],
+      "timescale": 8000,
+      "media_duration": 1000,
+      "language": "eng",
+      "handler": "hint",
+      "sample_count": null,
+      "sample_duration": null,
+      "media": {
+        "kind": "other",
+        "formats": []
+      }
+    },
+    {
+      "id": 3,
+      "enabled": false,
+      "in_movie": true,
+      "in_preview": true,
+      "size_is_aspect_ratio": false,
+      "creation_time": 3000000000,
+      "modification_time": 3000000000,
+      "duration": 39,
+      "layer": 0,
+      "alternate_group": 1,
+      "volume": 128,
+      "matrix": [
+        65536,
+        0,
+        0,
+        65536,
+        0,
+        0
+      ],
+      "width": 0,
+      "height": 0,
+      "edits": [],
+      "timescale": 11025,
+      "media_duration": 700,
+      "language": "eng",
+      "handler": "hint",
+      "sample_count": null,
+      "sample_duration": null,
+      "media": {
+        "kind": "other",
+        "formats": []
+      }
+    }
+  ]
+}

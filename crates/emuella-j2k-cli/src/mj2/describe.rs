@@ -276,11 +276,17 @@ pub(crate) fn text(movie: &Mj2Movie<'_>, bytes: usize, track: Option<&Mj2Track<'
 fn lasting(duration: Option<u64>, timescale: u32) -> String {
     match duration {
         Some(duration) => format!(
-            "{} s, {duration} units of 1/{timescale} s",
-            seconds(duration, timescale)
+            "{} s, {} of 1/{timescale} s",
+            seconds(duration, timescale),
+            units(duration)
         ),
         None => format!("of a length that is not told, in units of 1/{timescale} s"),
     }
+}
+
+fn units(count: u64) -> String {
+    let ending = if count == 1 { "" } else { "s" };
+    format!("{count} unit{ending}")
 }
 
 /// Seconds, rounded down to a thousandth.
@@ -343,8 +349,9 @@ fn track_text(text: &mut Text, movie: &Mj2Movie<'_>, track: &Mj2Track<'_>) {
         let of = |time| {
             let scale = track.timescale;
             format!(
-                "{} s of the media ({time} units of 1/{scale} s)",
-                seconds(time, scale)
+                "{} s of the media ({} of 1/{scale} s)",
+                seconds(time, scale),
+                units(time)
             )
         };
         let content = match edit.content {
