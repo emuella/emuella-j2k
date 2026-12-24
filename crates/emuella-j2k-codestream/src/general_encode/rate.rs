@@ -17,15 +17,20 @@ use super::distortion::{Energies, component_weight};
 use super::layers::Detail;
 use super::packet::FIRST_INDICATOR;
 use super::sets::{self, SetPass};
+use super::trellis;
+use super::wavelet::Filter;
 use super::{
     CodeBlockDistortionScratch, CodeBlockEncodeCut, CodeBlockEncodeSpec, CodedBlock, CodedEnds,
     CodedTile, Demand, Encoder, Execution, GeneralEncodeError, GeneralEncodeMarkers,
-    GeneralEncodePacketHeaders, Layers, MAX_DECOMPOSITION_LEVELS, Orientation, Packet, Part,
-    PrecinctHeaders, Result, Segment, Store, Tier1Workspace, Tile, TileCoder,
+    GeneralEncodePacketHeaders, Indices, Layers, MAX_DECOMPOSITION_LEVELS, Packet, Part,
+    PrecinctHeaders, Result, Segment, Steps, Store, SubBand, Tier1Workspace, Tile, TileCoder,
     encode_baseline_code_block_cuts_with_strided_scratch, for_each_precinct, reserve, share,
     to_usize,
 };
-use crate::tier1::{code_block_pass_squared_errors_with_region, end_code_block_after_cut};
+use crate::tier1::{
+    code_block_pass_squared_errors_by, code_block_pass_squared_errors_with_region,
+    end_code_block_after_cut,
+};
 
 /// The [`Segment::layer`] of a pass that no layer has.
 pub(super) const NO_LAYER: u16 = u16::MAX;
@@ -36,12 +41,17 @@ const REGION: u16 = 1 << 15;
 
 /// What errors in the sub-bands of one tile-component are worth.
 #[derive(Clone, Copy)]
-pub(super) struct Weights {
+pub(super) struct Weights<'a> {
     reversible: bool,
     /// The square of the range of the component's samples.
     range: f64,
-    /// By resolution level and orientation.
+    /// What a quarter of a squared unit in the component is worth.
+    component: f64,
+    /// By resolution level and orientation, for the sub-bands of Part 1.
     bands: [[f64; 4]; MAX_DECOMPOSITION_LEVELS as usize + 1],
+    /// What finds that of any other sub-band: the filter, the steps and the
+    /// component's precision.
+    others: Option<(&'a Filter, Steps<'a>, u8)>,
     region_shift: Option<u8>,
 }
 
@@ -84,47 +94,84 @@ impl Weight {
     pub(super) fn is_reversible(&self) -> bool {
         self.reversible
     }
+
+    /// What errors are worth in the unit that a trellis counts them in.
+    pub(super) fn of_trellis(self) -> Self {
+        let squares = (1_u64 << trellis::SQUARE_BITS) as f64;
+        Self {
+            error: self.error / squares,
+            ..self
+        }
+    }
 }
 
-impl Weights {
-    pub(super) fn new(part: &Part<'_>) -> Result<Self> {
+impl<'a> Weights<'a> {
+    pub(super) fn new(part: &Part<'a>) -> Result<Self> {
         let reversible = part.component.quantization.is_reversible();
         let geometry = &part.geometry;
-        let energies = Energies::new(reversible, geometry.levels)?;
         // Errors count in fractions of the component's range, so that a
         // component of many bits does not outweigh one of few. Every power of
         // two here is exact.
-        let range = (1_u64 << part.component.bits_per_sample) as f64;
-        let range = range * range;
+        // Where arrays make the image's components of this one, its errors count
+        // as those that they become there.
+        let range = part.range.unwrap_or_else(|| {
+            let range = (1_u64 << part.coded.depth.bits_per_sample) as f64;
+            range * range
+        });
         let mut component = 0.25 / range;
         if part.transformed {
             component *= component_weight(reversible, part.index.into())?;
         }
         let mut bands = [[0.0; 4]; MAX_DECOMPOSITION_LEVELS as usize + 1];
-        for (resolution, bands) in (0..=geometry.levels).zip(&mut bands) {
-            for band in geometry.bands(resolution) {
-                let orientation = band.orientation;
-                let step = if reversible {
-                    1.0
-                } else {
-                    part.step_size(resolution, orientation)?
-                };
-                bands[orientation as usize] =
-                    component * energies.band_weight(resolution, orientation, step);
+        let others = geometry.shape.map(|shape| {
+            let bits = part.coded.depth.bits_per_sample;
+            (&shape.filter, part.quantization.steps, bits)
+        });
+        if others.is_some() {
+            for band in geometry.sub_bands().all().filter(|_| !reversible) {
+                part.step_size(&band)?;
+            }
+        } else {
+            let energies = Energies::new(reversible, geometry.levels)?;
+            for (resolution, bands) in (0..=geometry.levels).zip(&mut bands) {
+                for band in geometry.sub_bands().of(resolution) {
+                    let step = if reversible {
+                        1.0
+                    } else {
+                        part.step_size(&band)?
+                    };
+                    bands[band.orientation as usize] =
+                        component * energies.band_weight(resolution, band.orientation, step);
+                }
             }
         }
         Ok(Self {
             reversible,
             range,
+            component,
             bands,
+            others,
             region_shift: part.has_regions.then_some(part.quantization.region_shift),
         })
     }
 
-    pub(super) fn band(&self, resolution: u8, orientation: Orientation) -> Weight {
+    pub(super) fn band(&self, band: &SubBand) -> Weight {
+        let error = match self.others {
+            None => self.bands[usize::from(band.resolution)][band.orientation as usize],
+            Some((filter, steps, bits)) => {
+                let step = if self.reversible {
+                    1.0
+                } else {
+                    // `new` made sure that there is one.
+                    let step = steps.step(band).size(bits, band.log2_gain);
+                    step.unwrap_or(0.0)
+                };
+                self.component * filter.band_weight(band, step)
+            }
+        };
         Weight {
             reversible: self.reversible,
-            error: self.bands[usize::from(resolution)][orientation as usize],
+            error,
             range: self.range,
             region_shift: self.region_shift,
         }
@@ -201,14 +248,18 @@ impl<E> Default for Slopes<E> {
 
 /// Code a block in full and append it to `coded`, whose storage has room.
 pub(super) fn code(
-    coefficients: &[i32],
-    stride: usize,
+    indices: Indices<'_>,
     spec: CodeBlockEncodeSpec,
     weight: Weight,
     tier1: &mut Tier1Workspace,
     coded: &mut CodedTile<'_>,
 ) -> Result<()> {
     let workspace = &mut tier1.rated;
+    let Indices {
+        values: coefficients,
+        stride,
+        trellis,
+    } = indices;
     let offset = coded.data.len();
     let block = encode_baseline_code_block_cuts_with_strided_scratch(
         coefficients,
@@ -221,15 +272,25 @@ pub(super) fn code(
     // For another end than the last.
     coded.data.extend([0; CodeBlockEncodeCut::MAX_TAIL_BYTES]);
     let region_shift = weight.region_shift.unwrap_or(0);
-    code_block_pass_squared_errors_with_region(
-        coefficients,
-        stride,
-        spec,
-        weight.reversible,
-        region_shift,
-        &mut workspace.errors,
-        &mut workspace.scratch,
-    )?;
+    let (errors, scratch) = (&mut workspace.errors, &mut workspace.scratch);
+    if let Some(block) = trellis {
+        let error = |(place, _): (usize, u32), plane| block.squared_error(place, plane);
+        code_block_pass_squared_errors_by(coefficients, stride, spec, error, errors, scratch)?;
+        // The last pass settles the ways through the trellis.
+        if let Some(last) = errors.last_mut() {
+            *last = block.complete_error();
+        }
+    } else {
+        code_block_pass_squared_errors_with_region(
+            coefficients,
+            stride,
+            spec,
+            weight.reversible,
+            region_shift,
+            errors,
+            scratch,
+        )?;
+    }
     let cuts = &workspace.cuts;
     if workspace.errors.len() != cuts.len() + 1 {
         return Err(GeneralEncodeError::Internal {
@@ -652,6 +713,8 @@ pub(super) fn code_tiles<'e>(encoder: Encoder<'e>, demand: &Demand) -> Result<Ve
     let Encoder {
         image,
         options,
+        markers,
+        arrays,
         grid,
         execution,
         ..
@@ -662,7 +725,7 @@ pub(super) fn code_tiles<'e>(encoder: Encoder<'e>, demand: &Demand) -> Result<Ve
     tiles.resize_with(count, || CodedTile::new(execution, encoder.layers.detail()));
     let (threads, run) = encoder.tile_threads(demand, count);
     let code = |coder: &mut TileCoder<'e>, tile| {
-        coder.code(image, options, grid, tile)?;
+        coder.code(image, options, markers.part2, arrays, grid, tile)?;
         let mut own = CodedTile::new(execution, encoder.layers.detail());
         if count == 1 {
             core::mem::swap(&mut own, &mut coder.coded);

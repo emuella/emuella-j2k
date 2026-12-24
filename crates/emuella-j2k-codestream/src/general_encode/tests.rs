@@ -1,6 +1,7 @@
 //! Admission, header and packet-order tests of the general encoder. Round
 //! trips through the public decoder are in `emuella-j2k-test-support`.
 
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -535,7 +536,7 @@ fn code_blocks_in_a_sub_band_are_limited_before_coding() {
         let options = options.with_code_block_exponents(10, 2);
         count_packets(
             &image,
-            &options,
+            &Settings::plain(&options),
             &Layers::One,
             None,
             whole(&image),
@@ -554,7 +555,7 @@ fn code_blocks_in_a_sub_band_are_limited_before_coding() {
     assert_eq!(
         count_packets(
             &image,
-            &options.with_decomposition_levels(1),
+            &Settings::plain(&options.with_decomposition_levels(1)),
             &Layers::One,
             None,
             whole(&image),
@@ -575,7 +576,7 @@ fn packets_are_limited_before_coding() {
         let image = GeneralEncodeImage::new(1 << 30, 1, components);
         count_packets(
             &image,
-            &options,
+            &Settings::plain(&options),
             &Layers::One,
             None,
             whole(&image),
@@ -850,7 +851,15 @@ fn coefficients_are_quantised_as_equation_e_9() {
         let image = GeneralEncodeImage::new(2, 2, &components);
         let options = GeneralEncodeOptions::default().with_decomposition_levels(1);
         let grid = check_grid(&image, &options).unwrap();
-        let part = parts(&image, &options, &grid, grid.image).next().unwrap();
+        let part = parts(
+            &image,
+            &Settings::plain(&options),
+            Default::default(),
+            &grid,
+            grid.image,
+        )
+        .next()
+        .unwrap();
         quantize(&part, &plane, 2).unwrap()
     };
     // Step sizes 2^(8-8) = 1 in LL, 2^(9-8) = 2 in HL and LH, 2^(10-8) = 4
@@ -877,10 +886,14 @@ fn coefficients_are_quantised_as_equation_e_9() {
 /// place of each expounded step, in the order of F.3.1.
 #[test]
 fn steps_reach_their_sub_bands() {
+    let bands = SubBands {
+        levels: 3,
+        shape: None,
+    };
     let derived = Steps::Derived(step(10, 77));
-    let exponents: Vec<_> = derived.every(3).map(|step| step.exponent).collect();
+    let exponents: Vec<_> = derived.every(&bands).map(|step| step.exponent).collect();
     assert_eq!(exponents, [10, 10, 10, 10, 9, 9, 9, 8, 8, 8]);
-    assert!(derived.every(3).all(|step| step.mantissa == 77));
+    assert!(derived.every(&bands).all(|step| step.mantissa == 77));
 
     let steps: Vec<_> = (0..10).map(|index| step(10, index)).collect();
     let expounded = Steps::Expounded(&steps);
@@ -893,9 +906,10 @@ fn steps_reach_their_sub_bands() {
         (3, Orientation::Lh, 8),
         (3, Orientation::Hh, 9),
     ] {
-        assert_eq!(expounded.step(resolution, orientation).mantissa, place);
+        let band = SubBand::dyadic(3, resolution, orientation);
+        assert_eq!(expounded.step(&band).mantissa, place);
     }
-    assert!(expounded.every(3).eq(steps.iter().copied()));
+    assert!(expounded.every(&bands).eq(steps.iter().copied()));
 }
 
 /// Two guard bits, or three where there may be HT code-blocks, wherever they
@@ -911,17 +925,20 @@ fn guard_bits_cover_the_coefficients_within_thirty_planes() {
             y1: 1,
         },
         levels,
+        shape: None,
         code_block: (6, 6),
         precincts: MAXIMUM_PRECINCTS,
     };
     let coded = |coder, component: u16, bits, levels| {
+        let options = GeneralEncodeOptions::default()
+            .with_block_coder(coder)
+            .with_decomposition_levels(levels)
+            .with_component_transform(true);
         Quantization::new(
             component,
             &GeneralEncodeComponent::new(bits, true, &[], 0),
-            &GeneralEncodeOptions::default()
-                .with_block_coder(coder)
-                .with_decomposition_levels(levels)
-                .with_component_transform(true),
+            &Settings::plain(Box::leak(Box::new(options))),
+            &Coded::unextended(bits, true),
         )
     };
     let quantization =
@@ -960,7 +977,16 @@ fn guard_bits_cover_the_coefficients_within_thirty_planes() {
         }
         let component = GeneralEncodeComponent::new(8, true, &[], 0).with_guard_bits(2);
         let options = GeneralEncodeOptions::default().with_block_coder(coder);
-        assert_eq!(Quantization::new(0, &component, &options).guard_bits, 2);
+        assert_eq!(
+            Quantization::new(
+                0,
+                &component,
+                &Settings::plain(&options),
+                &Coded::unextended(8, true)
+            )
+            .guard_bits,
+            2
+        );
     }
 }
 
@@ -1732,7 +1758,7 @@ fn coded_block(
     };
     let block = BlockToCode {
         band: Band {
-            orientation: Orientation::Ll,
+            own: SubBand::dyadic(0, 0, Orientation::Ll),
             rect,
             plane_origin: (0, 0),
         },
@@ -1744,8 +1770,13 @@ fn coded_block(
     let execution = Execution::unlimited();
     let mut coded = CodedTile::new(&execution, Detail::Segments);
     let mut workspace = Tier1Workspace::default();
+    let indices = Indices {
+        values: coefficients,
+        stride: width,
+        trellis: None,
+    };
     block
-        .code_with(coder, coefficients, width, &mut workspace, &mut coded)
+        .code_with(coder, indices, &mut workspace, &mut coded)
         .unwrap();
     let mut data = &coded.data[..];
     let segments = coded.segments.iter().map(|segment| {
@@ -1893,7 +1924,7 @@ fn order(
 fn planned(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) -> Vec<(u16, u8, u64)> {
     plan_packets(
         image,
-        options,
+        &Settings::plain(options),
         &Layers::One,
         None,
         whole(image),
@@ -2038,7 +2069,7 @@ fn progressions_interleave_precincts_by_grid_position() {
 }
 
 /// A row of `length` samples from column `start`.
-fn row(start: u64, length: usize, levels: u8) -> TileComponent {
+fn row(start: u64, length: usize, levels: u8) -> TileComponent<'static> {
     TileComponent {
         rect: Rect {
             x0: start,
@@ -2047,6 +2078,7 @@ fn row(start: u64, length: usize, levels: u8) -> TileComponent {
             y1: 1,
         },
         levels,
+        shape: None,
         code_block: (6, 6),
         precincts: MAXIMUM_PRECINCTS,
     }
@@ -2149,7 +2181,7 @@ fn progressions_and_tile_parts_follow_an_off_origin_tile() {
         let options = options.with_progression(progression);
         let packets = plan_packets(
             &image,
-            &options,
+            &Settings::plain(&options),
             &Layers::One,
             None,
             tile,
@@ -2197,7 +2229,7 @@ fn worst_case(level: u8, start: u64, length: usize, reversible: bool) -> [(f64, 
             .unwrap();
             plane.into_iter().map(f64::from).collect()
         } else {
-            let mut plane = widen(plane).unwrap();
+            let mut plane = widen(plane, &Coded::unextended(8, true)).unwrap();
             forward_irreversible_wavelet(
                 &line,
                 &mut plane,

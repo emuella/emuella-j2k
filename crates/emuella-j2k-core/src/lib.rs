@@ -80,20 +80,26 @@ pub use file_writer::{
     encode_general_file_into, read_file_metadata, wrap_codestream, wrap_codestream_into,
 };
 pub use general_encode::{
-    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
-    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
-    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements, GeneralEncodeStep,
-    GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
-    GeneralEncodeVolume, encode_general, encode_general_into, encode_general_with,
-    general_encode_components, general_encode_requirements,
+    GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeComponentCollection,
+    GeneralEncodeComponentStage, GeneralEncodeControl, GeneralEncodeDcOffsets,
+    GeneralEncodeDeadzone, GeneralEncodeDecomposition, GeneralEncodeDecorrelation,
+    GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses, GeneralEncodeImage,
+    GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
+    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
+    GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeRegion,
+    GeneralEncodeRequirements, GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep,
+    GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
+    GeneralEncodeTileProgression, GeneralEncodeVolume, encode_general, encode_general_into,
+    encode_general_with, general_encode_component_depths, general_encode_components,
+    general_encode_decorrelation, general_encode_requirements,
 };
 pub use h273::ColorCodePoints;
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 pub use jpx::{
-    JpxFrame, JpxFrameLimits, JpxFrames, compose_jpx, compose_jpx_thread, decode_jpx_layer,
-    read_jpx, read_jpx_codestream, write_jpx, write_jpx_into,
+    JpxFrame, JpxFrameLimits, JpxFrames, JpxPausedFrames, compose_jpx, compose_jpx_thread,
+    decode_jpx_layer, read_jpx, read_jpx_codestream, write_jpx, write_jpx_into,
 };
 pub use mj2::{
     Mj2AudioDescription, Mj2AudioEncoding, Mj2AudioOptions, Mj2CleanAperture, Mj2Codestream,
@@ -16454,6 +16460,8 @@ fn validate_jph_codestreams(
     container: &container::Container,
 ) -> Result<Option<codestream::Codestream>> {
     let mut first = None;
+    #[cfg(feature = "std")]
+    let mut signalling = codestream::Part15PacketSignalling::new();
     for (index, record) in container.codestreams.iter().enumerate() {
         let end = record
             .data_offset
@@ -16489,7 +16497,8 @@ fn validate_jph_codestreams(
             });
         }
         #[cfg(feature = "std")]
-        codestream::validate_part15_packet_signalling(bytes, &parsed)
+        signalling
+            .validate(bytes, &parsed)
             .map_err(|error| map_codestream_error_at(error, record.data_offset))?;
         if first.is_none() {
             first = Some(parsed);

@@ -9,7 +9,8 @@
 //! (H.3.1). Its lifting steps make each sample of one parity from itself and
 //! its two neighbours of the other (F.3.8, PDF pages 142 and 143), so going
 //! back over a step marks the neighbours of every mark of that parity. That is
-//! two steps for the 5-3 transform and four for the 9-7. A neighbour beyond an
+//! two steps for the 5-3 transform and four for the 9-7, and as many as any
+//! other kernel has (`wavelet.rs`). A neighbour beyond an
 //! end of the line mirrors the one on the other side (F.3.7), which is marked
 //! already.
 
@@ -18,7 +19,7 @@ use alloc::vec::Vec;
 use super::geometry::{Rect, TileComponent};
 use super::{
     Execution, GeneralEncodeError, MAX_MAGNITUDE_BITPLANES, Part, Result, level_areas, reserve,
-    to_usize,
+    to_usize, wavelet,
 };
 
 /// The most magnitude bit-planes of a sub-band in a component with a region:
@@ -169,19 +170,9 @@ impl GeneralEncodeRegion<'_> {
 /// The rest stay as they are, which leaves them with as many zero bit-planes
 /// more (equation H-5).
 pub(super) fn scale(part: &Part<'_>, plane: &mut [i32], execution: &Execution<'_>) -> Result<()> {
-    let tile = part.geometry.rect;
-    let Some(region) = part.component.region.filter(|_| !tile.is_empty()) else {
+    let Some(marks) = marks(part, execution)? else {
         return Ok(());
     };
-    let Some(mut marks) = region.mark(part.whole, tile)? else {
-        return Ok(());
-    };
-    let steps = if part.component.quantization.is_reversible() {
-        2
-    } else {
-        4
-    };
-    trace_back(&part.geometry, &mut marks, steps, execution)?;
     let shift = part.quantization.region_shift;
     for (coefficient, mark) in plane.iter_mut().zip(&marks) {
         *coefficient <<= shift * *mark;
@@ -189,10 +180,33 @@ pub(super) fn scale(part: &Part<'_>, plane: &mut [i32], execution: &Execution<'_
     Ok(())
 }
 
+/// The coefficients of a tile-component that its region is made of: one for
+/// each of them and zero for the rest, or nothing if it has none.
+pub(super) fn marks(part: &Part<'_>, execution: &Execution<'_>) -> Result<Option<Vec<u8>>> {
+    let tile = part.geometry.rect;
+    let Some(region) = part.component.region.filter(|_| !tile.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(mut marks) = region.mark(part.whole, tile)? else {
+        return Ok(None);
+    };
+    if let Some(shape) = part.geometry.shape {
+        wavelet::analyse(&mut marks, part.index, &part.geometry, shape, execution)?;
+        return Ok(Some(marks));
+    }
+    let steps = if part.component.quantization.is_reversible() {
+        2
+    } else {
+        4
+    };
+    trace_back(&part.geometry, &mut marks, steps, execution)?;
+    Ok(Some(marks))
+}
+
 /// Turn marks of samples into those of the coefficients they are made of,
 /// placed as the in-place transform places them.
 fn trace_back(
-    geometry: &TileComponent,
+    geometry: &TileComponent<'_>,
     marks: &mut [u8],
     steps: usize,
     execution: &Execution<'_>,

@@ -3,38 +3,21 @@
 
 import assert from "node:assert/strict";
 
-import { answers, assertThrows, fixture, hash, load, run, withDecoder } from "./support.mjs";
+import {
+  answers,
+  assertThrows,
+  fixture,
+  hash,
+  load,
+  nativePlanes,
+  renamed,
+  run,
+  withDecoder,
+} from "./support.mjs";
 
 const codec = await load();
 const manifest = answers("manifest.json").fixtures;
 const breadth = answers("wasm.json");
-
-const camel = (name) => name.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
-
-/** A record of the manifest with the names that JavaScript uses. */
-function renamed(value) {
-  if (Array.isArray(value)) {
-    return value.map(renamed);
-  }
-  if (value === null || typeof value !== "object") {
-    return value;
-  }
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) =>
-      key === "dtype" ? ["arrayType", arrayType(item)] : [camel(key), renamed(item)],
-    ),
-  );
-}
-
-const arrayType = (dtype) =>
-  ({
-    uint8: "Uint8Array",
-    int8: "Int8Array",
-    uint16: "Uint16Array",
-    int16: "Int16Array",
-    uint32: "Uint32Array",
-    int32: "Int32Array",
-  })[dtype];
 
 /** The manifest's request as this package's options. */
 function options(request) {
@@ -48,24 +31,6 @@ function options(request) {
     named.tile = { tileX: tile[0], tileY: tile[1] };
   }
   return named;
-}
-
-/** The numbers of a manifest `.planes` file, for each component. */
-function nativePlanes(answer) {
-  const bytes = fixture(answer.planes);
-  let offset = 0;
-  return answer.components.map(({ width, height, precision, signed }, index) => {
-    const size = Math.ceil(precision / 8);
-    const big = answer.byte_orders[index] === "big";
-    return Array.from({ length: width * height }, () => {
-      let value = 0;
-      for (let place = 0; place < size; place += 1) {
-        value += bytes[offset + (big ? size - 1 - place : place)] * 2 ** (8 * place);
-      }
-      offset += size;
-      return signed && value >= 2 ** (8 * size - 1) ? value - 2 ** (8 * size) : value;
-    });
-  });
 }
 
 function check(call, expected, compare) {

@@ -6,6 +6,9 @@ and `encode_general_file` encodes an image with the
 form that appends to a `Vec<u8>`, which keeps what it held on any error. The
 code is `file_writer` in `emuella-j2k-core`.
 
+Both refuse a codestream with extensions of [Part
+2](part2-encoding.md#refused-by-name), which these files do not hold.
+
 The other encoders that write JP2 or JPH, listed in the
 [profile guide](supported-profiles.md#i-want-to-encode-an-image), keep their
 own code and output bytes. So does the writer of
@@ -261,8 +264,9 @@ Type and JP2 Header boxes. Its result owns the contents, and gives the same
 a file with two faults may be refused for the other one.
 
 `FileMetadataLimits` bounds the number of boxes and the bytes of their contents.
-Over a positioned source it also counts the boxes that are passed over, and the
-bytes of the three that are read.
+Over a positioned source it also counts the boxes that are passed over, the
+compatible brands of the File Type box, and the bytes of the three boxes that
+are read.
 The defaults are the writer's own bounds. Past either, the reading is
 `J2kError::LimitExceeded` before more is stored.
 

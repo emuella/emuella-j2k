@@ -17,7 +17,7 @@ fn component(bits: u8, samples: &[u8]) -> GeneralEncodeComponent<'_> {
     GeneralEncodeComponent::new(bits, false, samples, 4 * usize::from(bits.div_ceil(8)))
 }
 
-fn geometry(x: (u64, u64), y: (u64, u64), levels: u8) -> TileComponent {
+fn geometry(x: (u64, u64), y: (u64, u64), levels: u8) -> TileComponent<'static> {
     TileComponent {
         rect: Rect {
             x0: x.0,
@@ -26,6 +26,7 @@ fn geometry(x: (u64, u64), y: (u64, u64), levels: u8) -> TileComponent {
             y1: y.0 + y.1,
         },
         levels,
+        shape: None,
         code_block: (6, 6),
         precincts: MAXIMUM_PRECINCTS,
     }
@@ -80,7 +81,7 @@ fn expected(geometry: &TileComponent, marks: &[u8], reversible: bool) -> Vec<u8>
         for (x, y) in current {
             let (columns, rows) = (made_of(x, reversible), made_of(y, reversible));
             for band in geometry.bands(resolution) {
-                let (high_x, high_y) = band.orientation.high();
+                let (high_x, high_y) = band.own.orientation.high();
                 for y in rows[usize::from(high_y)].clone() {
                     for x in columns[usize::from(high_x)].clone() {
                         place(&band, x, y);
@@ -146,7 +147,9 @@ fn masks_follow_annex_h_at_every_origin_and_size() {
                             assert_eq!(
                                 traced(&geometry, &marks, reversible),
                                 expected(&geometry, &marks, reversible),
-                                "{geometry:?} {sample} {reversible}"
+                                "{:?} {} {sample} {reversible}",
+                                geometry.rect,
+                                geometry.levels
                             );
                         }
                     }
@@ -208,7 +211,15 @@ fn only_the_region_is_scaled() {
     let image = GeneralEncodeImage::new(4, 1, &components);
     let options = GeneralEncodeOptions::default().with_decomposition_levels(0);
     let grid = check_grid(&image, &options).unwrap();
-    let part = parts(&image, &options, &grid, grid.image).next().unwrap();
+    let part = parts(
+        &image,
+        &Settings::plain(&options),
+        Default::default(),
+        &grid,
+        grid.image,
+    )
+    .next()
+    .unwrap();
     // Precision and two guard bits less one.
     assert_eq!(part.quantization.region_shift, 9);
     let mut plane = [5, -7, 9, -11];
@@ -306,7 +317,8 @@ fn a_regions_bit_planes_are_limited_before_coding() {
     let options = GeneralEncodeOptions::default();
     let guard_bits = |bits, options: &GeneralEncodeOptions, index| {
         let component = component(bits, &samples).with_region(TWO);
-        Quantization::new(index, &component, options).guard_bits
+        let coded = Coded::unextended(component.bits_per_sample, component.signed);
+        Quantization::new(index, &component, &Settings::plain(options), &coded).guard_bits
     };
     assert_eq!(guard_bits(12, &options, 0), 2);
     assert_eq!(guard_bits(13, &options, 0), 1);

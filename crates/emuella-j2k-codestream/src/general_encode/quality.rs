@@ -132,7 +132,7 @@ pub(super) fn quantiser_error(
     let mut sum = 0.0;
     for resolution in 0..=geometry.levels {
         for band in geometry.bands(resolution) {
-            let step = part.step_size(resolution, band.orientation)?;
+            let step = part.step_size(&band.own)?;
             let start = band_offset(&band, band.rect, stride)?;
             let width = to_usize(band.rect.width())?;
             let mut squares = 0.0;
@@ -150,7 +150,7 @@ pub(super) fn quantiser_error(
                 }
             }
             // The weight is that of a quarter.
-            sum += 4.0 * squares * weights.band(resolution, band.orientation).in_samples();
+            sum += 4.0 * squares * weights.band(&band.own).in_samples();
         }
     }
     Ok(sum)
@@ -205,6 +205,9 @@ struct Search<'s, 'e> {
     tiles: &'s mut [CodedTile<'e>],
     blocks: u64,
     groups: Vec<Group>,
+    /// The image's own components, where arrays make them of those in
+    /// `groups`.
+    decoded: Vec<Group>,
     samples: f64,
 }
 
@@ -234,6 +237,24 @@ impl<'s, 'e> Search<'s, 'e> {
                 ),
             });
         }
+        let mut decoded = Vec::new();
+        if let Some(plan) = encoder.arrays {
+            samples = 0.0;
+            reserve(&mut decoded, plan.image.components.len())?;
+            for (_, component) in numbered(&plan.image) {
+                let rect = encoder.grid.image.sampled(component.separation());
+                let own = (rect.width() * rect.height()) as f64;
+                samples += own;
+                let peak = ((1_u64 << component.bits_per_sample) - 1) as f64;
+                decoded.push(Group {
+                    samples: own,
+                    peak: peak * peak,
+                    quantiser_error: 0.0,
+                    pass_error: 0.0,
+                    rounding: Rounding::new(false, 0, false),
+                });
+            }
+        }
         for tile in &*tiles {
             for (index, component) in tile.components.iter().enumerate() {
                 groups[group(encoder, index)].quantiser_error += component.quantiser_error;
@@ -244,6 +265,7 @@ impl<'s, 'e> Search<'s, 'e> {
             blocks: tiles.iter().map(|tile| tile.blocks.len() as u64).sum(),
             tiles,
             groups,
+            decoded,
             samples,
         })
     }
@@ -280,7 +302,18 @@ impl<'s, 'e> Search<'s, 'e> {
                 self.groups[group(self.encoder, index)].pass_error += sum;
             }
         }
-        Ok(self.groups.iter().map(Group::error).sum::<f64>() / self.samples)
+        let Some(plan) = self.encoder.arrays else {
+            return Ok(self.groups.iter().map(Group::error).sum::<f64>() / self.samples);
+        };
+        let groups = &self.groups;
+        let mut sum = 0.0;
+        for (index, own) in self.decoded.iter_mut().enumerate() {
+            own.pass_error = plan.image_error(index, |component| {
+                groups[component].quantiser_error + groups[component].pass_error
+            });
+            sum += own.error();
+        }
+        Ok(sum / self.samples)
     }
 
     /// The choice of fewest passes, from `least` on, whose error is at most

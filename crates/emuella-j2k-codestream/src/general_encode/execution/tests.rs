@@ -4,10 +4,11 @@ use alloc::vec::Vec;
 use super::*;
 use crate::ProgressionOrder;
 use crate::general_encode::{
-    GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeHtPasses, GeneralEncodeImage,
-    GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, encode_into,
-    encode_with_control, encode_with_markers, requirements,
+    GeneralEncodeBlockCoder, GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeStep,
+    GeneralEncodeTileParts, MAX_COMMENT_BYTES, encode_into, encode_with_control,
+    encode_with_markers, requirements,
 };
 
 const SIDE: usize = 40;
@@ -229,6 +230,45 @@ fn output_bytes_are_limited_to_the_codestream() {
                 ));
             }
         }
+    });
+}
+
+/// Many comments that borrow one buffer. What they come to is known before the
+/// samples are read, and nothing but the codestream ever holds them.
+#[test]
+fn comments_that_share_their_bytes_are_limited_together() {
+    static TEXT: [u8; MAX_COMMENT_BYTES] = [b'x'; MAX_COMMENT_BYTES];
+    let many = [GeneralEncodeComment::Latin(&TEXT); 64];
+    with_images(|image| {
+        let options = GeneralEncodeOptions::default();
+        let markers = |comments| GeneralEncodeMarkers {
+            comments,
+            ..GeneralEncodeMarkers::default()
+        };
+        let short = requirements(image, &options, &markers(&[])).unwrap();
+        assert_eq!(requirements(image, &options, &markers(&many)), Ok(short));
+        let marked = markers(&many);
+        let bytes = (many.len() * (6 + MAX_COMMENT_BYTES)) as u64;
+        let attempt = |control: GeneralEncodeControl<'_>| {
+            encode_with_control(image, &options, &marked, &control)
+        };
+        let working = short.working_bytes + (1 << 16);
+        let control = GeneralEncodeControl::default().with_max_working_bytes(working);
+        for limit in [0, bytes - 1] {
+            assert_eq!(
+                attempt(control.with_max_output_bytes(limit)),
+                Err(GeneralEncodeError::LimitExceeded {
+                    resource: "output bytes",
+                    requested: bytes,
+                    limit,
+                })
+            );
+        }
+        // Storage that the codestream has already grows with no old storage to
+        // hold beside it.
+        let mut output = Vec::with_capacity(bytes as usize + (1 << 16));
+        encode_into(image, &options, &marked, &control, &mut output).unwrap();
+        assert_eq!(attempt(GeneralEncodeControl::default()), Ok(output));
     });
 }
 

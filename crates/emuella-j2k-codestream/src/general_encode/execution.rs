@@ -39,14 +39,17 @@ pub struct GeneralEncodeControl<'a> {
     pub max_threads: Option<usize>,
     /// The most bytes of working storage held at once, besides the image and
     /// the codestream. [`requirements`](super::requirements) tells what an
-    /// image needs at least, which is checked before any of it is reserved.
+    /// image needs at least, which is checked before any of it is reserved
+    /// but the matrices of component stages and what decompositions and
+    /// kernels come to. The main header counts too, without its comments.
     /// The coded data of a tile, whose size depends on the samples, is
     /// counted as its storage grows, and so is the old storage of the
     /// codestream while a larger one takes its place. Quality layers of a
     /// target size or quality need the coded data of every tile at once.
     pub max_working_bytes: u64,
     /// The most bytes of codestream to return. Its storage never grows past
-    /// that either.
+    /// that either. Comments that alone take more are refused before any of
+    /// them is copied, whether or not they share their bytes.
     pub max_output_bytes: u64,
     /// A flag that stops the encode with [`GeneralEncodeError::Cancelled`]
     /// soon after any thread sets it. It is read before each code-block, each
@@ -166,6 +169,11 @@ impl<'a> Execution<'a> {
         Ok(())
     }
 
+    /// Refuse a codestream that has `bytes` or more, if that is over the limit.
+    pub(super) fn check_output(&self, bytes: u64) -> Result<()> {
+        super::check_limit("output bytes", bytes, self.max_output as u64)
+    }
+
     /// Count `bytes` of working storage as held until the charge is dropped.
     pub(super) fn hold(&self, bytes: usize) -> Result<Charge<'_>> {
         let mut held = self.working.load(Ordering::Relaxed);
@@ -191,6 +199,11 @@ impl<'a> Execution<'a> {
             working: &self.working,
             bytes,
         })
+    }
+
+    /// The working bytes held at present.
+    pub(super) fn held(&self) -> usize {
+        self.working.load(Ordering::Relaxed)
     }
 
     /// How many times `bytes` more of working storage may be held, up to

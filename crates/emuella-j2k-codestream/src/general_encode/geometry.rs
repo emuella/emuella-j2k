@@ -4,6 +4,11 @@
 //! Every rectangle is half open. Coordinates are `u64`, so a division by
 //! `2^32` (32 decomposition levels) and the products of B.12.1 need no
 //! special case.
+//!
+//! A tile-component with a [`Shape`] has the sub-bands and the reductions of
+//! ISO/IEC 15444-2 Annex F instead (`decomposition.rs`).
+
+use super::decomposition::{Shape, SubBands};
 
 /// A half-open rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,11 +47,16 @@ impl Rect {
     /// Each coordinate divided by `2^shift`, rounded up (equation B-14, PDF
     /// page 85).
     pub(super) fn reduced(self, shift: u8) -> Self {
+        self.reduced_by((shift, shift))
+    }
+
+    /// The same with a shift of its own across and down.
+    pub(super) fn reduced_by(self, (x, y): (u8, u8)) -> Self {
         Self {
-            x0: ceil_shift(self.x0, shift),
-            y0: ceil_shift(self.y0, shift),
-            x1: ceil_shift(self.x1, shift),
-            y1: ceil_shift(self.y1, shift),
+            x0: ceil_shift(self.x0, x),
+            y0: ceil_shift(self.y0, y),
+            x1: ceil_shift(self.x1, x),
+            y1: ceil_shift(self.y1, y),
         }
     }
 
@@ -155,10 +165,130 @@ impl Orientation {
     }
 }
 
+/// How the wavelet transform makes one axis of a sub-band: it halves the
+/// samples `finer` times and keeps the low-pass half, to the resolution level
+/// that the sub-band is split from, and then `own` times more.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Axis {
+    pub(super) finer: u8,
+    pub(super) own: u8,
+    /// Which of its own halvings, the first in the lowest bit, kept the
+    /// high-pass half.
+    pub(super) high: u8,
+}
+
+impl Axis {
+    /// The two, which make one more by halving this one.
+    pub(super) fn halved(self, high: bool) -> Self {
+        Self {
+            finer: self.finer,
+            own: self.own + 1,
+            high: self.high | u8::from(high) << self.own,
+        }
+    }
+
+    /// The band's place on this axis for a tile-component from `start` to
+    /// `end`.
+    fn place(self, start: u64, end: u64) -> Span {
+        let whole = Span {
+            start: ceil_shift(start, self.finer),
+            end: ceil_shift(end, self.finer),
+            place: 0,
+        };
+        (0..self.own).fold(whole, |span, halving| {
+            span.half(self.high >> halving & 1 == 1)
+        })
+    }
+}
+
+/// The coefficients from `start` to `end` on one axis of a band, in its own
+/// coordinates, and where the plane holds the first of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Span {
+    pub(super) start: u64,
+    pub(super) end: u64,
+    pub(super) place: u64,
+}
+
+impl Span {
+    pub(super) fn length(self) -> u64 {
+        self.end - self.start
+    }
+
+    /// The low-pass or the high-pass half, of which the plane holds the
+    /// low-pass one first (equation B-15, PDF page 85). An even coordinate c
+    /// is the low-pass one of c / 2, an odd one the high-pass one of
+    /// (c - 1) / 2.
+    pub(super) fn half(self, high: bool) -> Self {
+        let low = Self {
+            start: self.start.div_ceil(2),
+            end: self.end.div_ceil(2),
+            place: self.place,
+        };
+        if !high {
+            return low;
+        }
+        Self {
+            start: self.start / 2,
+            end: self.end / 2,
+            place: self.place + low.length(),
+        }
+    }
+}
+
+/// Which sub-band of its tile-component one is, whatever the tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SubBand {
+    pub(super) resolution: u8,
+    /// Whose contexts code it.
+    pub(super) orientation: Orientation,
+    /// Its place in the order of the codestream.
+    pub(super) number: u16,
+    /// The base-2 logarithm of its gain.
+    pub(super) log2_gain: u8,
+    /// The levels that it is below the samples, less those of its
+    /// tile-component (n_b - N_L of Equation E-5, PDF page 130). A half is
+    /// rounded down, and no derived step has one.
+    pub(super) relative: i8,
+    pub(super) across: Axis,
+    pub(super) down: Axis,
+}
+
+impl SubBand {
+    /// The sub-band of `orientation` that Part 1 has at a resolution level of
+    /// `levels` decompositions.
+    pub(super) fn dyadic(levels: u8, resolution: u8, orientation: Orientation) -> Self {
+        let (across, down) = orientation.high();
+        let own = u8::from(resolution > 0);
+        let axis = |high| Axis {
+            finer: levels - resolution,
+            own,
+            high: u8::from(high),
+        };
+        // The order of F.3.1 (PDF page 133).
+        let place = u16::from(across) + 2 * u16::from(down);
+        Self {
+            resolution,
+            orientation,
+            number: 3 * u16::from(resolution.saturating_sub(1)) + place,
+            log2_gain: orientation.log2_gain(),
+            relative: -(resolution.saturating_sub(1) as i8),
+            across: axis(across),
+            down: axis(down),
+        }
+    }
+
+    /// The halvings across and down together: twice the levels that the band
+    /// is below the samples, where a split of one direction is half a level.
+    pub(super) fn halvings(&self) -> u8 {
+        self.across.finer + self.across.own + self.down.finer + self.down.own
+    }
+}
+
 /// One sub-band of a tile-component.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Band {
-    pub(super) orientation: Orientation,
+    pub(super) own: SubBand,
     /// The band's rectangle in its own coordinates.
     pub(super) rect: Rect,
     /// Where the band starts in a plane holding the in-place transform.
@@ -166,10 +296,12 @@ pub(super) struct Band {
 }
 
 /// The coding geometry of one tile-component.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct TileComponent {
+#[derive(Clone, Copy)]
+pub(super) struct TileComponent<'a> {
     pub(super) rect: Rect,
     pub(super) levels: u8,
+    /// What Part 2 makes of the wavelet transform, if it has a say.
+    pub(super) shape: Option<&'a Shape<'a>>,
     /// Code-block exponents `xcb` and `ycb`.
     pub(super) code_block: (u8, u8),
     /// Precinct exponents by resolution level.
@@ -180,54 +312,57 @@ pub(super) struct TileComponent {
 /// lowest.
 pub(super) type PrecinctExponents = [(u8, u8); 33];
 
-impl TileComponent {
+impl<'a> TileComponent<'a> {
+    /// The sub-bands, whatever the tile.
+    pub(super) fn sub_bands(&self) -> SubBands<'a> {
+        SubBands {
+            levels: self.levels,
+            shape: self.shape,
+        }
+    }
+
     /// Precinct exponents `PPx` and `PPy` of a resolution level.
     fn precinct_exponents(&self, resolution: u8) -> (u8, u8) {
         self.precincts[usize::from(resolution)]
     }
 
-    /// Precinct exponents in a resolution level's sub-bands, where a precinct
-    /// is half as wide and high above level zero (B.7, PDF page 87). Only
-    /// level zero may have an exponent of zero (Table A.21, PDF page 49).
-    fn band_precinct_exponents(&self, resolution: u8) -> (u8, u8) {
-        let (x, y) = self.precinct_exponents(resolution);
-        let halved = u8::from(resolution > 0);
-        (x - halved, y - halved)
+    /// Precinct exponents in a sub-band, where a precinct is half as wide and
+    /// high above level zero (B.7, PDF page 87). Only level zero may have an
+    /// exponent of zero (Table A.21, PDF page 49). Each split under Annex F of
+    /// Part 2 halves it in the directions that it divides.
+    fn band_precinct_exponents(&self, band: &SubBand) -> (u8, u8) {
+        let (x, y) = self.precinct_exponents(band.resolution);
+        (x - band.across.own, y - band.down.own)
     }
 
-    /// The code-block exponents in force at a resolution level (equations
-    /// B-17 and B-18, PDF page 87).
-    fn code_block_exponents(&self, resolution: u8) -> (u8, u8) {
-        let (x, y) = self.band_precinct_exponents(resolution);
+    /// The code-block exponents in force in a sub-band (equations B-17 and
+    /// B-18, PDF page 87).
+    fn code_block_exponents(&self, band: &SubBand) -> (u8, u8) {
+        let (x, y) = self.band_precinct_exponents(band);
         (self.code_block.0.min(x), self.code_block.1.min(y))
     }
 
     /// The rectangle of resolution level `resolution` (equation B-14).
     pub(super) fn resolution(&self, resolution: u8) -> Rect {
-        self.rect.reduced(self.levels - resolution)
+        self.rect.reduced_by(self.sub_bands().finer(resolution))
     }
 
     /// The sub-bands that resolution level `resolution` adds, in packet
     /// order: LL, or HL, LH and HH (B.9 and B.10).
-    pub(super) fn bands(&self, resolution: u8) -> impl Iterator<Item = Band> + use<> {
-        let orientations: &'static [Orientation] = if resolution == 0 {
-            &[Orientation::Ll]
-        } else {
-            &[Orientation::Hl, Orientation::Lh, Orientation::Hh]
-        };
-        let level = self.levels - resolution + u8::from(resolution > 0);
+    pub(super) fn bands(&self, resolution: u8) -> impl Iterator<Item = Band> + use<'a> {
         let rect = self.rect;
-        // The in-place transform packs the low-pass samples first.
-        let low = rect.reduced(level);
-        orientations.iter().map(move |&orientation| {
-            let (high_x, high_y) = orientation.high();
+        self.sub_bands().of(resolution).map(move |own| {
+            let across = own.across.place(rect.x0, rect.x1);
+            let down = own.down.place(rect.y0, rect.y1);
             Band {
-                orientation,
-                rect: band_rect(rect, level, orientation),
-                plane_origin: (
-                    if high_x { low.width() } else { 0 },
-                    if high_y { low.height() } else { 0 },
-                ),
+                own,
+                rect: Rect {
+                    x0: across.start,
+                    y0: down.start,
+                    x1: across.end,
+                    y1: down.end,
+                },
+                plane_origin: (across.place, down.place),
             }
         })
     }
@@ -242,18 +377,17 @@ impl TileComponent {
     /// without coefficients in the band has none.
     pub(super) fn code_blocks(
         &self,
-        resolution: u8,
         (precinct_x, precinct_y): (u64, u64),
         band: &Band,
     ) -> CodeBlocks {
-        let (px, py) = self.band_precinct_exponents(resolution);
+        let (px, py) = self.band_precinct_exponents(&band.own);
         let area = band.rect.intersection(Rect {
             x0: precinct_x << px,
             y0: precinct_y << py,
             x1: (precinct_x + 1) << px,
             y1: (precinct_y + 1) << py,
         });
-        let exponents = self.code_block_exponents(resolution);
+        let exponents = self.code_block_exponents(&band.own);
         CodeBlocks {
             area,
             cells: area.cells(exponents),
@@ -264,8 +398,8 @@ impl TileComponent {
     /// The code-blocks of one sub-band in every precinct together. A
     /// code-block is never larger than a precinct, so no precinct edge splits
     /// one and the band's own cells are all of them.
-    pub(super) fn band_code_blocks(&self, resolution: u8, band: &Band) -> u64 {
-        let cells = band.rect.cells(self.code_block_exponents(resolution));
+    pub(super) fn band_code_blocks(&self, band: &Band) -> u64 {
+        let cells = band.rect.cells(self.code_block_exponents(&band.own));
         cells.width().saturating_mul(cells.height())
     }
 
@@ -281,15 +415,13 @@ impl TileComponent {
         (tile_x, tile_y): (u64, u64),
     ) -> (u64, u64) {
         let (ppx, ppy) = self.precinct_exponents(resolution);
-        let reduction = self.levels - resolution;
+        let (across, down) = self.sub_bands().finer(resolution);
         // A cell index is at most the component's extent shifted back down,
         // so neither shift nor product exceeds 2^41.
-        let corner = |cell: u64, exponent: u8, separation: u8| {
-            (cell << (exponent + reduction)) * u64::from(separation)
-        };
+        let corner = |cell: u64, shift: u8, separation: u8| (cell << shift) * u64::from(separation);
         (
-            corner(precinct_x, ppx, separation_x).max(tile_x),
-            corner(precinct_y, ppy, separation_y).max(tile_y),
+            corner(precinct_x, ppx + across, separation_x).max(tile_x),
+            corner(precinct_y, ppy + down, separation_y).max(tile_y),
         )
     }
 }
@@ -320,25 +452,6 @@ impl CodeBlocks {
     }
 }
 
-/// A sub-band's rectangle at decomposition level `level` (equation B-15, PDF
-/// page 85).
-fn band_rect(rect: Rect, level: u8, orientation: Orientation) -> Rect {
-    if level == 0 {
-        return rect;
-    }
-    let (high_x, high_y) = orientation.high();
-    let offset = |high: bool| if high { 1_u64 << (level - 1) } else { 0 };
-    // The offset is below one sample of the band, so a coordinate it would
-    // carry below zero rounds up to zero, which is what saturation gives.
-    Rect {
-        x0: rect.x0.saturating_sub(offset(high_x)),
-        y0: rect.y0.saturating_sub(offset(high_y)),
-        x1: rect.x1.saturating_sub(offset(high_x)),
-        y1: rect.y1.saturating_sub(offset(high_y)),
-    }
-    .reduced(level)
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
@@ -349,10 +462,11 @@ mod tests {
         Rect { x0, y0, x1, y1 }
     }
 
-    fn component(rect: Rect, levels: u8, code_block: (u8, u8)) -> TileComponent {
+    fn component(rect: Rect, levels: u8, code_block: (u8, u8)) -> TileComponent<'static> {
         TileComponent {
             rect,
             levels,
+            shape: None,
             code_block,
             precincts: [(15, 15); 33],
         }
@@ -399,17 +513,14 @@ mod tests {
         assert_eq!(component.precincts(1), rect(1, 0, 3, 1));
         let blocks = |resolution, cell| -> Vec<_> {
             let band = component.bands(resolution).next().unwrap();
-            component
-                .code_blocks(resolution, (cell, 0), &band)
-                .iter()
-                .collect()
+            component.code_blocks((cell, 0), &band).iter().collect()
         };
         assert_eq!(blocks(0, 1), [rect(3, 0, 4, 1)]);
         assert_eq!(blocks(0, 2), [rect(4, 0, 6, 1)]);
         assert_eq!(blocks(1, 1), [rect(2, 0, 4, 1)]);
         assert_eq!(blocks(1, 2), [rect(4, 0, 6, 1)]);
         let high = component.bands(1).next().unwrap();
-        assert_eq!(component.band_code_blocks(1, &high), 2);
+        assert_eq!(component.band_code_blocks(&high), 2);
         // The precincts that start before the tile are met at its own corner.
         let position = |resolution, cell| {
             component
@@ -474,12 +585,12 @@ mod tests {
         assert_eq!(component.precincts(1), rect(0, 0, 2, 1));
         assert_eq!(component.precincts(0), rect(0, 0, 1, 1));
         let band = component.bands(1).next().unwrap();
-        let first = component.code_blocks(1, (0, 0), &band);
-        let second = component.code_blocks(1, (1, 0), &band);
+        let first = component.code_blocks((0, 0), &band);
+        let second = component.code_blocks((1, 0), &band);
         assert_eq!((first.cells.width(), second.cells.width()), (256, 57));
         assert_eq!(second.iter().next().unwrap().x0, 16_384);
         assert_eq!(second.iter().last().unwrap(), rect(19_968, 0, 20_000, 2));
-        assert_eq!(component.band_code_blocks(1, &band), 313);
+        assert_eq!(component.band_code_blocks(&band), 313);
         assert_eq!(
             component.precinct_position(1, (1, 0), (3, 1), (0, 0)),
             (98_304, 0)
@@ -490,7 +601,7 @@ mod tests {
     fn code_blocks_cover_a_band_in_raster_order() {
         let component = component(rect(0, 0, 9, 6), 0, (3, 2));
         let band = component.bands(0).next().unwrap();
-        let blocks: Vec<_> = component.code_blocks(0, (0, 0), &band).iter().collect();
+        let blocks: Vec<_> = component.code_blocks((0, 0), &band).iter().collect();
         assert_eq!(
             blocks,
             [

@@ -8,8 +8,8 @@ use core::ops::Range;
 
 use super::{
     Execution, GeneralEncodeError, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeOptions,
-    MAX_COMPONENTS, Result, Store, check_limit, invalid, numbered, progression_code, put_u16,
-    put_u32, reserve,
+    GeneralEncodePart2, MAX_COMPONENTS, Result, Store, check_limit, invalid, numbered,
+    progression_code, put_u16, put_u32, reserve,
 };
 use crate::ProgressionOrder;
 
@@ -144,9 +144,10 @@ pub enum GeneralEncodePacketHeaders {
     TilePartHeaders,
 }
 
-/// The optional markers of a codestream, the progression order changes that
-/// take a marker segment to describe, and the quality layers. The default
-/// writes none of the markers, and one layer.
+/// The optional markers of a codestream, the progression order changes and
+/// Part 2 extensions that take a marker segment to describe, and the quality
+/// layers. The default writes none of the markers, uses no extension, and has
+/// one layer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GeneralEncodeMarkers<'a> {
@@ -176,6 +177,8 @@ pub struct GeneralEncodeMarkers<'a> {
     pub comments: &'a [GeneralEncodeComment<'a>],
     /// The quality layers, of components with any block coder.
     pub quality_layers: GeneralEncodeLayers<'a>,
+    /// The extensions of ISO/IEC 15444-2 to use.
+    pub part2: GeneralEncodePart2<'a>,
 }
 
 impl<'a> GeneralEncodeMarkers<'a> {
@@ -242,6 +245,13 @@ impl<'a> GeneralEncodeMarkers<'a> {
     #[must_use]
     pub const fn with_quality_layers(mut self, quality_layers: GeneralEncodeLayers<'a>) -> Self {
         self.quality_layers = quality_layers;
+        self
+    }
+
+    /// Returns these markers with `part2` replaced.
+    #[must_use]
+    pub const fn with_part2(mut self, part2: GeneralEncodePart2<'a>) -> Self {
+        self.part2 = part2;
         self
     }
 
@@ -586,6 +596,18 @@ pub(super) fn put_progression_changes(
     Ok(())
 }
 
+/// The bytes of a COM marker segment (A.9.2) besides its text: the marker,
+/// the length and the registration value.
+const COMMENT_FRAME: usize = 6;
+
+/// The bytes of the marker segments of all comments.
+pub(super) fn comment_bytes(comments: &[GeneralEncodeComment<'_>]) -> u64 {
+    comments
+        .iter()
+        .map(|comment| (COMMENT_FRAME + comment.parts().1.len()) as u64)
+        .fold(0, u64::saturating_add)
+}
+
 /// Write a COM marker segment (A.9.2) for each checked comment.
 pub(super) fn put_comments(
     output: &mut Store<'_, u8>,
@@ -593,7 +615,7 @@ pub(super) fn put_comments(
 ) -> Result<()> {
     for comment in comments {
         let (registration, bytes) = comment.parts();
-        output.room(6 + bytes.len())?;
+        output.room(COMMENT_FRAME + bytes.len())?;
         put_u16(output, COM);
         put_u16(output, segment_length(4 + bytes.len())?);
         put_u16(output, registration);

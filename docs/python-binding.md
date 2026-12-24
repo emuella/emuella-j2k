@@ -143,10 +143,10 @@ window = decoder.decode(mode="rendered", region=(40_000, 25_000, 1024, 1024))
 Requests take all the arguments of `Decoder`, with one difference: component
 requests are served as `SourceDecoder` serves them. Opening reads the headers of
 the file's boxes, the contents of those that describe the image and the headers
-of the codestream, and passes over the rest. `max_boxes` and `max_bytes` limit
-the first two and raise `ResourceLimitError`; lower `max_bytes`, which is 256 MiB,
-for a file that is not trusted, because the boxes within those contents can take
-many times their length in memory. The facade's
+of the codestream, and passes over the rest. `max_boxes`, which is 65,536, counts
+the boxes at the top level of the file and directly in its JP2 Header box, and the
+compatible brands in its File Type box. `max_bytes`, which is 256 MiB, counts the
+contents that are read. More than either raises `ResourceLimitError`. The facade's
 [files read on demand](jp2-presentation.md#files-read-on-demand) says what is
 refused at another time than in memory.
 
@@ -170,7 +170,10 @@ does not read the codestream.
 
 `read_source_file_metadata(source, max_boxes=None, max_bytes=None)` returns the
 same from a path or a file object, as `SourceFileDecoder` takes them, and passes
-over the contents of every other box but those that describe the image.
+over the contents of every other box but those that describe the image. Its
+limits count what those of `SourceFileDecoder` count, whether or not a box is
+returned, and `max_bytes` also counts the contents of the metadata boxes. Those of
+`read_file_metadata` count the boxes that it returns alone.
 
 ```python
 for found in emuella_j2k.read_file_metadata(data):
@@ -182,6 +185,69 @@ Each box is a dictionary. `place` is `"file"`, or `"jp2_header"` for a box
 within the JP2 Header box. `box` is a tuple as the `metadata` of
 [`FileOptions`](#files) takes it, with UUIDs as 16 `bytes`.
 
+## JPX files
+
+`JpxFile(data, *, max_boxes=None, max_bytes=None)` takes a
+[JPX file](jpx.md) as `bytes`, copies it and reads its boxes. The limits are those
+of the facade's `JpxLimits`. A raw codestream, and a file without `jpx ` in its
+File Type box, raise `UnsupportedError`.
+
+```python
+file = emuella_j2k.JpxFile(data)
+print(file.info["layer_count"], file.departures)
+
+picture = file.decode_layer(0)          # a DecodedImage
+for frame in file.compose():            # one picture at a time
+    show(frame.image.planes, frame.duration)
+```
+
+A file can [break some rules](jpx.md#departures) and still be read. `departures`
+lists them, each a dictionary of `rule`, its `clause`, a `message`, the `offset` of
+the first box that breaks it, and `doubt`. When `doubt` is an offset, the break
+leaves a picture in doubt, and the file gives descriptions but no codestream,
+layer or picture. Opening such a file issues one `JpxDepartureWarning`, a
+`UserWarning` that names the rules. The `warnings` module turns it into an error
+or silences it, and by default shows a warning of the same text only once for a
+line of the program. `departures` always has the list.
+
+`Decoder` and `SourceFileDecoder` also take a JPX file that lists `jp2 `, as the
+JP2 file that it is. They give its first image and do not say which rules it
+breaks. Choose `JpxFile` to have the list and everything else in the file.
+
+These describe the file, with the names of the facade as keys. A key whose box is
+absent is `None`. Bytes are `bytes`, and sizes and places are tuples.
+
+| | Gives |
+|---|---|
+| `info` | `brand`, `minor_version`, `compatible_brands`, `requirements`, the numbers of `codestreams`, `top_level_codestreams`, `layers` and, with those of extensions, `layer_count`, the `composition`, `extensions`, `presentation_threads`, `data_references` and `departures` |
+| `codestream(index)` | Its `offset` and `length`, or `fragments`, and the `image_header`, `component_formats`, `palette` and `component_mapping` that apply to it |
+| `layer(index)` | Its `codestreams`, and the `color_specifications`, `channel_definitions`, `opacity`, `registration`, `resolution` and `pixel_formats` that apply to it |
+| `instructions(set, *, extension=None, group=None, start=0, count=None)` | Instructions of a set of the composition, or of a group of an extension, from `start` |
+| `metadata()` | For each metadata box: its `place`, the index of its `parent`, its `type`, and a `box` such as `("label", text)`, `("number_list", entities)`, `("identified", id, data)` or `("contents", data)` |
+| `entities(index, repetition=0)` | What a number list stands for in a repetition of the extension that it is in |
+
+A file of a few bytes can say that it has millions of layers, so `info` counts
+them, and `layer` describes one.
+
+- `read_codestream(index)` returns the bytes of a codestream, joined when it is in
+  fragments. `Decoder` decodes them, whole or in part.
+- `decode_layer(index)` renders a layer. It takes `max_threads`,
+  `max_output_samples`, `any_icc_profile` and `icc_black_point_compensation`, as
+  `Decoder.decode` does. A layer is always rendered whole.
+- `compose(thread=0)` returns an iterator, `JpxFrames`, that renders each picture
+  when it is asked for it. It takes the same options, and
+  `max_frame_instructions`, `max_frame_samples` and `max_held_samples`. A
+  `JpxFrame` has the `image`, always of red, green, blue and opacity, the
+  `duration` and the `start` in milliseconds. A `duration` of `None` waits for the
+  user, and a `start` of `None` follows such a picture. Threads from 1 to
+  `info["presentation_threads"]` add the pictures of extensions.
+
+An iterator holds one picture and the layers that a later one uses again. A
+refusal ends it. Each request runs without the global interpreter lock, so
+threads may share a file, and also an iterator: each picture then goes to one of
+them. Every request reads the boxes again within the same limits, which takes
+time in proportion to their number.
+
 ## Encoding
 
 `Encoder` holds how to encode images, `encode` returns a raw codestream and
@@ -189,8 +255,8 @@ within the JP2 Header box. `box` is a tuple as the `metadata` of
 `encode_general_with` and `encode_general_file`, so the
 [general encoding guide](general-encode.md) says what each parameter means,
 which combinations are refused, how layers meet their targets and how much
-storage an encode needs. Encoding reads the buffer protocol and does not import
-numpy.
+storage an encode needs. The extensions of Part 2 cannot be chosen from Python
+yet. Encoding reads the buffer protocol and does not import numpy.
 
 ```python
 import emuella_j2k
@@ -284,7 +350,7 @@ Every parameter of `Encoder` is a keyword argument:
 | `comments` | `[]` | a `str` for text, which ISO/IEC 8859-15 must hold, and `bytes` for binary data |
 | `layers` | `None` | one layer, or a kind and a number for each layer |
 | `profile` | `None` | `("cinema_2k", (frames, seconds))` or `("cinema_4k", (frames, seconds))`, such as `(24, 1)` or `(24000, 1001)` |
-| `max_threads`, `max_working_bytes`, `max_output_bytes` | `None` | the facade's limits, of which the defaults set none on storage |
+| `max_threads`, `max_working_bytes`, `max_output_bytes` | `None` | the facade's limits, of which the defaults set none on storage; comments that alone need more output bytes are refused before any is copied |
 
 The kinds of `layers` are `"passes"`, `"bytes"`, `"millibits_per_sample"` and
 `"psnr_millidecibels"`, as `("bytes", [20_000, 80_000, None])`. `None` stands
@@ -399,7 +465,8 @@ holds the whole input in memory and cannot be cancelled.
 
 `Encoder` takes whole arrays and returns whole `bytes`: it neither reads an
 image nor writes to a path or file object in parts. It writes raw codestreams,
-JP2 and JPH files, but no JPX or Motion JPEG 2000. Of the facade's older
+JP2 and JPH files, but no JPX. Motion JPEG 2000 is neither read nor written.
+[JPX and Motion JPEG 2000 in the adapters](adapters.md) says what is to come. Of the facade's older
 encoders of fixed profiles, `Htj2kCodec` alone calls any.
 
 ## numpy
@@ -449,6 +516,13 @@ parameter, and equal messages for refusals. They make those arrays with
 `memoryview` and `ctypes`, and one encodes where numpy cannot be imported. Others
 give the same arrays with other strides, made with numpy, and require the
 decoder to return what was encoded.
+
+For JPX, the example writes files of the project's own, whole and with a rule of
+the text broken in each way that the reader knows, and the facade's answers in
+`jpx.json`. The tests require equal descriptions, codestreams, layers and
+pictures, and the same refusals, one after some pictures included. Others share a
+file and an iterator between threads, keep the limits, cut files short and change
+their bytes.
 
 The script fails if the interpreter has no numpy, and skips no comparison. Set
 `PYTHON` to choose the interpreter; the

@@ -10,7 +10,7 @@
 //! what a caller chooses, and `boxes` writes the movie box.
 
 use super::*;
-use crate::file_writer::{Description, close_box, reserve};
+use crate::file_writer::{Description, check_no_extension, close_box, reserve};
 
 mod boxes;
 mod frame;
@@ -324,7 +324,8 @@ impl<'a> Mj2Writer<'a> {
     /// [`write_frame`](Self::write_frame), and [`J2kError::InvalidParameter`]
     /// for an image that has no two fields: one that does not start at line
     /// zero, or that has a component whose lines cannot be shared between two
-    /// codestreams of the right heights.
+    /// codestreams of the right heights. Extensions of
+    /// [`GeneralEncodeMarkers::part2`] are refused in the same way.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_frame(
         &mut self,
@@ -337,6 +338,7 @@ impl<'a> Mj2Writer<'a> {
         duration: u32,
     ) -> Result<()> {
         let frame = self.check_frame(track, duration)?;
+        check_no_extension(markers)?;
         let fields = frame.split(image)?;
         let images = fields.images(image);
         let coded = images

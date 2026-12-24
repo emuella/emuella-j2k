@@ -60,11 +60,8 @@ fn extended(composition: &[Vec<u8>], top: usize, extensions: &[Vec<u8>], greys: 
 }
 
 pub(super) fn thread(file: &[u8], thread: usize) -> Result<Vec<JpxFrame>> {
-    let jpx = read_jpx(file, &JpxLimits::default())?;
     let (options, limits) = (DecodeOptions::default(), JpxFrameLimits::default());
-    compose_jpx_thread(&jpx, thread, &options, &limits)?
-        .take(64)
-        .collect()
+    paused::played(file, thread, 64, &options, &limits)
 }
 
 /// The start of each picture, its time and its grey samples.

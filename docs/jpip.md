@@ -604,6 +604,10 @@ quantity that the other side chooses has a limit that applies before it is used.
 | Depth of boxes in boxes of a rebuilt file | 32 | Fixed |
 | Resolutions of tile-components in the plan of one window | `WindowPlan::MAX_RUNS`: 1,048,576 | Fixed |
 
+The limit on boxes of an indexed file holds for two counts, each alone: the boxes at
+every depth, and those at the top level and directly in the JP2 Header box together
+with the compatible brands of the File Type box.
+
 Numbers are unsigned and of at most 64 bits. A larger one is refused, and is
 never cut short.
 
@@ -723,6 +727,9 @@ The tests of the data-bins were written from the text too:
 - codestreams of every progression order, with packed and other packet headers,
   several tile-parts, HTJ2K and Part 2 sub-bands, in which each byte must be in
   exactly one data-bin or be one of the markers that none has;
+- the same for codestreams of the general encoder with point transforms, DC
+  offsets, a deadzone and a trellis of Part 2, with component stages, with
+  decompositions and with kernels;
 - lengths of packets against those that a PLT marker segment gives;
 - windows decoded again after the body of every packet that their plan leaves out
   was overwritten, which must not change a sample;

@@ -429,7 +429,8 @@ pub struct EmuellaJ2kEncodeControlV0 {
     /// output, or zero for no ceiling.
     pub max_working_bytes: u64,
     /// Most bytes of codestream, or zero for no ceiling. The boxes of a file
-    /// are not counted.
+    /// are not counted. Comments that alone take more are refused before any
+    /// of them is copied into the codestream.
     pub max_output_bytes: u64,
     /// Most threads, counting the calling one, or zero for the build's
     /// default. More than 64 act as 64.
@@ -596,11 +597,12 @@ pub struct EmuellaJ2kWriterV0 {
     pub max_piece_bytes: usize,
 }
 
-/// An encoded codestream or file, immutable and owned by the library.
+/// A codestream or file that was encoded, or read from a JPX file, immutable and
+/// owned by the library.
 pub enum EmuellaJ2kEncoded {}
 
-struct EncodedState {
-    bytes: Vec<u8>,
+pub(crate) struct EncodedState {
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// Plain data that a caller may lend as an array: any initialised bytes are a
