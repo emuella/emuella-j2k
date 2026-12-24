@@ -785,6 +785,7 @@ images show how it reads two of the marker segments:
   A.25 has it. We write [8 bits](part2-signalling.md#readings-of-the-text), as the length
   of Equation A-2 does. With that byte added to our codestreams, levels that split one
   way came back exactly without quantisation, and within the steps with it.
+  [Issue 351](https://github.com/emuella/emuella-j2k/issues/351) is to settle the size.
 - It takes kernels with one coefficient in each step and an even first step, and starts
   with the first step in ATK, where the text starts with the last (G.2.2.2, page 98).
   With the steps in the opposite order, and nothing else changed, four such kernels
