@@ -323,7 +323,8 @@ through the positioned-read callback as requests need it, over the facade's
 headers of the file's top-level boxes, the contents of its signature, File Type
 and JP2 Header boxes, and the marker segments of its codestream's headers. A
 decode then reads the packets of the tiles that it needs. The size of the file
-has no ceiling. In its place there are two on what is kept: the number of boxes
+has no ceiling. In its place there are two on what is kept: the number of boxes,
+with those in the JP2 Header box and the compatible brands of the File Type box,
 and the bytes of their contents, and the header bytes, markers and tile-parts of
 the codestream that the general decoder already limits.
 
@@ -360,11 +361,12 @@ which would not use it.
 This amendment authorises reading a file's XML, UUID, UUID Info and Intellectual
 Property boxes through the facade's `read_source_file_metadata`.
 `emuella_j2k_file_metadata_read` returns an immutable handle that owns the
-contents of the boxes, within the same two limits on boxes and bytes. Because the
-handle copies what the facade read before that is released, the call can briefly
-hold about twice `max_bytes`, and up to 30 times the length of a JP2 Header box
-that is made of empty boxes. The handle keeps neither the source nor its
-context. The kinds are the numbers that the encoder
+contents of the boxes, within the same two limits on boxes and bytes.
+`max_boxes` counts every box at the top level of the file and directly in its JP2
+Header box, returned or not, and the compatible brands in its File Type box.
+Because the handle copies what the facade read before that is released, the call
+can briefly hold about twice `max_bytes`. The handle keeps neither the source nor
+its context. The kinds are the numbers that the encoder
 takes, so that boxes that were read can be written, and each box says whether it
 was at the top level or in the JP2 Header box. The contents cross the boundary
 by the existing bounded copy, whole or not at all. They are the file's bytes and
@@ -439,8 +441,45 @@ only after success. The state holds one picture and the layers that a later one
 uses again, within the limits of `JpxFrameLimits`.
 
 No JPX operation of the facade can be cancelled or gives part of a layer, so no
-function takes a cancellation handle, a region or a reduction. Writing JPX files
-is outside this amendment.
+function takes a cancellation handle, a region or a reduction.
+
+## Writing JPX files
+
+This amendment authorises writing [JPX files](jpx.md#writing-a-file) with one
+function, `emuella_j2k_jpx_write`, over the facade's `write_jpx`. What a file is to
+have is an `EmuellaJ2kJpxContentsV0`, which names a list for each list of the
+facade's `JpxContents`. Every default and rule is the facade's: it completes the
+description, checks it against the codestreams and reads the finished file back.
+
+The function borrows the caller's arrays by the rules of
+[encoding](#encoding), with the same operation in the same place, and adds none.
+The headers of codestreams and layers, and extensions and instructions, are arrays
+whose stride is the `struct_size` of the first. A colour, an instruction set and a
+metadata box need lists beside the structure that reading fills in, so an element
+of theirs has a fixed layout, and points to that structure and to the lists. A
+caller can therefore give back what it was given. Bytes, which are those of codestreams, profiles, palettes and boxes, are
+borrowed for the call and not copied by the adapter.
+
+These are the adapter's own:
+
+- **One bound for all lists.** An entry counts each time that something names the
+  list it is in, and a description has at most
+  `EMUELLA_J2K_JPX_WRITE_MAX_ENTRIES` of them. The count is taken before a list is
+  read, so a short description that names a long list many times is refused, not
+  copied. The bytes that lists name have no such bound: the file is as long as all
+  of them, each time that they are named, and that is the caller's to limit.
+- **Groups of codestreams** are a list in which an entry names the one that it is
+  in, which comes before it. There is thus no circle and no recursion over foreign
+  pointers. Groups are at most 32 deep.
+- **Values that a file cannot have**, such as `EMUELLA_J2K_JPX_OTHER`, an unknown
+  number, and a value beside a choice that leaves it unused are
+  `INVALID_ARGUMENT`.
+
+A success publishes the existing encoded bytes, which are whole and independent of
+the description. Until then the output is null, and nothing of a file that is
+refused can be had. The call holds no state, so concurrent calls may share a
+description. A panic is contained. The facade cannot stop this operation, so
+there is no cancellation.
 
 ## Boundary and dependency direction
 
@@ -533,7 +572,7 @@ The initial handle rules are:
 | JPX frames | Rust library | Created through the ABI; every call on it takes its lock; destroyed exactly once after all calls on it have returned |
 | Cancellation flag | Rust library | Created through the ABI; may be set, cleared and read from any thread, and destroyed exactly once after every call that it was given to has returned |
 | Destination buffer | Consumer | Valid and exclusively writable for the complete synchronous copy call |
-| Encoder input | Consumer | Every structure, plane and array that an encode or wrap call names stays valid and unwritten until that call returns; Rust keeps no pointer to it |
+| Encoder input | Consumer | Every structure, plane and array that an encode, wrap or JPX write call names stays valid and unwritten until that call returns; Rust keeps no pointer to it |
 | Writer context | Consumer | Used only by the callback, during the call that names it; Rust never releases it |
 
 A null handle passed to a destroy operation is a no-op. Reusing a non-null
@@ -621,9 +660,9 @@ handle, not inferred from C pointer constness:
   threads while idle;
 - an image, encoded bytes and an error are immutable and may be observed
   concurrently;
-- an encode holds no state between calls, so concurrent encodes may share their
-  input, which each only reads; its worker threads end their use of that input
-  before it returns;
+- an encode or a JPX write holds no state between calls, so concurrent ones may
+  share their input, which each only reads; worker threads end their use of that
+  input before the call returns;
 - a JPX file is immutable and may serve concurrent calls;
 - calls on one JPX frames handle run one after another, whichever threads make
   them;
@@ -850,6 +889,12 @@ has and has not, copies that do not fit, the limits against the facade's, the
 options, the single read of the source, pictures after the file is destroyed,
 presentations taken by turns, concurrent calls on both handles and panic
 containment.
+For writing JPX files, Rust and native C11/C++17 tests describe the
+project-authored files again, by hand and from what reading them gives, and
+require the facade's bytes. Rust tests also require the facade's own refusals,
+and cover values that mean nothing, null and misaligned lists, larger structures
+of later versions, the bound over all lists, the depth of groups, concurrent
+calls on one description, and bytes that outlive it.
 Compile-fail Rust consumer tests independently require unsafe calls for each
 pointer-dependent export, with safe version queries as positive controls. The
 reversible-MCT regional regression also checks exact one-plane output through

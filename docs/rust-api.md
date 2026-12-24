@@ -219,8 +219,8 @@ changes, quality layers and the optional marker segments, and
 | Field | Meaning |
 |---|---|
 | `max_threads` | The most threads, counting the calling one, at most `GeneralEncodeControl::MAX_THREADS`. Unset, it is the size of rayon's current pool with the `parallel` feature and one without. Their number never changes the codestream. |
-| `max_working_bytes` | The most working storage at once. `general_encode_requirements` tells the least of it before the samples exist; coded data adds to that. |
-| `max_output_bytes` | The longest codestream to return. |
+| `max_working_bytes` | The most working storage at once. `general_encode_requirements` tells the least of it before the samples exist; coded data adds to that, and so do the [tables and arrays of Part 2](part2-encoding.md#bounds) in the main header. |
+| `max_output_bytes` | The longest codestream to return. Comments that alone take more are refused before any is copied. |
 | `stop` | An `AtomicBool` that ends the encode with `J2kError::Cancelled` once set. |
 
 `GeneralEncodeLayers` gives the quality layers by coding

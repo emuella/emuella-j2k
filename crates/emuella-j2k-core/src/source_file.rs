@@ -27,6 +27,18 @@ fn reserve_one<T>(items: &mut Vec<T>) -> Result<()> {
     items.try_reserve(1).map_err(|_| outline_overflow())
 }
 
+/// Refuse `boxes` of them where `limits` admit fewer.
+fn check_boxes(boxes: usize, limits: &FileMetadataLimits) -> Result<()> {
+    if boxes <= limits.max_boxes {
+        return Ok(());
+    }
+    Err(J2kError::LimitExceeded {
+        limit: FILE_BOXES,
+        requested: boxes as u64,
+        maximum: limits.max_boxes as u64,
+    })
+}
+
 /// Bytes of the header of a box in an outline.
 const OUTLINE_HEADER: usize = 8;
 
@@ -38,6 +50,30 @@ struct OutlineBox {
     header: u64,
     contents: u64,
     box_type: container::FourCc,
+}
+
+/// The boxes that `contents` of a superbox begin with, counted to one past
+/// `room`. The count stops at a malformed box, which the parser refuses.
+fn children(mut contents: &[u8], room: usize) -> usize {
+    let mut count = 0;
+    while count <= room
+        && let Some((&[l0, l1, l2, l3, ..], rest)) = contents.split_first_chunk::<8>()
+    {
+        count += 1;
+        let length = match u32::from_be_bytes([l0, l1, l2, l3]) {
+            1 => rest
+                .first_chunk()
+                .map_or(0, |length| u64::from_be_bytes(*length)),
+            length => u64::from(length),
+        };
+        let after = usize::try_from(length)
+            .ok()
+            .filter(|length| *length >= 8)
+            .and_then(|length| contents.get(length..));
+        let Some(after) = after else { break };
+        contents = after;
+    }
+    count
 }
 
 /// The boxes of a file whose other contents are left in its source.
@@ -58,6 +94,10 @@ impl FileOutline {
     /// has room for at most twice as many, and then the outline, reserved once
     /// at its length: 8 bytes for each box and the contents that are kept. The
     /// place of a codestream takes 16 bytes more, in a vector of the same kind.
+    ///
+    /// The container parser keeps a record of each box within the JP2 Header
+    /// box and of each compatible brand of the File Type box, so those count
+    /// as boxes here, before the parser sees them.
     fn read(
         source: &dyn codestream::source::CodestreamSource,
         limits: &FileMetadataLimits,
@@ -76,16 +116,11 @@ impl FileOutline {
             remaining: usize::try_from(remaining).unwrap_or(usize::MAX),
         };
         let (mut offset, mut kept) = (0_u64, 0_u64);
-        let mut length = 0_usize;
+        let (mut length, mut counted) = (0_usize, 0_usize);
         while offset < end {
             let remaining = end - offset;
-            if outline.boxes.len() >= limits.max_boxes {
-                return Err(J2kError::LimitExceeded {
-                    limit: FILE_BOXES,
-                    requested: outline.boxes.len() as u64 + 1,
-                    maximum: limits.max_boxes as u64,
-                });
-            }
+            counted += 1;
+            check_boxes(counted, limits)?;
             if remaining < 8 {
                 return Err(truncated(8, remaining));
             }
@@ -166,11 +201,20 @@ impl FileOutline {
             bytes.extend_from_slice(&entry.box_type.as_bytes());
             bytes.resize(end, 0);
             let contents = &mut bytes[entry.start + OUTLINE_HEADER..];
-            if !contents.is_empty() {
-                source
-                    .read_exact_at(entry.contents, contents)
-                    .map_err(source_error)?;
+            if contents.is_empty() {
+                continue;
             }
+            source
+                .read_exact_at(entry.contents, contents)
+                .map_err(source_error)?;
+            let room = limits.max_boxes - counted;
+            counted += match entry.box_type {
+                // The brand and its version come first (I.5.2).
+                container::boxes::FILE_TYPE => (contents.len() / 4).saturating_sub(2),
+                container::boxes::JP2_HEADER => children(contents, room),
+                _ => 0,
+            };
+            check_boxes(counted, limits)?;
         }
         Ok(outline)
     }
@@ -209,18 +253,15 @@ impl FileOutline {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SourceFileLimits {
-    /// The most boxes at the top level of the file, and the most bytes in the
-    /// contents of those that are read whole: the signature, File Type and
-    /// JP2 Header boxes.
+    /// The most boxes, and the most bytes in the contents of those that are
+    /// read whole: the signature, File Type and JP2 Header boxes.
     ///
-    /// Each of the boxes that are counted takes up to 240 bytes of memory
-    /// besides its contents while the file is open, and up to 400 while it is
-    /// being opened. The boxes within the JP2 Header box and the brands in the
-    /// File Type box are not counted, and each takes memory too: contents made
-    /// of nothing but empty boxes take up to 20 times their length while the
-    /// file is open, and up to 30 times while it is being opened. Set
-    /// [`FileMetadataLimits::max_bytes`] with that in mind for a file that is
-    /// not trusted.
+    /// [`FileMetadataLimits::max_boxes`] counts the boxes at the top level of
+    /// the file, those directly within the JP2 Header box and the compatible
+    /// brands of the File Type box, all together. Each takes up to 240 bytes
+    /// of memory besides its contents while the file is open, and up to 400
+    /// while it is being opened. The contents that are read take up to twice
+    /// their length.
     pub boxes: FileMetadataLimits,
     /// The most header bytes, markers and tile-parts of a codestream.
     pub codestream: Part1SourceIndexLimits,
@@ -717,13 +758,13 @@ impl SourceFileMetadata {
 /// [`read_file_metadata`] over positioned reads, passing over the codestream
 /// and every other box that is not needed.
 ///
-/// `limits` bound the file's boxes at the top level as well as those that are
-/// returned, and the contents of the signature, File Type and JP2 Header boxes,
-/// which are read, as well as those of the metadata boxes. Each box at the top
-/// level takes up to 400 bytes of memory besides its contents while the file is
-/// read, and up to 110 in the result. The contents of the JP2 Header box take up
-/// to 30 times their length while the file is read, if they are nothing but
-/// empty boxes, which `limits` bound only where they are returned.
+/// [`FileMetadataLimits::max_boxes`] counts every box at the top level of the
+/// file and directly within its JP2 Header box, whether or not it is returned,
+/// and the compatible brands of the File Type box, all together. `max_bytes`
+/// counts the contents of the signature, File Type and JP2 Header boxes, which
+/// are read, with those of the metadata boxes. Each that `max_boxes` counts
+/// takes up to 400 bytes of memory besides its contents while the file is read,
+/// and up to 110 in the result.
 ///
 /// # Errors
 /// As for [`read_file_metadata`], and [`J2kError::Source`] for a read that

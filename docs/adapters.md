@@ -89,14 +89,16 @@ not to the size of the codestreams. `max_boxes` bounds it.
 
 | Facade | C, `emuella_j2k_` | Python | Command line | WebAssembly |
 |---|---|---|---|---|
-| `write_jpx` | *`jpx_write`* | *`write_jpx(contents)`* | `encode` to `.jpx` | `writeJpx(contents)` |
+| `write_jpx` | `jpx_write` | `write_jpx(contents)` | `encode` to `.jpx` | `writeJpx(contents)` |
 | `write_jpx_into` | – | – | – | – |
-| `JpxContents` and the types in it | *`JpxContentsV0` and an array for each list* | *`JpxContents`, and the dictionaries that reading gives* | options for layers, times and metadata | an object, as reading gives it |
+| `JpxContents` and the types in it | `JpxContentsV0` and an array for each list | `JpxContents`, and the dictionaries that reading gives | options for layers, times and metadata | an object, as reading gives it |
 
-`write_jpx_into` writes in a buffer of the caller. The adapters will return a
-file in storage of their own, as they do for JP2 files. What the command line can
-describe is for [its options](command-line.md#several-pictures) to say: a file of
-every kind is for a program to write.
+`write_jpx_into` writes in a buffer of the caller. The adapters return a file in
+storage of their own, as they do for JP2 files. All of them count at most
+1,048,576 entries of lists in a description, and 32 groups of codestreams in one
+another. What the command line can describe is for
+[its options](command-line.md#several-pictures) to say: a file of every kind is
+for a program to write.
 
 ## Motion JPEG 2000
 

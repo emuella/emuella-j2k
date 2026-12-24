@@ -3,8 +3,8 @@
 Experimental C ABI that decodes raw JPEG 2000 Part 1 and HTJ2K codestreams, and
 JP2 and JPH files, from positioned sources, reads the metadata of those files,
 and encodes caller-owned planes to all of them. Any thread can ask such a decode
-or encode to stop. It also describes [JPX files](#jpx-files), and decodes their
-layers and the pictures that they make together.
+or encode to stop. It also describes and writes [JPX files](#jpx-files), and
+decodes their layers and the pictures that they make together.
 The generated header in `include/emuella_j2k.h` is not yet an ABI-major-one
 compatibility promise. See the repository C ABI safety contract for ownership,
 threading and callback requirements.
@@ -193,8 +193,9 @@ differences:
 
 - the source must stay valid and unchanged until the decoder is destroyed, and
   concurrent requests may call its callback concurrently;
-- `EmuellaJ2kBoxLimitsV0` limits the boxes in the file and the bytes kept of
-  their contents, and `EmuellaJ2kSourceIndexOptionsV0` the headers of the
+- `EmuellaJ2kBoxLimitsV0` limits the boxes in the file, with those in its JP2
+  Header box and the compatible brands of its File Type box, and the bytes kept
+  of their contents. `EmuellaJ2kSourceIndexOptionsV0` limits the headers of the
   codestream. Null sets the facade's defaults for either. Too many boxes or bytes fail
   with `EMUELLA_J2K_STATUS_RESOURCE_LIMIT`;
 - a file whose codestream the general decoder does not admit is refused here,
@@ -300,6 +301,45 @@ for (;;) {
 emuella_j2k_jpx_frames_destroy(frames);
 emuella_j2k_jpx_file_destroy(file);
 ```
+
+### Writing them
+
+`emuella_j2k_jpx_write` writes the JPX file that an `EmuellaJ2kJpxContentsV0`
+describes, as an `EmuellaJ2kEncoded`. The codestreams come from the encoder here
+or from anywhere else, Part 2 included, and are kept as they are. One codestream
+and a colour are enough, and everything else is a list that may be empty. The
+library makes [what the description leaves out](../../docs/jpx.md#writing-a-file),
+such as the headers of codestreams.
+
+```c
+EmuellaJ2kJpxCodestreamSourceV0 streams[2] = {{first, first_bytes, NULL, 0},
+                                              {second, second_bytes, NULL, 0}};
+EmuellaJ2kJpxColorV0 srgb = {sizeof(srgb), EMUELLA_J2K_ABI_VERSION};
+srgb.method = EMUELLA_J2K_JPX_COLOR_ENUMERATED;
+srgb.space = 16;
+srgb.approximation = 1;
+EmuellaJ2kJpxColorSourceV0 color = {&srgb, NULL};
+EmuellaJ2kJpxLayerHeaderV0 layer = {sizeof(layer), EMUELLA_J2K_ABI_VERSION};
+layer.colors = &color;
+layer.color_count = 1;
+EmuellaJ2kJpxContentsV0 contents = {sizeof(contents), EMUELLA_J2K_ABI_VERSION};
+contents.codestreams = streams;
+contents.codestream_count = 2;
+contents.default_layer_header = &layer;
+EmuellaJ2kEncoded *file = NULL;
+if (emuella_j2k_jpx_write(&contents, &file, &error) != EMUELLA_J2K_STATUS_OK)
+  return report(error);
+```
+
+A colour, an instruction and its set, an entity and a metadata box are the
+structures that reading fills in, so those of one file can go into another. A
+colour states its `approximation`, which is 1 for an exact one. All lists together
+have at most `EMUELLA_J2K_JPX_WRITE_MAX_ENTRIES` entries, each counted as often as
+something names it, and groups of codestreams are at most 32 deep.
+
+Every structure, list and byte that a description names must stay valid and
+unwritten until the call returns, and nothing uses it afterwards. The whole file
+is checked before it is given, and a refusal gives none of it.
 
 ## Cancellation
 

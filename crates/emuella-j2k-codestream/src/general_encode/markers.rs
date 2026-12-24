@@ -596,6 +596,18 @@ pub(super) fn put_progression_changes(
     Ok(())
 }
 
+/// The bytes of a COM marker segment (A.9.2) besides its text: the marker,
+/// the length and the registration value.
+const COMMENT_FRAME: usize = 6;
+
+/// The bytes of the marker segments of all comments.
+pub(super) fn comment_bytes(comments: &[GeneralEncodeComment<'_>]) -> u64 {
+    comments
+        .iter()
+        .map(|comment| (COMMENT_FRAME + comment.parts().1.len()) as u64)
+        .fold(0, u64::saturating_add)
+}
+
 /// Write a COM marker segment (A.9.2) for each checked comment.
 pub(super) fn put_comments(
     output: &mut Store<'_, u8>,
@@ -603,7 +615,7 @@ pub(super) fn put_comments(
 ) -> Result<()> {
     for comment in comments {
         let (registration, bytes) = comment.parts();
-        output.room(6 + bytes.len())?;
+        output.room(COMMENT_FRAME + bytes.len())?;
         put_u16(output, COM);
         put_u16(output, segment_length(4 + bytes.len())?);
         put_u16(output, registration);

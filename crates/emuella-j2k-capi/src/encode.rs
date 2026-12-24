@@ -429,7 +429,8 @@ pub struct EmuellaJ2kEncodeControlV0 {
     /// output, or zero for no ceiling.
     pub max_working_bytes: u64,
     /// Most bytes of codestream, or zero for no ceiling. The boxes of a file
-    /// are not counted.
+    /// are not counted. Comments that alone take more are refused before any
+    /// of them is copied into the codestream.
     pub max_output_bytes: u64,
     /// Most threads, counting the calling one, or zero for the build's
     /// default. More than 64 act as 64.
@@ -606,8 +607,10 @@ pub(crate) struct EncodedState {
 
 /// Plain data that a caller may lend as an array: any initialised bytes are a
 /// value of it.
-trait ForeignData: Copy {}
+pub(crate) trait ForeignData: Copy {}
 impl ForeignData for u8 {}
+impl ForeignData for u16 {}
+impl ForeignData for u32 {}
 impl ForeignData for u64 {}
 impl ForeignData for i64 {}
 impl ForeignData for EmuellaJ2kEncodeStepV0 {}
@@ -622,13 +625,13 @@ impl ForeignData for EmuellaJ2kFileMetadataV0 {}
 
 /// One synchronous call. Every foreign borrow is of this value, which the
 /// export's operation owns, so none can outlive the call.
-struct ForeignCall;
+pub(crate) struct ForeignCall;
 
 impl ForeignCall {
     /// # Safety
     /// For a non-null aligned `pointer` and a non-zero `count` that fits the address space, the
     /// caller supplies `count` readable, initialised values that nothing writes during the call.
-    unsafe fn slice<T: ForeignData>(
+    pub(crate) unsafe fn slice<T: ForeignData>(
         &self,
         pointer: *const T,
         count: usize,
@@ -678,7 +681,7 @@ fn admitted(count: u32, maximum: u32, name: &'static str) -> Result<usize, AbiFa
 }
 
 /// Check that `count` values `stride` bytes apart fit in the address space.
-fn check_extent(
+pub(crate) fn check_extent(
     address: usize,
     count: usize,
     stride: usize,
@@ -697,6 +700,8 @@ pub(crate) trait Versioned: Copy {
     const NAME: &'static str;
     /// The structure as it was first declared: itself, or one that ends sooner.
     type First: Copy + Into<Self>;
+    /// The size that the caller states.
+    fn stated_size(&self) -> usize;
     /// Check the fields that must be zero.
     fn reserved_are_zero(&self) -> bool;
 }
@@ -709,6 +714,9 @@ macro_rules! input_structure {
         impl Versioned for $type {
             const NAME: &'static str = $name;
             type First = $first;
+            fn stated_size(&self) -> usize {
+                self.struct_size
+            }
             fn reserved_are_zero(&self) -> bool {
                 let $value = self;
                 $value.reserved == 0 && $reserved
@@ -840,7 +848,7 @@ input_structure!(EmuellaJ2kWriterV0, "writer", |_value| true);
 /// # Safety
 /// For a non-null aligned pointer, the caller supplies a readable, initialised
 /// size/version prefix and as much of the structure as it states.
-unsafe fn versioned<T: Versioned>(pointer: *const T) -> Result<T, AbiFailure> {
+pub(crate) unsafe fn versioned<T: Versioned>(pointer: *const T) -> Result<T, AbiFailure> {
     // SAFETY: The caller supplies initialised input storage for the prefix.
     let header = unsafe { checked_read(pointer.cast::<AbiHeader>(), T::NAME) }?;
     let first_size = size_of::<T::First>();
@@ -1541,7 +1549,7 @@ impl FileInput<'_> {
     }
 }
 
-fn resolution(
+pub(crate) fn resolution(
     given: u8,
     raw: &EmuellaJ2kGridResolutionV0,
 ) -> Result<Option<GridResolution>, AbiFailure> {

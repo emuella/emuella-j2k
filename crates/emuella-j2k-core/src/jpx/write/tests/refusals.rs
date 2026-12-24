@@ -18,7 +18,7 @@ fn other_than(contents: &JpxContents<'_>, named: &str) -> Option<String> {
 }
 
 #[track_caller]
-fn refused(contents: &JpxContents<'_>, named: &str) {
+pub(super) fn refused(contents: &JpxContents<'_>, named: &str) {
     assert_eq!(other_than(contents, named), None);
 }
 

@@ -88,6 +88,7 @@ emuella_j2k_jpx_file_requirement
 emuella_j2k_jpx_frames_create
 emuella_j2k_jpx_frames_destroy
 emuella_j2k_jpx_frames_next
+emuella_j2k_jpx_write
 emuella_j2k_package_version
 emuella_j2k_workspace_create
 emuella_j2k_workspace_destroy
