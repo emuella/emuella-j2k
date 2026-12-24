@@ -50,8 +50,9 @@ pub use coding_info::{
     inspect_file_color,
 };
 pub use data_bins::{
-    DataBin, DataBinAmount, DataBinBoxAmount, DataBinBoxes, DataBinIndex, DataBinStep,
-    DataBinTiles, DataBinWindow, PrecinctPlace, TileBins, WindowPlan,
+    DataBin, DataBinAmount, DataBinBoxAmount, DataBinBoxes, DataBinForm, DataBinIndex,
+    DataBinRebuild, DataBinRebuildLimits, DataBinStep, DataBinTiles, DataBinWindow, HeldDataBin,
+    PrecinctPlace, RebuiltImage, TileBins, WindowPlan, rebuild_codestream, rebuild_file,
 };
 pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_container::jpx::write::{
@@ -16085,8 +16086,8 @@ pub enum J2kError {
     },
     /// The request exceeds a caller-selected budget: of [`DecodeLimits`],
     /// reported before decode work or output allocation begins, or of
-    /// [`GeneralEncodeControl`], [`FileMetadataLimits`], [`JpxLimits`] or
-    /// [`JpxFrameLimits`]. The general encoder also reports the counts above its
+    /// [`GeneralEncodeControl`], [`FileMetadataLimits`], [`JpxLimits`],
+    /// [`JpxFrameLimits`] or [`DataBinRebuildLimits`]. The general encoder also reports the counts above its
     /// own bounds, such as those of tiles, in this way, and a finished
     /// codestream above the bytes that a cinema [`GeneralEncodeProfile`] lets a
     /// frame or one component have.

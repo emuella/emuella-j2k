@@ -132,6 +132,18 @@ impl Cache {
             .get(&key)
             .is_some_and(|b| b.final_length == Some(b.prefix()))
     }
+    /// What is held of a bin from its start up to the first byte that is not,
+    /// and whether that is all of the bin. `None` for a bin of which nothing is
+    /// known. It does not count as a use of the bin.
+    pub fn held(&self, key: BinKey) -> Option<(&[u8], bool)> {
+        let bin = self.bins.get(&key)?;
+        let prefix = bin.prefix();
+        let bytes = match bin.segments.first() {
+            Some(first) if prefix > 0 => &first.bytes[..],
+            _ => &[],
+        };
+        Some((bytes, bin.final_length == Some(prefix)))
+    }
     /// Read one contiguous cached range into caller storage; no partial writes.
     pub fn read(&mut self, key: BinKey, offset: u64, out: &mut [u8]) -> Result<(), Error> {
         let end = offset.checked_add(out.len() as u64).ok_or(Error::Limit)?;
