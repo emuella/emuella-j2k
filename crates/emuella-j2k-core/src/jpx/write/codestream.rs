@@ -100,17 +100,16 @@ impl Coded {
         let mut features = Vec::new();
         match (&part2, high_throughput) {
             (Some(part2), high_throughput) => {
+                // Those that Rsiz declares, and those that the headers use:
+                // Rsiz has no bit for some, such as a start of the bypass.
+                let mut extensions = part2.declared.iter().chain(&part2.used);
                 // The baseline has a nonlinear transformation (M.9.2.3, page
-                // 176), and nothing else of what Rsiz can declare alone.
-                let baseline = part2
-                    .declared
-                    .iter()
+                // 176), and nothing else that is told apart here.
+                let baseline = extensions
+                    .clone()
                     .all(|one| *one == Part2Extension::NonLinearPointTransform);
                 features.push(if baseline { 72 } else { 6 });
-                if part2
-                    .declared
-                    .contains(&Part2Extension::BlockCoderExtensions)
-                {
+                if extensions.any(|one| *one == Part2Extension::BlockCoderExtensions) {
                     features.push(84);
                 }
                 if high_throughput.is_some() {
