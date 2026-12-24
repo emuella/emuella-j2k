@@ -86,7 +86,7 @@ requests remain bounded while the project prepares its first release.
   file object, metadata reading, the layers and pictures of JPX files, encode
   from arrays, reading and writing Motion JPEG 2000 files, and its typed
   exceptions.
-- [JPX and Motion JPEG 2000 in the adapters](adapters.md) names each operation
+- [JPX, Motion JPEG 2000 and Part 2 in the adapters](adapters.md) names each operation
   of the facade on such files in C, Python, the command line and WebAssembly, says
   which are built, and what each adapter leaves out and why.
 - [WebAssembly package](wasm.md) covers the experimental package that inspects,
