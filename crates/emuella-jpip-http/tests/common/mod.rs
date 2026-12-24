@@ -13,11 +13,12 @@ use emuella_jpip_http::{Catalogue, Server, ServerLimits, ServerOptions};
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
-    net::TcpStream,
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    thread::{self, JoinHandle},
     time::Duration,
 };
 
@@ -79,7 +80,7 @@ impl CodestreamSource for Shelf {
     }
     fn read_exact_at(&self, offset: u64, destination: &mut [u8]) -> Result<(), SourceError> {
         if self.slow.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(Duration::from_millis(6));
         }
         let start = offset as usize;
         let bytes = self.bytes.get(start..start + destination.len());
@@ -298,5 +299,151 @@ pub fn rebuild(cache: &Cache, kind: StreamKind) -> RebuiltImage {
     match rebuild_file(&held, form, &DataBinRebuildLimits::default()).unwrap() {
         DataBinRebuild::Rebuilt(image) => image,
         other => panic!("{other:?}"),
+    }
+}
+
+/// A listener on the loopback interface with a thread that answers one
+/// connection after another, until this is dropped.
+pub struct Listener {
+    pub address: SocketAddr,
+    stopping: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Listener {
+    /// `answer` has the number of the connection, from 0.
+    pub fn start(mut answer: impl FnMut(usize, TcpStream) + Send + 'static) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let ours = Arc::clone(&stopping);
+        let thread = thread::spawn(move || {
+            for (number, stream) in listener.incoming().enumerate() {
+                if ours.load(Ordering::SeqCst) {
+                    break;
+                }
+                answer(number, stream.unwrap());
+            }
+        });
+        Self {
+            address,
+            stopping,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.address);
+        let result = self.thread.take().unwrap().join();
+        assert!(result.is_ok() || thread::panicking());
+    }
+}
+
+/// What stands between a client and a server, and breaks connections.
+pub struct Relay {
+    /// The one that is open now, of each side.
+    open: Arc<Mutex<Vec<TcpStream>>>,
+    connections: Arc<AtomicUsize>,
+    listener: Listener,
+}
+
+impl Relay {
+    /// Pass on connections to `server`, each up to as many bytes of its answers
+    /// as `cuts` has for it.
+    pub fn start(server: SocketAddr, cuts: &[Option<usize>]) -> Self {
+        let cuts = cuts.to_vec();
+        let open = Arc::new(Mutex::new(Vec::new()));
+        let connections = Arc::new(AtomicUsize::new(0));
+        let (ours, count) = (Arc::clone(&open), Arc::clone(&connections));
+        let listener = Listener::start(move |number, client| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let server = TcpStream::connect(server).unwrap();
+            client.set_nodelay(true).unwrap();
+            server.set_nodelay(true).unwrap();
+            let both = || vec![client.try_clone().unwrap(), server.try_clone().unwrap()];
+            *ours.lock().unwrap() = both();
+            let forth = both();
+            let requests = thread::spawn(move || {
+                let _ = std::io::copy(&mut &forth[0], &mut &forth[1]);
+                let _ = forth[1].shutdown(Shutdown::Both);
+            });
+            let most = cuts.get(number).copied().flatten();
+            let answers = (&server).take(most.map_or(u64::MAX, |most| most as u64));
+            let _ = std::io::copy(&mut { answers }, &mut &client);
+            let _ = client.shutdown(Shutdown::Both);
+            let _ = server.shutdown(Shutdown::Both);
+            requests.join().unwrap();
+        });
+        Self {
+            open,
+            connections,
+            listener,
+        }
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.listener.address
+    }
+
+    pub fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
+    /// Break the connection that is open.
+    pub fn cut(&self) {
+        for stream in self.open.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.cut();
+    }
+}
+
+/// A server that says what it is told to.
+pub struct Script {
+    requests: Arc<Mutex<Vec<String>>>,
+    listener: Listener,
+}
+
+impl Script {
+    /// The answers to the requests of each connection, which then ends.
+    pub fn start(connections: Vec<Vec<Vec<u8>>>) -> Self {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let ours = Arc::clone(&requests);
+        let listener = Listener::start(move |number, mut stream| {
+            for answer in connections.get(number).into_iter().flatten() {
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    if !matches!(stream.read(&mut byte), Ok(1)) {
+                        return;
+                    }
+                    request.push(byte[0]);
+                }
+                ours.lock()
+                    .unwrap()
+                    .push(String::from_utf8(request).unwrap());
+                if stream.write_all(answer).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { requests, listener }
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.listener.address
+    }
+
+    /// The heads of the requests so far.
+    pub fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
     }
 }

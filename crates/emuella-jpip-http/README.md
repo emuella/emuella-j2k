@@ -1,8 +1,11 @@
 # emuella-jpip-http
 
-A JPIP (ISO/IEC 15444-9) server for JPEG 2000 images over plain HTTP/1.1, on the
-Rust standard library alone. It joins the protocol of `emuella-jpip` to the codec
-of `emuella-j2k`, and adds sockets, threads, time limits and names for channels.
+A JPIP (ISO/IEC 15444-9) server and client for JPEG 2000 images over plain
+HTTP/1.1, on the Rust standard library alone. They join the protocol of
+`emuella-jpip` to the codec of `emuella-j2k`, and add sockets, threads, time limits
+and names for channels.
+
+## The server
 
 ```rust,ignore
 let mut catalogue = Catalogue::new();
@@ -20,6 +23,36 @@ println!("http://{}/maps/harbour", server.address());
 - **Everything that a client can ask for has a limit**, in `ServerLimits`.
 - **It stops when it is dropped**, and leaves no thread or connection behind.
 
-[`docs/jpip.md`](../../docs/jpip.md#the-server) describes the server, its limits
-and the readings chosen. It is implemented from the text and self-checked: no
-other JPIP client has been tried against it. The package is not published.
+## The client
+
+```rust,ignore
+let mut client = Client::new("http://localhost:8080/maps/harbour", ClientOptions::default())?;
+let mut window = Query::default();
+window.fsiz = Some(FrameSize { size: [2048, 1536], round: Round::Down });
+window.roff = Some([700, 300]);
+window.rsiz = Some([640, 400]);
+window.len = Some(20_000);
+loop {
+    let fetched = client.fetch(&window)?;
+    if let DataBinRebuild::Rebuilt(image) = client.picture()? {
+        show(&image.bytes);
+    }
+    if fetched.is_complete() {
+        break;
+    }
+}
+client.close();
+```
+
+- **It gets what the window needs**, in as many steps as the caller likes, and
+  makes a file or codestream of what has come after any of them.
+- **It goes on after a lost connection** from what it holds, and nothing that came
+  is sent again.
+- **It trusts no server.** What one can make it keep, wait for and work on has a
+  limit, in `ClientLimits`, and it goes to no other host for a server.
+- **It blocks**, and sends one request at a time.
+
+[`docs/jpip.md`](../../docs/jpip.md#the-server) describes the server and the
+client, their limits and the readings chosen. They are implemented from the text
+and self-checked: no other JPIP program has been tried with either. The package is
+not published.

@@ -223,7 +223,10 @@ impl<'a> Parts<'a> {
     /// is found here, before others have to wait for the model of a session.
     pub fn go_on(&mut self, tile: Option<u32>, bins: Option<Arc<TileBins>>) {
         self.end = match (self.items.peek(), &bins) {
-            (Some(Item::Tile(_)), Some(bins)) => Some(bins.window_end(self.region)),
+            // The next item may be another tile already.
+            (Some(Item::Tile(next)), Some(bins)) if Some(*next) == tile => {
+                Some(bins.window_end(self.region))
+            }
             _ => None,
         };
         (self.tile, self.bins) = (tile, bins);
