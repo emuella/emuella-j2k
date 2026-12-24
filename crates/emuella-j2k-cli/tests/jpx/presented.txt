@@ -1,0 +1,55 @@
+Format          JPX file, 1960 bytes
+Brand           "jpx ", compatible with ["jpx "]
+Features        2, 5, 17, 25, 28, 30, 33
+Codestream 0    3 x 2, 1 component of 8 bits unsigned, 114 bytes at byte 871
+Codestream 1    3 x 2, 1 component of 8 bits unsigned, 115 bytes at byte 993
+Codestream 2    3 x 2, 1 component of 8 bits unsigned, 114 bytes at byte 1116
+Codestream 3    3 x 2, 1 component of 8 bits unsigned, 114 bytes at byte 1238
+Codestream 4    3 x 2, 1 component of 8 bits unsigned, 114 bytes at byte 1360
+Codestream 5    3 x 2, 1 component of 8 bits unsigned, 113 bytes at byte 1482
+Codestream 6    3 x 2, 1 component of 8 bits unsigned, 113 bytes at byte 1603
+Codestream 7    3 x 2, 1 component of 8 bits unsigned, 114 bytes at byte 1724
+Codestream 8    3 x 2, 1 component of 8 bits unsigned, 114 bytes at byte 1846
+Layer 0         codestream 0, enumerated colour 17
+Layer 1         codestream 1, enumerated colour 17
+Layer 2         codestream 2, enumerated colour 17
+Layer 3         codestream 3, enumerated colour 17
+Composition     6 x 4, repeated 2 times
+Instructions 0  1 of 1 ms a tick
+  0.0           at 0, 0, scaled to 6 x 4, for 0 ticks, layer used again 4 instructions on
+Instructions 1  1 of 1 ms a tick
+  1.0           at 1, 1, 2 x 2 from 1, 0 of the layer, for 8 ticks
+Instructions 2  1 of 1 ms a tick
+  2.0           at 3, 0, turned 90 degrees, flipped, for 9 ticks, then taken away
+Instructions 3  2 of 20 ms a tick
+  3.0           at 2, 2, for 5 ticks
+  3.1           at 4, 1, for 6 ticks
+Extension 0     2 repetitions of 2 codestreams and 2 layers, 2 pictures, from 400 ms
+Layer 4         codestream 4, enumerated colour 17
+Layer 5         codestream 5, enumerated colour 17
+Group 0         1 layer of a repetition, from 0
+Instructions 0  1 of 1 ms a tick, repeated without end
+  0.0           at 3, 2, for 15 ticks
+Group 1         1 layer of a repetition, from 1
+Instructions 0  1 of 1 ms a tick
+  0.0           at 0, 2, for 11 ticks
+Extension 1     1 repetition of 1 codestream and 1 layer, from 500 ms
+Layer 8         codestream 8, enumerated colour 17
+Group 0         1 layer of a repetition, from 0
+Instructions 0  1 of 1 ms a tick
+  0.0           at 0, 0, until the user goes on
+Threads         2
+Metadata 0      "uuid" 68656164-6572-2d2d-6d65-746164617461, 3 bytes, in the JP2 Header box
+Metadata 1      label "a codestream", in the codestream header, codestream 0
+Metadata 2      label "a layer", in the layer header, layer 2
+Metadata 3      label "a repeated codestream", in the extension codestream header, extension 0, header 1
+Metadata 4      label "a repeated layer", in the extension layer header, extension 0, header 0
+Metadata 5      association, in the layer extension, extension 0
+Metadata 6      about codestream 5, layer 4, in metadata 5, in the layer extension, extension 0
+Metadata 7      label "of each repetition", in metadata 5, in the layer extension, extension 0
+Metadata 8      "uuid" 72657065-6174-6564-2d64-657461696c73, 3 bytes, in metadata 5, in the layer extension, extension 0
+Metadata 9      association
+Metadata 10     about the rendered result, codestream 3, layer 1, in metadata 9
+Metadata 11     group, in metadata 9
+Metadata 12     label "Größe, 大きさ", in metadata 11
+Metadata 13     "uuid" 70726f6a-6563-742d-6d65-746164617461, 3 bytes, in metadata 11

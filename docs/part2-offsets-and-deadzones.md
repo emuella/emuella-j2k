@@ -19,6 +19,9 @@ independent decoder or reference image has confirmed them.
   decodes, so it needs none of them. `part2/precinct_length.rs` checks that they
   add up.
 
+The encoder [writes](part2-encoding.md) offsets and deadzones, and no precinct
+lengths.
+
 ## Supported
 
 - DC offsets of each type that the segment can hold, for signed and unsigned

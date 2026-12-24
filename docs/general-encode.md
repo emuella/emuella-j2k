@@ -15,8 +15,9 @@ grid, quality layers by coding passes, by size or by quality, the reversible 5-3
 and irreversible 9-7 transforms, precincts, tile-parts, progression order
 changes, the optional marker segments, classic code-blocks of every style,
 high-throughput (HT) code-blocks, both kinds in one component, components that
-differ in how they are coded, and the digital cinema profiles. It was built in
-[stages](#stages), was read by [other decoders](#independent-readers) and has
+differ in how they are coded, and the digital cinema profiles. The extensions of
+ISO/IEC 15444-2 have [a document of their own](part2-encoding.md). It was built
+in [stages](#stages), was read by [other decoders](#independent-readers) and has
 [measured](#time-and-memory) time and memory.
 
 Clauses and pages are those of ISO/IEC 15444-1:2024, PDF pages, retrieval
@@ -50,6 +51,7 @@ both use; other decoders [check it](#testing).
 | `general_encode/rate.rs` | The search for layers of a target size |
 | `general_encode/quality.rs` | The search for layers of a target quality |
 | `general_encode/sets.rs` | The HT sets that layers with targets choose from |
+| `general_encode/part2.rs`, `arrays.rs`, `decorrelation.rs`, `trellis.rs` | The [extensions of Part 2](part2-encoding.md) |
 | `general_encode/execution.rs` | Threads, limits on storage and the stop flag |
 
 The transforms come from `emuella-j2k-transform`, the reversible ones in their
@@ -107,12 +109,13 @@ HT or whichever is shorter, block by block, and for HT ones which passes to use
 a whole: what its header must declare follows from its components.
 
 `GeneralEncodeMarkers` holds progression order changes, for the image or for a
-tile, and the markers a codestream may do without: SOP, EPH, TLM, PLT,
-comments, where the packet headers go, and the [quality
-layers](#quality-layers). `encode_with_markers` takes it beside the options,
-and `encode` writes none of them and one layer. The two types are apart because
-volumes, layers and comments are lists that the caller owns: markers borrow
-them, while options stay plain values without a lifetime.
+tile, and the markers a codestream may do without: SOP, EPH, TLM, PLT, comments,
+where the packet headers go, the [quality layers](#quality-layers), and the
+[extensions of Part 2](part2-encoding.md), which are none unless asked for.
+`encode_with_markers` takes it beside the options, and `encode` writes none of
+them and one layer. The two types are apart because volumes, layers and comments
+are lists that the caller owns: markers borrow them, while options stay plain
+values without a lifetime.
 
 Steps are the exponents and mantissas of the marker segment rather than sizes
 in sample units, so nothing is rounded unseen. A caller that has a size takes
@@ -158,15 +161,17 @@ cost bit-planes.
 | Packet headers | In the bit stream, or all in PPM or all in PPT marker segments |
 | Comments | Any number of 1 to 65531 bytes, binary or ISO/IEC 8859-15, in the main header |
 | Region of interest | Maximum shift, of any samples of any component, in the main header; at most 15 magnitude bit-planes in each sub-band of that component |
+| Extensions of Part 2 | [Point transforms, component stages of arrays, DC offsets, deadzones and trellis coded quantisation](part2-encoding.md) |
 | Layers | 1 to 65535, each by the number of coding passes it holds, by size or by quality, over code-blocks of any kind |
 
 The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
 component whose coding or quantisation differs from what those say, with an RGN
-for each that has a region of interest, any POC, COM, TLM and PPM in that order,
-the tile-parts and EOC. A tile-part header is SOT, any POC, PLT and PPT, and
-SOD. `Rsiz` is zero without HT code-blocks or a
-[profile](#digital-cinema-profiles). A packet none of whose code-blocks holds a
-non-zero coefficient is written as an empty one.
+for each that has a region of interest, any DCO, NLT, POC, COM, TLM and PPM in
+that order, the tile-parts and EOC. A tile-part header is SOT, any POC, PLT and
+PPT, and SOD. `Rsiz` is zero without HT code-blocks, a
+[profile](#digital-cinema-profiles) or an [extension of Part
+2](part2-encoding.md#signalling), which alone brings DCO or NLT. A packet none
+of whose code-blocks holds a non-zero coefficient is written as an empty one.
 
 COD describes component 0. QCD describes the first component that has as many
 steps as QCD must hold, which is one for each sub-band of the component with
@@ -336,7 +341,7 @@ quality](#layers-of-a-target-quality) but not to where layers of a size are cut.
 |---|---|
 | Step | The square of the sub-band's step, or 1 without quantisation |
 | Wavelet | The energy of the waveform that a coefficient of 1 synthesises, the product of one for the rows and one for the columns. For a level's low-pass and high-pass filters it is found level by level from the inner products of the shifted low-pass waveforms |
-| Component transform | The energy that an error of 1 in the component has in the three it is made of: 3, 11/16 and 11/16 for the reversible one, the squared columns of the inverse for the other |
+| Component transform | The energy that an error of 1 in the component has in the three it is made of: 3, 11/16 and 11/16 for the reversible one, the squared columns of the inverse for the other. [Component stages](part2-encoding.md#rate-control-with-stages) weigh by their arrays |
 
 The weights hold away from the edges of a tile, where the filters fold, and the
 sum over coefficients and code-blocks holds as far as their errors do not
@@ -922,6 +927,9 @@ The third guard bit adds one to the zero bit-planes of every HT code-block and
 to the magnitude bound in CAP; the bytes of a cleanup pass do not depend on it.
 The profile-scoped HT encoders keep the guard bits they had.
 
+A DC offset of Part 2 can [need more](part2-encoding.md#dc-offsets), which are
+added to these.
+
 The encoder settles the guard bits from the parameters, before any tile is
 coded, because the main header declares them for the whole image. Guard bits
 that the caller sets are written as set: a value that leaves a sub-band outside
@@ -951,7 +959,8 @@ precision, with or without the component transform, and `g` is the sub-band's
 gain. A coefficient is divided by the step and truncated towards zero (equation
 E-9, page 130). Truncation loses less than one step, and a decoder that
 reconstructs to the middle of the interval, as ours does, misses by at most
-half a step, or by less than one where the index is zero. A sample's error is
+half a step, or by less than one where the index is zero. (A
+[trellis](part2-encoding.md#errors-of-a-trellis) chooses otherwise.) A sample's error is
 at worst the sum of those errors weighted by the synthesis filters' responses.
 
 The transforms run in `f64` at every precision, so a component of 27 bits keeps
@@ -1014,6 +1023,11 @@ the component transform:
 | 9-7 | 8, and 4 more in one component at a time |
 | Region of interest | 2 more in one component at a time |
 
+A [point transform](part2-encoding.md#bounds) adds a table of at most 256 KiB.
+A [trellis](part2-encoding.md#bounds) adds nothing to what is counted. [Component
+stages](part2-encoding.md#bounds) hold up to all planes of a tile at once, at 4
+bytes a sample.
+
 To that add 128 KiB for the state of the block coder, and a record for each
 code-block, codeword segment and packet of the tile, in every layer, and its
 coded data besides the output. With layers every coding pass is a record like a
@@ -1034,13 +1048,17 @@ above bound the rest.
 - `max_working_bytes` is the most working storage held at once, whatever the
   number of threads. `general_encode_requirements` tells what an image needs
   before its coded data, from the description alone and before its samples
-  exist. An encode checks that much before it allocates any. The coded data of
-  a tile depends on the samples, so it is counted as it grows, before each
-  growth.
+  exist. An encode checks that much before it allocates any, but for the
+  matrices of component stages, which it needs for the check and counts first.
+  The coded data of a tile depends on the samples, so it is counted as it grows,
+  before each growth. The marker segments of the main header, less the comments,
+  are counted beside both. [Tables and arrays of Part
+  2](part2-encoding.md#bounds) can make them large.
 - `max_output_bytes` is the longest codestream to return. Storage for it never
   grows past that, and the old storage counts as working bytes while a larger
-  one takes its place. Storage that the caller's own vector already has is used
-  first.
+  one takes its place. The comments are added up first, and refused before any is
+  copied where they alone take more: many may borrow the same bytes. Storage
+  that the caller's own vector already has is used first.
 
 Layers of a target size or quality are chosen once the whole image is coded, so
 then the coded data of every tile is held at once, all of its passes, with a
@@ -1112,8 +1130,9 @@ Containers stay outside: a raw codestream is what the encoder returns, and the
 core crate's [file writer](file-writing.md) wraps it.
 
 The [C ABI](../crates/emuella-j2k-capi/README.md#encoding) takes the same
-parameters for codestreams and files and returns the same bytes. A cancellation
-handle in place of the flag stops an encode from any thread.
+parameters but for the extensions of Part 2, for codestreams and files, and
+returns the same bytes. A cancellation handle in place of the flag stops an
+encode from any thread.
 
 ## Testing
 
@@ -1704,5 +1723,6 @@ and one more place came back exactly from all four codestreams.
 | 14 | Regions of interest by maximum shift, for either transform, every kind of code-block and every way to fill layers (implemented) |
 | 15 | The 2K and 4K digital cinema profiles (implemented) |
 
-Part 2 is separate work on top of these. The core crate's
-[file writer](file-writing.md) adds containers.
+The extensions of Part 2 have [stages of their
+own](part2-encoding.md#the-model). The core crate's [file
+writer](file-writing.md) adds containers.

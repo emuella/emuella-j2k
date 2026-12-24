@@ -1,0 +1,656 @@
+{
+  "format": "jpx",
+  "bytes": 2483,
+  "brand": "jpx ",
+  "minor_version": 1,
+  "compatible_brands": [
+    "jpx "
+  ],
+  "departures": [],
+  "requirements": {
+    "fully_understand": "0xfff0",
+    "display": "0xfef0",
+    "standard": [
+      {
+        "feature": 2,
+        "mask": "0x8000"
+      },
+      {
+        "feature": 5,
+        "mask": "0x4000"
+      },
+      {
+        "feature": 9,
+        "mask": "0x2000"
+      },
+      {
+        "feature": 11,
+        "mask": "0x1000"
+      },
+      {
+        "feature": 13,
+        "mask": "0x800"
+      },
+      {
+        "feature": 21,
+        "mask": "0x400"
+      },
+      {
+        "feature": 32,
+        "mask": "0x200"
+      },
+      {
+        "feature": 44,
+        "mask": "0x100"
+      },
+      {
+        "feature": 57,
+        "mask": "0x80"
+      },
+      {
+        "feature": 62,
+        "mask": "0x40"
+      },
+      {
+        "feature": 80,
+        "mask": "0x20"
+      }
+    ],
+    "vendor": [
+      {
+        "id": "0070726f-6a65-6374-2d66-656174757202",
+        "mask": "0x10"
+      }
+    ]
+  },
+  "data_references": [],
+  "top_level_codestreams": 7,
+  "layer_count": 6,
+  "presentation_threads": 0,
+  "codestreams": [
+    {
+      "index": 0,
+      "offset": 1406,
+      "length": 156,
+      "fragments": null,
+      "image_header": {
+        "width": 4,
+        "height": 4,
+        "components": 2,
+        "sample_format": {
+          "precision": 8,
+          "signed": false
+        },
+        "compression_type": 7,
+        "unknown_color_space": false,
+        "intellectual_property": false
+      },
+      "component_formats": [
+        {
+          "precision": 8,
+          "signed": false
+        },
+        {
+          "precision": 8,
+          "signed": false
+        }
+      ],
+      "palette": {
+        "entries": 3,
+        "columns": [
+          {
+            "precision": 8,
+            "signed": false
+          },
+          {
+            "precision": 8,
+            "signed": false
+          }
+        ]
+      },
+      "component_mapping": [
+        {
+          "component": 0,
+          "column": 0
+        },
+        {
+          "component": 1,
+          "column": null
+        },
+        {
+          "component": 0,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "offset": 1570,
+      "length": 111,
+      "fragments": null,
+      "image_header": {
+        "width": 2,
+        "height": 2,
+        "components": 1,
+        "sample_format": {
+          "precision": 4,
+          "signed": false
+        },
+        "compression_type": 7,
+        "unknown_color_space": false,
+        "intellectual_property": false
+      },
+      "component_formats": [
+        {
+          "precision": 4,
+          "signed": false
+        }
+      ],
+      "palette": null,
+      "component_mapping": null
+    },
+    {
+      "index": 2,
+      "offset": 1689,
+      "length": 154,
+      "fragments": null,
+      "image_header": {
+        "width": 3,
+        "height": 2,
+        "components": 2,
+        "sample_format": null,
+        "compression_type": 7,
+        "unknown_color_space": false,
+        "intellectual_property": false
+      },
+      "component_formats": [
+        {
+          "precision": 8,
+          "signed": false
+        },
+        {
+          "precision": 10,
+          "signed": false
+        }
+      ],
+      "palette": null,
+      "component_mapping": null
+    },
+    {
+      "index": 3,
+      "offset": null,
+      "length": null,
+      "fragments": [
+        {
+          "offset": 2369,
+          "length": 30,
+          "data_reference": 0
+        },
+        {
+          "offset": 2399,
+          "length": 25,
+          "data_reference": 0
+        },
+        {
+          "offset": 2424,
+          "length": 59,
+          "data_reference": 0
+        }
+      ],
+      "image_header": {
+        "width": 4,
+        "height": 1,
+        "components": 1,
+        "sample_format": {
+          "precision": 8,
+          "signed": false
+        },
+        "compression_type": 7,
+        "unknown_color_space": false,
+        "intellectual_property": false
+      },
+      "component_formats": [
+        {
+          "precision": 8,
+          "signed": false
+        }
+      ],
+      "palette": null,
+      "component_mapping": null
+    },
+    {
+      "index": 4,
+      "offset": 1911,
+      "length": 161,
+      "fragments": null,
+      "image_header": {
+        "width": 2,
+        "height": 1,
+        "components": 4,
+        "sample_format": {
+          "precision": 8,
+          "signed": false
+        },
+        "compression_type": 7,
+        "unknown_color_space": false,
+        "intellectual_property": false
+      },
+      "component_formats": [
+        {
+          "precision": 8,
+          "signed": false
+        },
+        {
+          "precision": 8,
+          "signed": false
+        },
+        {
+          "precision": 8,
+          "signed": false
+        },
+        {
+          "precision": 8,
+          "signed": false
+        }
+      ],
+      "palette": null,
+      "component_mapping": null
+    },
+    {
+      "index": 5,
+      "offset": 2080,
+      "length": 144,
+      "fragments": null,
+      "image_header": {
+        "width": 2,
+        "height": 1,
+        "components": 3,
+        "sample_format": {
+          "precision": 8,
+          "signed": false
+        },
+        "compression_type": 7,
+        "unknown_color_space": false,
+        "intellectual_property": false
+      },
+      "component_formats": [
+        {
+          "precision": 8,
+          "signed": false
+        },
+        {
+          "precision": 8,
+          "signed": false
+        },
+        {
+          "precision": 8,
+          "signed": false
+        }
+      ],
+      "palette": null,
+      "component_mapping": null
+    },
+    {
+      "index": 6,
+      "offset": 2232,
+      "length": 129,
+      "fragments": null,
+      "image_header": {
+        "width": 1,
+        "height": 1,
+        "components": 3,
+        "sample_format": {
+          "precision": 8,
+          "signed": false
+        },
+        "compression_type": 7,
+        "unknown_color_space": false,
+        "intellectual_property": false
+      },
+      "component_formats": [
+        {
+          "precision": 8,
+          "signed": false
+        },
+        {
+          "precision": 8,
+          "signed": false
+        },
+        {
+          "precision": 8,
+          "signed": false
+        }
+      ],
+      "palette": null,
+      "component_mapping": null
+    }
+  ],
+  "layers": [
+    {
+      "index": 0,
+      "codestreams": [
+        1,
+        0
+      ],
+      "color_specifications": [
+        {
+          "method": "enumerated",
+          "space": 16,
+          "bytes": 0,
+          "precedence": -2,
+          "approximation": 1
+        }
+      ],
+      "channel_definitions": [
+        {
+          "channel": 0,
+          "kind": 1,
+          "association": 0
+        },
+        {
+          "channel": 1,
+          "kind": 0,
+          "association": 3
+        },
+        {
+          "channel": 2,
+          "kind": 0,
+          "association": 2
+        },
+        {
+          "channel": 3,
+          "kind": 0,
+          "association": 1
+        }
+      ],
+      "opacity": null,
+      "registration": {
+        "grid": {
+          "x": 1,
+          "y": 1
+        },
+        "codestreams": [
+          {
+            "codestream": 1,
+            "resolution": {
+              "x": 2,
+              "y": 2
+            },
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "codestream": 0,
+            "resolution": {
+              "x": 1,
+              "y": 1
+            },
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        ]
+      },
+      "resolution": {
+        "capture": {
+          "horizontal_numerator": 90,
+          "horizontal_denominator": 11,
+          "horizontal_exponent": -1,
+          "vertical_numerator": 200,
+          "vertical_denominator": 7,
+          "vertical_exponent": 2
+        },
+        "default_display": null
+      },
+      "pixel_formats": null
+    },
+    {
+      "index": 1,
+      "codestreams": [
+        2
+      ],
+      "color_specifications": [
+        {
+          "method": "enumerated",
+          "space": 17,
+          "bytes": 0,
+          "precedence": 0,
+          "approximation": 1
+        }
+      ],
+      "channel_definitions": [
+        {
+          "channel": 0,
+          "kind": 0,
+          "association": 1
+        },
+        {
+          "channel": 1,
+          "kind": 65535,
+          "association": 65535
+        }
+      ],
+      "opacity": null,
+      "registration": {
+        "grid": {
+          "x": 1,
+          "y": 1
+        },
+        "codestreams": [
+          {
+            "codestream": 2,
+            "resolution": {
+              "x": 1,
+              "y": 1
+            },
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        ]
+      },
+      "resolution": {
+        "capture": {
+          "horizontal_numerator": 90,
+          "horizontal_denominator": 11,
+          "horizontal_exponent": -1,
+          "vertical_numerator": 201,
+          "vertical_denominator": 7,
+          "vertical_exponent": 2
+        },
+        "default_display": {
+          "horizontal_numerator": 90,
+          "horizontal_denominator": 11,
+          "horizontal_exponent": -1,
+          "vertical_numerator": 202,
+          "vertical_denominator": 7,
+          "vertical_exponent": 2
+        }
+      },
+      "pixel_formats": [
+        {
+          "channel": 0,
+          "format": "integer",
+          "bits": null
+        },
+        {
+          "channel": 1,
+          "format": "fixed_point",
+          "bits": 6
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "codestreams": [
+        3
+      ],
+      "color_specifications": [
+        {
+          "method": "any_icc",
+          "bytes": 244,
+          "precedence": 0,
+          "approximation": 1
+        },
+        {
+          "method": "restricted_icc",
+          "bytes": 244,
+          "precedence": 0,
+          "approximation": 1
+        }
+      ],
+      "channel_definitions": null,
+      "opacity": {
+        "kind": "chroma_key",
+        "channels": 1,
+        "values": "64"
+      },
+      "registration": {
+        "grid": {
+          "x": 1,
+          "y": 1
+        },
+        "codestreams": [
+          {
+            "codestream": 3,
+            "resolution": {
+              "x": 1,
+              "y": 1
+            },
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        ]
+      },
+      "resolution": null,
+      "pixel_formats": null
+    },
+    {
+      "index": 3,
+      "codestreams": [
+        4
+      ],
+      "color_specifications": [
+        {
+          "method": "parameterized",
+          "primaries": 9,
+          "transfer": 1,
+          "matrix": 0,
+          "full_range": true,
+          "precedence": 0,
+          "approximation": 1
+        }
+      ],
+      "channel_definitions": null,
+      "opacity": {
+        "kind": "last_channel"
+      },
+      "registration": {
+        "grid": {
+          "x": 1,
+          "y": 1
+        },
+        "codestreams": [
+          {
+            "codestream": 4,
+            "resolution": {
+              "x": 1,
+              "y": 1
+            },
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        ]
+      },
+      "resolution": null,
+      "pixel_formats": null
+    },
+    {
+      "index": 4,
+      "codestreams": [
+        5
+      ],
+      "color_specifications": [
+        {
+          "method": "enumerated",
+          "space": 14,
+          "bytes": 28,
+          "precedence": 0,
+          "approximation": 1
+        }
+      ],
+      "channel_definitions": null,
+      "opacity": null,
+      "registration": {
+        "grid": {
+          "x": 1,
+          "y": 1
+        },
+        "codestreams": [
+          {
+            "codestream": 5,
+            "resolution": {
+              "x": 1,
+              "y": 1
+            },
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        ]
+      },
+      "resolution": null,
+      "pixel_formats": null
+    },
+    {
+      "index": 5,
+      "codestreams": [
+        6
+      ],
+      "color_specifications": [
+        {
+          "method": "vendor",
+          "id": "0070726f-6a65-6374-2d63-6f6c6f757201",
+          "bytes": 3,
+          "precedence": 0,
+          "approximation": 1
+        }
+      ],
+      "channel_definitions": null,
+      "opacity": null,
+      "registration": {
+        "grid": {
+          "x": 1,
+          "y": 1
+        },
+        "codestreams": [
+          {
+            "codestream": 6,
+            "resolution": {
+              "x": 1,
+              "y": 1
+            },
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        ]
+      },
+      "resolution": null,
+      "pixel_formats": null
+    }
+  ],
+  "composition": null,
+  "extensions": [],
+  "metadata": []
+}

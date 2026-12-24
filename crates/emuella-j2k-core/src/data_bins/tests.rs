@@ -322,6 +322,7 @@ fn data_bins_hold_every_byte_once() {
         *components,
     );
     streams.push(last);
+    streams.extend(rebuild::part2::encoded_streams());
     for (name, bytes, components) in &streams {
         let noted = Noted::new(bytes);
         let index = DataBinIndex::open(&noted).unwrap_or_else(|error| panic!("{name}: {error}"));

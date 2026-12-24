@@ -2,29 +2,29 @@
 // written by the native fixture generator. `files.h` knows its metadata, and
 // compares its rendering with the facade's.
 
-/// A matrix and tone-curve profile (ICC.1:2022, 8.4), which gives the first
-/// channel less red than sRGB does.
-pub fn described_icc_profile() -> Vec<u8> {
-    let fixed = |value: f64| ((value * 65536.0).round() as i32).to_be_bytes();
-    let xyz = |value: [f64; 3]| [&b"XYZ \0\0\0\0"[..], &value.map(fixed).concat()].concat();
-    let curve = || b"curv\0\0\0\0\0\0\0\0".to_vec();
-    let white = [0.9642, 1.0, 0.8249];
-    let tags = [
-        (b"rTRC", curve()),
-        (b"gTRC", curve()),
-        (b"bTRC", curve()),
-        (b"rXYZ", xyz([0.5, 0.25, 0.0])),
-        (b"gXYZ", xyz([0.25, 0.5, 0.125])),
-        (b"bXYZ", xyz([0.125, 0.125, 0.5])),
-        (b"wtpt", xyz(white)),
+/// Numbers of an ICC profile, as an element of type XYZ.
+fn icc_xyz(value: [f64; 3]) -> Vec<u8> {
+    let fixed = value.map(|value| ((value * 65536.0).round() as i32).to_be_bytes());
+    [&b"XYZ \0\0\0\0"[..], &fixed.concat()].concat()
+}
+
+/// A display profile of `space`, with these elements and those that every
+/// profile has (ICC.1:2022, 8.2).
+fn icc_profile(space: &[u8; 4], own: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
+    let white = icc_xyz([0.9642, 1.0, 0.8249]);
+    let mut tags = own;
+    tags.extend([
+        (b"wtpt", white.clone()),
         (b"desc", b"desc\0\0\0\0\0\0\0\0\0\0\0\0".to_vec()),
         (b"cprt", b"text\0\0\0\0none".to_vec()),
-    ];
+    ]);
     let mut profile = vec![0; 128];
     profile[8] = 2;
-    profile[12..24].copy_from_slice(b"mntrRGB XYZ ");
+    profile[12..16].copy_from_slice(b"mntr");
+    profile[16..20].copy_from_slice(space);
+    profile[20..24].copy_from_slice(b"XYZ ");
     profile[36..40].copy_from_slice(b"acsp");
-    profile[68..80].copy_from_slice(&white.map(fixed).concat());
+    profile[68..80].copy_from_slice(&white[8..]);
     profile.extend((tags.len() as u32).to_be_bytes());
     let mut offset = 132 + 12 * tags.len();
     for (tag, element) in &tags {
@@ -39,6 +39,32 @@ pub fn described_icc_profile() -> Vec<u8> {
     let size = profile.len() as u32;
     profile[..4].copy_from_slice(&size.to_be_bytes());
     profile
+}
+
+/// A tone curve that gives the light that its samples state.
+fn icc_linear() -> Vec<u8> {
+    b"curv\0\0\0\0\0\0\0\0".to_vec()
+}
+
+/// A matrix and tone-curve profile (ICC.1:2022, 8.4), which gives the first
+/// channel less red than sRGB does.
+pub fn described_icc_profile() -> Vec<u8> {
+    icc_profile(
+        b"RGB ",
+        vec![
+            (b"rTRC", icc_linear()),
+            (b"gTRC", icc_linear()),
+            (b"bTRC", icc_linear()),
+            (b"rXYZ", icc_xyz([0.5, 0.25, 0.0])),
+            (b"gXYZ", icc_xyz([0.25, 0.5, 0.125])),
+            (b"bXYZ", icc_xyz([0.125, 0.125, 0.5])),
+        ],
+    )
+}
+
+/// A profile that is the grey of its samples, as light.
+pub fn grey_icc_profile() -> Vec<u8> {
+    icc_profile(b"GRAY", vec![(b"kTRC", icc_linear())])
 }
 
 /// The metadata of the described file, in file order.

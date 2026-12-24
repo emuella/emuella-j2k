@@ -7,12 +7,12 @@
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError,
-    GeneralEncodeFrameRate, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
-    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts,
-    GeneralEncodeTileProgression, GeneralEncodeVolume, MAXIMUM_PRECINCTS, encode_with_control,
-    encode_with_markers, requirements,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeDcOffsets,
+    GeneralEncodeError, GeneralEncodeFrameRate, GeneralEncodeHtPasses, GeneralEncodeImage,
+    GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodePart2, GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeRegion,
+    GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume,
+    MAXIMUM_PRECINCTS, encode_with_control, encode_with_markers, requirements,
 };
 use emuella_j2k_core::{
     ComponentLayout, DecodeMode, DecodeOptions, ImageData, PartialDecodeOptions, ResolutionLevel,
@@ -146,6 +146,7 @@ fn broken(codestream: &[u8], is_4k: bool, (frames, seconds): (u64, u64)) -> Vec<
             0xff5e => broken.push("region of interest"),
             0xff60 => broken.push("packet_headers"),
             0xff50 => broken.push("block_coder"),
+            0xff70 => broken.push("part2"),
             _ => assert!(known.contains(marker), "{marker:x}"),
         }
     }
@@ -743,6 +744,15 @@ fn a_broken_constraint_is_refused_by_its_name() {
                 }),
             ));
         }
+        cases.push((
+            "part2",
+            None,
+            None,
+            markers(|markers| {
+                let offsets = GeneralEncodeDcOffsets::Unsigned8(&[7; 3]);
+                markers.with_part2(GeneralEncodePart2::default().with_dc_offsets(offsets))
+            }),
+        ));
         let whole = || GeneralEncodeVolume::new(ProgressionOrder::Cprl);
         let unlike: Vec<Vec<GeneralEncodeVolume>> = match is_4k {
             false => vec![vec![whole()], volumes(2)],

@@ -16,6 +16,13 @@ use emuella_j2k_core::{
     decode_partial,
 };
 
+/// Component stages of Part 2.
+#[path = "general_encode/arrays.rs"]
+mod arrays;
+/// Part 2 beside everything above.
+#[path = "general_encode/part2.rs"]
+mod part2;
+
 const PROGRESSIONS: [ProgressionOrder; 5] = [
     ProgressionOrder::Lrcp,
     ProgressionOrder::Rlcp,
@@ -106,6 +113,12 @@ struct Plane {
     guard_bits: Option<u8>,
     /// How the component is coded, unless as the options say.
     own: Option<GeneralEncodeCoding>,
+    /// The deadzone adjustment of each sub-band, or none.
+    deadzones: Vec<i16>,
+    /// Whether a trellis chose the indices.
+    trellis: bool,
+    /// How many times half its range a DC offset puts the samples from zero.
+    reach: f64,
 }
 
 #[derive(Clone)]
@@ -176,6 +189,9 @@ impl Plane {
             coding: Coding::Reversible,
             guard_bits: None,
             own: None,
+            deadzones: Vec::new(),
+            trellis: false,
+            reach: 1.0,
         }
     }
 
@@ -192,6 +208,19 @@ impl Plane {
     fn with_own(mut self, own: GeneralEncodeCoding) -> Self {
         self.own = Some(own);
         self
+    }
+
+    /// The most steps by which a coefficient of a sub-band can be missed: half
+    /// of one, or all of the zero bin on one side (Equation C-4 of Part 2, PDF
+    /// page 55). A trellis has values of each parity a whole step from any
+    /// coefficient at most, and small ones are decoded a sixteenth nearer to zero
+    /// (D.4.1 of Part 2, PDF page 61).
+    fn missed_steps(&self, band: usize) -> f64 {
+        if self.trellis {
+            return 17.0 / 16.0;
+        }
+        let adjustment = self.deadzones.get(band).copied().unwrap_or(0);
+        (1.0 - f64::from(adjustment) / 32768.0).max(0.5)
     }
 
     fn levels(&self, options: &GeneralEncodeOptions) -> u8 {
@@ -734,7 +763,7 @@ fn error_bounds(area: Area, planes: &[Plane], options: &GeneralEncodeOptions) ->
                         // Equations E-3 and E-4 (PDF pages 129 and 130).
                         let power = i32::from(plane.bits) + gain - i32::from(step.exponent());
                         let size = 2_f64.powi(power) * (1.0 + f64::from(step.mantissa()) / 2048.0);
-                        size * spread
+                        size * plane.missed_steps(band) * spread
                     })
                     .sum()
             };
@@ -756,7 +785,8 @@ fn error_bounds(area: Area, planes: &[Plane], options: &GeneralEncodeOptions) ->
             [1.0, 1.772, 0.0],
         ];
         let quantisation = [errors[0], errors[1], errors[2]];
-        let largest_sample = 2_f64.powi(i32::from(planes[0].bits) - 1);
+        let reach = planes[..3].iter().map(|plane| plane.reach);
+        let largest_sample = 2_f64.powi(i32::from(planes[0].bits) - 1) * reach.fold(1.0, f64::max);
         for (output, weights) in INVERSE.iter().enumerate() {
             let weighted: f64 = weights
                 .iter()
@@ -788,6 +818,17 @@ fn assert_within_bounds(
 ) -> Vec<i64> {
     let area = area.into();
     let decoded = round_trip(area, planes, options);
+    within_bounds(area, planes, options, &decoded)
+}
+
+/// Hold every sample of `decoded` to its component's bound. Returns the largest
+/// whole error each bound allows.
+fn within_bounds(
+    area: Area,
+    planes: &[Plane],
+    options: &GeneralEncodeOptions,
+    decoded: &[Vec<u8>],
+) -> Vec<i64> {
     let bounds = error_bounds(area, planes, options);
     decoded
         .iter()
@@ -800,7 +841,7 @@ fn assert_within_bounds(
             // most 2^(bits - 23). Allow eight of them, and nothing worth
             // counting in `f64`.
             let arithmetic = if planes.iter().all(|plane| plane.bits <= 16) {
-                2_f64.powi(i32::from(plane.bits) - 20)
+                2_f64.powi(i32::from(plane.bits) - 20) * plane.reach
             } else {
                 0.0
             };

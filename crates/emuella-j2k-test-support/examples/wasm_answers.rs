@@ -7,16 +7,18 @@
 //! part and rendered, and damaged copies of a few of them. An answer is the
 //! image's size and colour model, each component's format and size, and a hash
 //! of the samples, or the refusal. It also writes two larger images, on which
-//! the package's memory is measured.
+//! the package's memory is measured, and more encodes with regions of interest
+//! than the Python binding's cases have. One more file has colour code points.
 
 use std::path::{Path, PathBuf};
 
 use emuella_j2k::{
-    ColorModel, DecodeLimits, DecodeOptions, FileColor, FileFormat, FileWriteOptions,
-    GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, Image, ImageData, J2kError,
-    PartialDecodeOptions, Region, ResolutionLevel, Result, UnsupportedFeature, decode,
-    decode_partial, decode_rendered_partial, encode_general_file, inspect,
+    ColorCodePoints, ColorModel, DecodeLimits, DecodeOptions, FileColor, FileFormat,
+    FileWriteOptions, GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeControl,
+    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GeneralEncodeRegion, Image, ImageData, J2kError, PartialDecodeOptions,
+    Region, ResolutionLevel, Result, UnsupportedFeature, decode, decode_partial,
+    decode_rendered_partial, encode_general_file, encode_general_with, inspect,
 };
 use serde_json::{Value, json};
 
@@ -37,6 +39,7 @@ fn main() {
             files.push(file_name(&case["result"]["file"]));
         }
     }
+    files.push(code_points(&directory));
     let streams: Vec<Value> = files.iter().map(|file| answers(&directory, file)).collect();
     let damaged: Vec<Value> = [
         "general-part1.j2k",
@@ -48,6 +51,7 @@ fn main() {
     .map(|file| damaged(&directory, file))
     .collect();
     let large = large(&directory);
+    let regions = regions(&directory);
     std::fs::write(
         directory.join("wasm.json"),
         serde_json::to_string(&json!({
@@ -55,6 +59,7 @@ fn main() {
             "streams": streams,
             "damaged": damaged,
             "large": large,
+            "regions": regions,
         }))
         .unwrap(),
     )
@@ -228,6 +233,37 @@ fn feature_name(feature: UnsupportedFeature) -> &'static str {
     }
 }
 
+/// A JPH file whose colour is given by code points that rendering converts.
+fn code_points(directory: &Path) -> String {
+    let (width, height) = (21_u32, 13_u32);
+    let planes = [3_u32, 5, 11].map(|step| {
+        (0..width * height)
+            .map(|index| (40 + index * step % 170) as u8)
+            .collect::<Vec<_>>()
+    });
+    let components = planes
+        .each_ref()
+        .map(|plane| GeneralEncodeComponent::new(8, false, plane, width as usize));
+    let bytes = encode_general_file(
+        &GeneralEncodeImage::new(width, height, &components),
+        &GeneralEncodeOptions::default().with_block_coder(GeneralEncodeBlockCoder::HighThroughput(
+            GeneralEncodeHtPasses::Cleanup,
+        )),
+        &GeneralEncodeMarkers::default(),
+        &GeneralEncodeControl::default(),
+        &FileWriteOptions::new(
+            FileFormat::Jph,
+            FileColor::CodePoints(ColorCodePoints::new(12, 4, 6, false)),
+        ),
+    )
+    .unwrap();
+    let rendered = decode(&bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(rendered.info.color_model, ColorModel::Rgb);
+    let file = "code-points.jph".to_owned();
+    std::fs::write(directory.join(&file), bytes).unwrap();
+    file
+}
+
 /// Two images of 640 by 480 pixels, in JP2 and JPH files.
 fn large(directory: &Path) -> Value {
     let (width, height) = (640_u32, 480_u32);
@@ -263,4 +299,88 @@ fn large(directory: &Path) -> Value {
         files.push(json!({"file": name, "answer": inspected(&bytes)}));
     }
     Value::Array(files)
+}
+
+/// One image of three components, encoded with a region of interest in each.
+fn regions(directory: &Path) -> Value {
+    let (width, height) = (48_u32, 37_u32);
+    let samples: Vec<u8> = (0..3 * width * height)
+        .map(|index| ((index * 5) % 251 + index % 4) as u8)
+        .collect();
+    let mask: Vec<u8> = (0..width * height)
+        .map(|index| u8::from(index % 11 == 0 && index % width > 20) * 9)
+        .collect();
+    std::fs::write(directory.join("region-samples.bin"), &samples).unwrap();
+    std::fs::write(directory.join("region-mask.bin"), &mask).unwrap();
+    let rectangle = |x, y, width, height| {
+        (
+            GeneralEncodeRegion::Rectangle {
+                x,
+                y,
+                width,
+                height,
+            },
+            json!({"x": x, "y": y, "width": width, "height": height}),
+        )
+    };
+    let masked = |samples, name| {
+        (
+            GeneralEncodeRegion::Mask {
+                samples,
+                stride_bytes: width as usize,
+            },
+            json!({"mask": name}),
+        )
+    };
+    let nothing = vec![0; mask.len()];
+    std::fs::write(directory.join("region-nothing.bin"), &nothing).unwrap();
+    let ht = GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Refinement);
+    let cases = [
+        ("rectangle", rectangle(7, 5, 20, 13), Default::default()),
+        ("one sample", rectangle(47, 36, 1, 1), ht),
+        ("mask", masked(&mask, "region-mask.bin"), Default::default()),
+        ("ht mask", masked(&mask, "region-mask.bin"), ht),
+        ("no sample", masked(&nothing, "region-nothing.bin"), ht),
+        ("empty", rectangle(3, 3, 0, 4), Default::default()),
+        ("outside", rectangle(40, 0, 9, 9), Default::default()),
+    ];
+    let plane = (width * height) as usize;
+    let cases = cases.map(|(name, (region, described), coder)| {
+        let components: Vec<_> = samples
+            .chunks_exact(plane)
+            .map(|samples| {
+                GeneralEncodeComponent::new(8, false, samples, width as usize).with_region(region)
+            })
+            .collect();
+        let encoded = encode_general_with(
+            &GeneralEncodeImage::new(width, height, &components),
+            &GeneralEncodeOptions::default()
+                .with_component_transform(true)
+                .with_block_coder(coder),
+            &GeneralEncodeMarkers::default()
+                .with_quality_layers(GeneralEncodeLayers::Bytes(&[2500, u64::MAX])),
+            &GeneralEncodeControl::default(),
+        );
+        let answer = match encoded {
+            Ok(bytes) => {
+                let file = format!("region-{}.j2k", name.replace(' ', "-"));
+                std::fs::write(directory.join(&file), bytes).unwrap();
+                json!({"file": file})
+            }
+            Err(error) => refusal(&error),
+        };
+        json!({
+            "name": name,
+            "region": described,
+            "blockCoder": if coder == ht { "high_throughput" } else { "classic" },
+            "htPasses": (coder == ht).then_some("refinement"),
+            "answer": answer,
+        })
+    });
+    json!({
+        "width": width,
+        "height": height,
+        "samples": "region-samples.bin",
+        "cases": cases,
+    })
 }

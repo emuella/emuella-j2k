@@ -1,5 +1,6 @@
 mod encode;
 mod general;
+mod jpx;
 mod metadata;
 mod source;
 mod source_file;
@@ -506,6 +507,7 @@ fn emuella_j2k(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Htj2kCodec>()?;
     module.add_function(wrap_pyfunction!(version, module)?)?;
     general::register(module)?;
+    jpx::register(module)?;
     metadata::register(module)?;
     source::register(module)?;
     source_file::register(module)?;
